@@ -1382,6 +1382,30 @@ Migrate the core compiler passes to harmonized syntax, verified using the C++ bo
 1. **Bootstrap-verification gate**: `compiler.vagent` is compiled and smoke-executed by the C++
    bootstrap compiler before the sub-phase closes.
 
+**Status: structural orchestrator landed; dispatch residual open.** `compiler.vagent` (the 12th
+stdlib module) declares the five-event turn contract (`CompileRequested`/`StageRequest`/
+`StageCompleted`/`CompileRefused`/`CompileCompleted`), the eight-stage dispatch table
+(`stage_name`/`stage_module`/`stage_agent`/`stage_count`), and two guarded `on CompileRequested`
+clauses that walk all eight stages in-turn — verified end-to-end: a delivered payload drives eight
+`StageRequest` emissions plus `CompileCompleted`, and an empty `text` field drives `CompileRefused`
+at the lex stage (`VagentExecutorTest.StagedCompiler*`, `VagentCheckerTest.
+StdlibCompilerModulesCheckClean`, `VAgentCognitiveTest.ParseAllStdlibModulesToR1Ast`). Three
+language gaps surfaced and are recorded as residuals rather than patched around:
+
+- **Host verbs only lower as top-level spine statements.** `emit` nested in an `if`/`match` arm or
+  a `def` body stubs silently at lowering (`emitDeclHead`'s fallback never routes verbs for method
+  bodies the way `emitSpine` does for clauses). The walk is therefore spelled as flat guarded
+  clauses; giving method bodies the spine+fragment split is the residual that restores
+  `compile_source_to_image` as a `def`.
+- **Member `def`s are unreachable outside agent scope by design.** `methods = nullptr` in the
+  skill/behavior walks is pinned by `VagentLineageTest.MemberDefCallRefusesOutsideAgentScope`;
+  behavior-internal flat calls need either a `B.m`-qualified callsite form or an explicit
+  internal-dispatch decision — a working per-behavior `methods` table was prototyped and reverted
+  when it violated the pinned skill invariant.
+- **Cross-module dispatch does not exist.** `import std:compiler:*` are capability gates only;
+  `spawn`/`construct` resolve same-program globals. `StageRequest`/`StageCompleted` is the honest
+  contract until inter-module def dispatch (or capacity-mediated calls) lands.
+
 ### 6.3 Sub-Phase 5.3: Runtime & Decision Modules Migration
 
 Migrate runtime and BDI arbitration modules to harmonized syntax:

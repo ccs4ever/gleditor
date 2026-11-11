@@ -5,6 +5,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <fstream>
+#include <sstream>
+
 #include "../../apps/common/xanadu/vagent/compiler.hpp"
 #include "../../apps/common/xanadu/vagent/decls.hpp"
 #include "../../apps/common/xanadu/vagent/executor.hpp"
@@ -4348,6 +4351,78 @@ TEST(VagentExecutorTest, StdMetaGraftAndLearnWhereExecuteInTurn) {
                         .payloadCell = term});
 
   ASSERT_TRUE(exec(h.execution(), h.ctx));
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  auto &arena = h.ctx.arena;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/compiler.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str() +
+                             "agent Host { behavior StagedCompiler }\n");
+  ASSERT_TRUE(image);
+
+  // A delivered CompileRequested carries `text` by name on the
+  // payload's +d.step rank — the mounted clause binds it and walks
+  // all eight stages in-turn.
+  const auto term  = arena.makeCell("CompileRequested");
+  const auto field = arena.makeCell("agent A {}");
+  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
+                                   DimVector::POS,
+                                   arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = image->agentCell,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term});
+  ASSERT_TRUE(exec(h.execution(), h.ctx));
+
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  // Eight StageRequest dispatches plus one CompileCompleted — the
+  // mounted clause walked every stage in-turn.
+  EXPECT_EQ(outbox.size(), 9u);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  auto &arena = h.ctx.arena;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/compiler.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str() +
+                             "agent Host { behavior StagedCompiler }\n");
+  ASSERT_TRUE(image);
+
+  const auto term  = arena.makeCell("CompileRequested");
+  const auto field = arena.makeCell("");
+  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
+                                   DimVector::POS,
+                                   arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = image->agentCell,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term});
+  ASSERT_TRUE(exec(h.execution(), h.ctx));
+
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  // One CompileRefused at the lex stage — no StageRequests at all.
+  EXPECT_EQ(outbox.size(), 1u);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

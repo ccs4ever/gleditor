@@ -2233,4 +2233,19 @@ TEST(VagentCheckerTest, MultiArmPlansAndPatternScoping) {
       DiagnosticCode::InvalidPosition);
 }
 
+TEST(VagentCheckerTest, StdlibCompilerModulesCheckClean) {
+  const std::vector<std::string> stdlibFiles = {
+      "apps/common/xanadu/vagent/stdlib/compiler.vagent",
+  };
+
+  for (const auto &path : stdlibFiles) {
+    SCOPED_TRACE(path);
+    std::ifstream input(path);
+    ASSERT_TRUE(input.is_open()) << "Missing file: " << path;
+    const std::string source{std::istreambuf_iterator<char>(input), {}};
+    const auto errors = diagnostics(source);
+    EXPECT_TRUE(errors.empty()) << describe(errors);
+  }
+}
+
 } // namespace
