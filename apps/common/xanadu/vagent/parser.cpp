@@ -40,19 +40,38 @@ struct Operator {
   bool nonAssociative{false};
 };
 
+// §8.4's 13-level hierarchy, pinned verbatim (lower number binds looser):
+//   1  assignment `:=`/`<-`            right-associative
+//   2  infix string scan `?`           non-associative
+//   3  alternation `|`                 choice points
+//   4  goal conjunction `&`
+//   5  null coalescing `??`
+//   6  logical disjunction `or`
+//   7  logical conjunction `and`
+//   8  equality & comparison           non-associative
+//   9  range `..`/`to … by`            non-associative
+//   10 additive `+`/`-`/`++`
+//   11 multiplicative `*`/`/`/`%`
+//   12 unary `-`/`not`/`!`/`*`         (postfix `?`/`!` live in postfix())
+//   13 primary/call/index/field/`?.`
+// `not` is the one justified deviation from the table's level-12 listing:
+// the operational grammar's `NotExpr ::= 'not' NotExpr | Cmp` binds `not`
+// looser than comparisons but tighter than `and`/`or`/`|` — kept so
+// `not x == 2 | 3` stays `(not (x == 2)) | 3` (operand minimum 8 in
+// prefix()).
 std::optional<Operator> binaryOperator(const Token &token) {
   switch (token.kind) {
-  case TokenKind::Ampersand:
-    return Operator{1};
   case TokenKind::Assign:
   case TokenKind::RevAssign:
-    return Operator{2, true};
+    return Operator{1, true};
   case TokenKind::Scan:
   case TokenKind::Question:
-    return Operator{3, false, true};
-  case TokenKind::DoubleQuestion:
-    return Operator{5};
+    return Operator{2, false, true};
   case TokenKind::Alternation:
+    return Operator{3};
+  case TokenKind::Ampersand:
+    return Operator{4};
+  case TokenKind::DoubleQuestion:
     return Operator{5};
   case TokenKind::Equal:
   case TokenKind::NotEqual:
@@ -60,20 +79,25 @@ std::optional<Operator> binaryOperator(const Token &token) {
   case TokenKind::LessEqual:
   case TokenKind::Greater:
   case TokenKind::GreaterEqual:
-    return Operator{7, false, true};
+    return Operator{8, false, true};
+  case TokenKind::DotDot:
+    return Operator{9, false, true};
   case TokenKind::Concat:
-    return Operator{8};
   case TokenKind::Plus:
   case TokenKind::Minus:
-    return Operator{9};
+    return Operator{10};
   case TokenKind::Star:
   case TokenKind::Slash:
   case TokenKind::Percent:
-    return Operator{10};
+    return Operator{11};
+  case TokenKind::Keyword:
+    if (token.text == "or") return Operator{6};
+    if (token.text == "and") return Operator{7};
+    break;
   default:
     break;
   }
-  if (token.text == "to") return Operator{4, false, true};
+  if (token.text == "to") return Operator{9, false, true};
   return std::nullopt;
 }
 
@@ -243,6 +267,7 @@ bool Parser::startsContinuation(std::size_t position) const {
   case TokenKind::Greater:
   case TokenKind::GreaterEqual:
   case TokenKind::Dot:
+  case TokenKind::DotDot:
   case TokenKind::QuestionDot:
   case TokenKind::DoubleQuestion:
   case TokenKind::Scan:
@@ -252,7 +277,8 @@ bool Parser::startsContinuation(std::size_t position) const {
     break;
   }
   return token.text == "to" || token.text == "by" || token.text == "then" ||
-         token.text == "else" || token.text == "do";
+         token.text == "else" || token.text == "do" || token.text == "and" ||
+         token.text == "or";
 }
 
 void Parser::expressionLayout() {
@@ -436,13 +462,24 @@ std::vector<std::string> Parser::identifierList() {
 
 Type Parser::type() {
   Depth depth(*this);
+  // Postfix '?'/'??' are expression unwraps and the scan operator, never
+  // type suffixes: an optional type spells Opt<T> (harmonization §5.1),
+  // so `Int?` is a parse error rather than a silent Opt<Int>. The check
+  // runs at every return so `[T]?`, `()?` and `Name<...>?` all refuse.
+  const auto rejectQuestionSuffix = [&] {
+    layout();
+    if (at(TokenKind::Question) || at(TokenKind::DoubleQuestion))
+      fail("postfix '?' is not a type suffix; optional types spell Opt<T>");
+  };
   if (accept(TokenKind::OpenBracket)) {
     Type result{"List", {type()}};
     expect(TokenKind::CloseBracket, "']' after a list type");
+    rejectQuestionSuffix();
     return result;
   }
   if (accept(TokenKind::OpenParen)) {
     expect(TokenKind::CloseParen, "')' in the unit type");
+    rejectQuestionSuffix();
     return Type{"()", {}};
   }
   std::string name;
@@ -457,6 +494,7 @@ Type Parser::type() {
     while (accept(TokenKind::Comma)) result.arguments.push_back(type());
     expect(TokenKind::Greater, "'>' after type arguments");
   }
+  rejectQuestionSuffix();
   return result;
 }
 
@@ -577,6 +615,11 @@ Decl Parser::handler(Context context) {
     }
   }
   if (acceptWord("where")) {
+    // 'on Event where G' takes headerExpression() — record literals stay
+    // disabled, matching the single-arm plan guard; the '[G]' bracket
+    // guard below and the multi-arm plan/match 'where' guards take
+    // expression() instead, so the same keyword admits record literals
+    // only in those contexts.
     result.guard = headerExpression();
   } else if (accept(TokenKind::OpenBracket)) {
     Mode newlines(significantNewlines_, false);
@@ -653,13 +696,49 @@ Decl Parser::plan() {
   result.loc  = take().loc;
   result.name = identifier().text;
   expectWord("for");
-  result.target = identifier().text;
+  const auto goalName = identifier();
+  result.target       = goalName.text;
+  // GoalPattern ::= Ident [ '(' [ TermPattern { ',' TermPattern } ] ')' ]
+  // (design/vagent-metacircular-missing-features.md §plan grammar): the
+  // structural form — a CtorPattern whose children are the term patterns
+  // (`?x`, `Some(?y)`, `_`, literals) — rides in goalPattern. `target`
+  // keeps the goal name and `planBindings` the landed checker-facing
+  // spelling: it is populated exactly when the parenthesized arguments
+  // are all plain variable patterns (the legacy `G(a, b)` and new
+  // `G(?a, ?b)` spellings coincide there), and left absent otherwise so
+  // the checker falls back to goal-parameter names — matching the
+  // unbound-parameter-visibility rule.
+  auto goalPattern = make(ExprKind::CtorPattern, goalName.loc, goalName.text);
   if (accept(TokenKind::OpenParen)) {
+    Mode newlines(significantNewlines_, false);
     result.planBindings = std::vector<std::string>{};
-    if (!at(TokenKind::CloseParen)) *result.planBindings = identifierList();
-    expect(TokenKind::CloseParen, "')' after plan parameter names");
+    std::vector<std::string> names;
+    bool uniformVariables = true;
+    if (!accept(TokenKind::CloseParen)) {
+      for (;;) {
+        auto argument = pattern();
+        if (argument->kind == ExprKind::LogicVariable)
+          names.push_back(argument->text);
+        else
+          uniformVariables = false;
+        goalPattern->children.push_back(std::move(argument));
+        if (!accept(TokenKind::Comma)) break;
+        if (accept(TokenKind::CloseParen)) break;
+      }
+      expect(TokenKind::CloseParen, "')' after plan goal pattern");
+    }
+    if (uniformVariables)
+      *result.planBindings = std::move(names);
+    else
+      result.planBindings.reset();
   }
+  result.goalPattern = finish(std::move(goalPattern));
   if (acceptWord("where")) {
+    // Single-arm plan guard: headerExpression() — record literals stay
+    // disabled here (and in handler guards), unlike the multi-arm plan
+    // and match-arm guards below which take expression(). The `where`
+    // keyword therefore admits different record-literal behavior per
+    // context; that is the landed grammar, kept deliberately.
     result.guard = headerExpression();
     result.body  = block();
     return result;
@@ -680,6 +759,12 @@ Decl Parser::plan() {
     }
   }
   if (isMultiArm) {
+    // MultiArmPlan ::= '{' [ PlanArm { (',' | Newline) PlanArm } [','] ] '}'
+    // (design/vagent-metacircular-missing-features.md §multi-arm plan
+    // EBNF): arms separate on commas and newlines only — a ';' between
+    // arms is not grammar and is not skipped here.
+    // PlanArm ::= [ 'case' TermPattern [ 'where' Expression ] |
+    //              'where' Expression | 'default' ] '=>' Expression
     Mode newlines(significantNewlines_, false);
     while (!accept(TokenKind::CloseBrace) && !at(TokenKind::EndOfFile)) {
       while (at(TokenKind::Newline)) take();
@@ -690,8 +775,7 @@ Decl Parser::plan() {
         expect(TokenKind::FatArrow, "'=>' after 'default'");
         arm.body = at(TokenKind::OpenBrace) ? block() : expression();
         result.planArms.push_back(std::move(arm));
-        while (at(TokenKind::Newline) || at(TokenKind::Comma) ||
-               at(TokenKind::Semicolon)) {
+        while (at(TokenKind::Newline) || at(TokenKind::Comma)) {
           take();
         }
         if (!at(TokenKind::CloseBrace)) {
@@ -702,6 +786,8 @@ Decl Parser::plan() {
       if (accept(TokenKind::KwCase) || acceptWord("case")) {
         arm.pattern = pattern();
         if (acceptWord("where")) {
+          // Multi-arm plan guards take expression() — record literals
+          // stay enabled, unlike the single-arm headerExpression() guard.
           arm.guard = expression();
         }
         expect(TokenKind::FatArrow, "'=>' after plan arm pattern");
@@ -715,8 +801,7 @@ Decl Parser::plan() {
       } else {
         fail("expected 'case', 'where', or 'default' in plan arm");
       }
-      while (at(TokenKind::Comma) || at(TokenKind::Semicolon) ||
-             at(TokenKind::Newline)) {
+      while (at(TokenKind::Comma) || at(TokenKind::Newline)) {
         take();
       }
     }
@@ -1092,7 +1177,9 @@ ExprPtr Parser::expression(int minimum) {
     ExprPtr result;
     if (token.kind == TokenKind::DoubleQuestion) {
       result = make(ExprKind::Coalesce, left->loc);
-    } else if (token.text == "to") {
+    } else if (token.text == "to" || token.kind == TokenKind::DotDot) {
+      // `to … by` and `..` share the level-9 Range node; '..' is also the
+      // slice operator — an Index whose index child is a Range.
       result = make(ExprKind::Range, left->loc, token.text);
     } else {
       result = make(ExprKind::Binary, left->loc, token.text);
@@ -1100,8 +1187,11 @@ ExprPtr Parser::expression(int minimum) {
     result->children.push_back(std::move(left));
     result->children.push_back(
         expression(op->precedence + (op->rightAssociative ? 0 : 1)));
+    // The `by` step is an arithmetic operand — additive level (10) keeps
+    // `1 to 10 by 2 + 1` spelling `2 + 1` while comparisons and looser
+    // forms cannot appear as a step.
     if (token.text == "to" && acceptWord("by"))
-      result->children.push_back(expression(5));
+      result->children.push_back(expression(10));
     if (op->nonAssociative) {
       expressionLayout();
       const auto next = binaryOperator(peek());
@@ -1121,7 +1211,10 @@ ExprPtr Parser::prefix() {
       at(TokenKind::Star)) {
     take();
     auto result = make(ExprKind::Unary, token.loc, token.text);
-    result->children.push_back(expression(token.text == "not" ? 6 : 11));
+    // Unary operands bind at level 12 — tighter than every binary operator
+    // — so `-x * y` is `(-x) * y` and `!x & y` is `(!x) & y`. `not` alone
+    // keeps its landed `NotExpr` binding (see binaryOperator's comment).
+    result->children.push_back(expression(token.text == "not" ? 8 : 12));
     return finish(std::move(result));
   }
   return postfix(primary());
@@ -1162,9 +1255,25 @@ ExprPtr Parser::postfix(ExprPtr base, TokenKind *lastSuffix) {
       safenav->children.push_back(std::move(base));
       base = finish(std::move(safenav));
       last = TokenKind::QuestionDot;
-    } else if (at(TokenKind::Question) && !startsOperand(peek(1))) {
+    } else if (at(TokenKind::Bang)) {
+      // Postfix hard unwrap `expr!` — assertive: `none!` raises
+      // ContractViolation. Distinct from prefix `!expr` (Unary "!",
+      // Tier-3 generation), which never reaches this branch.
       take();
-      auto unwrap = make(ExprKind::Unary, base->loc, "?");
+      auto unwrap = make(ExprKind::HardUnwrap, base->loc, "!");
+      unwrap->children.push_back(std::move(base));
+      base = finish(std::move(unwrap));
+      last = TokenKind::Bang;
+    } else if (at(TokenKind::Question) && !startsOperand(peek(1))) {
+      // Postfix soft unwrap `expr?` — goal-directed: `none?` emits #Fail
+      // and backtracks. The lookahead is the scan/unwrap disambiguation
+      // (harmonization §4.1): a `?` followed by an operand-starting token
+      // is the level-2 infix scan `s ? e`, handled by binaryOperator —
+      // so `opt? - 1` parses as the scan `opt ? (-1)`, not unwrap-then-
+      // subtract; `(opt?) - 1` is the unwrap spelling. A `?` followed by
+      // a separator, delimiter, operator or newline is the unwrap.
+      take();
+      auto unwrap = make(ExprKind::SoftUnwrap, base->loc, "?");
       unwrap->children.push_back(std::move(base));
       base = finish(std::move(unwrap));
       last = TokenKind::Question;
@@ -1366,7 +1475,12 @@ ExprPtr Parser::primary() {
       }
       expressionLayout();
       expect(TokenKind::FatArrow, "'=>' after match pattern");
-      arm->children.push_back(block());
+      // MatchArm ::= TermPattern [ 'where' Expression ] '=>' Expression —
+      // the arm body is a bare expression unless it opens with '{', which
+      // stays the block form (a leading '{' is unambiguous: an expression
+      // block and the arm block produce the same ExprKind::Block).
+      arm->children.push_back(at(TokenKind::OpenBrace) ? block()
+                                                       : expression());
       result->children.push_back(finish(std::move(arm)));
       separators();
     }
@@ -1441,8 +1555,20 @@ ExprPtr Parser::primary() {
       result->children.push_back(expression());
       return finish(std::move(result));
     }
-    auto result     = make(ExprKind::For, token.loc);
-    result->binding = identifier().text;
+    auto result = make(ExprKind::For, token.loc);
+    if (accept(TokenKind::OpenParen)) {
+      // for (k, v) in collection — destructuring binds exactly two names;
+      // the checker reads Expr::names (size 2 = key/value for maps,
+      // element positions otherwise). A single-name loop keeps the
+      // landed `binding` field instead.
+      Mode newlines(significantNewlines_, false);
+      result->names = identifierList();
+      expect(TokenKind::CloseParen, "')' after 'for' destructuring names");
+      if (result->names.size() != 2)
+        fail("'for' destructuring binds exactly two names");
+    } else {
+      result->binding = identifier().text;
+    }
     expectWord("in");
     result->children.push_back(expression());
     expressionLayout();
@@ -1496,7 +1622,7 @@ ExprPtr Parser::primary() {
     // form is written parenthesized: static (60 * 1000) folds the product
     // while static 60 * 1000 folds 60 and multiplies the result (§5.5).
     auto result = make(ExprKind::Static, staged.loc);
-    result->children.push_back(expression(11));
+    result->children.push_back(expression(12));
     return finish(std::move(result));
   }
   if (token.kind == TokenKind::Keyword && token.text != "self") {

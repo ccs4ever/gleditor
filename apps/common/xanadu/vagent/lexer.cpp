@@ -311,6 +311,12 @@ std::expected<Token, Diagnostic> Lexer::punctuation() {
       advance();
       return token(TokenKind::Ellipsis, start);
     }
+    // '..' is the closed-interval operator (ranges and slices); '...' stays
+    // the spread token, so the three-dot form is matched first.
+    if (peek() == '.') {
+      advance();
+      return token(TokenKind::DotDot, start);
+    }
     return token(TokenKind::Dot, start);
   case ':':
     return pair('=', TokenKind::Assign, TokenKind::Colon);

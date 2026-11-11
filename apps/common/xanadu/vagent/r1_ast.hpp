@@ -51,6 +51,8 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "pattern.ctor",
     "lit.microversion",
     "plan.arm",
+    "unwrap.soft",
+    "unwrap.hard",
 };
 
 /// Files the canonical R1 AST kind strings on `programRoot +d.ast.kinds`.

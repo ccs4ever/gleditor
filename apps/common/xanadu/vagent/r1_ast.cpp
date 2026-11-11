@@ -255,6 +255,12 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   case ExprKind::MicroVersionLiteral:
     kindTag = "lit.microversion";
     break;
+  case ExprKind::SoftUnwrap:
+    kindTag = "unwrap.soft";
+    break;
+  case ExprKind::HardUnwrap:
+    kindTag = "unwrap.hard";
+    break;
   default:
     return std::unexpected(
         std::format("marshalAstToR1: unsupported ExprKind {}",
@@ -300,6 +306,18 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
         zigzag::expectWritten(
             arena.link(*r, core.dims().values, Posward, *recRes));
       }
+    }
+  }
+
+  // Expr::names carries record/record-pattern field names and the
+  // destructuring `for (k, v)` loop variables — parallel to no child, so
+  // each name rides its own indexed vars record ("name.0", "name.1", …);
+  // varsRecord keys are unique per owner, hence the index suffix.
+  for (std::size_t i = 0; i < expr.names.size(); ++i) {
+    if (const auto r =
+            varsRecord(arena, core, node, "name." + std::to_string(i), true)) {
+      zigzag::expectWritten(arena.link(*r, core.dims().values, Posward,
+                                       arena.makeCell(expr.names[i])));
     }
   }
 
@@ -448,6 +466,10 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::CtorPattern;
   } else if (kindTag == "lit.microversion") {
     kind = ExprKind::MicroVersionLiteral;
+  } else if (kindTag == "unwrap.soft") {
+    kind = ExprKind::SoftUnwrap;
+  } else if (kindTag == "unwrap.hard") {
+    kind = ExprKind::HardUnwrap;
   } else {
     return std::unexpected(std::format(
         "unmarshalR1ToAst: unrecognized R1 AST kind tag '{}'", kindTag));
@@ -497,6 +519,12 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
         if (auto recRes = unmarshalR1ToAst(arena, core, *v)) {
           expr->recovery = std::move(*recRes);
         }
+      }
+    } else if (k.starts_with("name.")) {
+      // Indexed "name.N" records marshal Expr::names in rank order —
+      // record fields and `for (k, v)` destructuring variables.
+      if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
+        expr->names.push_back(arena.textOf(*v));
       }
     }
   }
@@ -555,6 +583,18 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
       zigzag::expectWritten(arena.link(
           *r, core.dims().values, Posward,
           arena.makeScalarCell(static_cast<std::int64_t>(decl.loc.line))));
+    }
+  }
+
+  // The plan's structural GoalPattern rides a vars record like an
+  // expression's guard/recovery — it is a CtorPattern AST cell, not a
+  // decl child, so the grab/step chain stays params→members→arms→body.
+  if (decl.goalPattern) {
+    if (const auto r = varsRecord(arena, core, node, "goalPattern", true)) {
+      if (auto gRes = marshalAstToR1(arena, core, *decl.goalPattern)) {
+        zigzag::expectWritten(
+            arena.link(*r, core.dims().values, Posward, *gRes));
+      }
     }
   }
 
@@ -683,6 +723,17 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
   }
   if (const auto v = arena.linked(root, core.dims().values, Posward)) {
     decl.result = parseTypeString(arena.textOf(*v));
+  }
+
+  // The plan header's structural GoalPattern is a vars record — the same
+  // slot marshalDeclToR1 writes it to.
+  for (const auto rec : zigzag::rankAfter(arena, root, core.dims().vars)) {
+    if (arena.textOf(rec) != "goalPattern") continue;
+    if (const auto gv = arena.linked(rec, core.dims().values, Posward)) {
+      if (auto g = unmarshalR1ToAst(arena, core, *gv)) {
+        decl.goalPattern = std::move(*g);
+      }
+    }
   }
 
   if (const auto firstChild = arena.linked(root, core.dims().grab, Posward)) {

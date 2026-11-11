@@ -32,6 +32,7 @@ enum class TokenKind : std::uint8_t {
   Semicolon,
   Colon,
   Dot,
+  DotDot,
   Assign,
   RevAssign,
   Alternation,

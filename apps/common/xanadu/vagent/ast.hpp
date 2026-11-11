@@ -101,6 +101,13 @@ enum class ExprKind : std::uint8_t {
   WildcardPattern,
   CtorPattern,
   MicroVersionLiteral,
+  // Postfix unwraps (§8.4 level 12 / harmonization §3.2): `expr?` is the
+  // goal-directed soft unwrap (none emits #Fail/backtrack) and `expr!` the
+  // assertive hard unwrap (none raises ContractViolation). They are
+  // deliberately distinct from prefix `ExprKind::Unary "!"`, whose checker
+  // semantics are Tier-3 generation — `!x` and `x!` must not collide.
+  SoftUnwrap,
+  HardUnwrap,
 };
 
 struct Expr;
@@ -234,6 +241,13 @@ struct Decl {
   std::optional<std::string> target;
   std::optional<GoalKind> goalKind;
   std::optional<std::vector<std::string>> planBindings;
+  // The plan header's full GoalPattern — a CtorPattern node named for the
+  // target goal whose children are the TermPattern arguments
+  // (`plan P for G(?x, Some(?y), _)`). Always present on Plan decls; its
+  // arity-zero form covers both bare `G` and explicit `G()` — the
+  // present-vs-absent `planBindings` list carries that distinction for the
+  // landed checker, which reads only planBindings/target.
+  ExprPtr goalPattern;
   std::vector<Contract> contracts;
   std::vector<GoalClause> goalClauses;
   std::vector<PlanArm> planArms;
