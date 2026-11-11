@@ -628,6 +628,24 @@ private:
              comparison(expression.text));
   }
 
+  // Whether a record-field sub-pattern stays testable on #FIND's
+  // rendered output: scalars, `none`, variables and `Some(p)` of those
+  // are; a nested record — bare or inside `Some` — is not, because the
+  // field member's rendered content is its head-name text, not a cell
+  // ref a record pattern could walk. Other ctor forms return true so
+  // preflightPattern still reports their own refusal.
+  static bool fieldPatternSafe(const Expr &pattern) {
+    switch (pattern.kind) {
+    case ExprKind::RecordPattern:
+      return false;
+    case ExprKind::CtorPattern:
+      return pattern.children.empty() ||
+             fieldPatternSafe(*pattern.children.front());
+    default:
+      return true;
+    }
+  }
+
   // Recursive pattern preflight for `match` arms (Track 4A): literals
   // compare against the subject scalar, `?v` binds a local for the arm
   // body, `Some(p)` recurses into the Opt payload type, and `S{f: p}`
@@ -688,17 +706,29 @@ private:
       preflightPattern(*pattern.children[0], elem, elemRich, depth + 1);
       return;
     }
-    case ExprKind::RecordPattern:
+    case ExprKind::RecordPattern: {
       if (subject != Scalar::Cell && subject != Scalar::Any &&
           subject != Scalar::Bottom && subject != Scalar::Opt)
         refuse(pattern, DiagnosticCode::TypeMismatch,
                "record pattern requires a record subject");
       for (std::size_t i = 0; i < pattern.names.size(); ++i)
         if (i < pattern.children.size() && pattern.children[i] &&
-            pattern.children[i]->kind != ExprKind::WildcardPattern)
+            pattern.children[i]->kind != ExprKind::WildcardPattern) {
+          // #FIND yields the member's *rendered* content: a compound
+          // field member renders as its head-name text, not a cell ref
+          // the nested pattern could walk — the same boundary that
+          // keeps `term.inner.field` chains from lowering. Field
+          // sub-patterns must therefore stay scalar-testable; a nested
+          // record (or Some of one) would silently bind `false`.
+          if (!fieldPatternSafe(*pattern.children[i]))
+            refuse(*pattern.children[i], DiagnosticCode::InvalidDeclaration,
+                   "nested record patterns await cell-ref field "
+                   "extraction — #FIND renders member content");
           preflightPattern(*pattern.children[i], Scalar::Any, std::nullopt,
                            depth + 1);
+        }
       return;
+    }
     default:
       refuse(pattern, DiagnosticCode::InvalidDeclaration,
              "match lowering supports literal, wildcard, variable, 'none', "

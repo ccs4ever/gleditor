@@ -966,7 +966,13 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    `#OPT_IS_SOME`; the payload IS the subject cell), `S{f: p}` record destructuring (per-field
    `#FIND` + recursive sub-pattern tests), and `MicroVersionLiteral` patterns (canonical `"@…"` cell
    `Eq`). Record-field bindings type as `Scalar::Any` — the compiler holds no record-declaration
-   metadata, so downstream scalar checks refuse rather than miscompile.
+   metadata, so downstream scalar checks refuse rather than miscompile. **Nested record patterns
+   refuse honestly**: `#FIND` yields the member's *rendered* content — a compound field member
+   renders as its head-name text, not a cell ref a nested pattern could walk (the same boundary
+   that keeps `term.inner.field` chains from lowering) — so `fieldPatternSafe` admits only
+   scalar-testable field sub-patterns (literals, `?v`, wildcard, `none`, `Some` of those) and a
+   nested `S{…}`/`Some(S{…})` in field position is a named refusal rather than a silent `false`
+   binding.
    `let Pattern := Expr else Block` landed on the same machinery — pattern variables bind into the
    enclosing block scope, the else-block runs on match failure (the checker requires it to diverge
    for refutable patterns; statement failure surfaces as `produced=false` + Halt through the
