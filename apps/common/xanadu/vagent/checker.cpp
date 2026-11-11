@@ -99,6 +99,14 @@ bool literalExpressible(const Type &type) {
   return type.name == "Int" || type.name == "Float" || type.name == "Str" ||
          type.name == "Bool" || type.name == "()";
 }
+// Track 1C item 5's canonical map domains, enforced at both formation
+// sites (validateType's Map arm and literal inference). K is the ordered
+// scalar set: Cell is the one surface cell-reference type — CellRef stays
+// a C++-internal name and MicroVersion orders lexicographically at the VM
+// boundary, inverting OSMIC names, so neither may key a map.
+bool mapKeyType(std::string_view name) noexcept {
+  return name == "Str" || name == "Int" || name == "Bool" || name == "Cell";
+}
 bool sameDeadline(const Expr *left, const Expr *right) {
   if (!left || !right) return left == right;
   if (left->kind != ExprKind::Duration || right->kind != ExprKind::Duration)
@@ -284,7 +292,17 @@ private:
   bool subtype(std::string_view actual, std::string_view expected) const;
   bool compatible(const Type &actual, const Type &expected) const;
   void expectType(const Type &actual, const Type &expected, SourceLocation loc);
-  void validateType(const Type &type, SourceLocation loc);
+  void validateType(const Type &type, SourceLocation loc,
+                    bool signatureResult = false);
+  // P39's deferred map-value categories, shared by validateType's Map arm
+  // and literal inference. Returns the category a diagnostic names,
+  // empty when the type is admitted; a member so the builtin-vs-user
+  // Event distinction can consult global().
+  std::string_view deferredMapValueCategory(std::string_view name) const;
+  // True when `name` can head a qualified call — an import's alias or
+  // module path, a capacity name, or a builtin pseudo-capacity — the
+  // qualifier-keyed signature tables' namespace, never a value binding.
+  bool qualifiedCallBase(std::string_view name) const;
   Environment environment(const Decl *owner) const;
   Environment copyEnvironment(const Environment &env, SourceLocation loc) const;
   void parameters(const Decl &declaration);
@@ -730,6 +748,14 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
       isOptType(expected.name) && expected.arguments.size() == 1) {
     return compatible(actual.arguments.front(), expected.arguments.front());
   }
+  // §10.4's CellValue is the surface spelling of the scalar union
+  // {Str, Int, Float, Bool}: a member type fits the union slot, the union
+  // itself never fits a member slot (it falls through to the name check).
+  if (expected.name == "CellValue") {
+    return actual.name == "Str" || actual.name == "Int" ||
+           actual.name == "Float" || actual.name == "Bool" ||
+           actual.name == "CellValue";
+  }
   // Bare Code is the §6.1 parameterized wildcard: it accepts a fragment of
   // any result type, while Code<T> stays invariant in T (§5.2 — a
   // Code<Int> never fits a Str slot or a Code<Str>).
@@ -750,17 +776,52 @@ void Checker::expectType(const Type &actual, const Type &expected,
            "expected " + typeName(expected) + ", got " + typeName(actual), loc);
   }
 }
-void Checker::validateType(const Type &type, SourceLocation loc) {
+bool Checker::qualifiedCallBase(std::string_view name) const {
+  for (const auto &imported : program_.imports)
+    if (imported.path == name || (imported.alias && *imported.alias == name))
+      return true;
+  // The builtin pseudo-capacities carry no decl; user capacities do.
+  // Either way the name heads function()'s qualifier tables — and can
+  // never be a value binding, which the language keeps snake_case.
+  if (name == "Clock" || name == "Schedules" || name == "Logging" ||
+      name == "Accepts")
+    return true;
+  const auto *decl = global(name);
+  return decl && decl->kind == DeclKind::Capacity;
+}
+std::string_view
+Checker::deferredMapValueCategory(std::string_view name) const {
+  // Agent-runtime handles are mechanically cell-index storable but
+  // semantically deferred pending a residency review, and Result is
+  // return-type-only. A user declaration under one of these names
+  // shadows the builtin category — the same resolution validateType's
+  // `user` arm applies — and stays admitted like any other record.
+  const auto *decl = global(name);
+  const bool user =
+      decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
+  if (user) return {};
+  if (name == "Result") return "return-type-only Result";
+  if (name == "Agent" || name == "Space" || name == "Intention" ||
+      name == "Timer" || name == "Event")
+    return "agent-runtime handle";
+  return {};
+}
+void Checker::validateType(const Type &type, SourceLocation loc,
+                           bool signatureResult) {
   static const std::set<std::string_view> scalars{
-      "Int",      "Float", "Str",   "Bool",  "()",
-      "Duration", "Time",  "Agent", "Space", "Intention",
-      "Timer",    "Event", "Cell",  "Code",  "MicroVersion"};
+      "Int",  "Float", "Str",          "Bool",      "()",         "Duration",
+      "Time", "Agent", "Space",        "Intention", "Timer",      "Event",
+      "Cell", "Code",  "MicroVersion", "CellValue", "ZigzagError"};
   const auto *decl = global(type.name);
   const bool user =
       decl && (decl->kind == DeclKind::Record || decl->kind == DeclKind::Event);
-  std::size_t arity = type.name == "List" || isOptType(type.name) ? 1U
-                      : type.name == "Map"                        ? 2U
-                                                                  : 0U;
+  // A user declaration shadows the builtin Result generic the way it
+  // shadows Event in deferredMapValueCategory — `record Result` stays an
+  // ordinary value type rather than inheriting the 2-argument arity.
+  const bool builtinResult = type.name == "Result" && !user;
+  std::size_t arity        = type.name == "List" || isOptType(type.name) ? 1U
+                             : type.name == "Map" || builtinResult       ? 2U
+                                                                         : 0U;
   // §5.2's arity chain: Code maps to 0-or-1 — Code<T> the typed fragment,
   // bare Code the §6.1 wildcard.
   const bool codeArity = type.name == "Code" && type.arguments.size() <= 1;
@@ -769,6 +830,26 @@ void Checker::validateType(const Type &type, SourceLocation loc) {
   require(codeArity || type.arguments.size() == arity,
           DiagnosticCode::TypeMismatch,
           "wrong number of type arguments for '" + type.name + "'", loc);
+  // Track 4C item 6: Result<T, E> is admitted for signature returns only —
+  // every other position (parameters, fields, lets, fragment params, and
+  // any nested occurrence) is the deferred value-position use Track 1C
+  // item 5 reserves.
+  require(!builtinResult || signatureResult, DiagnosticCode::TypeMismatch,
+          "'Result<T, E>' is admitted only as a signature result type", loc);
+  if (type.name == "Map" && type.arguments.size() == 2) {
+    const auto &key = type.arguments.front();
+    require(mapKeyType(key.name), DiagnosticCode::TypeMismatch,
+            "map key type must be Str, Int, Bool or Cell, got " + typeName(key),
+            loc);
+    const auto &value = type.arguments.back();
+    if (const auto category = deferredMapValueCategory(value.name);
+        !category.empty()) {
+      report(DiagnosticCode::TypeMismatch,
+             "map value type '" + typeName(value) + "' is deferred (" +
+                 std::string(category) + ")",
+             loc);
+    }
+  }
   for (const auto &argument : type.arguments) validateType(argument, loc);
 }
 
@@ -1079,6 +1160,37 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "to_str") return builtin({named("MicroVersion")}, named("Str"));
     if (name == "parse")
       return builtin({named("Str")}, optional(named("MicroVersion")));
+  }
+  // §10.4's ZigZag surface is qualifier-keyed only: nothing here answers
+  // an unqualified name, so std:meta's own `make_cell` keeps its
+  // resolution and a program without the import rejects the call
+  // outright. Purity follows the verb: text_of is the one read; the rest
+  // allocate, mint, mutate or commit.
+  bool zigzagCallable = false;
+  for (const auto &imported : program_.imports) {
+    resolutionWork(imported.loc, 1 + imported.symbols.size());
+    if (imported.path != "std:zigzag") continue;
+    const bool selected =
+        imported.symbols.empty() ||
+        std::ranges::find(imported.symbols, name) != imported.symbols.end();
+    const bool qualified =
+        qualifier && *qualifier == imported.alias.value_or("std:zigzag");
+    zigzagCallable = zigzagCallable || (selected && qualified);
+  }
+  if (zigzagCallable) {
+    if (name == "make_cell")
+      return builtin({named("Str")}, named("Cell"), false);
+    if (name == "text_of") return builtin({named("Cell")}, named("Str"));
+    if (name == "set_text")
+      return builtin({named("Cell"), named("Str")}, unit, false);
+    if (name == "set_value")
+      return builtin({named("Cell"), named("CellValue")}, unit, false);
+    if (name == "resolve_dim")
+      return builtin({named("Str")}, named("Cell"), false);
+    if (name == "promote")
+      return builtin(
+          {named("Cell"), optional(named("Int"))},
+          Type{"Result", {named("MicroVersion"), named("ZigzagError")}}, false);
   }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.
@@ -1426,7 +1538,14 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
   const auto *calleeExpr = expression.children.front().get();
   if (calleeExpr && calleeExpr->kind == ExprKind::Field &&
       !calleeExpr->children.empty()) {
-    auto baseType = infer(*calleeExpr->children.front(), env, operand(context));
+    // A call qualifier names no value — the qualifier-keyed signature
+    // tables own it. Reading it as an expression would mint a spurious
+    // 'unknown name' before function() ever runs.
+    const auto &baseExpr     = *calleeExpr->children.front();
+    const bool qualifiedBase = baseExpr.kind == ExprKind::Identifier &&
+                               qualifiedCallBase(baseExpr.text);
+    auto baseType =
+        qualifiedBase ? unknown : infer(baseExpr, env, operand(context));
     if (baseType.name == "Map" && baseType.arguments.size() == 2) {
       if (calleeExpr->text == "get") {
         require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
@@ -2517,14 +2636,19 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
         expectType(v, valType, expression.children[i + 1]->loc);
     }
     if (keyType != any && keyType != unknown) {
-      const bool allowed =
-          keyType.name == "Str" || keyType.name == "Int" ||
-          keyType.name == "Cell" || keyType.name == "CellRef" ||
-          keyType.name == "MicroVersion" || keyType.name == "Bool";
-      require(allowed, DiagnosticCode::TypeMismatch,
-              "map key type must be a primitive scalar or Cell, got " +
+      require(mapKeyType(keyType.name), DiagnosticCode::TypeMismatch,
+              "map key type must be Str, Int, Bool or Cell, got " +
                   typeName(keyType),
               expression.children[0]->loc);
+    }
+    if (valType != any && valType != unknown && valType != bottom) {
+      if (const auto category = deferredMapValueCategory(valType.name);
+          !category.empty()) {
+        report(DiagnosticCode::TypeMismatch,
+               "map value type '" + typeName(valType) + "' is deferred (" +
+                   std::string(category) + ")",
+               expression.children[1]->loc);
+      }
     }
     return Type{"Map", {keyType, valType}};
   }
@@ -3199,7 +3323,15 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
             "value/method/plan names must be snake_case", decl.loc);
   reservedName(decl.name, decl.loc);
   parameters(decl);
-  if (decl.result) validateType(*decl.result, decl.loc);
+  if (decl.result) {
+    // Method/answer/question results are signature returns — the only
+    // position Track 4C item 6 admits Result<T, E> in. A field's result
+    // slot is a value position and stays deferred.
+    const bool signatureResult = decl.kind == DeclKind::Method ||
+                                 decl.kind == DeclKind::Answer ||
+                                 decl.kind == DeclKind::Question;
+    validateType(*decl.result, decl.loc, signatureResult);
+  }
   if (decl.kind == DeclKind::Event || decl.kind == DeclKind::Capacity) {
     for (const auto &name : decl.names) {
       const auto *base = global(name);
@@ -3471,9 +3603,9 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   preflight();
   buildResolutionIndex();
   for (const auto &imported : program_.imports) {
-    const bool supported = imported.path == "std:agent" ||
-                           imported.path == "std:goal" ||
-                           imported.path == "std:meta";
+    const bool supported =
+        imported.path == "std:agent" || imported.path == "std:goal" ||
+        imported.path == "std:meta" || imported.path == "std:zigzag";
     // §5.1: run/value_of become reserved names under the meta import.
     metaImported_ = metaImported_ || imported.path == "std:meta";
     require(supported, DiagnosticCode::InvalidDeclaration,
