@@ -288,13 +288,15 @@ TEST(VagentSelectTest, MultiArmPlanLowersToSequentialClausesAndSelectsByArm) {
   ASSERT_TRUE(f.meta);
   const auto bank = f.clauses("Pick");
   ASSERT_EQ(bank.size(), 3u);
-  // The primary arm keeps the plan's own name; the rest are Name$k.
+  // The primary arm keeps the plan's own name — the raw decl name
+  // `plan_named` resolves verbatim, not the `decl:`-prefixed body-head
+  // label; the rest are Name$k.
   EXPECT_EQ(f.h.ctx.arena.textOf(*f.h.ctx.arena.linked(
                 bank[0], f.h.ctx.core.dims().name, zigzag::Posward)),
-            "decl:demo:choose");
+            "choose");
   EXPECT_EQ(f.h.ctx.arena.textOf(*f.h.ctx.arena.linked(
                 bank[1], f.h.ctx.core.dims().name, zigzag::Posward)),
-            "decl:demo:choose$2");
+            "choose$2");
   const auto pick = [&](std::int64_t n) {
     const auto picked =
         f.meta->selectClause(f.symbol("Pick"), {}, 256, {CellValue{n}});

@@ -3176,12 +3176,32 @@ private:
       return emit(*expression.children[1], arg0, op);
     }
 
+    // `byte_at(s, i)` is the P12 0-based primitive — `none` outside
+    // [0, size) — while the VM's ByteAt op is 1-based and reads negative
+    // indices from the end. The lowering bridges: the index is clamped
+    // below at -1 so every negative lands on the op's own bounds failure
+    // (the scalar subset's `none`), then shifted +1 into the op's
+    // 1-based domain.
+    if (name == "byte_at") {
+      const auto strCell = temporary();
+      const auto idxCell = temporary();
+      const auto floor   = temporary();
+      const auto adjCell = temporary();
+      const auto op      = arithmetic(OpcodeKind::ByteAt, strCell, adjCell,
+                                      output, continuation);
+      const auto inc = arithmetic(OpcodeKind::Add, floor,
+                                  scalar(std::int64_t{1}), adjCell, op);
+      const auto clamped =
+          arithmetic(OpcodeKind::Max, idxCell, scalar(std::int64_t{-1}),
+                     floor, inc);
+      return emit(*expression.children[1], strCell,
+                  emit(*expression.children[2], idxCell, clamped));
+    }
+
     // 2-in / 1-out builtins
-    if (name == "byte_at" || name == "min" || name == "max") {
-      OpcodeKind kind = OpcodeKind::ByteAt;
-      if (name == "byte_at")
-        kind = OpcodeKind::ByteAt;
-      else if (name == "min")
+    if (name == "min" || name == "max") {
+      OpcodeKind kind = OpcodeKind::Min;
+      if (name == "min")
         kind = OpcodeKind::Min;
       else if (name == "max")
         kind = OpcodeKind::Max;
@@ -3193,14 +3213,34 @@ private:
                   emit(*expression.children[2], arg1, op));
     }
 
+    // `str_slice(s, start, end)` is the 0-based end-exclusive slice the
+    // stdlib lexer/parser are written against (`str_slice(src, p, len)`
+    // is the tail, `str_slice(rest, 0, 1)` the head); the VM's StrSlice
+    // is a 1-based closed interval, so `start` shifts +1 while `end`
+    // passes through — [s,e) ≡ [s+1,e]. Negative endpoints keep the op's
+    // from-end convention; the spec's "clamped" edge behavior is a
+    // subset gap.
+    if (name == "str_slice") {
+      const auto strCell   = temporary();
+      const auto startCell = temporary();
+      const auto endCell   = temporary();
+      const auto adjStart  = temporary();
+      const auto op        = ternaryOp(OpcodeKind::StrSlice, strCell,
+                                       adjStart, endCell, output, continuation);
+      const auto inc = arithmetic(OpcodeKind::Add, startCell,
+                                  scalar(std::int64_t{1}), adjStart, op);
+      return emit(*expression.children[1], strCell,
+                  emit(*expression.children[2], startCell,
+                       emit(*expression.children[3], endCell, inc)));
+    }
+
     // 3-in / 1-out builtins
-    if (name == "str_slice" || name == "clamp") {
-      OpcodeKind kind =
-          (name == "str_slice" ? OpcodeKind::StrSlice : OpcodeKind::Clamp);
+    if (name == "clamp") {
       const auto arg0 = temporary();
       const auto arg1 = temporary();
       const auto arg2 = temporary();
-      const auto op   = ternaryOp(kind, arg0, arg1, arg2, output, continuation);
+      const auto op   = ternaryOp(OpcodeKind::Clamp, arg0, arg1, arg2, output,
+                                  continuation);
       return emit(*expression.children[1], arg0,
                   emit(*expression.children[2], arg1,
                        emit(*expression.children[3], arg2, op)));
