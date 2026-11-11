@@ -1162,6 +1162,66 @@ TEST(VAgentCompilerTest, MatchLowersOptAndRecordPatterns) {
   }
 }
 
+// Track 4A residual: `(p0, …, pn)` destructures the sequence rank
+// through #RANK_AT — a `#` host op, so this needs the WorkerContext
+// stdlib handler the bare ScalarHarness VM does not register. Compound
+// elements round-trip as int64 refs, so nested tuple patterns lower
+// through the same path.
+TEST(VAgentCompilerTest, MatchLowersTuplePatterns) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      {"match (1, \"a\") with { (1, ?s) => { s }; _ => { \"x\" } }",
+       CellValue(std::string{"a"})},
+      {"match (1, \"a\") with { (2, ?s) => { s }; (1, ?s) => { s }; "
+       "_ => { \"x\" } }",
+       CellValue(std::string{"a"})},
+      {"match (10, 20, 30) with { (?a, ?b, ?c) => { a + b + c }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{60})},
+      {"match (1, \"a\") with { (_, \"a\") => { 5 }; _ => { 0 } }",
+       CellValue(std::int64_t{5})},
+      {"match ((1, 2), 3) with { ((?a, ?b), ?c) => { a + b + c }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{6})},
+      // A record element also round-trips as an int64 ref, so a
+      // RecordPattern child #FINDs through the same temps cell. Field
+      // bindings stay honestly Any (no record-decl metadata), so the
+      // arm verifies through literal field tests plus the typed ?n.
+      {"match (Point{x: 3, y: 4}, 9) with { (Point{x: 3, y: 4}, ?n) => "
+       "{ n }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      {"match (Point{x: 3, y: 5}, 9) with { (Point{x: 3, y: 4}, ?n) => "
+       "{ n }; _ => { 0 } }",
+       CellValue(std::int64_t{0})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+}
+
 TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};

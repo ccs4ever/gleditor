@@ -983,17 +983,20 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    enclosing block scope, the else-block runs on match failure (the checker requires it to diverge
    for refutable patterns; statement failure surfaces as `produced=false` + Halt through the
    wrapper). `scan … with` was never actually missing — it parses to the same `Binary "?"` node
-   as the infix scan and lowers through the landed `ScanPush`/`ScanPop` chain. **RESIDUAL**:
-   positional constructor patterns `S(p1,…,pn)` (need decl parameter names for `#FIND`) and
-   tuple/list patterns still refuse; `?.`/`??` were already landed. Tuple/list patterns
-   specifically awaited positional rank access — **RESOLVED**: `#RANK_AT` is implemented
-   (`vortex_stdlib.cpp`) and now normalizes both rank shapes reaching it — the stdlib's
-   head-as-element `+d.step` chain (`createList`/`pushBack`) and the compiler's
-   container-head `+d.grab`→e0 then `+d.step` chain (`materialize`) — before the 1-based
-   positional read, so `xs[i]` and `(a, b, …)`/`[a, b, …]` pattern positions can lower
-   through it. What remains for tuple/list *patterns* is arity discipline (a length probe
-   the host-op surface does not yet expose) plus element typing; positional constructor
-   patterns `S(p1,…,pn)` still need declaration parameter metadata for `#FIND`. Also landed: external `CompilerBindings` now propagate their declared `Type` into
+   as the infix scan and lowers through the landed `ScanPush`/`ScanPop` chain.
+   **Tuple patterns `(p0, …, pn)` LANDED**: `#RANK_AT` (`vortex_stdlib.cpp`) normalizes both rank
+   shapes reaching it — the stdlib's head-as-element `+d.step` chain (`createList`/`pushBack`) and
+   the compiler's container-head `+d.grab`→e0 then `+d.step` chain (`materialize`) — before the
+   1-based positional read. `emitPatternTest` reads each position into a temp through `#RANK_AT`
+   ahead of the test chain (mirroring the record `#FIND` structure), and `preflightPattern`
+   enforces exact arity against the `Tuple<T…>` rich type while flowing per-position element types
+   into sub-patterns. Compound elements round-trip through the host op's rendered `CellValue` as
+   int64 refs, so nested tuple/record/`Some` patterns lower through the same path — verified by
+   `MatchLowersTuplePatterns` (literal, wildcard, all-variable, nested-tuple and record-element
+   arms). **RESIDUAL**: list patterns `[p0, …, pn, ...rest?]` still refuse — prefix positions could
+   reuse `#RANK_AT`, but the `...rest` tail needs a rank-slice host op the surface does not yet
+   expose, and bare `[p, q]` length discipline (exact vs prefix) is undecided; positional
+   constructor patterns `S(p1,…,pn)` still need declaration parameter metadata for `#FIND`. Also landed: external `CompilerBindings` now propagate their declared `Type` into
    `resultTypes_` (`binding()`), so `m: Map<K,V>` identifiers keep `Opt<V>` payload types instead of
    degrading to `Opt<any>`; and the parser stores `MicroVersionLiteral.text` as the canonical `"@…"`
    form (`token.text`, not `stringValue`) — previously every microversion literal refused

@@ -637,6 +637,8 @@ private:
   static bool fieldPatternSafe(const Expr &pattern) {
     switch (pattern.kind) {
     case ExprKind::RecordPattern:
+    case ExprKind::TuplePattern:
+    case ExprKind::ListPattern:
       return false;
     case ExprKind::CtorPattern:
       return pattern.children.empty() ||
@@ -729,10 +731,37 @@ private:
         }
       return;
     }
+    case ExprKind::TuplePattern: {
+      // `(p0, …, pn)` — exact-arity positional destructuring. The
+      // checker's Tuple<T…> arity rule already ran; element types flow
+      // from the rich type when present, else Any.
+      if (subject != Scalar::Tuple && subject != Scalar::Any &&
+          subject != Scalar::Bottom && subject != Scalar::Cell)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "tuple pattern requires a tuple subject");
+      const bool arityOk = !rich || rich->name != "Tuple" ||
+                           rich->arguments.size() == pattern.children.size();
+      if (!arityOk)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "tuple pattern arity does not match the subject type");
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        if (!pattern.children[i] ||
+            pattern.children[i]->kind == ExprKind::WildcardPattern)
+          continue;
+        Scalar elem = Scalar::Any;
+        std::optional<Type> elemRich;
+        if (rich && rich->name == "Tuple" && i < rich->arguments.size()) {
+          elemRich = rich->arguments[i];
+          elem     = scalarType(*elemRich).value_or(Scalar::Any);
+        }
+        preflightPattern(*pattern.children[i], elem, elemRich, depth + 1);
+      }
+      return;
+    }
     default:
       refuse(pattern, DiagnosticCode::InvalidDeclaration,
              "match lowering supports literal, wildcard, variable, 'none', "
-             "'Some(p)' and 'S{f: p}' patterns");
+             "'Some(p)', 'S{f: p}' and '(p, …)' patterns");
     }
   }
 
@@ -1094,8 +1123,8 @@ private:
       if (subject == Scalar::Bottom || subject == Scalar::Unit ||
           subject == Scalar::CellList)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "match lowering supports Int, Float, Str, Bool, Opt, Cell "
-               "and Any scrutinees");
+               "match lowering supports Int, Float, Str, Bool, Opt, Cell, "
+               "Tuple and Any scrutinees");
       std::optional<Type> scrutRich;
       if (const auto found = resultTypes_.find(expression.children[0].get());
           found != resultTypes_.end())
@@ -2386,6 +2415,26 @@ private:
       CellRef cursor = tests;
       for (std::size_t i = fields.size(); i-- > 0;)
         cursor = findOp(subject, fields[i].first, temps[i], cursor);
+      return cursor;
+    }
+    case ExprKind::TuplePattern: {
+      // `(p0, …, pn)` — position i reads through #RANK_AT's 1-based
+      // positional access on the sequence's rank; the reads chain
+      // ahead of the test chain exactly like the record fields do.
+      const std::size_t n = pattern.children.size();
+      if (n == 0) return entry;
+      std::vector<CellRef> temps(n);
+      for (auto &t : temps) t = temporary();
+      CellRef tests = entry;
+      for (std::size_t i = n; i-- > 0;)
+        if (pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          tests = emitPatternTest(*pattern.children[i], temps[i], tests, next);
+      CellRef cursor = tests;
+      for (std::size_t i = n; i-- > 0;)
+        cursor = hostCall("#RANK_AT",
+                          {subject, scalar(static_cast<std::int64_t>(i + 1))},
+                          temps[i], cursor);
       return cursor;
     }
     default:
