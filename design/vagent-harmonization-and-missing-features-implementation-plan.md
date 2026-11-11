@@ -986,21 +986,25 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
 1. **LANDED invariant**: zero `#Choice` for pattern matching — zero choice points on `choiceStack_`,
    arm side effects cannot be destroyed by trailing rollbacks (`#Fail` survives only as the shared
    `cells_->fail` exhaustion fallthrough).
-1. **RESIDUAL**: lower `let Pattern := Expr else Block` — test match, bind on success, branch to
-   compiled `else` on failure (the `emitPatternTest`/`preflightPattern` pair is reusable here).
-1. **PARTIALLY LANDED**: `?.`/`??` already lower through `#OPT_IS_SOME`/`#OPT_UNWRAP`/
-   `#OPT_COALESCE` host ops on the erased-Opt encoding (not `tag == 1`, and not the Track 3B
-   functor-term discriminator — the encoding is payload-or-`noneCell`). **RESIDUAL**: `scan … with`
-   via `OpcodeKind::ScanPush`/`ScanPop`.
+1. **LANDED**: `let Pattern := Expr else Block` lowers through the same
+   `preflightPattern`/`emitPatternTest` pair — the initializer evaluates into a subject cell, the
+   pattern test branches to the compiled `else` recovery on mismatch (checker requires the else to
+   diverge for refutable patterns; statement failure surfaces as `produced=false` + Halt through
+   the wrapper). Irrefutable `?x` binds without an else.
+1. **LANDED**: `?.`/`??` lower through `#OPT_IS_SOME`/`#OPT_UNWRAP`/`#OPT_COALESCE` host ops on the
+   erased-Opt encoding (not `tag == 1`, and not the Track 3B functor-term discriminator — the
+   encoding is payload-or-`noneCell`); `scan … with` lowers via `OpcodeKind::ScanPush`/`ScanPop`.
 
-### 5.2 Track 4B: Multi-Arm Plan Lowering & BDI Intention Scheduler (P36) — PARTIALLY LANDED
+### 5.2 Track 4B: Multi-Arm Plan Lowering & BDI Intention Scheduler (P36) — LANDED
 
 #### Target Files (Track 4B)
 
 - `apps/common/xanadu/vagent/decls.cpp:1223–1297, 2062–2106` (landed: `buildPlanArm` +
   `Name`/`Name$k` clause synthesis)
-- `apps/common/xanadu/vagent/executor.cpp:262, 2721–2725, 3208–3347` (pending: arm deliberation
-  - rollback protocol)
+- `apps/common/xanadu/vagent/executor.cpp` (landed: `runArm` speculative-cursor isolation +
+  `!ok`-site intention re-deliberation); `apps/common/xanadu/vagent/meta.cpp` (landed:
+  `runFragment` disposes internally spawned cursors); `apps/common/xanadu/vortex/vortex_vm.cpp`
+  (landed: `disposeCursor`, bidirectional backtrack owner isolation, detached-eval choice cut)
 - `apps/common/xanadu/vagent/meta.cpp:1273–1348, 1395–1455` (landed: `selectClause` + intention
   record fields)
 
@@ -1015,7 +1019,20 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    `TermPattern` binding (emit prologue bindings per the plan's guard/body fragment model).
 1. **LANDED — guard/body fragment layout**: each arm emits guard preflight on `+d.grab` and body
    fragment on `+d.spin`; pattern bindings into the body prologue (modulo item 1's reconcile).
-1. **RESIDUAL — intra-turn speculative rollback with cursor isolation (`executor.cpp`)**: arm bodies
+1. **LANDED — intra-turn speculative rollback with cursor isolation (`executor.cpp`)**: `runArm`
+   (`executor.cpp` plan-step site) mints `m_arm`/`cp_arm`, spawns a fresh `plan_arm` cursor (never
+   `exec.cursor`), runs `meta.runFragment`, then `vm.cut(cp_arm)` + `arena.discard(m_arm)` on
+   success / `arena.release(m_arm)` on refusal, and `vm.disposeCursor(armCursor)` on every exit
+   including the throw path. Supporting VM work: `VortexVM::disposeCursor` unlinks the
+   `home+d.cursors` member, erases `cursorPC_`, and clears the serialized Int64 so
+   `getCursorOpcode`'s snapshot fallback cannot resurrect it; `backtrack` now refuses owner
+   mismatches in both directions (cursor↛detached top, detached↛cursor-owned top);
+   `executeOpcodeBody` cuts detached (`nullopt`) evaluations back to their entry choice depth on
+   scope exit so pipeline/condition `Choice` points cannot wedge between a caller's own points;
+   `MetaRuntime::runFragment` disposes internally spawned cursors so kernel-side runs (guards,
+   conditions, arm speculation) stop growing dead `+d.cursors` twins. Regression coverage:
+   `VortexLogicTest.DetachedChoicePointsStayIsolatedBothDirections`,
+   `VortexLogicTest.DisposeCursorUnlinksTheRankAndForgetsThePc`. Original specification:
    must not run on the shared `exec.cursor` — a deterministic arm `#Fail` can consume choice points
    *below* `cp_arm` (including the per-turn base CP at `executor.cpp:262`), making `backtrack`
    release a mark older than `m_arm` and corrupting `floors_`/`slots_` (`ArenaManifold::release`,
@@ -1047,7 +1064,14 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
      already pass `std::nullopt` to `executeOpcodeBody`, enabling both nullopt-CP pushes *and*
      `backtrack(nullopt)` pops that bypass the `:330` top-cursor check in both directions. Add a
      pipeline/contract `Choice`/`Fail` regression test covering the audit.
-1. **RESIDUAL — intention scheduler arm deliberation (`executor.cpp:3272–3274`)**: hook at the `!ok`
+1. **LANDED — intention scheduler arm deliberation (`executor.cpp`)**: the `!ok` site now appends
+   the failed clause to the intention's `tried` rank as a `refCell` scalar (the
+   `rankTail`/`link` codec `selectClause`'s `tried.contains(clause)` consumes), materializes the
+   set via `+d.step`, and calls `selectClause(goalOf(intention), tried, whereFuel,
+   intentionArgs(intention))` *before* `faultIntention`. A pick rewrites `plan`/`owner`/`step`/
+   `faulted`/`ready` and the `bodyName` text cell (unlink + relink, the `meta.cpp` `field`
+   precedent) and `continue`s to the next settle; exhaustion falls through to
+   `faultIntention(intention, "body")` unchanged. Original specification:
    failure site (the real site is `executor.cpp:3272–3274`, `faultIntention(intention, "body")`).
    Append the failed clause to the intention's `tried` rank (the field is minted at `meta.cpp:1446`
    but never written today) and materialize it into the `std::unordered_set<CellRef>` that

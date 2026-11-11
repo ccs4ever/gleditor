@@ -841,7 +841,8 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   const auto spillResult   = core_.render(*resultCell);
   const auto spillProduced = core_.render(*producedCell);
 
-  const auto cur = cursor.value_or(vm_.spawnCursor(*entry));
+  const bool spawned = !cursor.has_value();
+  const auto cur     = cursor.value_or(vm_.spawnCursor(*entry));
   // The pre-run rank heads: a faulted run never reaches the Return that
   // would pop the frame, and the bound args outlive their use — both are
   // restored below so a caller-supplied cursor survives `run` unchanged.
@@ -907,9 +908,14 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
     // A thrown fault (budget exhaustion, an arena invariant) must not
     // strand the pushed frame and bound args on a caller's cursor.
     restore();
+    if (spawned) vm_.disposeCursor(cur);
     throw;
   }
   restore();
+  // An internally spawned cursor is anonymous — nothing can name it
+  // after return, so leaving it on home+d.cursors would grow a dead
+  // twin per kernel-side run (guards, conditions, arm speculation).
+  if (spawned) vm_.disposeCursor(cur);
 
   const auto produced = arena.asBool(*producedCell).value_or(false);
   MetaRunOutcome report;

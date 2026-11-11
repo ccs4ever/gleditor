@@ -8,6 +8,8 @@
 #include "meta.hpp"
 #include "records.hpp"
 
+#include <unordered_set>
+
 namespace xanadu::vagent {
 namespace {
 
@@ -256,6 +258,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   }
 
   const CellRef failOp = vm.mintOpcode(OpcodeKind::Fail, "fail_step");
+  // Plan-arm bodies spawn a fresh cursor per attempt (Track 4B); the
+  // spawn entry is overwritten by runFragment before the first step,
+  // so a Halt placeholder is enough.
+  const CellRef armHalt = vm.mintOpcode(OpcodeKind::Halt, "plan_arm");
   // §3.2 order (review r3): the base CP is pushed *before* m0, so its
   // mark sits below m0 and release(m0) is unconditionally well-nested —
   // no zero-write gap to rely on.
@@ -3238,6 +3244,34 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       continue;
     }
 
+    // Track 4B: an arm body is speculative. It runs on a fresh cursor
+    // — never the shared exec.cursor — under an arena mark and a
+    // choice-depth barrier captured up front; every exit (success,
+    // refusal or throw) cuts the arm's choice points, commits the
+    // mark on success or rolls it back on failure, and disposes the
+    // cursor so the tick scheduler never steps a dead twin.
+    const auto runArm = [&](CellRef head) -> MetaRunOutcome {
+      const auto m_arm     = arena.mark();
+      const auto cp_arm    = vm.choiceStack().size();
+      const auto armCursor = vm.spawnCursor(armHalt, "plan_arm");
+      const auto args      = withOwner(intentionArgs(intention), intention);
+      try {
+        auto outcome = meta.runFragment(head, args, armCursor, maxCycles);
+        vm.cut(cp_arm);
+        if (outcome.refusal == MetaRunOutcome::Refusal::None)
+          arena.discard(m_arm);
+        else
+          arena.release(m_arm);
+        vm.disposeCursor(armCursor);
+        return outcome;
+      } catch (...) {
+        vm.cut(cp_arm);
+        arena.release(m_arm);
+        vm.disposeCursor(armCursor);
+        throw;
+      }
+    };
+
     const auto spine   = zigzag::rankAfter(arena, planCell, core.dims().step) |
                          std::ranges::to<std::vector>();
     const auto stepIdx = static_cast<std::size_t>(
@@ -3253,23 +3287,74 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           faultIntention(intention, "no_body");
           continue;
         }
-        const auto outcome = meta.runFragment(
-            *head, withOwner(intentionArgs(intention), intention), exec.cursor,
-            maxCycles);
-        ok = outcome.refusal == MetaRunOutcome::Refusal::None;
+        const auto outcome = runArm(*head);
+        ok                 = outcome.refusal == MetaRunOutcome::Refusal::None;
       }
     } else if (stepIdx < spine.size()) {
       const auto member = spine[stepIdx];
       if (arena.linked(member, dims.verb, DimVector::POS).has_value())
         ok = runHostStep(member, intention);
       else {
-        const auto outcome = meta.runFragment(
-            member, withOwner(intentionArgs(intention), intention), exec.cursor,
-            maxCycles);
-        ok = outcome.refusal == MetaRunOutcome::Refusal::None;
+        const auto outcome = runArm(member);
+        ok                 = outcome.refusal == MetaRunOutcome::Refusal::None;
       }
     }
     if (!ok) {
+      // Track 4B re-deliberation: the failed clause joins the
+      // intention's tried rank and selectClause picks the goal's next
+      // untried arm. A pick re-arms the record for the next settle —
+      // no PlanFailed, no fault increment, no backoff; exhaustion
+      // falls through to the ordinary fault path.
+      const auto goalCell = goalOf(intention);
+      if (goalCell != noCell) {
+        if (const auto triedRec =
+                varsRecord(arena, core, intention, "tried", false))
+          if (const auto triedCell =
+                  arena.linked(*triedRec, core.dims().values, DimVector::POS)) {
+            zigzag::expectWritten(arena.link(
+                zigzag::rankTail(arena, *triedCell, core.dims().step),
+                core.dims().step, DimVector::POS,
+                refCell(arena, core, planCell)));
+            std::unordered_set<CellRef> tried;
+            for (const auto member :
+                 zigzag::rankAfter(arena, *triedCell, core.dims().step))
+              if (const auto n = arena.asInt64(member))
+                tried.insert(static_cast<CellRef>(*n));
+            const auto picked =
+                meta.selectClause(goalCell, tried,
+                                  static_cast<std::size_t>(setting(
+                                      "vagent.condition_turn_fuel", 256)),
+                                  intentionArgs(intention));
+            if (picked && picked->has_value()) {
+              const auto [clause, owner] = **picked;
+              // §3.5's resume identity — the same snapshot adoptGoal
+              // takes, so the next settle's body_replaced check sees
+              // the new clause's own registered head.
+              std::string pickedBody;
+              if (const auto head =
+                      arena.linked(clause, core.dims().spin, DimVector::POS))
+                if (const auto name =
+                        arena.linked(*head, core.dims().name, DimVector::POS))
+                  pickedBody = std::string{arena.textOf(*name)};
+              meta.setIntentionRef(intention, "plan", clause);
+              meta.setIntentionRef(intention, "owner", owner);
+              meta.setIntentionField(intention, "step", 0);
+              meta.setIntentionField(intention, "faulted", 0);
+              meta.setIntentionField(intention, "ready", 1);
+              if (const auto rec =
+                      varsRecord(arena, core, intention, "bodyName", true)) {
+                if (const auto old =
+                        arena.linked(*rec, core.dims().values, DimVector::POS))
+                  zigzag::expectWritten(
+                      arena.unlink(*rec, core.dims().values, DimVector::POS));
+                zigzag::expectWritten(arena.link(*rec, core.dims().values,
+                                                 DimVector::POS,
+                                                 arena.makeCell(pickedBody)));
+              }
+              continue;
+            }
+          }
+      }
       faultIntention(intention, "body");
       continue;
     }

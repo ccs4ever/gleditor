@@ -238,6 +238,28 @@ std::vector<CellRef> VortexVM::activeCursors() const {
          std::ranges::to<std::vector>();
 }
 
+void VortexVM::disposeCursor(CellRef cursor) {
+  if (cursor == noCell || !core_.arena().contains(cursor)) return;
+  const DimRef dim = core_.dims().cursors;
+  const auto pred  = core_.arena().linked(cursor, dim, zigzag::Negward);
+  const auto succ  = core_.arena().linked(cursor, dim, zigzag::Posward);
+  if (succ)
+    zigzag::expectWritten(core_.arena().unlink(cursor, dim, zigzag::Posward));
+  if (pred) {
+    if (succ)
+      zigzag::expectWritten(
+          core_.arena().link(*pred, dim, zigzag::Posward, *succ));
+    else
+      zigzag::expectWritten(core_.arena().unlink(*pred, dim, zigzag::Posward));
+  }
+  cursorPC_.erase(cursor);
+  // getCursorOpcode falls back to the cell's Int64 content for cursors
+  // arriving through a snapshot — clear it so a disposed cursor never
+  // decodes as live.
+  zigzag::expectWritten(
+      core_.arena().setValueBits(cursor, xanadu::ValueKind::None, 0));
+}
+
 void VortexVM::pruneCursors(CellRef keep) {
   const DimRef dim = core_.dims().cursors;
   for (const CellRef member : activeCursors()) {
@@ -328,6 +350,16 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
   // outright. Stop instead -- the caller's own points sit below it.
   const ChoicePoint &top = choiceStack_.back();
   if (cursor && top.cursor && *top.cursor != *cursor) {
+    return false;
+  }
+  // Owner isolation in both directions: a disengaged evaluation may
+  // only unwind disengaged points — a cursor-owned point below is
+  // foreign and must survive untouched — and a cursor run treats a
+  // disengaged point as foreign too: its mark sits under allocations
+  // the run may already have minted, so releasing it could truncate
+  // live work. Detached points are the eval sites' own hygiene to
+  // cut, never a cursor's to consume.
+  if (!cursor ? top.cursor.has_value() : !top.cursor.has_value()) {
     return false;
   }
   ChoicePoint cp = top;
@@ -528,6 +560,20 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                             const std::vector<CellValue> &inputs,
                             std::vector<CellValue> &outputs,
                             const std::optional<CellRef> cursor, bool &jumped) {
+  // A disengaged evaluation (pipeline stage, condition clause) shares
+  // the caller's global choice stack: a point it leaves uncut would
+  // sit between the caller's own points and corrupt its backtracking.
+  // Cut back to the entry depth on every exit — the eval's results are
+  // already extracted into `outputs`, so discarding drops retry state
+  // while keeping its writes. Cursor-driven bodies keep their points.
+  struct DetachedChoiceCut {
+    VortexVM &vm;
+    std::size_t base;
+    bool armed;
+    ~DetachedChoiceCut() {
+      if (armed) vm.cut(base);
+    }
+  } detachedCut{*this, choiceStack_.size(), !cursor.has_value()};
   const auto overflowFailure = [opcode] {
     return ExecutionResult{.success = false,
                            .contractViolation =

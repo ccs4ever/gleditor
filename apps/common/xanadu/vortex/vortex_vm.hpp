@@ -233,6 +233,11 @@ public:
   // -- Cursor Creation & Process Scheduler ------------------------------------
   CellRef spawnCursor(CellRef entryOpcode, std::string_view name = {});
   [[nodiscard]] std::vector<CellRef> activeCursors() const;
+  /// Unlink one cursor minted for speculative work: removes its
+  /// home+d.cursors rank member and its cursorPC_ entry so the tick
+  /// scheduler never steps it again. The cell itself stays — arena
+  /// reclamation owns dead cells, as with any discarded mint.
+  void disposeCursor(CellRef cursor);
   /// §5.2: unlink every home+d.cursors rank member other than @p keep — the
   /// dead twins earlier incarnations leave behind on a resumed image. Called
   /// at cursor spawn sites before further work can accrete another twin.
