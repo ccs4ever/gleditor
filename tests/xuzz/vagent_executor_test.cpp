@@ -279,7 +279,7 @@ TEST(VagentSelectTest, MultiArmPlanLowersToSequentialClausesAndSelectsByArm) {
   SelectorFixture f;
   f.setup("module demo\ngoal Pick(n: Int) perform\n"
           "agent A {\n"
-          "  plan choose for Pick(n) {\n"
+          "  plan choose for Pick(?n) {\n"
           "    case 1 => { }\n"
           "    case ?v where v > 5 => { }\n"
           "    default => { }\n"
@@ -2029,8 +2029,8 @@ TEST(VagentExecutorTest, AdoptArgsBindPositionallyIntoTheWhereGuard) {
               "goal Work(v: Int) perform\n"
               "agent A {\n"
               "  on Tick { adopt Work(4) }\n"
-              "  plan a for Work(v) where v > 3 { emit High{} }\n"
-              "  plan b for Work(v) where v <= 3 { emit Low{} }\n"
+              "  plan a for Work(?v) where v > 3 { emit High{} }\n"
+              "  plan b for Work(?v) where v <= 3 { emit Low{} }\n"
               "}");
   ASSERT_TRUE(image);
   auto &arena = h.ctx.arena;

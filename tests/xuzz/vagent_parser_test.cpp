@@ -139,7 +139,7 @@ TEST(VAgentParserTest, ParsesGoalClausesPlanBindingsAndBeliefHandlers) {
     }
     agent Navigator {
       on +position(?value) [value > 0] priority 2 { emit Seen{value: value} }
-      plan direct for Reach(target) where believes position(?from) {
+      plan direct for Reach(?target) where believes position(?from) {
         await position(target) within 2s else fail
       }
     }
@@ -363,12 +363,13 @@ TEST(VAgentParserTest, PlanGoalPatternsAreStructural) {
     agent A {
       plan p for Goal(?x, Some(?y), _) { emit Done{} }
       plan q for Goal(?a, ?b) where a > 0 { emit Done{} }
+      plan r for Goal(target, _) { emit Done{} }
     }
   )")
                     .parseProgram();
   ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
   const auto &members = parsed->declarations[0].members;
-  ASSERT_EQ(members.size(), 2U);
+  ASSERT_EQ(members.size(), 3U);
 
   const auto &rich = members[0];
   ASSERT_TRUE(rich.goalPattern);
@@ -390,6 +391,14 @@ TEST(VAgentParserTest, PlanGoalPatternsAreStructural) {
   ASSERT_EQ(uniform.goalPattern->children.size(), 2U);
   ASSERT_TRUE(uniform.planBindings.has_value());
   EXPECT_EQ(*uniform.planBindings, (std::vector<std::string>{"a", "b"}));
+
+  // A bare identifier in a GoalPattern argument list is a nullary
+  // constructor pattern, not a variable binding — only '?x' binds.
+  const auto &bare = members[2];
+  ASSERT_TRUE(bare.goalPattern);
+  ASSERT_EQ(bare.goalPattern->children.size(), 2U);
+  EXPECT_EQ(bare.goalPattern->children[0]->kind, ExprKind::CtorPattern);
+  EXPECT_EQ(bare.goalPattern->children[0]->text, "target");
 }
 
 TEST(VAgentParserTest, MatchArmsTakeBareExpressionBodies) {
@@ -1359,7 +1368,7 @@ TEST(VAgentParserTest, PatternMatchingAndMatchArms) {
 TEST(VAgentParserTest, MultiArmPlansAndDefaultArm) {
   const std::string source = R"(
     agent Worker {
-      plan solve for Task(id) {
+      plan solve for Task(?id) {
         case 0 => { yield }
         where id > 10 => { yield }
         default => { yield }

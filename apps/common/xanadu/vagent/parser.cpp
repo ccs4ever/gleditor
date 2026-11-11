@@ -731,6 +731,7 @@ Decl Parser::plan() {
   auto goalPattern = make(ExprKind::CtorPattern, goalName.loc, goalName.text);
   if (accept(TokenKind::OpenParen)) {
     Mode newlines(significantNewlines_, false);
+    Mode goalArgs(goalPatternArgs_, true);
     result.planBindings = std::vector<std::string>{};
     std::vector<std::string> names;
     bool uniformVariables = true;
@@ -1060,7 +1061,9 @@ ExprPtr Parser::pattern() {
   }
   if (token.kind == TokenKind::Identifier || isWord(token)) {
     const auto name = take();
-    if (pascalCase(name.text)) {
+    // In a GoalPattern argument list a bare identifier is a constructor
+    // pattern head (spec §6.1); everywhere else it stays a variable.
+    if (pascalCase(name.text) || goalPatternArgs_) {
       if (accept(TokenKind::OpenBrace)) {
         Mode newlines(significantNewlines_, false);
         Mode records(allowRecord_, true);

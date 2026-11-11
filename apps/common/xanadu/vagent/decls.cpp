@@ -1370,10 +1370,9 @@ CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
   // A Boolean test position must never take emitDeclHead's stub —
   // an unlowerable `where` is a refusal, not a vacuous `true` the
   // selector would silently pass.
-  const auto test =
-      emitHead(decl, guardExpr, params,
-               std::format("{}:guard", label(clauseName)), Type{"Bool"},
-               decl.guard != nullptr);
+  const auto test = emitHead(decl, guardExpr, params,
+                             std::format("{}:guard", label(clauseName)),
+                             Type{"Bool"}, decl.guard != nullptr);
   if (!test) {
     errors.push_back(test.error());
     return noCell;
@@ -1762,10 +1761,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
               rebuilt.children.push_back(cloneExpr(*s));
             remainder = &rebuilt;
           }
-          auto head =
-              emitHead(decl, *remainder, hparams,
-                       std::format("{}:holdsTest", label(name)), Type{"Bool"},
-                       true);
+          auto head = emitHead(decl, *remainder, hparams,
+                               std::format("{}:holdsTest", label(name)),
+                               Type{"Bool"}, true);
           if (!head) {
             errors.push_back(head.error());
             return;
@@ -1778,10 +1776,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // drop/succeed conditions are pure scalar tests — emitHead
         // direct so an unlowerable condition refuses instead of
         // stubbing `true`.
-        auto head =
-            emitHead(decl, *condition, paramsOf(decl, name),
-                     std::format("{}:{}", label(name), field), Type{"Bool"},
-                     true);
+        auto head = emitHead(decl, *condition, paramsOf(decl, name),
+                             std::format("{}:{}", label(name), field),
+                             Type{"Bool"}, true);
         if (!head) {
           errors.push_back(head.error());
           return;
@@ -2091,15 +2088,117 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       host = clauseTableChild(behaviorDesc_, "plans", *decl.target);
     else if (insideAgent)
       mintHolder(host);
+    const auto params = paramsOf(decl, *decl.target);
+    // The header GoalPattern lowers to guard tests plus `?v`→parameter
+    // renames: literals gate applicability as `param == lit` conjuncts,
+    // `_` binds nothing, and complex patterns refuse until Track 4A's
+    // full-pattern lowering lands. Renames apply after buildPlanArm so
+    // an arm's own `?v` still shadows the header binding.
+    std::vector<std::pair<std::string, std::string>> headerRenames;
+    std::vector<ExprPtr> headerTests;
+    if (decl.goalPattern && !decl.goalPattern->children.empty()) {
+      const auto &args = decl.goalPattern->children;
+      if (args.size() != params.size()) {
+        refuse(decl,
+               std::format("plan goal pattern has {} arguments for {} goal "
+                           "parameters",
+                           args.size(), params.size()));
+        return;
+      }
+      bool badPattern = false;
+      for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto &arg = *args[i];
+        switch (arg.kind) {
+        case ExprKind::LogicVariable:
+          headerRenames.emplace_back(arg.text, params[i].name);
+          break;
+        case ExprKind::WildcardPattern:
+          break;
+        case ExprKind::Integer:
+        case ExprKind::Float:
+        case ExprKind::String:
+        case ExprKind::Boolean: {
+          auto test     = std::make_unique<Expr>();
+          test->kind    = ExprKind::Binary;
+          test->text    = "==";
+          test->loc     = arg.loc;
+          auto subject  = std::make_unique<Expr>();
+          subject->kind = ExprKind::Identifier;
+          subject->text = params[i].name;
+          subject->loc  = arg.loc;
+          test->children.push_back(std::move(subject));
+          test->children.push_back(cloneExpr(arg));
+          headerTests.push_back(std::move(test));
+          break;
+        }
+        default:
+          badPattern = true;
+          break;
+        }
+        if (badPattern) break;
+      }
+      if (badPattern) {
+        refuse(decl, "plan goal patterns support variable, wildcard and "
+                     "literal elements");
+        return;
+      }
+    }
+    const std::function<void(Expr &)> renameHeader = [&](Expr &expr) {
+      if (expr.kind == ExprKind::Identifier)
+        for (const auto &[from, to] : headerRenames)
+          // One rewrite per identifier: without the break a rename
+          // chain (?a→b, ?b→c on G(b,c)) would rewrite "a" twice.
+          if (expr.text == from) {
+            expr.text = to;
+            break;
+          }
+      for (auto &child : expr.children)
+        if (child) renameHeader(*child);
+    };
+    const auto headerGuard = [&]() {
+      std::vector<ExprPtr> conjuncts;
+      for (const auto &test : headerTests)
+        conjuncts.push_back(cloneExpr(*test));
+      ExprPtr out;
+      for (auto &t : conjuncts) {
+        if (!out) {
+          out = std::move(t);
+          continue;
+        }
+        auto both  = std::make_unique<Expr>();
+        both->kind = ExprKind::Binary;
+        both->text = "&";
+        both->loc  = out->loc;
+        both->children.push_back(std::move(out));
+        both->children.push_back(std::move(t));
+        out = std::move(both);
+      }
+      return out;
+    };
+    const auto withHeaderTests = [&](ExprPtr guard) {
+      auto tests = headerGuard();
+      if (!tests) return guard;
+      if (!guard) return tests;
+      auto both  = std::make_unique<Expr>();
+      both->kind = ExprKind::Binary;
+      both->text = "&";
+      both->loc  = tests->loc;
+      both->children.push_back(std::move(tests));
+      both->children.push_back(std::move(guard));
+      return both;
+    };
     if (decl.planArms.empty()) {
-      lowerClauseBody(decl, host, paramsOf(decl, *decl.target), name);
+      auto bodyDecl = cloneDecl(decl);
+      if (bodyDecl.guard) renameHeader(*bodyDecl.guard);
+      if (bodyDecl.body) renameHeader(*bodyDecl.body);
+      bodyDecl.guard = withHeaderTests(std::move(bodyDecl.guard));
+      lowerClauseBody(bodyDecl, host, params, name);
       return;
     }
     // A multi-arm plan is M sequential clauses on the goal's clause rank:
     // the first keeps the plan's own name (planNamed resolves it), the
     // rest are `Name$k`. Each arm's pattern and guard become the clause's
     // guard head so selection stays a pure Boolean test per clause.
-    const auto params   = paramsOf(decl, *decl.target);
     std::size_t ordinal = 0;
     for (const auto &arm : decl.planArms) {
       ++ordinal;
@@ -2111,6 +2210,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         refuse(decl, *problem);
         continue;
       }
+      if (armDecl.guard) renameHeader(*armDecl.guard);
+      if (armDecl.body) renameHeader(*armDecl.body);
+      armDecl.guard = withHeaderTests(std::move(armDecl.guard));
       lowerClauseBody(armDecl, host, params,
                       ordinal == 1 ? name
                                    : std::format("{}${}", name, ordinal));

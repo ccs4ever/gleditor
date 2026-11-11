@@ -905,12 +905,18 @@ two structured sub-phases.
    parameter types; nullary-goal pattern → `InvalidPosition` "Cannot match pattern on nullary goal;
    use where or default" (`checker.cpp:3368–3393`); goal parameters populate the parent env before
    arm checking (`:3342–3363`).
-1. **RESIDUAL — `GoalPattern` binding semantics**: specify positional `TermPattern` binding —
-   `plan P for G(?x, Some(?y), _)` binds `?x`/wildcard/ctor subpatterns against goal arguments
-   positionally (spec `missing-features.md` §7.2), replacing the landed name-keyed binding
-   (`parameters.find(name)`, `checker.cpp:3349–3357`) which only covers the `Ident`-list special
-   case. For `N=1` the single parameter type applies directly; for `N>1` the tuple type
-   `(T1, ..., TN)`. Edge semantics, all specified:
+1. **LANDED — `GoalPattern` positional `TermPattern` binding**: the plan header's
+   `goalPattern` children are checked positionally against goal parameters
+   (`checker.cpp` `DeclKind::Plan`): arity mismatch → `TypeMismatch`, each argument runs
+   `checkPattern` against its parameter's type, `?v` names bind into the env for the whole
+   `PlanBody`, and parameters no pattern names stay visible under their declared names.
+   `G()` binds nothing; bare `G` keeps name visibility. Lowering (`decls.cpp` `DeclKind::Plan`)
+   rewrites `?v`→parameter renames through guard/body/arm exprs (applied after `buildPlanArm`
+   so arm `?v`s shadow) and conjoins literal arguments as `param == lit` guard tests; complex
+   patterns refuse until Track 4A's full-pattern lowering. Parser scopes bare-ident→
+   `CtorPattern` to the goal-pattern argument list via `goalPatternArgs_`; the ~8 bare-ident
+   sites migrated to `?v` (`vagent_*_test.cpp`, `metaprogramming.md`). Edge semantics per spec
+   §6.1/§7.2:
    - **Bare `Ident` is a nullary constructor pattern, not a parameter name** (spec §6.1,
      `missing-features.md:485–487`): `plan direct for Reach(target)` matches only the nullary ctor
      `target`, and existing sites that used bare identifiers as parameter names — `Work(v)`,

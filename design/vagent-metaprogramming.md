@@ -2887,11 +2887,11 @@ event WithinBudget { n: Int }                // emit target, §7.5 — the `n` f
 
 agent Waiter {
   def hold() { /* suspend until the wait elapses */ }
-  plan patient for Wait(w) where w < static (60 * 1000) {   // folded at compile time
+  plan patient for Wait(?w) where w < static (60 * 1000) {   // folded at compile time
     hold()
   }
 
-  plan timed for Wait(w) {
+  plan timed for Wait(?w) {
     let policy := code"limit: Int | limit - w"    // w captured here, at definition site
     if splice policy(static (60 * 1000)) > 0 then emit WithinBudget{n: w}
   }

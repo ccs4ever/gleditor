@@ -116,9 +116,10 @@ TEST(VagentCheckerTest, DeclConditionsTakeTheBoolGate) {
   // Clause guards, handler [guards], await guards and goal conditions
   // emit through condition-flagged fragment bodies (plan §10.1), so a
   // bare Bool there gates on truthiness exactly like `== true`.
-  EXPECT_TRUE(diagnostics(
-                  R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })")
-                  .empty());
+  EXPECT_TRUE(
+      diagnostics(
+          R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })")
+          .empty());
   EXPECT_TRUE(diagnostics(R"(
     goal Work() perform
     agent A {
@@ -152,6 +153,42 @@ TEST(VagentCheckerTest, RejectsBareBoolMatchGuardsAndContracts) {
     }
   )",
           DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, PlanGoalPatternsBindPositionally) {
+  // `?v` binds the parameter at its position for the whole PlanBody;
+  // a parameter under a wildcard position stays visible by name.
+  EXPECT_TRUE(diagnostics(R"(
+    goal Work(a: Int, b: Int) perform
+    agent A {
+      plan p for Work(_, ?y) { let z := y + a }
+    }
+  )")
+                  .empty());
+  // Arity is checked against the goal's parameter count.
+  rejects(R"(
+    goal Work(a: Int, b: Int) perform
+    agent A { plan p for Work(?x) { } }
+  )",
+          DiagnosticCode::TypeMismatch);
+  // Literal arguments type-check against their parameter's type.
+  rejects(R"(
+    goal Work(a: Int, b: Int) perform
+    agent A { plan p for Work("s", ?y) { } }
+  )",
+          DiagnosticCode::TypeMismatch);
+  // `G()` binds no parameters — goal parameters are not visible.
+  rejects(R"(
+    goal Work(a: Int) perform
+    agent A { plan p for Work() { let z := a } }
+  )",
+          DiagnosticCode::UnknownName);
+  // A bare `G` keeps every parameter visible by name.
+  EXPECT_TRUE(diagnostics(R"(
+    goal Work(a: Int) perform
+    agent A { plan p for Work { let z := a } }
+  )")
+                  .empty());
 }
 
 TEST(VagentCheckerTest, AllowsBareBoolExpressionConditions) {
@@ -947,7 +984,7 @@ TEST(VagentCheckerTest, LargeGoalPlanBindingsUseIndexedParameterNames) {
   source += ") perform agent A { plan work for Work(";
   for (int i = count - 1; i >= 0; --i) {
     if (i != count - 1) source += ", ";
-    source += "p" + std::to_string(i);
+    source += "?p" + std::to_string(i);
   }
   source += ") { let value := p2999 + p0 } }";
   auto program = Parser(source).parseProgram();
@@ -959,7 +996,7 @@ TEST(VagentCheckerTest, LargeGoalPlanBindingsUseIndexedParameterNames) {
   auto ample = check(*program);
   EXPECT_TRUE(ample.has_value()) << (ample ? "" : describe(ample.error()));
   rejects("goal Work() perform agent A { plan work for Work(missing) {} }",
-          DiagnosticCode::UnknownName);
+          DiagnosticCode::TypeMismatch);
 }
 
 TEST(VagentCheckerTest, ManyGlobalGoalsRetainConcreteCheckedOwnerContexts) {

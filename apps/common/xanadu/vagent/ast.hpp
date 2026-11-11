@@ -245,8 +245,9 @@ struct Decl {
   // target goal whose children are the TermPattern arguments
   // (`plan P for G(?x, Some(?y), _)`). Always present on Plan decls; its
   // arity-zero form covers both bare `G` and explicit `G()` — the
-  // present-vs-absent `planBindings` list carries that distinction for the
-  // landed checker, which reads only planBindings/target.
+  // present-vs-absent `planBindings` list carries that distinction: the
+  // checker reads goalPattern children positionally and consults
+  // planBindings only to tell `G()` (binds nothing) from bare `G`.
   ExprPtr goalPattern;
   std::vector<Contract> contracts;
   std::vector<GoalClause> goalClauses;

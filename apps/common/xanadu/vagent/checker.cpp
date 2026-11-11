@@ -2575,7 +2575,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       // that need one (empty Map/List, none) read it from result.
       rhs.result = *expression.annotation;
     }
-    auto value  = child(0, rhs);
+    auto value = child(0, rhs);
     if (expression.annotation) {
       expectType(value, *expression.annotation, expression.loc);
       value = *expression.annotation;
@@ -3264,8 +3264,7 @@ void Checker::goalConditions(const Decl &decl, const Decl *owner) {
   context.bounded = false;
   for (const auto &clause : decl.goalClauses) {
     auto local = copyEnvironment(env, decl.loc);
-    if (clause.condition)
-      condition(*clause.condition, local, context, true);
+    if (clause.condition) condition(*clause.condition, local, context, true);
   }
 }
 
@@ -3493,32 +3492,40 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       report(DiagnosticCode::UnknownName,
              "unknown goal for plan '" + decl.name + "'", decl.loc);
     } else {
-      std::set<std::string> bindings;
-      if (decl.planBindings) {
-        for (const auto &name : *decl.planBindings) {
-          require(bindings.insert(name).second, DiagnosticCode::DuplicateName,
-                  "duplicate plan binding '" + name + "'", decl.loc);
-          reservedName(name, decl.loc);
-          resolutionWork(decl.loc);
-          const auto &parameters = parameterIndex_.at(target);
-          auto parameter         = parameters.find(name);
-          if (parameter == parameters.end())
-            report(DiagnosticCode::UnknownName,
-                   "unknown goal parameter '" + name + "'", decl.loc);
-          else {
-            resolutionWork(decl.loc, typeWeights_.at(&parameter->second->type));
-            env[name] = {parameter->second->type, true, 1};
-          }
-        }
-      } else {
+      if (decl.goalPattern && !decl.goalPattern->children.empty()) {
+        // Positional TermPattern binding (spec §7.2): argument i is
+        // checked against parameter i, `?v` names bind for the whole
+        // PlanBody, and parameters no pattern names stay visible under
+        // their declared names.
+        signatureWork(*target);
+        const auto &parameters = target->parameters;
+        require(decl.goalPattern->children.size() == parameters.size(),
+                DiagnosticCode::TypeMismatch,
+                "plan goal pattern has " +
+                    std::to_string(decl.goalPattern->children.size()) +
+                    " arguments for " + std::to_string(parameters.size()) +
+                    " goal parameters",
+                decl.goalPattern->loc);
+        std::vector<std::string> covered;
+        bool wildcard = false;
+        for (std::size_t i = 0;
+             i < decl.goalPattern->children.size() && i < parameters.size();
+             ++i)
+          checkPattern(*decl.goalPattern->children[i], parameters[i].type, env,
+                       context, covered, wildcard);
+        for (const auto &parameter : parameters)
+          if (env.find(parameter.name) == env.end())
+            env[parameter.name] = {parameter.type, true, 1};
+      } else if (!decl.planBindings || !decl.planBindings->empty()) {
+        // Bare `plan P for G` keeps every goal parameter visible by name;
+        // present-but-empty `G()` binds none.
         signatureWork(*target);
         for (const auto &parameter : target->parameters)
           env[parameter.name] = {parameter.type, true, 1};
       }
       goalConditions(*target, owner);
     }
-    if (decl.guard)
-      condition(*decl.guard, env, operand(context), true);
+    if (decl.guard) condition(*decl.guard, env, operand(context), true);
     if (decl.body) infer(*decl.body, env, context);
     for (const auto &arm : decl.planArms) {
       auto armEnv = copyEnvironment(env, arm.loc);
@@ -3543,8 +3550,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
                        wildcard);
         }
       }
-      if (arm.guard)
-        condition(*arm.guard, armEnv, operand(context), true);
+      if (arm.guard) condition(*arm.guard, armEnv, operand(context), true);
       if (arm.body) infer(*arm.body, armEnv, context);
     }
     break;
@@ -3566,8 +3572,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
         env[*decl.binding] = {named(decl.name), true, 1};
       }
     }
-    if (decl.guard)
-      condition(*decl.guard, env, operand(context), true);
+    if (decl.guard) condition(*decl.guard, env, operand(context), true);
     if (decl.body) infer(*decl.body, env, context);
     break;
   case DeclKind::Method:

@@ -90,7 +90,7 @@ TEST(VagentDeclsTest, AgentImageAssembles) {
     event Tick
     agent A {
       goal Reach(target: Int) perform
-      plan direct for Reach(target) { }
+      plan direct for Reach(?target) { }
       on Tick { }
       def value(): Int { 1 }
     }
