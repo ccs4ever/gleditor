@@ -1440,3 +1440,79 @@ ______________________________________________________________________
    - *Mitigation*: Deferred category — checker admits them only after a residency review; Phase-1
      `V` covers all data types except these five handle types. `Result<T,E>` is likewise excluded
      where it is return-type-only.
+
+## 10. Follow-Up Design Notes
+
+### 10.1 Bool Truthiness Gate — retiring mandatory `== true` (DESIGNED, NOT IMPLEMENTED)
+
+**Problem.** Every goal/condition position rejects a `Bool`-typed expression whose outermost
+operator is not a comparison: `if flag then`, `flag & x`, `flag | y`, `not flag`, `where flag`,
+contract conditions. The required `flag == true` reads as vacuous noise.
+
+**Why the rule exists — it is not vacuous.** Vagent conditions consume the *success channel*, never
+value truthiness. `if cond` emits `cond → temp` inside a `Choice(onFalse, cond → cut → onTrue)`:
+cond's *failure* takes the else arm, its *success* the then arm, and the yielded value is
+discarded (`compiler.cpp:2447–2461`). `a & b` sequences — a's value drops into a temp, only its
+success/failure matters (`:2314`). `a | b` is alternation over successes. `not a` inverts success.
+A `Bool` expression **always succeeds** — `false` is a successful value
+(`VAgentCompilerTest.FalseAndUnitAreSuccessfulValuesRatherThanFailure`). So `if flag` would
+always take `then`; `flag & x` would never gate; `not flag` would always fail. `flag == true` is
+the manual bridge that converts Bool truthiness into the failure channel: it *fails* when flag is
+false. Removing the requirement without adding the bridge would silently invert program meaning.
+
+**The fix — implicit Bool truthiness gate (BTG).** Wherever the checker currently demands "Bool
+operand must be a comparison", accept a bare `Bool` and have the emitter insert the gate
+automatically: emit the Bool to a temp, then `gate(temp, success-continuation, #Fail)`. This is
+literally what `expr == true` compiles to today (`compiler.cpp:2368–2373` — `arithmetic(Eq, …,
+matches, gate(matches, …, fail))`), so every newly-accepted program is runtime-identical to its
+already-legal verbose form. Zero semantic drift; purely ergonomic.
+
+**Semantics.**
+
+- Bool `false` = failure *in goal/choice positions only*. Value positions (`let b := flag`,
+  call args, `:=` RHS, record fields, `Opt<Bool>` payloads) are untouched — `false` remains a
+  successful value.
+- `if flag` ≡ `if flag == true`; `flag & x` ≡ `flag == true & x`; `flag | y` ≡
+  `flag == true | y`; `not flag` ≡ `not (flag == true)`; `where flag`, `when`, guards, contract
+  conditions likewise.
+- `flag | y` becomes goal-alternation "first truthy wins, else fail" — it cannot yield `false`,
+  matching `|`'s spec status ("NEVER denotes logical disjunction", `agent-language.md:311`).
+  Bool-valued disjunction that must *produce* `false` belongs to Tier-2 `or` — still
+  unimplemented, separate residual.
+- Non-Bool truthy types (`Int`/`Str`/`Float`) are **not** gated: `if 0` keeps today's
+  always-then semantics. Rationale: `Bool` exists solely to carry truth; `Int`/`Str` truthiness is
+  incidental C-legacy. Extending the gate to them is a larger semantic change deserving its own
+  proposal — flagged as an open question, not assumed.
+- `Opt<Bool>` is unaffected — still requires unwrap before any condition position.
+- Comparisons keep yielding their right operand on success (unchanged). A Bool-typed comparison
+  result already *is* a gate, so the emitter gates only when the operand is `Bool`-typed **and**
+  not already a comparison — the same predicate as today's refusal, now emitting instead of
+  refusing.
+
+**Audit surface** (all condition consumers funnel through shared emit machinery —
+`decls.cpp::emitHead` lowers `where`/`when`/guard/contract heads into the same path, so one
+`emitCondition` helper covers every site):
+
+- `checker.cpp`: `condition()` (:1805), `not` operand (:2292), `&` operands (:2417/:2422),
+  `|` operands (:2407) — relax the four diagnostics.
+- `compiler.cpp`: `conditionValue` (:612) plus emit sites `if` test (:926/:2458), `&` (:801/:2314),
+  `|` (:805/:2278), `not` (:719/~:2270) — route Bool-typed non-comparison operands through
+  `gate(temp, …, fail)`; preserve choice-point discipline (gate's fail branch → `cells_->fail` or
+  the `if`'s `Choice` else-arm; `&`/`|`/`not` fail → their natural backtrack).
+- `decls.cpp`/`executor.cpp`/`adapter.cpp`: verify every guard/`where`/`when`/contract/spawn
+  condition entry routes through the gated emit — a bare `where flag` must not become
+  always-true.
+- Tests: update diagnostics-asserting cases; add positive equivalence tests (`if flag`,
+  `flag & x`, `flag | y`, `not flag`, `where flag`) asserting identical behavior to the `== true`
+  forms; keep `FalseAndUnit…` green (value positions unchanged).
+- Spec: rewrite `agent-language.md` §"A `Bool` value is not a condition" (:2675) and the :1279,
+  :2326, :3972 references; document the two-channel model — iconic success/failure vs Sarl
+  value-truthiness — with BTG as the bridge. Tier-2 `and`/`or`/`not`-Bool (value-level Boolean,
+  Bool→Bool) remains the complement for producing Bool *results* (`let b := flag and check`) —
+  still unimplemented.
+
+**Rejected alternative — goal-aware Bool production.** Making `Bool` expressions *fail* on `false`
+in every goal position (VM-level truthiness) was rejected: `let b := false`, `f(false)`,
+`x := flag` must keep yielding `false`, so Bool would need position-sensitive duality leaking
+into the VM. Gating at *consumption* keeps Bool a pure value and interprets it only where a test
+is required — the minimal iconic/Sarl bridge.

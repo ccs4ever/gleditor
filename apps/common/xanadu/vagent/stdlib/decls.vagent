@@ -100,7 +100,7 @@ agent DeclLowerer {
   // -------------------------------------------------------------------------
 
   def record_lowered_decl(kind: Str, name: Str): Int {
-    if should_lower(kind) then {
+    if should_lower(kind) == true then {
       lowered_count := lowered_count + 1
       if kind == "decl.agent" then agent_count := agent_count + 1
       else if kind == "decl.event" then event_count := event_count + 1

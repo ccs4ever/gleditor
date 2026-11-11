@@ -64,9 +64,10 @@ agent FragmentAssembler {
   def build_and_register(spec: Cell): Opt<Cell> {
     let head := build_fragment(spec)
     if head != none then {
-      let val := validate(head)
-      if val then {
-        register(head)
+      let h := head!
+      let val := validate(h)
+      if val == true then {
+        register(h)
         registered_count := registered_count + 1
         head
       } else {

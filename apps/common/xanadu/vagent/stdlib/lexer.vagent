@@ -70,10 +70,10 @@ agent Lexer {
       let c := str_slice(rest, 0, 1)
       if c == "\n" then {
         "Newline"
-      } else if is_ident_start(c) then {
+      } else if is_ident_start(c) == true then {
         let id := scan_ident(rest)
-        if is_keyword(id) then "Keyword" else "Identifier"
-      } else if is_digit(c) then {
+        if is_keyword(id) == true then "Keyword" else "Identifier"
+      } else if is_digit(c) == true then {
         "Integer"
       } else if c == "\"" then {
         "String"
@@ -142,9 +142,9 @@ agent Lexer {
       let c := str_slice(rest, 0, 1)
       if c == "\n" then {
         "\n"
-      } else if is_ident_start(c) then {
+      } else if is_ident_start(c) == true then {
         scan_ident(rest)
-      } else if is_digit(c) then {
+      } else if is_digit(c) == true then {
         scan_digits(rest)
       } else if c == ":" then {
         let next2 := str_slice(rest, 0, 2)
@@ -179,10 +179,10 @@ agent Lexer {
     } else {
       let rest := str_slice(src, p, len)
       let c := str_slice(rest, 0, 1)
-      if is_whitespace(c) then {
+      if is_whitespace(c) == true then {
         skip_whitespace_and_comments(src, p + 1, len)
       } else if c == "#" then {
-        let line_rest := rest ? (upto("\n") | "")
+        let line_rest := rest ? (tab(upto("\n")) | "")
         if str_len(line_rest) > 0 then {
           skip_whitespace_and_comments(src, p + str_len(line_rest), len)
         } else {

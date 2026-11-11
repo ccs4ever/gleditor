@@ -107,7 +107,7 @@ agent AstParser {
   }
 
   def is_binary_operator(op: Str): Bool {
-    operator_precedence(op) > 0
+    if operator_precedence(op) > 0 then true else false
   }
 
   def is_unary_operator(op: Str): Bool {

@@ -12,7 +12,7 @@ agent AstClassifier {
   }
 
   def is_expr(kind: Str): Bool {
-    if is_literal(kind) then true
+    if is_literal(kind) == true then true
     else if kind == "ident" then true
     else if kind == "unary" then true
     else if kind == "binary" then true

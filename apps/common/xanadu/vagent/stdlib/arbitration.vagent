@@ -65,6 +65,10 @@ agent PlanArbitrator {
   // Utility & Synapse Scoring
   // -------------------------------------------------------------------------
 
+  def int_to_bool(x: Int): Bool {
+    if x != 0 then true else false
+  }
+
   def calculate_utility(base_priority: Int, belief_weight: Int): Int {
     base_priority * 10 + belief_weight
   }
@@ -79,19 +83,19 @@ agent PlanArbitrator {
   }
 
   def is_plan_tried(tried_mask: Int, plan_id: Int): Bool {
-    if plan_id == 1 then (tried_mask % 2) == 1
-    else if plan_id == 2 then ((tried_mask / 2) % 2) == 1
-    else if plan_id == 3 then ((tried_mask / 4) % 2) == 1
-    else if plan_id == 4 then ((tried_mask / 8) % 2) == 1
-    else if plan_id == 5 then ((tried_mask / 16) % 2) == 1
-    else if plan_id == 6 then ((tried_mask / 32) % 2) == 1
-    else if plan_id == 7 then ((tried_mask / 64) % 2) == 1
-    else if plan_id == 8 then ((tried_mask / 128) % 2) == 1
+    if plan_id == 1 then int_to_bool(tried_mask % 2)
+    else if plan_id == 2 then int_to_bool((tried_mask / 2) % 2)
+    else if plan_id == 3 then int_to_bool((tried_mask / 4) % 2)
+    else if plan_id == 4 then int_to_bool((tried_mask / 8) % 2)
+    else if plan_id == 5 then int_to_bool((tried_mask / 16) % 2)
+    else if plan_id == 6 then int_to_bool((tried_mask / 32) % 2)
+    else if plan_id == 7 then int_to_bool((tried_mask / 64) % 2)
+    else if plan_id == 8 then int_to_bool((tried_mask / 128) % 2)
     else false
   }
 
   def mark_plan_tried(tried_mask: Int, plan_id: Int): Int {
-    if is_plan_tried(tried_mask, plan_id) then tried_mask
+    if is_plan_tried(tried_mask, plan_id) == true then tried_mask
     else if plan_id == 1 then tried_mask + 1
     else if plan_id == 2 then tried_mask + 2
     else if plan_id == 3 then tried_mask + 4
@@ -104,7 +108,7 @@ agent PlanArbitrator {
   }
 
   def arbitrate_candidate(plan_id: Int, priority: Int, weight: Int, ready: Bool): Bool {
-    if ready then {
+    if ready == true then {
       let u := calculate_utility(priority, weight)
       if u > highest_utility then {
         highest_utility := u
@@ -115,7 +119,7 @@ agent PlanArbitrator {
   }
 
   def arbitrate_scored_candidate(plan_id: Int, base_prio: Int, synapse_wt: Int, belief_bonus: Int, cost: Int, guard_pass: Bool, tried_mask: Int): Bool {
-    if guard_pass & (!is_plan_tried(tried_mask, plan_id)) then {
+    if ((guard_pass == true) & (is_plan_tried(tried_mask, plan_id) == false)) == true then {
       let u := calculate_comprehensive_utility(base_prio, synapse_wt, belief_bonus, cost)
       if u > highest_utility then {
         highest_utility := u
