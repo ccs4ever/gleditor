@@ -3251,6 +3251,47 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {static_cast<std::int64_t>(mapLen(mapRoot))};
     }
   }
+  // Track 4C's `Opt` ops. `none` is the canonical `core_.noneCell()` ref
+  // carried as an int64 payload — the same identity the VM's empty-host-
+  // result arm and the compiler's `none` literal emit.
+  if (opName == "#OPT_IS_SOME" || opName == "#OPT_UNWRAP" ||
+      opName == "#OPT_UNWRAP_SOFT" || opName == "#OPT_UNWRAP_HARD" ||
+      opName == "#OPT_COALESCE") {
+    const auto noneRef = static_cast<std::int64_t>(core_.noneCell());
+    const auto isNone  = [&args, noneRef](std::size_t i) {
+      return i < args.size() && std::holds_alternative<std::int64_t>(args[i]) &&
+             std::get<std::int64_t>(args[i]) == noneRef;
+    };
+    if (opName == "#OPT_IS_SOME") {
+      return {!isNone(0)};
+    }
+    if (opName == "#OPT_UNWRAP" || opName == "#OPT_UNWRAP_SOFT" ||
+        opName == "#OPT_UNWRAP_HARD") {
+      // `x?` soft unwrap: some → the payload, none → none (never traps).
+      // `x!` hard unwrap is meant to fault on none; the host-op ABI has
+      // no trap channel yet, so it degrades to the same none payload —
+      // the checker's static unwrap is the guard that matters today.
+      return {isNone(0) ? CellValue(noneRef) : args[0]};
+    }
+    // `x ?? d`: some → payload, none → the default operand.
+    return {isNone(0) && args.size() > 1 ? args[1] : args[0]};
+  }
+  if (opName == "#RANK_AT") {
+    // `list[i]` — 1-based positional read over the list's +d.step rank.
+    const CellRef head =
+        args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+    const std::int64_t index =
+        args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
+    if (head == noCell || index < 1) {
+      return {static_cast<std::int64_t>(core_.noneCell())};
+    }
+    const auto items = listToVector(head, std::nullopt);
+    const auto pos   = static_cast<std::size_t>(index - 1);
+    if (pos >= items.size()) {
+      return {static_cast<std::int64_t>(core_.noneCell())};
+    }
+    return {items[pos]};
+  }
   if (opName.starts_with("#HYPER_")) {
     const auto strArg = [&args](std::size_t i) -> std::string {
       if (i >= args.size()) return "";

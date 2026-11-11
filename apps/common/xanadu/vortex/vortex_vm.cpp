@@ -405,6 +405,11 @@ VortexVM::setCutCallback(std::function<void(std::string_view deweyPrefix)> cb) {
   return this;
 }
 
+VortexVM *VortexVM::setHostOpHandler(HostOpHandler handler) {
+  hostOp_ = std::move(handler);
+  return this;
+}
+
 ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
   // The funnel's refusal mapped to the per-site typed failure — the
   // executing pipeline op is the failing clause, like the numeric
@@ -2136,7 +2141,28 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     outputs.emplace_back(static_cast<std::int64_t>(choiceDepth()));
     break;
   case OpcodeKind::Halt:
-  case OpcodeKind::Nop:
+    break;
+  case OpcodeKind::Nop: {
+    // Track 4C/4E: a Nop whose content is a `#`-labelled stdlib host op
+    // is a function descriptor the driver services through the
+    // registered handler — the rendered inputs arrive on `inputs` and
+    // the produced values land on `outputs`, the same contract
+    // `VortexStdLib::call(CellRef, args)` honours for module ops. An
+    // unlabelled Nop (or one with no handler) stays inert.
+    if (hostOp_) {
+      const auto label = core_.arena().textOf(opcode);
+      if (label.starts_with("#")) {
+        outputs = hostOp_(opcode, inputs);
+        if (outputs.empty()) {
+          // A host op that produced no value is an `Opt` miss — surface
+          // the canonical `none` cell ref so `?`/`??`/`is_some` have a
+          // defined payload to test rather than a stale output wing.
+          outputs.push_back(static_cast<std::int64_t>(core_.noneCell()));
+        }
+      }
+    }
+    break;
+  }
   default:
     break;
   }

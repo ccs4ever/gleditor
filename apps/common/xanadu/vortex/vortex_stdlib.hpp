@@ -35,10 +35,10 @@
 #include <utility>
 #include <vector>
 
-#include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/stdlib_image_format.hpp"
-#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/microversion.hpp"
+#include "common/xanadu/vortex/stdlib_image_format.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
@@ -554,9 +554,8 @@ public:
   bool exportModuleToStore(std::string_view modulePath,
                            xanadu::Store &destStore) const;
   [[nodiscard]] std::expected<xanadu::MicroversionId, std::string>
-  exportImageToStore(
-      xanadu::Store &destStore,
-      std::int64_t contentVersion = kStdlibContentVersion) const;
+  exportImageToStore(xanadu::Store &destStore,
+                     std::int64_t contentVersion = kStdlibContentVersion) const;
   bool exportStandardLibraryToStore(xanadu::Store &destStore) const;
   std::optional<CellRef> importModuleFromStore(const xanadu::Store &srcStore);
 

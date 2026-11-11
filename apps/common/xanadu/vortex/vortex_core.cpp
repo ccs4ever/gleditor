@@ -359,6 +359,17 @@ bool VortexCore::evaluateTruthiness(const CellValue &val) {
   return xanadu::evaluateStringTruthiness(std::get<std::string>(val));
 }
 
+CellRef VortexCore::noneCell() {
+  if (!noneCell_) {
+    // The payload is the ref, not the content — `?`/`??`/`is_some` and the
+    // `#`-host ops' empty arm all carry `int64(noneCell())`, so the cell
+    // only needs a stable identity. Naming it keeps a stray render
+    // legible in a dump.
+    noneCell_ = arena_.makeCell("none");
+  }
+  return *noneCell_;
+}
+
 std::function<CellRef()> VortexCore::cloneGenerator(CellRef source) {
   return [this, source]() -> CellRef {
     const CellRef fresh = arena_.makeCell();
