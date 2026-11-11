@@ -43,6 +43,10 @@ struct MeshActorRuntime::Actor {
   std::unique_ptr<WorkerContext> context;
   CellRef cursor;
   std::optional<CellRef> stateRoot;
+  /// Track 4D: shared ownership of a cached image fold this actor's
+  /// context reads through — keeps an evicted LRU entry alive for the
+  /// actor's whole life. Null for caller-owned lineage bases.
+  std::shared_ptr<const Manifold> baseOwner;
   std::deque<std::pair<ActorMessage, std::size_t>> mailbox;
   std::size_t mailboxBytes{};
   // P4 local wakes — counted, never mailbox entries: a queued wake owes
@@ -147,6 +151,39 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
                         const ActorMessage &request,
                         std::chrono::system_clock::time_point wallNow,
                         std::optional<ActorLineage> lineage) {
+  return spawnAdmitted(identity, request, wallNow, std::move(lineage), nullptr);
+}
+
+std::expected<ActorPid, ActorError>
+MeshActorRuntime::spawnImage(const xanadu::identity::Fingerprint &identity,
+                             const ActorMessage &request,
+                             std::chrono::system_clock::time_point wallNow,
+                             ActorLineage lineage, const ActorPid *parent) {
+  // The image fold's shared ownership is what makes cache eviction safe;
+  // the reader is the bound store the child's first-resolution resolves
+  // through. Both are required — an image spawn without them would pin a
+  // raw pointer the cache is free to release.
+  if (!lineage.base || !lineage.ownedBase || !lineage.reader ||
+      request.programRef.rfind("vagent-image:@", 0) != 0) {
+    return std::unexpected(ActorError::InvalidMessage);
+  }
+  const Actor *parentBudget = nullptr;
+  if (parent != nullptr) {
+    parentBudget = find(*parent);
+    if (parentBudget == nullptr) {
+      return std::unexpected(ActorError::UnknownProcess);
+    }
+  }
+  return spawnAdmitted(
+      identity, request, wallNow,
+      ActorLineage{lineage.base, lineage.reader, lineage.ownedBase},
+      parentBudget);
+}
+
+std::expected<ActorPid, ActorError> MeshActorRuntime::spawnAdmitted(
+    const xanadu::identity::Fingerprint &identity, const ActorMessage &request,
+    std::chrono::system_clock::time_point wallNow,
+    std::optional<ActorLineage> lineage, const Actor *parentBudget) {
   if (!request.isValid() || request.type != MessageType::ActorSpawn) {
     return std::unexpected(ActorError::InvalidMessage);
   }
@@ -159,7 +196,7 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
       owner->second != identity) {
     return std::unexpected(ActorError::NotAuthorized);
   }
-  const auto grant = authorizer_(identity, request);
+  auto grant = authorizer_(identity, request);
   if (!grant) return std::unexpected(grant.error());
   if (grant->programRef != request.programRef || grant->baseRef.empty() ||
       grant->maxInstructions == 0 || grant->maxCells == 0 ||
@@ -167,6 +204,48 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
       grant->maxSolutions == 0 || grant->maxMailboxBytes == 0 ||
       wallNow >= grant->expiresAt) {
     return std::unexpected(ActorError::NotAuthorized);
+  }
+  if (parentBudget != nullptr) {
+    // Track 4D attenuation: the child's quotas can never exceed what the
+    // parent's own budget has left — cells to the allocation cap,
+    // instructions to the work fuel, live cells to the live ceiling —
+    // and the untracked fields cap at the parent's grant values, so a
+    // recursive spawn inherits a shrinking envelope, never a fresh one.
+    const auto &parena           = parentBudget->context->arena;
+    const std::uint32_t cellsCap = parena.allocationLimit();
+    const std::size_t cellsLeft =
+        cellsCap > parena.cellCount() ? cellsCap - parena.cellCount() : 0;
+    const auto workLeft = parena.workRemaining();
+    const std::size_t instructionsLeft =
+        workLeft.value_or(parentBudget->grant.maxInstructions);
+    if (cellsLeft == 0 || instructionsLeft == 0) {
+      return std::unexpected(ActorError::ResourceLimit);
+    }
+    grant->maxCells = std::min<std::uint32_t>(grant->maxCells, cellsLeft);
+    grant->maxInstructions =
+        std::min<std::size_t>(grant->maxInstructions, instructionsLeft);
+    if (parentBudget->grant.maxLiveCells != 0) {
+      const std::uint32_t liveLeft =
+          parentBudget->grant.maxLiveCells > parena.liveCells()
+              ? parentBudget->grant.maxLiveCells -
+                    static_cast<std::uint32_t>(parena.liveCells())
+              : 0;
+      grant->maxLiveCells =
+          grant->maxLiveCells == 0
+              ? liveLeft
+              : std::min<std::uint32_t>(grant->maxLiveCells, liveLeft);
+    }
+    grant->maxOutputBytes =
+        std::min(grant->maxOutputBytes, parentBudget->grant.maxOutputBytes);
+    grant->maxSolutions =
+        std::min(grant->maxSolutions, parentBudget->grant.maxSolutions);
+    grant->maxMailboxBytes =
+        std::min(grant->maxMailboxBytes, parentBudget->grant.maxMailboxBytes);
+    if (grant->maxCells == 0 || grant->maxInstructions == 0 ||
+        grant->maxOutputBytes == 0 || grant->maxSolutions == 0 ||
+        grant->maxMailboxBytes == 0) {
+      return std::unexpected(ActorError::ResourceLimit);
+    }
   }
   const auto requestKey = identity.toString() + ":" + request.requestId;
   const auto content    = contentId(request);
@@ -184,13 +263,13 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   actor->owner        = identity;
   actor->grant        = *grant;
   actor->spawnRequest = request;
+  actor->baseOwner    = lineage ? lineage->ownedBase : nullptr;
   // Phase-6 (i): the pin on the spawn lineage — the folded lineage
   // manifold as the arena's base, the lineage Store as its span reader,
   // both through the two-argument WorkerContext ctor before initGenesis's
   // first-resolution ran inside VortexCore's construction.
   actor->context = std::make_unique<WorkerContext>(
-      lineage ? lineage->base : nullptr,
-      lineage ? lineage->reader : nullptr);
+      lineage ? lineage->base : nullptr, lineage ? lineage->reader : nullptr);
   // The opaque handle is derived from immutable spawn identity, never from
   // an arena address. Restart epoch and monotonic sequence prevent ABA reuse.
   actor->pid         = ActorPid{node_, content, epoch_, nextSpawn_++};

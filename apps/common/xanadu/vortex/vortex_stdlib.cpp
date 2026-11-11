@@ -1936,6 +1936,7 @@ static DimRef graftDimension(VortexCore &core, const std::string_view name) {
           {"d.stores", &SystemDimensions::stores},
           {"d.left", &SystemDimensions::left},
           {"d.right", &SystemDimensions::right},
+          {"d.height", &SystemDimensions::height},
       };
   const auto &dims = core.dims();
   for (const auto &[dimName, member] : kSystemDims) {
@@ -3875,6 +3876,177 @@ std::size_t VortexStdLib::listLength(CellRef head,
 
 CellRef VortexStdLib::createMap() { return core_.arena().makeCell("map"); }
 
+// -- std:map AVL balancing (Track 1C) -----------------------------------------
+//
+// Node heights ride a +d.height link to an Int64 scalar — the same
+// cell-graph encoding every other map payload uses, so promote/P39 treat
+// them as ordinary cells. d.step is deliberately untouched by rotations:
+// AVL preserves in-order, so the sorted rank mapKeys/mapLen enumerate never
+// moves.
+
+DimRef VortexStdLib::mapHeightDim() {
+  if (core_.dims().height != noCell) {
+    return core_.dims().height;
+  }
+  // Folds of pre-AVL stores never learned SystemDimensions::height, but the
+  // name still resolves — or mints — on the arena's d.dims rank.
+  return core_.findOrMintDimension("d.height");
+}
+
+std::optional<CellRef> VortexStdLib::mapChild(const CellRef node,
+                                              const bool left) const {
+  return step(core_.arena(), node,
+              left ? core_.dims().left : core_.dims().right);
+}
+
+std::optional<std::int64_t>
+VortexStdLib::mapStoredHeight(const CellRef node) const {
+  DimRef hdim = core_.dims().height;
+  if (hdim == noCell) {
+    // Read-only resolution: the name may already be filed on a legacy fold's
+    // d.dims rank even though SystemDimensions never learned the member.
+    hdim = xanadu::findDimensionByName(core_.arena(), "d.height", &core_)
+               .value_or(noCell);
+  }
+  if (hdim == noCell || node == noCell) {
+    return std::nullopt;
+  }
+  const auto hc = step(core_.arena(), node, hdim);
+  if (!hc) {
+    return std::nullopt;
+  }
+  return core_.arena().asInt64(*hc);
+}
+
+void VortexStdLib::mapSetNodeHeight(const CellRef node,
+                                    const std::int64_t height) {
+  auto &arena       = core_.arena();
+  const DimRef hdim = mapHeightDim();
+  if (const auto hc = step(arena, node, hdim)) {
+    zigzag::expectWritten(arena.setValueBits(
+        *hc, xanadu::ValueKind::Int64, std::bit_cast<std::uint64_t>(height)));
+    return;
+  }
+  zigzag::expectWritten(
+      arena.link(node, hdim, DimVector::POS, arena.makeScalarCell(height)));
+}
+
+std::int64_t VortexStdLib::mapNodeHeight(const CellRef node) {
+  if (node == noCell) {
+    return 0;
+  }
+  if (const auto stored = mapStoredHeight(node)) {
+    return *stored;
+  }
+  auto &arena = core_.arena();
+  // Iterative post-order: only nodes still missing a height expand, so each
+  // untouched subtree pays one walk — ever — instead of recursion as deep as
+  // a pre-AVL degenerate map is tall.
+  struct Frame {
+    CellRef cell;
+    bool expanded;
+  };
+  std::vector<Frame> work{{node, false}};
+  while (!work.empty()) {
+    const Frame frame = work.back();
+    work.pop_back();
+    if (!arena.contains(frame.cell) ||
+        mapStoredHeight(frame.cell).has_value()) {
+      continue;
+    }
+    if (!frame.expanded) {
+      work.push_back({frame.cell, true});
+      for (const bool left : {true, false}) {
+        if (const auto child = mapChild(frame.cell, left);
+            child && !mapStoredHeight(*child).has_value()) {
+          work.push_back({*child, false});
+        }
+      }
+      continue;
+    }
+    const auto childHeight = [&](const bool left) -> std::int64_t {
+      return mapChild(frame.cell, left)
+          .and_then([&](const CellRef c) { return mapStoredHeight(c); })
+          .value_or(0);
+    };
+    mapSetNodeHeight(frame.cell,
+                     1 + std::max(childHeight(true), childHeight(false)));
+  }
+  return mapStoredHeight(node).value_or(1);
+}
+
+void VortexStdLib::mapUpdateHeight(const CellRef node) {
+  const auto childHeight = [&](const bool left) -> std::int64_t {
+    return mapChild(node, left)
+        .transform([&](const CellRef c) { return mapNodeHeight(c); })
+        .value_or(0);
+  };
+  mapSetNodeHeight(node, 1 + std::max(childHeight(true), childHeight(false)));
+}
+
+CellRef VortexStdLib::mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
+                                    DimRef parentDim) {
+  auto &arena         = core_.arena();
+  const DimRef dLeft  = core_.dims().left;
+  const DimRef dRight = core_.dims().right;
+  const auto rOpt     = step(arena, x, dRight);
+  if (!rOpt) {
+    return x;
+  }
+  const CellRef r = *rOpt;
+  const CellRef b = step(arena, r, dLeft).value_or(noCell);
+  // Detach x's parent edge first: link() clears displaced occupants as a
+  // side effect, and a stale parent pointer still on x would be cleared as
+  // one mid-rotation — taking the reciprocal we are about to write with it.
+  if (parent != noCell) {
+    zigzag::expectWritten(arena.unlink(parent, parentDim, DimVector::POS));
+  }
+  zigzag::expectWritten(arena.unlink(x, dRight, DimVector::POS));
+  zigzag::expectWritten(arena.unlink(r, dLeft, DimVector::POS));
+  zigzag::expectWritten(arena.link(r, dLeft, DimVector::POS, x));
+  zigzag::expectWritten(
+      arena.link(x, dRight, DimVector::POS, zigzag::present(b)));
+  if (parent != noCell) {
+    zigzag::expectWritten(arena.link(parent, parentDim, DimVector::POS, r));
+  } else {
+    zigzag::expectWritten(
+        arena.link(mapRoot, core_.dims().grab, DimVector::POS, r));
+  }
+  mapUpdateHeight(x);
+  mapUpdateHeight(r);
+  return r;
+}
+
+CellRef VortexStdLib::mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
+                                     DimRef parentDim) {
+  auto &arena         = core_.arena();
+  const DimRef dLeft  = core_.dims().left;
+  const DimRef dRight = core_.dims().right;
+  const auto lOpt     = step(arena, x, dLeft);
+  if (!lOpt) {
+    return x;
+  }
+  const CellRef l  = *lOpt;
+  const CellRef lr = step(arena, l, dRight).value_or(noCell);
+  if (parent != noCell) {
+    zigzag::expectWritten(arena.unlink(parent, parentDim, DimVector::POS));
+  }
+  zigzag::expectWritten(arena.unlink(x, dLeft, DimVector::POS));
+  zigzag::expectWritten(arena.unlink(l, dRight, DimVector::POS));
+  zigzag::expectWritten(arena.link(l, dRight, DimVector::POS, x));
+  zigzag::expectWritten(
+      arena.link(x, dLeft, DimVector::POS, zigzag::present(lr)));
+  if (parent != noCell) {
+    zigzag::expectWritten(arena.link(parent, parentDim, DimVector::POS, l));
+  } else {
+    zigzag::expectWritten(
+        arena.link(mapRoot, core_.dims().grab, DimVector::POS, l));
+  }
+  mapUpdateHeight(x);
+  mapUpdateHeight(l);
+  return l;
+}
+
 std::optional<CellRef> VortexStdLib::mapKeyCell(CellRef mapRoot,
                                                 const CellValue &key) const {
   if (mapRoot == noCell || !core_.arena().contains(mapRoot)) {
@@ -3961,10 +4133,107 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
         arena.link(mapRoot, core_.dims().grab, false, keyCell));
     zigzag::expectWritten(
         arena.link(mapRoot, core_.dims().step, false, keyCell));
+    mapSetNodeHeight(keyCell, 1);
     return true;
   }
 
   CellRef current = *rootNode;
+  // The descent path as (node, direction-taken) pairs so insertion can unwind
+  // it for height refresh and AVL rotation. The last entry is the insert
+  // parent; its flag names the edge the new node hangs from.
+  std::vector<std::pair<CellRef, bool>> path;
+  const auto mintPayload = [&]() -> CellRef {
+    const CellRef keyCell = std::visit(
+        [&arena](const auto &v) -> CellRef {
+          using T = std::decay_t<decltype(v)>;
+          if constexpr (std::is_same_v<T, std::string>) {
+            return arena.makeCell(v);
+          } else {
+            return arena.makeScalarCell(v);
+          }
+        },
+        key);
+    const CellRef valCell = valueCell(val);
+    syncMark(keyCell, markKey, true);
+    syncMark(valCell, markValue, true);
+    zigzag::expectWritten(
+        arena.link(keyCell, core_.dims().values, false, valCell));
+    return keyCell;
+  };
+  const auto finishInsert = [&](const CellRef keyCell, const bool wentLeft) {
+    // Tree edge, then the d.step splice: a left insert lands between the
+    // predecessor and current, a right insert between current and successor —
+    // the same in-order slot the unbalanced tree always used.
+    zigzag::expectWritten(
+        arena.link(current, wentLeft ? core_.dims().left : core_.dims().right,
+                   DimVector::POS, keyCell));
+    if (wentLeft) {
+      if (const auto pred =
+              step(arena, current, core_.dims().step, DimVector::NEG)) {
+        zigzag::expectWritten(
+            arena.unlink(*pred, core_.dims().step, DimVector::POS));
+        zigzag::expectWritten(
+            arena.link(*pred, core_.dims().step, DimVector::POS, keyCell));
+      }
+      zigzag::expectWritten(
+          arena.link(keyCell, core_.dims().step, DimVector::POS, current));
+    } else {
+      if (const auto succ =
+              step(arena, current, core_.dims().step, DimVector::POS)) {
+        zigzag::expectWritten(
+            arena.unlink(current, core_.dims().step, DimVector::POS));
+        zigzag::expectWritten(
+            arena.link(keyCell, core_.dims().step, DimVector::POS, *succ));
+      }
+      zigzag::expectWritten(
+          arena.link(current, core_.dims().step, DimVector::POS, keyCell));
+    }
+    mapSetNodeHeight(keyCell, 1);
+    path.push_back({current, wentLeft});
+    // Unwind: refresh heights and rotate wherever the balance factor leaves
+    // [-1, 1]. d.step is never touched here — rotations preserve in-order.
+    for (std::size_t i = path.size(); i-- > 0;) {
+      const CellRef node = path[i].first;
+      core_.arena().consumeWork(1);
+      mapUpdateHeight(node);
+      const auto nodeHeight = [&](const bool left) -> std::int64_t {
+        return mapChild(node, left)
+            .transform([&](const CellRef c) { return mapNodeHeight(c); })
+            .value_or(0);
+      };
+      const std::int64_t bf = nodeHeight(false) - nodeHeight(true);
+      if (bf > 1 || bf < -1) {
+        const bool rightHeavy  = bf > 1;
+        const CellRef heavy    = mapChild(node, !rightHeavy).value_or(noCell);
+        const auto grandHeight = [&](const bool left) -> std::int64_t {
+          return mapChild(heavy, left)
+              .transform([&](const CellRef c) { return mapNodeHeight(c); })
+              .value_or(0);
+        };
+        const CellRef parent = i > 0 ? path[i - 1].first : noCell;
+        const DimRef parentDim =
+            i > 0 ? (path[i - 1].second ? core_.dims().left
+                                        : core_.dims().right)
+                  : core_.dims().grab;
+        if (rightHeavy) {
+          // bf = right - left > 1: the right subtree is tall, so the
+          // node rotates LEFT — its right child comes up. A left-leaning
+          // right child rotates right first — the double rotation.
+          if (grandHeight(true) > grandHeight(false)) {
+            mapRotateRight(mapRoot, heavy, node, core_.dims().right);
+          }
+          mapRotateLeft(mapRoot, node, parent, parentDim);
+        } else {
+          // bf < -1 mirrors it: rotate RIGHT at the node, and a
+          // right-leaning left child rotates left first.
+          if (grandHeight(false) > grandHeight(true)) {
+            mapRotateLeft(mapRoot, heavy, node, core_.dims().left);
+          }
+          mapRotateRight(mapRoot, node, parent, parentDim);
+        }
+      }
+    }
+  };
   while (true) {
     core_.arena().consumeWork(1);
     const auto currentVal = core_.render(current);
@@ -3987,75 +4256,14 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
       }
       return true;
     }
-    if (cmp < 0) {
-      auto leftChild = step(arena, current, core_.dims().left);
-      if (leftChild) {
-        current = *leftChild;
-      } else {
-        const CellRef keyCell = std::visit(
-            [&arena](const auto &v) -> CellRef {
-              using T = std::decay_t<decltype(v)>;
-              if constexpr (std::is_same_v<T, std::string>) {
-                return arena.makeCell(v);
-              } else {
-                return arena.makeScalarCell(v);
-              }
-            },
-            key);
-        const CellRef valCell = valueCell(val);
-        syncMark(keyCell, markKey, true);
-        syncMark(valCell, markValue, true);
-        zigzag::expectWritten(
-            arena.link(keyCell, core_.dims().values, false, valCell));
-        zigzag::expectWritten(
-            arena.link(current, core_.dims().left, false, keyCell));
-
-        auto pred = step(arena, current, core_.dims().step, DimVector::NEG);
-        if (pred) {
-          zigzag::expectWritten(
-              arena.unlink(*pred, core_.dims().step, DimVector::POS));
-          zigzag::expectWritten(
-              arena.link(*pred, core_.dims().step, false, keyCell));
-        }
-        zigzag::expectWritten(
-            arena.link(keyCell, core_.dims().step, false, current));
-        return true;
-      }
-    } else {
-      auto rightChild = step(arena, current, core_.dims().right);
-      if (rightChild) {
-        current = *rightChild;
-      } else {
-        const CellRef keyCell = std::visit(
-            [&arena](const auto &v) -> CellRef {
-              using T = std::decay_t<decltype(v)>;
-              if constexpr (std::is_same_v<T, std::string>) {
-                return arena.makeCell(v);
-              } else {
-                return arena.makeScalarCell(v);
-              }
-            },
-            key);
-        const CellRef valCell = valueCell(val);
-        syncMark(keyCell, markKey, true);
-        syncMark(valCell, markValue, true);
-        zigzag::expectWritten(
-            arena.link(keyCell, core_.dims().values, false, valCell));
-        zigzag::expectWritten(
-            arena.link(current, core_.dims().right, false, keyCell));
-
-        auto succ = step(arena, current, core_.dims().step, DimVector::POS);
-        if (succ) {
-          zigzag::expectWritten(
-              arena.unlink(current, core_.dims().step, DimVector::POS));
-          zigzag::expectWritten(
-              arena.link(keyCell, core_.dims().step, false, *succ));
-        }
-        zigzag::expectWritten(
-            arena.link(current, core_.dims().step, false, keyCell));
-        return true;
-      }
+    const bool wentLeft = cmp < 0;
+    if (const auto child = mapChild(current, wentLeft)) {
+      path.push_back({current, wentLeft});
+      current = *child;
+      continue;
     }
+    finishInsert(mintPayload(), wentLeft);
+    return true;
   }
 }
 

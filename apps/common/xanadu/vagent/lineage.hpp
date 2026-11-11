@@ -39,9 +39,9 @@ using zigzag::vortex::WorkerContext;
 // ---------------------------------------------------------------------------
 
 /// The genesis names: "d.dims" (the rank's own dim — `home` beside it is a
-/// plain genesis cell, not a dimension) plus the nineteen system dims
-/// `VortexCore::initGenesis` mints (vortex_core.cpp:51-74) and `attach()`'s
-/// "d.store-refs" (arena_manifold.cpp:289-290). Twenty-one cells, twenty
+/// plain genesis cell, not a dimension) plus the twenty system dims
+/// `VortexCore::initGenesis` mints (vortex_core.cpp:51-76) and `attach()`'s
+/// "d.store-refs" (arena_manifold.cpp:289-290). Twenty-two cells, twenty-one
 /// filed names, plus the one attach() adds.
 inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.dims",   "d.grab",     "d.step",       "d.spin",
@@ -49,7 +49,7 @@ inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.cache",  "d.vars",     "d.values",     "d.pinning-cursors",
     "d.name",   "d.stdlib",   "d.clause",     "d.scan",
     "d.stores", "d.role",     "d.store-refs", "d.left",
-    "d.right",
+    "d.right",  "d.height",
 };
 
 /// The twelve apparatus dims §6.1's bind set carries — filed on the
