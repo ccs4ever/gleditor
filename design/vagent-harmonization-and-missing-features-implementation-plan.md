@@ -706,9 +706,10 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
 1. **LANDED + residual — Pattern Matching (P30)**: `match Expr with { ... }`
    (`parser.cpp: 1330–1374`), `pattern()` (`:882`) covering
    literals/wildcard/`?var`/ctor/tuple/list/record/ `MicroVersionLiteral`,
-   `let Pattern := Expr else Block`. Residual: `MatchArm` body form — spec §6.4 allows
-   `Pattern ("where" Expr)? "=>" (Expr | Block)` but the parser requires `block()`
-   (`parser.cpp:1369`); accept bare `Expr` bodies per spec.
+   `let Pattern := Expr else Block`. **LANDED**: `MatchArm` bare-`Expr` bodies — the parser
+   accepts `=> (Expr | Block)` (`parser.cpp:1504–1509`, `{`-led bodies stay blocks, everything
+   else parses as a bare expression); the checker infers `children[1]` kind-agnostically and the
+   compiler's arm preflight is likewise body-kind agnostic, so both forms share one path.
 1. **LANDED — Map Literals (P37)**: `MapType`, `MapLiteral ::= "Map" "{" MapEntryList? "}"`,
    `MapEntry ::= Expr ":" Expr`; `m[k] := v` parses as generic `Binary ":="` — there is no dedicated
    `SubscriptAssignStmt` production (`parser.cpp:1375–1400`); inline `MapEntryList` EBNF
@@ -859,16 +860,17 @@ two structured sub-phases.
 
 1. **LANDED**: `ExprKind::Map` synthesis unifies key types to $K$ and value types to $V$ →
    `Type{"Map", {K, V}}`; key-type validation per Track 1C item 5 (`{Str, Int, Bool, Cell}`).
-1. **LANDED + residual**: bidirectional inference for `Map {}` from expected context type. Residual:
-   no-context `Map {}` currently synthesizes `Map<any,any>` (`checker.cpp:2502`) — silent `any`
-   propagation defeats key validation; make it a type error requiring an annotation/expected type.
-1. **LANDED + residual**: method typing — `map.get(k) : Opt<V>`, `map.keys() : [K]`,
-   `map.len() : Int`. Residual: canonical name is `has`, not `contains` (`std:map:has`,
-   `vagent-agent-language.md` §10.5, `buildMapModule`) — **pinned**: `map.contains(k)` desugars to
-   `std:map:has(map, k)` at check time (no separate runtime op); `has` is the canonical member name.
+1. **LANDED**: bidirectional inference for `Map {}` from expected context type; a no-context
+   `Map {}` is a named type error requiring an annotation/expected `Map<K,V>`
+   (`checker.cpp:2635–2641`) — `any` propagation cannot defeat key validation silently.
+1. **LANDED**: method typing — `map.get(k) : Opt<V>`, `map.keys() : [K]`,
+   `map.len() : Int`; canonical name is `has`, not `contains` (`std:map:has`,
+   `vagent-agent-language.md` §10.5, `buildMapModule`) — `map.contains(k)` and `map.has(k)` both
+   check to the same Bool result (`checker.cpp:1561`).
 1. **LANDED**: `map[key] := val` place validation (mutable map, `key : K`, `val : V`).
-1. **LANDED**: `for (k, v) in map do` 2-tuple inference `k : K`, `v : V` — pending the Track 2C
-   `for (Ident, Ident)` parser production that makes it reachable.
+1. **LANDED**: `for (k, v) in map do` 2-tuple inference `k : K`, `v : V` — the Track 2C
+   `for (Ident, Ident)` parser production landed (`parser.cpp:1585–1594` binds exactly two names;
+   `Expr::names` size 2 = key/value for maps, element positions otherwise).
 
 #### Track 3F: `MicroVersion` Type Checking & Hypertime Operators (P38) — LANDED
 
