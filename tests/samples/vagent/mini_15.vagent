@@ -11,6 +11,6 @@ agent Buyer {
   on Initialize { seller := spawn Seller(7) in inner }
   on Inspect { adopt InspectStock() }
   plan inspect for InspectStock {
-    available := ask seller.stock() within 1s else 0
+    available := ask seller!.stock() within 1s else 0
   }
 }

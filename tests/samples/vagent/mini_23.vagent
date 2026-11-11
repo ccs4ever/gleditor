@@ -7,5 +7,5 @@ agent Child {
 agent Parent {
   var child: Opt<Agent> := none
   on Initialize { child := spawn Child() in inner }
-  on Shutdown { if child then stop child }
+  on Shutdown { if child then stop child! }
 }

@@ -62,7 +62,7 @@ TEST(VagentCheckerTest, AllowsOptionalAssignmentsAndReads) {
       var task: Opt<Intention> := none
       on Tick {
         task := adopt Work()
-        if task then drop task
+        if task then drop task!
         task := none
       }
       plan work for Work { yield }
@@ -1443,7 +1443,7 @@ TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
       R"(
     agent A {
       def f(): Int {
-        var xs: List<Int> := [1, 2, 3]
+        let xs: List<Int> := [1, 2, 3]
         xs[0] := 99
         1
       }
@@ -1471,9 +1471,9 @@ TEST(VagentCheckerTest, CanonicalOptionAndUnwrapSemantics) {
   // Soft and hard unwrap
   const auto valid = diagnostics(R"(
     agent A {
-      def f(optVal: Opt<Int>): Int {
-        let soft: Int := optVal?
-        let hard: Int := optVal!
+      def f(opt_val: Opt<Int>): Int {
+        let soft: Int := opt_val?
+        let hard: Int := opt_val!
         hard
       }
     }
@@ -1519,12 +1519,12 @@ TEST(VagentCheckerTest, SafeNavigationAndNullCoalescing) {
   const auto valid = diagnostics(R"(
     record Item { id: Int, label: Str }
     agent A {
-      def f(optItem: Opt<Item>): Opt<Int> {
-        let idOpt: Opt<Int> := optItem?.id
-        idOpt
+      def f(opt_item: Opt<Item>): Opt<Int> {
+        let id_opt: Opt<Int> := opt_item?.id
+        id_opt
       }
-      def g(optNum: Opt<Int>): Int {
-        let num: Int := optNum ?? 42
+      def g(opt_num: Opt<Int>): Int {
+        let num: Int := opt_num ?? 42
         num
       }
     }
@@ -1535,8 +1535,8 @@ TEST(VagentCheckerTest, SafeNavigationAndNullCoalescing) {
   rejects(
       R"(
     agent A {
-      def f(optNum: Opt<Int>): Int {
-        optNum ?? "fallback"
+      def f(opt_num: Opt<Int>): Int {
+        opt_num ?? "fallback"
       }
     }
   )",
@@ -1549,23 +1549,23 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       def test_map(): Int {
         let m: Map<Str, Int> := Map { "alpha": 1, "beta": 2 }
         let empty: Map<Str, Int> := Map {}
-        let optVal: Opt<Int> := m["alpha"]
+        let opt_val: Opt<Int> := m["alpha"]
         let got: Opt<Int> := m.get("beta")
         let has: Bool := m.contains("alpha")
         let has2: Bool := m.has("beta")
         let keys: List<Str> := m.keys()
         let count: Int := m.len()
-        var mutableMap: Map<Str, Int> := Map {}
-        mutableMap["key"] := 100
+        let mutable_map: Map<Str, Int> := Map {}
+        mutable_map["key"] := 100
         count
       }
       def test_loop(m: Map<Str, Int>): Int {
         for (k, v) in m do {
-          let key: Str := k
-          let val: Int := v
+          let key_name: Str := k
+          let val_num: Int := v
         }
         for k in m do {
-          let key: Str := k
+          let key_name: Str := k
         }
         1
       }
@@ -1590,7 +1590,7 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       R"(
     agent A {
       def f(): Int {
-        var m: Map<Str, Int> := Map {}
+        let m: Map<Str, Int> := Map {}
         m[42] := 10
         1
       }
@@ -1602,7 +1602,7 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       R"(
     agent A {
       def f(): Int {
-        var m: Map<Str, Int> := Map {}
+        let m: Map<Str, Int> := Map {}
         m["key"] := "not an int"
         1
       }
@@ -1939,6 +1939,7 @@ TEST(VagentCheckerTest, ZigzagSurfaceIsQualifierKeyedAndImportGated) {
 
 TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
   const auto valid = diagnostics(R"(
+    import std:hypertime
     agent A {
       def test_mv(): Bool {
         let v1: MicroVersion := @HEAD

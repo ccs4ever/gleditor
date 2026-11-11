@@ -162,12 +162,6 @@ bool directWaitPosition(const Expr &expression) {
          expression.kind == ExprKind::AwaitEvent;
 }
 
-Type read(Type type) {
-  if (isOptType(type.name) && type.arguments.size() == 1)
-    return type.arguments.front();
-  return type;
-}
-
 struct Binding {
   Type type;
   bool writable{true};
@@ -825,9 +819,14 @@ void Checker::validateType(const Type &type, SourceLocation loc,
   // §5.2's arity chain: Code maps to 0-or-1 — Code<T> the typed fragment,
   // bare Code the §6.1 wildcard.
   const bool codeArity = type.name == "Code" && type.arguments.size() <= 1;
-  require(scalars.contains(type.name) || user || arity != 0 || codeArity,
+  // `(T1, T2, …)` is a first-class type (P35): arity is the element count,
+  // so the fixed-arity check below cannot apply — each argument is still
+  // validated recursively at the end of this function.
+  const bool tupleType = type.name == "Tuple" && !type.arguments.empty();
+  require(scalars.contains(type.name) || user || arity != 0 || codeArity ||
+              tupleType,
           DiagnosticCode::UnknownName, "unknown type '" + type.name + "'", loc);
-  require(codeArity || type.arguments.size() == arity,
+  require(codeArity || tupleType || type.arguments.size() == arity,
           DiagnosticCode::TypeMismatch,
           "wrong number of type arguments for '" + type.name + "'", loc);
   // Track 4C item 6: Result<T, E> is admitted for signature returns only —
@@ -1745,7 +1744,7 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
                          argument.text + "'",
                      argument.loc);
           } else
-            expectType(read(found->second.type), expected, argument.loc);
+            expectType(found->second.type, expected, argument.loc);
           return;
         }
         if (argument.kind == ExprKind::Identifier && argument.text == "_") {
@@ -2145,8 +2144,12 @@ void Checker::checkPattern(const Expr &pat, const Type &targetType,
         targetType.arguments.size() == 1) {
       coveredConstructors.push_back("Some");
       if (pat.children.size() == 1 && pat.children[0]) {
+        // `Some` is one variant of `Opt`: the payload's own wildcard-ness
+        // must not promote this arm to a catch-all — `Some(_)` still
+        // refuses `none`, so the arm stays refutable for exhaustiveness.
+        bool payloadWildcard = false;
         checkPattern(*pat.children[0], targetType.arguments.front(), armEnv,
-                     context, coveredConstructors, hasWildcard);
+                     context, coveredConstructors, payloadWildcard);
       } else {
         report(DiagnosticCode::TypeMismatch,
                "constructor 'Some' requires exactly 1 argument", pat.loc);
@@ -2254,7 +2257,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Identifier:
   case ExprKind::LogicVariable: {
     auto found = env.find(expression.text);
-    if (found != env.end()) return read(found->second.type);
+    if (found != env.end()) return found->second.type;
     report(DiagnosticCode::UnknownName,
            "unknown name '" + std::string(displayName(expression.text)) + "'",
            expression.loc);
@@ -2326,6 +2329,29 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
       return unknown;
     }
     report(DiagnosticCode::InvalidDeclaration, "unknown unary operator",
+           expression.loc);
+    return unknown;
+  }
+  case ExprKind::SoftUnwrap: {
+    // Postfix `expr?` (P32): goal-directed unwrap — `Opt<T>` yields `T`,
+    // `none` emits #Fail at run time. Prefix `!` generation keeps its
+    // Unary "!" node; this kind is unwrap-only.
+    auto value = child(0, operand(context));
+    if (isOptType(value.name) && value.arguments.size() == 1)
+      return value.arguments.front();
+    report(DiagnosticCode::TypeMismatch,
+           "soft unwrap '?' requires an Opt operand, got " + typeName(value),
+           expression.loc);
+    return unknown;
+  }
+  case ExprKind::HardUnwrap: {
+    // Postfix `expr!` (P32): assertive unwrap — `Opt<T>` yields `T`,
+    // `none` raises ContractViolation. Not the prefix-`!` generation op.
+    auto value = child(0, operand(context));
+    if (isOptType(value.name) && value.arguments.size() == 1)
+      return value.arguments.front();
+    report(DiagnosticCode::TypeMismatch,
+           "hard unwrap '!' requires an Opt operand, got " + typeName(value),
            expression.loc);
     return unknown;
   }
@@ -2453,7 +2479,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     auto index = child(1, operand(context));
     if (value.name == "List" && value.arguments.size() == 1) {
       expectType(index, named("Int"), expression.loc);
-      return read(value.arguments.front());
+      return value.arguments.front();
     }
     if (value.name == "Str") {
       expectType(index, named("Int"), expression.loc);
@@ -2469,7 +2495,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   }
   case ExprKind::Field: {
     auto base = child(0, operand(context));
-    if (auto type = fieldType(base, expression.text)) return read(*type);
+    if (auto type = fieldType(base, expression.text)) return *type;
     report(DiagnosticCode::UnknownName,
            "unknown field '" + expression.text + "' on " + typeName(base),
            expression.loc);
@@ -2766,7 +2792,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
         report(DiagnosticCode::UnknownName,
                "cells anchor '$" + name + "' is not bound", expression.loc);
       } else {
-        expectType(read(binding->second.type), named("Cell"), expression.loc);
+        expectType(binding->second.type, named("Cell"), expression.loc);
       }
     }
     return list(named("Cell"));
@@ -3605,7 +3631,8 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   for (const auto &imported : program_.imports) {
     const bool supported =
         imported.path == "std:agent" || imported.path == "std:goal" ||
-        imported.path == "std:meta" || imported.path == "std:zigzag";
+        imported.path == "std:meta" || imported.path == "std:zigzag" ||
+        imported.path == "std:hypertime";
     // §5.1: run/value_of become reserved names under the meta import.
     metaImported_ = metaImported_ || imported.path == "std:meta";
     require(supported, DiagnosticCode::InvalidDeclaration,

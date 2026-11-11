@@ -1081,7 +1081,7 @@ agent OptionalWork {
   on Start { task := adopt Work() }
   on Cancel {
     if task then {
-      drop task
+      drop task!
       task := none
     }
   }
@@ -1383,14 +1383,14 @@ own emission.
 event Ping
 event Pong
 agent Child {
-  on Ping { emit Pong{} in outer for parent }
+  on Ping { emit Pong{} in outer for parent! }
 }
 agent Parent {
   var child: Opt<Agent> := none
   var replies: Int := 0
   on Initialize {
     child := spawn Child() in inner
-    emit Ping{} in inner for child
+    emit Ping{} in inner for child!
   }
   on Pong { replies := replies + 1 }
 }
@@ -1445,7 +1445,7 @@ agent Dispatch {
   on Start { adopt Send() }
   goal Send() perform
   plan send for Send {
-    achieve Deliver() by courier within 2s
+    achieve Deliver() by courier! within 2s
     finished := true
   }
 }
@@ -1618,7 +1618,7 @@ agent Heartbeat(period: Duration) {
   on Tick { count := count + 1 }
   on StopTicks {
     if timer then {
-      Schedules.cancel(timer)
+      Schedules.cancel(timer!)
       timer := none
     }
   }
@@ -1683,7 +1683,7 @@ agent Warehouse(units: Int) {
 }
 
 agent Courier {
-  plan fetch for Fetch { tell parent delivered(order_id) }
+  plan fetch for Fetch { tell parent! delivered(order_id) }
 }
 
 agent Dispatcher(units: Int, deadline: Duration) {
@@ -1698,9 +1698,9 @@ agent Dispatcher(units: Int, deadline: Duration) {
   on Order as o { adopt Handle(o.order_id, o.item, o.count) }
 
   plan handle for Handle {
-    let available := ask warehouse.stock(item) within deadline else 0
+    let available := ask warehouse!.stock(item) within deadline else 0
     if available < count then fail
-    achieve Fetch(order_id, item, count) by courier within deadline
+    achieve Fetch(order_id, item, count) by courier! within deadline
     await delivered(order_id) within deadline
     completed := completed + 1
     emit Completed{order_id: order_id}
@@ -2187,7 +2187,7 @@ agent Copier {
 
   def lookup(): Cell {
     let named := code_named("inc")
-    if [named] then run(named, [1]) else cells"##"[0]
+    if [named] then run(named!, [1]) else cells"##"[1]
   }
 }
 ```
@@ -2245,7 +2245,7 @@ agent Guard {
 
   on Attack as a {
     let c := plan_named("demo:Guard.cautious")
-    if [c] then learn_where(c, code"believes threat(?t) & t > 0.9")
+    if [c] then learn_where(c!, code"believes threat(?t) & t > 0.9")
   }
 }
 ```
@@ -2300,9 +2300,9 @@ agent Forager {
   on Meal as m {   // it worked — strengthen the whole rank
     let feed := symbol_named("demo", "Feed")
     if [feed] then
-      for c in clauses_of(feed) do {
+      for c in clauses_of(feed!) do {
         let w := weight_of(c)
-        if [w] then set_weight(c, w + 0.1) else set_weight(c, 0.1)
+        if [w] then set_weight(c, w! + 0.1) else set_weight(c, 0.1)
       }
   }
 }

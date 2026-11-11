@@ -7,7 +7,7 @@ agent Pauses {
   on Start { job := adopt Count() }
   on Cancel {
     if job then {
-      drop job
+      drop job!
       job := none
     }
   }
