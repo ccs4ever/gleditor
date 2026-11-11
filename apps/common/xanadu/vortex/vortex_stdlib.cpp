@@ -3078,7 +3078,9 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
           args.size() > 1 ? args[1] : CellValue(static_cast<std::int64_t>(0));
       CellValue val =
           args.size() > 2 ? args[2] : CellValue(static_cast<std::int64_t>(0));
-      mapSet(mapRoot, key, val);
+      const std::int64_t marks =
+          args.size() > 3 ? toInt64(args[3]) : std::int64_t{0};
+      mapSet(mapRoot, key, val, marks);
       return {static_cast<std::int64_t>(mapRoot)};
     }
     if (opName == "#MAP_GET") {
@@ -3705,12 +3707,42 @@ std::optional<CellRef> VortexStdLib::mapKeyCell(CellRef mapRoot,
 }
 
 bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
-                          const CellValue &val) {
+                          const CellValue &val, std::int64_t marks) {
   if (mapRoot == noCell || !core_.arena().contains(mapRoot)) {
     return false;
   }
-  auto &arena   = core_.arena();
-  auto rootNode = step(arena, mapRoot, core_.dims().grab);
+  auto &arena = core_.arena();
+  // P39: `marks` licenses a relocation mark per stored payload — bit 0
+  // the key cell, bit 1 the value cell — but cannot see ephemerality, so
+  // each site decodes the stored bits and gates on the referent. A
+  // payload that stops naming an ephemeral cell drops any stale mark, or
+  // the harvest would read the plain integer as a position at the next
+  // fold. `fresh` slots were just minted and cannot carry a mark, so
+  // they skip the clear-side dimension lookup entirely.
+  const auto syncMark = [&](const CellRef slot, const bool licensed,
+                            const bool fresh) {
+    const auto target = xanadu::relocationTarget(arena, slot);
+    const bool mark   = licensed && target && zigzag::isEphemeral(*target);
+    if (mark) {
+      const auto reloc =
+          core_.findOrMintDimension(xanadu::cellRelocationDimension);
+      // markCellRelocation is not idempotent — a second marker would
+      // orphan the live one, so the linked() guard decides the mint.
+      if (!arena.linked(slot, reloc, zigzag::DimVector::POS))
+        xanadu::markCellRelocation(arena, core_, slot);
+      return;
+    }
+    if (fresh) return;
+    if (const auto reloc = xanadu::findDimensionByName(
+            arena, xanadu::cellRelocationDimension, &core_)) {
+      if (const auto stale = arena.linked(slot, *reloc, zigzag::DimVector::POS))
+        zigzag::expectWritten(
+            arena.unlink(slot, *reloc, zigzag::DimVector::POS));
+    }
+  };
+  const bool markKey   = (marks & xanadu::mapSetMarkKey) != 0;
+  const bool markValue = (marks & xanadu::mapSetMarkValue) != 0;
+  auto rootNode        = step(arena, mapRoot, core_.dims().grab);
   if (!rootNode) {
     core_.arena().consumeWork(1);
     const CellRef keyCell = std::visit(
@@ -3723,8 +3755,11 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
           }
         },
         key);
+    const CellRef valCell = valueCell(val);
+    syncMark(keyCell, markKey, true);
+    syncMark(valCell, markValue, true);
     zigzag::expectWritten(
-        arena.link(keyCell, core_.dims().values, false, valueCell(val)));
+        arena.link(keyCell, core_.dims().values, false, valCell));
     zigzag::expectWritten(
         arena.link(mapRoot, core_.dims().grab, false, keyCell));
     zigzag::expectWritten(
@@ -3742,9 +3777,16 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
       const auto valCell = step(arena, current, core_.dims().values);
       if (valCell) {
         core_.writeValue(*valCell, 0, std::nullopt, val);
+        // writeValue lands on the clone master — the mark must ride the
+        // cell actually holding the payload.
+        const CellRef payload =
+            arena.cloneMaster(*valCell, core_.dims().clone).value_or(*valCell);
+        syncMark(payload, markValue, false);
       } else {
+        const CellRef fresh = valueCell(val);
+        syncMark(fresh, markValue, true);
         zigzag::expectWritten(
-            arena.link(current, core_.dims().values, false, valueCell(val)));
+            arena.link(current, core_.dims().values, false, fresh));
       }
       return true;
     }
@@ -3763,8 +3805,11 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
               }
             },
             key);
+        const CellRef valCell = valueCell(val);
+        syncMark(keyCell, markKey, true);
+        syncMark(valCell, markValue, true);
         zigzag::expectWritten(
-            arena.link(keyCell, core_.dims().values, false, valueCell(val)));
+            arena.link(keyCell, core_.dims().values, false, valCell));
         zigzag::expectWritten(
             arena.link(current, core_.dims().left, false, keyCell));
 
@@ -3794,8 +3839,11 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
               }
             },
             key);
+        const CellRef valCell = valueCell(val);
+        syncMark(keyCell, markKey, true);
+        syncMark(valCell, markValue, true);
         zigzag::expectWritten(
-            arena.link(keyCell, core_.dims().values, false, valueCell(val)));
+            arena.link(keyCell, core_.dims().values, false, valCell));
         zigzag::expectWritten(
             arena.link(current, core_.dims().right, false, keyCell));
 
@@ -3815,8 +3863,8 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
 }
 
 void VortexStdLib::mapSet(CellRef mapRoot, std::string_view key,
-                          const CellValue &val) {
-  mapSet(mapRoot, CellValue(std::string(key)), val);
+                          const CellValue &val, std::int64_t marks) {
+  mapSet(mapRoot, CellValue(std::string(key)), val, marks);
 }
 
 std::optional<CellValue> VortexStdLib::mapGet(CellRef mapRoot,
@@ -7281,6 +7329,15 @@ VortexStdLib::zzPromote(CellRef root, std::optional<std::size_t> maxOps) {
       }
     }
   }
+  // P39: a marked Int64 payload names its referent in scalar bits the
+  // edge walk cannot follow — without the harvest the referent never
+  // mints a twin and the post-promotion restate has nothing to name.
+  // Scoped to this promote's discovery walk: an arena-wide sweep would
+  // also seed stdlib-internal refCells this promote never named.
+  for (const auto target :
+       xanadu::harvestRelocationTargetsFor(core_.arena(), root)) {
+    extraRoots.push_back(target);
+  }
   const auto shadows = core_.arena().shadowOrder();
   extraRoots.insert(extraRoots.end(), shadows.begin(), shadows.end());
 
@@ -7295,6 +7352,11 @@ VortexStdLib::zzPromote(CellRef root, std::optional<std::size_t> maxOps) {
   if (!promoted) {
     return std::nullopt;
   }
+  // The generic marked-slot tail restates Int64 payloads at their
+  // persistent twins; repoint only after every restate has landed, so
+  // the current version names the physical head they wrote.
+  promoted->version = xanadu::restateMarkedSlots(
+      *boundStore_, promoted->version, core_.arena(), *promoted);
   boundStore_->repointCurrentVersion(promoted->version);
   return promoted->version.str();
 }
@@ -7435,18 +7497,20 @@ void VortexStdLib::buildMapModule(CellRef mod) {
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "create", op);
   }
-  // set: mapRoot, key, val -> mapRoot (#MAP_SET)
+  // set: mapRoot, key, val, marks -> mapRoot (#MAP_SET)
   {
-    CellRef root = core_.arena().makeCell();
-    CellRef key  = core_.arena().makeCell();
-    CellRef val  = core_.arena().makeCell();
-    CellRef out  = core_.arena().makeCell();
-    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_SET");
+    CellRef root  = core_.arena().makeCell();
+    CellRef key   = core_.arena().makeCell();
+    CellRef val   = core_.arena().makeCell();
+    CellRef marks = core_.arena().makeCell();
+    CellRef out   = core_.arena().makeCell();
+    CellRef op    = vm_.mintOpcode(OpcodeKind::Nop, "#MAP_SET");
     core_.bindInput(op, root);
     core_.bindInput(op, key);
     core_.bindInput(op, val);
+    core_.bindInput(op, marks);
     core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams  = {root, key, val},
+    routineBindings_[op] = {.inputParams  = {root, key, val, marks},
                             .outputParams = {out}};
     exportSymbol(mod, "set", op);
   }

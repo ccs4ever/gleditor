@@ -29,18 +29,21 @@
 //   * `restoreAll()` — every exit path: a re-kind veto, a publish
 //     refusal, a short turn, an ActorDown, and the head-of-next-turn
 //     drain of an aborted window (mesh_actor.cpp :536-542). Restores
-//     every marked cell still `OpHandle`-kind; the kind guard makes a
-//     call with nothing re-kinded a no-op.
+//     every cell this window re-kinded plus the `+d.refs` OpHandle
+//     inventory's donor normalization; the kind guard makes a call
+//     with nothing re-kinded a no-op, and native OpHandle bindings —
+//     marked but never Int64 — keep their kind.
 //
-// The marked inventory mirrors genesis (e)'s sweep — the `+d.refs`
-// ref-record chains (a record carrying `+d.name` is a name-record: no
-// marker, never re-kinded — the name/dim arms own its rebind) of every
-// `+d.code`-registered head plus the session's installed copies. The
-// marker edge itself (`d.mesh.relocation → "cell"`, minted per ref cell
-// at emission/reify) is what promote's `isCellRelocationHandle` gate
-// reads; the records are the enumeration the ceremony walks because a
-// lone marker is undiscoverable (U-M7 — no per-cell dimension
-// enumeration).
+// The marked inventory is the union of two enumerations: genesis (e)'s
+// `+d.refs` ref-record chains — a record carrying `+d.name` is a
+// name-record: no marker, never re-kinded, the name/dim arms own its
+// rebind — over every `+d.code`-registered head plus the session's
+// installed copies, and the dimension-agnostic `markedRelocationSlots`
+// scan, which reaches P39 payload marks (a map's key/value cells, a
+// staged entry) that carry the manifest with no record chain to find
+// them by. The marker edge itself (`d.mesh.relocation → "cell"`, minted
+// per ref cell at emission/reify/mapSet) is what promote's
+// `isCellRelocationHandle` gate reads.
 #include "common/xanadu/vagent/p16.hpp"
 
 #include <algorithm>
@@ -49,6 +52,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -110,6 +114,10 @@ public:
       zigzag::expectWritten(
           arena_.setValueBits(cell, xanadu::ValueKind::OpHandle,
                               static_cast<std::uint64_t>(target)));
+      // Only cells this window actually flipped may be restored — the
+      // widened inventory also holds native OpHandle bindings, which
+      // were never Int64 and must keep their kind.
+      rekinded_.insert(cell);
     }
     flag_ = P16Flag::Checkpoint;
     return true;
@@ -153,7 +161,7 @@ private:
   /// records are name-records — the name/dim arms' domain, never
   /// marked — so only the rest contribute their `+d.ref` cell. Records
   /// lacking `+d.ref` count toward `malformed` for the flag-time veto.
-  std::vector<CellRef> markedCells(std::size_t *malformed = nullptr) const {
+  std::vector<CellRef> refRecordCells(std::size_t *malformed = nullptr) const {
     std::vector<CellRef> heads;
     std::set<CellRef> headSet;
     const auto addHead = [&](CellRef h) {
@@ -195,14 +203,37 @@ private:
     return out;
   }
 
-  /// Every marked cell still `OpHandle`-kind back to
+  /// Every cell the re-kind may touch: the record inventory unioned
+  /// with the dimension-agnostic marked-slot scan. P39 payload slots —
+  /// a map's key/value cells, a staged entry — carry the same manifest
+  /// with no record chain to enumerate them by, yet promote must
+  /// translate them identically. Name-records carry no marker, so the
+  /// scan cannot re-admit them.
+  std::vector<CellRef> markedCells(std::size_t *malformed = nullptr) const {
+    auto cells       = refRecordCells(malformed);
+    auto seen        = std::unordered_set<CellRef>(cells.begin(), cells.end());
+    const auto slots = xanadu::markedRelocationSlots(arena_);
+    cells.reserve(cells.size() + slots.size());
+    for (const auto cell : slots)
+      if (seen.insert(cell).second) cells.push_back(cell);
+    return cells;
+  }
+
+  /// Every cell this window re-kinded `Int64 → OpHandle`, back to
   /// `Int64(*handleTarget)` — the original position the re-kind
   /// recorded, so the restore is verbatim for dim-arm-owned cells too
-  /// (their genesis writeback re-resolves by name regardless). Kind-
-  /// guarded on every exit: palette-minted copy cells and skipped
-  /// positions arrive `Int64` already.
+  /// (their genesis writeback re-resolves by name regardless). The
+  /// restore set is rekinded_ ∪ the +d.refs inventory: the former
+  /// covers the widened P39 slots exactly, the latter keeps the donor
+  /// normalization for record cells that arrived OpHandle. Native
+  /// OpHandle bindings are marked too but were never Int64 — the kind
+  /// guard alone cannot tell them apart, which is why the set exists.
   void restoreMarked() {
-    for (const auto cell : markedCells()) {
+    std::unordered_set<CellRef> restore(rekinded_.begin(), rekinded_.end());
+    const auto records = refRecordCells();
+    restore.insert(records.begin(), records.end());
+    rekinded_.clear();
+    for (const auto cell : restore) {
       if (arena_.valueKindOf(cell) != xanadu::ValueKind::OpHandle) continue;
       // `*target` re-spells the recorded position verbatim: the Int64
       // the re-kind captured zero-extends back intact (positions are
@@ -220,6 +251,7 @@ private:
   std::vector<CellRef> installedCopies_;
   P16Publish publish_;
   P16Flag flag_{P16Flag::Clear};
+  std::unordered_set<CellRef> rekinded_;
 };
 
 } // namespace
