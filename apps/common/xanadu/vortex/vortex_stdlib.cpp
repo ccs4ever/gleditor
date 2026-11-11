@@ -1492,6 +1492,102 @@ VortexStdLib::VortexStdLib(VortexCore &core, VortexVM &vm,
   if (bootstrapMode_ == Bootstrap::Automatic) ensureStdlib();
 }
 
+// The stdlib.image record carries positional references — the ops
+// enumeration's opcode cells and each routine signature's in/out param
+// cells — as Int64 arena positions. promote() copies scalar bits verbatim,
+// so an unmarked member reaches the lineage fold still naming its
+// pre-promotion index, and the next context's rebindInstance resolves a
+// cell that is not there. The relocation mark is the mechanism
+// seedProgramImage's restateRefSlots already honours:
+// harvestRelocationTargets roots each referent and restateRefSlots rewrites
+// the member to its persistent twin. Only ephemeral members are marked — a
+// rebound library's members are already persistent fold cells, where a fresh
+// mark would only shadow-dirty the arena — so this is safe to run after any
+// successful ensure, and a no-op on the rebind path.
+static void markImageRecordPositionRefs(VortexCore &core) {
+  auto &arena      = core.arena();
+  const auto &dims = core.dims();
+  // Locate the record holder exactly as ensureStdlib's present() probe does.
+  CellRef holder = noCell;
+  for (const CellRef key : rankAfter(arena, core.home(), dims.vars)) {
+    if (arena.textOf(key) != "stdlib.image") continue;
+    if (const auto linked = arena.linked(key, dims.values, DimVector::POS)) {
+      holder = *linked;
+      break;
+    }
+  }
+  if (holder == noCell || !arena.contains(holder)) return;
+
+  std::vector<CellRef> members;
+  const auto collect = [&](const CellRef head) {
+    for (const CellRef member : rankAfter(arena, head, dims.step))
+      members.push_back(member);
+  };
+  // The "ops" enumeration hangs off the holder's vars rank.
+  for (const CellRef record : rankAfter(arena, holder, dims.vars)) {
+    if (arena.textOf(record) != "ops") continue;
+    if (const auto head = arena.linked(record, dims.values, DimVector::POS);
+        head && arena.contains(*head))
+      collect(*head);
+  }
+  // Each exported symbol's d.params signature carries "in"/"out" ranks of
+  // the same positional members. Resolve the dimension through edge
+  // evidence — the name-safe order rebindInstance uses — so a split registry
+  // cannot make this scan miss the signatures it means to mark.
+  DimRef paramsDim = noCell;
+  for (const CellRef module : rankAfter(arena, core.home(), dims.stdlib)) {
+    for (const CellRef symbol : rankAfter(arena, module, dims.vars)) {
+      for (const DimLink &edge : arena.dimensionsOf(symbol)) {
+        if (edge.pos != noCell && arena.textOf(edge.dim) == "d.params") {
+          paramsDim = edge.dim;
+          break;
+        }
+      }
+      if (paramsDim != noCell) break;
+    }
+    if (paramsDim != noCell) break;
+  }
+  if (paramsDim != noCell) {
+    for (const CellRef module : rankAfter(arena, core.home(), dims.stdlib)) {
+      for (const CellRef symbol : rankAfter(arena, module, dims.vars)) {
+        const auto signature = arena.linked(symbol, paramsDim, DimVector::POS);
+        if (!signature || !arena.contains(*signature)) continue;
+        for (const CellRef record : rankAfter(arena, *signature, dims.vars)) {
+          const auto key = arena.textOf(record);
+          if (key != "in" && key != "out") continue;
+          if (const auto head =
+                  arena.linked(record, dims.values, DimVector::POS);
+              head && arena.contains(*head))
+            collect(*head);
+        }
+      }
+    }
+  }
+
+  // Resolve once up front: findOrMintDimension checks the base manifold and
+  // the local d.dims rank before minting, so a split registry reuses the
+  // dimension the marks already live under rather than twinning it.
+  const auto relocDim = xanadu::findDimensionByName(
+      arena, xanadu::cellRelocationDimension, &core);
+  const DimRef relocDimRef =
+      relocDim ? *relocDim
+               : core.findOrMintDimension(xanadu::cellRelocationDimension);
+  for (const CellRef member : members) {
+    // Only Int64 cell references are positional; a record member of any
+    // other shape is not one rebindInstance will dereference.
+    if (!isEphemeral(member) ||
+        arena.valueKindOf(member) != xanadu::ValueKind::Int64)
+      continue;
+    if (const auto marker = arena.linked(member, relocDimRef, DimVector::POS);
+        marker && arena.textOf(*marker) == xanadu::cellRelocationMarker)
+      continue;
+    const auto marker = arena.makeCell(xanadu::cellRelocationMarker);
+    // Best-effort: a member that refuses its mark still rebinds correctly in
+    // this arena; it simply will not survive the next promote.
+    (void)arena.link(member, relocDimRef, DimVector::POS, marker);
+  }
+}
+
 void VortexStdLib::ensureStdlib() {
   if (bootstrapComplete_) return;
   auto &arena = core_.arena();
@@ -1520,6 +1616,7 @@ void VortexStdLib::ensureStdlib() {
   const auto policy = resolveStdlibPolicy();
   if (policy.mode == StdlibMode::Cpp) {
     bootstrap();
+    markImageRecordPositionRefs(core_);
     return;
   }
 
@@ -1531,18 +1628,25 @@ void VortexStdLib::ensureStdlib() {
                       "bootstrap",
                       image.error().what());
     bootstrap();
+    markImageRecordPositionRefs(core_);
     return;
   }
 
   const auto grafted = graftImage(**image);
-  if (grafted) return;
+  if (grafted) {
+    markImageRecordPositionRefs(core_);
+    return;
+  }
 
   // A graft that failed after its mark was discarded leaves the record
   // present; retry the rebind rather than bootstrapping a second library
   // over the grafted one.
   if (present()) {
     const auto rebound = rebindInstance();
-    if (rebound) return;
+    if (rebound) {
+      markImageRecordPositionRefs(core_);
+      return;
+    }
     throw std::runtime_error(rebound.error());
   }
   if (policy.mode == StdlibMode::Image)
@@ -1552,6 +1656,7 @@ void VortexStdLib::ensureStdlib() {
                     "bootstrap",
                     grafted.error());
   bootstrap();
+  markImageRecordPositionRefs(core_);
 }
 
 CellRef VortexStdLib::getOrCreateModule(std::string_view modulePath) {
@@ -2130,9 +2235,31 @@ std::expected<VortexStdLib *, std::string> VortexStdLib::rebindInstance() {
     return std::unexpected(
         "rebindInstance: arena has outstanding marks; refusing unsafe rebind");
   }
-  const auto paramsDim = core_.findDimension("d.params");
-  if (!paramsDim) {
-    return std::unexpected("rebindInstance: missing d.params dimension");
+  // d.params is minted lazily by persistRoutineBinding — never a genesis
+  // dim — so an arena that carries the stdlib.image record through a
+  // promote holds it only as an edge.dim orphan: the signature edges name
+  // the cell, but promote writes no d.dims rank edge, so findDimension,
+  // the dimension registry, and the graft's local edge scan all miss it,
+  // and a naive mint twins it. The first exported symbol's signature edge
+  // is the authoritative evidence — resolve the dimension it was written
+  // under; only a record with no signatures at all falls through to the
+  // graft name-safe order, which may mint for an arena that never had one.
+  DimRef paramsDim = noCell;
+  for (const CellRef module :
+       rankAfter(arena, core_.home(), core_.dims().stdlib)) {
+    for (const CellRef symbol : rankAfter(arena, module, core_.dims().vars)) {
+      for (const DimLink &edge : arena.dimensionsOf(symbol)) {
+        if (edge.pos != noCell && arena.textOf(edge.dim) == "d.params") {
+          paramsDim = edge.dim;
+          break;
+        }
+      }
+      if (paramsDim != noCell) break;
+    }
+    if (paramsDim != noCell) break;
+  }
+  if (paramsDim == noCell) {
+    paramsDim = graftDimension(core_, "d.params");
   }
 
   std::vector<std::vector<CellRef>> opEnumerations;
@@ -2172,11 +2299,20 @@ std::expected<VortexStdLib *, std::string> VortexStdLib::rebindInstance() {
       if (!fields.contains(std::string(key)))
         return fail("image holder is missing field '" + std::string(key) + "'");
     }
-    if (arena.valueKindOf(fields.at("imageEpoch")) != xanadu::ValueKind::None ||
-        arena.textOf(fields.at("imageEpoch")).empty() ||
-        arena.valueKindOf(fields.at("generatorHead")) !=
-            xanadu::ValueKind::None ||
-        arena.textOf(fields.at("generatorHead")).empty()) {
+    // imageEpoch/generatorHead are text fields, but a store round-trip
+    // scalar-decodes a content run that is itself a bare integer (the
+    // generator head is a MicroversionId rendering), leaving valueKind
+    // Int64 over the same text. The image loader reads these fields by
+    // textOf alone for exactly that reason; rebind applies the same rule —
+    // the content must still be there, whatever kind the fold assigned.
+    const auto textFieldOk = [&](const std::string_view key) {
+      const auto cell = fields.at(std::string(key));
+      const auto kind = arena.valueKindOf(cell);
+      return (kind == xanadu::ValueKind::None ||
+              kind == xanadu::ValueKind::Int64) &&
+             !arena.textOf(cell).empty();
+    };
+    if (!textFieldOk("imageEpoch") || !textFieldOk("generatorHead")) {
       return fail("text manifest field has an invalid value");
     }
     for (const std::string_view key :
@@ -2228,13 +2364,18 @@ std::expected<VortexStdLib *, std::string> VortexStdLib::rebindInstance() {
   for (const CellRef module :
        rankAfter(arena, core_.home(), core_.dims().stdlib)) {
     for (const CellRef symbol : rankAfter(arena, module, core_.dims().vars)) {
+      // A persisted routine binding is marked by its d.params signature —
+      // persistRoutineBinding writes one for every exported stdlib symbol.
+      // The stdlib rank is shared: a lowered program files its own modules
+      // here too, and their vars members are program symbols and events,
+      // not routines. Those carry no signature, so they are skipped rather
+      // than mistaken for a binding with a missing entry.
+      const auto signature = arena.linked(symbol, paramsDim, DimVector::POS);
+      if (!signature || !arena.contains(*signature)) continue;
       const auto entry =
           arena.linked(symbol, core_.dims().values, DimVector::POS);
       if (!entry || !arena.contains(*entry))
         return fail("exported symbol has no entry target");
-      const auto signature = arena.linked(symbol, *paramsDim, DimVector::POS);
-      if (!signature || !arena.contains(*signature))
-        return fail("exported symbol has no signature holder");
 
       std::optional<CellRef> inRecord;
       std::optional<CellRef> outRecord;
