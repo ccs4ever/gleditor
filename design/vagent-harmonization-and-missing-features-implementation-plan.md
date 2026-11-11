@@ -2,7 +2,7 @@
 
 **Companion Documents**:
 
-- `design/vagent-metacircular-missing-features.md` (Proposals P26–P30, P36–P38)
+- `design/vagent-metacircular-missing-features.md` (Proposals P26–P30, P36–P39)
 - `design/vagent-language-harmonization.md` (Proposals P31–P35)
 - `design/vagent-metacircular-compiler-implementation.md` (Metacircular Pipeline Foundation)
 - `design/vagent-metaprogramming.md` (V10 Substrate Architecture)
@@ -12,7 +12,7 @@ ______________________________________________________________________
 ## 1. Scope, Architectural Mandates & System Invariants
 
 This document establishes the authoritative, phased engineering plan to implement the complete suite
-of thirteen numbered proposals (**P26 through P38**) spanning the VAgent metacircular runtime,
+of fourteen numbered proposals (**P26 through P39**) spanning the VAgent metacircular runtime,
 language harmonization, BDI execution model, Nelsonian hypertime substrate, and standard library.
 
 Executing this plan transitions VAgent from a hybrid system dependent on C++ lowering passes into a
@@ -42,7 +42,7 @@ flowchart TD
     subgraph P31sub["Sub-Phase 3.1: Types, Collections & Options"]
       P31["P31: 1-Based Indexing Everywhere ([1, N])"]
       P32["P32: Canonical Opt<T> & Safe Navigation (?., ??)"]
-      P37sem["P37: Map<K, V> Type Inference & Subscripts"]
+      P37sem["P37/P39: Map<K, V> Checking & Full-Range Values"]
       P38sem["P38: MicroVersion Type Checking & LCA Typing"]
     end
     subgraph P32sub["Sub-Phase 3.2: Patterns & Declarations"]
@@ -53,10 +53,10 @@ flowchart TD
   end
 
   subgraph Phase4["Phase 4: Runtime Lowering & Intention Scheduling"]
-    P30low["P30: Deterministic Trees (OpcodeKind::Eq/Find/Linked/Branch)"]
+    P30low["P30: Deterministic Eq/Branch Trees"]
     P36low["P36: vm.cut + m_arm Rollback & bodyName Consistency"]
-    P37low["P37: Logarithmic Map Subscripting & Fuel"]
-    P29["P29/P38: Dynamic Image Spawning (spawn image CellRef|MicroVersion)"]
+    P37low["P37/P39: Map Subscripting, Marks & Fuel"]
+    P29["P29/P38: Dynamic Image Spawning (spawn image Cell|MicroVersion)"]
     P38low["P38: Hypertime Chronofilade & Store Lowering"]
   end
 
@@ -82,7 +82,7 @@ flowchart TD
 
 ### 1.1 Non-Negotiable System Invariants
 
-Every phase of this implementation plan strictly adheres to four fundamental invariants:
+Every phase of this implementation plan strictly adheres to five fundamental invariants:
 
 1. **Nelsonian Persistence Invariant**: VAgent exposes **zero arbitrary host filesystem write
    primitives**. Programs can ingest source text via ephemeral read-only streams
@@ -93,27 +93,42 @@ Every phase of this implementation plan strictly adheres to four fundamental inv
    via `boundStore_->repointCurrentVersion()`.
 
 1. **Strict 2-Degree Manifold Topology**: Every dimension in ZigZag is a 2-regular graph with
-   reciprocal links ($A \xrightarrow{+D} B \iff B \xrightarrow{-D} A$). Tree-backed maps use **two
-   orthogonal branching dimensions** (`d.left` and `d.right`) anchored by a persistent `mapRoot`
-   container cell. Tree rotations modify only branch pointers; the symmetric in-order traversal rank
-   on `+d.step` is strictly rotation-invariant ($\text{InOrder}(R(T)) \equiv \text{InOrder}(T)$),
-   guaranteeing that active sequential iterators are never disturbed by tree rebalancing.
+   reciprocal links ($A \\xrightarrow{+D} B \\iff B \\xrightarrow{-D} A$). Tree-backed maps use
+   **two orthogonal branching dimensions** (`d.left` and `d.right`) anchored by a persistent
+   `mapRoot` container cell. Tree rotations modify only branch pointers; the symmetric in-order
+   traversal rank on `+d.step` is strictly rotation-invariant ($\\text{InOrder}(R(T)) \\equiv
+   \\text{InOrder}(T)$), guaranteeing that active sequential iterators are never disturbed by tree
+   rebalancing.
 
 1. **Spool-Mesh Actor Isolation & Turn Atomicity**: Actors inhabit isolated `WorkerContext`
    instances with independent `ArenaManifold` heaps. No raw `CellRef` pointers are transmitted
    across actors; distributed swarm workers exchange immutable `MicroVersion` identities (e.g.
-   `@2a4`). Dynamic image spawning (`spawn image`) accepts both in-arena `CellRef` and unforgeable
-   `MicroVersion` literals `@<id>`. Intra-turn plan arm speculation captures an arm-scoped mark
-   `m_arm = arena.mark()` and choice depth `cp_arm = vm.choiceStack().size()`. On arm failure, the
-   executor strictly cuts choice points via `vm.cut(cp_arm)` before calling `arena.release(m_arm)`,
-   preventing VM choice stack / trail desynchronization while un-staging speculative `+d.outbox`
-   entries.
+   `@2a4`) — a `Cell` or a typed `MicroVersion` value (literal `@<id>`, produced by
+   `std:hypertime:parse`, or received via `tell`), never a raw string. Dynamic image spawning
+   (`spawn image`) accepts both in-arena `Cell` and typed `MicroVersion`. Intra-turn plan arm
+   speculation runs each arm attempt on a **fresh cursor** (`std::nullopt`, letting `runFragment`
+   spawn one — the `selectClause` guard precedent at `meta.cpp:1341`), captures an arm-scoped mark
+   `m_arm = arena.mark()` and choice depth `cp_arm = vm.choiceStack().size()`, and on *every* arm
+   exit executes `vm.cut(cp_arm)` before `arena.discard(m_arm)` (success) or `arena.release(m_arm)`
+   (failure). This prevents VM choice stack / trail desynchronization — including cascades that
+   would consume choice points below `cp_arm` — while un-staging speculative `+d.outbox` entries.
 
 1. **Universal 1-Based Indexing & Delimiter Orthogonality**: All user-facing sequences (strings,
    lists, grids) use 1-based indexing ($[1, N]$), with $N+1$ designating the append point and
    literal index 0 statically rejected via `E101`. Delimiters are orthogonally partitioned: `(...)`
    for fixed-arity tuples, `[...]` for dynamic lists (with `...` spread), and `{...}` for named
    records and event payloads.
+
+1. **Vortex Stdlib Image Parity**: VAgent consumes the Vortex standard library exclusively through
+   registered `std:*` module operations and is agnostic to how the library materialized — C++
+   `bootstrap()`, a grafted prebuilt OSMIC store image (`StdlibMode::Image` / `ImageThenCpp`,
+   `assets/vortex-stdlib`, `stdlib_image.{hpp,cpp}`, `ensureStdlib`/`graftImage`/`rebindInstance`),
+   or `StdlibMode::Cpp`. An arena carrying a `stdlib.image` record must present the complete
+   dimension manifest the image's ops reference (including non-genesis dims such as `d.params`,
+   minted lazily by `persistRoutineBinding` at `vortex_stdlib.cpp:1700`): graft installs the
+   manifest via `d.dims`, and `rebindInstance` (`vortex_stdlib.cpp:2127`) must never execute against
+   an incomplete manifest — missing dims are minted or the rebind refuses cleanly. All vagent test
+   and CLI paths must pass under every `StdlibMode`.
 
 ______________________________________________________________________
 
@@ -123,159 +138,448 @@ ______________________________________________________________________
 primitives, 2-degree orthogonal tree dimensions, and the hypertime substrate bridging to
 `Chronofilade`.
 
-### 2.1 Track 1A: Epistemic Ingestion & Host Environment Substrate (P26)
+> **Implementation status (re-baselined at `0a9369ff`)**: Tracks 1A–1D are **LANDED** —
+> `std:env`/`std:io` (`vortex_stdlib.cpp:7302–7426`), `std:zigzag` primitives
+> (`vortex_stdlib.cpp:7225–7300`, decls `vortex_stdlib.hpp:347–353`), mutable `boundStore_`/
+> `cliArgs_` (`vortex_stdlib.hpp:645–646`), `zzCloneToChain` rank-tail appends
+> (`vortex_stdlib.cpp:6366–6382`), `zzPromote` `extraRoots`+`repointCurrentVersion`
+> (`vortex_stdlib.cpp:7267–7300`), `std:map` BST (`vortex_stdlib.cpp:3677–3856`, module
+> `7429–7497`), `std:hypertime` (`vortex_stdlib.cpp:7499–7727`), and `d.left`/`d.right`
+> (`vortex_core.hpp:58–59`, minted `vortex_core.cpp:73–74`, registered `lineage.hpp:51–52`). Track
+> 1E (Vortex stdlib image parity, Invariant 5) is **PENDING**. The deliverables below are retained
+> as the specification of record; **LANDED** marks verify work, and residual hardening items are
+> enumerated explicitly. Signature note: the landed C++ API uses sentinel-free `std::optional`
+> returns (`zzMakeCell`, `zzTextOf`, `zzPromote(root, std::optional<std::size_t>)`); the
+> `Result<T, E>` notation below denotes the surface-level typed-error contract and maps onto
+> `std::optional<T>` at the C++ boundary — typed `ZigzagError`/`IoError` variants remain an optional
+> refinement, not a blocker.
+
+### 2.1 Track 1A: Epistemic Ingestion & Host Environment Substrate (P26) — LANDED
 
 #### Target Files (Track 1A)
 
-- `apps/common/xanadu/vortex/vortex_stdlib.hpp:420–445, 510`
-- `apps/common/xanadu/vortex/vortex_stdlib.cpp:4760–4850`
-- `apps/vagent/main.cpp:56–76, 380–426`
+- `apps/common/xanadu/vortex/vortex_stdlib.hpp:355–367, 646` (landed: `setArgs`/`args`/
+  `envArgs`/`envGetVar`, `cliArgs_`)
+- `apps/common/xanadu/vortex/vortex_stdlib.cpp:7302–7426` (landed: `buildEnvModule`/`buildIoModule`)
+- `apps/vagent/main.cpp:137, 206` (landed: `setArgs` wiring)
 
 #### Deliverables (Track 1A)
 
-1. In `vortex_stdlib.hpp:510`, add private member `std::vector<std::string> cliArgs_;`. Add public
-   method `setArgs(std::vector<std::string> args)` to `VortexStdLib`.
-1. In `vortex_stdlib.hpp:420–445`, declare new standard library modules `std:io` and `std:env`.
-1. In `vortex_stdlib.cpp:4760–4850`, implement `buildEnvModule`:
-   - `std:env:args() -> [Str]` returning `cliArgs_` as a ZigZag cell list along `+d.step`.
-   - `std:env:get_var(key: Str) -> Opt<Str>` reading environment variables via `std::getenv`.
-1. In `vortex_stdlib.cpp`, implement `buildIoModule`:
-   - `std:io:read_file(path: Str) -> Result<Str, IoError>` reading files up to 64 MiB into an
-     ephemeral scratch string. Deduct cycle fuel via `core_.arena().consumeWork(file_size)`. Files
-     exceeding the cap or missing return typed `Err(IoError)`.
-   - `std:io:read_stdin() -> Result<Str, IoError>` reading standard input up to 64 MiB, deducting
-     fuel via `consumeWork()`.
-   - `std:io:print(text: Str) -> ()` emitting to standard output.
-   - `std:io:eprint(text: Str) -> ()` emitting to standard error.
-1. Enforce that **no `write_file` primitive exists** in `VortexStdLib`. Arbitrary host disk writing
-   is strictly prohibited.
-1. In `apps/vagent/main.cpp:398–420`, forward positional CLI arguments past the target script into
-   `stdlib.setArgs(argv)`.
+1. **LANDED**: `std::vector<std::string> cliArgs_` member and `setArgs`/`args()`/`envArgs()`/
+   `envGetVar()` (`std:env:args`, `std:env:get_var`) in `vortex_stdlib.hpp:355–361`;
+   `buildEnvModule`/`buildIoModule` registered in `moduleBuilders_` (`vortex_stdlib.hpp:623`).
+1. **LANDED**: `std:io:read_file`/`read_stdin` capped at 64 MiB — whole-file `consumeWork` for
+   `read_file`, per-chunk for `read_stdin` (`vortex_stdlib.cpp:7345–7386`), `print`/`eprint`
+   (`7391–7426`). Residual hardening: state explicitly that ingest is bounded by the actor's
+   configured scratch quota — refuse when the arena's remaining cell/work budget cannot hold the
+   payload — and that the host-side 64 MiB buffer is freed on return while the cell-side text is
+   subject to normal arena reclamation.
+1. **LANDED**: no `write_file` primitive exists in `VortexStdLib`; arbitrary host disk writing is
+   strictly prohibited (verify-only).
+1. **LANDED**: positional CLI arguments forwarded via `stdlib.setArgs(argv)`
+   (`apps/vagent/main.cpp:137, 206`).
 
-### 2.2 Track 1B: First-Class ZigZag & Manifold Structural Primitives (P27)
+### 2.2 Track 1B: First-Class ZigZag & Manifold Structural Primitives (P27) — LANDED
 
 #### Target Files (Track 1B)
 
-- `apps/common/xanadu/vortex/vortex_stdlib.hpp:317–330, 505`
-- `apps/common/xanadu/vortex/vortex_stdlib.cpp:4634–4760, 5087–5099`
-- `apps/common/xanadu/vortex/vortex_core.hpp:50–55`
+- `apps/common/xanadu/vortex/vortex_stdlib.hpp:347–353, 645` (landed: `zz*` decls, mutable
+  `boundStore_`)
+- `apps/common/xanadu/vortex/vortex_stdlib.cpp:7225–7300` (landed: `zz*` impls, `zzPromote`)
+- `apps/common/xanadu/vortex/vortex_core.hpp:35–60` (landed: `SystemDimensions`)
 
 #### Deliverables (Track 1B)
 
-1. In `vortex_stdlib.hpp:505`, change `const xanadu::Store *boundStore_{nullptr};` to mutable
-   pointer `xanadu::Store *boundStore_{nullptr};` to support store promotion from sovereign scripts.
-1. In `vortex_stdlib.hpp:317–330` and `vortex_stdlib.cpp:4634–4760`, implement missing primitives in
-   `std:zigzag`:
-   - `make_cell(text: Str) : Result<CellRef, ZigzagError>`.
-   - `text_of(cell: CellRef) : Result<Str, ZigzagError>`.
-   - `set_text(cell: CellRef, text: Str) : Result<(), ZigzagError>`.
-   - `set_value(cell: CellRef, val: CellValue) : Result<(), ZigzagError>`.
-   - `resolve_dim(name: Str) : Result<DimRef, ZigzagError>`.
-   - `promote(root: CellRef, budget: Opt<Int>) : Result<Str, ZigzagError>`, verifying
-     `grant.immutable == false` and quota caps (`PromotionBudget::maxOps` defaulted from
-     `grant.maxCells`).
-1. **Discovery Walk & Hypertime Continuity in `VortexStdLib::zzPromote`**:
-   - Explicitly pass `extraRoots` containing the head of the `d.dims` rank and any relocation
-     targets (`+d.mesh.relocation`) to `arena.promote()`, preventing dimension cells from being
-     skipped and links along those dimensions from being silently dropped at
-     `arena_manifold.cpp:2097–2100`.
-   - Upon successful promotion, advance the bound store version via
-     `boundStore_->repointCurrentVersion(promoted->version)` (matching `vortex_host.cpp:403`),
-     ensuring sequential promotions from the same script advance hypertime linearly.
-1. Fix the 2-degree invariant in `zzCloneToChain` (`vortex_stdlib.cpp:5087–5099`): append clone
-   heads strictly to the rank tail via `rankTail(core_.arena(), targetCell, core_.dims().spin)`
-   rather than splicing into mid-rank cells.
+1. **LANDED**: mutable `xanadu::Store *boundStore_` with `setBoundStore`/`boundStore()` accessors
+   (`vortex_stdlib.hpp:254–258, 645`).
+1. **LANDED**: `std:zigzag` primitives `zzMakeCell`/`zzTextOf`/`zzSetText`/`zzSetValue`/
+   `zzResolveDim`/`zzPromote(root, std::optional<std::size_t> maxOps)` returning `std::optional`
+   (`vortex_stdlib.hpp:347–353`, impls `7225–7300`). Residual: the `grant.immutable == false`
+   promote check has no plumbing — no `ActorGrant` reaches `VortexStdLib`; the real quota is
+   `PromotionBudget::maxOps`. Replace the check with an explicit capability note (`mayPromote`) or
+   drop it; do not leave both specifications live.
+1. **LANDED + residual hardening**: `zzPromote` already passes `extraRoots` = `d.dims` head +
+   `shadowOrder()` + relocation targets and calls
+   `boundStore_->repointCurrentVersion(promoted->version)` (`vortex_stdlib.cpp:7267–7300`).
+   Residual: the relocation chase follows only `root`'s single `+d.mesh.relocation` POS link, which
+   yields the *marker* cell, not the referent decoded by `relocationTarget`
+   (`relocation_marks.hpp:45–64`). Replace with `harvestRelocationTargets(core_.arena())` appended
+   to `extraRoots` — the canonical arena-wide sweep `seedProgramImage` uses (`lineage.cpp:264–265`)
+   — so `Cell` map keys minted via `refCell()` marks (Track 1C) and all marked slots promote.
+   Consider a `wholeSpace` budget option for image-grade promotes (`exportImageToStore` precedent,
+   `vortex_stdlib.cpp:6754–6757`).
+1. **LANDED**: `zzCloneToChain` appends via `rankTail` on both `d.clone` and `d.spin`
+   (`vortex_stdlib.cpp:6366–6382`).
 
-### 2.3 Track 1C: Orthogonal Tree Dimensions & 2-Degree BST Substrate (P37 Substrate)
+### 2.3 Track 1C: Orthogonal Tree Dimensions & 2-Degree BST Substrate (P37, P39) — PARTIALLY LANDED
 
 #### Target Files (Track 1C)
 
-- `apps/common/xanadu/vortex/vortex_core.hpp:34–57`
-- `apps/common/xanadu/vortex/vortex_core.cpp:31–72`
-- `apps/common/xanadu/vagent/lineage.hpp:46–52`
-- `apps/common/xanadu/vortex/vortex_stdlib.hpp:170–190`
-- `apps/common/xanadu/vortex/vortex_stdlib.cpp:2650–2695, 2785–2791`
+- `apps/common/xanadu/vortex/vortex_core.hpp:35–60` (landed: `SystemDimensions` + `left`/`right`)
+- `apps/common/xanadu/vortex/vortex_core.cpp:32–75` (landed: `initGenesis` mints `d.left`/`d.right`
+  at `:73–74`)
+- `apps/common/xanadu/vagent/lineage.hpp:46–53` (landed: `"d.left"`/`"d.right"` at `:51–52`)
+- `apps/common/xanadu/vortex/vortex_stdlib.hpp:369–398` (landed: `std:map` decls)
+- `apps/common/xanadu/vortex/vortex_stdlib.cpp:3677–3856, 7429–7497` (landed: BST impl + module)
 
 #### Deliverables (Track 1C)
 
-1. Add orthogonal dimensions `DimRef left{noCell};` and `DimRef right{noCell};` to
-   `struct SystemDimensions` in `vortex_core.hpp:34–57`.
-1. In `vortex_core.cpp:31–72`, mint `dims_.left` and `dims_.right` off `dims_.dims` inside
-   `VortexCore::initGenesis()`.
-1. In `lineage.hpp:46–52`, append `"d.left"` and `"d.right"` to `kGenesisDimensionNames`.
-1. In `vortex_stdlib.hpp` and `vortex_stdlib.cpp`, register module `std:map` in `bootstrap()`
-   exporting `get`, `set`, `has`, `keys`, and `len`.
-1. Implement `createMap()` in `VortexStdLib` to mint a stable container cell `mapRoot` with text
-   `"map"`.
-1. **Type-Aware Key Operations in `VortexStdLib`**:
-   - `mapSet(mapRoot, const CellValue &key, const CellValue &val)`: descend `d.left`
-     ($< \text{key}$) and `d.right` ($> \text{key}$) in $O(\log N)$ steps. Perform type-aware scalar
-     comparisons on `CellValue` (lexicographical for `Str`, numeric scalar bits for `Int64`, index
-     arithmetic for `CellRef`), preventing numeric inversion (`"10" < "2"`).
-   - On match, restate value on `+d.values`.
-   - On insertion, mint key cell (interning text for `Str`, writing scalar bits for
-     `Int`/`CellRef`), link parent to child (`+d.left` or `+d.right`), link child to parent
-     (`-d.left` or `-d.right`), link `+d.values` to value cell.
-   - **$O(1)$ Splicing via Descent Tracking**: Track candidate predecessor `pred` (on right
-     branches) and successor `succ` (on left branches) during $O(\log N)$ descent. Splice into
-     `+d.step`: `arena.unlink(pred, d.step, POS)`, `arena.link(pred, d.step, POS, newKey)`,
-     `arena.link(newKey, d.step, POS, succ)`. If inserting minimum key:
-     `arena.unlink(mapRoot, d.step, POS)`, `arena.link(mapRoot, d.step, POS, newKey)`,
-     `arena.link(newKey, d.step, POS, oldMin)`.
-1. Implement `mapKeyCell(mapRoot, const CellValue &key) const` replacing linear scan along `+d.vars`
-   (`vortex_stdlib.cpp:2785–2791`) with $O(\log N)$ descent over `d.left`/`d.right`. Centralize
-   cycle fuel deduction (`core_.arena().consumeWork()`) strictly inside `mapKeyCell` to eliminate
-   duplicate fuel accounting in `mapGet` and `mapSet`.
-1. Implement `mapGet(mapRoot, key)` calling `mapKeyCell`, returning `std::optional<CellValue>`.
-1. Implement `mapHas(mapRoot, key)` returning `bool`, and `mapKeys(mapRoot)` iterating along
-   `+d.step`.
-1. **Container Stability & Deletion Caveat**: Ensure tree rotations update only `mapRoot`'s
-   `+d.grab` pointer and `d.left`/`d.right` branch links, leaving `+d.step` strictly invariant.
-   Explicitly document that raw `zzDelete` on a map key cell is forbidden without tree rebalancing;
-   map key deletion is deferred beyond Phase 1.
+1. **LANDED**: `DimRef left`/`right` in `SystemDimensions` (`vortex_core.hpp:58–59`), minted in
+   `initGenesis` (`vortex_core.cpp:73–74`), registered in `kGenesisDimensionNames`
+   (`lineage.hpp:51–52`).
+1. **LANDED**: module `std:map` registered in `moduleBuilders_` (`vortex_stdlib.hpp:623–626`)
+   exporting `create`/`set`/`get`/`has`/`keys`/`len` (`buildMapModule`,
+   `vortex_stdlib.cpp:7429–7497`).
+1. **LANDED**: `createMap()` mints container cell `mapRoot` with text `"map"`
+   (`vortex_stdlib.cpp:3677`).
+1. **LANDED**: type-aware `CellValue` key operations — `mapSet`/`mapGet`/`mapHas`/`mapKeyCell`
+   descend `d.left`/`d.right` with `compareCellValues` (`vortex_stdlib.cpp:99–139, 3679–3856`),
+   lexicographical `Str`, numeric `Int64`, `Bool`; `+d.step` splicing with predecessor/successor
+   tracking and minimum-key anchor via `mapRoot`. (`CellValue` has no `Cell` alternative,
+   `vortex_core.hpp:30` — `Cell` payloads ride the int64 slot channel with relocation marks, spec'd
+   below.)
+1. **RESIDUAL — key/value-type reconciliation**: **surface harmonization** — `Cell` is the one
+   surface type for cell references (it maps to the internal `zigzag::CellRef`/int64 payload;
+   `CellRef` is *not* a surface type name and survives only as the C++ identifier). `std:meta` and
+   `std:zigzag` therefore share one cell type by construction — `std:meta`'s verbs already
+   produce/consume `Cell`, and §10.4's `std:zigzag` signatures are amended to `Cell` in this change
+   (`agent-language.md` §10.4 and `vagent-metacircular-missing-features.md`'s zigzag signature
+   surfaces; `CellRef` remains only the C++-internal `zigzag::CellRef` name — see Track 4C item 6).
+   The landed checker admits `{Str, Int, Cell, CellRef, MicroVersion, Bool}` keys
+   (`checker.cpp:2520–2526`), wider than spec — canonical set is `K ∈ {Str, Int, Bool, Cell}`:
+   `Bool` orders correctly under `compareCellValues`; `Cell` keys were *already admitted* — what
+   they lack is mark-minting so they persist (below); `MicroVersion` and the dead `CellRef`
+   allowlist string are **rejected** — `MicroVersion` values are stringly-typed at the VM boundary
+   and order lexicographically, inverting OSMIC names (`@2a10` vs `@2a4`). Narrow `checker.cpp`
+   accordingly — the canonical set is enforced both at `Map<K,V>` literal formation and for `Map`
+   types arriving through `validateType` annotations (`checker.cpp:753–773`), not only the literal
+   path. `Cell`-payload persistence is currently incomplete:
+   - **No new type is needed** — `Cell` is already whitelisted (`checker.cpp:754–757`), already
+     annotatable, and produced pervasively by `std:meta` verbs; `std:zigzag`'s amended §10.4
+     signatures return `Cell` (`make_cell`, `resolve_dim`). The only checker work is the
+     `std:zigzag` import allowlist + qualifier-keyed signature table (Track 4C item 6) plus
+     `CellValue`/`ZigzagError`/`Result<T,E>` admission — no `CellRef` whitelist entry, no subtype
+     rule.
+   - **Boundary discrimination is channel-directed at lowering, not runtime** — `CellValue`
+     (`vortex_core.hpp:30`) has no `Cell` alternative and `#MAP_SET` args are `CellValue`
+     (`vortex_stdlib.cpp:3074–3082`); "ride the int64 slot channel" names the payload convention
+     `Int` keys already share, not the trigger. Specify: `std:map:set` gains a `marks: Int` operand
+     — bit 0 marks the key slot, bit 1 marks the value slot — and Track 4C's lowering sets each bit
+     iff that slot's lowering yields a cell index (bit 0 per `K`'s channel — `Cell` today; bit 1 per
+     `V`'s channel per the P39 emit-channel rule below), minting `refCell()` relocation marks on the
+     stored slot cells. Read ops (`get`/`has`/`keys`) need no variant: stored payloads restate in
+     place (below). The `+d.mesh.relocation` mark *link* (`relocation_marks.hpp:80–86`) remains the
+     runtime discriminator — integer shape alone does not declare a reference (`:43–44`). Marks are
+     a property of the *storing slot*, not of the `Cell` value: handles copied out (`map.get`,
+     `keys`, `make_cell`, `tell`) are plain int64 indices needing no mark; only stored slot cells
+     (map key/value cells, image roots harvested via `extraRoots`) carry them, and re-storing a
+     `Cell` into a marked slot re-mints the mark. Provenance is lowering-only — `import std:map` is
+     rejected by the allowlist (`checker.cpp:3474–3476` admits only
+     `std:agent`/`std:goal`/`std:meta`), so no user-facing `std:map.set` signature exists to change.
+     (Rejected alternatives: a `CellValue` `Cell` variant — wider blast radius; `*_ref` op siblings
+     — cannot express the four K×V combinations without an op family.)
+   - **Full-range values (P39)** — `V` admits every type `validateType` accepts
+     (`checker.cpp:754–757` + `List`/`Opt`/`Map` + user `Record`/`Event` decls) **plus inferred-only
+     `Tuple`/`Bottom`** (`checker.cpp:2494`,`:2948`/`:2964`, `<bottom>` at `:73` — `Map<Str, Tuple>`
+     is only ever inferred via literals, never annotated), minus deferred categories below. The
+     value slot stores whatever payload the lowering emitted: a scalar `CellValue` for
+     scalar-channel values (`marks` bit 1 clear), or a **cell index** for cell-index-channel values
+     (`marks` bit 1 set). Bit semantics generalize: a bit records "this slot's payload is a cell
+     index needing restatement", not "the type is `Cell`" — `Cell` is simply the base case. The
+     discriminator is the value's **emit channel** — not its type name and not even its static type
+     alone. `scalarType` (`compiler.cpp:45–57`) covers only seven landed cases
+     (`List<Cell>`→`CellList`, `Int`/`Float`/`Str`/`Bool`, `"()"`→`Unit`, `Cell`) and returns
+     `nullopt` for the rest; the landed channel convention proves the point — `()`/`Unit` emits an
+     *empty-string payload* (`compiler.cpp:1653–1654`, binding check `:381–383`), and
+     `Duration`/`Time` classify scalar beside the big four (`executor.cpp:706–708`
+     `refTypedResult`), so all three store **plain**. Cell-index channel today: `Cell` ref-boxes
+     (`compiler.cpp:387–392`), `CellList` heads, `Record` literals (`compiler.cpp:1826–1833` →
+     `CellValue{int64(recordCell)}` via `marshalTermExpr`), `code"…"` fragment heads
+     (`compiler.cpp:931–935`). Channels can also be *value-dependent*: `Opt<V>` *map values* encode
+     as Track 3B's functor-term cells — uniformly cell-index, non-transitioning — but genuinely
+     payload-kind-varying encodings exist (inferred-only `Bottom`-typed results carry whatever
+     channel the produced payload has, and the landed var-slot `Opt` fragment-result convention
+     stores `none` as scalar `0` vs `Some(ref)` as a marked ref, `storeVarRef`/`storeVar`,
+     `executor.cpp:663–691`, `:625–654`), so the marks operand is computed per-store from the actual
+     payload kind, and the scalar store clears any prior mark (the `executor.cpp:631–639` idiom).
+     Nested structures compose for free: the promote BFS iterates `dimensionsOf` — *all* dims,
+     pos+neg (`arena_manifold.cpp:1844–1866`) — so link-encoded interiors (`+d.step` ranks,
+     `+d.name` fields, `+d.marshal`, inner-map `d.left`/`d.right`/`d.values`) promote wholesale with
+     edges remapped and need **no** marks; a nested `Map`'s root is itself a cell index stored
+     marked, and its own slot marks are found by the same dimension-agnostic `markedRelocationSlots`
+     scan — recursion is automatic.
+   - **Deep-marks discipline** — the one real requirement: *any payload slot holding an
+     **ephemeral** cell index carries the relocation mark* (persistent referents store the same
+     int64 unmarked — the mint-gate below), generalized from map slots to every payload write of
+     cell-backed-typed data. Write paths: `std:map:set` (the `marks` operand, below);
+     `marshalTermExpr` Cell-valued term/record leaves — gated on a cell-valued leaf form existing at
+     all: the marshal is static (literals + nested terms/records only, `compiler.cpp:836–838`), so
+     the leaf-marking deliverable lands with whichever Track-4C item introduces cell-valued literal
+     leaves, at which point `marshalTermExpr`'s signature gains the leaf emit-channel or callers
+     post-mark the marshaled payload (`decls.cpp:367`/`compiler.cpp:839` callers ripple); the same
+     trigger activates the latent position-payload paths — `factValue` returns cell positions
+     verbatim into `bindingCell`'s unmarked `makeScalarCell` writes
+     (`meta.cpp:1013–1034`/`:1178–1194`), so when cell-valued leaves land, sweep
+     `factValue`/`bindingCell`/host-step arg paths for position payloads; the Track-4C-pending
+     `List`/`Opt`/`Tuple` construction lowerings (payload-encoded cell elements marked; link-encoded
+     elements free); the `writeValue`-family payload setters (`std:zigzag:set_value` → `zzSetValue`
+     → `writeValue`, `vortex_stdlib.cpp:2998–3004`/`:7243–7248`), the `VortexCore` payload-write API
+     (`writeValue`/`insert`/`append`/`splice`/`newCell`, `vortex_core.cpp:200–305` — the API is
+     channel-blind; marks are applied by the *writing call site*, the `storeVar` precedent),
+     `OpcodeKind::FieldSet` owner-field writes (`vortex_vm.cpp:895–925`), and list `valueCell`
+     payload cells (`pushBack`/`createList`, `vortex_stdlib.cpp:3606–3641`, `:3926–3930`). Channel
+     delivery differs per site: `std:map:set` carries the explicit `marks` operand; `FieldSet`/list
+     constructors read the field/element type statically; the channel-blind `writeValue`-family
+     setters take a marks operand or post-mark at the stdlib boundary — each site's source is named
+     at implementation. The `storeVarRef`/`storeVar` var.slot pair (`executor.cpp:662–686`,
+     `:625–654`) is the landed precedent implementing *both* halves — `storeVarRef` marks ref
+     payloads (`:675–680`), `storeVar` unlinks stale marks on scalar overwrite (`:631–639`, with the
+     corruption rationale spelled out). `std:meta.set_values`/`set_var` are **link-encoded**
+     (`MetaRuntime::setValues`/`setVar` re-link whole cells on `+d.values`, `meta.cpp:3028–3044`) —
+     exempt, like link-encoded interiors. Read side unchanged — marks live on stored slots and
+     restate in place. Direct-link values remain rejected — `link` displaces
+     (`arena_manifold.cpp:1405–1435`). On `mapSet`'s update path the marks operand is applied to the
+     rewritten value slot — `writeValue` (`vortex_stdlib.cpp:3742–3748`) and the fresh-link
+     `valueCell` arm (`:3745–3748`) both take the marks — and likewise every
+     `valueCell(val)`/`keyCell` payload site on the three insert arms (root-empty `:3726–3727`,
+     left-descent `:3766–3767`, right-descent `:3797–3798`); mint the mark only when the slot's
+     `+d.mesh.relocation` POS is unmarked (the `linked()` guard idiom, `executor.cpp:678–680`) —
+     `markCellRelocation` is *not* idempotent: re-marking mints a fresh `"cell"` marker and `link`
+     displacement orphans the old one (`relocation_marks.hpp:68–77`,
+     `arena_manifold.cpp:1405–1435`). The converse also holds: a payload write replacing a
+     cell-index payload with a scalar unlinks the slot's `+d.mesh.relocation` POS (the
+     `executor.cpp:635–639` idiom) — otherwise the stale mark harvests a plain `Int64` as a bogus
+     referent; map `V`'s type is fixed per instance but payload-kind-varying encodings
+     (`Bottom`-typed results, the var-slot `Opt` fragment-result convention) can still transition
+     marked↔scalar per store, so the clearing half is required, not optional — `writeValue`-family
+     setters must state it. The deep-marks rule rejects nothing by itself; admission is governed by
+     the deferred list — `Map<Str, Agent>`-style annotations fail at `Map<K,V>` formation with a
+     diagnostic naming the deferred category, enforced at *both* formation sites: `validateType`'s
+     `Map` arm (`checker.cpp:761–772`) and literal inference (`checker.cpp:2519–2528`, whose `K`
+     allow-list still carries the `CellRef` surface-name leak to remove). All *new* mark minting
+     routes through `markCellRelocation`/`refCell` under the `linked()` guard; the hand-rolled mint
+     shape already exists at eight sites — `executor.cpp:677–680`/`:1949–1953`,
+     `fragment.cpp:98–99`, `meta.cpp:1729–1730`/`:1737–1738`/ `:1790–1791`/`:3771–3772`,
+     `bootstrap.cpp:176–177` — which may consolidate onto the helpers (registered below). The
+     `marks` bitmask bits are cross-TU protocol constants — a named `constexpr` beside
+     `cellRelocationDimension` (`foreign_op_handle.hpp:24–25`) is their home. Communicated rule:
+     *scalar payloads store plain; cell-index payloads store marked.*
+   - **Store/read contract (P39)** — cell-backed `V` stores **by root index**: reference semantics,
+     the `Cell` contract extended to every cell-index-channel type. `m[k] := v` stores `v`'s own
+     root; fetched handles (`map[k]`, `map.get(k)?`, `for (k,v)` bindings) alias the stored
+     structure until the slot is overwritten — a later `m[k] :=` detaches prior aliases for that
+     slot only. This amends V11's "values are copied when stored — except `Cell`"
+     (`agent-language.md:256–261`, `:1483–1484`, cost `:3476`): the exception becomes
+     *cell-index-channel values*, carried into the §8.7/§5.9/§10.5 doc-sync and the §9
+     refused-alternative entry below. Copy-on-store was rejected — it would need a deep manifold
+     clone (new mechanism, O(size) per store) for no gain the marks design doesn't already give; the
+     stored structure promotes once and aliases share it. `==`/`!=` on cell-backed `V` is root-index
+     identity — the `Cell` contract — *and* a handle copied out before `promote` (`let v := m[k]`,
+     `keys()`, `for`-bindings) is a plain int64 index that goes stale while the stored slot
+     restates: `v == m[k]` can flip false across a promote boundary for the same logical value. Read
+     paths must agree on handle shape: `map.get`'s `Opt<V>` materialization yields the *structure
+     root* for cell-backed `V` — the same handle `map[k]` yields — not a ref-box payload, so
+     `map[k]` and `map.get(k)?` cannot diverge.
+   - **Consumer coverage (P39)** — the deep-marks invariant holds only if *every* promote/publish
+     consumer harvests + restates: `zzPromote` (the sweep below), the spawn-image lifecycle (Track
+     4D item 2), and the actor checkpoint publish. `publishValueImpl`'s `promote`
+     (`mesh_value.cpp:169–170`, `extraRoots` defaulting empty at `arena_manifold.hpp:956–958`) is
+     followed by `sealLocalSpool` (`mesh_value.cpp:230`; `publication.cpp:586`,`:689`) with no
+     restatement, and the P16 ceremony's marked-cell inventory walks `+d.refs` chains only
+     (`p16.cpp:156–196`) — blind to marks on `+d.values`-hung map `valueCell`s, term leaves, and
+     element payloads. The fix routes through the consumer-agnostic piece already homed in
+     `relocation_marks.hpp`: `publishValueImpl` gains the `markedRelocationSlots`→`extraRoots`
+     harvest plus the twin-map `setValue` restate (the `exportImageToStore` pattern) covering
+     Int64-kind marks, *and* the P16 inventory widens from `+d.refs` chains to the dims-agnostic
+     scan (O(arena cells) — the checkpoint's promote already pays that order) covering the re-kind
+     path — each consumer needs its own fix. The receive side needs the same treatment:
+     `importValue`/`mergeValues` (`mesh_value.cpp:389–548`, live via `mesh_host.cpp:519`) is a
+     promote consumer the enumeration must not miss — its BFS discovers referents only through
+     OpHandle handles (`:399–406`) and edge pos/neg (`:407–414`), so an Int64-kind marked slot's
+     referent (reachable *only* through its scalar payload — the reason marks exist) is never minted
+     into `local`, while non-OpHandle payloads copy `valueBits` verbatim (`:484–495`, `:493`) — a
+     source-arena position that names nothing in the destination. Only OpHandle-kind marks get
+     re-constructed (`:497–505`). The fix mirrors the publish side: a source-side marked-slot
+     discovery equivalent to `markedRelocationSlots` — a `Manifold`-level overload or local scan,
+     since the helper is `ArenaManifold`-only (`relocation_marks.hpp:90`) while `importValue`'s
+     source is a `Manifold` (`mesh_value.cpp:394`) — pulls marked referents into `order` *and*
+     `frontier` (an unexpanded referent leaves its own edges unwalked, and the link pass silently
+     skips edges to unminted cells, `mesh_value.cpp:508`), and Int64 payloads translate through
+     `local` in a post-mint pass mirroring the OpHandle arm (`:497–505` — in-pass translation at
+     `:493` fails for forward references since `local` fills progressively). `mergeValues`' own
+     `promote` call (`:541`, default-empty `extraRoots`) likewise gains the
+     `markedRelocationSlots`→`extraRoots` harvest + twin-map restate `publishValueImpl` gets —
+     promote's BFS is equally blind to payload-only referents. (Alternative: publish marks as
+     OpHandle-kind so `:497–505` covers them — but that changes the published format and still
+     leaves non-P16 Int64 marks needing the same discovery fix.) Without this, a checkpointed arena
+     holding cell-backed `V` promotes the marked slot verbatim and drops its referent — the
+     corruption class §9 refuses, with the slot correctly marked (the receive-side vector is a
+     *marked* slot whose referent import drops, distinct from §9 item 7's unmarked-payload vector).
+     The same enumeration must reconcile `regenesisCycle`'s *existing* harvest loop
+     (`lineage.cpp:441–467`), which diverges twice: it skips `!isEphemeral(slot)` marked slots
+     (`:457`), silently disabling the durable restate for the routine post-promote write — a
+     `valueCell`, record member, or meta payload that survived `promote` (persistent) now holds a
+     fresh ephemeral referent whose target never enters `durable`, `restate` finds
+     `twinOf(target)==noCell` and skips, and `commitStateSide` grants `Clears` but never `Values`
+     (`lineage.cpp:473–475`, `arena_manifold.hpp:278–282`) so the restate `setValue` is the only
+     durable channel — the payload silently reverts. And its `d.ref`/`d.refFor` NEG-edge recipe
+     exclusion (`:454–462`) is load-bearing — genesis replay re-mints recipe referents — yet absent
+     from `harvestRelocationTargets` (`relocation_marks.hpp:106–114`, target-keyed only), so naive
+     unification is wrong. The unified harvest is therefore *target-keyed,
+     slot-ephemerality-agnostic, recipe-filtered*: `regenesisCycle` drops the `!isEphemeral(slot)`
+     check while keeping the recipe exclusion (inline or as a parameter on the shared sweep), and
+     `restateRefSlots`'s marked-slot tail (`lineage.cpp:186`) already covers persistent slots once
+     twins exist — no restate change needed there.
+   - **Deferred V categories** — agent-runtime handle types (`Agent`, `Space`, `Intention`, `Timer`,
+     `Event`): mechanically cell-index storable but semantically deferred pending a residency review
+     (are runtime handles promotable/meaningful across image boundaries?). The deferred `Event` is
+     the builtin supertype (`agent-language.md:1478`) — user-declared event *types* remain admitted
+     data. `Result<T,E>` where it is return-type-only — the checker keeps `Result` out of value
+     position once Track 4C item 6 admits the type name. `MicroVersion` fits either encoding —
+     persistent referents need no marks (`isEphemeral` gate), scalar-channel encodings store plain.
+     Everything else is admitted: checker-side now, storability gated by the value expression's
+     lowering yielding a cell index — landed today for `Cell`, `CellList`, `Record` literals
+     (`marshalTermExpr`), and `code"…"` fragments; `List`/`Tuple`/`Opt`/`Map` literal lowerings are
+     Track-4C pending (`preflight` `default:` refusals, `compiler.cpp:1250–1252`, emit `:1923–1925`)
+     and gate real usage of those `V` types, not the mechanism. `Bottom`-typed results carry
+     whatever channel the produced payload has — `#FIND` yields the member's *render*
+     (`vortex_vm.cpp:886`), a cell index only for cell-content members.
+   - **Restatement sweep**: `harvestRelocationTargets` promotes referents but nothing restates
+     marked slots' `Int64` payloads — `zzPromote` (`vortex_stdlib.cpp:7267–7300`) lacks the twin-map
+     \+ `setValue` restate that `exportImageToStore` (`:6846–6857`) and `restateRefSlots`
+     (`lineage.cpp:184–186`) perform; without it, `ephemeralBit` (`manifold.hpp:154`) makes stale
+     payloads miss deterministically after reload. Add the P16 twin-restatement sweep to the promote
+     path (home: `relocation_marks.hpp`, already linked by both `lineage.cpp` and
+     `vortex_stdlib.cpp`) — the sweep is dimension-agnostic over *all* marked slots, so key and
+     value marks are covered by the same pass.
+   - **Sweep ordering**: the restatement pass must be the *generic marked-slot tail* —
+     `restateRefSlots` early-returns without vagent dims (`lineage.cpp:149–152`), so the sweep home
+     (`relocation_marks.hpp`) needs a dims-agnostic entry point — and `repointCurrentVersion` must
+     run *after* the restates (`zzPromote` currently repoints at `:7298` before them).
+   - **`Cell`-key ordering is single-generation** — key payloads are the BST sort key
+     (`compareCellValues` numeric on the int64 slot, `vortex_stdlib.cpp:105–110`), and restatement
+     rewrites them to promotion positions: `promote` mints in BFS discovery order
+     (`arena_manifold.cpp:1808–1916`) with referents entering via `extraRoots` in slot-scan order
+     (`relocation_marks.hpp:95`), so the restated order can invert the ephemeral-index order the
+     persisted `d.left`/`d.right` shape encodes → post-promote (in-session) and post-reload lookups
+     on `K=Cell` maps can miss while `+d.step` rank-walk iteration still works (masking the
+     corruption). Phase-1 contract: **`Map<Cell,V>` is session-scoped** — after any `promote`/image
+     boundary the program rebuilds the map in-session: fresh root, then `keys` + per-key `get`/`set`
+     reinsertion under the new payloads (restatement has already healed the key/value slots, so
+     `keys`/`get` return correct indices; only the BST *shape* is stale); a promotion-stable sort
+     surrogate is deferred. Session-scope is per-map-instance and recursive: a nested `Map<Cell,V2>`
+     value is independently session-scoped inside the outer map that self-heals around it. `V`
+     values of any cell-backed type carry no such constraint *provided the deep-marks discipline
+     holds* — link-encoded interiors remap with the graph, payload-encoded cell indices restate in
+     place.
+   - **Promote-path completeness**: mark-minting (`refCell`) writes an Int64 payload +
+     `+d.mesh.relocation` mark, but `promote`'s BFS follows only OpHandle relocation handles
+     (`foreign_op_handle.cpp:109–117`) — the promote path must first harvest `markedRelocationSlots`
+     targets into `extraRoots` (the P16 mechanism) or `Cell` referents never promote → silent
+     key/value loss on `std:zigzag:promote`. Marks are minted only for `isEphemeral` referents —
+     persistent referents need no restatement, and unconditional marking makes `exportImageToStore`
+     refuse them (`vortex_stdlib.cpp:6696–6700`). The `marks` operand *licenses* marking but cannot
+     see runtime ephemerality (it is computed from the emit channel); each mint site decodes the
+     payload to a `CellRef` and gates on `isEphemeral` before `markCellRelocation` — persistent
+     referents store the same int64 payload unmarked.
+1. **RESIDUAL — AVL balancing (required for the $O(\\log N)$ claim)**: the landed BST is unbalanced;
+   sorted insertion degenerates to $O(N)$/op. Specify and implement **AVL**:
+   - Allocate a third dimension `d.height` beside `d.left`/`d.right` (`vortex_core.hpp`,
+     `initGenesis`, `kGenesisDimensionNames`); each key cell links `+d.height` to an `Int64` scalar
+     cell holding subtree height. (Scalar-bits storage on the key cell was rejected: `Str` key cells
+     are text-kind and cannot carry height bits.)
+   - Parent backlinks already exist via `-d.left`/`-d.right` reciprocal links; insertion walks back
+     up recomputing heights — including the `-d.grab` uplink when the walk reaches the root — and
+     performs single/double rotations when $|\\text{balance}| > 1$. `d.height` cell reads/writes
+     deduct fuel through `consumeWork` alongside the link/unlink fuel.
+   - Rotations update only `mapRoot +d.grab`, `d.left`/`d.right` links, and `d.height` scalars;
+     `+d.step` in-order rank is strictly rotation-invariant; `consumeWork` per link/unlink.
+   - Deletion remains deferred beyond Phase 1 (documented caveat below).
+1. **RESIDUAL — fuel wording**: `consumeWork(1)` already sits inside both descent loops
+   (`vortex_stdlib.cpp:3686` in `mapKeyCell`, `:3737` in `mapSet`; `:3715` is the empty-map
+   `!rootNode` fast path, not a descent); `mapSet` performs its own descent and does not call
+   `mapKeyCell`. Keep fuel per descent step inside `mapKeyCell`/`mapSet`; if unification is desired,
+   make `mapSet` reuse `mapKeyCell` and say so — there is no double counting to eliminate.
+1. **LANDED**: `mapGet`/`mapHas` descend `d.left`/`d.right` via `mapKeyCell` while `mapKeys`
+   iterates the `+d.step` rank via `rankAfter` (`vortex_stdlib.cpp:3822–3856`).
+1. **LANDED**: container stability — rotations (once implemented per item 6) update only
+   `mapRoot +d.grab` and branch links, leaving `+d.step` invariant; raw `zzDelete` on a map key cell
+   is forbidden without rebalancing; map key deletion deferred beyond Phase 1.
 
-### 2.4 Track 1D: First-Class MicroVersion & Hypertime Substrate Bindings (P38 Substrate)
+### 2.4 Track 1D: First-Class MicroVersion & Hypertime Substrate Bindings (P38) — LANDED
 
 #### Target Files (Track 1D)
 
-- `apps/common/xanadu/vortex/vortex_stdlib.hpp:420–445`
-- `apps/common/xanadu/vortex/vortex_stdlib.cpp:4850–4960`
-- `apps/common/xanadu/enfilade/chronofilade.hpp:80–140`
-- `apps/common/xanadu/store.hpp:280–310, 850–890`
+- `apps/common/xanadu/vortex/vortex_stdlib.hpp:400–419` (landed: `std:hypertime` decls)
+- `apps/common/xanadu/vortex/vortex_stdlib.cpp:7499–7727` (landed: `buildHypertimeModule` + `hyper*`
+  impls)
+- `apps/common/xanadu/enfilade/chronofilade.hpp:80–140` (landed: `Chronofilade` LCA/depth/jump)
+- `apps/common/xanadu/store.hpp:280–310, 850–890` (landed: `children`/`latest`/
+  `currentVersions`/`repointCurrentVersion`)
 
 #### Deliverables (Track 1D)
 
-1. In `vortex_stdlib.hpp` and `vortex_stdlib.cpp`, register module `std:hypertime` in
-   `VortexStdLib::bootstrap()`.
-1. **Lowest Common Ancestor (LCA)**: Implement
-   `lca(a: MicroVersion, b: MicroVersion) -> MicroVersion` calling
-   `boundStore_->chronofilade()->lowestCommonAncestor(opA, opB)` in $O(\log N)$ time using binary
-   lifting (`up_` table with `MaxLiftingPower = 18`).
-1. **Replay Path Enumeration**: Implement `path(v: MicroVersion) -> [MicroVersion]` calling
-   `MicroversionId::path()`, returning every ancestral state required to replay state `v` from `@0`.
-1. **Ancestry & Precedence Queries**:
-   - `is_ancestor_of(a: MicroVersion, d: MicroVersion) -> Bool` calling
-     `MicroversionId::isAncestorOf()`.
-   - `depth(v: MicroVersion) -> Int` calling `boundStore_->chronofilade()->depth(opIndex)`.
-   - `jump_ancestor(v: MicroVersion, steps: Int) -> MicroVersion` calling `jumpAncestor` in
-     $O(\log \text{steps})$.
-1. **Stepping & Navigation Primitives**:
-   - `parent(v: MicroVersion) -> MicroVersion` calling `MicroversionId::parent()` (stepping back 1
-     state; `@2a4` $\to$ `@2a3`, `@2a1` $\to$ `@2`, `@0` $\to$ `@0`).
-   - `next(v: MicroVersion) -> MicroVersion` calling `MicroversionId::next()` (stepping forward 1
-     state; `@2a4` $\to$ `@2a5`).
-1. **Branch & Tip Discovery**:
-   - `children(v: MicroVersion) -> [MicroVersion]` calling `boundStore_->children(v)`.
-   - `branch(v: MicroVersion, ordinal: Int) -> MicroVersion` calling
-     `MicroversionId::branch(ordinal)`.
-   - `branch_letters(ordinal: Int) -> Str` calling `MicroversionId::branchLetters(ordinal)`.
-   - `latest() -> MicroVersion` calling `boundStore_->latest()`.
-   - `head() -> MicroVersion` calling `boundStore_->primaryCurrentVersion()`.
-   - `heads() -> [MicroVersion]` calling `boundStore_->currentVersions()`.
-   - `repoint_head(v: MicroVersion) -> ()` calling `boundStore_->repointCurrentVersion(v)`.
-1. **Conversion & String Interop**:
-   - `to_str(v: MicroVersion) -> Str` calling `MicroversionId::str()`.
-   - `parse(s: Str) -> Result<MicroVersion, HypertimeError>` calling `MicroversionId::parse(s)`.
+1. **LANDED**: module `std:hypertime` registered in `moduleBuilders_` (`vortex_stdlib.hpp:626`),
+   exporting all sixteen symbols — `lca`, `path`, `is_ancestor_of`, `depth`, `jump_ancestor`,
+   `parent`, `next`, `children`, `branch`, `branch_letters`, `latest`, `head`, `heads`,
+   `repoint_head`, `to_str`, `parse` (`vortex_stdlib.cpp:7709–7724`, impls `7499+`).
+1. **LANDED**: `lca` via `Chronofilade::lowestCommonAncestor` ($O(\\log N)$ binary lifting,
+   `MaxLiftingPower = 18`); `path` via `MicroversionId::path()`; `is_ancestor_of`/`depth`/
+   `jump_ancestor`/`parent`/`next`/`children`/`branch`/`branch_letters`/`latest`/`head`/`heads`/
+   `repoint_head`/`to_str`/`parse` all dispatch to the real `MicroversionId`/`Store`/ `Chronofilade`
+   APIs.
+1. **RESIDUAL — store-membership validation**: the landed `hyperLca`/`hyperDepth`/
+   `hyperJumpAncestor` fall back to `path()`/name-prefix approximations when store resolution fails
+   (`vortex_stdlib.cpp:7530–7543`, `:7576`, `:7595–7599`); `hyperChildren` already fails closed —
+   `{}` unbound, else `Store::children` candidates verified by `opsSpool.contains` (`:7614–7625`,
+   `store.cpp:2066–2084`). `MicroversionId::parse` accepts any well-formed name — a foreign-store
+   `@2a4` silently yields fabricated ancestry, unsafe for swarm `MicroVersion` exchange. Specify:
+   for `lca`/`depth`/`jump_ancestor`, `segmentedOps().indexOf(mv)` must resolve in the bound store
+   or the call returns `none`/`HypertimeError` — never a name-prefix approximation; `children` keeps
+   its fail-closed path but must surface "no bound store" distinctly from "no children". Pure naming
+   primitives (`parent`/`next`/`branch`/`to_str`/`parse`) remain name-arithmetic, documented as
+   such.
+
+### 2.5 Track 1E: Vortex Stdlib Image Parity (Invariant 5) — PENDING
+
+The Vortex stdlib ships as a **prebuilt OSMIC store image** (`assets/vortex-stdlib`, generated by
+`tools/vortex_stdlib_gen`, loaded via `stdlib_image.{hpp,cpp}`): `ensureStdlib()`
+(`vortex_stdlib.cpp:1495`) probes for a `stdlib.image` record on `home +d.vars` and either
+`graftImage()`s the image (`:1856`) or `rebindInstance()`s an existing graft (`:2127`) under
+`StdlibMode::{ImageThenCpp, Image}`; `StdlibMode::Cpp` skips both and calls `bootstrap()` directly
+(`vortex_stdlib.cpp:1520–1524`, `stdlib_image.hpp:24–46`). VAgent must work identically under every
+mode.
+
+#### Target Files (Track 1E)
+
+- `apps/common/xanadu/vortex/vortex_stdlib.cpp:1495–1560, 1856–2125, 2127–2352`
+- `apps/common/xanadu/vortex/stdlib_image.{hpp,cpp}`
+- `apps/common/xanadu/vagent/executor.cpp`, `adapter.cpp`, `genesis.cpp` (arena construction)
+- `tests/xuzz/` (vagent suite mode coverage)
+
+#### Deliverables (Track 1E)
+
+1. **Dimension-manifest completeness on graft/rebind**: an arena carrying a `stdlib.image` record
+   must present every dimension the image's ops reference. `d.params` — minted lazily by
+   `persistRoutineBinding` (`vortex_stdlib.cpp:1700`), *not* a genesis dim — is the known gap:
+   `rebindInstance` uses `findDimension` (no mint) and refuses with `"missing d.params dimension"`
+   (`:2133–2135`), which currently fails vagent genesis/lineage/executor tests. Either `graftImage`
+   installs the image's full dimension manifest via `d.dims`, or `rebindInstance` mints missing dims
+   before probing — never leave an arena in a state where `present()` is true but rebind cannot
+   succeed. When `rebindInstance` mints missing dims it must resolve names through the
+   `graftDimension` name-safe order (`vortex_stdlib.cpp:1811–1853`) — a naive `findOrMint` can
+   twin-mint on split registries.
+1. **Mode-agnostic stdlib access**: vagent code paths (`executor`, `adapter`, `meta`, `genesis`)
+   consume stdlib only through registered `std:*` module ops and `VortexStdLib` public API — never
+   through `bootstrap()`-only internals — so `Image`, `ImageThenCpp`, and `Cpp` modes are
+   interchangeable. Audit call sites for implicit Cpp-mode assumptions.
+1. **Test/CLI coverage under every `StdlibMode`**: the vagent test suite and `build/vagent` exercise
+   `StdlibMode::Image`, `ImageThenCpp`, and `Cpp` (via `setStdlibSource`, `stdlib_image.hpp:46`);
+   the Phase 6 matrix gains an explicit stdlib-image parity row.
+1. **Phase 5 continuity**: the `.vagent` stdlib modules migrated in Phase 5 link against the same
+   `std:*` op surface and remain valid whether the library arrives via C++ bootstrap or a grafted
+   image; a future `.vagent`-authored stdlib may itself be promoted and grafted as an OSMIC image
+   under the same manifest rules.
 
 ______________________________________________________________________
 
@@ -285,124 +589,158 @@ ______________________________________________________________________
 delimiters, algebraic pattern matching, multi-arm plans, first-class map literals, and
 `MicroVersion` literals.
 
-### 3.1 Track 2A: Lexer Tokens & Operator Disambiguation (P33, P34, P35, P37, P38)
+### 3.1 Track 2A: Lexer Tokens & Operator Disambiguation (P33–P35, P37–P38) — PARTIALLY LANDED
 
 #### Target Files (Track 2A)
 
-- `apps/common/xanadu/vagent/token.hpp:15–55`
-- `apps/common/xanadu/vagent/token.cpp:20–95`
-- `apps/common/xanadu/vagent/lexer.cpp:60–180, 267–339`
-- `apps/common/xanadu/vagent/parser.cpp:840–865`
+- `apps/common/xanadu/vagent/token.hpp:50–65` (landed: `KwMap`/`KwMatch`/`KwWith`/`KwDefault`/
+  `KwCase`/`Ellipsis`/`FatArrow`/`QuestionDot`/`DoubleQuestion`/`At`/`MicroVersionLiteral`/
+  `LogicVariable`/`Question`)
+- `apps/common/xanadu/vagent/token.cpp:8–77` (landed: `isReservedWord` table)
+- `apps/common/xanadu/vagent/lexer.cpp:281–400` (landed: `punctuation()` emits all P33/P35/P38
+  tokens)
+- `apps/common/xanadu/vagent/parser.cpp:43–78` (landed: `binaryOperator` precedence table —
+  divergent, see item 6)
 
 #### Deliverables (Track 2A)
 
-1. In `token.hpp:15–55` and `token.cpp:20–95`, add reserved keyword tokens: `TokenKind::KwMap`
-   (`Map`), `TokenKind::KwMatch` (`match`), `TokenKind::KwWith` (`with`), `TokenKind::KwDefault`
-   (`default`), `TokenKind::KwCase` (`case`).
-1. In `token.hpp` and `lexer.cpp:267–339` (`Lexer::punctuation()`), add punctuation tokens:
-   - `TokenKind::Ellipsis` (`...`).
-   - `TokenKind::FatArrow` (`=>`).
-   - `TokenKind::QuestionDot` (`?.`).
-   - `TokenKind::DoubleQuestion` (`??`).
-   - `TokenKind::At` (`@`).
-   - `TokenKind::MicroVersionLiteral` (e.g. `@0`, `@1`, `@2a4`, `@HEAD`).
-1. **MicroVersion Literal Lexing (P38)**:
-   - When character `@` is encountered in `Lexer::punctuation()`, scan subsequent alphanumeric run
-     `[0-9a-zA-Z_]+`.
-   - If matching `HEAD` or `head`, emit `TokenKind::MicroVersionLiteral` with
-     `stringValue = "HEAD"`.
-   - Otherwise, validate via `xanadu::MicroversionId::parse()`. If valid, emit
-     `TokenKind::MicroVersionLiteral` with canonical string representation; if invalid, report
-     `E105: Invalid MicroVersion literal syntax: '@<text>'`.
-1. **Sigil `?` Lexical Disambiguation & Scanning Cleanup (P33)**:
-   - Prefix `?ident`: emits `TokenKind::LogicVariable` (`?ident`) in Tier 4 / unification contexts.
-   - Postfix `expr?`: emits `TokenKind::Question` (`?`) for soft unwrap of `Opt<T>`.
-   - Infix `subject ? expr`: emits `TokenKind::Scan` via predictive lookahead in
-     `Lexer::punctuation()`, deprecated in favor of structured `scan subject with { ... }`.
-   - Access scanning state via built-in functions `subject()` and `pos()`; remove prefix `&` sigils.
-   - **Parser State Cleanup**: Delete modal state `allowScan_` from
-     `apps/common/xanadu/vagent/parser.cpp:847`.
-1. **Four-Tier Evaluation Hierarchy (P34)**:
-   - Strictly banish `;` as a disjunction operator in plan guards and boolean expressions.
-   - Ground the four-tier evaluation framework:
-     - **Tier 1 (Procedural Sequencing)**: `\n`, `;` executing sequentially along `+d.spin`.
-       Statement-boundary choice cutting via `#CutChoiceDepth` (compiled via `bounded()` sequence of
-       `ChoiceDepth` and `Cut`) prevents backtracking from destroying procedural side effects.
-     - **Tier 2 (Pure Boolean Logic)**: `not`, `and`, `or` operating strictly on `Bool` values with
-       short-circuiting and emitting zero choice points.
-     - **Tier 3 (Goal-Directed Execution)**: `&` (goal conjunction chaining success), `|`
-       (alternation introducing backtracking choice points `#Choice`), and `!` (cut cutting choice
-       points `#Cut`).
-     - **Tier 4 (Relational Belief Queries)**: `believes (...)` evaluating Horn clause queries over
-       `d.clause` ranks, composing via Tier 3 `&` and `|`.
+1. **LANDED**: reserved keyword tokens `TokenKind::KwMap` (`Map`), `KwMatch` (`match`), `KwWith`
+   (`with`), `KwDefault` (`default`), `KwCase` (`case`) in `token.hpp`/`token.cpp`.
+1. **LANDED**: punctuation tokens `TokenKind::Ellipsis` (`...`), `FatArrow` (`=>`), `QuestionDot`
+   (`?.`), `DoubleQuestion` (`??`), `At` (`@`), `MicroVersionLiteral` (`lexer.cpp:371–393`).
+1. **LANDED**: `MicroVersion` literal lexing — `@` scans `[0-9a-zA-Z_]+`; `HEAD`/`head` emit the
+   literal; otherwise `MicroversionId::parse` validates and canonicalizes; malformed input is a
+   lexical diagnostic.
+1. **LANDED + residual text correction**: `?` sigil disambiguation. Landed mechanism: prefix
+   `?ident` → `TokenKind::LogicVariable`; `?` followed by space → `TokenKind::Question`, which
+   `binaryOperator` treats as the infix scan operator (`parser.cpp:50–52`); postfix `expr?` is
+   guarded by `!startsOperand(peek(1))` (`parser.cpp:1165`). Structured `scan subject with { }` is
+   parsed (`parser.cpp:1401–1413`); `allowScan_` is deleted; scanning state is read via
+   `subject()`/`pos()`/`tab_end()` builtins. Residual: document the trap — `opt? - 1`, `opt? * 2`,
+   `opt? (e)`, `opt? !e` all parse as *scans* (`opt ? (-1)` etc.), not unwrap-then-operate; users
+   must parenthesize `(opt?) - 1`.
+1. **LANDED**: four-tier evaluation hierarchy (Tier 1 procedural sequencing with `#CutChoiceDepth`
+   via `bounded()`; Tier 2 pure boolean `not`/`and`/`or`; Tier 3 goal-directed `&`/`|`/`!`; Tier 4
+   `believes` over `d.clause`); `;` banished as a disjunction operator.
+1. **RESIDUAL — operator inventory & precedence table**: `and`/`or` are not yet reserved words
+   (`token.cpp:8–77`), and `!`-cut and `..` have no tokens. Pin the spec §8.4 13-level precedence
+   table verbatim (`vagent-agent-language.md:1373–1387`) — or an explicit justified deviation list —
+   as the deliverable: assignment `:=`/`<-` (1, right-assoc); scan `?` (2); `|` (3); `&` (4); `??`
+   (5); `or` (6); `and` (7); comparisons (8); `..`/`to…by` (9); `+`/`-`/`++` (10); `*`/`/`/`%` (11);
+   unary `-`/`not`/`!`/`*`/`?`/`!` (12); primary/call/`[]`/`.`/`?.` (13). The landed
+   `binaryOperator` diverges (`&`=1, `?`=3, `|`/`??`=5, `to`=4) and must be corrected —
+   `s ? e1 & e2` currently parses `(s ? e1) & e2` where spec requires `s ? (e1 & e2)`, the exact
+   inversion P33 was chartered to fix.
+1. **RESIDUAL — new tokens**: `TokenKind::DotDot` (`..`) for closed-interval slices; promote
+   `and`/`or` to reserved words; `!` cut form per Tier 3 (prefix position only — postfix `expr!`
+   hard unwrap is a Track 2C parser production).
+1. **RESIDUAL — builtins**: `subject()`, `pos()`, and `tab_end()` (replacing legacy `tab(0)`)
+   registered in the checker builtin table (`checker.cpp:1034`); `tab_end()` is a Phase-2
+   lexer/parser concern and belongs here, not in Track 3A.
 
-### 3.2 Track 2B: AST Definitions & Pipeline Infrastructure (P30, P35, P36, P37, P38)
+### 3.2 Track 2B: AST Definitions & Pipeline Infrastructure (P30, P35–P38) — LANDED
 
 #### Target Files (Track 2B)
 
-- `apps/common/xanadu/vagent/ast.hpp:38–95, 177–185, 208–245`
-- `apps/common/xanadu/vagent/ast.cpp:40–120`
-- `apps/common/xanadu/vagent/ast_clone.cpp:45–85`
-- `apps/common/xanadu/vagent/r1_ast.hpp:25–65`
-- `apps/common/xanadu/vagent/r1_ast.cpp:78–270, 272–425, 480–565`
-- `apps/common/xanadu/vagent/resolve.cpp:391–682`
+- `apps/common/xanadu/vagent/ast.hpp:92–103, 196–201, 227–251` (landed: all 12 `ExprKind` variants,
+  `struct PlanArm`, `Decl::planArms`)
+- `apps/common/xanadu/vagent/ast_clone.cpp:59–66` (landed: `planArms` deep-clone)
+- `apps/common/xanadu/vagent/r1_ast.hpp:13–54`, `r1_ast.cpp:78–320, 325–515, 517–620, 659+` (landed:
+  kind tags + marshal/unmarshal for all new nodes)
+- `apps/common/xanadu/vagent/resolve.cpp:413–764, 850–858` (landed: `walk` covers all new
+  `ExprKind`s; `DeclKind::Plan` walks `planArms`)
+
+> **Correction (r2 B-01)**: the earlier draft cited a nonexistent `ast.cpp`/`exprKindName()`. No
+> such file or function exists; kind-tag string mappings live in `r1_ast.cpp` (`kindTag`,
+> `:223–256`, unmarshal map `:427–453`) and the kind vocabulary in `r1_ast.hpp:13–54` — both already
+> updated. No `ast.cpp` deliverable remains.
 
 #### Deliverables (Track 2B)
 
-1. In `ast.hpp:183`, define `struct PlanArm` immediately after `struct GoalClause` with fields:
-   `ExprPtr pattern{nullptr}; ExprPtr guard{nullptr}; ExprPtr body{nullptr}; SourceLocation loc{};`.
-1. In `ast.hpp:208–231`, add `std::vector<PlanArm> planArms;` to `struct Decl`.
-1. In `ast.hpp:38–95`, add new `ExprKind` variants to `enum class ExprKind : std::uint8_t`: `Match`,
-   `MatchArm`, `SafeNav`, `Coalesce`, `Map`, `Tuple`, `TuplePattern`, `ListPattern`,
-   `RecordPattern`, `WildcardPattern`, `CtorPattern`, `MicroVersionLiteral`.
-1. In `ast.cpp`, add string mappings for all new `ExprKind` variants in `exprKindName()`.
-1. In `ast_clone.cpp:45–85`, extend `cloneDecl` to deep-clone `decl.planArms`, and extend
-   `cloneExpr` to clone `Match`, `SafeNav`, `Coalesce`, `Map`, and `MicroVersionLiteral` subtrees.
-1. In `r1_ast.cpp`, update `marshalAstToR1` (lines 78–270), `unmarshalR1ToAst` (lines 272–425),
-   `marshalDeclToR1` (lines 480–505), and `unmarshalR1ToDecl` (lines 543–565) to serialize and
-   deserialize new AST nodes, `planArms`, and `MicroVersionLiteral` to and from ZigZag manifolds.
-1. In `resolve.cpp:391–682`, update `Resolver::walk` to handle all new `ExprKind` variants in its
-   exhaustive expression switch.
+1. **LANDED**: `struct PlanArm` (`ast.hpp:196–201`) and `std::vector<PlanArm> planArms`
+   (`ast.hpp:239`) on `Decl`.
+1. **LANDED**: `ExprKind` variants `Match`, `MatchArm`, `SafeNav`, `Coalesce`, `Map`, `Tuple`,
+   `TuplePattern`, `ListPattern`, `RecordPattern`, `WildcardPattern`, `CtorPattern`,
+   `MicroVersionLiteral` (`ast.hpp:92–103`).
+1. **LANDED**: `ast_clone.cpp` deep-clones `planArms` and all new expression kinds;
+   `r1_ast.cpp`/`r1_ast.hpp` marshal/unmarshal every new node and `plan.arm` kind tag; `resolve.cpp`
+   `walk` is exhaustive over the new kinds.
+1. **RESIDUAL — `GoalPattern` AST**: add `ExprPtr goalPattern` (or an equivalent structured binding
+   record) to the plan-declaration AST so headers can carry full `TermPattern`/`Pattern` forms —
+   `Ident`, `Ident(...)`, wildcard `_`, `?v` variables, and constructor/record/tuple patterns —
+   reusing the `pattern()` productions of Track 2C. The landed `target: optional<string>` +
+   `planBindings: optional<vector<string>>` (`ast.hpp:234–236` — `target`/`goalKind`/
+   `planBindings`) covers only the `Ident`/identifier-list special case and must be extended, not
+   replaced silently.
+1. **RESIDUAL — unwrap AST nodes**: add `ExprKind::HardUnwrap` (postfix `expr!`) and
+   `ExprKind::SoftUnwrap` (postfix `expr?`, if not already a distinct landed kind) to `ast.hpp`,
+   with `ast_clone.cpp`/`r1_ast.cpp`/`resolve.cpp` coverage — distinct from prefix
+   `ExprKind::Unary "!"` (Tier-3 generation) so `!x` and `x!` cannot collide. No emit cases for the
+   *postfix* forms exist — `preflight` refuses `Unary "?"`/`"!"` at `compiler.cpp:530–531`; Track 4C
+   item 1 adds the real `HardUnwrap`/`SoftUnwrap` cases — prefix `!` generation typing
+   (`checker.cpp:2197–2208`) is retained.
 
-### 3.3 Track 2C: Recursive Descent Parser Extensions (P30, P35, P36, P37, P38)
+### 3.3 Track 2C: Recursive Descent Parser Extensions (P30, P35–P38) — PARTIALLY LANDED
 
 #### Target Files (Track 2C)
 
-- `apps/common/xanadu/vagent/parser.cpp:560–625, 840–925, 1010–1090`
+- `apps/common/xanadu/vagent/parser.cpp:449, 488–491, 548–728, 882–1004, 1093–1176`
+- `apps/common/xanadu/vagent/parser.cpp:1295–1413, 1435–1451` (landed productions noted per item)
 
 #### Deliverables (Track 2C)
 
-1. **Delimiter Orthogonality (P35)**:
-   - Parse `(...)` as `ExprKind::Tuple` (single-element tuple requires trailing comma `(?a,)`).
-   - Parse `[...]` as `ExprKind::List` with `...rest` spread syntax (`TokenKind::Ellipsis`).
-   - Parse `{...}` as `ExprKind::Record`.
-   - Parse `on Event where Guard Block` and event payload destructuring:
-     `on Event { field: Pat, ... } where Guard Block`.
-1. **Multi-Arm Plans (P36)**:
-   - Parse `PlanDecl ::= "plan" Ident "for" GoalPattern PlanBody`.
-   - Parse `PlanBody ::= SinglePlanBody | MultiArmPlanBody`.
-   - Parse `SinglePlanBody ::= ("where" Expr)? Block` (preserving backward compatibility).
-   - Parse `MultiArmPlanBody ::= "{" PlanArmList "}"`.
-   - Parse `PlanArmList` containing `where Expr => Block`, `case Pattern ("where" Expr)? => Block`,
-     and `default => Block`.
-   - Enforce syntactically that `default => Block` can only appear as the strictly terminal arm.
-1. **Pattern Matching & Destructuring (P30)**:
-   - Parse `match Expr with { MatchArmList }`.
-   - Parse patterns: `LiteralPattern`, `WildcardPattern` (`_`), `VariablePattern` (`?var`),
-     `CtorPattern` (`Ident(...)`), `TuplePattern` (`(...)`), `ListPattern` (`[...]`),
-     `RecordPattern` (`Ident { field: Pat, ... }`), and `MicroVersionLiteral` (`@<id>`).
-   - Parse `let Pattern := Expr else Block`.
-1. **First-Class Map Literals (P37)**:
-   - Parse `MapType ::= "Map" "<" Type "," Type ">"`.
-   - Parse `MapLiteral ::= "Map" "{" MapEntryList? "}"` with `MapEntry ::= Expr ":" Expr`.
-   - Parse `SubscriptAssignStmt ::= Expr "[" Expr "]" ":=" Expr`.
-1. **MicroVersion Literal & Type Parsing (P38)**:
-   - Parse `MicroVersionLiteral ::= "@" ( [0-9]+ [a-z0-9]* | "HEAD" | "head" )`.
-   - Parse type annotation `MicroVersion`.
-1. **Safe Navigation, Null Coalescing & Structured String Scanning (P32, P33)**:
-   - Parse postfix safe navigation: `base?.field` (`TokenKind::QuestionDot`).
-   - Parse binary null coalescing: `opt ?? fallback` (`TokenKind::DoubleQuestion`) at Precedence 5.
-   - Parse structured string scanning: `scan subject with { ... }`.
+1. **LANDED — Delimiter Orthogonality (P35)**: `(...)` → `ExprKind::Tuple`, `[...]` →
+   `ExprKind::List` with `...` spread, `{...}` → `ExprKind::Record`;
+   `on Event { field: Pat, ... } where Guard Block` payload destructuring (`parser.cpp:548–577`).
+1. **LANDED + residual — Multi-Arm Plans (P36)**: `Parser::plan` (`parser.cpp:650–728`) parses
+   `PlanDecl`, `PlanBody`, `SinglePlanBody`, `MultiArmPlanBody`, `PlanArmList` with
+   `where`/`case`/`default` arms and terminal-`default` enforcement (`:693–699`). Residuals: (a)
+   `GoalPattern` grammar — add `GoalPattern ::= Ident ("(" (TermPattern ("," TermPattern)*)? ")")?`,
+   `TermPattern ::= VariablePattern | Pattern`, `VariablePattern ::= "?" Ident`, parsed via
+   `pattern()` rather than `identifier()`/`identifierList()` (`parser.cpp:656–660` rejects `?v`
+   today); (b) `PlanArmList` separators accept `Newline`/`Comma`/**`Semicolon`**
+   (`parser.cpp:693–695, 718–720`) — drop `Semicolon` to match spec `("," | "\n")*` separators while
+   `;` is banished; (c) inline the `PlanArm`/`GuardedArm`/`CaseArm`/`DefaultArm` EBNF
+   (`missing-features.md:582–592`).
+1. **LANDED + residual — Pattern Matching (P30)**: `match Expr with { ... }`
+   (`parser.cpp: 1330–1374`), `pattern()` (`:882`) covering
+   literals/wildcard/`?var`/ctor/tuple/list/record/ `MicroVersionLiteral`,
+   `let Pattern := Expr else Block`. Residual: `MatchArm` body form — spec §6.4 allows
+   `Pattern ("where" Expr)? "=>" (Expr | Block)` but the parser requires `block()`
+   (`parser.cpp:1369`); accept bare `Expr` bodies per spec.
+1. **LANDED — Map Literals (P37)**: `MapType`, `MapLiteral ::= "Map" "{" MapEntryList? "}"`,
+   `MapEntry ::= Expr ":" Expr`; `m[k] := v` parses as generic `Binary ":="` — there is no dedicated
+   `SubscriptAssignStmt` production (`parser.cpp:1375–1400`); inline `MapEntryList` EBNF
+   (`missing-features.md:789`).
+1. **LANDED — MicroVersion Literal & Type (P38)**: `@` literal parsing
+   (`parser.cpp:907, 1295–1297`), `MicroVersion` type annotation.
+1. **LANDED — Safe Navigation, Coalescing & Scanning (P32, P33)**: postfix `base?.field`
+   (`parser.cpp:1159–1164`), infix `opt ?? fallback` (`:1093`), `scan subject with { ... }`
+   (`:1401–1413`).
+1. **RESIDUAL — missing productions**:
+   - Postfix hard unwrap `expr!` → a **distinct `ExprKind::HardUnwrap`** node (mirroring
+     `ExprKind::SoftUnwrap` for `expr?`), *not* `ExprKind::Unary "!"`: prefix `!` keeps its landed
+     `Unary "!"` node whose checker semantics are Tier-3 **generation** on `Str`/`List`
+     (`checker.cpp:2197–2208`) — reusing it would make `!x` ≡ `x!` indistinguishable. Correction:
+     prefix `!` is generation per spec §8.4; `not` is boolean-not (this text previously mislabeled
+     prefix `!` as "boolean-not"). Today `postfix()` (`parser.cpp:1130–1176`) handles only `(`, `[`,
+     `.`, `?.`, `?` — `opt!` is a syntax error.
+   - Destructuring `for` target `for (Ident, Ident) in coll do` → populate `Expr::names` and
+     resolver bindings; today `for` parses only `identifier()` (`parser.cpp:1445`) and the checker's
+     `names.size()==2` branch (`checker.cpp:2739–2756`) is dead code.
+   - Slice `coll[start..end]` via `TokenKind::DotDot` inside `Index`; today `..` lexes as `Dot Dot`.
+     **AST pinned**: the parser emits `ExprKind::Index` whose index child is `ExprKind::Range` — the
+     checker types `Index` with a `Range` index on `[T]`/`Str` as a *slice* yielding `[T]`/`Str`,
+     distinct from the level-9 range-infix `ExprKind::Range` used as a standalone expression; no
+     dedicated `Slice` node is added.
+1. **RESIDUAL — guard/arm context consistency**: state the guard-expression production per
+   declaration kind — `headerExpression()` (record literals disabled) for single-arm `plan… where`
+   and `on Event where` guards (`parser.cpp:488–491, 662–664`), `expression()` for multi-arm
+   `where`/`case` guards and `match` arm guards (`:704–713, 1364–1365`) — so the same `where`
+   keyword admits record literals in multi-arm plans but not single-arm plans.
+1. **RESIDUAL — type-position `?` rejection**: postfix `T?` is rejected in type declarations to
+   reserve `?` for expressions and pattern variables (`vagent-language-harmonization.md: 155–157`);
+   `Int?`-style type syntax is unspecified today.
 
 ______________________________________________________________________
 
@@ -414,123 +752,184 @@ two structured sub-phases.
 
 ### 4.1 Sub-Phase 3.1: Types, Collections, Options & Hypertime
 
-#### Track 3A: Universal 1-Based Indexing Harmonization (P31)
+> Tracks within Sub-Phase 3.1 share `checker.cpp` at overlapping ranges and are **serialized**
+> (executed in track order 3A → 3B → 3E → 3F); parallel execution is not assumed.
+>
+> **Diagnostic-code note**: `E<nnn>` labels (`E101`, `E105`, `E310`, `E313`, `E315`) are stable
+> documentation aliases mapped onto the `DiagnosticCode` enum (`token.hpp:77–91`) — they are not new
+> enumerators. Mapping: `E101` → `InvalidPosition` (literal index 0), `E105` → `Lexical`/`Syntax`
+> (malformed `@` literal), `E310` → `TypeMismatch` (non-exhaustive match), `E313` → `TypeMismatch`
+> (refutable `let` without `else`), `E315` → `InvalidPosition`/ `TypeMismatch` (nullary-goal
+> pattern). Tests assert the named `DiagnosticCode`, not the alias.
+
+#### Track 3A: Universal 1-Based Indexing Harmonization (P31) — LANDED
 
 ##### Target Files (Track 3A)
 
-- `apps/common/xanadu/vagent/checker.cpp:1380–1405, 1960–1985`
-- `apps/common/xanadu/vortex/vortex_vm.cpp:1898–1937`
+- `apps/common/xanadu/vagent/checker.cpp:1568–1573, 2326–2332` (landed: literal-0 rejection +
+  `Index` place/infer)
+- `apps/common/xanadu/vortex/vortex_vm.cpp:1888–1948` (landed: `ByteAt`/`StrSlice` 1-based closed
+  intervals with negative indexing)
 
 ##### Deliverables (Track 3A)
 
-1. Base indices for strings, lists, arrays, and maps are 1-based ($[1, N]$).
-1. Static Rejection of Literal Index 0: Literal index `coll[0]` raises compile-time diagnostic
-   `E101: Index 0 is invalid in 1-based indexing; indices start at 1`. Dynamic runtime evaluation of
-   index 0 or out-of-bounds index emits `#Fail` in goal contexts or `ActorError::ContractViolation`.
-1. Length of a collection is $N$; the append index is $N+1$.
-1. Range slicing `coll[start..end]` is 1-based closed-interval $[start, end]$. Slicing edge case:
-   when $end = start - 1$, produce an empty slice (`""` or `[]`).
-1. Negative indices $-k$ access from the end: $-1$ accesses position $N$, $-2$ accesses $N-1$.
-1. Provide built-in scanning primitive `tab_end()` to replace legacy `tab(0)`.
-1. In `apps/common/xanadu/vortex/vortex_vm.cpp:1898–1937`, update VM opcodes `OpcodeKind::ByteAt`
-   and `OpcodeKind::StrSlice` to 1-based closed intervals $[start, end]$ and symmetric negative
-   indexing ($N + 1 + k$).
+1. **LANDED**: 1-based indexing $[1, N]$ for strings, lists, arrays, maps; $N+1$ append.
+1. **LANDED**: literal index 0 → `DiagnosticCode::InvalidPosition` "Index 0 is invalid in 1-based
+   indexing" (`checker.cpp:1569–1573, 2327–2332`); dynamic OOB emits `#Fail` in goal contexts or
+   `ActorError::ContractViolation`.
+1. **LANDED**: `ByteAt`/`StrSlice` VM opcodes are 1-based closed-interval with symmetric negative
+   indexing (`vortex_vm.cpp:1888–1948`), including the `end == start - 1` empty-slice edge.
+1. **RESIDUAL — slice edges**: `coll[start..end]` requires `TokenKind::DotDot` (Track 2A item 7);
+   specify `end < start - 1` → `#Fail` (goal-directed) and negative slice bounds resolve via
+   `N + 1 + k` before the closed-interval check (`text[2..-1]` yields "from character 2 to the end",
+   `vagent-agent-language.md:1341–1343`).
+1. **LANDED**: `tab_end()` builtin registered (`checker.cpp:1034`); scanning builtins
+   `subject()`/`pos()`/`tab_end()` (Track 2A item 8 owns the Phase-2 registration).
 
-#### Track 3B: Canonical Option (`Opt<T>`), Safe Navigation & Tripartite Lookup (P32, P33, P37)
+#### Track 3B: Canonical Option, Safe Navigation & Lookup (P32, P33, P37) — LANDED + RESIDUAL
 
 ##### Target Files (Track 3B)
 
-- `apps/common/xanadu/vagent/checker.cpp:700–740, 1850–1890, 1960–1990`
+- `apps/common/xanadu/vagent/checker.cpp:2188–2208, 2343–2398` (landed: `?`/`!` unwraps, `Index` on
+  `Map`, `SafeNav`, `Coalesce`)
 
 ##### Deliverables (Track 3B)
 
-1. Standardize option type to `Opt<T>` with variants `Some(T)` and `none`. Banish legacy `[]`
-   empty-check syntax.
-1. Implement **Soft Goal-Directed Unwrap (`opt?`, `map[k]?`)**: Type `Opt<T> -> T`. If `Some(val)`,
-   yields `val`; if `none`, jumps to `cells_->fail` (`#Fail`), initiating goal-directed
-   backtracking.
-1. Implement **Assertive Hard Unwrap (`opt!`, `opt.unwrap()`, `map[k]!`)**: Type `Opt<T> -> T`. If
-   `Some(val)`, yields `val`; if `none`, raises unrecoverable `ActorError::ContractViolation` (or
-   `KeyNotFound`).
-1. Implement **Safe Navigation Typing (`base?.field`)**: If `base : Opt<T>` and `T` has field
-   `field : U`, `base?.field` yields `Opt<U>`.
-1. Implement **Null Coalescing Typing (`opt ?? fallback`)**: If `opt : Opt<T>` and `fallback : T`,
-   `opt ?? fallback` yields `T`.
+1. **LANDED**: `Opt<T>` canonical type with `Some(T)`/`none`; legacy `[]` empty-check banned.
+1. **LANDED**: soft unwrap `opt?`/`map[k]?` → `Opt<T> -> T`, `none` → `#Fail`; hard unwrap
+   `opt!`/`opt.unwrap()`/`map[k]!` → `Opt<T> -> T`, `none` → `ContractViolation`/`KeyNotFound`;
+   `base?.field : Opt<U>`; `opt ?? fallback : T` (`checker.cpp:2359–2398`).
+1. **RESIDUAL — `Opt<T>` runtime encoding (defined once, here)**: `Opt<T>` values are functor-term
+   cells matching the existing atom/functor-tree discipline (`meta.cpp:937` equality over `+d.step`
+   children): `none` is a nullary term cell bearing text `"none"`; `Some(v)` is a unary term cell
+   bearing text `"Some"` (capital-S, matching `vagent-language-harmonization.md:161` and
+   `checker.cpp:2025`) with `+d.step → v`. The discriminator is the head text (or arity 0 vs 1)
+   tested via `OpcodeKind::Find`/`Linked` — **not** a `tag` field; every `tag == 1` reference in
+   Phase 4 is replaced by this discriminator. `#MAP_GET` (or a sibling op) *returns the `none` term
+   cell* on miss — never an empty result — so `map.get(k) : Opt<V>` materializes
+   (`vortex_stdlib.cpp:3084–3091` currently returns `{}` on miss — an empty result vector that
+   callers treat as failure). **Snapshot semantics**: each `Opt` materialization wraps a *fresh*
+   `"Some"` term cell — `mapSet` mutates the stored `valueCell` in place (`writeValue`,
+   `vortex_stdlib.cpp:3744`), so aliasing it would make `opt = map.get(k); map[k] := v2; opt?`
+   silently yield `v2`. **Fan-in precondition**: `ArenaManifold::link` *displaces* rather than
+   refuses (`arena_manifold.cpp:1405–1435`) — the `+d.step → v` link is only legal when `v` is
+   unranked or freshly copied; materialization copies scalar values and re-`refCell`s cell values so
+   an already-ranked `v` never loses its rank predecessor.
+1. **RESIDUAL — tripartite map lookup rule (single source, mirrored in Track 4C)**: per
+   `vagent-agent-language.md:1506–1507` (and §10.5's `std:map:get` lowering) — *extended here*: the
+   spec names `map[key]?`/`map[key]!`/`map.get(key)` but leaves bare `map[k]` unspecified, so
+   assigning bare `map[k]` the assertive `V` typing below is a **plan-level decision requiring spec
+   sign-off**, not a spec quotation. Bare `map[k]` and `map[k]!` are **assertive** (`V`, fault on
+   missing); `map[k]?` is **soft** (`V`, `#Fail` on missing); only `map.get(k)` returns `Opt<V>`.
+   `?`/`!` immediately after `]` on a `Map` index are subscript failure modes, not general `Opt`
+   unwraps — syntactically they are a `soft`/`assertive` flag recorded on the `Index` node by the
+   parser (not an `Unwrap`-of-`Index` special case), since bare `map[k]` already types `V`. The
+   landed checker types bare `map[k]` as `Opt<V>` (`checker.cpp:2343–2345`) — narrow it to `V` with
+   the assertive lowering of Track 4C.
 
-#### Track 3E: Map Type Synthesis, Methods & Subscript Validation (P37)
+#### Track 3E: Map Type Synthesis, Methods & Subscript Validation (P37) — LANDED + RESIDUAL
 
 ##### Target Files (Track 3E)
 
-- `apps/common/xanadu/vagent/checker.cpp:1385–1395, 2060–2085, 2450–2490`
+- `apps/common/xanadu/vagent/checker.cpp:1431–1459, 2496–2530, 1568–1584, 2724–2766` (landed:
+  `ExprKind::Map` infer, bidirectional `Map {}`, method typing, 2-tuple loop inference)
 
 ##### Deliverables (Track 3E)
 
-1. In `Checker::infer`, add `case ExprKind::Map:`: infer types of all entry keys and values, unify
-   key types to $K$ and value types to $V$, synthesize `Type{"Map", {K, V}}`, and validate key type
-   $K \in \{\text{Str}, \text{Int}, \text{CellRef}\}$.
-1. Bidirectional Type Inference: Support empty map literals `Map {}` by inferring $K$ and $V$ from
-   expected context type.
-1. Method Type Checking:
-   - `map.get(k: K) : Opt<V>`.
-   - `map.contains(k: K) : Bool`.
-   - `map.keys() : [K]`.
-   - `map.len() : Int`.
-1. Subscript Assignment Validation: In `Checker::place`, validate `map[key] := val` where `map` is
-   mutable, `key` matches $K$, and `val` matches $V$.
-1. Loop Target Inference: In `for (k, v) in map do`, infer 2-tuple binding `k : K` and `v : V`.
+1. **LANDED**: `ExprKind::Map` synthesis unifies key types to $K$ and value types to $V$ →
+   `Type{"Map", {K, V}}`; key-type validation per Track 1C item 5 (`{Str, Int, Bool, Cell}`).
+1. **LANDED + residual**: bidirectional inference for `Map {}` from expected context type. Residual:
+   no-context `Map {}` currently synthesizes `Map<any,any>` (`checker.cpp:2502`) — silent `any`
+   propagation defeats key validation; make it a type error requiring an annotation/expected type.
+1. **LANDED + residual**: method typing — `map.get(k) : Opt<V>`, `map.keys() : [K]`,
+   `map.len() : Int`. Residual: canonical name is `has`, not `contains` (`std:map:has`,
+   `vagent-agent-language.md` §10.5, `buildMapModule`) — **pinned**: `map.contains(k)` desugars to
+   `std:map:has(map, k)` at check time (no separate runtime op); `has` is the canonical member name.
+1. **LANDED**: `map[key] := val` place validation (mutable map, `key : K`, `val : V`).
+1. **LANDED**: `for (k, v) in map do` 2-tuple inference `k : K`, `v : V` — pending the Track 2C
+   `for (Ident, Ident)` parser production that makes it reachable.
 
-#### Track 3F: `MicroVersion` Type Checking & Hypertime Operators (P38)
+#### Track 3F: `MicroVersion` Type Checking & Hypertime Operators (P38) — LANDED
 
 ##### Target Files (Track 3F)
 
-- `apps/common/xanadu/vagent/checker.cpp:1970–2020, 2450–2500`
+- `apps/common/xanadu/vagent/checker.cpp:1055–1081, 1978, 2281–2293, 3098` (landed)
 
 ##### Deliverables (Track 3F)
 
-1. In `Checker::infer`, add `case ExprKind::MicroVersionLiteral:`: synthesize primitive type
-   `Type{"MicroVersion"}`.
-1. Type check relational comparisons between two `MicroVersion` operands (`==`, `!=`, `<`, `<=`,
-   `>`, `>=`) yielding `Bool`.
-1. Enforce strict type isolation: `MicroVersion` is non-unifiable with `Str` or `Int`; implicit
-   string coercion is forbidden.
-1. Type check invocations of `std:hypertime` functions (`lca`, `path`, `is_ancestor_of`, `parent`,
-   `next`, `jump_ancestor`, `depth`, `children`, `branch`, `latest`, `head`).
+1. **LANDED**: `ExprKind::MicroVersionLiteral` → `Type{"MicroVersion"}` (`checker.cpp:3098`).
+1. **LANDED**: relational comparisons between `MicroVersion` operands yield `Bool`
+   (`checker.cpp:2280–2284` — the `named("Bool")` return inside the `comparison()` branch;
+   `:2290–2293` is the ordered-comparison operand diagnostic); strict type isolation — no
+   `Str`/`Int` coercion.
+1. **LANDED**: `std:hypertime` function signatures type-checked (`checker.cpp:1055–1081`).
 
 ### 4.2 Sub-Phase 3.2: Patterns & Declarations
 
-#### Track 3C: Pattern Matching Typing & Static Exhaustiveness (P30, P38)
+#### Track 3C: Pattern Matching Typing & Static Exhaustiveness (P30, P38) — LANDED
 
 ##### Target Files (Track 3C)
 
-- `apps/common/xanadu/vagent/checker.cpp:2050–2120`
+- `apps/common/xanadu/vagent/checker.cpp:2531–2618` (landed: `ExprKind::Match` infer +
+  exhaustiveness)
 
 ##### Deliverables (Track 3C)
 
-1. In `Checker::infer` (lines 2050–2120), infer scrutinee type $T$ and unify arm patterns against
-   $T$.
-1. Support `MicroVersionLiteral` pattern matching when scrutinee is `MicroVersion`.
-1. Implement static exhaustiveness verification in `Checker::matchExpr`: verify all constructors of
-   an algebraic data type are covered or a wildcard `_` / variable arm exists. Non-exhaustive match
-   emits diagnostic `E310: Non-exhaustive match; missing variants: ...`.
-1. Verify `let Pattern := Expr else Block`: if pattern is refutable and `else` block is missing,
-   emit diagnostic `E313: Refutable pattern in let binding requires else clause`. Verify `else`
-   block diverges (`return`, `fail`, `terminate`).
+1. **LANDED**: scrutinee type $T$ unified against arm patterns; `MicroVersionLiteral` patterns on
+   `MicroVersion` scrutinees.
+1. **LANDED**: static exhaustiveness — all constructors covered or wildcard/variable arm;
+   non-exhaustive match → `TypeMismatch` "Non-exhaustive match; missing variants:"
+   (`checker.cpp:2587, 2607`) or "…missing wildcard or variable arm" (`:2612`).
+1. **LANDED**: `let Pattern := Expr else Block` — refutable pattern without `else` → `TypeMismatch`;
+   `else` block must diverge.
 
-#### Track 3D: Multi-Arm Plan Checking & Variable Scoping (P36)
+#### Track 3D: Multi-Arm Plan Checking & Variable Scoping (P36) — LANDED + RESIDUAL
 
 ##### Target Files (Track 3D)
 
-- `apps/common/xanadu/vagent/resolve.cpp:763–785`
-- `apps/common/xanadu/vagent/checker.cpp:2747–2785`
+- `apps/common/xanadu/vagent/resolve.cpp:850–858` (landed: `DeclKind::Plan` walks `planArms`)
+- `apps/common/xanadu/vagent/checker.cpp:3342–3393` (landed: plan-arm checking, goal-param scope,
+  nullary-goal diagnostic)
 
 ##### Deliverables (Track 3D)
 
-1. Extend `Resolver::declaration` case `DeclKind::Plan` to walk all `decl.planArms`.
-1. In `Checker::declaration`, check `GoalPattern` arity $N$. For each `PlanArm`: if `case Pattern`
-   is present, match against single parameter type for $N = 1$, or tuple type `(T1, ..., TN)` for
-   $N > 1$. Emit `E315: Cannot match pattern on nullary goal; use where or default` for $N = 0$.
-1. Check `where Expr` evaluates to `Bool`.
-1. Pattern variable bindings `?v` are lexically scoped strictly to that arm's guard and body.
+1. **LANDED**: `Resolver::declaration` case `DeclKind::Plan` walks all `decl.planArms`
+   (`resolve.cpp:850–858`).
+1. **LANDED (partial)**: `where Expr` guards run through `Checker::condition`
+   (`checker.cpp:1677–1689`, called at `:3366`/`:3391`) which enforces purity and requires
+   `Bool`-typed conditions to be explicit comparisons — but does **not** require `Bool`, so a
+   non-`Bool` guard type-checks silently (**RESIDUAL gap**: decide whether to enforce
+   `value.name == "Bool"` or document the permissive semantics); `case Pattern` matched against goal
+   parameter types; nullary-goal pattern → `InvalidPosition` "Cannot match pattern on nullary goal;
+   use where or default" (`checker.cpp:3368–3393`); goal parameters populate the parent env before
+   arm checking (`:3342–3363`).
+1. **RESIDUAL — `GoalPattern` binding semantics**: specify positional `TermPattern` binding —
+   `plan P for G(?x, Some(?y), _)` binds `?x`/wildcard/ctor subpatterns against goal arguments
+   positionally (spec `missing-features.md` §7.2), replacing the landed name-keyed binding
+   (`parameters.find(name)`, `checker.cpp:3349–3357`) which only covers the `Ident`-list special
+   case. For `N=1` the single parameter type applies directly; for `N>1` the tuple type
+   `(T1, ..., TN)`. Edge semantics, all specified:
+   - **Bare `Ident` is a nullary constructor pattern, not a parameter name** (spec §6.1,
+     `missing-features.md:485–487`): `plan direct for Reach(target)` matches only the nullary ctor
+     `target`, and existing sites that used bare identifiers as parameter names — `Work(v)`,
+     reversed-order `Work(p2999…p0)` across ~8 test sites and `metaprogramming.md:2890,2894` —
+     silently change meaning; the migration note is recorded here and the sites are updated to
+     `?v`/positional form.
+   - **`?v` header bindings scope to the whole `PlanBody`** (all arms), not "that arm's" guard and
+     body — the spec worked example binds `pkg`/`dest` across three arms.
+   - **Absent-parens `plan P for G` binds parameters by name** (the dominant header idiom — live
+     sites `vagent_checker_test.cpp:1800` `Compute(n:Int)`, `vagent_lineage_test.cpp:652`
+     `Keep(v:Int)`, spec §12.3 `vagent-agent-language.md:2421` `plan survey for Survey`): a bare
+     goal name with no argument list keeps the landed behavior — every goal parameter stays visible
+     inside arms under its declared name (the `planBindings`-absent case, `parser.cpp:657–660`,
+     `checker.cpp:3345–3363`). This is distinct from `G()` — present-but-empty parens bind *no*
+     parameters — and from `G(?x, Some(?y), _)` positional `TermPattern`s. The arity rules (typing
+     and mismatch diagnostic) apply only to the parenthesized form.
+   - **Unbound-parameter visibility**: goal parameters not bound by any `TermPattern` remain visible
+     inside arm guards/bodies as ordinary goal-parameter names (the same visibility rule the
+     `planBindings`-absent case already implements, `checker.cpp:3359–3363`); arity mismatch between
+     pattern argument count and goal parameter count emits the same `TypeMismatch` diagnostic family
+     as `MatchArm` arity errors.
 
 ______________________________________________________________________
 
@@ -540,130 +939,309 @@ ______________________________________________________________________
 compilation to `d.clause` ranks with intention scheduler reconsideration, logarithmic map
 subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings.
 
-### 5.1 Track 4A: Deterministic Pattern Lowering (P30, P38)
+### 5.1 Track 4A: Deterministic Pattern Lowering (P30, P38) — PARTIALLY LANDED
 
 #### Target Files (Track 4A)
 
-- `apps/common/xanadu/vagent/compiler.cpp:1540–1640, 1850–1920`
+- `apps/common/xanadu/vagent/compiler.cpp:713–788` (landed: scalar `match` preflight — refuses
+  `Ctor`/`Tuple`/`List`/`Record` patterns at `:754–757`)
+- `apps/common/xanadu/vagent/compiler.cpp:1863–1896` (landed: scalar `ExprKind::Match` emit)
 
 #### Deliverables (Track 4A)
 
-1. Lower `match ... with` into deterministic decision trees using `OpcodeKind::Eq`,
-   `OpcodeKind::Find` (for record member extraction), `OpcodeKind::Linked` (for tuple/Crum argument
-   navigation), and `OpcodeKind::Branch`.
-1. Lower `MicroVersionLiteral` patterns via string/scalar comparison against `MicroversionId` bits.
-1. **Strict Invariant**: Zero `#Choice` or `#Fail` opcodes are generated for pattern matching. Zero
-   choice points are pushed to `choiceStack_`, guaranteeing arm side effects cannot be destroyed by
-   trailing rollbacks.
-1. Lower `let Pattern := Expr else Block`: test pattern match, bind variables on success and proceed
-   to continuation; on failure, branch directly to the compiled `else` block.
-1. Lower safe navigation (`?.`) and null coalescing (`??`) to conditional branching testing
-   `tag == 1` (`Some`).
-1. Lower structured string scanning `scan subject with { ... }` using `OpcodeKind::ScanPush` and
-   `OpcodeKind::ScanPop`.
+1. **LANDED (scalar subset)**: `match ... with` lowers to deterministic decision trees using
+   `OpcodeKind::Eq` + `gate()`→`Branch` chains over literal patterns (`compiler.cpp:1863–1896`),
+   with the shared `cells_->fail` as the exhaustion fallthrough — reached only when every arm's
+   guard refuses (checker-proven exhaustiveness). `Find`/`Linked` are member-access ops
+   (`findOp`/`linkedOp`, `compiler.cpp:1540–1562`), not match ops. Zero `#Choice` for covered scalar
+   cases.
+1. **RESIDUAL — full pattern coverage**: extend preflight (`compiler.cpp:713–788`) and emit beyond
+   the scalar subset to ctor/tuple/list/record/wildcard/variable/`MicroVersionLiteral` patterns
+   currently refused at `:754–757`.
+1. **RESIDUAL — `MicroVersionLiteral` comparison**: lower via parse-then-
+   `MicroversionId::operator==`/`operator<=>` (`microversion.hpp:158–165`) — a `MicroversionId` is a
+   segment path, not bits; the cell encoding is the canonical `"@…"` string cell (the
+   `std:hypertime` ops take `std::string_view`, `vortex_stdlib.cpp:3112–3202`).
+1. **LANDED invariant**: zero `#Choice` for pattern matching — zero choice points on `choiceStack_`,
+   arm side effects cannot be destroyed by trailing rollbacks (`#Fail` survives only as the shared
+   `cells_->fail` exhaustion fallthrough).
+1. **RESIDUAL**: lower `let Pattern := Expr else Block` — test match, bind on success, branch to
+   compiled `else` on failure.
+1. **RESIDUAL**: lower `?.`/`??`/`scan … with` to conditional branching on the `Opt<T>` functor-term
+   discriminator defined in Track 3B item 3 (head text `"none"`/`"Some"` or arity via
+   `Find`/`Linked`) — **not** `tag == 1`; `scan` via `OpcodeKind::ScanPush`/ `ScanPop`.
 
-### 5.2 Track 4B: Multi-Arm Plan Lowering & BDI Intention Scheduler (P36)
+### 5.2 Track 4B: Multi-Arm Plan Lowering & BDI Intention Scheduler (P36) — PARTIALLY LANDED
 
 #### Target Files (Track 4B)
 
-- `apps/common/xanadu/vagent/decls.cpp:1268–1301, 1979–2000`
-- `apps/common/xanadu/vagent/executor.cpp:206–273, 3210–3275`
-- `apps/common/xanadu/vagent/meta.cpp:1270–1360`
+- `apps/common/xanadu/vagent/decls.cpp:1223–1297, 2062–2106` (landed: `buildPlanArm` +
+  `Name`/`Name$k` clause synthesis)
+- `apps/common/xanadu/vagent/executor.cpp:262, 2721–2725, 3208–3347` (pending: arm deliberation
+  - rollback protocol)
+- `apps/common/xanadu/vagent/meta.cpp:1273–1348, 1395–1455` (landed: `selectClause` + intention
+  record fields)
 
 #### Deliverables (Track 4B)
 
-1. **Declaration Precondition & Lowering in `decls.cpp`**:
-   - In `decls.cpp:1984`, update precondition check to `if (!decl.body && decl.planArms.empty())` so
-     multi-arm plans are not rejected.
-   - Lower a multi-arm plan with $M$ arms into $M$ sequential clause cells along the goal host's
-     `+d.clause` rank. Primary arm is labelled `PlanName`; auxiliary arms are labelled `PlanName$2`
-     through `PlanName$M`. `MetaRuntime::planNamed(PlanName)` resolves the primary entry clause
-     verbatim.
-1. For each arm, emit guard preflight on `+d.grab` (pattern tests and boolean guard) and body
-   fragment on `+d.spin`. Emit pattern variable bindings into the body fragment prologue as well as
-   the guard preflight.
-1. **Intra-Turn Speculative Rollback & Choice Stack Safety in `executor.cpp`**:
-   - Before executing an arm body, capture *both* the arena mark and choice depth:
-     `const auto m_arm = arena.mark(); const auto cp_arm = vm.choiceStack().size();`.
-   - If the arm body fails prior to external commit (`#Fail`, deadline expiry, subgoal failure),
-     **cut choice points strictly before releasing the arena mark**:
-     `vm.cut(cp_arm); arena.release(m_arm);`. This strictly guarantees choice points holding marks
-     into truncated memory do not remain on `vm.choiceStack_`, while cleanly rolling back
-     speculative cells and un-staging `+d.outbox` entries.
-1. **Intention Scheduler Arm Deliberation & State Consistency (`executor.cpp:3240–3275`)**:
-   - Hook deliberation directly at the execution failure site (`executor.cpp:3269`) rather than the
-     delayed fault backoff ladder.
-   - Append the failed clause cell to the intention's `tried` rank along `+d.step`, and invoke
-     `MetaRuntime::selectClause` passing the updated `tried` set.
-   - If an untried arm matches:
-     - Update intention `plan` to the matched auxiliary clause cell.
-     - **Update `bodyName` and `owner` on the intention record** to match the new arm's body
-       fragment, preventing the sanity check in `executor.cpp:3233` (`liveName != bodyName`) from
-       failing with `"body_replaced"`.
-     - Reset `step := 0`, clear `faulted`, and set `ready := 1`.
-   - If no untried arms remain, escalate to `GoalFailed`.
-1. **Turn Atomicity & Bounded Expressions**: Ensure `#CutChoiceDepth` (compiled via `bounded()`
-   sequence of `ChoiceDepth` and `Cut`) cuts choice points at statement boundaries, preventing
-   procedural side effects from backtracking.
+1. **LANDED — Declaration precondition & clause lowering (`decls.cpp`)**: the guard
+   `if (!decl.body && decl.planArms.empty())` is live at `decls.cpp:2067`; multi-arm plans lower to
+   `Name`/`Name$2`…`Name$M` clauses on `+d.clause` via `buildPlanArm` (`decls.cpp:1223–1297`) and
+   the `Plan` case loop (`:2085–2104`); `MetaRuntime::planNamed`/`selectClause` resolve the primary
+   arm. Residual: `buildPlanArm` currently binds pattern variables by *renaming* them to goal
+   parameter names (`decls.cpp:1246, 1271–1295`) — reconcile with the Track 3D positional
+   `TermPattern` binding (emit prologue bindings per the plan's guard/body fragment model).
+1. **LANDED — guard/body fragment layout**: each arm emits guard preflight on `+d.grab` and body
+   fragment on `+d.spin`; pattern bindings into the body prologue (modulo item 1's reconcile).
+1. **RESIDUAL — intra-turn speculative rollback with cursor isolation (`executor.cpp`)**: arm bodies
+   must not run on the shared `exec.cursor` — a deterministic arm `#Fail` can consume choice points
+   *below* `cp_arm` (including the per-turn base CP at `executor.cpp:262`), making `backtrack`
+   release a mark older than `m_arm` and corrupting `floors_`/`slots_` (`ArenaManifold::release`,
+   `arena_manifold.cpp:1674–1766`), while `setCursorOpcode` (`vortex_vm.cpp:340`) redirects
+   `exec.cursor` into the stolen alternative. Specify:
+   - Run each arm attempt on a **fresh cursor** — pass `std::nullopt` to `meta.runFragment` so it
+     spawns one (the `selectClause` guard precedent, `meta.cpp:1341`), so the arm's `#Fail` cascade
+     can only consume choice points carrying the arm cursor and is bounded by `cp_arm` (the
+     `nullopt`-cursor bypass audited below is the exception to audit, not the norm)
+     (`vortex_vm.cpp:330` cursor check).
+   - Capture `const auto m_arm = arena.mark(); const auto cp_arm = vm.choiceStack().size();` before
+     the attempt.
+   - On **every** arm exit — success or failure — execute `vm.cut(cp_arm)` to drop leftover
+     arm-cursor choice points (a dead-cursor point would otherwise block later `exec.cursor`
+     backtracking via the same top-check).
+   - Then `arena.discard(m_arm)` on success (the turn-end invariant requires
+     `arena.outstandingMarks() == 0`, checked at `executor.cpp:3354`) or `arena.release(m_arm)` on
+     failure, un-staging speculative `+d.outbox` entries. The mark/choice-depth capture and the
+     cut-then-discard/release sequence must run under an RAII guard (a `MarkGuard`-style scope exit)
+     so a `consumeWork` throw (`arena_manifold.hpp:500`) cannot leak `m_arm` or skip
+     `vm.cut(cp_arm)`.
+   - **Arm-cursor lifecycle**: the cursor `runFragment` spawns on `std::nullopt` persists on
+     `+d.cursors`/`cursorPC_` for the arena's lifetime — today only `compiler.cpp:219–224` unlinks a
+     finished cursor and `pruneCursors` (`vortex_vm.cpp:241–260`, called at
+     `mesh_actor.cpp:213, 345`) reaps stale ones. Specify disposal (unlink the arm cursor and clear
+     `cursorPC_` when it matches) or documented reuse on both success and failure exits.
+   - Audit `pushChoicePoint` **and** `backtrack` callers for disengaged (`nullopt`) cursors — the
+     two known sites are `runPipeline` (`vortex_vm.cpp:442`) and `evaluateCondition` (`:512`), which
+     already pass `std::nullopt` to `executeOpcodeBody`, enabling both nullopt-CP pushes *and*
+     `backtrack(nullopt)` pops that bypass the `:330` top-cursor check in both directions. Add a
+     pipeline/contract `Choice`/`Fail` regression test covering the audit.
+1. **RESIDUAL — intention scheduler arm deliberation (`executor.cpp:3272–3274`)**: hook at the `!ok`
+   failure site (the real site is `executor.cpp:3272–3274`, `faultIntention(intention, "body")`).
+   Append the failed clause to the intention's `tried` rank (the field is minted at `meta.cpp:1446`
+   but never written today) and materialize it into the `std::unordered_set<CellRef>` that
+   `selectClause` consumes (`meta.cpp:1273–1278`), then invoke
+   `MetaRuntime::selectClause(host, tried, whereFuel, args)` with the **full** argument list —
+   `args = intentionArgs(intention)` (the executor-local lambda at `executor.cpp:599–606`, also used
+   at `:848, :2625, :2679, :2831, :3121, :3191, :3257, :3267`); omitting `args` makes every
+   parameterized goal's guard `ArityMismatch`-refuse. **Ordering vs `faultIntention`**: deliberation
+   runs *before* any fault is recorded — on an untried-arm match the re-arm **replaces** the
+   `faultIntention` call entirely (no `PlanFailed` event, no `faults++`/`faulted`/`blocked_until`
+   write at `executor.cpp:766–781`), because a successful re-selection is not a fault;
+   `faultIntention` runs only when `selectClause` finds no untried arm, after which the existing
+   faults-cap ladder (`executor.cpp:3038–3095`, `vagent.max_intention_faults`) escalates toward
+   `GoalFailed`. **Setter-level mechanics**: `bodyName` is a plain text-cell field — neither
+   `setIntentionField` (Int64) nor `setIntentionRef` (refCell) can write it; specify the text-cell
+   write path — the landed precedent is `field("bodyName", arena.makeCell(bodyName))` at
+   `meta.cpp:1454`. The `tried` rank↔`std::unordered_set<CellRef>` codec is specified (rank cells
+   hold clause `CellRef`s; materialize by walking `+d.step`). `host` = the intention's **`goal`
+   field cell** (the goal host cell, `meta.cpp:1444` — *not* the `plan` field, which holds the
+   clause cell at `meta.cpp:1445`; resolve via the `goalOf` shape at `executor.cpp:2597–2602`) —
+   passing `plan` would make `clausesOf(host)` walk an empty `+d.clause` rank so deliberation can
+   never find an untried arm; `whereFuel` = the same per-turn budget `selectClause` callers pass
+   today (`meta.cpp:1395`). On an untried-arm match: update intention `plan`, **`bodyName`, and
+   `owner`** (preventing the `liveName != bodyName` → `"body_replaced"` fault at
+   `executor.cpp:3236–3237`), reset `step := 0`, clear `faulted`, set `ready := 1`. The re-armed
+   intention executes on the **next settle** — the intention loop is a single pass
+   (`executor.cpp:2721–2725`), so "intra-turn" covers rollback + re-selection, not same-turn
+   re-execution.
+1. **LANDED invariant**: `#CutChoiceDepth` (compiled via `bounded()` = `ChoiceDepth` + `Cut`) cuts
+   choice points at statement boundaries, preventing procedural side effects from backtracking.
 
-### 5.3 Track 4C: Logarithmic Map Subscript Lowering (P31, P37)
+### 5.3 Track 4C: Logarithmic Map Subscript & Pending Expression Lowering (P31, P37, P39) — PENDING
+
+The scalar `Compiler` (`compiler.hpp:158–169`) is a scalar-subset compiler that refuses unsupported
+syntax: `preflight` default-refuses at `compiler.cpp:1250–1252` and `emitValue` default-refuses at
+`:1923–1925`. `ExprKind::Index`, `Map`, `SafeNav`, `Coalesce`, `Tuple`, `Range`, `While`, `For`,
+`ForBelieves`, and `MicroVersionLiteral` currently hit those `default:` arms — real cases must be
+added there (or in the successor emitter), not at the stale anchors the earlier draft cited.
 
 #### Target Files (Track 4C)
 
-- `apps/common/xanadu/vagent/compiler.cpp:770–790, 1730–1765`
+- `apps/common/xanadu/vagent/compiler.cpp:1250–1252, 1923–1925` (the `default:` refusal arms —
+  insertion points for pending cases)
+- `apps/common/xanadu/vagent/compiler.cpp:1696+` (`Binary` arm region)
+- `apps/common/xanadu/vagent/decls.cpp:313–359, 493–496` + `executor.cpp` (zigzag dispatch
+  classification ahead of `metaVerbNameOf`, Track 4C item 6)
+- `apps/common/xanadu/vagent/checker.cpp:3474–3476, 754–757, 753–773` (zigzag import allowlist,
+  `CellValue`/`ZigzagError`/`Result` type admission, Track 4C item 6)
 
 #### Deliverables (Track 4C)
 
-1. In `compiler.cpp`, add `case ExprKind::Index:` to `preflight()` (around line 770) and
-   `emitValue()` (around line 1739).
+1. Add real `case` arms for `ExprKind::Index`, `Map`, `SafeNav`, `Coalesce`, `Tuple`, `HardUnwrap`,
+   `SoftUnwrap`, `MicroVersionLiteral` (and `Range`/`While`/`For`/`ForBelieves` per scope) to
+   `preflight()` and `emitValue()` — replacing the `default:` refusals.
 1. Translate 1-based index $i$ to 0-based memory offset $i - 1$ for lists, strings, and arrays.
-1. Subscript access `map[key]?` lowers to standard library invocation `std:map:get(map, key)`
-   (`VortexStdLib::mapGet`), branching to `cells_->fail` if `none`.
-1. Assertive subscript access `map[key]` and `map[key]!` lowers to `mapGet`, checking for `none` and
-   raising `ActorError::ContractViolation` (or `KeyNotFound`).
-1. **Strict Invariant**: Do NOT lower map subscripts via `OpcodeKind::Find` (which performs an
-   $O(N)$ linear scan on records). Ensure lookup executes the logarithmic descent along `d.left` and
-   `d.right`.
-1. For `map[key] := val`, lower to `std:map:set(map, key, val)`.
+1. **Tripartite map lookup** (single rule per Track 3B item 4): `map[k]?` lowers to
+   `std:map:get(map, key)` branching to `cells_->fail` on the `none` term cell; `map[k]` and
+   `map[k]!` lower to `mapGet` with a presence test raising `ActorError::ContractViolation`/
+   `KeyNotFound` on `none`; `map.get(k)` materializes `Opt<V>`. Read ops need no channel-directed
+   variant — marks live on the *stored* slot cells and restate in place (Track 1C item 5); a lookup
+   argument is transient and compares by payload position.
+1. **Strict Invariant**: do NOT lower map subscripts via `OpcodeKind::Find` (an $O(N)$ linear scan
+   on records); lookup executes the AVL descent along `d.left`/`d.right` ($O(\\log N)$ after Track
+   1C item 6).
+1. For `map[key] := val`, lower to `std:map:set(map, key, val, marks)` — **channel-directed**:
+   `marks` is the bitmask of Track 1C item 5 (bit 0 = key slot holds a cell index, bit 1 = value
+   slot holds a cell index), computed per store from the actual payload kind — bit set iff the
+   lowering yields a cell index (per P39's channel rule — not a type-name test), clear for
+   scalar-payload types; `K` is static so bit 0 follows the checker's `K`, while bit 1 follows the
+   per-store channel for value-dependent encodings. Scalar `K`/`V` emit `marks = 0` and take the
+   generic `CellValue` path unchanged; cell-backed `V` emits the value's cell index as the payload
+   (landed today for `Cell`, `CellList`, `Record` literals, `code"…"` fragments —
+   `List`/`Tuple`/`Opt`/`Map` literal lowerings are Track-4C pending). Provenance is lowering-only
+   (`std:map` is not importable — Track 1C item 5), so there is no user-facing arity to preserve;
+   `buildMapModule`'s `set` binding (`vortex_stdlib.cpp:7438–7452`, `inputParams {root,key,val}` at
+   `:7449–7450`) gains the 4th `bindInput`. The same channel-directed marks operand applies at every
+   payload write of cell-backed-typed data — the deep-marks discipline of Track 1C item 5:
+   `marshalTermExpr` Cell-typed leaves, the `writeValue`-family/`FieldSet`/list-`valueCell` payload
+   setters (with mark-clearing on scalar overwrite per the `storeVar` precedent), and the pending
+   `List`/`Opt`/`Tuple` construction lowerings (`set_values`/`set_var` are link-encoded and exempt).
+   Doc-sync: `vagent-agent-language.md` §10.5's `std:map` section gains the `marks` operand, the `K`
+   domain, the full-range `V` rule (admission ≠ immediate storability — `Map<Str, List<Int>>`
+   type-checks at formation but stores refuse until the pending lowerings land), the store/read
+   contract (reference semantics + the V11 exception-list amendment across *all* V11-attributed
+   sites — §8.7, §5.9, §10.5, §13's "Sharing values by reference" refused row
+   `agent-language.md:3390`, and §15's "Copy on store" cost bullet `:3476`), identity semantics
+   (`==` is root-index identity; copied-out handles go stale across `promote`), the `Map<Cell,V>`
+   session-scope note (a rebuild yields a *new* map value — aliases of the stale-shaped map keep the
+   stale shape), and the `map.get`/`for` handle-shape rule — plus Track 3B's Opt-materialization
+   re-`refCell` rule gains a cell-backed-`V` carve-out (map reads yield the structure root, not a
+   ref-box payload); `vagent-metacircular-missing-features.md` §12 row 4's stale `K` set and §8.4's
+   missing `K`/`V` domain are synced in the same pass (§12 row 4 fixed in this amendment);
+   `vagent-agent-language.md`'s proposal enumerations (`P26–P38`/`P26–P30, P36–P38` at `:10`, `:28`,
+   `:34`, `:67`, `:2157`, `:3870`) gain P39, and its §11 register table gains the P39 row with the
+   "all twenty-seven proposals" count (`:2159`) bumped, in the same pass.
+1. Lower `std:zigzag` calls (`make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`,
+   `promote`) to the registered `std:zigzag` module ops — `buildZigzagModule`
+   (`vortex_stdlib.cpp:5840`, `moduleBuilders_` at `vortex_stdlib.hpp:616`) with impls at
+   `:7225–7300` — through the same module-dispatch path Track 4E item 3 specifies for
+   `std:hypertime` (one mechanism, two modules). The `#ZZ_*` ops are `OpcodeKind::Nop` names
+   dispatched host-side inside `VortexStdLib::call` (`vortex_stdlib.cpp:2899–3023`) and inert in the
+   VM (`vortex_vm.cpp:2139–2141`) — lowering emits the host-call form, never raw opcodes.
+   Checker-side deliverables (all in `checker.cpp`): widen the import allowlist (`:3474–3476`) to
+   admit `std:zigzag`; register the §10.4 signatures in a qualifier-keyed table mirroring
+   `std:hypertime` (`:1050–1081`); admit `CellValue`/`ZigzagError` to the `validateType` scalars
+   whitelist (`:754–757`) and `Result<T,E>` beside `Opt<T>`/`List<T>` — admitted for signature
+   returns only; value-position `Result` use rejects (Track 1C item 5's deferred rule). The
+   signature table exposes the §10.4 types; the dispatch adapter marshals `budget: Opt<Int>` →
+   `std::optional<std::size_t>`, `set_text`/`set_value`'s `bool` → `()`, and wraps `zzPromote`'s
+   return as `Result<MicroVersion, ZigzagError>`; host-side `std::nullopt`/`false` results map to
+   the §10.4 error channel (`ZigzagError`/`none`), and `resolve_dim` returns the dimension root's
+   `Cell` — dimension roots are manifold cells, no minting (`zzResolveDim`,
+   `vortex_stdlib.cpp:7250–7265`). **Call-classification order**: `metaVerbNameOf` (`decls.cpp:313`)
+   is the single funnel for `isMetaCall`/`hostVerbOf`/`bodyHasHostVerb`/`mintHostStep`
+   (`:325`/`:333`/`:353`/`:493`) and matches `ExprKind::Field` callees by bare field name with no
+   qualifier check — so `std:zigzag.make_cell` would mint `meta:make_cell`. The `std:zigzag`
+   dispatch check must precede `metaVerbNameOf` (one guard covers every predicate), and unqualified
+   `make_cell` keeps resolving to the landed `std:meta` verb (`decls.cpp:301` →
+   `executor.cpp:1078–1092` — scalar-value → int64-index semantics, *different* from §10.4's
+   `Str → Cell`). `resolve_dim` is a new name coexisting with the landed `dim_named`
+   (`checker.cpp:1131–1132`, `Str → Opt<Cell>` under `std:meta`) — no nominal collision;
+   `std:zigzag.resolve_dim` yields the `Cell`-typed result per amended §10.4 while `dim_named` keeps
+   its meta semantics. Checker-side mirror: the zigzag signature rows admit `make_cell` **only**
+   under the module qualifier — no hypertime-style `!qualifier ||` unqualified admission
+   (`checker.cpp:1050–1053`) — **all six** §10.4 rows are qualifier-keyed (calls appear only as
+   `std:zigzag.<name>(...)`; there is no unqualified admission for any row), so unqualified
+   `make_cell` keeps the `std:meta` `Cell` signature (`checker.cpp:1137`), matching the exec
+   precedence, and `import std:zigzag` is required for every row. `CellValue` is admitted as the
+   `{Str,Int,Float,Bool}` scalar-union surface type — §10.4's `set_value` signature is its defining
+   use. Doc-sync: `vagent-metacircular-missing-features.md` §3.2's proposal sketches still show
+   `Result<DimRef,…>`/`Result<Str,…>`/`Result<Cell,…>` returns — §10.4's
+   `Cell`/`Result<MicroVersion,…>` spellings (amended to `Cell` in this change) are canonical.
 
-### 5.4 Track 4D: Dynamic Image Spawning Performative (P29, P38)
+### 5.4 Track 4D: Dynamic Image Spawning Performative (P29, P38) — PENDING
 
 #### Target Files (Track 4D)
 
-- `apps/vagent/main.cpp:275–296`
-- `apps/common/xanadu/vagent/adapter.hpp:85–115`
-- `apps/common/xanadu/vagent/adapter.cpp:140–185`
-- `apps/common/xanadu/vagent/executor.cpp:1433–1477, 3423–3440`
+- `apps/vagent/main.cpp:255–292` (landed: `spawnSender`/`spawnRequest.programRef` wiring)
+- `apps/common/xanadu/vagent/adapter.hpp:85–115`, `adapter.cpp:140–185`
+- `apps/common/xanadu/vagent/executor.cpp:1435–1485, 3426–3440` (landed: `spawn` verb stages a
+  member-cell payload; outbox dispatch)
+- `apps/common/xanadu/vortex/mesh_actor.cpp:145–193, 837–840` (authorizer-issued grants;
+  `redispatch` requires `immutable == true`)
+- `apps/common/xanadu/vagent/lineage.cpp:85–188, 240–357` (P16 restatement machinery)
 
 #### Deliverables (Track 4D)
 
-1. Add
-   `spawn image(root: CellRef | MicroVersion, grant: ActorGrant) -> Result<ActorPid, ActorError>`
-   performative to `VagentAdapter`, accepting an in-arena `CellRef` or a strongly typed
-   `MicroVersion`.
-1. If passed `CellRef`: validate the image root via `MetaRuntime::validate` (`meta.cpp:490–623`),
-   and promote the ephemeral image graph into an immutable microversion via `std:zigzag:promote`.
+1. Add `spawn image(root: Cell | MicroVersion) -> Result<ActorPid, ActorError>` performative to
+   `VagentAdapter`. **No caller-supplied `ActorGrant` parameter** — grants are authorizer-issued
+   inside `MeshActorRuntime::spawn` (`mesh_actor.cpp:145–193`), and an "inherited" grant cannot
+   satisfy `grant->programRef == request.programRef` for a different image (`:164`). Arbitrary raw
+   `Str` is rejected at compile time. Doc-sync note: companion-spec sites still showing
+   `spawn image(root, grant)`/`with grant` (`vagent-agent-language.md` ~10 sites incl. its P29
+   register row, `missing-features.md`) are updated by P29 — this plan's signature is canonical.
+1. If passed `Cell`: validate the image root via `MetaRuntime::validate` (`meta.cpp:506–712`), then
+   promote the ephemeral image graph. **Call `zigzag::promote` natively** (as `seedProgramImage`
+   does at `lineage.cpp:240–357`) — `zzPromote` (`vortex_stdlib.cpp:7267–7300`) discards the
+   `Promoted` twin map that `restateRefSlots` consumes, so pairing `std:zigzag:promote` with P16
+   restatement cannot work as written; either the spawn path uses the native API or the stdlib
+   surface exposes the twin mapping. `promote → Str → std:hypertime:parse → MicroVersion` is the
+   documented conversion before cache keying. Enumerate the full companion §5.2 lifecycle: validate
+   → relocation marking/ `extraRoots` → promote → **P16 slot restatement** via the dims-agnostic
+   marked-slot sweep in `relocation_marks.hpp` (the sweep home of Track 1C item 5 —
+   `restateRefSlots`/`restateScopeArms` at `lineage.cpp:85–188` are the vagent-dims-gated
+   *consumer*, early-returning at `:149–152`, not the entry point; `markedRelocationSlots` defined
+   at `relocation_marks.hpp:90`, used at `lineage.cpp:186`) → rebuild manifold + cache →
+   `MeshActorRuntime::spawn` → P4 wake.
 1. If passed `MicroVersion`: resolve and load the immutable microversion directly from the bound
-   store spool. Arbitrary raw strings `Str` are rejected at compile time.
-1. Anchor the rebuilt `Manifold` in a runtime image cache keyed by `MicroversionId`.
-1. Spawn live child actor on `MeshActorRuntime` with inherited `ActorGrant`. The child initializes
-   cooperatively on subsequent runtime turns.
+   store spool (`SpanReader`).
+1. Anchor the rebuilt `Manifold` in a runtime image cache keyed by `MicroversionId`, bounded (LRU
+   cap in cells/manifolds) — an unbounded cache grows without limit across turns. The cache must
+   hold **`std::shared_ptr<const Manifold>`** (the `Space::ownedManifold` idiom,
+   `arena_manifold.hpp:87`) and the shared ownership must be carried into the spawned actor's
+   lineage/context: `ActorLineage.base` is a *non-owning* `const Manifold*` (`mesh_actor.hpp:120`)
+   that the child's `ArenaManifold::base_` overlays for its entire life
+   (`arena_manifold.hpp:324–327`), so LRU eviction, `unordered_map` rehash moves (`rebuildManifold`
+   returns by value), or arena-mark-tied residency (marks govern cells, not `Manifold`s) must never
+   free a base a live actor still references.
+1. Spawn plumbing: the image-spawn path needs a **new outbox entry kind** carrying the
+   `MicroVersion` payload — the existing `spawn` verb stages a member-cell payload
+   (`executor.cpp:1435–1485`) and `spawnSender` hardcodes `spawnRequest.programRef`
+   (`main.cpp:280–288`); `request.programRef` derives from the `MicroversionId` (e.g.
+   `vagent-image:@<id>`). Specify `ActorLineage`: base = the cached image `Manifold`, reader = the
+   bound store's `SpanReader`.
+1. Child grant: the authorizer issues an **attenuated sub-grant bounded by the parent's remaining
+   budget** — `child.maxCells ≤ parent.remainingCells`,
+   `child.maxInstructions ≤ parent.remainingInstructions` (proposal Q3, `missing-features.md:1086`)
+   — preventing quota multiplication via recursive spawning. The promote-path
+   `grant.immutable == false` check is replaced by the real quota (`PromotionBudget::maxOps`);
+   reconcile with `redispatch` requiring `immutable == true` (`mesh_actor.cpp:837–840`) via an
+   explicit `mayPromote` capability bit carried on `ActorGrant` (home: `mesh_actor.hpp`) — promote
+   and migration must not be mutually exclusive.
+1. **Plumbing preconditions**: `boundStore_` is currently wired only on the host path
+   (`vortex_host.cpp:162`) — actor `WorkerContext`s never receive it, so the `MicroVersion` arm and
+   `SpanReader` lineage reader require threading the bound store through actor context creation.
+   "Parent remaining budget" is read from the spawning actor's `ActorGrant` consumption counters
+   (name the exact fields at implementation); the cache bound is a documented setting (cells +
+   manifold count), not a silent constant.
+1. The child initializes cooperatively on subsequent runtime turns.
 
-### 5.5 Track 4E: Hypertime Operation Lowering & Chronofilade Dispatch (P38 Lowering)
+### 5.5 Track 4E: Hypertime Operation Lowering & Chronofilade Dispatch (P38) — PENDING
 
 #### Target Files (Track 4E)
 
-- `apps/common/xanadu/vagent/compiler.cpp:1650–1700`
-- `apps/common/xanadu/vortex/vortex_stdlib.cpp:4850–4960`
+- `apps/common/xanadu/vagent/compiler.cpp` (pending `MicroVersionLiteral`/hypertime call cases — see
+  Track 4C)
+- `apps/common/xanadu/vortex/vortex_stdlib.cpp:7499–7727` (landed: `std:hypertime` impls)
 
 #### Deliverables (Track 4E)
 
-1. Lower `MicroVersionLiteral` expressions by compiling a constant descriptor holding the parsed
-   `MicroversionId`.
-1. Lower relational comparisons between `MicroVersion` values directly to `VortexStdLib` comparison
+1. Lower `MicroVersionLiteral` expressions by compiling a constant descriptor holding the canonical
+   `"@…"` string cell parsed via `MicroversionId::parse`.
+1. Lower relational comparisons between `MicroVersion` values to `VortexStdLib` comparison
    primitives evaluating `MicroversionId::operator<=>`.
-1. Lower hypertime calls (`lca`, `path`, `parent`, etc.) to standard library dispatch into
-   `std:hypertime` in `vortex_stdlib.cpp`.
+1. Lower hypertime calls (`lca`, `path`, `parent`, etc.) to `std:hypertime` dispatch — subject to
+   the Track 1D store-membership validation (`none`/`HypertimeError` on foreign-store versions).
 
 ______________________________________________________________________
 
@@ -689,16 +1267,18 @@ Migrate the core compiler passes to harmonized syntax, verified using the C++ bo
 
 ### 6.2 Sub-Phase 5.2: Metacircular Pipeline (`behavior StagedCompiler`) (P28)
 
-#### Target Files (Track 5A)
+#### Target Files (Sub-Phase 5.2)
 
 - `apps/common/xanadu/vagent/stdlib/compiler.vagent`
 
-#### Deliverables (Track 5A)
+#### Deliverables (Sub-Phase 5.2)
 
 1. Implement `behavior StagedCompiler` for single-turn intra-file compilation: sequentially executes
    Lexer → Parser → Macro Expander → Resolver → Type Checker → Emitter → Lowerer → Assembler within
    a single `WorkerContext` and `ArenaManifold`.
 1. Mounts `fragment.vagent` for descriptor assembly and link validation.
+1. **Bootstrap-verification gate**: `compiler.vagent` is compiled and smoke-executed by the C++
+   bootstrap compiler before the sub-phase closes.
 
 ### 6.3 Sub-Phase 5.3: Runtime & Decision Modules Migration
 
@@ -710,39 +1290,43 @@ Migrate runtime and BDI arbitration modules to harmonized syntax:
 
 ### 6.4 Sub-Phase 5.4: Swarm Coordinator (`agent CompilerCoordinator`) (P28, P38)
 
-#### Target Files (Track 5B)
+#### Target Files (Sub-Phase 5.4)
 
 - `apps/common/xanadu/vagent/stdlib/coordinator.vagent`
 
-#### Deliverables (Track 5B)
+#### Deliverables (Sub-Phase 5.4)
 
 1. Implement `agent CompilerCoordinator` for distributed multi-module compilation: spawns worker
    actors for compilation units (`main.vagent`, `lib.vagent`), workers compile their unit and
    promote to a store microversion, workers send
    `tell UnitCompiled(path: Str, version: MicroVersion)` back to coordinator, coordinator links
-   microversions and emits `CompilationComplete(version)`.
+   microversions and emits `CompilationComplete(path: Str, version: MicroVersion)` per unit —
+   matching the companion `missing-features.md:361,383–385` two-field record.
 1. Preserve Spool-Mesh isolation: zero raw `CellRef` leaks across workers; all coordination occurs
    via strongly-typed `MicroVersion` values.
+1. **Bootstrap-verification gate**: `coordinator.vagent` is compiled and smoke-executed by the C++
+   bootstrap compiler before the sub-phase closes.
 
 ______________________________________________________________________
 
 ## 7. Phase 6: Testing, Quine Verification & End-to-End Validation
 
-**Objective**: Comprehensive verification of all thirteen proposals through unit, integration,
+**Objective**: Comprehensive verification of all fourteen proposals through unit, integration,
 hypertime, and metacircular quine test suites.
 
 ### 7.1 Test Matrix & Deliverables
 
-| Test Suite                 | Test File                                       | Proposals Covered | Pass Criteria                                                                                                                                                                                                                                                                  |
-| :------------------------- | :---------------------------------------------- | :---------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Ingestion & Invariants** | `tests/xuzz/vagent_ingestion_test.cpp`          | P26, P27          | File reads capped at 64 MiB; disk writes prohibited; `make_cell`/`text_of`/`promote` work without sentinels; `std:env:args` and CLI argument forwarding verified; fuel deducted via `consumeWork()`.                                                                           |
-| **Tree-Backed Map BST**    | `tests/xuzz/vagent_map_test.cpp`                | P37               | $O(\log N)$ descent on `d.left`/`d.right`; container `mapRoot` stable across rebalances; `+d.step` rotation-invariant; fuel deducted via `consumeWork()`; type-aware scalar comparisons prevent `"10" < "2"` inversion.                                                        |
-| **Harmonization & Syntax** | `tests/xuzz/vagent_harmonization_test.cpp`      | P31–P35           | 1-based indexing ($[1, N]$); `E101` on literal 0; closed intervals $[start, end]$; `tab_end()`; `Opt<T>` soft/hard unwraps; `?.` and `??`; `scan subject with { ... }`; 4-tier evaluation operators; delimiter orthogonality `(...)` vs `[...]`.                               |
-| **Pattern Matching**       | `tests/xuzz/vagent_pattern_match_test.cpp`      | P30               | Deterministic decision trees; `OpcodeKind::Eq`/`Find`/`Linked`/`Branch` only; zero choice points; static exhaustiveness `E310`; refutable let `else` requirement `E313`.                                                                                                       |
-| **Multi-Arm Plans & BDI**  | `tests/xuzz/vagent_multi_arm_plan_test.cpp`     | P36               | Multi-arm EBNF; nullary goal diagnostic `E315`; intra-turn speculative mark `m_arm` + `vm.cut(cp_arm)` un-stages outbox; BDI scheduler untried-arm ladder on `#Fail` with consistent `bodyName` and `owner`.                                                                   |
-| **Dynamic Spawning**       | `tests/xuzz/vagent_image_spawn_test.cpp`        | P29, P38          | `spawn image` accepts `CellRef` and `MicroVersion`, promotes microversion, anchors in cache, launches live actor with `ActorGrant`. Arbitrary `Str` rejected.                                                                                                                  |
-| **Hypertime Substrate**    | `tests/xuzz/vagent_hypertime_test.cpp`          | P38               | `@0`, `@1`, `@2a4`, `@HEAD` literal parsing; rejection of malformed literals (`E105`); $O(\log N)$ LCA via `Chronofilade`; stepping (`parent`, `next`, `jump_ancestor`, `depth`); ancestry check `is_ancestor_of`.                                                             |
-| **Metacircular Quine**     | `tests/xuzz/vagent_metacircular_quine_test.cpp` | P28, P26–P38      | Stage-1 VAgent compiler compiles Stage-2 VAgent compiler source, and Stage-2 compiles Stage-3; verifies **graph isomorphism of opcode/descriptor manifolds modulo serial labels and base offsets**, identical wing topologies, and functional fixpoint $I_2(P) \equiv I_3(P)$. |
+| Test Suite                 | Test File                                       | Proposals Covered | Pass Criteria                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| :------------------------- | :---------------------------------------------- | :---------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Ingestion & Invariants** | `tests/xuzz/vagent_ingestion_test.cpp`          | P26, P27          | File reads capped at 64 MiB; disk writes prohibited; `make_cell`/`text_of`/`promote` work without sentinels; `std:env:args` and CLI argument forwarding verified; fuel deducted via `consumeWork()`; suite passes under `StdlibMode::Image`, `ImageThenCpp`, and `Cpp` (Track 1E).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| **Stdlib Image Parity**    | `tests/xuzz/vagent_stdlib_image_test.cpp`       | Track 1E          | Identical suite behavior under `StdlibMode::Image`, `ImageThenCpp`, and `Cpp`; image graft installs the complete dimension manifest (incl. `d.params`); a `stdlib.image` record never reports present while rebind cannot succeed; zero disk writes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Tree-Backed Map BST**    | `tests/xuzz/vagent_map_test.cpp`                | P37, P39          | $O(\\log N)$ AVL descent on `d.left`/`d.right`/`d.height` — sorted insertion stays logarithmic; `mapRoot` stable across rotations; `+d.step` rotation-invariant; fuel deducted via `consumeWork()`; type-aware scalar comparisons prevent `"10" < "2"` inversion; `K ∈ {Str,Int,Bool,Cell}` — `Cell` keys carry `refCell` marks via the `std:map:set` marks bitmask (keys session-scoped across `promote` — rebuild per Track 1C item 5); full-range `V` — scalar payloads plain, cell-backed values (incl. nested `Map`, `Record`, `CellList`) stored as marked cell indices that self-heal via restatement; store/read contract — `m[k] := v; v[i] := x` reflects through `m[k]` (reference semantics), `==` is root-index identity, copied-out handles go stale across `promote`; `MicroVersion` keys rejected. |
+| **Harmonization & Syntax** | `tests/xuzz/vagent_harmonization_test.cpp`      | P31–P35           | 1-based indexing ($[1, N]$); `E101` on literal 0; closed intervals $[start, end]$; `tab_end()`; `Opt<T>` soft/hard unwraps; `?.` and `??`; `scan subject with { ... }`; 4-tier evaluation operators; delimiter orthogonality `(...)` vs `[...]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| **Pattern Matching**       | `tests/xuzz/vagent_pattern_match_test.cpp`      | P30               | Deterministic decision trees; `OpcodeKind::Eq`/`Branch` only (`Find`/`Linked` are member-access ops, not match ops); zero choice points; static exhaustiveness `E310`; refutable let `else` requirement `E313`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| **Multi-Arm Plans & BDI**  | `tests/xuzz/vagent_multi_arm_plan_test.cpp`     | P36               | Multi-arm EBNF incl. `GoalPattern` `?v` headers; nullary goal diagnostic `E315`; arm attempts run on fresh cursors with `m_arm` + `cp_arm` — `vm.cut(cp_arm)` on every exit, `arena.discard`/`release` — un-staging outbox; BDI scheduler untried-arm ladder on `#Fail` with consistent `bodyName`, `owner`, `plan`; `GoalPattern` positional `TermPattern` binding.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Dynamic Spawning**       | `tests/xuzz/vagent_image_spawn_test.cpp`        | P29, P38          | `spawn image` accepts `Cell` and `MicroVersion` (no caller grant — authorizer issues an attenuated sub-grant bounded by parent remaining budget); P16 restatement runs between promote and spawn; bounded image cache with `shared_ptr` manifold ownership; `ActorLineage` base=cached manifold, reader=bound `SpanReader`; arbitrary `Str` rejected.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| **Hypertime Substrate**    | `tests/xuzz/vagent_hypertime_test.cpp`          | P38               | `@0`, `@1`, `@2a4`, `@HEAD` literal parsing; rejection of malformed literals (`E105`→`Lexical`/`Syntax`); $O(\\log N)$ LCA via `Chronofilade`; stepping (`parent`, `next`, `jump_ancestor`, `depth`); ancestry check `is_ancestor_of`; foreign-store versions return `none`/`HypertimeError`, never fabricated ancestry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **Metacircular Quine**     | `tests/xuzz/vagent_metacircular_quine_test.cpp` | P28, P26–P39      | Stage-1 VAgent compiler compiles Stage-2 VAgent compiler source, and Stage-2 compiles Stage-3; verifies **graph isomorphism of opcode/descriptor manifolds modulo serial labels and base offsets**, identical wing topologies, and functional fixpoint $I_2(P) \\equiv I_3(P)$.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ### 7.2 Headless Execution Gate
 
@@ -756,25 +1340,32 @@ SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1 \
 
 ______________________________________________________________________
 
-## 8. Numbered Proposal Register (P26–P38)
+## 8. Numbered Proposal Register (P26–P39)
 
 The complete register of substrate and surface proposals governed by this implementation plan:
 
-| ID      | Title & Files Touched                                                                           | Mechanism & Specification                                                                                                                                                                       | Cost & Complexity                                                                                  |
-| :------ | :---------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------- |
-| **P26** | Epistemic Ingestion (`vortex_stdlib.cpp`, `main.cpp`)                                           | Expose `read_file`, `read_stdin`, `args`, `get_var`, `print`, `eprint`. Enforce read-only buffer caps. Prohibit disk writes. Fuel via `consumeWork`.                                            | $O(\text{filesize})$ scratch memory; fuel deducted via `consumeWork`.                              |
-| **P27** | ZigZag Primitives (`vortex_stdlib.cpp`, `vortex_core.hpp`)                                      | Add `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, `promote(root, budget)`. Fix `zzCloneToChain` 2-degree end append. Include `d.dims` in `extraRoots`. Advance hypertime.     | 0 extra runtime bytes; leverages `ArenaManifold::makeCell`.                                        |
-| **P28** | Metacircular Swarm (`compiler.vagent`, `coordinator.vagent`)                                    | Implement `behavior StagedCompiler` and `agent CompilerCoordinator` exchanging immutable `MicroVersion` values across Spool-Mesh isolation boundaries.                                          | 0 C++ lines; 100% sovereign VAgent code.                                                           |
-| **P29** | Dynamic Image Spawning (`adapter.cpp`, `main.cpp`, `executor.cpp`)                              | Expose `spawn image(root: CellRef \| MicroVersion, grant: ActorGrant)` performative in `VagentAdapter` dispatching through `MeshActorRuntime::spawn`.                                           | 1 `ActorPid` allocation; capabilities verified against `ActorGrant`.                               |
-| **P30** | Algebraic Pattern Matching (`parser.cpp`, `compiler.cpp`, `checker.cpp`)                        | Implement `match ... with`, `let Pattern := Expr else Block`, and deterministic `Eq`/`Find`/`Linked`/`Branch` decision trees. Static exhaustiveness `E310`, refutable let check `E313`.         | 0 runtime bytes; eliminates choice points and trail destruction.                                   |
-| **P31** | 1-Based Indexing Everywhere (`checker.cpp`, `compiler.cpp`, `vortex_vm.cpp`)                    | Standardize $[1, N]$ indexing, $N+1$ append, `E101` out-of-bounds check across strings, lists, arrays, maps, and VM opcodes `ByteAt`/`StrSlice`. Slicing edge case $end = start - 1$.           | 0 runtime overhead; index offset adjusted by $-1$ at emit time.                                    |
-| **P32** | Canonical Option (`checker.cpp`, `compiler.cpp`)                                                | Canonical `Opt<T>` (`Some(v)`/`none`), soft unwrap `opt?` emitting `#Fail`, hard unwrap `opt!` raising fault, safe navigation `?.`, null coalescing `??`.                                       | 0 overhead; soft unwrap lowers to branch on tag.                                                   |
-| **P33** | Sigil Disambiguation & Scanning (`token.hpp`, `lexer.cpp`, `parser.cpp`)                        | `?ident` for pattern variables, `expr?` for soft unwrap. Access scanning state via `subject()` and `pos()`. Structured `scan subject with { ... }`. Delete `allowScan_`.                        | 0 runtime bytes; simplifies lexer lookahead.                                                       |
-| **P34** | Banishment of `;` & 4-Tier Operators (`lexer.cpp`, `parser.cpp`, `compiler.cpp`)                | Banish `;` as disjunction. Ground 4-tier evaluation: Tier 1 (procedural sequencing with `#CutChoiceDepth`), Tier 2 (pure boolean logic), Tier 3 (goal-directed `&`/`\|`/`!`), Tier 4 (beliefs). | 0 runtime overhead; cleaner AST precedence.                                                        |
-| **P35** | Delimiter Orthogonality (`parser.cpp`, `ast.hpp`)                                               | `(...)` for tuples, `[...]` for lists with `...` spread (`TokenKind::Ellipsis`), `{...}` for records, `on Event { pat } where Guard Block`.                                                     | 0 runtime overhead; eliminates bracket overloading.                                                |
-| **P36** | Multi-Arm Plan Guards (`decls.cpp`, `executor.cpp`, `meta.cpp`)                                 | Implement `where =>`, `case =>`, `default =>` arms, intra-turn rollback `m_arm` + `vm.cut(cp_arm)`, intention scheduler untried-arm loop at execution failure site with consistent `bodyName`.  | 0 runtime bytes; lowers directly to `d.clause` ranks.                                              |
-| **P37** | Tree-Backed Map on `d.left` & `d.right` (`vortex_core.hpp`, `vortex_stdlib.cpp`, `checker.cpp`) | Allocate `d.left` and `d.right`, implement 2-degree BST with stable `mapRoot` and rotation-invariant `+d.step`, reserved `Map` keyword, type-aware scalar comparisons, bidirectional typing.    | 2 dimension allocations (`d.left`, `d.right`); $O(\log N)$ traversal replaces $O(N)$ linear scans. |
-| **P38** | MicroVersion Literals & Hypertime Substrate (`token.hpp`, `lexer.cpp`, `chronofilade.hpp`)      | Add `TokenKind::At`, `TokenKind::MicroVersionLiteral` (`@<id>`), `MicroVersion` type, `spawn image` overload, and `std:hypertime` module hooking `Chronofilade` ($O(\log N)$ LCA, depth, jump). | 0 runtime bytes; wraps `MicroversionId` and `Chronofilade`. Eliminates stringly-typed hypertime.   |
+| ID      | Title & Files Touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Mechanism & Specification                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Cost & Complexity                                                                                                         |
+| :------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------ |
+| **P26** | Epistemic Ingestion (`vortex_stdlib.cpp`, `main.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Expose `read_file`, `read_stdin`, `args`, `get_var`, `print`, `eprint`. Enforce read-only buffer caps + scratch quota. Prohibit disk writes. Fuel via `consumeWork`. **LANDED** (`std:io`/`std:env`, `vortex_stdlib.cpp:7302–7426`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | $O(\\text{filesize})$ scratch memory; fuel deducted via `consumeWork`.                                                    |
+| **P27** | ZigZag Primitives (`vortex_stdlib.cpp`, `vortex_core.hpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, `promote(root, budget)` — landed as `std::optional` API. Residual: `harvestRelocationTargets` sweep in `zzPromote`; `mayPromote` capability bit — home `mesh_actor.hpp`, owned by P29.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 0 extra runtime bytes; leverages `ArenaManifold::makeCell`.                                                               |
+| **P28** | Metacircular Swarm (`compiler.vagent`, `coordinator.vagent`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Implement `behavior StagedCompiler` and `agent CompilerCoordinator` exchanging immutable `MicroVersion` values across Spool-Mesh isolation boundaries; `CompilationComplete(path, version)` per unit.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 0 C++ lines; 100% sovereign VAgent code.                                                                                  |
+| **P29** | Dynamic Image Spawning (`adapter.cpp`, `main.cpp`, `executor.cpp`, `mesh_actor.hpp`, `mesh_actor.cpp`, `worker_context.hpp`, `vortex_host.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `spawn image(root: Cell \| MicroVersion)` — no caller grant; authorizer-issued attenuated sub-grant (`MeshActorRuntime::spawn`, `ActorGrant`); `mayPromote` capability bit on `ActorGrant`; `ActorLineage` shared ownership for the `shared_ptr<const Manifold>` cache; bound-store threading through `WorkerContext`; P16 restatement; bounded image cache; new outbox entry kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 1 `ActorPid` allocation; capabilities bounded by parent remaining budget.                                                 |
+| **P30** | Algebraic Pattern Matching (`parser.cpp`, `compiler.cpp`, `checker.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `match ... with` (scalar subset landed), `let Pattern := Expr else Block`, deterministic `Eq`/`Branch` trees (`Find`/`Linked` are member-access ops, not match ops); residual: full ctor/tuple/list/record coverage. `TypeMismatch` exhaustiveness/refutable-let.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 0 runtime bytes; eliminates choice points and trail destruction.                                                          |
+| **P31** | 1-Based Indexing Everywhere (`checker.cpp`, `compiler.cpp`, `vortex_vm.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | $[1, N]$ indexing, $N+1$ append, `InvalidPosition` on literal 0 (E101 alias), dynamic OOB → `#Fail`/`ContractViolation`; `ByteAt`/`StrSlice` landed. Residual: `..` slices, `end < start-1` → `#Fail`, `N+1+k` negative bounds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 0 runtime overhead; index offset adjusted by $-1$ at emit time.                                                           |
+| **P32** | Canonical Option (`checker.cpp`, `compiler.cpp`, `vortex_stdlib.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `Opt<T>` = functor terms (`none` nullary / `Some(v)` unary `+d.step`); soft `opt?` → `#Fail`, hard `opt!` → fault, `?.`, `??`; tripartite `map[k]`/`map[k]?`/`map.get(k)` rule — `#MAP_GET` returns the `none` term cell on miss (`vortex_stdlib.cpp:3084–3091`), snapshot semantics vs `writeValue` in-place mutation (`:3744`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 0 overhead; soft unwrap lowers to branch on term discriminator.                                                           |
+| **P33** | Sigil Disambiguation & Scanning (`token.hpp`, `lexer.cpp`, `parser.cpp`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.hpp`, `r1_ast.cpp`, `resolve.cpp`, `checker.cpp`, `compiler.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                             | `?ident` pattern vars, `expr?` soft unwrap, `expr!` hard unwrap (`HardUnwrap`/`SoftUnwrap` `ExprKind`s + clone/unmarshal/resolve coverage; supersedes landed `Unary`-spelling unwrap typing for the *postfix* forms — prefix `!` retains its `Unary "!"` node and Tier-3 generation typing (`checker.cpp:2197–2208`, Track 2C item 7)), `subject()`/`pos()`/`tab_end()`; `scan subject with { ... }`; `allowScan_` deleted; `?`-trap documented.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | 0 runtime bytes; simplifies lexer lookahead.                                                                              |
+| **P34** | Banishment of `;` & 4-Tier Operators (`token.hpp`, `token.cpp`, `lexer.cpp`, `parser.cpp`, `compiler.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Ban `;` (incl. `PlanArmList` separators). Pin `vagent-agent-language.md` §8.4 13-level precedence table; `TokenKind::DotDot` + `and`/`or` reserved-word table (`token.cpp:8–77`); correct landed `binaryOperator` divergence (`&`/`?`/`\|`/`??`/`to`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 0 runtime overhead; cleaner AST precedence.                                                                               |
+| **P35** | Delimiter Orthogonality (`parser.cpp`, `ast.hpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `(...)` tuples, `[...]` lists with `...` spread, `{...}` records, `on Event { pat } where Guard Block`, `MatchArm` `Block` bodies landed — bare-`Expr` arm bodies residual (Track 2C item 3, `parser.cpp:1369`); guard-context rule specified.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | 0 runtime overhead; eliminates bracket overloading.                                                                       |
+| **P36** | Multi-Arm Plan Guards (`decls.cpp`, `executor.cpp`, `meta.cpp`, `parser.cpp`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.hpp`, `r1_ast.cpp`, `checker.cpp`, `resolve.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                        | `where`/`case`/`default` arms (lowering landed); `GoalPattern` positional `TermPattern` binding — `?v`-accepting grammar (`parser.cpp:656–660` uses `identifierList()` today), `goalPattern` AST extension site (`ast.hpp:234–236` holds `target`/`goalKind`/`planBindings` — the field is new), positional typing reconciling `parameters.find(name)` (`checker.cpp:3349–3357`), resolver coverage; fresh-cursor arm attempts + `vm.cut(cp_arm)` every exit + `discard`/`release`; scheduler deliberation at failure site with full `selectClause` args.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 0 runtime bytes; lowers directly to `d.clause` ranks.                                                                     |
+| **P37** | Tree-Backed Map on `d.left`/`d.right`/`d.height` (`vortex_core.hpp`, `vortex_core.cpp`, `vortex_stdlib.cpp`, `vortex_stdlib.hpp`, `checker.cpp`, `compiler.cpp`, `decls.cpp`, `executor.cpp`, `lineage.hpp`, `relocation_marks.hpp`)                                                                                                                                                                                                                                                                                                                                                                       | `d.left`/`d.right`/`d.height` dims (`vortex_core.cpp:73–74` mint site, `lineage.hpp:51–52` genesis names); AVL balancing; stable `mapRoot`; rotation-invariant `+d.step`; `K ∈ {Str, Int, Bool, Cell}` — surface harmonization: `Cell` is the one cell-reference type (`CellRef` stays a C++-internal name only), `std:meta`/`std:zigzag` share it; `std:zigzag` import allowlist + qualifier-keyed signature table (`checker.cpp:3474–3476`, mirroring `:1050–1081`) + `CellValue`/`ZigzagError`/`Result` admission; exec dispatch to `buildZigzagModule` ops (`vortex_stdlib.cpp:5840`/`:7225–7300`) via the Track-4E module path; `make_cell` dual-import precedence (unqualified → `std:meta` verb `decls.cpp:301`/`executor.cpp:1078–1092`; zigzag rows qualifier-only); `std:map:set` `marks: Int` bitmask — bit per cell-index-holding `K`/`V` slot mints `refCell` marks, read ops unchanged; P39 full-range `V` — every `validateType` type plus inferred-only `Tuple`/`Bottom`, minus deferred agent-handle/`Result` categories, stores as scalar `CellValue` or marked cell index per the emit channel (deep-marks discipline: every payload write of cell-backed data marks; store/read contract = reference semantics); `Map<Cell,V>` session-scoped across `promote` (BFS/`extraRoots` order can invert ephemeral-index sort order — rebuild via `keys`/`set`; recursive for nested maps); `MicroVersion` keys rejected; subscript lowering (`compiler.cpp:1250–1252`/`:1923–1925`); P16 twin-restatement sweep home (`relocation_marks.hpp` or zigzag helper — `restateRefSlots` is vagent-local at `lineage.cpp:129–188`). | 3 dimension allocations; $O(\\log N)$ guaranteed (not just expected-case).                                                |
+| **P38** | MicroVersion Literals & Hypertime Substrate (`token.hpp`, `lexer.cpp`, `chronofilade.hpp`, `vortex_stdlib.cpp`, `compiler.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `@<id>` literals (landed), `MicroVersion` type (landed), `spawn image` overload, `std:hypertime` (landed) + store-membership validation on `lca`/`depth`/`jump_ancestor`/`children` (`vortex_stdlib.cpp:7511–7625`) + `MicroVersionLiteral`/hypertime lowering.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 0 runtime bytes; wraps `MicroversionId` and `Chronofilade`. Eliminates stringly-typed hypertime.                          |
+| **P39** | Full-Range Map Values (`checker.cpp`, `compiler.cpp`, `marshal.hpp`, `decls.cpp`, `vortex_stdlib.cpp`, `vortex_stdlib.hpp` (`mapSet` decls gain the marks path), `vortex_vm.cpp`, `mesh_value.cpp` (publish *and* `importValue`/`mergeValues` receive side), `p16.cpp`, `publication.cpp`, `lineage.cpp`, `relocation_marks.hpp`, `foreign_op_handle.hpp` (marks-bitmask `constexpr` home); `executor.cpp`/`fragment.cpp`/`meta.cpp`/`bootstrap.cpp` only if the eight hand-rolled mint sites consolidate; conditionally `ast.hpp`/`parser.cpp`/`resolve.cpp` if Cell-valued leaves need a new `ExprKind`) | `V` admits every `validateType` type plus inferred-only `Tuple`/`Bottom`, minus deferred agent-handle/`Result` categories; store/read contract — cell-backed `V` stores by root index (reference semantics; V11 exception-list amendment); value slot stores scalar `CellValue` or marked cell index per the emit channel (not the type name); deep-marks discipline — every payload write of cell-backed data (`std:map:set`, `marshalTermExpr` Cell leaves, `writeValue`-family/`FieldSet`/list-`valueCell` setters, pending `List`/`Opt`/`Tuple` lowerings) carries the mark, with mark-clearing on scalar overwrite (`storeVar` precedent); nested structures self-heal via dimension-agnostic promote BFS (`arena_manifold.cpp:1844–1866`) + `markedRelocationSlots`; session-scope recursive per map instance; checkpoint publish gains the same harvest+restate (`publishValueImpl` harvest+restate *and* P16 inventory widened to the dims-agnostic scan) plus the `importValue`/`mergeValues` receive-side marked-referent discovery + Int64 payload translation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 0 extra dims; marks are per-slot bits on existing payload cells; storability gated by value-expression lowering coverage. |
+
+Track 1E (Vortex Stdlib Image Parity, Invariant 5) is cross-cutting infrastructure rather than a
+numbered proposal: it touches `stdlib_image.hpp`, `stdlib_image.cpp`, `vortex_stdlib.cpp`
+(graft/rebind/`d.params` manifest), vagent arena construction, and
+`tests/xuzz/vagent_stdlib_image_test.cpp`. The `mayPromote` capability bit is assigned to P29 (home
+`mesh_actor.hpp`); bound-store threading to actor `WorkerContext`s likewise lands under P29.
 
 ______________________________________________________________________
 
@@ -792,16 +1383,58 @@ ______________________________________________________________________
 1. **Refused: Lowering Pattern Matching via Backtracking `#Choice` and `#Fail`**:
    - *Risk*: Uncut choice points leak across returns; subsequent failures backtrack and silently
      destroy arm side effects and allocations via trail rollback.
-   - *Mitigation*: Lower strictly to deterministic `OpcodeKind::Eq`, `OpcodeKind::Find`,
-     `OpcodeKind::Linked`, and `OpcodeKind::Branch` decision trees.
+   - *Mitigation*: Lower strictly to deterministic `OpcodeKind::Eq`/`Branch` decision trees
+     (`Find`/`Linked` appear only as member-access ops, e.g. ctor-field reads in full patterns).
 1. **Refused: Cross-Statement Backtracking of Procedural Side Effects**:
    - *Risk*: Staged outbox messages emitted before a failed subgoal would be transmitted alongside
      messages from fallback arms.
    - *Mitigation*: Statement-boundary choice cutting via `ChoiceDepth` + `Cut` (`bounded()`), and
-     intra-turn speculative arena marks `m_arm` with `vm.cut(cp_arm)` releasing un-staged outbox
-     cells on arm failure.
+     intra-turn speculative arm attempts running on fresh cursors with mark `m_arm` and choice depth
+     `cp_arm` — `vm.cut(cp_arm)` on every exit plus `arena.discard(m_arm)` (success) /
+     `arena.release(m_arm)` (failure) — un-staging outbox cells.
 1. **Refused: Stringly-Typed Microversions in Dynamic Actor Spawning**:
    - *Risk*: Passing unvalidated `Str` strings to `spawn image` delays syntax and existence checks
      to runtime turn execution, making swarm failures untypable and unrecoverable.
    - *Mitigation*: Introduced first-class `MicroVersion` literals (`@<id>`) statically checked at
      compile time and mapped directly to `MicroversionId`.
+1. **Refused: Caller-Supplied `ActorGrant` on `spawn image`**:
+   - *Risk*: The runtime's grant model is authorizer-issued inside `MeshActorRuntime::spawn`
+     (`mesh_actor.cpp:145–193`), and an inherited or forged grant cannot satisfy
+     `grant->programRef == request.programRef` for a different image (`:164`); accepting a caller
+     grant would let programs escalate capabilities beyond the parent budget.
+   - *Mitigation*: `spawn image(root: Cell | MicroVersion)` takes no grant parameter; the authorizer
+     issues an attenuated sub-grant bounded by the parent's remaining budget (P29 / proposal Q3),
+     with promote-vs-redispatch capability reconciled via an explicit bit.
+1. **Refused: Storing compound values without the deep-marks discipline**:
+   - *Risk*: A cell index payload written without its `+d.mesh.relocation` mark is invisible to
+     `markedRelocationSlots`, so its referent never enters `extraRoots`, is never promoted, and
+     restates to a stale ephemeral index that deterministically misses after reload — silent
+     corruption indistinguishable from the `Map<Cell,V>` key-ordering hazard.
+   - *Mitigation*: P39's rule — *any payload slot holding an ephemeral cell index carries the mark*
+     — is enforced at every payload write of cell-backed-typed data (`std:map:set`'s `marks`
+     operand, `marshalTermExpr` Cell leaves, `writeValue`-family/`FieldSet`/list-`valueCell` payload
+     writes, pending `List`/`Opt`/`Tuple` lowerings); link-encoded interiors need no marks because
+     the dimension-agnostic promote BFS (`arena_manifold.cpp:1844–1866`) remaps edges.
+1. **Refused: Structural equality for compound `V`**:
+   - *Risk*: Users will expect `m[k] == n[k2]` to compare compound contents; root-index comparison
+     makes structurally identical values at different roots unequal.
+   - *Mitigation*: Documented identity semantics — same contract `Cell` values already carry; `==`
+     on cell-backed values is index identity, and deep comparison is a library concern, not a
+     map-storage one.
+1. **Refused: Copy-on-store for cell-backed map values**:
+   - *Risk*: V11 rules "values are copied when stored — except `Cell`"
+     (`agent-language.md: 256–261`, `:1483–1484`); storing a cell index by reference silently
+     creates a second not-copied class — `m[k] := v; v[i] := x` mutates the stored value through the
+     alias.
+   - *Mitigation*: Accepted alternative — reference semantics is the `Cell` contract extended to
+     every cell-index-channel type (Track 1C item 5's store/read contract); the V11/§8.7/§5.9
+     exception list is amended in doc-sync. Copy-on-store was rejected: it needs a deep manifold
+     clone (new mechanism, O(size) per store) for no gain the marks design doesn't already give —
+     the stored structure promotes once and aliases share it.
+1. **Deferred (Phase-1): Agent-runtime handle types (`Agent`/`Space`/`Intention`/`Timer`/`Event`) as
+   `V`**:
+   - *Risk*: Runtime handles may not be promotable or meaningful across image boundaries; storing
+     them could alias live actor state into persisted maps.
+   - *Mitigation*: Deferred category — checker admits them only after a residency review; Phase-1
+     `V` covers all data types except these five handle types. `Result<T,E>` is likewise excluded
+     where it is return-type-only.

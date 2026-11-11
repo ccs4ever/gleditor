@@ -106,7 +106,7 @@ runtime tests. "Built" in the table refers to the named mechanism in the tree.
 | Epistemic Ingestion          | `read_file`, `read_stdin`, `print`, `eprint` in `std:io`; `args`, `get_var` in `std:env`; no `write_file`    | **approved**, P26                                                    |
 | First-Class ZigZag           | `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, `promote` in `std:zigzag`                    | **approved**, P27                                                    |
 | Metacircular Pipeline        | `behavior StagedCompiler` (synchronous) & `agent CompilerCoordinator` (Spool-Mesh swarm)                     | **approved**, P28; built in `.vagent`                                |
-| Dynamic Image Spawning       | `spawn image(root: CellRef \| MicroVersion, grant)` via `MeshActorRuntime::spawn`                            | **approved**, P29, P38                                               |
+| Dynamic Image Spawning       | `spawn image(root: Cell \| MicroVersion, grant)` via `MeshActorRuntime::spawn`                               | **approved**, P29, P38                                               |
 | Algebraic Pattern Matching   | `match ... with`, `let Pattern := Expr else Block`, lowered to deterministic `#Equal`/`#Branch` trees        | **approved**, P30                                                    |
 | Universal 1-Based Indexing   | All sequences/lists/grids 1-based $[1, N]$; $N+1$ append; static `E101` on literal 0; negative indexing      | **approved**, P31                                                    |
 | Canonical `Opt<T>`           | Nominal `Opt<T>` (`Some(v)` / `none`); soft unwrap `opt?` (#Fail); hard unwrap `opt!`; safe nav `?.`, `??`   | **approved**, P32                                                    |
@@ -335,14 +335,14 @@ before arm failure are cancelled; committed side effects cannot be rolled back.
 **V21. First-class hypertime literals and Spool-Mesh actor isolation (P38).** Nelsonian
 microversions are first-class `MicroVersion` literals (`@<id>`, `@0`, `@HEAD`, `@2a4`).
 Microversions are unforgeable primitive types, ordered by historical replay relation (`<=>`).
-Dynamic image spawning `spawn image(root, grant)` accepts both in-arena `CellRef` and sealed store
+Dynamic image spawning `spawn image(root, grant)` accepts both in-arena `Cell` and sealed store
 `MicroVersion`. Swarm workers exchange `MicroVersion` identities, strictly preserving Spool-Mesh
-actor memory isolation and preventing cross-arena `CellRef` leaks. `std:hypertime` provides
-$O(\log N)$ lowest common ancestor (`lca`) calculation via `Chronofilade`. *Price:* raw version
-strings cannot be passed without explicit `parse`. cells hold names. Each agent keeps a `$peers`
-table from name to current pid, filled when a spawn completes and updated from the sender name and
-pid that every envelope carries. *Price:* a table lookup per send, and after a migration, messages
-to the old pid fail until the sender learns the new one (§4.5).
+actor memory isolation and preventing cross-arena `Cell` leaks. `std:hypertime` provides $O(\log N)$
+lowest common ancestor (`lca`) calculation via `Chronofilade`. *Price:* raw version strings cannot
+be passed without explicit `parse`. cells hold names. Each agent keeps a `$peers` table from name to
+current pid, filled when a spawn completes and updated from the sender name and pid that every
+envelope carries. *Price:* a table lookup per send, and after a migration, messages to the old pid
+fail until the sender learns the new one (§4.5).
 
 ______________________________________________________________________
 
@@ -1090,7 +1090,7 @@ ______________________________________________________________________
 | `stop a`                                  | `stop`    | accepted from the parent only: run `on Destroy`, then stop (§4.5)                                                                           | no                    |
 | `x := ask a.q(args) within d`             | `ask`     | run the receiver's `answer q`, read-only; its value is the turn result                                                                      | the answer            |
 | `spawn A(args) [in s]`                    | `spawn`   | local or remote actor spawn under delegated capability (P2)                                                                                 | no                    |
-| `spawn image(root, grant)`                | `spawn`   | dynamic image spawn from in-arena `CellRef` or store `MicroVersion` (P29, P38)                                                              | no                    |
+| `spawn image(root, grant)`                | `spawn`   | dynamic image spawn from in-arena `Cell` or store `MicroVersion` (P29, P38)                                                                 | no                    |
 
 Every `ActorSend` is answered by the runtime with an `ActorDeliverValue` carrying the receiver's
 turn result. For `ask` that result is the answer, or a typed fault. For other kinds the sender's
@@ -1109,8 +1109,8 @@ let pid1 := spawn image(graphRoot, grant)!
 let pid2 := spawn image(@2a4, grant)!
 ```
 
-Dynamic image spawning accepts either an in-arena `CellRef` root or an immutable `MicroVersion`
-literal. When given an in-arena `CellRef`:
+Dynamic image spawning accepts either an in-arena `Cell` root or an immutable `MicroVersion`
+literal. When given an in-arena `Cell`:
 
 1. `MetaRuntime::validate` audits the opcode graph, ensuring band validity, slot arities, and jump
    bounds.
@@ -1126,7 +1126,7 @@ literal. When given an in-arena `CellRef`:
 When given a `MicroVersion` (e.g. `@2a4`), steps 1–4 are bypassed as the program is already sealed;
 the runtime anchors the rebuilt manifold directly from the store. This preserves strict Spool-Mesh
 actor isolation: distributed compiler swarms exchange unforgeable `MicroVersion` identities, never
-leaking ephemeral in-arena `CellRef` pointers across actors.
+leaking ephemeral in-arena `Cell` pointers across actors.
 
 A **question** is declared once, top-level, like a predicate: `question stock(item: Str): Int`. An
 `answer` in an agent or behavior implements a declared question with the same signature, and
@@ -1454,7 +1454,7 @@ run when reached.
 | `tell a fact`, `untell a fact`               | `()`        | staged                                                                                    |
 | `believe fact`, `forget fact`, `revise fact` | `()`        | immediate in the arena; raise belief events (§6.1)                                        |
 | `spawn A(args) [in s]`                       | `Agent`     | staged; the name is known at once, the pid when the adapter spawns                        |
-| `spawn image(root, grant)`                   | `Agent`     | dynamic image spawn from in-arena `CellRef` or store `MicroVersion` (P29, P38)            |
+| `spawn image(root, grant)`                   | `Agent`     | dynamic image spawn from in-arena `Cell` or store `MicroVersion` (P29, P38)               |
 | `adopt G(args)`                              | `Intention` | does not wait                                                                             |
 | `achieve G(args) [by a within d] [else e]`   | `()`        | suspension point                                                                          |
 | `x := ask a.q(args) within d [else e]`       | the answer  | suspension point; `q` is a declared question                                              |
@@ -1812,47 +1812,47 @@ ______________________________________________________________________
 
 The last column names what each construct needs beyond `link`, `value` and the existing opcodes.
 
-| Construct                               | Lowering                                                                                                                                                                         | Beyond link/value                   |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| a statement                             | `d := #ChoiceDepth`; `#Choice alt=SFAIL`; the expression; `#Cut d` on its first result. SFAIL: in a plan, `#Jump` to the plan-failure path; elsewhere `#Fail`                    | `#ChoiceDepth` (P1)                 |
-| `e1 & e2`, `e1 \| e2`, `to`             | vicon's lowering (vicon §4–§5)                                                                                                                                                   | none                                |
-| `if c then a [else b]`                  | fresh `d := #ChoiceDepth`; `#Choice alt=ELSE`; `c`; `#Cut d`; `a`; `#Jump END`; ELSE: `b`, or `()`                                                                               | `#ChoiceDepth`                      |
-| `while c do b`                          | LOOP: fresh `d`; `#Choice alt=DONE`; `c`; `#Cut d`; `b` as a statement; `#Jump LOOP`; DONE: `()`                                                                                 | `#ChoiceDepth`                      |
-| `for x in e do b`                       | bounded `e`; a counter or a walk along `+d.grab`/`+d.step` (§5.9); `b` as a statement per element                                                                                | none                                |
-| `for believes t do b`, `findall`        | copy the clause list; per clause: copy `t`, `#Choice`, `#Unify`, `#Cut` or `#Fail`                                                                                               | none                                |
-| local read, `let x := e`                | the activation frame's (or intention frame's) `d.vars` entry                                                                                                                     | none                                |
-| `let Pat := e else { b }`               | deterministic decision tree over `e`; binds pattern variables; on mismatch `#Jump` to `b` (P30)                                                                                  | none                                |
-| `match e with { p => b, ... }`          | deterministic decision tree (`#Equal`, `#Branch`); zero `#Choice`/`#Fail` opcodes; no trail destruction (P30)                                                                    | none                                |
-| field read; `:=`, `<-` on a field       | walk the owner's `d.vars`; `#Value` on the value cell (trailed when older than the mark)                                                                                         | none                                |
-| method, handler, answer, condition call | `#Call` (pushes the frame), arguments on the frame's `d.vars`, spill live temporaries, `#Nop` after; `#Return` pops; reload                                                      | none                                |
-| capacity call                           | dispatch walk (§5.3), then a method call                                                                                                                                         | none                                |
-| effect call                             | outbox entry (capacity, method, copied arguments, deadline); `waiting` set; the step returns                                                                                     | adapter: host binding               |
-| agent creation                          | `makeCell(type name)`; `setStateRoot`; reserved fields; parameters from the capability                                                                                           | `setStateRoot` (built)              |
-| `install S(args)`                       | skill frame; one instance per capacity on `d.skill` and on the frame's `d.clone` rank; capacity-name cell on `+d.capacity`                                                       | none                                |
-| `on E where g priority p { b }`         | handler cell on the event type's `d.clause` rank: `g` on `+d.grab`, `b` on `+d.spin`, priority on `d.vars` (§5.7, P35)                                                           | none                                |
-| `plan P for G { where g => b, ... }`    | contiguous `+d.clause` cells (`P`, `P$2`..`P$M`); intra-turn rollback with `m_arm`/`cp_arm`; on failure `vm.cut` before `arena.release` (P36)                                    | none                                |
-| `believe`, `forget`, `revise`           | clause or source add; key replacement; source removal and retraction with rank repair; belief event on `d.pending`                                                               | none                                |
-| `believes t`                            | clause walk with `#Unify`, one `#Choice` per clause                                                                                                                              | none                                |
-| `emit`, `tell`, `untell`, `stop`        | outbox entry with copied fields                                                                                                                                                  | adapter: `send`                     |
-| `spawn A(args)`                         | name from `$spawn_count`; outbox entry with parameters                                                                                                                           | adapter: issuer, `spawn`, `monitor` |
-| `spawn image(root, grant)`              | validate `root` via `MetaRuntime::validate`; `std:zigzag:promote` (for `CellRef`); anchor in runtime `ImageCache`; `MeshActorRuntime::spawn` with cooperative P4 wake (P29, P38) | adapter: image spawning             |
-| `adopt G(args)`                         | intention on `d.intention`, `ready` stamped                                                                                                                                      | adapter: wake                       |
-| `achieve G(args)` in a plan             | subgoal intention on the `d.subgoal` chain; `waiting` set; the step returns                                                                                                      | none                                |
-| `achieve … by a within d`, `ask`        | outbox entry; `waiting` set with deadline; the step returns                                                                                                                      | adapter: `send`, timers             |
-| `await`                                 | test the base (for a term); else `waiting` set with the pattern and deadline; the step returns                                                                                   | adapter: timers                     |
-| `drop i`                                | look `i` up; if live: unlink, drop subgoals, outbox `cancel` entries for delegations and effects                                                                                 | adapter: host `cancel`              |
-| `yield`                                 | `ready` stamped; the step returns                                                                                                                                                | adapter: wake                       |
-| `terminate`                             | `$terminating` set; the adapter runs `on Destroy` in a wake turn, then stops                                                                                                     | runtime: P7                         |
-| `requires`, `ensures`                   | the call site's `-d.contract`/`+d.contract` chains (Vortex §3)                                                                                                                   | none                                |
-| `e[i]` (1-based index)                  | test $1 \le i \le N$; if negative compute $N + 1 + k$; literal 0 rejected via `E101`; out-of-bounds emits `#Fail` (P31)                                                          | none                                |
-| `e[i] := v`                             | 1-based list update, or append if $i = N + 1$ (P31); for `Map<K, V>`, key insertion/update along `d.left`/`d.right` (P37)                                                        | none                                |
-| `opt?`                                  | soft unwrap: test for `Some(v)`; if `none`, emits `#Fail` (P32)                                                                                                                  | none                                |
-| `opt!`                                  | hard unwrap: test for `Some(v)`; if `none`, raises `ContractViolation` (P32)                                                                                                     | none                                |
-| `a ?. b`, `a ?? b`                      | safe navigation unwrap and null coalescing without choice points (P32)                                                                                                           | none                                |
-| `scan s with { ... }`, `s ? e`          | sets scanner state (`subject()`, `pos() = 1`); evaluates scanner expressions; restores previous subject/pos (P33)                                                                | none                                |
-| `Map<K, V>` lookup / map literal        | 2-degree BST traversal along `d.left`/`d.right`; rotation-invariant in-order on `+d.step`; calls `consumeWork()` per step ($O(\log N)$) (P37)                                    | none                                |
-| `MicroVersion` literal `@<id>`          | validated hexadecimal microversion cell; $O(\log N)$ LCA, depth, jump via `Chronofilade` (P38)                                                                                   | none                                |
-| turn end                                | `clearChoicePoints()`; `discard(m0)`; unlink the cursor's scope; drain; derive                                                                                                   | adapter                             |
+| Construct                               | Lowering                                                                                                                                                                      | Beyond link/value                   |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| a statement                             | `d := #ChoiceDepth`; `#Choice alt=SFAIL`; the expression; `#Cut d` on its first result. SFAIL: in a plan, `#Jump` to the plan-failure path; elsewhere `#Fail`                 | `#ChoiceDepth` (P1)                 |
+| `e1 & e2`, `e1 \| e2`, `to`             | vicon's lowering (vicon §4–§5)                                                                                                                                                | none                                |
+| `if c then a [else b]`                  | fresh `d := #ChoiceDepth`; `#Choice alt=ELSE`; `c`; `#Cut d`; `a`; `#Jump END`; ELSE: `b`, or `()`                                                                            | `#ChoiceDepth`                      |
+| `while c do b`                          | LOOP: fresh `d`; `#Choice alt=DONE`; `c`; `#Cut d`; `b` as a statement; `#Jump LOOP`; DONE: `()`                                                                              | `#ChoiceDepth`                      |
+| `for x in e do b`                       | bounded `e`; a counter or a walk along `+d.grab`/`+d.step` (§5.9); `b` as a statement per element                                                                             | none                                |
+| `for believes t do b`, `findall`        | copy the clause list; per clause: copy `t`, `#Choice`, `#Unify`, `#Cut` or `#Fail`                                                                                            | none                                |
+| local read, `let x := e`                | the activation frame's (or intention frame's) `d.vars` entry                                                                                                                  | none                                |
+| `let Pat := e else { b }`               | deterministic decision tree over `e`; binds pattern variables; on mismatch `#Jump` to `b` (P30)                                                                               | none                                |
+| `match e with { p => b, ... }`          | deterministic decision tree (`#Equal`, `#Branch`); zero `#Choice`/`#Fail` opcodes; no trail destruction (P30)                                                                 | none                                |
+| field read; `:=`, `<-` on a field       | walk the owner's `d.vars`; `#Value` on the value cell (trailed when older than the mark)                                                                                      | none                                |
+| method, handler, answer, condition call | `#Call` (pushes the frame), arguments on the frame's `d.vars`, spill live temporaries, `#Nop` after; `#Return` pops; reload                                                   | none                                |
+| capacity call                           | dispatch walk (§5.3), then a method call                                                                                                                                      | none                                |
+| effect call                             | outbox entry (capacity, method, copied arguments, deadline); `waiting` set; the step returns                                                                                  | adapter: host binding               |
+| agent creation                          | `makeCell(type name)`; `setStateRoot`; reserved fields; parameters from the capability                                                                                        | `setStateRoot` (built)              |
+| `install S(args)`                       | skill frame; one instance per capacity on `d.skill` and on the frame's `d.clone` rank; capacity-name cell on `+d.capacity`                                                    | none                                |
+| `on E where g priority p { b }`         | handler cell on the event type's `d.clause` rank: `g` on `+d.grab`, `b` on `+d.spin`, priority on `d.vars` (§5.7, P35)                                                        | none                                |
+| `plan P for G { where g => b, ... }`    | contiguous `+d.clause` cells (`P`, `P$2`..`P$M`); intra-turn rollback with `m_arm`/`cp_arm`; on failure `vm.cut` before `arena.release` (P36)                                 | none                                |
+| `believe`, `forget`, `revise`           | clause or source add; key replacement; source removal and retraction with rank repair; belief event on `d.pending`                                                            | none                                |
+| `believes t`                            | clause walk with `#Unify`, one `#Choice` per clause                                                                                                                           | none                                |
+| `emit`, `tell`, `untell`, `stop`        | outbox entry with copied fields                                                                                                                                               | adapter: `send`                     |
+| `spawn A(args)`                         | name from `$spawn_count`; outbox entry with parameters                                                                                                                        | adapter: issuer, `spawn`, `monitor` |
+| `spawn image(root, grant)`              | validate `root` via `MetaRuntime::validate`; `std:zigzag:promote` (for `Cell`); anchor in runtime `ImageCache`; `MeshActorRuntime::spawn` with cooperative P4 wake (P29, P38) | adapter: image spawning             |
+| `adopt G(args)`                         | intention on `d.intention`, `ready` stamped                                                                                                                                   | adapter: wake                       |
+| `achieve G(args)` in a plan             | subgoal intention on the `d.subgoal` chain; `waiting` set; the step returns                                                                                                   | none                                |
+| `achieve … by a within d`, `ask`        | outbox entry; `waiting` set with deadline; the step returns                                                                                                                   | adapter: `send`, timers             |
+| `await`                                 | test the base (for a term); else `waiting` set with the pattern and deadline; the step returns                                                                                | adapter: timers                     |
+| `drop i`                                | look `i` up; if live: unlink, drop subgoals, outbox `cancel` entries for delegations and effects                                                                              | adapter: host `cancel`              |
+| `yield`                                 | `ready` stamped; the step returns                                                                                                                                             | adapter: wake                       |
+| `terminate`                             | `$terminating` set; the adapter runs `on Destroy` in a wake turn, then stops                                                                                                  | runtime: P7                         |
+| `requires`, `ensures`                   | the call site's `-d.contract`/`+d.contract` chains (Vortex §3)                                                                                                                | none                                |
+| `e[i]` (1-based index)                  | test $1 \le i \le N$; if negative compute $N + 1 + k$; literal 0 rejected via `E101`; out-of-bounds emits `#Fail` (P31)                                                       | none                                |
+| `e[i] := v`                             | 1-based list update, or append if $i = N + 1$ (P31); for `Map<K, V>`, key insertion/update along `d.left`/`d.right` (P37)                                                     | none                                |
+| `opt?`                                  | soft unwrap: test for `Some(v)`; if `none`, emits `#Fail` (P32)                                                                                                               | none                                |
+| `opt!`                                  | hard unwrap: test for `Some(v)`; if `none`, raises `ContractViolation` (P32)                                                                                                  | none                                |
+| `a ?. b`, `a ?? b`                      | safe navigation unwrap and null coalescing without choice points (P32)                                                                                                        | none                                |
+| `scan s with { ... }`, `s ? e`          | sets scanner state (`subject()`, `pos() = 1`); evaluates scanner expressions; restores previous subject/pos (P33)                                                             | none                                |
+| `Map<K, V>` lookup / map literal        | 2-degree BST traversal along `d.left`/`d.right`; rotation-invariant in-order on `+d.step`; calls `consumeWork()` per step ($O(\log N)$) (P37)                                 | none                                |
+| `MicroVersion` literal `@<id>`          | validated hexadecimal microversion cell; $O(\log N)$ LCA, depth, jump via `Chronofilade` (P38)                                                                                | none                                |
+| turn end                                | `clearChoicePoints()`; `discard(m0)`; unlink the cursor's scope; drain; derive                                                                                                | adapter                             |
 
 ### 9.2 A handler, lowered
 
@@ -1989,12 +1989,12 @@ def get_var(key: Str): Opt<Str>
 without C++ sentinels:
 
 ```vagent
-def make_cell(text: Str): CellRef
-def text_of(cell: CellRef): Str
-def set_text(cell: CellRef, text: Str): ()
-def set_value(cell: CellRef, value: CellValue): ()
-def resolve_dim(name: Str): CellRef
-def promote(root: CellRef, budget: Opt<Int>): Result<MicroVersion, ZigzagError>
+def make_cell(text: Str): Cell
+def text_of(cell: Cell): Str
+def set_text(cell: Cell, text: Str): ()
+def set_value(cell: Cell, value: CellValue): ()
+def resolve_dim(name: Str): Cell
+def promote(root: Cell, budget: Opt<Int>): Result<MicroVersion, ZigzagError>
 ```
 
 - `make_cell` allocates an isolated cell in the agent's arena.
@@ -2201,7 +2201,7 @@ scanning in §12.3 is unavailable and a program parses with `std:string` functio
 **Test declarations are host-side initially.** Use a manual clock, in-memory transport,
 deterministic capability issuer and mock native bindings. A test can initialize an agent, deliver
 one input, execute exactly one turn, inspect state and staged output, and complete an effect later.
-Assert state by stable names and structural values, not allocation-dependent CellRefs. Expose the
+Assert state by stable names and structural values, not allocation-dependent Cells. Expose the
 staged outbox at the commit/drain boundary, preserving its exact order. Add a separate
 run-until-idle operation with a strict turn limit. Script all turn sources, times and mock outcomes
 for deterministic paired-run tests; do not require durable recording for them.
@@ -3265,7 +3265,7 @@ agent CompilerCoordinator {
 
 Compilation occurs within isolated actor arenas. The worker compiles the ingested source string into
 an AST cell manifold, seals it into an immutable microversion via `promote`, and transmits the
-unforgeable `MicroVersion` literal `@<id>` back across the mesh. Zero raw `CellRef` pointers cross
+unforgeable `MicroVersion` literal `@<id>` back across the mesh. Zero raw `Cell` pointers cross
 actor boundaries, preserving Spool-Mesh share-nothing actor isolation.
 
 #### Multi-arm plan guards and pattern specialization (P36, P30)
@@ -3386,7 +3386,7 @@ ______________________________________________________________________
 | `Initialize` as a first message, with gating                  | a held `ask` cannot be answered later and held messages are outside the checkpoint; parameters in the capability have no race                                 |
 | Renewal by checkpoint and `resume` on the same node           | refused as `WrongEpoch`; in-place renewal is P6                                                                                                               |
 | A priority mailbox                                            | needs a change to `enqueue` for an ordering handlers already have within a turn; reaction latency is U-A11                                                    |
-| Capacity or plan identity by `CellRef` or ordinal             | refs into the program drag it into checkpoints (V12) and change on `resume`; ordinals shift when behaviors are mounted                                        |
+| Capacity or plan identity by `Cell` or ordinal                | refs into the program drag it into checkpoints (V12) and change on `resume`; ordinals shift when behaviors are mounted                                        |
 | Sharing values by reference                                   | a second binding of a cell evicts the first; identities are names, values are copied (V11)                                                                    |
 | Arbitrary host filesystem writes (`no write_file`) (P26)      | violates Nelsonian persistence invariant (V9); primedia lives on permascroll, structure in Merkle spools, persistence exclusively via `std:zigzag:promote`    |
 | 0-based indexing for collections (P31)                        | violates 1-based domain $[1, N]$ shared across VQL, VPL, VProlog, and Vicon; out-of-range yields `#Fail`, 0 statically rejected via `E101`                    |
@@ -3396,7 +3396,7 @@ ______________________________________________________________________
 | Backtracking `#Choice`/`#Fail` for pattern matching (P30)     | pattern match failure must not corrupt the VM choice stack or undo preceding deterministic computations; lowered to deterministic decision trees              |
 | Cross-statement backtracking of side effects in plans (P36)   | commits at statement boundaries are final; intra-turn rollback is strictly isolated to the failing arm using `m_arm` and `cp_arm`                             |
 | Flat C++ `std::unordered_map` side tables for maps (P37)      | violates Nelsonian spatial transparency; maps must be represented as quotable ZigZag cell topologies over orthogonal dimensions `(d.left, d.right)`           |
-| Cross-arena ephemeral `CellRef` transmission (P28)            | breaks Spool-Mesh share-nothing actor isolation; actors exchange sealed `MicroVersion` literals, never raw vector pointers                                    |
+| Cross-arena ephemeral `Cell` transmission (P28)               | breaks Spool-Mesh share-nothing actor isolation; actors exchange sealed `MicroVersion` literals, never raw vector pointers                                    |
 | Sentinel integer or string values in surface APIs (P27, P32)  | sentinels leak invalid data across boundaries; APIs use nominal `Opt<T>` (`Some(v)` / `none`) and typed `Result<T, E>`                                        |
 | vicon's `Bind` for assignment and calls                       | it prepends to the cursor's scope and is never unbound, so scope grows for the agent's life and nested calls see the wrong continuation                       |
 | A call convention of `#Jump` beside `#Call`                   | two stack protocols on `+d.stack` would corrupt each other; `#Call`/`#Return` already push and pop frames and unwind on backtrack                             |
