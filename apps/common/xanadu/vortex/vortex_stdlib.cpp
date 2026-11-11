@@ -2329,21 +2329,23 @@ std::expected<VortexStdLib *, std::string> VortexStdLib::rebindInstance() {
     std::vector<CellRef> enumeration;
     std::unordered_set<CellRef> seen;
     for (const CellRef member : rankAfter(arena, opsHead, core_.dims().step)) {
-      const auto position = arena.asInt64(member);
-      if (!position || *position <= 0 ||
-          static_cast<std::uint64_t>(*position) >
-              std::numeric_limits<CellRef>::max()) {
+      // A manifest member is a positional reference. Across a P16
+      // checkpoint the window's re-kind leaves marked members
+      // OpHandle-kind in the fold — the same encoding genesis's
+      // ref-record arm resolves — so the read is polymorphic: Int64
+      // names the position, OpHandle names the handle's target.
+      // relocationTarget performs that decode and refuses a referent the
+      // arena does not contain.
+      const auto opCell = xanadu::relocationTarget(arena, member);
+      if (!opCell) {
         return fail("ops member does not encode a cell reference");
       }
-      const CellRef opCell = static_cast<CellRef>(*position);
-      if (!arena.contains(opCell))
-        return fail("ops member names a missing opcode cell");
-      const auto kindBits = arena.asInt64(opCell);
+      const auto kindBits = arena.asInt64(*opCell);
       if (!kindBits || !isRegistrableOpcode(*kindBits) ||
-          !seen.insert(opCell).second) {
+          !seen.insert(*opCell).second) {
         return fail("ops member names a missing, invalid, or repeated opcode");
       }
-      enumeration.push_back(opCell);
+      enumeration.push_back(*opCell);
     }
     const auto recordedCount = arena.asInt64(fields.at("imageOpcodeCount"));
     const auto recordedCells = arena.asInt64(fields.at("imageOpcodeCellCount"));
@@ -2401,16 +2403,13 @@ std::expected<VortexStdLib *, std::string> VortexStdLib::rebindInstance() {
           [&](const CellRef head,
               std::vector<CellRef> &refs) -> std::expected<void, std::string> {
         for (const CellRef member : rankAfter(arena, head, core_.dims().step)) {
-          const auto position = arena.asInt64(member);
-          if (!position || *position <= 0 ||
-              static_cast<std::uint64_t>(*position) >
-                  std::numeric_limits<CellRef>::max()) {
+          // Same positional-reference decode as the ops enumeration: a
+          // P16 checkpoint can leave the member OpHandle-kind in the
+          // fold, so Int64 and OpHandle spellings both resolve.
+          const auto ref = xanadu::relocationTarget(arena, member);
+          if (!ref)
             return std::unexpected("signature member is not a cell reference");
-          }
-          const CellRef ref = static_cast<CellRef>(*position);
-          if (!arena.contains(ref))
-            return std::unexpected("signature member target is missing");
-          refs.push_back(ref);
+          refs.push_back(*ref);
         }
         return {};
       };
