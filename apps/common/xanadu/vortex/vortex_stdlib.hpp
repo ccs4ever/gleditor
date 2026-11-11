@@ -35,10 +35,10 @@
 #include <utility>
 #include <vector>
 
-#include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vortex/stdlib_image_format.hpp"
-#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/microversion.hpp"
+#include "common/xanadu/vortex/stdlib_image_format.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
@@ -368,10 +368,19 @@ public:
 
   // -- Module 13: std:map -----------------------------------------------------
   CellRef createMap();
-  bool mapSet(CellRef mapRoot, const CellValue &key, const CellValue &val);
-  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val);
-  void mapSet(CellRef mapRoot, const char *key, const CellValue &val) {
-    mapSet(mapRoot, std::string_view(key), val);
+  /// P39 marks (Track 4C): bit0 declares the key payload a cell reference,
+  /// bit1 the value payload — the stored entry cell is then a relocation-
+  /// marked `refCell` so promotion/publishing keeps the referent. Scalar
+  /// payloads are unaffected; marks defaults to 0 for the C++ call sites.
+  bool mapSet(CellRef mapRoot, const CellValue &key, const CellValue &val,
+              std::int64_t marks = 0);
+  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val,
+              std::int64_t marks = 0) {
+    mapSet(mapRoot, CellValue(std::string(key)), val, marks);
+  }
+  void mapSet(CellRef mapRoot, const char *key, const CellValue &val,
+              std::int64_t marks = 0) {
+    mapSet(mapRoot, std::string_view(key), val, marks);
   }
   [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
                                                 const CellValue &key) const;
@@ -548,9 +557,8 @@ public:
   bool exportModuleToStore(std::string_view modulePath,
                            xanadu::Store &destStore) const;
   [[nodiscard]] std::expected<xanadu::MicroversionId, std::string>
-  exportImageToStore(
-      xanadu::Store &destStore,
-      std::int64_t contentVersion = kStdlibContentVersion) const;
+  exportImageToStore(xanadu::Store &destStore,
+                     std::int64_t contentVersion = kStdlibContentVersion) const;
   bool exportStandardLibraryToStore(xanadu::Store &destStore) const;
   std::optional<CellRef> importModuleFromStore(const xanadu::Store &srcStore);
 

@@ -285,6 +285,13 @@ public:
   [[nodiscard]] std::optional<bool> isTruthy(CellRef cell) const;
   [[nodiscard]] static bool evaluateTruthiness(const CellValue &val);
 
+  /// Track 4C's `Opt` empty arm: a single lazily-minted cell whose ref is
+  /// the `none` payload every `#`-host op returning "no value" and every
+  /// `none` literal share. `?`/`??`/`is_some` compare the rendered int64
+  /// against this ref, so the identity must be stable for the context —
+  /// it is per-arena, matching the in-process compile/run lifetime.
+  [[nodiscard]] CellRef noneCell();
+
   [[nodiscard]] std::function<CellRef()> cloneGenerator(CellRef source);
 
   // -- Dual-Wing Calling Convention -------------------------------------------
@@ -343,6 +350,8 @@ private:
   ArenaManifold &arena_;
   CellRef home_{noCell};
   SystemDimensions dims_{};
+  /// Lazily-minted `none` cell for `noneCell()` — see the accessor's note.
+  std::optional<CellRef> noneCell_;
   /// P15's per-owner predicates (spec §6.5/M10), consulted on the resolved
   /// clone master inside writeValue.
   std::unordered_map<const void *, std::function<bool(CellRef)>> writeGuards_;

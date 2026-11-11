@@ -274,6 +274,17 @@ public:
   VortexVM *
   setCutCallback(std::function<void(std::string_view deweyPrefix)> cb);
 
+  /// Track 4C/4E host-op interception: a `#`-labelled Nop is a stdlib
+  /// host function descriptor, not an inert marker. When a handler is
+  /// registered the step loop forwards the op cell and its rendered
+  /// inputs to it and writes the returned values onto the output wing —
+  /// the same contract `VortexStdLib::call(CellRef, args)` already
+  /// honours for module-resident ops. Without a handler the cell stays
+  /// a Nop (pre-interception behaviour).
+  using HostOpHandler = std::function<std::vector<CellValue>(
+      CellRef opcode, const std::vector<CellValue> &inputs)>;
+  VortexVM *setHostOpHandler(HostOpHandler handler);
+
   // -- Execution Lifecycle ----------------------------------------------------
   ExecutionResult step(CellRef cursor);
   ExecutionResult run(CellRef cursor, std::size_t maxCycles = 100000,
@@ -314,6 +325,7 @@ private:
   std::size_t oracleCursor_{0};
   std::uint64_t totalCycles_{0};
   std::function<void(std::string_view deweyPrefix)> cutCallback_;
+  HostOpHandler hostOp_;
 };
 
 } // namespace zigzag::vortex

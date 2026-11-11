@@ -317,7 +317,16 @@ struct Lowerer {
     if (callee.kind == ExprKind::Identifier) {
       if (isMetaVerb(callee.text)) return callee.text;
     } else if (callee.kind == ExprKind::Field && !callee.children.empty()) {
-      if (isMetaVerb(callee.text)) return callee.text;
+      // A module-qualified callee (`std:zigzag.make_cell`,
+      // `std:hypertime.lca`, `std:map.get`) is a stdlib module call, not
+      // a meta verb — the bare field name colliding with a meta verb
+      // (`make_cell`, `program`, `head_of`, …) must not misclassify it.
+      // Only an unqualified or non-module-qualified field reaches the
+      // meta-verb table.
+      const auto &base           = *callee.children.front();
+      const bool moduleQualified = base.kind == ExprKind::Identifier &&
+                                   base.text.find(':') != std::string::npos;
+      if (!moduleQualified && isMetaVerb(callee.text)) return callee.text;
     }
     return std::nullopt;
   }

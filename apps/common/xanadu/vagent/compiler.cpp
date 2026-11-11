@@ -39,6 +39,17 @@ enum class Scalar : std::uint8_t {
   Unit,
   Cell,
   CellList,
+  // Track 4C/4E's richer value kinds. They are not arithmetic operands —
+  // each maps to a `Type` on the resultTypes_ channel and lowers through
+  // the module host-call form or a materialized graph shape, never through
+  // the scalar opcode arms.
+  Opt,
+  Map,
+  Tuple,
+  List,
+  MicroVersion,
+  Range,
+  Any,
   Bottom
 };
 
@@ -46,13 +57,24 @@ std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "List" && type.arguments.size() == 1 &&
       type.arguments.front() == Type{"Cell", {}})
     return Scalar::CellList;
-  if (!type.arguments.empty()) return std::nullopt;
+  if (!type.arguments.empty()) {
+    // Parameterized rich types carry their arguments on resultTypes_;
+    // the Scalar arm only needs the constructor to route emission.
+    if (type.name == "Opt" && type.arguments.size() == 1) return Scalar::Opt;
+    if (type.name == "Map" && type.arguments.size() == 2) return Scalar::Map;
+    if (type.name == "Tuple") return Scalar::Tuple;
+    if (type.name == "List" && type.arguments.size() == 1) return Scalar::List;
+    return std::nullopt;
+  }
   if (type.name == "Int") return Scalar::Int;
   if (type.name == "Float") return Scalar::Float;
   if (type.name == "Str") return Scalar::Str;
   if (type.name == "Bool") return Scalar::Bool;
   if (type.name == "()") return Scalar::Unit;
   if (type.name == "Cell") return Scalar::Cell;
+  if (type.name == "MicroVersion") return Scalar::MicroVersion;
+  if (type.name == "<range>") return Scalar::Range;
+  if (type.name == "any" || type.name == "<any>") return Scalar::Any;
   return std::nullopt;
 }
 
@@ -72,6 +94,20 @@ std::optional<Type> resultType(Scalar type) {
     return Type{"Cell", {}};
   case Scalar::CellList:
     return Type{"List", {Type{"Cell", {}}}};
+  case Scalar::Opt:
+    return Type{"Opt", {Type{"any", {}}}};
+  case Scalar::Map:
+    return Type{"Map", {Type{"any", {}}, Type{"any", {}}}};
+  case Scalar::Tuple:
+    return Type{"Tuple", {}};
+  case Scalar::List:
+    return Type{"List", {Type{"any", {}}}};
+  case Scalar::MicroVersion:
+    return Type{"MicroVersion", {}};
+  case Scalar::Range:
+    return Type{"<range>", {}};
+  case Scalar::Any:
+    return Type{"any", {}};
   case Scalar::Bottom:
     return std::nullopt;
   }
@@ -278,6 +314,155 @@ private:
     return kBuiltins.contains(name);
   }
 
+  // Track 4C/4E's module-call table: a `std:<module>.<export>` callee
+  // lowers to the `#`-dispatch Nop VortexStdLib::call services. `label`
+  // is the op text; `result` the semantic Type the callsite reports;
+  // `arity` the fixed argument count (-1 = variadic, refused for now).
+  struct ModuleCall {
+    std::string_view label;
+    Type result;
+    int arity;
+  };
+  static const ModuleCall *moduleCall(std::string_view module,
+                                      std::string_view symbol) {
+    static const std::unordered_map<std::string, ModuleCall> kCalls{
+        // std:map — the P37/P39 tree map. get→Opt<V>, set mutates and
+        // returns the root, has/keys/len are the read probes.
+        {"std:map/create",
+         {"#MAP_CREATE", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 0}},
+        {"std:map/get", {"#MAP_GET", Type{"Opt", {Type{"any", {}}}}, 2}},
+        {"std:map/set",
+         {"#MAP_SET", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 3}},
+        {"std:map/has", {"#MAP_HAS", Type{"Bool", {}}, 2}},
+        {"std:map/keys", {"#MAP_KEYS", Type{"List", {Type{"any", {}}}}, 1}},
+        {"std:map/len", {"#MAP_LEN", Type{"Int", {}}, 1}},
+        // std:zigzag — the cell-space primitives.
+        {"std:zigzag/make_cell", {"#ZZ_MAKE_CELL", Type{"Cell", {}}, 1}},
+        {"std:zigzag/text_of", {"#ZZ_TEXT_OF", Type{"Str", {}}, 1}},
+        {"std:zigzag/set_text", {"#ZZ_SET_TEXT", Type{"()", {}}, 2}},
+        {"std:zigzag/set_value", {"#ZZ_SET_VALUE", Type{"()", {}}, 2}},
+        {"std:zigzag/resolve_dim", {"#ZZ_RESOLVE_DIM", Type{"Cell", {}}, 1}},
+        {"std:zigzag/promote", {"#ZZ_PROMOTE", Type{"Cell", {}}, 1}},
+        {"std:zigzag/step", {"#ZZ_STEP", Type{"Cell", {}}, 2}},
+        {"std:zigzag/insert", {"#ZZ_INSERT", Type{"Cell", {}}, 3}},
+        {"std:zigzag/unlink", {"#ZZ_UNLINK", Type{"Bool", {}}, 3}},
+        {"std:zigzag/link", {"#ZZ_LINK", Type{"Bool", {}}, 3}},
+        {"std:zigzag/delete", {"#ZZ_DELETE", Type{"Bool", {}}, 1}},
+        {"std:zigzag/clone_chain", {"#ZZ_CLONE_CHAIN", Type{"Cell", {}}, 1}},
+        {"std:zigzag/duplicate", {"#ZZ_DUPLICATE", Type{"Cell", {}}, 1}},
+        // std:hypertime — the MicroVersion algebra (Track 4E).
+        {"std:hypertime/lca", {"#HYPER_LCA", Type{"MicroVersion", {}}, 2}},
+        {"std:hypertime/path",
+         {"#HYPER_PATH", Type{"List", {Type{"MicroVersion", {}}}}, 2}},
+        {"std:hypertime/is_ancestor_of",
+         {"#HYPER_IS_ANCESTOR_OF", Type{"Bool", {}}, 2}},
+        {"std:hypertime/depth", {"#HYPER_DEPTH", Type{"Int", {}}, 1}},
+        {"std:hypertime/jump_ancestor",
+         {"#HYPER_JUMP_ANCESTOR", Type{"Opt", {Type{"MicroVersion", {}}}}, 2}},
+        {"std:hypertime/parent",
+         {"#HYPER_PARENT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"std:hypertime/next",
+         {"#HYPER_NEXT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"std:hypertime/children",
+         {"#HYPER_CHILDREN", Type{"List", {Type{"MicroVersion", {}}}}, 1}},
+        {"std:hypertime/branch",
+         {"#HYPER_BRANCH", Type{"MicroVersion", {}}, 3}},
+        {"std:hypertime/branch_letters",
+         {"#HYPER_BRANCH_LETTERS", Type{"Str", {}}, 1}},
+        {"std:hypertime/latest",
+         {"#HYPER_LATEST", Type{"MicroVersion", {}}, 1}},
+        {"std:hypertime/head", {"#HYPER_HEAD", Type{"MicroVersion", {}}, 1}},
+        {"std:hypertime/heads",
+         {"#HYPER_HEADS", Type{"List", {Type{"MicroVersion", {}}}}, 0}},
+        {"std:hypertime/repoint_head",
+         {"#HYPER_REPOINT_HEAD", Type{"()", {}}, 2}},
+        {"std:hypertime/to_str", {"#HYPER_TO_STR", Type{"Str", {}}, 1}},
+        {"std:hypertime/parse", {"#HYPER_PARSE", Type{"MicroVersion", {}}, 1}},
+    };
+    const auto key = std::string(module) + "/" + std::string(symbol);
+    const auto it  = kCalls.find(key);
+    return it != kCalls.end() ? &it->second : nullptr;
+  }
+  // A `std:<module>.<export>` callee is a Field whose base is a
+  // module-qualified Identifier (text contains ':'). Returns the split
+  // when the callee has that shape.
+  static bool moduleCallee(const Expr &callee, std::string &module,
+                           std::string &symbol) {
+    if (callee.kind != ExprKind::Field || callee.children.empty()) return false;
+    const auto &base = *callee.children.front();
+    if (base.kind != ExprKind::Identifier ||
+        base.text.find(':') == std::string::npos)
+      return false;
+    module = base.text;
+    symbol = callee.text;
+    return true;
+  }
+  // The import form brings exports in unqualified — `import std:map
+  // (has, keys)` then `has(m, k)`. A bare Identifier callee naming a
+  // stdlib export lowers to the same host-call form, checked only after
+  // builtins and member `def`s so a user definition always wins. Names
+  // that are already builtins (make_cell, head_of, …) stay builtins.
+  static const ModuleCall *bareStdlibCall(std::string_view name) {
+    static const std::unordered_map<std::string_view, ModuleCall> kBare{
+        {"get", {"#MAP_GET", Type{"Opt", {Type{"any", {}}}}, 2}},
+        {"set",
+         {"#MAP_SET", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 3}},
+        {"has", {"#MAP_HAS", Type{"Bool", {}}, 2}},
+        {"keys", {"#MAP_KEYS", Type{"List", {Type{"any", {}}}}, 1}},
+        {"len", {"#MAP_LEN", Type{"Int", {}}, 1}},
+        {"create",
+         {"#MAP_CREATE", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 0}},
+        {"text_of", {"#ZZ_TEXT_OF", Type{"Str", {}}, 1}},
+        {"set_text", {"#ZZ_SET_TEXT", Type{"()", {}}, 2}},
+        {"set_value", {"#ZZ_SET_VALUE", Type{"()", {}}, 2}},
+        {"resolve_dim", {"#ZZ_RESOLVE_DIM", Type{"Cell", {}}, 1}},
+        {"promote", {"#ZZ_PROMOTE", Type{"Cell", {}}, 1}},
+        {"lca", {"#HYPER_LCA", Type{"MicroVersion", {}}, 2}},
+        {"path", {"#HYPER_PATH", Type{"List", {Type{"MicroVersion", {}}}}, 2}},
+        {"is_ancestor_of", {"#HYPER_IS_ANCESTOR_OF", Type{"Bool", {}}, 2}},
+        {"depth", {"#HYPER_DEPTH", Type{"Int", {}}, 1}},
+        {"jump_ancestor",
+         {"#HYPER_JUMP_ANCESTOR", Type{"Opt", {Type{"MicroVersion", {}}}}, 2}},
+        {"parent",
+         {"#HYPER_PARENT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"next", {"#HYPER_NEXT", Type{"Opt", {Type{"MicroVersion", {}}}}, 1}},
+        {"children",
+         {"#HYPER_CHILDREN", Type{"List", {Type{"MicroVersion", {}}}}, 1}},
+        {"branch", {"#HYPER_BRANCH", Type{"MicroVersion", {}}, 3}},
+        {"branch_letters", {"#HYPER_BRANCH_LETTERS", Type{"Str", {}}, 1}},
+        {"latest", {"#HYPER_LATEST", Type{"MicroVersion", {}}, 1}},
+        {"head", {"#HYPER_HEAD", Type{"MicroVersion", {}}, 1}},
+        {"heads",
+         {"#HYPER_HEADS", Type{"List", {Type{"MicroVersion", {}}}}, 0}},
+        {"repoint_head", {"#HYPER_REPOINT_HEAD", Type{"()", {}}, 2}},
+        {"to_str", {"#HYPER_TO_STR", Type{"Str", {}}, 1}},
+        {"parse", {"#HYPER_PARSE", Type{"MicroVersion", {}}, 1}},
+    };
+    const auto it = kBare.find(name);
+    return it != kBare.end() ? &it->second : nullptr;
+  }
+  // `m.get(k)` / `m.set(k,v)` / `m.has(k)` / `m.keys()` / `m.len()` — a
+  // Field callee on a *value* (not a module path) naming a map method.
+  // `userArity` counts the method's own arguments (the receiver `m` is
+  // prepended as the host call's first operand).
+  struct MapMethod {
+    std::string_view label;
+    Type result;
+    int userArity;
+  };
+  static const MapMethod *mapMethod(std::string_view method) {
+    static const std::unordered_map<std::string_view, MapMethod> kMethods{
+        {"get", {"#MAP_GET", Type{"Opt", {Type{"any", {}}}}, 1}},
+        {"set",
+         {"#MAP_SET", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 2}},
+        {"has", {"#MAP_HAS", Type{"Bool", {}}, 1}},
+        {"keys", {"#MAP_KEYS", Type{"List", {Type{"any", {}}}}, 0}},
+        {"len", {"#MAP_LEN", Type{"Int", {}}, 0}},
+    };
+    const auto it = kMethods.find(method);
+    return it != kMethods.end() ? &it->second : nullptr;
+  }
+
   static std::uint64_t magnitude(const Expr &expression) {
     auto spelling = expression.text;
     std::erase(spelling, '_');
@@ -384,6 +569,13 @@ private:
           // A list head carries no value contract; the rank under +d.grab
           // is what the type describes.
           *type == Scalar::CellList ||
+          // Track 4C/4E's rich values are graph structures — a map root,
+          // an Opt term, a tuple/list rank, a MicroVersion descriptor —
+          // not scalar payloads, so they carry no render contract here.
+          *type == Scalar::Map || *type == Scalar::Opt ||
+          *type == Scalar::Tuple || *type == Scalar::List ||
+          *type == Scalar::MicroVersion || *type == Scalar::Range ||
+          *type == Scalar::Any ||
           // A Cell binding is a ref-box: the int content must name a live
           // cell.
           (*type == Scalar::Cell &&
@@ -526,9 +718,29 @@ private:
       } else if (expression.text == "not") {
         conditionValue(operand, value);
         type = Scalar::Unit;
+      } else if (expression.text == "?" || expression.text == "!") {
+        // Postfix unwrap: `opt?` soft-unwraps (#Fail on none), `opt!`
+        // hard-unwraps (fault on none). Both yield the Opt's inner type;
+        // the parser reaches here only for the postfix forms ('!' as a
+        // prefix is goal-directed negation handled elsewhere, '?' as a
+        // binary is the scan/search operator).
+        if (value != Scalar::Opt && value != Scalar::Bottom)
+          refuse(expression, DiagnosticCode::TypeMismatch,
+                 "unwrap '?'/'!' requires an Opt operand");
+        if (const auto found = resultTypes_.find(&operand);
+            found != resultTypes_.end() && found->second.name == "Opt" &&
+            found->second.arguments.size() == 1)
+          resultTypes_[&expression] = found->second.arguments.front();
+        else if (const auto rt = resultType(value))
+          resultTypes_[&expression] = *rt;
+        type =
+            value == Scalar::Bottom
+                ? Scalar::Bottom
+                : scalarType(resultTypes_[&expression]).value_or(Scalar::Any);
       } else {
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "scalar lowering supports only unary '-' and 'not'");
+               "scalar lowering supports only unary '-', 'not', '?' and "
+               " '!'");
       }
       break;
     }
@@ -541,15 +753,35 @@ private:
       if (assignment && pure)
         refuse(expression, DiagnosticCode::InvalidPosition,
                "conditions cannot contain assignments");
-      if (assignment && left.kind != ExprKind::Identifier)
+      if (assignment && left.kind != ExprKind::Identifier &&
+          left.kind != ExprKind::Index)
         refuse(left, DiagnosticCode::InvalidDeclaration,
-               "scalar assignment requires an identifier binding");
+               "scalar assignment requires an identifier binding or a "
+               "map subscript");
       if (op == ":=" && !bounded)
         refuse(expression, DiagnosticCode::InvalidPosition,
                "':=' requires a bounded statement position");
       const auto leftType  = preflight(left, false, depth + 1, pure);
       const auto rightType = preflight(right, false, depth + 1, pure);
       if (assignment) {
+        if (left.kind == ExprKind::Index) {
+          // `map[k] := v` — the Index's own preflight typed it Opt<V>
+          // (a read); the write lowers to #MAP_SET with the marks
+          // operand. The base child's Scalar proves it's a map, not a
+          // list-of-Opt positional write.
+          const auto baseT = left.children.size() >= 1 && left.children[0]
+                                 ? types_.at(left.children[0].get())
+                                 : Scalar::Bottom;
+          const auto baseR = resultTypes_.find(left.children[0].get());
+          const bool isMap =
+              baseT == Scalar::Map ||
+              (baseR != resultTypes_.end() && baseR->second.name == "Map");
+          if (!isMap)
+            refuse(left, DiagnosticCode::TypeMismatch,
+                   "subscript assignment requires a map");
+          type = Scalar::Unit;
+          break;
+        }
         requireSame(expression, leftType, rightType);
         // Only a cells literal can write a list head under the binding; a
         // generic CellList value would copy content and drop the rank.
@@ -1124,11 +1356,38 @@ private:
           if (const auto it = fragments_->methods->find(callee.text);
               it != fragments_->methods->end())
             target = &it->second;
-        if (!target)
+        if (!target) {
+          // Not a member `def` — an imported stdlib export called
+          // unqualified (`import std:map (has)` then `has(m, k)`). The
+          // bare-name table lowers it to the same `#` host-call form;
+          // member defs and builtins always win, so a user `def get`
+          // shadows the import.
+          if (const auto *call = bareStdlibCall(callee.text)) {
+            if (pure)
+              refuse(expression, DiagnosticCode::InvalidPosition,
+                     "'" + std::string(callee.text) +
+                         "' is a host op — it cannot appear in a "
+                         "condition");
+            const auto argc = expression.children.size() - 1;
+            if (call->arity >= 0 &&
+                argc != static_cast<std::size_t>(call->arity))
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'" + std::string(callee.text) + "' takes " +
+                         std::to_string(call->arity) + " argument(s)");
+            for (std::size_t i = 1; i < expression.children.size(); ++i)
+              preflight(*expression.children[i], false, depth + 1, pure);
+            resultTypes_[&expression] = call->result;
+            if (const auto scalar = scalarType(call->result))
+              type = *scalar;
+            else
+              type = Scalar::Any;
+            break;
+          }
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "scalar lowering resolves calls only against member "
-                 "`def`s — '" +
+                 "`def`s and stdlib imports — '" +
                      std::string(callee.text) + "'");
+        }
         if (pure)
           refuse(expression, DiagnosticCode::InvalidPosition,
                  "'" + std::string(callee.text) +
@@ -1152,10 +1411,73 @@ private:
         }
         break;
       }
+      // Track 4C/4E's module calls — `std:map.get`, `std:zigzag.*`,
+      // `std:hypertime.*`. The callee is a Field on a module-qualified
+      // base; the table names the `#`-dispatch label and result Type.
+      {
+        std::string module, symbol;
+        if (moduleCallee(callee, module, symbol)) {
+          const auto *call = moduleCall(module, symbol);
+          if (!call)
+            refuse(expression, DiagnosticCode::InvalidDeclaration,
+                   "unknown " + module + " export '" + symbol + "'");
+          if (pure)
+            refuse(expression, DiagnosticCode::InvalidPosition,
+                   module + "." + symbol +
+                       "() is a host op — it cannot appear in a "
+                       "condition");
+          const auto argc = expression.children.size() - 1;
+          if (call->arity >= 0 && argc != static_cast<std::size_t>(call->arity))
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   module + "." + symbol + " takes " +
+                       std::to_string(call->arity) + " argument(s)");
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            preflight(*expression.children[i], false, depth + 1, pure);
+          resultTypes_[&expression] = call->result;
+          if (const auto scalar = scalarType(call->result))
+            type = *scalar;
+          else
+            type = Scalar::Any;
+          break;
+        }
+      }
+      // `m.get(k)` / `m.set(k,v)` / `m.has(k)` / `m.keys()` / `m.len()` —
+      // a Field callee on a map *value* (unlike moduleCallee's `std:*`
+      // base). The receiver is the host call's first operand.
+      if (callee.kind == ExprKind::Field && !callee.children.empty() &&
+          mapMethod(callee.text)) {
+        const auto *method      = mapMethod(callee.text);
+        const auto &receiver    = *callee.children.front();
+        const auto receiverType = preflight(receiver, false, depth + 1, pure);
+        const auto receiverRich = resultTypes_.find(&receiver);
+        const bool isMap        = receiverType == Scalar::Map ||
+                                  (receiverRich != resultTypes_.end() &&
+                                   receiverRich->second.name == "Map");
+        if (isMap) {
+          if (pure)
+            refuse(expression, DiagnosticCode::InvalidPosition,
+                   "map method '" + std::string(callee.text) +
+                       "' is a host op — it cannot appear in a "
+                       "condition");
+          const auto argc = expression.children.size() - 1;
+          if (argc != static_cast<std::size_t>(method->userArity))
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   "map." + std::string(callee.text) + " takes " +
+                       std::to_string(method->userArity) + " argument(s)");
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            preflight(*expression.children[i], false, depth + 1, pure);
+          resultTypes_[&expression] = method->result;
+          if (const auto scalar = scalarType(method->result))
+            type = *scalar;
+          else
+            type = Scalar::Any;
+          break;
+        }
+      }
       if (callee.kind != ExprKind::Identifier || callee.text != "run")
         refuse(expression, DiagnosticCode::InvalidDeclaration,
                "scalar lowering does not yet support calls — only the "
-               "'run' special form");
+               "'run' special form, std:* module calls and map methods");
       if (pure)
         refuse(expression, DiagnosticCode::InvalidPosition,
                "'run' is opaque-impure — it cannot appear in a "
@@ -1247,6 +1569,195 @@ private:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a residual splice reached lowering; the expand stage "
              "substitutes every splice before compile");
+    case ExprKind::Index: {
+      // `base[i]` — the checker enforces 1-based indexing and types the
+      // result by the base: List<T>→T, Str→Str, Map<K,V>→Opt<V>. A
+      // literal-0 index is a static error, never a run-time fault.
+      arity(2);
+      const auto &base  = *expression.children[0];
+      const auto &index = *expression.children[1];
+      if (index.kind == ExprKind::Integer && magnitude(index) == 0)
+        refuse(index, DiagnosticCode::InvalidPosition,
+               "Index 0 is invalid in 1-based indexing; indices start at 1");
+      const auto baseType  = preflight(base, false, depth + 1, pure);
+      const auto indexType = preflight(index, false, depth + 1, pure);
+      const auto baseRich  = resultTypes_.find(&base);
+      const Type baseTypeName =
+          baseRich != resultTypes_.end() ? baseRich->second : Type{};
+      const auto elemOf = [&](const Type &container) -> Type {
+        return !container.arguments.empty() ? container.arguments.front()
+                                            : Type{"any", {}};
+      };
+      if (baseTypeName.name == "Map" && baseTypeName.arguments.size() == 2) {
+        if (indexType != Scalar::Bottom &&
+            scalarType(baseTypeName.arguments[0]) &&
+            scalarType(baseTypeName.arguments[0]) != indexType &&
+            scalarType(baseTypeName.arguments[0]) != Scalar::Any)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "map index key type does not match the declared key type");
+        resultTypes_[&expression] = Type{"Opt", {baseTypeName.arguments[1]}};
+        type                      = Scalar::Opt;
+      } else if (baseType == Scalar::CellList || baseType == Scalar::List) {
+        if (indexType != Scalar::Int && indexType != Scalar::Bottom)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "list index requires an Int");
+        resultTypes_[&expression] = elemOf(baseTypeName);
+        type = baseType == Scalar::CellList ? Scalar::Cell : Scalar::List;
+        if (const auto st = scalarType(resultTypes_[&expression]); st)
+          type = *st;
+        else
+          type = Scalar::Any;
+      } else if (baseType == Scalar::Str) {
+        if (indexType != Scalar::Int && indexType != Scalar::Bottom)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "string index requires an Int");
+        resultTypes_[&expression] = Type{"Str", {}};
+        type                      = Scalar::Str;
+      } else if (baseType == Scalar::Map) {
+        resultTypes_[&expression] = Type{"Opt", {Type{"any", {}}}};
+        type                      = Scalar::Opt;
+      } else {
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "indexing requires a list, string or map");
+      }
+      break;
+    }
+    case ExprKind::Map: {
+      // `Map{k: v, …}` — children alternate key,value. Keys are scalar or
+      // Cell; the literal lowers through std:map:set calls at emit.
+      if (expression.children.size() % 2 != 0)
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "map literal entries must be key/value pairs");
+      Type keyType{"any", {}};
+      Type valType{"any", {}};
+      for (std::size_t i = 0; i + 1 < expression.children.size(); i += 2) {
+        const auto k =
+            preflight(*expression.children[i], false, depth + 1, pure);
+        const auto v =
+            preflight(*expression.children[i + 1], false, depth + 1, pure);
+        (void)k;
+        (void)v;
+        if (const auto kt = resultTypes_.find(expression.children[i].get());
+            kt != resultTypes_.end() && keyType.name == "any")
+          keyType = kt->second;
+        if (const auto vt = resultTypes_.find(expression.children[i + 1].get());
+            vt != resultTypes_.end() && valType.name == "any")
+          valType = vt->second;
+      }
+      resultTypes_[&expression] = Type{"Map", {keyType, valType}};
+      type                      = Scalar::Map;
+      break;
+    }
+    case ExprKind::Tuple: {
+      std::vector<Type> elements;
+      for (const auto &child : expression.children) {
+        preflight(*child, false, depth + 1, pure);
+        if (const auto found = resultTypes_.find(child.get());
+            found != resultTypes_.end())
+          elements.push_back(found->second);
+        else if (const auto rt = resultType(types_.at(child.get())))
+          elements.push_back(*rt);
+      }
+      resultTypes_[&expression] = Type{"Tuple", std::move(elements)};
+      type                      = Scalar::Tuple;
+      break;
+    }
+    case ExprKind::List: {
+      // A `[…]` literal — homogeneous element type per the checker.
+      // List<Cell> is the cells-rank shape; anything else is a
+      // materialized value list the module layer carries.
+      Type element{"any", {}};
+      Scalar elementScalar = Scalar::Bottom;
+      for (const auto &child : expression.children) {
+        const auto childType = preflight(*child, false, depth + 1, pure);
+        if (elementScalar == Scalar::Bottom)
+          elementScalar = childType;
+        else if (childType != Scalar::Bottom && childType != elementScalar)
+          refuse(*child, DiagnosticCode::TypeMismatch,
+                 "list literal elements require a common type");
+        if (element.name == "any") {
+          if (const auto found = resultTypes_.find(child.get());
+              found != resultTypes_.end())
+            element = found->second;
+          else if (const auto rt = resultType(childType))
+            element = *rt;
+        }
+      }
+      if (expression.children.empty()) element = Type{"any", {}};
+      if (elementScalar == Scalar::Cell || element.name == "Cell") {
+        type                      = Scalar::CellList;
+        resultTypes_[&expression] = Type{"List", {Type{"Cell", {}}}};
+      } else {
+        resultTypes_[&expression] = Type{"List", {element}};
+        type                      = Scalar::List;
+      }
+      break;
+    }
+    case ExprKind::None: {
+      arity(0);
+      resultTypes_[&expression] = Type{"Opt", {Type{"any", {}}}};
+      type                      = Scalar::Opt;
+      break;
+    }
+    case ExprKind::SafeNav: {
+      // `base?.field` — propagates none: the result is always Opt.
+      arity(1);
+      const auto baseType =
+          preflight(*expression.children.front(), false, depth + 1, pure);
+      Type inner = baseType == Scalar::Opt ? Type{"any", {}} : Type{};
+      if (const auto found =
+              resultTypes_.find(expression.children.front().get());
+          found != resultTypes_.end() && found->second.name == "Opt" &&
+          found->second.arguments.size() == 1)
+        inner = found->second.arguments.front();
+      (void)baseType;
+      resultTypes_[&expression] = Type{"Opt", {inner}};
+      type                      = Scalar::Opt;
+      break;
+    }
+    case ExprKind::Coalesce: {
+      // `opt ?? fallback` — the left must be Opt; the result is its inner.
+      arity(2);
+      const auto optType =
+          preflight(*expression.children[0], false, depth + 1, pure);
+      const auto fallType =
+          preflight(*expression.children[1], false, depth + 1, pure);
+      if (optType != Scalar::Opt && optType != Scalar::Bottom)
+        refuse(*expression.children[0], DiagnosticCode::TypeMismatch,
+               "null coalescing requires an Opt left operand");
+      if (const auto found = resultTypes_.find(expression.children[0].get());
+          found != resultTypes_.end() && found->second.name == "Opt" &&
+          found->second.arguments.size() == 1)
+        resultTypes_[&expression] = found->second.arguments.front();
+      else if (const auto rt = resultType(fallType))
+        resultTypes_[&expression] = *rt;
+      type = optType == Scalar::Bottom ? Scalar::Bottom : fallType;
+      break;
+    }
+    case ExprKind::MicroVersionLiteral: {
+      arity(0);
+      // The canonical "@…" text is the value's surface form; the
+      // hypertime module parses/validates it at run time.
+      if (!expression.text.starts_with('@'))
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "MicroVersion literal must be a canonical '@…' path");
+      literals_[&expression]    = expression.text;
+      resultTypes_[&expression] = Type{"MicroVersion", {}};
+      type                      = Scalar::MicroVersion;
+      break;
+    }
+    case ExprKind::Range:
+      // `a to b [by c]` — a lazy Int sequence with no materialized
+      // lowering yet; refuse rather than emit an empty rank.
+      refuse(expression, DiagnosticCode::InvalidDeclaration,
+             "range literals are not supported by the scalar lowering "
+             "iteration");
+    case ExprKind::While:
+    case ExprKind::For:
+    case ExprKind::ForBelieves:
+      refuse(expression, DiagnosticCode::InvalidDeclaration,
+             "loop constructs are not supported by the scalar lowering "
+             "iteration");
     default:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "construct is not supported by the scalar lowering iteration");
@@ -1382,6 +1893,14 @@ private:
 
   CellRef mint(OpcodeKind kind) {
     const auto op = own(vm_.mintOpcode(kind, "vagent.scalar"));
+    recLiteral(op, static_cast<std::int64_t>(kind));
+    if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
+    return op;
+  }
+  // mint() with a caller-chosen content label — the `#`-dispatch name a
+  // host-call Nop carries so VortexStdLib::call keys on it.
+  CellRef mintNamed(OpcodeKind kind, std::string_view label) {
+    const auto op = own(vm_.mintOpcode(kind, label));
     recLiteral(op, static_cast<std::int64_t>(kind));
     if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
     return op;
@@ -1560,6 +2079,54 @@ private:
     spin(op, jump(continuation));
     return op;
   }
+  // Track 4C/4E's module host-call form. `std:map`/`std:zigzag`/
+  // `std:hypertime` ops are `#`-named Nop cells dispatched host-side by
+  // VortexStdLib::call — inert inside vm.run. The lowering emits a
+  // per-callsite Nop whose text is the dispatch label, whose +d.grab
+  // input wing carries the argument cells in order, whose +d.grab NEG
+  // output wing names the result cell, and whose +d.spin continues the
+  // statement — the inputsOf/outputsOf convention VortexStdLib::call's
+  // binding path already reads. A host driver intercepts the `#` op,
+  // renders each input to a CellValue, invokes call(op, args), and
+  // writes the result into the bound output cell; until that runtime
+  // interception lands the op is a named no-op marker, never a raw
+  // opcode the VM would mis-execute.
+  CellRef hostCall(std::string_view label, const std::vector<CellRef> &args,
+                   CellRef output, CellRef continuation) {
+    // The op cell's content is the `#`-dispatch label VortexStdLib::call
+    // keys on; its int64 kind slot stays Nop so the VM treats it as a
+    // marker until the runtime's host-op interception services it.
+    const auto op = mintNamed(OpcodeKind::Nop, label);
+    for (const CellRef arg : args) bindIn(op, arg);
+    bindOut(op, output);
+    spin(op, jump(continuation));
+    return op;
+  }
+  // Emit a `#`-labelled host call over the operand expressions. Each
+  // operand lands in a temporary, evaluated left-to-right, then the
+  // Nop host op consumes them on its inputsOf wing. `#MAP_SET` gets the
+  // P39 channel bitmask appended automatically — it is compiler state,
+  // never a user operand.
+  CellRef emitHostCall(std::string_view label,
+                       const std::vector<const Expr *> &operands,
+                       CellRef output, CellRef continuation) {
+    std::vector<CellRef> argTemps(operands.size());
+    for (auto &t : argTemps) t = temporary();
+    std::vector<CellRef> args = argTemps;
+    // `#MAP_SET`'s P39 channel bitmask is compiler-computed, never a user
+    // operand — bit0 key-is-Cell, bit1 value-is-Cell off the {map,key,val}
+    // operand order every set form shares.
+    if (label == "#MAP_SET" && operands.size() >= 3) {
+      const auto kScalar = types_.at(operands[1]);
+      const auto vScalar = types_.at(operands[2]);
+      args.push_back(scalar(std::int64_t{(kScalar == Scalar::Cell ? 1 : 0) |
+                                         (vScalar == Scalar::Cell ? 2 : 0)}));
+    }
+    CellRef entry = hostCall(label, args, output, continuation);
+    for (std::size_t i = argTemps.size(); i-- > 0;)
+      entry = emit(*operands[i], argTemps[i], entry);
+    return entry;
+  }
   CellRef literal(const CellValue &value) {
     return std::visit(
         [&](const auto &item) -> CellRef {
@@ -1682,6 +2249,17 @@ private:
         spin(op, jump(continuation));
         return emit(*expression.children.front(), input, op);
       }
+      if (expression.text == "?" || expression.text == "!") {
+        // Postfix unwrap: `opt?` soft (#Fail on none), `opt!` hard
+        // (fault on none). The opt module's unwrap op yields the Some
+        // payload or fails; both produce the Opt's inner type.
+        const auto inner = temporary();
+        const auto label =
+            expression.text == "?" ? "#OPT_UNWRAP_SOFT" : "#OPT_UNWRAP_HARD";
+        return emit(
+            *expression.children.front(), input,
+            hostCall(label, {input}, inner, copy(output, inner, continuation)));
+      }
       const auto depth     = scalar(std::int64_t{0});
       const auto readDepth = mint(OpcodeKind::ChoiceDepth);
       bindOut(readDepth, depth);
@@ -1753,6 +2331,28 @@ private:
           spin(set, jump(gate(wrote, copy(output, cells_->unit, continuation),
                               cells_->fail)));
           return emit(right, rightValue, set);
+        }
+        if (left.kind == ExprKind::Index) {
+          // `map[k] := v` — #MAP_SET mutates the tree in place and
+          // returns the root; the statement discards it (Unit). The
+          // marks operand is the P39 channel bitmask over the emitted
+          // operand Scalars: bit0 key-is-Cell, bit1 value-is-Cell.
+          const auto &mapExpr = *left.children[0];
+          const auto &keyExpr = *left.children[1];
+          const auto mapCell  = temporary();
+          const auto keyCell  = temporary();
+          const auto valCell  = temporary();
+          const auto kScalar  = types_.at(&keyExpr);
+          const auto vScalar  = types_.at(&right);
+          const auto marksCell =
+              scalar(std::int64_t{(kScalar == Scalar::Cell ? 1 : 0) |
+                                  (vScalar == Scalar::Cell ? 2 : 0)});
+          const auto setResult = temporary();
+          const auto setOp =
+              hostCall("#MAP_SET", {mapCell, keyCell, valCell, marksCell},
+                       setResult, copy(output, cells_->unit, continuation));
+          return emit(mapExpr, mapCell,
+                      emit(keyExpr, keyCell, emit(right, valCell, setOp)));
         }
         // A cells path materializes its rank under the bound head itself, so
         // assigning one runs it with the binding cell as the head instead of
@@ -1911,11 +2511,75 @@ private:
       if (callee.kind == ExprKind::Identifier) {
         if (isBuiltinCall(callee.text))
           return emitBuiltinCall(expression, output, continuation);
-        if (callee.text != "run")
+        if (callee.text == "run")
+          return emitRun(expression, output, continuation);
+        // Member `def` wins over an imported stdlib export of the same
+        // name; a bare stdlib name lowers to the `#` host-call form.
+        if (fragments_ && fragments_->methods &&
+            fragments_->methods->contains(callee.text))
           return emitMemberCall(expression, output, continuation);
+        if (const auto *call = bareStdlibCall(callee.text)) {
+          std::vector<const Expr *> operands;
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            operands.push_back(expression.children[i].get());
+          return emitHostCall(call->label, operands, output, continuation);
+        }
+        return emitRun(expression, output, continuation);
+      }
+      // Field callees: `std:<module>.<export>` module calls and
+      // `m.<method>` map methods both lower to the host-call form.
+      {
+        std::string module, symbol;
+        if (moduleCallee(callee, module, symbol)) {
+          const auto *call = moduleCall(module, symbol);
+          if (!call)
+            refuse(expression, DiagnosticCode::InvalidDeclaration,
+                   "unknown " + module + " export '" + symbol + "'");
+          std::vector<const Expr *> operands;
+          for (std::size_t i = 1; i < expression.children.size(); ++i)
+            operands.push_back(expression.children[i].get());
+          return emitHostCall(call->label, operands, output, continuation);
+        }
+        if (!callee.children.empty() && mapMethod(callee.text)) {
+          const auto *method      = mapMethod(callee.text);
+          const auto &receiver    = *callee.children.front();
+          const auto receiverType = types_.at(&receiver);
+          const auto receiverRich = resultTypes_.find(&receiver);
+          const bool isMap        = receiverType == Scalar::Map ||
+                                    (receiverRich != resultTypes_.end() &&
+                                     receiverRich->second.name == "Map");
+          if (isMap) {
+            std::vector<const Expr *> operands{&receiver};
+            for (std::size_t i = 1; i < expression.children.size(); ++i)
+              operands.push_back(expression.children[i].get());
+            return emitHostCall(method->label, operands, output, continuation);
+          }
+        }
       }
       return emitRun(expression, output, continuation);
     }
+    case ExprKind::MicroVersionLiteral:
+      // literals_ already holds the canonical "@…" text — the value's
+      // surface form the hypertime module parses at run time.
+      return copy(output, literalCell(literals_.at(&expression)), continuation);
+    case ExprKind::None:
+      // `none` — the nullary Opt term. A cell named "none" with no
+      // +d.step children is the canonical empty-Option shape.
+      return copy(output, optNoneCell(), continuation);
+    case ExprKind::Index:
+      return emitIndex(expression, output, continuation);
+    case ExprKind::Map:
+      return emitMapLiteral(expression, output, continuation);
+    case ExprKind::Tuple:
+    case ExprKind::List:
+      return emitSequence(expression, output, continuation);
+    case ExprKind::SafeNav:
+    case ExprKind::Coalesce:
+      // Opt-consuming constructs — the none/Some term inspection needs
+      // the opt module's host ops; emit the host-call form so the
+      // runtime's #OPT_* interception (or a graph-bodied opt.vagent)
+      // services it. Until then the named op keeps the refusal honest.
+      return emitOptOp(expression, output, continuation);
     case ExprKind::Splice:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a residual splice reached lowering; the expand stage "
@@ -2603,6 +3267,154 @@ private:
     return jump(cells_->fail);
   }
 
+  // The canonical `none` Opt payload — the same `int64(noneCell())` ref
+  // the runtime's `#`-host empty arm and `#OPT_*` ops compare against.
+  // Cached per emitter so every `none` literal shares the one cell.
+  CellRef optNoneCell() {
+    if (!optNone_)
+      optNone_ =
+          literalCell(CellValue{static_cast<std::int64_t>(core_.noneCell())});
+    return *optNone_;
+  }
+
+  // `base[i]` — map subscripts lower to std:map's logarithmic
+  // d.left/d.right descent via the #MAP_GET host op (never #FIND, which
+  // is named-member lookup); string indexing lowers to #BYTE_AT with the
+  // checker's 1-based→0-based conversion; list indexing has no positional
+  // VM op yet, so it emits the host-call form the runtime's rank access
+  // will service.
+  CellRef emitIndex(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    const auto &base  = *expression.children[0];
+    const auto &index = *expression.children[1];
+    const auto baseT  = types_.at(&base);
+    const auto baseR  = resultTypes_.find(&base);
+    const bool isMap  = baseT == Scalar::Map || (baseR != resultTypes_.end() &&
+                                                 baseR->second.name == "Map");
+    if (isMap) {
+      const auto mapCell = temporary();
+      const auto keyCell = temporary();
+      // `i` is 1-based for sequences but a map key is used verbatim.
+      const auto op =
+          hostCall("#MAP_GET", {mapCell, keyCell}, output, continuation);
+      // Evaluate base then index, then the host call.
+      return emit(base, mapCell, emit(index, keyCell, op));
+    }
+    if (baseT == Scalar::Str) {
+      const auto strCell  = temporary();
+      const auto idxCell  = temporary();
+      const auto zeroBase = temporary();
+      const auto op       = mint(OpcodeKind::ByteAt);
+      bindIn(op, strCell);
+      // ByteAt reads the decremented index — `zeroBase` is filled by the
+      // Sub below at run time.
+      bindIn(op, zeroBase);
+      bindOut(op, output);
+      spin(op, jump(continuation));
+      // 1-based → 0-based: idx - 1, guarded by the checker's static
+      // index-0 refusal for literals; a computed 0 fails at run time.
+      const auto minus = arithmetic(OpcodeKind::Sub, idxCell,
+                                    scalar(std::int64_t{1}), zeroBase, op);
+      return emit(base, strCell, emit(index, idxCell, minus));
+    }
+    // List / CellList positional access — no scalar opcode walks a rank
+    // to a position; emit the host-call form the runtime's rank-index
+    // op will service (the parallel runtime's #RANK_AT / list.get).
+    const auto listCell = temporary();
+    const auto idxCell  = temporary();
+    const auto op =
+        hostCall("#RANK_AT", {listCell, idxCell}, output, continuation);
+    return emit(base, listCell, emit(index, idxCell, op));
+  }
+
+  // `Map{k: v, …}` — build through std:map:create then one #MAP_SET per
+  // pair, threading the root cell. The marks operand (P39) is a bitmask
+  // over the *emitted* channel: bit 0 set when the key operand is a Cell
+  // ref, bit 1 when the value operand is — computed from each child's
+  // Scalar, never the declared source type.
+  CellRef emitMapLiteral(const Expr &expression, CellRef output,
+                         CellRef continuation) {
+    const std::size_t pairs = expression.children.size() / 2;
+    // One temp per child, in source order (key0,val0,key1,val1,…); the
+    // operand emits fill them left-to-right before the create/set chain.
+    std::vector<CellRef> temps(expression.children.size());
+    for (auto &t : temps) t = temporary();
+    const auto root = temporary();
+    // Build the tail first (continuation-passing): copy the root's rendered
+    // int64(mapRoot) ref out — `root` is a temp *holding* the ref, so the
+    // source is `root` itself, never `reference(root)` (which would point
+    // at the temp, not the map). Then the set chain in reverse so set_0
+    // is the chain head.
+    CellRef tail = copy(output, root, continuation);
+    for (std::size_t i = pairs; i-- > 0;) {
+      const auto kScalar = types_.at(expression.children[i * 2].get());
+      const auto vScalar = types_.at(expression.children[i * 2 + 1].get());
+      const auto marks =
+          scalar(std::int64_t{(kScalar == Scalar::Cell ? 1 : 0) |
+                              (vScalar == Scalar::Cell ? 2 : 0)});
+      tail = hostCall("#MAP_SET", {root, temps[i * 2], temps[i * 2 + 1], marks},
+                      root, tail);
+    }
+    // `tail` is now set_0 (the chain head); #MAP_CREATE feeds it.
+    const auto create = hostCall("#MAP_CREATE", {}, root, tail);
+    // Emit the operands left-to-right into their temps, ending at create.
+    CellRef entry = create;
+    for (std::size_t i = temps.size(); i-- > 0;)
+      entry = emit(*expression.children[i], temps[i], entry);
+    return entry;
+  }
+
+  // `(a, b, …)` / `[a, b, …]` — materialize the elements as a
+  // +d.grab/+d.step rank under a fresh head cell; the value is the head
+  // ref. Element temps hold the values at run time.
+  CellRef emitSequence(const Expr &expression, CellRef output,
+                       CellRef continuation) {
+    const std::size_t n = expression.children.size();
+    std::vector<CellRef> temps(n);
+    for (auto &t : temps) t = temporary();
+    const auto head = own(core_.arena().makeCell());
+    // Link head → temp0 (+d.grab) → temp1… (+d.step) statically; the
+    // temps are filled by the operand emits before the copy runs.
+    std::vector<CellRef> elements(temps.begin(), temps.end());
+    materialize(head, elements);
+    const auto tail = copy(output, reference(head), continuation);
+    CellRef entry   = tail;
+    for (std::size_t i = n; i-- > 0;)
+      entry = emit(*expression.children[i], temps[i], entry);
+    return entry;
+  }
+
+  // SafeNav / Coalesce — Opt term inspection. Emit the host-call form
+  // the opt module's #OPT_* ops will service; the labels name the
+  // operation so the runtime's dispatch table can grow them without a
+  // compiler change.
+  CellRef emitOptOp(const Expr &expression, CellRef output,
+                    CellRef continuation) {
+    if (expression.kind == ExprKind::Coalesce) {
+      const auto optCell  = temporary();
+      const auto fallCell = temporary();
+      const auto op =
+          hostCall("#OPT_COALESCE", {optCell, fallCell}, output, continuation);
+      return emit(*expression.children[0], optCell,
+                  emit(*expression.children[1], fallCell, op));
+    }
+    // SafeNav `base?.field` — a none base propagates none WITHOUT
+    // unwrapping (?. never faults on none). #OPT_IS_SOME gates first;
+    // the Some arm unwraps then #FINDs the field, the none arm yields
+    // the `none` term.
+    const auto baseCell = temporary();
+    const auto inner    = temporary();
+    const auto found    = temporary();
+    const auto isSome   = temporary();
+    const auto noneOut  = copy(output, optNoneCell(), continuation);
+    const auto fieldOp  = findOp(inner, expression.text, found,
+                                 copy(output, found, continuation));
+    const auto unwrapOp = hostCall("#OPT_UNWRAP", {baseCell}, inner, fieldOp);
+    const auto gateOp   = gate(isSome, unwrapOp, noneOut);
+    const auto check    = hostCall("#OPT_IS_SOME", {baseCell}, isSome, gateOp);
+    return emit(*expression.children.front(), baseCell, check);
+  }
+
   // The callsite label for +d.refs name-records — the fragment's own
   // label (declared #label verbatim, else the deterministic position
   // key) so genesis re-resolves the head by name. Same string
@@ -2721,6 +3533,8 @@ private:
   // scalar arm keeps Cell while the descriptor and callsite types
   // carry Code<T>/T.
   std::unordered_map<const Expr *, Type> resultTypes_;
+  // The cached `none` Opt term cell (optNoneCell).
+  std::optional<CellRef> optNone_;
 };
 
 } // namespace

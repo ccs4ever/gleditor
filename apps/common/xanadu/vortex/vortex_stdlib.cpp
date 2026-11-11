@@ -3078,7 +3078,11 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
           args.size() > 1 ? args[1] : CellValue(static_cast<std::int64_t>(0));
       CellValue val =
           args.size() > 2 ? args[2] : CellValue(static_cast<std::int64_t>(0));
-      mapSet(mapRoot, key, val);
+      // P39: the optional 4th operand is the key/value cell-reference
+      // bitmask the compiler's `m[k] := v` lowering computes.
+      const std::int64_t marks =
+          args.size() > 3 ? toInt64(args[3]) : std::int64_t{0};
+      mapSet(mapRoot, key, val, marks);
       return {static_cast<std::int64_t>(mapRoot)};
     }
     if (opName == "#MAP_GET") {
@@ -3108,6 +3112,47 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
           args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
       return {static_cast<std::int64_t>(mapLen(mapRoot))};
     }
+  }
+  // Track 4C's `Opt` ops. `none` is the canonical `core_.noneCell()` ref
+  // carried as an int64 payload — the same identity the VM's empty-host-
+  // result arm and the compiler's `none` literal emit.
+  if (opName == "#OPT_IS_SOME" || opName == "#OPT_UNWRAP" ||
+      opName == "#OPT_UNWRAP_SOFT" || opName == "#OPT_UNWRAP_HARD" ||
+      opName == "#OPT_COALESCE") {
+    const auto noneRef = static_cast<std::int64_t>(core_.noneCell());
+    const auto isNone  = [&args, noneRef](std::size_t i) {
+      return i < args.size() && std::holds_alternative<std::int64_t>(args[i]) &&
+             std::get<std::int64_t>(args[i]) == noneRef;
+    };
+    if (opName == "#OPT_IS_SOME") {
+      return {!isNone(0)};
+    }
+    if (opName == "#OPT_UNWRAP" || opName == "#OPT_UNWRAP_SOFT" ||
+        opName == "#OPT_UNWRAP_HARD") {
+      // `x?` soft unwrap: some → the payload, none → none (never traps).
+      // `x!` hard unwrap is meant to fault on none; the host-op ABI has
+      // no trap channel yet, so it degrades to the same none payload —
+      // the checker's static unwrap is the guard that matters today.
+      return {isNone(0) ? CellValue(noneRef) : args[0]};
+    }
+    // `x ?? d`: some → payload, none → the default operand.
+    return {isNone(0) && args.size() > 1 ? args[1] : args[0]};
+  }
+  if (opName == "#RANK_AT") {
+    // `list[i]` — 1-based positional read over the list's +d.step rank.
+    const CellRef head =
+        args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+    const std::int64_t index =
+        args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
+    if (head == noCell || index < 1) {
+      return {static_cast<std::int64_t>(core_.noneCell())};
+    }
+    const auto items = listToVector(head, std::nullopt);
+    const auto pos   = static_cast<std::size_t>(index - 1);
+    if (pos >= items.size()) {
+      return {static_cast<std::int64_t>(core_.noneCell())};
+    }
+    return {items[pos]};
   }
   if (opName.starts_with("#HYPER_")) {
     const auto strArg = [&args](std::size_t i) -> std::string {
@@ -3705,15 +3750,26 @@ std::optional<CellRef> VortexStdLib::mapKeyCell(CellRef mapRoot,
 }
 
 bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
-                          const CellValue &val) {
+                          const CellValue &val, std::int64_t marks) {
   if (mapRoot == noCell || !core_.arena().contains(mapRoot)) {
     return false;
   }
-  auto &arena   = core_.arena();
-  auto rootNode = step(arena, mapRoot, core_.dims().grab);
-  if (!rootNode) {
-    core_.arena().consumeWork(1);
-    const CellRef keyCell = std::visit(
+  auto &arena = core_.arena();
+  // P39: a marked payload is a cell reference, stored as a relocation-
+  // marked refCell so promotion keeps the referent; an unmarked one is
+  // the plain value cell the pre-marks lowering always wrote.
+  const bool keyIsRef   = (marks & 1) != 0;
+  const bool valIsRef   = (marks & 2) != 0;
+  const auto intPayload = [](const CellValue &v) -> std::optional<CellRef> {
+    if (std::holds_alternative<std::int64_t>(v))
+      return static_cast<CellRef>(std::get<std::int64_t>(v));
+    return std::nullopt;
+  };
+  const auto keyPayload = [&]() -> CellRef {
+    if (keyIsRef)
+      if (const auto ref = intPayload(key))
+        return xanadu::refCell(arena, core_, *ref);
+    return std::visit(
         [&arena](const auto &v) -> CellRef {
           using T = std::decay_t<decltype(v)>;
           if constexpr (std::is_same_v<T, std::string>) {
@@ -3723,8 +3779,19 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
           }
         },
         key);
+  };
+  const auto valPayload = [&]() -> CellRef {
+    if (valIsRef)
+      if (const auto ref = intPayload(val))
+        return xanadu::refCell(arena, core_, *ref);
+    return valueCell(val);
+  };
+  auto rootNode = step(arena, mapRoot, core_.dims().grab);
+  if (!rootNode) {
+    core_.arena().consumeWork(1);
+    const CellRef keyCell = keyPayload();
     zigzag::expectWritten(
-        arena.link(keyCell, core_.dims().values, false, valueCell(val)));
+        arena.link(keyCell, core_.dims().values, false, valPayload()));
     zigzag::expectWritten(
         arena.link(mapRoot, core_.dims().grab, false, keyCell));
     zigzag::expectWritten(
@@ -3740,11 +3807,16 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
     const int cmp = compareCellValues(key, *currentVal);
     if (cmp == 0) {
       const auto valCell = step(arena, current, core_.dims().values);
-      if (valCell) {
+      if (valCell && !valIsRef) {
+        // An unmarked scalar updates in place; a marked ref can't ride
+        // writeValue (it carries no relocation marker), so it relinks.
         core_.writeValue(*valCell, 0, std::nullopt, val);
       } else {
+        if (valCell)
+          zigzag::expectWritten(
+              arena.unlink(current, core_.dims().values, DimVector::POS));
         zigzag::expectWritten(
-            arena.link(current, core_.dims().values, false, valueCell(val)));
+            arena.link(current, core_.dims().values, false, valPayload()));
       }
       return true;
     }
@@ -3753,18 +3825,9 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
       if (leftChild) {
         current = *leftChild;
       } else {
-        const CellRef keyCell = std::visit(
-            [&arena](const auto &v) -> CellRef {
-              using T = std::decay_t<decltype(v)>;
-              if constexpr (std::is_same_v<T, std::string>) {
-                return arena.makeCell(v);
-              } else {
-                return arena.makeScalarCell(v);
-              }
-            },
-            key);
+        const CellRef keyCell = keyPayload();
         zigzag::expectWritten(
-            arena.link(keyCell, core_.dims().values, false, valueCell(val)));
+            arena.link(keyCell, core_.dims().values, false, valPayload()));
         zigzag::expectWritten(
             arena.link(current, core_.dims().left, false, keyCell));
 
@@ -3784,18 +3847,9 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
       if (rightChild) {
         current = *rightChild;
       } else {
-        const CellRef keyCell = std::visit(
-            [&arena](const auto &v) -> CellRef {
-              using T = std::decay_t<decltype(v)>;
-              if constexpr (std::is_same_v<T, std::string>) {
-                return arena.makeCell(v);
-              } else {
-                return arena.makeScalarCell(v);
-              }
-            },
-            key);
+        const CellRef keyCell = keyPayload();
         zigzag::expectWritten(
-            arena.link(keyCell, core_.dims().values, false, valueCell(val)));
+            arena.link(keyCell, core_.dims().values, false, valPayload()));
         zigzag::expectWritten(
             arena.link(current, core_.dims().right, false, keyCell));
 
@@ -3812,11 +3866,6 @@ bool VortexStdLib::mapSet(CellRef mapRoot, const CellValue &key,
       }
     }
   }
-}
-
-void VortexStdLib::mapSet(CellRef mapRoot, std::string_view key,
-                          const CellValue &val) {
-  mapSet(mapRoot, CellValue(std::string(key)), val);
 }
 
 std::optional<CellValue> VortexStdLib::mapGet(CellRef mapRoot,

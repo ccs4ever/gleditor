@@ -10,6 +10,7 @@
 
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vortex/worker_context.hpp"
 
 namespace {
 
@@ -320,9 +321,11 @@ TEST(VAgentCompilerTest,
 
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
-  for (const auto source :
-       {"unknown", "method()", "[1, 2]", "1 to 3", "while 1 < 2 do ()",
-        "for x in [1] do ()", "none", "1s"}) {
+  // `[1, 2]` (List) and `none` (Opt) now have scalar lowerings — they
+  // compile rather than refuse, so they left this list. Range, loops,
+  // durations and unresolved names still refuse before any cell mints.
+  for (const auto source : {"unknown", "method()", "1 to 3",
+                            "while 1 < 2 do ()", "for x in [1] do ()", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);
@@ -1112,6 +1115,75 @@ TEST(VAgentCompilerTest, MatchLowersToEqBranchChainWithoutChoicePoints) {
     EXPECT_EQ(h.vm.choiceDepth(), 0U);
     EXPECT_EQ(h.arena.outstandingMarks(), 0U);
   }
+}
+
+// Track 4C/4E: `#`-labelled host ops execute through the WorkerContext's
+// stdlib handler — the path `m[k]`, `Map {…}`, `m.len()`, `has(m,k)` and
+// the `none`/`??` Opt ops all lower onto.
+TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source,
+                              const CompilerBindings &bindings = {}) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, bindings, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const auto produced = [&](const CompiledStatement &s) {
+    return ctx.arena.asBool(s.produced).value_or(false);
+  };
+
+  // `Map { "a": 1, "b": 2 }` lowers to #MAP_CREATE + a #MAP_SET chain.
+  const auto mapType = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
+  auto map           = compileRun("Map { \"a\": 1, \"b\": 2 }");
+  ASSERT_TRUE(produced(map));
+  const auto root = ctx.core.render(map.result);
+  ASSERT_TRUE(root.has_value());
+  ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
+
+  const CompilerBindings bindings{{"m", {map.result, mapType}}};
+
+  // `m["a"]` is the logarithmic #MAP_GET — the Opt payload on a hit.
+  auto hit = compileRun("m[\"a\"]", bindings);
+  ASSERT_TRUE(produced(hit));
+  EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{1}));
+
+  // A miss carries the canonical `none` cell ref, not a stale wing.
+  auto miss = compileRun("m[\"missing\"]", bindings);
+  ASSERT_TRUE(produced(miss));
+  EXPECT_EQ(ctx.core.render(miss.result),
+            CellValue(static_cast<std::int64_t>(ctx.core.noneCell())));
+
+  // `m["missing"] ?? 99` coalesces the none arm to the default.
+  auto coal = compileRun("m[\"missing\"] ?? 99", bindings);
+  ASSERT_TRUE(produced(coal));
+  EXPECT_EQ(ctx.core.render(coal.result), CellValue(std::int64_t{99}));
+
+  // `m.len()` is the map-method host call; `has(m,"a")` the bare import.
+  auto len = compileRun("m.len()", bindings);
+  ASSERT_TRUE(produced(len));
+  EXPECT_EQ(ctx.core.render(len.result), CellValue(std::int64_t{2}));
+  auto has = compileRun("has(m, \"a\")", bindings);
+  ASSERT_TRUE(produced(has));
+  EXPECT_EQ(ctx.core.render(has.result), CellValue(true));
+  auto hasMiss = compileRun("has(m, \"zzz\")", bindings);
+  ASSERT_TRUE(produced(hasMiss));
+  EXPECT_EQ(ctx.core.render(hasMiss.result), CellValue(false));
+
+  // The bare `none` literal is the same noneCell payload.
+  auto none = compileRun("none");
+  ASSERT_TRUE(produced(none));
+  EXPECT_EQ(ctx.core.render(none.result),
+            CellValue(static_cast<std::int64_t>(ctx.core.noneCell())));
 }
 
 } // namespace
