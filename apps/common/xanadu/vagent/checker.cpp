@@ -1402,7 +1402,9 @@ void Checker::arguments(const Expr &expression, const std::vector<Type> &types,
   require(count == types.size(), DiagnosticCode::TypeMismatch,
           "wrong number of call arguments", expression.loc);
   for (std::size_t i = 0; i < count; ++i) {
-    auto actual = infer(*expression.children[i + 1], env, operand(context));
+    auto argContext = operand(context);
+    if (i < types.size()) argContext.result = types[i];
+    auto actual = infer(*expression.children[i + 1], env, argContext);
     if (i < types.size())
       expectType(actual, types[i], expression.children[i + 1]->loc);
   }
@@ -1780,7 +1782,9 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
                   "missing record field '" + param.name + "'", argument.loc);
             return;
           }
-        expectType(infer(argument, env, operand(context)), expected,
+        auto argContext = operand(context);
+        if (expected != unknown) argContext.result = expected;
+        expectType(infer(argument, env, argContext), expected,
                    argument.loc);
       };
   for (std::size_t i = 0; i < expression.children.size(); ++i) {
@@ -2586,9 +2590,14 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     rhs.bounded = context.bounded && !expression.children.empty() &&
                   directWaitPosition(*expression.children.front());
     rhs.suspend = context.suspend && rhs.bounded;
-    auto value  = child(0, rhs);
     if (expression.annotation) {
       validateType(*expression.annotation, expression.loc);
+      // The annotation is the initializer's expected type — literals
+      // that need one (empty Map/List, none) read it from result.
+      rhs.result = *expression.annotation;
+    }
+    auto value  = child(0, rhs);
+    if (expression.annotation) {
       expectType(value, *expression.annotation, expression.loc);
       value = *expression.annotation;
     } else if (value == absent || (value.name == "List" &&
@@ -2644,6 +2653,12 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
           context.result->arguments.size() == 2) {
         return *context.result;
       }
+      // An empty literal with no expected Map<K,V> would silently
+      // synthesize Map<any,any> — `any` key/value types defeat the
+      // {Str,Int,Bool,Cell} key-domain check, so require the annotation.
+      report(DiagnosticCode::TypeMismatch,
+             "empty map literal requires an expected Map<K, V> type",
+             expression.loc);
       return Type{"Map", {any, any}};
     }
     Type keyType = any;
