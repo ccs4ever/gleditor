@@ -96,6 +96,48 @@ TEST(VAgentHarmonizationTest, StringIndexOutOfBoundsFailsGoalDirected) {
   }
 }
 
+TEST(VAgentHarmonizationTest, ListIndexReadsThroughRankAt) {
+  // #RANK_AT is a `#`-labelled host op — it needs the stdlib handler a
+  // WorkerContext registers, not the bare harness VM.
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return CompiledStatement{};
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  // 1-based positional reads over the +d.step rank. Out-of-domain
+  // indices answer the none cell rather than failing — the Opt-wrap
+  // residual documented in the plan until list indexing grows spec
+  // failure semantics.
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      {"[10, 20, 30][1]", CellValue(std::int64_t{10})},
+      {"[10, 20, 30][2]", CellValue(std::int64_t{20})},
+      {"[10, 20, 30][3]", CellValue(std::int64_t{30})},
+      {"[10, 20, 30][1 + 1]", CellValue(std::int64_t{20})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    EXPECT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+}
+
 TEST(VAgentHarmonizationTest, LiteralZeroIndexIsAStaticRefusal) {
   HarmHarness h;
   for (const char *source :

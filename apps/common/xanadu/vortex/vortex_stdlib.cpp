@@ -3284,7 +3284,12 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     return {isNone(0) && args.size() > 1 ? args[1] : args[0]};
   }
   if (opName == "#RANK_AT") {
-    // `list[i]` — 1-based positional read over the list's +d.step rank.
+    // `list[i]` — 1-based positional read. Two rank shapes reach here:
+    // the stdlib's own lists head the chain themselves (e0 -step→ e1…,
+    // `createList`/`pushBack`), while the compiler's sequence literals
+    // hang a container head off the first element — head -grab→ e0 then
+    // e0 -step→ e1… (`materialize`). Normalize both to the element
+    // vector before indexing.
     const CellRef head =
         args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
     const std::int64_t index =
@@ -3292,8 +3297,21 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     if (head == noCell || index < 1) {
       return {static_cast<std::int64_t>(core_.noneCell())};
     }
-    const auto items = listToVector(head, std::nullopt);
-    const auto pos   = static_cast<std::size_t>(index - 1);
+    std::vector<CellValue> items;
+    const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
+                         std::views::drop(1) | std::ranges::to<std::vector>();
+    if (!grabbed.empty()) {
+      // Compiler container shape: the grab successor is element 0 and
+      // its step rank carries the rest.
+      const CellRef first = grabbed.front();
+      items.push_back(core_.render(first).value_or(CellValue{}));
+      for (const CellRef cell :
+           rankAfter(core_.arena(), first, core_.dims().step))
+        items.push_back(core_.render(cell).value_or(CellValue{}));
+    } else {
+      items = listToVector(head, std::nullopt);
+    }
+    const auto pos = static_cast<std::size_t>(index - 1);
     if (pos >= items.size()) {
       return {static_cast<std::int64_t>(core_.noneCell())};
     }
