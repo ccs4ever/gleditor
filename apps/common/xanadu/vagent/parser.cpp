@@ -40,62 +40,62 @@ struct Operator {
   bool nonAssociative{false};
 };
 
-// The operational grammar's Expr production, pinned verbatim (lower number
-// binds looser):
-//   Expr    ::= Assign { '&' Assign }   — '&' is the outermost combinator
-//   Assign  ::= Scan [ ':=' | '<-' Assign ]   right-associative
-//   Scan    ::= ToExpr [ '?' ToExpr ]         non-associative
-//   ToExpr  ::= Alt [ 'to' Alt [ 'by' Alt ] ] '..' shares the range level
-//   Alt     ::= NotExpr { '|' NotExpr }
-//   NotExpr ::= 'not' NotExpr | Cmp
-//   Cmp     ::= Concat [ CmpOp Concat ]       non-associative
-//   Concat/Add/Mul/Unary/Postfix follow tighter.
-// The §8.4 table's levels 5–7 (`??`, `or`, `and`) slot between '|' and the
-// comparison level where the grammar leaves them implicit.
-// `not` is the one justified deviation from a flat unary reading: the
-// grammar's `NotExpr ::= 'not' NotExpr | Cmp` binds it looser than
-// comparisons but tighter than `and`/`or`/`|` — operand minimum 9 in
-// prefix() keeps `not x == 2 | 3` as `(not (x == 2)) | 3`.
+// The operational grammar's Expr production, pinned to spec §8.4 (lower
+// number binds looser):
+//   Assign   ::= Scan [ ':=' | '<-' Assign ]              right-associative (1)
+//   Scan     ::= Choice [ '?' Choice ]                    non-associative (2)
+//   Choice   ::= Conj { '|' Conj }                        alternation (3)
+//   Conj     ::= Coal { '&' Coal }                        goal conjunction (4)
+//   Coal     ::= Disj { '??' Disj }                       null coalescing (5)
+//   Disj     ::= Conj2 { 'or' Conj2 }                     logical or (6)
+//   Conj2    ::= Cmp { 'and' Cmp }                        logical and (7)
+//   Cmp      ::= Range [ CmpOp Range ]                    non-associative (8)
+//   Range    ::= Add [ 'to' Add [ 'by' Add ] | '..' Add ] non-associative (9)
+//   Add      ::= Mul { ('+' | '-' | '++') Mul }           additive/concat (10)
+//   Mul      ::= Unary { ('*' | '/' | '%') Unary }        multiplicative (11)
+//   Unary/Postfix follow tighter.
+// `not` is the one justified deviation from a flat unary reading: it binds at
+// the comparison level — operand minimum 8 keeps `not x == 2 | 3` as
+// `(not (x == 2)) | 3`.
 std::optional<Operator> binaryOperator(const Token &token) {
   switch (token.kind) {
-  case TokenKind::Ampersand:
-    return Operator{1};
   case TokenKind::Assign:
   case TokenKind::RevAssign:
-    return Operator{2, true};
+    return Operator{1, true};
   case TokenKind::Scan:
   case TokenKind::Question:
-    return Operator{3, false, true};
-  case TokenKind::DotDot:
-    return Operator{4, false, true};
+    return Operator{2, false, true};
   case TokenKind::Alternation:
-    return Operator{5};
+    return Operator{3};
+  case TokenKind::Ampersand:
+    return Operator{4};
   case TokenKind::DoubleQuestion:
-    return Operator{6};
+    return Operator{5};
   case TokenKind::Equal:
   case TokenKind::NotEqual:
   case TokenKind::Less:
   case TokenKind::LessEqual:
   case TokenKind::Greater:
   case TokenKind::GreaterEqual:
+    return Operator{8, false, true};
+  case TokenKind::DotDot:
     return Operator{9, false, true};
   case TokenKind::Concat:
-    return Operator{10};
   case TokenKind::Plus:
   case TokenKind::Minus:
-    return Operator{11};
+    return Operator{10};
   case TokenKind::Star:
   case TokenKind::Slash:
   case TokenKind::Percent:
-    return Operator{12};
+    return Operator{11};
   case TokenKind::Keyword:
-    if (token.text == "or") return Operator{7};
-    if (token.text == "and") return Operator{8};
+    if (token.text == "or") return Operator{6};
+    if (token.text == "and") return Operator{7};
     break;
   default:
     break;
   }
-  if (token.text == "to") return Operator{4, false, true};
+  if (token.text == "to") return Operator{9, false, true};
   return std::nullopt;
 }
 
@@ -1238,9 +1238,9 @@ ExprPtr Parser::prefix() {
     auto result = make(ExprKind::Unary, token.loc, token.text);
     // Unary operands bind tighter than every binary operator — `-x * y`
     // is `(-x) * y` and `!x & y` is `(!x) & y`. `not` alone keeps its
-    // `NotExpr` binding at the comparison level (see binaryOperator's
-    // comment).
-    result->children.push_back(expression(token.text == "not" ? 9 : 13));
+    // comparison-level binding (see binaryOperator's comment) — operand
+    // minimum 8 admits comparisons and everything tighter.
+    result->children.push_back(expression(token.text == "not" ? 8 : 13));
     return finish(std::move(result));
   }
   return postfix(primary());

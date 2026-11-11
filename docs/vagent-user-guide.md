@@ -718,8 +718,8 @@ agent Routes {
   var budget: Int := 5
   var route: Str := ""
   on Choose {
-    let selected := (budget <- 1 & budget > 2 & "first")
-                  | (budget <- 3 & "second")
+    let selected := ((budget <- 1) & budget > 2 & "first")
+                  | ((budget <- 3) & "second")
     route := selected
   }
 }
@@ -761,8 +761,8 @@ agent NestedRollback {
   plan choose for ChooseRoute {
     budget := 6
     {
-      let route := (budget <- 1 & budget > 2 & "first")
-                   | (budget <- 3 & "second")
+      let route := ((budget <- 1) & budget > 2 & "first")
+                   | ((budget <- 3) & "second")
       budget := 9
       fail
     }

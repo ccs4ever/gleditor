@@ -1,8 +1,9 @@
 # Round 1 disposition — vagent-harmonization-and-missing-features-implementation-plan.md
 
-Six critics launched; five reported (writer, vortex, codebase, architect, zigzag — all
-NOT CONVERGED; ergo pending). Orchestrator verified headline claims against the tree
-before ruling. Tally across reporters: ~12 BLOCKING, ~16 MAJOR, ~30 MINOR (dedup below).
+Six critics launched; all six reported (writer, vortex, codebase, architect, zigzag, ergo —
+all NOT CONVERGED; ergo delivered last, archived as `r1-ergo.md`). Orchestrator verified
+headline claims against the tree before ruling. Tally across reporters: ~15 BLOCKING,
+~21 MAJOR, ~34 MINOR (dedup below).
 
 ## Accepted & fixed this round
 
@@ -80,19 +81,34 @@ before ruling. Tally across reporters: ~12 BLOCKING, ~16 MAJOR, ~30 MINOR (dedup
   zzPromote/publishValueImpl/importValue/mergeValues/p16/lineage — re-baseline rows.
 - **Track-4D partial-landed scoping (vortex M2):** runtime half of spawn-image exists;
   residual = surface syntax + executor staging + setImageSender wiring.
-- **Precedence table (writer M10 / ergo pending):** divergence VERIFIED REAL by writer +
-  orchestrator (/tmp analysis: & vs :=, ../to level, ++ vs +- splits). Queued as next
-  bounded language item — renumber + parse-tree tests.
+- **Precedence table (writer M10 / ergo B1 — verified real, FIXED this round):**
+  `binaryOperator` renumbered to spec §8.4 verbatim — `:=`/`<-` loosest (1, right-assoc),
+  `?` scan (2), `|` (3), `&` (4), `??` (5), `or` (6), `and` (7), cmp (8, non-assoc),
+  `..`/`to…by` (9, non-assoc), `+`/`-`/`++` (10), `*/%` (11); `not` operand minimum 8.
+  Migration: `mini_04.vagent` + two guide examples parenthesize `<-` goals inside `&`
+  chains; two precedence-pinning parser tests rewritten to assert the spec table
+  (`AssignmentIsOutermostAndConjunctionBindsTighter`,
+  `RangeScanAndArithmeticKeepTheirSpecifiedPrecedence`). Full Vagent surface back to the
+  34-failure pre-existing baseline — zero regressions. **Ergo-B1 residuals recorded in
+  Track 2A**: `and`/`or`/`not` Bool typing+lowering (arithmetic-fallthrough/`Unit` today),
+  `to`/`..`/`by` range lowering, `l[1..3]` slice typing.
 - **stage_* dead defs (architect m6):** wire walk through defs or delete.
 - **Lexer O(n²) slicing (architect m10):** lexer.vagent per-char recursion + re-slicing.
 
 ## Refused
 
-- None — every BLOCKING/MAJOR was verified or plausible; no critic premise was rejected.
-  (ergo role pending; its findings join round 2 if any.)
+- None — every BLOCKING/MAJOR across all six roles was verified or plausible; no critic
+  premise was rejected.
 
 ## Round-2 plan
 
-Re-run writer+vortex+codebase+architect+zigzag (ergo joins late) as FOCUSED critics:
-BLOCKING/MAJOR only, after the re-baseline pass lands. Convergence gate: 0 BLOCKING,
+All six roles reported — ergo joined before disposition (its Opt-encoding BLOCKING
+confirmed the fix already applied; its precedence BLOCKING is the divergence fixed this
+round). Re-run all six as FOCUSED critics: BLOCKING/MAJOR only, after the re-baseline
+pass lands. Ergo-added deferred items now in the ledger: unwrap emit cases + trap
+channel (Track 3B downgraded to PARTIAL), complex plan-pattern lowering owner
+(decls.cpp clause synthesis ≠ fragment Compiler), `...` spread grammar pinning,
+§10.1 truthiness context matrix, `!`-cut disambiguation decision, `tell parent`
+Opt<Agent> wart, `?`-trap doc completion, pattern-surface gaps (negative literals,
+Unit-pattern edge, field-pun), `;`-ban wording. Convergence gate: 0 BLOCKING,
 0 MAJOR across all six.
