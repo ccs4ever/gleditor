@@ -206,6 +206,22 @@ TEST(VagentCheckerTest, AllowsBareBoolExpressionConditions) {
       diagnostics(R"(event Tick agent A { on Tick { not false } })").empty());
 }
 
+TEST(VagentCheckerTest, AndOrArePureBoolOperators) {
+  // Tier-2 `and`/`or` type Bool→Bool (spec §8.4 levels 6–7); lowering
+  // still refuses them, but `1 and 2` must not silently type as Int.
+  EXPECT_TRUE(
+      diagnostics(R"(event Tick agent A { on Tick { true and false } })")
+          .empty());
+  EXPECT_TRUE(diagnostics(R"(event Tick agent A { on Tick { true or false } })")
+                  .empty());
+  rejects(R"(event Tick agent A { on Tick { 1 and 2 } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(event Tick agent A { on Tick { true and 1 } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(event Tick agent A { on Tick { false or "x" } })",
+          DiagnosticCode::TypeMismatch);
+}
+
 TEST(VagentCheckerTest, RejectsTransitiveImpureConditions) {
   rejects(R"(
     event Tick

@@ -634,10 +634,14 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
    `not` keeps its documented comparison-level operand binding (minimum 8). Migration applied:
    `mini_04.vagent` + two guide examples parenthesize each `<-` goal inside `&` chains
    (`((budget <- 1) & …)`), and the two precedence-pinning parser tests now assert the spec
-   table. **Residuals (r1 ergo B1)**: `and`/`or`/`not` still type as arithmetic/`Unit` and
-   refuse at lowering — Bool typing + `#And`/`#Or`/`#Not` ops are separate work; `to`/`..`/
-   `by` ranges type `<range>` but refuse at lowering (`compiler.cpp` Range default); `l[1..3]`
-   slice indexing is a `TypeMismatch` (`checker.cpp` Index requires Int).
+   table. **Residuals**: `and`/`or` now type Bool→Bool (`checker.cpp`, `AndOrArePureBoolOperators`
+   pins it — `1 and 2` is a `TypeMismatch`, not silent Int) but lowering still refuses them —
+   `#And`/`#Or` short-circuit ops are separate work; **`not` is goal-directed negation returning
+   `Unit`** (`compiler.cpp` `Scalar::Unit`, `NegationUsesSuccessAndFailureRatherThanValueTruthiness`)
+   — spec §8.4's "`not` boolean" label is wrong for the landed semantics and needs a distinct
+   Bool-not spelling decision, recorded not changed; `to`/`..`/`by` ranges type `<range>` but
+   refuse at lowering; `l[1..3]` slice indexing is a `TypeMismatch` (`checker.cpp` Index requires
+   Int).
 1. **PARTIAL — new tokens**: `TokenKind::DotDot` and reserved `and`/`or` are landed. The
    `!`-cut form is **descoped pending decision** (r1 ergo B2): prefix `!` is generation on
    `Str`/`List` (`checker.cpp:2321–2331`), postfix `x!` is hard unwrap, and automatic
