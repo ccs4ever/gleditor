@@ -1520,14 +1520,20 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   lowering + pass-module reshape; the swarm path additionally needs multi-agent lowering,
   dynamic marshal channels, and the `tell`/`Opt<Agent>` target fix. The two are not the
   same blocker set.
-- **Bool-valued negation function (user-directed, r1-followup)**: `not flag` yields `Unit`
-  (goal-negation); the only Bool→Bool negation today is `flag == false`. Add `#BOOL_NOT` as a
-  Vortex-stdlib host op (strict {0,1}→flip, refuse other payloads — Bool cells are int64
-  0/1) exported via `exportSymbol(mod, "boolNot", op)` beside `keys`/`len`/`has`
-  (`vortex_stdlib.cpp:~8040`), registered in the checker builtin table so `.vagent` calls it
-  bare like `keys(m)`, with a `VortexStdLibTest` + checker-clean case. Shared across vortex —
-  not VAgent-surface-only — per user direction. Prefix `!` stays generation/unwrap (NOT free);
-  `!`-cut remains descoped.
+- **Bool-valued negation function (user-directed, r1-followup) — LANDED**: `not flag` yields
+  `Unit` (goal-negation); Bool→Bool negation is the `bool_not(b: Bool): Bool` builtin, not an
+  operator. `#BOOL_NOT` is a Vortex-stdlib host op in `vortex_stdlib.cpp` — strict domain
+  (int64{0,1} or bool{true,false} flip; every other payload, including coercible strings,
+  refuses with an empty result) — exported as `std:logic/bool_not` via `exportSymbol` in
+  `buildLogicModule`, registered in the checker builtin table (`{Bool}→Bool`,
+  `TypeMismatch` on non-Bool), and lowered by `compiler.cpp` to a `#BOOL_NOT` `hostCall` —
+  the same op the stdlib export services, so every surface shares one implementation.
+  Prefix `!` stays generation/unwrap (NOT free); `!`-cut remains descoped. Tests:
+  `VortexStdLibTest.BoolNotFlipsStrictlyAcrossPayloads` (Cpp-mode — the checked-in
+  `assets/vortex-stdlib` image predates the export and must be regenerated via
+  `make stdlib-image` before `std:logic/bool_not` resolves under `ImageThenCpp`),
+  `VAgentCompilerTest.BoolNotExecutesThroughTheVm`,
+  `VagentCheckerTest.BoolNotTypesBoolToBool`.
 - **`stage_*` defs in `compiler.vagent` are dead code** — the walk hardcodes the table;
   wire the clauses through the defs or delete them.
 

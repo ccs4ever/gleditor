@@ -1515,6 +1515,30 @@ TEST(VagentCheckerTest, ScalarStringAndIntegerBuiltinsTypecheckAsPure) {
   EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
+TEST(VagentCheckerTest, BoolNotTypesBoolToBool) {
+  const std::string source = R"(
+    question test_bool(): Int
+    agent A {
+      answer test_bool(): Int {
+        let inv: Bool := bool_not(true)
+        let inv2: Bool := bool_not(true == true)
+        1
+      }
+    }
+  )";
+  const auto errors        = diagnostics(source);
+  EXPECT_TRUE(errors.empty()) << describe(errors);
+
+  // Bool-valued negation is a function, not an operator — non-Bool
+  // arguments are TypeMismatch like every other builtin's domain.
+  rejects(R"(question q(): Int
+    agent A { answer q(): Int { let x: Bool := bool_not(1); 1 } })",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(question q(): Int
+    agent A { answer q(): Int { let x: Bool := bool_not("s"); 1 } })",
+          DiagnosticCode::TypeMismatch);
+}
+
 TEST(VagentCheckerTest, UniversalOneBasedIndexingHarmonization) {
   // Rejects coll[0] with DiagnosticCode::InvalidPosition
   rejects(

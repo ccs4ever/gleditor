@@ -307,6 +307,7 @@ private:
     static const std::unordered_set<std::string_view> kBuiltins{
         "str_len",    "byte_at",     "str_slice",   "int_to_str", "str_to_int",
         "abs",        "min",         "max",         "clamp",      "trim",
+        "bool_not",
         "to_lower",   "to_upper",    "head_of",     "make_cell",  "program",
         "agent_cell", "boot_writer", "boot_linker", "tab",        "move",
         "match",      "many",        "upto",        "any",        "find",
@@ -1501,6 +1502,15 @@ private:
             type = (valType == Scalar::Float ? Scalar::Float : Scalar::Int);
             resultTypes_[&expression] =
                 (type == Scalar::Float ? Type{"Float"} : Type{"Int"});
+            break;
+          }
+          if (callee.text == "bool_not") {
+            if (arity != 1)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "'bool_not' takes 1 argument");
+            (void)preflight(*expression.children[1], false, depth + 1, pure);
+            type                      = Scalar::Bool;
+            resultTypes_[&expression] = Type{"Bool"};
             break;
           }
           if (callee.text == "trim" || callee.text == "to_lower" ||
@@ -3717,6 +3727,15 @@ private:
       return emit(*expression.children[1], arg0,
                   emit(*expression.children[2], arg1,
                        emit(*expression.children[3], arg2, op)));
+    }
+
+    // `bool_not(b)` shares the `#BOOL_NOT` host op with std:logic's
+    // `bool_not` export — the strict {0,1} flip lives at the Vortex
+    // layer so every surface gets identical semantics.
+    if (name == "bool_not") {
+      const auto arg = temporary();
+      const auto op  = hostCall("#BOOL_NOT", {arg}, output, continuation);
+      return emit(*expression.children[1], arg, op);
     }
 
     if (name == "tab" || name == "move") {

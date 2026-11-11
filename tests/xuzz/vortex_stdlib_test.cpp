@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/stdlib_image.hpp"
 #include "common/xanadu/vortex/stdlib_image_format.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -432,6 +433,32 @@ TEST(VortexStdLibTest, SpatialSymbolResolutionAndInvocation) {
   auto negRes = h.stdlib.call("std:math/neg", {static_cast<std::int64_t>(42)});
   ASSERT_EQ(negRes.size(), 1u);
   EXPECT_EQ(negRes[0], CellValue(static_cast<std::int64_t>(-42)));
+}
+
+TEST(VortexStdLibTest, BoolNotFlipsStrictlyAcrossPayloads) {
+  // The checked-in assets/vortex-stdlib image predates this export; the
+  // C++ bootstrap is the surface under test until the image regenerates.
+  struct PolicyGuard {
+    ~PolicyGuard() { resetStdlibPolicyForTesting(); }
+  } guard;
+  resetStdlibPolicyForTesting();
+  setStdlibSource(StdlibMode::Cpp);
+
+  TestHarness h;
+  EXPECT_TRUE(h.stdlib.has("std:logic/bool_not"));
+
+  auto t = h.stdlib.call("std:logic/bool_not", {std::int64_t{1}});
+  ASSERT_EQ(t.size(), 1u);
+  EXPECT_EQ(t[0], CellValue(false));
+
+  auto f = h.stdlib.call("std:logic/bool_not", {CellValue{false}});
+  ASSERT_EQ(f.size(), 1u);
+  EXPECT_EQ(f[0], CellValue(true));
+
+  // Outside {0,1} the op refuses with an empty result — a string that
+  // toInt64 would coerce to 0 must not silently become `true`.
+  EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::int64_t{2}}).empty());
+  EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::string{"x"}}).empty());
 }
 
 TEST(VortexStdLibTest, StringModuleOperations) {

@@ -1074,6 +1074,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Int"), named("Int")}, named("Int"));
     if (name == "clamp")
       return builtin({named("Int"), named("Int"), named("Int")}, named("Int"));
+    if (name == "bool_not") return builtin({named("Bool")}, named("Bool"));
     if (name == "trim" || name == "to_lower" || name == "to_upper")
       return builtin({named("Str")}, named("Str"));
     if (name == "str_len") return builtin({named("Str")}, named("Int"));

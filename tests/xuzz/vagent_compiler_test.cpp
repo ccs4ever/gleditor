@@ -1591,4 +1591,32 @@ TEST(VAgentCompilerTest, MapAndStdlibHostOpsExecuteThroughTheVm) {
             CellValue(static_cast<std::int64_t>(ctx.core.noneCell())));
 }
 
+TEST(VAgentCompilerTest, BoolNotExecutesThroughTheVm) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+
+  // `bool_not` lowers to the same `#BOOL_NOT` host op std:logic exports.
+  auto t = compileRun("bool_not(true)");
+  EXPECT_EQ(ctx.core.render(t.result), CellValue(false));
+  auto f = compileRun("bool_not(false)");
+  EXPECT_EQ(ctx.core.render(f.result), CellValue(true));
+  // Nested calls compose — the op's Bool output feeds the next flip.
+  auto cmp = compileRun("bool_not(bool_not(false))");
+  EXPECT_EQ(ctx.core.render(cmp.result), CellValue(false));
+}
+
 } // namespace

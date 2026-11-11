@@ -3258,6 +3258,23 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {static_cast<std::int64_t>(mapLen(mapRoot))};
     }
   }
+  // `bool_not(b)` — Bool-valued negation shared across vortex. Strict
+  // domain: only int64{0,1} or bool{true,false} flip; every other
+  // payload (including numeric strings that toInt64 would coerce to 0)
+  // refuses with an empty result rather than silently coercing.
+  if (opName == "#BOOL_NOT") {
+    if (args.empty()) return {};
+    const auto &arg = args[0];
+    std::int64_t value;
+    if (std::holds_alternative<bool>(arg))
+      value = std::get<bool>(arg) ? 1 : 0;
+    else if (std::holds_alternative<std::int64_t>(arg))
+      value = std::get<std::int64_t>(arg);
+    else
+      return {};
+    if (value != 0 && value != 1) return {};
+    return {value == 0};
+  }
   // Track 4C's `Opt` ops. `none` is the canonical `core_.noneCell()` ref
   // carried as an int64 payload — the same identity the VM's empty-host-
   // result arm and the compiler's `none` literal emit.
@@ -4682,6 +4699,18 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
     exportSymbol(mod, "cut", op);
+  }
+
+  // bool_not: bool -> !bool (#BOOL_NOT) — strict {0,1} flip, shared
+  // across vortex; the .vagent `bool_not` builtin emits the same op.
+  {
+    CellRef in  = core_.arena().makeCell();
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#BOOL_NOT");
+    core_.bindInput(op, in);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
+    exportSymbol(mod, "bool_not", op);
   }
 
   // Predicate: equal/2
