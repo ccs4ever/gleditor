@@ -1,0 +1,90 @@
+module std:compiler:coordinator
+
+import std:meta
+import std:zigzag as zz
+import std:hypertime
+import std:compiler:compiler
+
+// Distributed compilation's turn contract (missing-features §5.2,
+// companion 361,383–385): the coordinator spawns one CompileWorker per
+// unit path; each worker lowers its unit, promotes the image to a store
+// MicroVersion, and reports UnitCompiled back; the coordinator counts
+// completions and emits CompilationComplete per unit. Coordination
+// rides strongly-typed MicroVersion values only — no raw CellRef
+// crosses a worker boundary (Spool-Mesh isolation).
+//
+// Residuals this module does not hide:
+// - The worker→coordinator report is not yet expressible: `tell`
+//   demands an Agent target while `parent` types Opt<Agent>, and both
+//   tell terms and emit payloads marshal literals only, so path and
+//   unit_version cannot ride either channel today. UnitCompiled stays
+//   the declared contract — the coordinator's tally clauses field it
+//   whenever a delivery path lands (host inject, adapter route, or the
+//   tell-marshal extension).
+// - CompilationComplete can't echo path/version for the same marshal
+//   reason; the event is declared for the contract, not emitted yet.
+event CompileAll { units: Int }
+event CompileUnit
+event UnitCompiled { path: Str, version: MicroVersion }
+event CompilationComplete { path: Str, version: MicroVersion }
+event CompileFailed { path: Str, message: Str }
+
+// One worker per compilation unit. The coordinator spawns it with the
+// unit path as the constructor argument, then emits CompileUnit to run
+// its turn. The lower+promote step and the parent report are both the
+// dispatch/marshal residuals above — the clause tallies the attempt so
+// the worker's liveness is observable through its vars record.
+agent CompileWorker(path: Str) {
+  var reported: Int := 0
+
+  on CompileUnit {
+    reported := reported + 1
+  }
+}
+
+// The swarm coordinator. CompileAll's unit count picks exactly one
+// guarded clause — dispatch tries every clause whose guard passes, so
+// the arms stay mutually exclusive: one unit spawns the main worker,
+// two spawn main+lib, more refuses honestly rather than silently
+// dropping units. UnitCompiled/CompileFailed tally whenever reports
+// arrive; expected/failed bookkeeping stays literal-emit free until
+// the payload marshal grows variable channels.
+agent CompilerCoordinator {
+  var completed: Int := 0
+  var failed: Int := 0
+
+  on CompileAll as a [a.units == 1] {
+    completed := 0
+    failed := 0
+    let w := spawn CompileWorker("main.vagent")
+    emit CompileUnit{} for w
+  }
+
+  on CompileAll as a [a.units == 2] {
+    completed := 0
+    failed := 0
+    let w0 := spawn CompileWorker("main.vagent")
+    let w1 := spawn CompileWorker("lib.vagent")
+    emit CompileUnit{} for w0
+    emit CompileUnit{} for w1
+  }
+
+  on CompileAll as a [a.units > 2] {
+    failed := failed + 1
+    emit CompileFailed{path: "coordinator",
+                       message: "unsupported unit count"}
+  }
+
+  on CompileAll as a [a.units <= 0] {
+    completed := 0
+    failed := 0
+  }
+
+  on UnitCompiled {
+    completed := completed + 1
+  }
+
+  on CompileFailed {
+    failed := failed + 1
+  }
+}

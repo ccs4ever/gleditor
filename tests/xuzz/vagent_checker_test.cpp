@@ -2236,6 +2236,7 @@ TEST(VagentCheckerTest, MultiArmPlansAndPatternScoping) {
 TEST(VagentCheckerTest, StdlibCompilerModulesCheckClean) {
   const std::vector<std::string> stdlibFiles = {
       "apps/common/xanadu/vagent/stdlib/compiler.vagent",
+      "apps/common/xanadu/vagent/stdlib/coordinator.vagent",
   };
 
   for (const auto &path : stdlibFiles) {

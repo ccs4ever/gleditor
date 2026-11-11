@@ -1418,7 +1418,8 @@ Migrate runtime and BDI arbitration modules to harmonized syntax:
 
 #### Target Files (Sub-Phase 5.4)
 
-- `apps/common/xanadu/vagent/stdlib/coordinator.vagent`
+- `apps/common/xanadu/vagent/stdlib/coordinator.vagent` — **landed** (13th stdlib module,
+  checker-clean + R1-parseable; smoke-execution blocked, see residuals)
 
 #### Deliverables (Sub-Phase 5.4)
 
@@ -1428,10 +1429,30 @@ Migrate runtime and BDI arbitration modules to harmonized syntax:
    `tell UnitCompiled(path: Str, version: MicroVersion)` back to coordinator, coordinator links
    microversions and emits `CompilationComplete(path: Str, version: MicroVersion)` per unit —
    matching the companion `missing-features.md:361,383–385` two-field record.
+   **Status**: the turn contract landed — `CompileAll`/`CompileUnit`/`UnitCompiled`/
+   `CompilationComplete`/`CompileFailed` events, `agent CompileWorker(path: Str)`, and
+   `agent CompilerCoordinator` whose mutually-exclusive `CompileAll` guards spawn one worker
+   per unit (`units == 1` → main, `units == 2` → main+lib, `> 2` → honest `CompileFailed`,
+   `<= 0` → reset) and tally `UnitCompiled`/`CompileFailed` whenever reports arrive.
 1. Preserve Spool-Mesh isolation: zero raw `CellRef` leaks across workers; all coordination occurs
-   via strongly-typed `MicroVersion` values.
+   via strongly-typed `MicroVersion` values. **Holds structurally** — `UnitCompiled`/
+   `CompilationComplete` carry `version: MicroVersion`; no cell refs cross decl boundaries.
 1. **Bootstrap-verification gate**: `coordinator.vagent` is compiled and smoke-executed by the C++
-   bootstrap compiler before the sub-phase closes.
+   bootstrap compiler before the sub-phase closes. **Blocked — three concrete residuals**:
+   - **Multi-agent lowering (the headline blocker).** `decls.cpp` refuses a second `Agent`
+     decl per program ("M0 lowers one agent decl"), and `spawn`/`construct` resolve same-program
+     globals only — so `CompileWorker` + `CompilerCoordinator` cannot coexist in one lowerable
+     image, and importing the module does not merge decls (the frontend compiles one unit;
+     `import` lines are capability gates). Distributed compilation needs either multi-agent
+     lowering (N decls → N directory members) or member-scoped spawn targets.
+   - **Worker→coordinator report channels.** `tell` requires an `Agent` target while `parent`
+     types `Opt<Agent>` (checker.cpp `expectType(..., named("Agent"))`), and both tell terms and
+     emit payloads marshal through `marshalTermExpr` — literals/terms/records only, no
+     identifiers or `MicroVersionLiteral`. `path`/`unit_version` therefore cannot ride `tell`
+     or `emit` today; `UnitCompiled` remains the declared contract the coordinator's tally
+     clauses already field.
+   - **Dynamic emit payloads.** `CompilationComplete{path, version}` can't echo worker results
+     for the same marshal reason; the event is declared, not emitted.
 
 ______________________________________________________________________
 
