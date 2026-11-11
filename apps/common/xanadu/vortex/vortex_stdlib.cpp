@@ -2982,6 +2982,12 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   if (fnOp == noCell) {
     return {};
   }
+  // A host-op re-entry for a routine entry currently mid-run is the entry
+  // Nop's own step, not a nested call: the outer run is already executing
+  // it. Inert, so the cursor proceeds to the routine's wings.
+  if (std::ranges::find(suppressedHostOps_, fnOp) != suppressedHostOps_.end()) {
+    return {};
+  }
   std::string opName = core_.arena().textOf(fnOp);
   if (opName.starts_with("#ARRAY_")) {
     if (opName == "#ARRAY_IOTA") {
@@ -3490,6 +3496,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       core_.writeValue(bindings.inputParams[i], 0, std::nullopt, args[i]);
     }
     CellRef cursor = vm_.spawnCursor(fnOp, "call");
+    HostOpSuppression suppress{*this, fnOp};
     auto execRes   = vm_.run(cursor, 100);
     if (!execRes.success) {
       return {};
@@ -3502,12 +3509,21 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     return results;
   }
 
+  // A `#`-labelled Nop with no routine binding that survived every
+  // host-op dispatch above is an inert marker: running it would only
+  // re-step the same Nop through hostOp_.
+  if (opName.starts_with("#") && vm_.getOpcodeKind(fnOp) ==
+                                   std::optional<OpcodeKind>{OpcodeKind::Nop}) {
+    return {};
+  }
+
   // Fallback: Bind directly to opcode input wings
   std::vector<CellRef> inCells = core_.inputsOf(fnOp);
   for (std::size_t i = 0; i < std::min(args.size(), inCells.size()); ++i) {
     core_.writeValue(inCells[i], 0, std::nullopt, args[i]);
   }
   CellRef cursor = vm_.spawnCursor(fnOp, "call");
+  HostOpSuppression suppress{*this, fnOp};
   auto execRes   = vm_.run(cursor, 100);
   if (!execRes.success) {
     return {};

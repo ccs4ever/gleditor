@@ -660,6 +660,21 @@ private:
   };
   std::unordered_map<CellRef, RoutineBinding> routineBindings_;
 
+  // Routine entries that are `#`-labelled Nops re-enter call() through the
+  // VM host-op bridge when their spawnCursor'd run steps the entry opcode.
+  // The stack names the entries currently mid-run so that re-entry returns
+  // inert instead of recursing; the entry's own step is a marker, the bound
+  // wings carry the call.
+  struct HostOpSuppression {
+    VortexStdLib &owner;
+    CellRef op;
+    HostOpSuppression(VortexStdLib &o, CellRef c) : owner(o), op(c) {
+      owner.suppressedHostOps_.push_back(c);
+    }
+    ~HostOpSuppression() { owner.suppressedHostOps_.pop_back(); }
+  };
+  std::vector<CellRef> suppressedHostOps_;
+
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
   CellRef goalHalt_{noCell};     ///< the produce-side Jump target
   CellRef goalFail_{noCell};     ///< the resume-side backtrack entry
