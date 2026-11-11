@@ -1280,9 +1280,12 @@ procedural control flow, pure Boolean logic, goal-directed search, and relationa
   truthiness gate at the consumption site: `if flag` behaves as `if flag == true`, `flag & x` as
   `flag == true & x`, `flag | y` as `flag == true | y`, and `not flag` as `not (flag == true)`.
   The gate applies only to `Bool` — `Int`, `Float`, and `Str` keep their value semantics — and
-  only at consumption: `let b := flag` still yields `false` as a successful value. Decl-level
-  conditions (`where`, `when`, handler guards, contracts) still require the explicit comparison
-  until their fragment bodies grow the same gate.
+  only at consumption: `let b := flag` still yields `false` as a successful value. The same gate
+  covers declaration-level conditions whose bodies emit as condition-flagged fragments — clause
+  `where` guards, handler `[guards]`, `await` guards, and goal `succeed`/`drop`/`holds`
+  conditions — so `where enabled` behaves as `where enabled == true`. Two positions still
+  require the explicit comparison: `match` arm guards (they lower as `left OP right` and would
+  misread a bare `Bool`) and method contracts (no gated emission path yet).
 - `&` is goal conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|`
   is alternation (`#Choice`).
 - Postfix `opt?` is **goal-directed soft unwrapping** (P32): if `Some(v)`, yields $v$; if `none`,
@@ -2696,10 +2699,10 @@ A `Work{}` before `Enable{}` leaves `count` at 0 and the handler succeeds. After
 increments. `if` without `else` succeeds with `()` when its condition fails; it does not fail the
 handler. A bare `Bool` test is gated by truthiness — `if enabled` behaves as
 `if enabled == true` — because a `false` value is a successful expression and would otherwise
-always take the then arm. The same gate applies to `not`, `&`, and `|` operands; it does not
-apply in value positions, where `false` remains a legitimate result. To skip the whole handler
-instead, put `where enabled == true` after `on Work` — declaration-level conditions still spell
-the comparison explicitly until their fragment bodies take the gate. Conditions and guards are
+always take the then arm. The same gate applies to `not`, `&`, and `|` operands and to
+declaration-level conditions (`where`, handler `[guards]`, `await` guards, goal conditions);
+it does not apply in value positions, where `false` remains a legitimate result. `match` arm
+guards and method contracts still spell the comparison explicitly. Conditions and guards are
 pure; assignments belong in the body (§8.2).
 
 #### First result versus search: `|`, comparisons and parentheses

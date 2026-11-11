@@ -134,7 +134,7 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitHead(const Decl &decl, const Expr &body,
            const std::vector<Parameter> &params, std::string_view label,
-           Type result) {
+           Type result, bool condition = false) {
     Expr literal;
     literal.kind  = ExprKind::Unit;
     literal.loc   = decl.loc;
@@ -157,6 +157,7 @@ struct Lowerer {
                                     .pure        = false,
                                     .closed      = true,
                                     .arity       = effective.size(),
+                                    .condition   = condition,
                                     .ownerFields = memberFields_});
     const auto object = compileFragment(literal, context, compiler);
     if (!object) return std::unexpected(object.error());
@@ -939,7 +940,7 @@ struct Lowerer {
               .name = *expr.binding, .type = Type{"Cell"}, .loc = expr.loc});
         auto head = emitHead(decl, *expr.guard, ps,
                              std::format("{}:await:guard", label(clauseName)),
-                             Type{"Bool"});
+                             Type{"Bool"}, true);
         if (!head) return std::unexpected(head.error());
         guardHead = *head;
       }
@@ -1371,7 +1372,8 @@ CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
   // selector would silently pass.
   const auto test =
       emitHead(decl, guardExpr, params,
-               std::format("{}:guard", label(clauseName)), Type{"Bool"});
+               std::format("{}:guard", label(clauseName)), Type{"Bool"},
+               decl.guard != nullptr);
   if (!test) {
     errors.push_back(test.error());
     return noCell;
@@ -1762,7 +1764,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           }
           auto head =
               emitHead(decl, *remainder, hparams,
-                       std::format("{}:holdsTest", label(name)), Type{"Bool"});
+                       std::format("{}:holdsTest", label(name)), Type{"Bool"},
+                       true);
           if (!head) {
             errors.push_back(head.error());
             return;
@@ -1777,7 +1780,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // stubbing `true`.
         auto head =
             emitHead(decl, *condition, paramsOf(decl, name),
-                     std::format("{}:{}", label(name), field), Type{"Bool"});
+                     std::format("{}:{}", label(name), field), Type{"Bool"},
+                     true);
         if (!head) {
           errors.push_back(head.error());
           return;

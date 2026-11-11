@@ -153,6 +153,10 @@ struct FragmentBodyRequest {
   // map carries alias → field so the find hop names the field, not
   // the alias.
   const std::map<std::string, std::string, std::less<>> *capFieldNames{};
+  // The body's result feeds a goal-condition consumer (FragmentInfo's
+  // `condition`): a Bool-typed, non-comparison root gets the implicit
+  // truthiness gate so falsy reads as fragment failure (plan §10.1).
+  bool condition{false};
 };
 
 // First Vortex-lowering iteration: scalar literals/typed bindings, arithmetic,

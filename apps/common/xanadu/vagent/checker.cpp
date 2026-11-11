@@ -3051,7 +3051,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
         env[*expression.binding] = {result, true, context.depth};
       }
     }
-    if (expression.guard) condition(*expression.guard, env, operand(context));
+    if (expression.guard)
+      condition(*expression.guard, env, operand(context), true);
     return recover(expression, result, env, context);
   }
   case ExprKind::Drop:
@@ -3263,7 +3264,8 @@ void Checker::goalConditions(const Decl &decl, const Decl *owner) {
   context.bounded = false;
   for (const auto &clause : decl.goalClauses) {
     auto local = copyEnvironment(env, decl.loc);
-    if (clause.condition) condition(*clause.condition, local, context);
+    if (clause.condition)
+      condition(*clause.condition, local, context, true);
   }
 }
 
@@ -3515,7 +3517,8 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
       }
       goalConditions(*target, owner);
     }
-    if (decl.guard) condition(*decl.guard, env, operand(context));
+    if (decl.guard)
+      condition(*decl.guard, env, operand(context), true);
     if (decl.body) infer(*decl.body, env, context);
     for (const auto &arm : decl.planArms) {
       auto armEnv = copyEnvironment(env, arm.loc);
@@ -3540,7 +3543,8 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
                        wildcard);
         }
       }
-      if (arm.guard) condition(*arm.guard, armEnv, operand(context));
+      if (arm.guard)
+        condition(*arm.guard, armEnv, operand(context), true);
       if (arm.body) infer(*arm.body, armEnv, context);
     }
     break;
@@ -3562,7 +3566,8 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
         env[*decl.binding] = {named(decl.name), true, 1};
       }
     }
-    if (decl.guard) condition(*decl.guard, env, operand(context));
+    if (decl.guard)
+      condition(*decl.guard, env, operand(context), true);
     if (decl.body) infer(*decl.body, env, context);
     break;
   case DeclKind::Method:

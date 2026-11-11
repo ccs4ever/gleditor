@@ -175,7 +175,8 @@ public:
       const Expr &body, const std::vector<Parameter> &parameters, ResultUse use,
       const OwnerFields *ownerFields = nullptr,
       const std::map<std::string, std::string, std::less<>> *capFieldNames =
-          nullptr) {
+          nullptr,
+      bool condition = false) {
     try {
       if (&vm_.core() != &core_)
         refuse(body, DiagnosticCode::InvalidDeclaration,
@@ -211,7 +212,7 @@ public:
                  "parameter");
       }
       const auto type = preflight(body, true, 0, false, false, use);
-      return emitFragmentBody(body, type);
+      return emitFragmentBody(body, type, condition);
     } catch (const Diagnostic &diagnostic) {
       return std::unexpected(diagnostic);
     }
@@ -2878,7 +2879,8 @@ private:
   // the fragment parameter resolves; identity for a statement.
   template <typename MakeTail, typename MakePrologue>
   CellRef emitWrapped(const Expr &expression, CellRef output, CellRef produced,
-                      MakeTail &&emitTail, MakePrologue &&prologue) {
+                      MakeTail &&emitTail, MakePrologue &&prologue,
+                      bool condition = false) {
     const auto falseValue = scalar(false);
     const auto trueValue  = scalar(true);
     const auto depth      = scalar(std::int64_t{0});
@@ -2887,7 +2889,19 @@ private:
     const auto onSuccess  = cut(depth, copy(produced, trueValue, tail));
     const auto choice     = mint(OpcodeKind::Choice);
     bindIn(choice, reference(onFailure));
-    spin(choice, emit(expression, output, onSuccess));
+    CellRef bodyEntry;
+    if (condition && boolGate(expression)) {
+      // A condition fragment whose body is a bare Bool gates on
+      // truthiness (plan §10.1): falsy fails into the Choice's
+      // produced=false arm — identical to a `body == true` guard.
+      const auto testVal = temporary();
+      bodyEntry = emit(expression, testVal,
+                       gate(testVal, copy(output, testVal, onSuccess),
+                            cells_->fail));
+    } else {
+      bodyEntry = emit(expression, output, onSuccess);
+    }
+    spin(choice, bodyEntry);
     const auto readDepth = mint(OpcodeKind::ChoiceDepth);
     bindOut(readDepth, depth);
     spin(readDepth, choice);
@@ -2923,7 +2937,8 @@ private:
   // descriptor-published result/produced cells — the descriptor's
   // "result"/"produced" fields point at them, so no epilogue copy is
   // needed.
-  FragmentBody emitFragmentBody(const Expr &body, Scalar type) {
+  FragmentBody emitFragmentBody(const Expr &body, Scalar type,
+                                bool condition = false) {
     FragmentBody fragment;
     body_  = &fragment;
     cells_ = EmissionCells{scalar(std::int64_t{0}), scalar(std::int64_t{-1}),
@@ -2940,7 +2955,8 @@ private:
           for (std::size_t i = paramCount_; i-- > 0;)
             next = resolveOp(paramNames_[i], localCells_[i], next);
           return next;
-        });
+        },
+        condition);
     fragment.entry      = entry;
     fragment.result     = output;
     fragment.produced   = produced;
@@ -3653,7 +3669,8 @@ Compiler::compileFragmentBody(const FragmentBodyRequest &request) {
                   limits_, request.fragments, this,
                   /*recordOps=*/true);
   return emitter.compileFragment(*request.body, request.parameters, request.use,
-                                 request.ownerFields, request.capFieldNames);
+                                 request.ownerFields, request.capFieldNames,
+                                 request.condition);
 }
 
 std::expected<void, std::vector<Diagnostic>>

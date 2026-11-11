@@ -73,6 +73,14 @@ struct FragmentInfo {
   bool pure{false};
   bool closed{false};
   std::size_t arity{0};
+  // The fragment's result is consumed as a goal condition (a clause
+  // guard head, an await `[guard]`, a goal drop/succeed/holds test —
+  // plan §10.1): a Bool-typed, non-comparison body then gets the
+  // implicit truthiness gate at emission, so `where flag` behaves as
+  // `where flag == true` while `false` stays a successful value in
+  // every value position. Code"…" literals never set this — their
+  // results are values until a consumer gates them.
+  bool condition{false};
   // §5.8's member-body field set — populated only for skill/behavior
   // member heads (never by check()). When non-empty the head's
   // declared params carry a trailing `$owner` Cell slot and bare

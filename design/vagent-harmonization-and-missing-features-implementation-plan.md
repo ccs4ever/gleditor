@@ -1443,7 +1443,7 @@ ______________________________________________________________________
 
 ## 10. Follow-Up Design Notes
 
-### 10.1 Bool Truthiness Gate — retiring mandatory `== true` (DESIGNED, NOT IMPLEMENTED)
+### 10.1 Bool Truthiness Gate — retiring mandatory `== true` (LANDED: expression + covered decl positions; match guards and contracts remain strict)
 
 **Problem.** Every goal/condition position rejects a `Bool`-typed expression whose outermost
 operator is not a comparison: `if flag then`, `flag & x`, `flag | y`, `not flag`, `where flag`,
@@ -1489,27 +1489,29 @@ already-legal verbose form. Zero semantic drift; purely ergonomic.
   not already a comparison — the same predicate as today's refusal, now emitting instead of
   refusing.
 
-**Audit surface** (all condition consumers funnel through shared emit machinery —
-`decls.cpp::emitHead` lowers `where`/`when`/guard/contract heads into the same path, so one
-`emitCondition` helper covers every site):
+**Audit surface** — LANDED as designed, with the decl-level gate riding a `condition` flag:
 
-- `checker.cpp`: `condition()` (:1805), `not` operand (:2292), `&` operands (:2417/:2422),
-  `|` operands (:2407) — relax the four diagnostics.
-- `compiler.cpp`: `conditionValue` (:612) plus emit sites `if` test (:926/:2458), `&` (:801/:2314),
-  `|` (:805/:2278), `not` (:719/~:2270) — route Bool-typed non-comparison operands through
-  `gate(temp, …, fail)`; preserve choice-point discipline (gate's fail branch → `cells_->fail` or
-  the `if`'s `Choice` else-arm; `&`/`|`/`not` fail → their natural backtrack).
-- `decls.cpp`/`executor.cpp`/`adapter.cpp`: verify every guard/`where`/`when`/contract/spawn
-  condition entry routes through the gated emit — a bare `where flag` must not become
-  always-true.
-- Tests: update diagnostics-asserting cases; add positive equivalence tests (`if flag`,
-  `flag & x`, `flag | y`, `not flag`, `where flag`) asserting identical behavior to the `== true`
-  forms; keep `FalseAndUnit…` green (value positions unchanged).
-- Spec: rewrite `agent-language.md` §"A `Bool` value is not a condition" (:2675) and the :1279,
-  :2326, :3972 references; document the two-channel model — iconic success/failure vs Sarl
-  value-truthiness — with BTG as the bridge. Tier-2 `and`/`or`/`not`-Bool (value-level Boolean,
-  Bool→Bool) remains the complement for producing Bool *results* (`let b := flag and check`) —
-  still unimplemented.
+- `checker.cpp`: `condition()` gained `allowBareBool`; `if`/`while` tests, `await`/clause/goal
+  conditions, plan + arm + handler guards pass `true`; `not`/`&`/`|` operand diagnostics removed.
+  Still strict: `match` arm guards (emit assumes `left OP right` shape — a bare Bool would read
+  `children[1]` out of bounds) and method contracts (no gated emission path).
+- `compiler.cpp`: `conditionValue` replaced by `boolGate` (Bool-typed, non-comparison); emit
+  gates landed at `if` test, `&`/`|` operands, `not` operand — each falsy arm routes to
+  `cells_->fail`/the `if` Choice's else arm with choice-depth discipline preserved.
+- Decl-level gate: `FragmentInfo::condition` (checker.hpp) set by `decls.cpp::emitHead`'s new
+  parameter at the four condition sites (await guard, clause `where` via `lowerClauseBody`,
+  goal holdsTest, goal drop/succeed); `fragment.cpp` forwards it on `FragmentBodyRequest`;
+  `emitWrapped` gates a Bool-typed non-comparison body root so falsy → `produced=false` —
+  identical to the `== true` guard head. Verified A/B: `where enabled` ≡ `where enabled == true`
+  (identical `out` across plan-selection runs).
+- Tests: `VagentCheckerTest.DeclConditionsTakeTheBoolGate` +
+  `RejectsBareBoolMatchGuardsAndContracts` + `AllowsBareBoolExpressionConditions`;
+  compiler-test rejection lists updated (`if false`, `true & 1`, `not false` now compile).
+- Spec: `agent-language.md` Bool sections rewritten for the two-channel model.
+- **Residual — pre-existing, unrelated to BTG**: a plan whose `where` guard precedes an
+  unguarded sibling plan leaves a prior `on Event` var write unapplied (`enabled` stayed `false`
+  after `Go`); reproduces identically with explicit `== true`, so it predates the gate — track
+  under P36 multi-arm/plan-selection residuals.
 
 **Rejected alternative — goal-aware Bool production.** Making `Bool` expressions *fail* on `false`
 in every goal position (VM-level truthiness) was rejected: `let b := false`, `f(false)`,

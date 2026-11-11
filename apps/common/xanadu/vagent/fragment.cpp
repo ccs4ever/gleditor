@@ -233,6 +233,7 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         .use        = ResultUse::Value,
         .ownerFields   = fields,
         .capFieldNames = capFieldNames.empty() ? nullptr : &capFieldNames,
+        .condition     = info->second.condition,
     };
     auto body = compiler.compileFragmentBody(request);
     if (!body) return std::unexpected(body.error());

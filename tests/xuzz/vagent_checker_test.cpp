@@ -112,14 +112,46 @@ TEST(VagentCheckerTest, AwaitBindingsAreAvailableAfterResumption) {
   EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
-TEST(VagentCheckerTest, RejectsBareBoolDeclConditions) {
-  // Decl-level conditions — the [guard] bracket, where/when, contracts —
-  // are consumed by the runtime's produced-test, which a bare Bool would
-  // always satisfy, so they keep requiring the explicit comparison until
-  // their fragment bodies grow the truthiness gate (plan §10.1).
-  rejects(
-      R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })",
-      DiagnosticCode::TypeMismatch);
+TEST(VagentCheckerTest, DeclConditionsTakeTheBoolGate) {
+  // Clause guards, handler [guards], await guards and goal conditions
+  // emit through condition-flagged fragment bodies (plan §10.1), so a
+  // bare Bool there gates on truthiness exactly like `== true`.
+  EXPECT_TRUE(diagnostics(
+                  R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })")
+                  .empty());
+  EXPECT_TRUE(diagnostics(R"(
+    goal Work() perform
+    agent A {
+      var enabled: Bool := true
+      plan work for Work() where enabled { () }
+    }
+  )")
+                  .empty());
+}
+
+TEST(VagentCheckerTest, RejectsBareBoolMatchGuardsAndContracts) {
+  // The remaining strict positions: match-arm guards lower as
+  // `left OP right` and would misread a bare Bool, and method contracts
+  // have no gated emission path yet.
+  rejects(R"(
+    agent A {
+      var enabled: Bool := true
+      def f(x: Int): Int {
+        match x with {
+          ?n where enabled => { n }
+          _ => { 0 }
+        }
+      }
+    }
+  )",
+          DiagnosticCode::TypeMismatch);
+  rejects(R"(
+    agent A {
+      var enabled: Bool := true
+      def f() requires enabled { () }
+    }
+  )",
+          DiagnosticCode::TypeMismatch);
 }
 
 TEST(VagentCheckerTest, AllowsBareBoolExpressionConditions) {
