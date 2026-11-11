@@ -1292,6 +1292,65 @@ TEST(VAgentCompilerTest, MatchLowersListPatterns) {
   }
 }
 
+// `[]` names the canonical empty-list cell (plan Track 3A): rank ops
+// check the identity before shape normalization, so it reads as length
+// 0 — never as a lone unlinked head holding one empty element. Stdlib
+// producers (`#MAP_KEYS` on an empty map → `createList({})`) name the
+// same cell.
+TEST(VAgentCompilerTest, EmptyListIsTheCanonicalCell) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return CompiledStatement{};
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      // Length 0: the [] pattern matches; [?a] must not bind a phantom
+      // empty-string element out of the bare container head. (`[]` is
+      // List<any>, so arms that return the binding stay same-typed via
+      // a typed [9] scrutinee instead.)
+      {"match [] with { [] => { 1 }; _ => { 0 } }", CellValue(std::int64_t{1})},
+      {"match [] with { [?a] => { 1 }; _ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      {"match [9] with { [?a] => { a }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      // A positional read is the Opt empty arm, same as out-of-range.
+      // (`List<any>` indexes as `any`, so the none/Some patterns check;
+      // a typed List<Int> index yields Int directly.)
+      {"match [][1] with { none => { 5 }; Some(?x) => { 6 } }",
+       CellValue(std::int64_t{5})},
+      {"[9, 8][2]", CellValue(std::int64_t{8})},
+      // `#MAP_KEYS` on an empty map produces the same canonical cell —
+      // the [] pattern matches it identically.
+      {"match keys(Map {}) with { [] => { 3 }; _ => { 0 } }",
+       CellValue(std::int64_t{3})},
+      {"match keys(Map { \"a\": 1 }) with { [?k] => { 1 }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{1})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+}
+
 TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};

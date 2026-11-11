@@ -371,6 +371,16 @@ CellRef VortexCore::noneCell() {
   return *noneCell_;
 }
 
+CellRef VortexCore::emptyListCell() {
+  if (!emptyListCell_) {
+    // Same contract as noneCell(): the payload is the ref identity, and
+    // the cell must never gain links or content — rank ops treat it as
+    // the empty sequence before any shape walk.
+    emptyListCell_ = arena_.makeCell("[]");
+  }
+  return *emptyListCell_;
+}
+
 std::function<CellRef()> VortexCore::cloneGenerator(CellRef source) {
   return [this, source]() -> CellRef {
     const CellRef fresh = arena_.makeCell();

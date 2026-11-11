@@ -3680,6 +3680,16 @@ private:
     return *optNone_;
   }
 
+  // The canonical empty-list payload — the same `int64(emptyListCell())`
+  // ref `createList({})` and the rank ops' empty arm share. Cached per
+  // emitter like optNoneCell.
+  CellRef emptyListRef() {
+    if (!emptyList_)
+      emptyList_ = literalCell(
+          CellValue{static_cast<std::int64_t>(core_.emptyListCell())});
+    return *emptyList_;
+  }
+
   // `base[i]` — map subscripts lower to std:map's logarithmic
   // d.left/d.right descent via the #MAP_GET host op (never #FIND, which
   // is named-member lookup); string indexing lowers to StrSlice's
@@ -3770,6 +3780,12 @@ private:
   CellRef emitSequence(const Expr &expression, CellRef output,
                        CellRef continuation) {
     const std::size_t n = expression.children.size();
+    // `[]` names the canonical empty-list cell — a bare container head
+    // would read as a one-element list of empty content under the rank
+    // normalization (plan Track 3A). Tuples keep the materialized head:
+    // `()` is Unit, never a zero-child Tuple here.
+    if (n == 0 && expression.kind == ExprKind::List)
+      return copy(output, emptyListRef(), continuation);
     std::vector<CellRef> temps(n);
     for (auto &t : temps) t = temporary();
     const auto head = own(core_.arena().makeCell());
@@ -3935,6 +3951,7 @@ private:
   std::unordered_map<const Expr *, Type> resultTypes_;
   // The cached `none` Opt term cell (optNoneCell).
   std::optional<CellRef> optNone_;
+  std::optional<CellRef> emptyList_;
 };
 
 } // namespace

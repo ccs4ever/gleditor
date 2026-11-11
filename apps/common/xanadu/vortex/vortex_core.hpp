@@ -293,6 +293,12 @@ public:
   /// it is per-arena, matching the in-process compile/run lifetime.
   [[nodiscard]] CellRef noneCell();
 
+  /// The canonical empty-list cell (plan Track 3A): the one `[]` literal,
+  /// `createList({})` and empty rank tails all name. Rank consumers check
+  /// the identity before shape normalization so it reads as length 0 —
+  /// never as a lone unlinked head masquerading as one element.
+  [[nodiscard]] CellRef emptyListCell();
+
   [[nodiscard]] std::function<CellRef()> cloneGenerator(CellRef source);
 
   // -- Dual-Wing Calling Convention -------------------------------------------
@@ -353,6 +359,8 @@ private:
   SystemDimensions dims_{};
   /// Lazily-minted `none` cell for `noneCell()` — see the accessor's note.
   std::optional<CellRef> noneCell_;
+  /// Lazily-minted canonical empty-list cell for `emptyListCell()`.
+  std::optional<CellRef> emptyListCell_;
   /// P15's per-owner predicates (spec §6.5/M10), consulted on the resolved
   /// clone master inside writeValue.
   std::unordered_map<const void *, std::function<bool(CellRef)>> writeGuards_;

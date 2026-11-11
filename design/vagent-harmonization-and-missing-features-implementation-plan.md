@@ -786,6 +786,20 @@ two structured sub-phases.
    produces the single-char `Str` directly and the op's own `N+1+k` negative wrap plus bounds
    `#Fail` covers the whole index domain with no arithmetic bridge. Pinned by
    `VAgentHarmonizationTest.StringIndexing*` (`tests/xuzz/vagent_harmonization_test.cpp`).
+1. **LANDED — canonical empty-list cell**: `VortexCore::emptyListCell()` is minted lazily beside
+   `noneCell_` (`vortex_core.cpp`), paralleling the `Opt` sentinel contract — the payload is the
+   ref identity and the cell never gains links or content. `[]` literals emit
+   `int64(emptyListCell())` through a cached `emptyListRef()` in `emitSequence` (List kind only;
+   a zero-child Tuple keeps the materialized head since `()` is Unit), `createList({})` returns
+   the same cell instead of collapsing to `nullopt`, and `#RANK_AT`/`#RANK_SIZE` check the
+   identity before shape normalization (size 0, reads → `noneCell`). `listToVector`/`listLength`
+   return empty/0 on it, and `pushBack`/`popBack`/`popFront` refuse to link or unlink it — the
+   cell is immutable, so append/`++` must lower as copy-on-write (still unlowered). Every former
+   `createList(...).value_or(noCell)` host-op caller (`#MAP_KEYS`, `#MAP_VALUES`, rank
+   collectors) now yields the canonical ref for empty results. Pinned by
+   `VAgentCompilerTest.EmptyListIsTheCanonicalCell` (`[]` pattern matches, `[?a]` binds no
+   phantom element, `[][1]` → `none`, `keys(Map {})` ≡ `[]`) and the updated
+   `VortexStdLibTest.EmptyCollectionsAndInvalidReferencesStayDistinct`.
 1. **RESIDUAL — slice edges**: `coll[start..end]` requires `TokenKind::DotDot` (Track 2A item 7);
    specify `end < start - 1` → `#Fail` (goal-directed) and negative slice bounds resolve via
    `N + 1 + k` before the closed-interval check (`text[2..-1]` yields "from character 2 to the end",
@@ -1001,9 +1015,9 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    verified by `MatchLowersListPatterns` (literal, wildcard, length-mismatch both directions,
    nested-list and the `...rest` spread refusal). **RESIDUAL**: the `...rest` tail spread still
    refuses by name — it needs a `#RANK_TAIL` host op returning the element cell at a position
-   (its `+d.step` chain IS the tail list) plus the checker's `List<T>` tail typing; the
-   compiler-materialized `[]` lone container head counts as length 1 under the shared
-   normalization (empty-list patterns are degenerate and documented); positional constructor
+   (its `+d.step` chain IS the tail list, and an exhausted tail returns `emptyListCell()` now
+   that the canonical empty-list identity exists — Track 3A) plus the checker's `List<T>` tail
+   typing; positional constructor
    patterns `S(p1,…,pn)` still need declaration parameter metadata for `#FIND`. Also landed: external `CompilerBindings` now propagate their declared `Type` into
    `resultTypes_` (`binding()`), so `m: Map<K,V>` identifiers keep `Opt<V>` payload types instead of
    degrading to `Opt<any>`; and the parser stores `MicroVersionLiteral.text` as the canonical `"@…"`

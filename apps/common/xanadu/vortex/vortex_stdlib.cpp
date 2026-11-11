@@ -3294,7 +3294,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
         args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
     const std::int64_t index =
         args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
-    if (head == noCell || index < 1) {
+    if (head == noCell || head == core_.emptyListCell() || index < 1) {
       return {static_cast<std::int64_t>(core_.noneCell())};
     }
     std::vector<CellValue> items;
@@ -3322,7 +3322,9 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     // counted on the links alone, without rendering every element.
     const CellRef head =
         args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-    if (head == noCell) return {std::int64_t{0}};
+    if (head == noCell || head == core_.emptyListCell()) {
+      return {std::int64_t{0}};
+    }
     const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
                          std::views::drop(1) | std::ranges::to<std::vector>();
     std::size_t size = 0;
@@ -3332,10 +3334,9 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
                                    core_.dims().step)));
     } else {
       // stdlib shape: the head IS element 0, so the rank count is the
-      // length. A compiler-materialized `[]` leaves a bare container
-      // head with no links — counted as 1 here, matching #RANK_AT's
-      // existing lone-head normalization (empty-list patterns are a
-      // documented residual).
+      // length. A bare unlinked head (never produced by `[]` now that
+      // it names emptyListCell) still counts as 1, matching #RANK_AT's
+      // lone-head normalization.
       size = static_cast<std::size_t>(
           std::ranges::distance(rank(core_.arena(), head,
                                      core_.dims().step)));
@@ -3849,6 +3850,10 @@ std::optional<CellRef> VortexStdLib::zip(CellRef headA, CellRef headB,
 std::optional<CellRef>
 VortexStdLib::createList(const std::vector<CellValue> &items,
                          std::optional<DimRef> dim) {
+  // Empty input names the canonical empty-list cell rather than
+  // collapsing to noCell — every `List<T>` producer shares the one
+  // identity the rank ops and `[]` literal already use.
+  if (items.empty()) return core_.emptyListCell();
   return chainCells(core_.arena(),
                     items | std::views::transform([this](const CellValue &v) {
                       return valueCell(v);
@@ -3858,6 +3863,9 @@ VortexStdLib::createList(const std::vector<CellValue> &items,
 
 std::vector<CellValue>
 VortexStdLib::listToVector(CellRef head, std::optional<DimRef> dim) const {
+  // The canonical empty cell has no rank — without this guard it would
+  // read as a one-element list of its own "[]" text.
+  if (head == core_.emptyListCell()) return {};
   return rank(core_.arena(), head, listDim(dim)) |
          std::views::transform([this](const CellRef cell) {
            return core_.render(cell).value();
@@ -3867,7 +3875,9 @@ VortexStdLib::listToVector(CellRef head, std::optional<DimRef> dim) const {
 
 void VortexStdLib::pushBack(CellRef head, const CellValue &val,
                             std::optional<DimRef> dim) {
-  if (head == noCell) return;
+  // The canonical empty cell is immutable — appending to it awaits the
+  // copy-on-write `++` lowering; mutating it would corrupt every `[]`.
+  if (head == noCell || head == core_.emptyListCell()) return;
   const DimRef linkDim = listDim(dim);
   zigzag::expectWritten(
       core_.arena().link(rankTail(core_.arena(), head, linkDim), linkDim,
@@ -3886,7 +3896,7 @@ CellRef VortexStdLib::pushFront(CellRef head, const CellValue &val,
 
 std::optional<CellValue> VortexStdLib::popBack(CellRef head,
                                                std::optional<DimRef> dim) {
-  if (head == noCell) return std::nullopt;
+  if (head == noCell || head == core_.emptyListCell()) return std::nullopt;
   const DimRef linkDim = listDim(dim);
   // The last pair of the list is (the new tail, the cell popped). A list of
   // one has no pair, and popping it leaves the head where it is.
@@ -3903,7 +3913,8 @@ std::optional<CellValue> VortexStdLib::popBack(CellRef head,
 
 std::optional<CellRef> VortexStdLib::popFront(std::optional<CellRef> head,
                                               std::optional<DimRef> dim) {
-  if (!head || *head == noCell || !core_.arena().contains(*head)) {
+  if (!head || *head == noCell || *head == core_.emptyListCell() ||
+      !core_.arena().contains(*head)) {
     return std::nullopt;
   }
   const DimRef linkDim = listDim(dim);
@@ -3914,6 +3925,7 @@ std::optional<CellRef> VortexStdLib::popFront(std::optional<CellRef> head,
 
 std::size_t VortexStdLib::listLength(CellRef head,
                                      std::optional<DimRef> dim) const {
+  if (head == core_.emptyListCell()) return 0;
   return static_cast<std::size_t>(
       std::ranges::distance(rank(core_.arena(), head, listDim(dim))));
 }

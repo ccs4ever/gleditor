@@ -622,7 +622,15 @@ TEST(VortexStdLibTest, EmptyCollectionsAndInvalidReferencesStayDistinct) {
   const DimRef dim = h.core.dims().step;
   const DimRef out = h.arena.makeCell("d.empty.out");
 
-  EXPECT_EQ(h.stdlib.createList({}), std::nullopt);
+  // Empty input names the canonical empty-list cell — the same
+  // identity `[]` literals and empty rank tails use (plan Track 3A) —
+  // still distinct from the invalid noCell reference.
+  const auto emptyList = h.stdlib.createList({});
+  ASSERT_TRUE(emptyList.has_value());
+  EXPECT_EQ(*emptyList, h.core.emptyListCell());
+  EXPECT_NE(*emptyList, noCell);
+  EXPECT_EQ(h.stdlib.listLength(*emptyList), 0U);
+  EXPECT_TRUE(h.stdlib.listToVector(*emptyList).empty());
   EXPECT_EQ(h.stdlib.arrayIota(0), std::nullopt);
   EXPECT_THROW(h.stdlib.arrayIota(0, dim, noCell), std::invalid_argument);
   const auto emptyGrid = h.stdlib.createGrid(0, 3, dim, out);
