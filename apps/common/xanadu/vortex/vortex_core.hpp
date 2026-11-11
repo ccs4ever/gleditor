@@ -57,6 +57,7 @@ struct SystemDimensions {
   DimRef stores{noCell}; ///< Multi-store connection rank off home
   DimRef left{noCell};   ///< Left-child / binary branch dimension
   DimRef right{noCell};  ///< Right-child / binary branch dimension
+  DimRef height{noCell}; ///< AVL subtree height rank off map nodes (Track 1C)
 };
 
 enum class ContractViolationKind : std::uint8_t {

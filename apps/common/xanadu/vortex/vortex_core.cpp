@@ -72,6 +72,7 @@ void VortexCore::initGenesis() {
   dims_.role   = mintNamedDimension("d.role", lastDim);
   dims_.left   = mintNamedDimension("d.left", lastDim);
   dims_.right  = mintNamedDimension("d.right", lastDim);
+  dims_.height = mintNamedDimension("d.height", lastDim);
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {

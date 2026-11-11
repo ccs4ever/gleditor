@@ -578,6 +578,32 @@ private:
                                                 std::size_t c, DimRef dRow,
                                                 DimRef dCol) const;
 
+  // -- std:map AVL balancing (Track 1C) ---------------------------------------
+  /// The dim map nodes record subtree heights on; resolved on demand so folds
+  /// of pre-AVL stores gain "d.height" without a genesis rewrite.
+  [[nodiscard]] DimRef mapHeightDim();
+  /// @p node's recorded +d.height payload, or nullopt when absent/corrupt.
+  [[nodiscard]] std::optional<std::int64_t> mapStoredHeight(CellRef node) const;
+  /// @p node's subtree height, deriving and caching it on first touch so a
+  /// pre-AVL map pays one walk per untouched subtree, not one per lookup.
+  [[nodiscard]] std::int64_t mapNodeHeight(CellRef node);
+  /// Rewrite @p node's +d.height payload in place.
+  void mapSetNodeHeight(CellRef node, std::int64_t height);
+  /// Refresh @p node's +d.height from its children's recorded heights.
+  void mapUpdateHeight(CellRef node);
+  /// @p node's child on d.left (left=true) or d.right (POSward step).
+  [[nodiscard]] std::optional<CellRef> mapChild(CellRef node, bool left) const;
+  /// Left/right rotation of the subtree rooted at @p x. @p parent/@p parentDim
+  /// name the edge @p x hangs from — @p parent == noCell means the map root's
+  /// +d.grab — and the rotated-in child takes it. @p mapRoot is only read for
+  /// that grab reattach. Heights of touched nodes refresh inside; d.step
+  /// needs nothing because AVL preserves in-order.
+  /// @return the subtree's new root.
+  CellRef mapRotateLeft(CellRef mapRoot, CellRef x, CellRef parent,
+                        DimRef parentDim);
+  CellRef mapRotateRight(CellRef mapRoot, CellRef x, CellRef parent,
+                         DimRef parentDim);
+
   CellRef getOrCreateModule(std::string_view modulePath);
   void exportSymbol(CellRef moduleCell, std::string_view symbolName,
                     CellRef entryOp);
