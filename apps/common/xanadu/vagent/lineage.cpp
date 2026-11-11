@@ -261,7 +261,9 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // the enumeration's restatement below.
   std::vector<zigzag::CellRef> extra;
   if (dimsDim != zigzag::noCell) extra.push_back(dimsDim);
-  for (const auto target : harvestRelocationTargets(arena))
+  // Scoped to the program image's own discovery walk — an arena-wide
+  // sweep would seed stdlib-internal refCells this image never named.
+  for (const auto target : harvestRelocationTargetsFor(arena, programRoot))
     extra.push_back(target);
   std::vector<zigzag::CellRef> arenaPositions;
   if (varsDim != zigzag::noCell && valuesDim != zigzag::noCell &&
@@ -454,7 +456,11 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   const auto refDim    = findDimensionByName(arena, "d.ref");
   const auto refForDim = findDimensionByName(arena, "d.refFor");
   for (const auto slot : markedRelocationSlots(arena)) {
-    if (!zigzag::isEphemeral(slot)) continue;
+    // P39: the slot's own ephemerality is irrelevant — a persistent
+    // (shadowed base) slot's marked payload can still name an ephemeral
+    // referent only the harvest reaches. The recipe exclusion stays
+    // load-bearing: genesis replay re-mints those referents, so seeding
+    // one would install a duplicate beside the replayed copy.
     if ((refDim &&
          arena.linked(slot, *refDim, zigzag::DimVector::NEG)) ||
         (refForDim &&

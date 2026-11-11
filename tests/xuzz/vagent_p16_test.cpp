@@ -527,8 +527,12 @@ TEST(VagentP16Test, InstalledCopiesJoinTheSweep) {
   tail.reset();
   pushRefRecord(ar, s.binds, co.dims().step, copy, tail,
                 refRecord(ar, s.binds, onCopy));
-  // A third head's record stays outside the inventory entirely — no
-  // +d.code registration, not in installedCopies.
+  // A third head's record stays outside the +d.refs inventory entirely —
+  // no +d.code registration, not in installedCopies. P39's marker scan is
+  // dimension-agnostic, though: `unlisted` still carries its own
+  // d.mesh.relocation edge, so the widened sweep re-kinds it exactly like
+  // the record-listed cells — the marker, not the chain, is the
+  // declaration.
   const auto stray = arenaHead(ar, s.binds, f.opA);
   tail.reset();
   pushRefRecord(ar, s.binds, co.dims().step, stray, tail,
@@ -541,7 +545,15 @@ TEST(VagentP16Test, InstalledCopiesJoinTheSweep) {
   EXPECT_EQ(ar.valueKindOf(onHead), xanadu::ValueKind::OpHandle);
   EXPECT_EQ(ar.valueKindOf(onCopy), xanadu::ValueKind::OpHandle)
       << "the installed copy's inventory is the sweep's second half";
+  EXPECT_EQ(ar.valueKindOf(unlisted), xanadu::ValueKind::OpHandle)
+      << "the marker scan reaches what no enumerated record chain names";
+
+  // The window's restore is verbatim for the widened cell too: it was
+  // never in refRecordCells, so only the re-kind ledger can bring it
+  // back — and it does, to the same Int64 position.
+  ASSERT_TRUE(c->onFlaggedTurnEnd().has_value());
   EXPECT_EQ(ar.valueKindOf(unlisted), xanadu::ValueKind::Int64);
+  EXPECT_EQ(ar.asInt64(unlisted).value_or(-1), static_cast<std::int64_t>(ref2));
 }
 
 TEST(VagentP16Test, ReifyRegeneratesOneMarkerPerRefCell) {

@@ -1,6 +1,7 @@
 #ifndef COMMON_XANADU_FOREIGN_OP_HANDLE_HPP
 #define COMMON_XANADU_FOREIGN_OP_HANDLE_HPP
 
+#include <cstdint>
 #include <expected>
 #include <string>
 #include <string_view>
@@ -23,6 +24,14 @@ enum class ForeignOpHandleError {
 
 inline constexpr std::string_view cellRelocationDimension = "d.mesh.relocation";
 inline constexpr std::string_view cellRelocationMarker    = "cell";
+
+/// `std:map:set`'s marks operand (P39): a license bitmask over the two
+/// payload slots a store writes — bit 0 the key cell, bit 1 the value
+/// cell. The lowering sets a bit only when that slot's payload is a cell
+/// index; the operand cannot see ephemerality, so each mint site still
+/// decodes the stored bits and gates on isEphemeral before marking.
+inline constexpr std::int64_t mapSetMarkKey   = 0x1;
+inline constexpr std::int64_t mapSetMarkValue = 0x2;
 [[nodiscard]] bool isCellRelocationHandle(const zigzag::Manifold &manifold,
                                           zigzag::CellRef handle,
                                           const SpanReader &reader);

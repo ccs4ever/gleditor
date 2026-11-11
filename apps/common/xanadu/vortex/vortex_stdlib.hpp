@@ -368,10 +368,16 @@ public:
 
   // -- Module 13: std:map -----------------------------------------------------
   CellRef createMap();
-  bool mapSet(CellRef mapRoot, const CellValue &key, const CellValue &val);
-  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val);
-  void mapSet(CellRef mapRoot, const char *key, const CellValue &val) {
-    mapSet(mapRoot, std::string_view(key), val);
+  /// `marks` is the P39 license bitmask (mapSetMarkKey/mapSetMarkValue):
+  /// bit 0 marks the key slot, bit 1 the value slot, and only when that
+  /// slot's stored payload decodes to an ephemeral cell index.
+  bool mapSet(CellRef mapRoot, const CellValue &key, const CellValue &val,
+              std::int64_t marks = 0);
+  void mapSet(CellRef mapRoot, std::string_view key, const CellValue &val,
+              std::int64_t marks = 0);
+  void mapSet(CellRef mapRoot, const char *key, const CellValue &val,
+              std::int64_t marks = 0) {
+    mapSet(mapRoot, std::string_view(key), val, marks);
   }
   [[nodiscard]] std::optional<CellValue> mapGet(CellRef mapRoot,
                                                 const CellValue &key) const;

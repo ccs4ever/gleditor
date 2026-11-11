@@ -13,6 +13,7 @@
 
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/foreign_op_handle.hpp"
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/spool_write.hpp"
 #include "common/xanadu/store.hpp"
@@ -166,10 +167,20 @@ static std::expected<ValueSeed, std::string> publishValueImpl(
     return std::unexpected(
         "mesh value: signed provenance and seed directory required");
   try {
-    const auto promoted =
-        promote(store, parent, arena, root, {limits.operations});
+    // P39: marked Int64 payloads name cells only the relocation manifest
+    // reaches — harvest their referents as roots or they never mint
+    // twins, then restate each payload at its twin before the spool
+    // seals (sealLocalSpool reads opCount for the ops segment). The
+    // harvest walks promote's own discovery from @p root: an arena-wide
+    // sweep would also seed stdlib-internal refCells the answer never
+    // named.
+    const auto extraRoots = xanadu::harvestRelocationTargetsFor(arena, root);
+    auto promoted =
+        promote(store, parent, arena, root, {limits.operations}, extraRoots);
     if (!promoted || promoted->cells.empty())
       return std::unexpected("mesh value: promotion refused");
+    promoted->version =
+        xanadu::restateMarkedSlots(store, promoted->version, arena, *promoted);
     store.sealMetadata();
     const auto provenance = signer(store);
     if (!provenance || provenance->tsv.empty() || provenance->signature.empty())
@@ -395,6 +406,9 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
   std::vector<CellRef> order{value.root};
   std::vector<CellRef> frontier{value.root};
   std::set<CellRef> seen{value.root}, expanded{value.root};
+  // P39: marked Int64 slots whose payloads name referents the edge walk
+  // cannot see — collected for the post-mint translation below.
+  std::vector<CellRef> markedInt64Slots;
   for (std::size_t i = 0; i < frontier.size(); ++i) {
     if (xanadu::isCellRelocationHandle(source, frontier[i], *value.store)) {
       const auto target = source.handleTarget(frontier[i]);
@@ -404,14 +418,37 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
       if (seen.insert(*target).second) order.push_back(*target);
       if (expanded.insert(*target).second) frontier.push_back(*target);
     }
+    bool markedPayload = false;
     for (const auto &edge : source.dimensionsOf(frontier[i])) {
-      if (source.textOf(edge.dim, *value.store) == "d.dims") continue;
+      const auto dimName = source.textOf(edge.dim, *value.store);
+      if (dimName == "d.dims") continue;
       if (seen.insert(edge.dim).second) order.push_back(edge.dim);
       for (auto ref : {edge.neg, edge.pos}) {
         if (ref == noCell || !source.contains(ref)) continue;
         if (seen.insert(ref).second) order.push_back(ref);
         if (expanded.insert(ref).second) frontier.push_back(ref);
       }
+      // The manifest edge itself: d.mesh.relocation's POS wing holds the
+      // "cell" marker — the same shape isCellRelocationHandle reads for
+      // OpHandle slots, here recognised for any payload kind.
+      if (dimName == xanadu::cellRelocationDimension && edge.pos != noCell &&
+          source.textOf(edge.pos, *value.store) == xanadu::cellRelocationMarker)
+        markedPayload = true;
+    }
+    if (markedPayload &&
+        source.valueKindOf(frontier[i]) == xanadu::ValueKind::Int64) {
+      const auto pos   = source.asInt64(frontier[i]);
+      const auto valid = pos && *pos >= 0 &&
+                         static_cast<std::uint64_t>(*pos) <=
+                             std::numeric_limits<CellRef>::max();
+      if (!valid)
+        return std::unexpected("mesh value: relocation target is not a cell");
+      const auto target = static_cast<CellRef>(*pos);
+      if (!source.contains(target) || source.slot(target)->birthOp != target)
+        return std::unexpected("mesh value: relocation target is not a cell");
+      if (seen.insert(target).second) order.push_back(target);
+      if (expanded.insert(target).second) frontier.push_back(target);
+      markedInt64Slots.push_back(frontier[i]);
     }
     if (order.size() > limits.operations)
       return std::unexpected("mesh value: graph budget exceeded");
@@ -503,6 +540,21 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
         return std::unexpected("mesh value: relocation construction refused");
     }
   }
+  // Int64 payloads copied verbatim still name source positions; restate
+  // each marked slot at the local twin of its referent. Runs only after
+  // every cell is minted — a forward referent may not have been in
+  // `local` while its slot's bits were first written, the same reason
+  // the link pass below silently skips unminted cells.
+  for (const auto ref : markedInt64Slots) {
+    const auto pos    = source.asInt64(ref);
+    const auto target = pos ? static_cast<CellRef>(*pos) : noCell;
+    const auto minted = local.find(target);
+    if (minted == local.end())
+      return std::unexpected("mesh value: relocation target is not a cell");
+    if (!arena->setValueBits(local.at(ref), xanadu::ValueKind::Int64,
+                             static_cast<std::uint64_t>(minted->second)))
+      return std::unexpected("mesh value: relocation payload refused");
+  }
   for (const auto ref : order)
     for (const auto &edge : source.dimensionsOf(ref))
       if (edge.pos != noCell && local.contains(edge.pos) &&
@@ -538,10 +590,17 @@ mergeValues(xanadu::Store &destination, const xanadu::MicroversionId &parent,
   }
   std::vector<MergedValue> out;
   for (std::size_t i = 0; i < imports.size(); ++i) {
+    // Same P39 contract as publishValueImpl: harvest the marked Int64
+    // referents promote cannot see, then restate the payloads at their
+    // twins so the merged version's marks name live cells.
+    const auto extraRoots =
+        xanadu::harvestRelocationTargetsFor(*imports[i].arena, imports[i].root);
     auto promoted = promote(destination, parent, *imports[i].arena,
-                            imports[i].root, {limits.operations});
+                            imports[i].root, {limits.operations}, extraRoots);
     if (!promoted)
       return std::unexpected("mesh value: result promotion refused");
+    promoted->version = xanadu::restateMarkedSlots(
+        destination, promoted->version, *imports[i].arena, *promoted);
     out.push_back({unique[i]->contentHash, std::move(*promoted)});
   }
   return out;
