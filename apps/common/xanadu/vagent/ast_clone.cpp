@@ -40,6 +40,7 @@ Decl cloneDecl(const Decl &decl) {
   copy.target       = decl.target;
   copy.goalKind     = decl.goalKind;
   copy.planBindings = decl.planBindings;
+  copy.goalPattern  = cloneExpr(decl.goalPattern);
   copy.contracts.reserve(decl.contracts.size());
   for (const auto &contract : decl.contracts) {
     Contract cloned;

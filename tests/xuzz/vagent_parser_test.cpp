@@ -165,16 +165,20 @@ TEST(VAgentParserTest, ParsesGoalClausesPlanBindingsAndBeliefHandlers) {
   EXPECT_EQ(wait->recovery->kind, ExprKind::Fail);
 }
 
-TEST(VAgentParserTest, AssignmentIsRightAssociativeAndConjunctionIsLoosest) {
+TEST(VAgentParserTest, AssignmentIsLoosestAndRightAssociative) {
+  // §8.4's 13-level table puts assignment at level 1 — looser than every
+  // operator — and right-associative, so `a <- b := 1 | 2 & c` reads
+  // `a <- (b := (1 | (2 & c)))`: `|` (3) sits looser than `&` (4).
   auto parsed = Parser("a <- b := 1 | 2 & c").parseExpression();
   ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
   const auto &root = **parsed;
-  EXPECT_EQ(root.text, "&");
+  EXPECT_EQ(root.text, "<-");
   ASSERT_EQ(root.children.size(), 2U);
-  const auto &assignment = root.children[0];
-  EXPECT_EQ(assignment->text, "<-");
-  EXPECT_EQ(assignment->children[1]->text, ":=");
-  EXPECT_EQ(assignment->children[1]->children[1]->text, "|");
+  const auto &assignment = root.children[1];
+  EXPECT_EQ(assignment->text, ":=");
+  const auto &alternation = assignment->children[1];
+  EXPECT_EQ(alternation->text, "|");
+  EXPECT_EQ(alternation->children[1]->text, "&");
 }
 
 TEST(VAgentParserTest, NotIsLooserThanComparisonAndTighterThanAlternation) {
@@ -188,26 +192,245 @@ TEST(VAgentParserTest, NotIsLooserThanComparisonAndTighterThanAlternation) {
 }
 
 TEST(VAgentParserTest, RangeScanAndArithmeticKeepTheirSpecifiedPrecedence) {
+  // Level order: scan `?` (2) < `|` (3) < `to`/`by` range (9) < `+` (10).
+  // So `subject ? 1 | 2 to 6 by 2 + 1` reads
+  // `subject ? (1 | ((2 to 6 by (2 + 1))))`.
   auto parsed = Parser("subject ? 1 | 2 to 6 by 2 + 1").parseExpression();
   ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
   const auto &scan = **parsed;
   EXPECT_EQ(scan.text, "?");
-  const auto &range = scan.children[1];
+  const auto &alternation = scan.children[1];
+  EXPECT_EQ(alternation->kind, ExprKind::Binary);
+  EXPECT_EQ(alternation->text, "|");
+  const auto &range = alternation->children[1];
   EXPECT_EQ(range->kind, ExprKind::Range);
+  EXPECT_EQ(range->text, "to");
   ASSERT_EQ(range->children.size(), 3U);
-  EXPECT_EQ(range->children[0]->text, "|");
+  EXPECT_EQ(range->children[0]->text, "2");
   EXPECT_EQ(range->children[2]->text, "+");
 }
 
-TEST(VAgentParserTest, ComparisonAndScanDoNotChain) {
-  for (const auto source :
-       {"a < b < c", "a == b != c", "a ? b ? c", "1 to 3 to 4"}) {
+TEST(VAgentParserTest, ComparisonScanAndRangeDoNotChain) {
+  for (const auto source : {"a < b < c", "a == b != c", "a ? b ? c",
+                            "1 to 3 to 4", "a .. b .. c"}) {
     SCOPED_TRACE(source);
     auto parsed = Parser(source).parseExpression();
     ASSERT_FALSE(parsed);
     EXPECT_EQ(parsed.error().code, DiagnosticCode::Syntax);
     EXPECT_NE(parsed.error().detail.find("does not chain"), std::string::npos);
   }
+}
+
+TEST(VAgentParserTest, LogicalAndOrAndConjunctionFollowTheTable) {
+  // `or` (6) binds tighter than `??` (5) but looser than `and` (7),
+  // which in turn sits looser than comparisons (8).
+  auto orAnd = Parser("a or b and c").parseExpression();
+  ASSERT_TRUE(orAnd) << (orAnd ? "" : formatDiagnostic(orAnd.error()));
+  EXPECT_EQ((*orAnd)->text, "or");
+  EXPECT_EQ((*orAnd)->children[1]->text, "and");
+
+  auto andCmp = Parser("a and b == c").parseExpression();
+  ASSERT_TRUE(andCmp);
+  EXPECT_EQ((*andCmp)->text, "and");
+  EXPECT_EQ((*andCmp)->children[1]->text, "==");
+
+  // `??` (5) is looser than `or` (6): `a ?? b or c` reads `a ?? (b or c)`.
+  auto coalesce = Parser("a ?? b or c").parseExpression();
+  ASSERT_TRUE(coalesce);
+  EXPECT_EQ((*coalesce)->kind, ExprKind::Coalesce);
+  EXPECT_EQ((*coalesce)->children[1]->text, "or");
+
+  // `and`/`or` are reserved words now — they cannot name a variable.
+  EXPECT_FALSE(Parser("and x").parseExpression());
+  EXPECT_FALSE(Parser("let and := 1").parseExpression());
+}
+
+TEST(VAgentParserTest, DotDotBuildsRangeAndDrivesSlices) {
+  // '..' is the level-9 closed-interval operator; inside brackets the
+  // same node is the slice — an Index whose index child is a Range.
+  auto range = Parser("1..5").parseExpression();
+  ASSERT_TRUE(range) << (range ? "" : formatDiagnostic(range.error()));
+  EXPECT_EQ((*range)->kind, ExprKind::Range);
+  EXPECT_EQ((*range)->text, "..");
+  ASSERT_EQ((*range)->children.size(), 2U);
+  EXPECT_EQ((*range)->children[0]->text, "1");
+  EXPECT_EQ((*range)->children[1]->text, "5");
+
+  auto slice = Parser("items[start..end]").parseExpression();
+  ASSERT_TRUE(slice) << (slice ? "" : formatDiagnostic(slice.error()));
+  EXPECT_EQ((*slice)->kind, ExprKind::Index);
+  ASSERT_EQ((*slice)->children.size(), 2U);
+  EXPECT_EQ((*slice)->children[0]->kind, ExprKind::Identifier);
+  EXPECT_EQ((*slice)->children[1]->kind, ExprKind::Range);
+  EXPECT_EQ((*slice)->children[1]->text, "..");
+}
+
+TEST(VAgentParserTest, PostfixUnwrapsStayDistinctFromPrefixBang) {
+  // `expr?` is the goal-directed soft unwrap and `expr!` the assertive
+  // hard unwrap; prefix `!expr` remains Unary "!" (Tier-3 generation).
+  auto soft = Parser("opt?").parseExpression();
+  ASSERT_TRUE(soft);
+  EXPECT_EQ((*soft)->kind, ExprKind::SoftUnwrap);
+  ASSERT_EQ((*soft)->children.size(), 1U);
+  EXPECT_EQ((*soft)->children[0]->kind, ExprKind::Identifier);
+
+  auto hard = Parser("opt!").parseExpression();
+  ASSERT_TRUE(hard);
+  EXPECT_EQ((*hard)->kind, ExprKind::HardUnwrap);
+  ASSERT_EQ((*hard)->children.size(), 1U);
+
+  auto prefix = Parser("!gen").parseExpression();
+  ASSERT_TRUE(prefix);
+  EXPECT_EQ((*prefix)->kind, ExprKind::Unary);
+  EXPECT_EQ((*prefix)->text, "!");
+
+  // Chained postfix unwraps associate left-to-right at level 12.
+  auto chain = Parser("opt?.field!").parseExpression();
+  ASSERT_TRUE(chain);
+  EXPECT_EQ((*chain)->kind, ExprKind::HardUnwrap);
+  EXPECT_EQ((*chain)->children[0]->kind, ExprKind::SafeNav);
+}
+
+TEST(VAgentParserTest, ScanUnwrapAmbiguityPrefersScanBeforeOperand) {
+  // The '?' disambiguation is predictive: a '?' followed by an
+  // operand-starting token is the level-2 infix scan, so `opt? - 1`
+  // parses as `opt ? (-1)` — never unwrap-then-subtract. Parenthesizing
+  // is the unwrap spelling.
+  auto scan = Parser("opt? - 1").parseExpression();
+  ASSERT_TRUE(scan) << (scan ? "" : formatDiagnostic(scan.error()));
+  EXPECT_EQ((*scan)->text, "?");
+  EXPECT_EQ((*scan)->kind, ExprKind::Binary);
+
+  auto unwrapped = Parser("(opt?) - 1").parseExpression();
+  ASSERT_TRUE(unwrapped);
+  EXPECT_EQ((*unwrapped)->text, "-");
+  EXPECT_EQ((*unwrapped)->children[0]->kind, ExprKind::SoftUnwrap);
+
+  // A '?' before a separator/delimiter/operator-that-cannot-start-an-
+  // operand stays the postfix unwrap: `opt? == x`, `opt? and y`.
+  auto compare = Parser("opt? == x").parseExpression();
+  ASSERT_TRUE(compare);
+  EXPECT_EQ((*compare)->text, "==");
+  EXPECT_EQ((*compare)->children[0]->kind, ExprKind::SoftUnwrap);
+
+  auto logical = Parser("opt? and y").parseExpression();
+  ASSERT_TRUE(logical);
+  EXPECT_EQ((*logical)->text, "and");
+  EXPECT_EQ((*logical)->children[0]->kind, ExprKind::SoftUnwrap);
+}
+
+TEST(VAgentParserTest, TypePositionQuestionIsRefused) {
+  // `Int?` is not a type suffix — optional types spell Opt<T>.
+  for (const auto source :
+       {"agent A { def f(x: Int?): Int { x } }",
+        "agent A { var x: Int? := none }", "record R { f: [Int]? }",
+        "question q(x: Int?): Int"}) {
+    SCOPED_TRACE(source);
+    EXPECT_FALSE(Parser(source).parseProgram());
+  }
+  // Opt<T> itself still parses.
+  auto ok = Parser("agent A { var x: Opt<Int> := none }").parseProgram();
+  ASSERT_TRUE(ok) << (ok ? "" : formatDiagnostic(ok.error()));
+}
+
+TEST(VAgentParserTest, ForDestructuringBindsTwoNames) {
+  // 'key' is a reserved word, so the pair uses ordinary identifiers.
+  auto parsed = Parser(R"({
+    for (index, item) in counts do yield
+  })")
+                    .parseExpression();
+  ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
+  const auto &loop = (*parsed)->children[0];
+  EXPECT_EQ(loop->kind, ExprKind::For);
+  EXPECT_EQ(loop->names, (std::vector<std::string>{"index", "item"}));
+  EXPECT_FALSE(loop->binding.has_value());
+
+  // A single binding keeps the landed `binding` field; arity other than
+  // two is a parse error.
+  auto single = Parser("{ for item in items do yield }").parseExpression();
+  ASSERT_TRUE(single);
+  EXPECT_EQ((*single)->children[0]->binding, "item");
+  EXPECT_TRUE((*single)->children[0]->names.empty());
+  EXPECT_FALSE(Parser("{ for (a, b, c) in m do yield }").parseExpression());
+  EXPECT_FALSE(Parser("{ for (a) in m do yield }").parseExpression());
+}
+
+TEST(VAgentParserTest, PlanGoalPatternsAreStructural) {
+  auto parsed = Parser(R"(
+    agent A {
+      plan p for Goal(?x, Some(?y), _) { emit Done{} }
+      plan q for Goal(?a, ?b) where a > 0 { emit Done{} }
+    }
+  )")
+                    .parseProgram();
+  ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
+  const auto &members = parsed->declarations[0].members;
+  ASSERT_EQ(members.size(), 2U);
+
+  const auto &rich = members[0];
+  ASSERT_TRUE(rich.goalPattern);
+  EXPECT_EQ(rich.goalPattern->kind, ExprKind::CtorPattern);
+  EXPECT_EQ(rich.goalPattern->text, "Goal");
+  ASSERT_EQ(rich.goalPattern->children.size(), 3U);
+  EXPECT_EQ(rich.goalPattern->children[0]->kind, ExprKind::LogicVariable);
+  EXPECT_EQ(rich.goalPattern->children[0]->text, "x");
+  EXPECT_EQ(rich.goalPattern->children[1]->kind, ExprKind::CtorPattern);
+  EXPECT_EQ(rich.goalPattern->children[1]->text, "Some");
+  EXPECT_EQ(rich.goalPattern->children[2]->kind, ExprKind::WildcardPattern);
+  // A non-uniform pattern leaves planBindings absent — the checker then
+  // falls back to goal-parameter names per the visibility rule.
+  EXPECT_FALSE(rich.planBindings.has_value());
+  EXPECT_EQ(rich.target, "Goal");
+
+  const auto &uniform = members[1];
+  ASSERT_TRUE(uniform.goalPattern);
+  ASSERT_EQ(uniform.goalPattern->children.size(), 2U);
+  ASSERT_TRUE(uniform.planBindings.has_value());
+  EXPECT_EQ(*uniform.planBindings, (std::vector<std::string>{"a", "b"}));
+}
+
+TEST(VAgentParserTest, MatchArmsTakeBareExpressionBodies) {
+  auto parsed = Parser(R"(
+    match item with {
+      0 => 10
+      ?v where v > 0 => v * 2
+      _ => 0
+    }
+  )")
+                    .parseExpression();
+  ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
+  const auto &match = **parsed;
+  EXPECT_EQ(match.kind, ExprKind::Match);
+  ASSERT_EQ(match.children.size(), 4U);
+  // Bare bodies are the expression itself, not a Block wrapper.
+  EXPECT_EQ(match.children[1]->children[1]->kind, ExprKind::Integer);
+  EXPECT_EQ(match.children[2]->children[1]->kind, ExprKind::Binary);
+  EXPECT_EQ(match.children[2]->children[1]->text, "*");
+  EXPECT_EQ(match.children[3]->children[1]->kind, ExprKind::Integer);
+}
+
+TEST(VAgentParserTest, PlanArmsRejectSemicolonSeparators) {
+  // The multi-arm plan EBNF separates arms on ',' or Newline only.
+  const std::string semicolons = R"(
+    agent A {
+      plan p for G {
+        case 0 => yield; case 1 => yield
+      }
+    }
+  )";
+  EXPECT_FALSE(Parser(semicolons).parseProgram());
+
+  const std::string commas = R"(
+    agent A {
+      plan p for G {
+        case 0 => yield, case 1 => yield, default => yield
+      }
+    }
+  )";
+  auto parsed              = Parser(commas).parseProgram();
+  ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
+  const auto &plan = parsed->declarations[0].members[0];
+  ASSERT_EQ(plan.planArms.size(), 3U);
 }
 
 TEST(VAgentParserTest, PostfixCallsIndexesAndKeywordFieldsPreserveCallee) {
@@ -820,6 +1043,7 @@ void expectSameDecl(const Decl &expected, const Decl &actual) {
   EXPECT_EQ(expected.target, actual.target);
   EXPECT_EQ(expected.goalKind, actual.goalKind);
   EXPECT_EQ(expected.planBindings, actual.planBindings);
+  expectSameOptionalExpr(expected.goalPattern, actual.goalPattern);
   ASSERT_EQ(expected.contracts.size(), actual.contracts.size());
   for (std::size_t i = 0; i < expected.contracts.size(); ++i) {
     EXPECT_EQ(expected.contracts[i].postcondition,
@@ -914,6 +1138,9 @@ TEST(VAgentAstCloneTest, CloneDeclCopiesNestedMembersClausesAndFlags) {
   original.target       = "parentGoal";
   original.goalKind     = GoalKind::Maintain;
   original.planBindings = std::vector<std::string>{"bound", "names"};
+  original.goalPattern  = makeExpr(ExprKind::CtorPattern, "parentGoal");
+  original.goalPattern->children.push_back(
+      makeExpr(ExprKind::LogicVariable, "bound"));
   Contract contract;
   contract.postcondition = true;
   contract.loc           = SourceLocation{10, 3, 120};
@@ -1006,6 +1233,59 @@ TEST(VAgentParserTest, ParseProgramToR1AllSpecificationSamples) {
     ++sampleCount;
   }
   EXPECT_EQ(sampleCount, 23U);
+}
+
+TEST(VAgentParserTest, R1RoundTripsUnwrapsGoalPatternAndLoopNames) {
+  const std::string source = R"(
+    agent A {
+      var opt: Opt<Int> := none
+      plan p for Goal(?x, Some(?y), _) { emit Done{} }
+      def run() {
+        let soft := opt?
+        let hard := opt!
+        for (index, item) in counts do yield
+        match opt with {
+          some => opt?
+          none => opt!
+        }
+      }
+    }
+  )";
+  auto parsed              = Parser(source).parseProgram();
+  ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
+
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core(arena);
+  auto root = marshalProgramToR1(arena, core, *parsed);
+  ASSERT_TRUE(root.has_value()) << root.error();
+  auto back = unmarshalR1ToProgram(arena, core, *root);
+  ASSERT_TRUE(back.has_value()) << back.error();
+
+  const auto &agent = back->declarations[0];
+  const auto &plan  = agent.members[1];
+  ASSERT_TRUE(plan.goalPattern);
+  EXPECT_EQ(plan.goalPattern->kind, ExprKind::CtorPattern);
+  EXPECT_EQ(plan.goalPattern->text, "Goal");
+  ASSERT_EQ(plan.goalPattern->children.size(), 3U);
+  EXPECT_EQ(plan.goalPattern->children[1]->kind, ExprKind::CtorPattern);
+  EXPECT_EQ(plan.goalPattern->children[1]->text, "Some");
+
+  // The method body's unwraps, destructuring names and bare match arms
+  // all survive the cell round trip. Identifier-form `let` carries its
+  // RHS as the single child. (Index/Range stay outside the R1 vocabulary
+  // — the slice's Index{Range} shape is a parser-level guarantee covered
+  // by DotDotBuildsRangeAndDrivesSlices.)
+  const auto &body = agent.members[2].body->children;
+  EXPECT_EQ(body[0]->children[0]->kind, ExprKind::SoftUnwrap);
+  EXPECT_EQ(body[1]->children[0]->kind, ExprKind::HardUnwrap);
+  const auto &loop = body[2];
+  EXPECT_EQ(loop->kind, ExprKind::For);
+  EXPECT_EQ(loop->names, (std::vector<std::string>{"index", "item"}));
+  const auto &match = body[3];
+  EXPECT_EQ(match->kind, ExprKind::Match);
+  // `some => opt?` and `none => opt!` — bare expression arm bodies.
+  EXPECT_EQ(match->children[1]->children[1]->kind, ExprKind::SoftUnwrap);
+  EXPECT_EQ(match->children[2]->children[1]->kind, ExprKind::HardUnwrap);
 }
 
 TEST(VAgentParserTest, DelimiterOrthogonalityTuplesListsAndRecords) {
@@ -1157,10 +1437,13 @@ TEST(VAgentParserTest, MicroVersionLiteralsAndSafeNavigationAndCoalescing) {
 
   auto unwrap = Parser("opt?").parseExpression();
   ASSERT_TRUE(unwrap);
-  EXPECT_EQ((*unwrap)->kind, ExprKind::Unary);
-  EXPECT_EQ((*unwrap)->text, "?");
+  EXPECT_EQ((*unwrap)->kind, ExprKind::SoftUnwrap);
   ASSERT_EQ((*unwrap)->children.size(), 1U);
   EXPECT_EQ((*unwrap)->children[0]->kind, ExprKind::Identifier);
+
+  auto hardUnwrap = Parser("opt!").parseExpression();
+  ASSERT_TRUE(hardUnwrap);
+  EXPECT_EQ((*hardUnwrap)->kind, ExprKind::HardUnwrap);
 
   auto scanExpr = Parser("scan text with { tab(1) }").parseExpression();
   ASSERT_TRUE(scanExpr);

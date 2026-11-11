@@ -153,8 +153,12 @@ TEST(VAgentCompilerTest, ReversibleAssignmentRollsBackTheRejectedArm) {
   ScalarHarness h;
   const auto budget = h.arena.makeScalarCell(std::int64_t{5});
   CompilerBindings bindings{{"budget", {budget, Type{"Int", {}}}}};
-  auto statement = h.compile("(budget <- 1 & budget > 2 & \"first\") | "
-                             "(budget <- 3 & \"second\")",
+  // §8.4 puts assignment at level 1 — loosest — so `budget <- 1 & …` now
+  // parses as `budget <- (1 & …)`. The inner parens keep the landed
+  // reading `(budget <- 1) & (budget > 2) & "first"` this test means:
+  // assign, then fail the comparison, then roll the write back.
+  auto statement = h.compile("((budget <- 1) & budget > 2 & \"first\") | "
+                             "((budget <- 3) & \"second\")",
                              bindings);
   ASSERT_TRUE(statement) << (statement ? ""
                                        : formatDiagnostic(statement.error()));
