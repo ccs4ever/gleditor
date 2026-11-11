@@ -1222,6 +1222,76 @@ TEST(VAgentCompilerTest, MatchLowersTuplePatterns) {
   }
 }
 
+// `[p0, …, pn]` is exact-length: #RANK_SIZE must equal n before the
+// positional reads run, so a short list falls through without binding
+// partial variables. `...rest` spread stays a named refusal until a
+// rank-tail host op exists.
+TEST(VAgentCompilerTest, MatchLowersListPatterns) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      {"match [10, 20, 30] with { [?a, ?b, ?c] => { a + b + c }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{60})},
+      // Wrong length falls through — no partial bindings leak.
+      {"match [10, 20] with { [?a, ?b, ?c] => { a + b + c }; "
+       "_ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      {"match [10, 20, 30, 40] with { [?a, ?b, ?c] => { a }; "
+       "_ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      {"match [1, 2, 3] with { [1, ?b, 3] => { b }; _ => { 0 } }",
+       CellValue(std::int64_t{2})},
+      {"match [\"a\", \"b\"] with { [\"a\", ?s] => { s }; _ => { \"x\" } }",
+       CellValue(std::string{"b"})},
+      {"match [1, 2] with { [?a, _] => { a * 10 }; _ => { 0 } }",
+       CellValue(std::int64_t{10})},
+      // A list element that is itself a list round-trips as an int64
+      // ref — the nested pattern lowers through the same reads.
+      {"match [[1, 2], [3, 4]] with { [[?x, ?y], [?z, ?w]] => "
+       "{ x + y + z + w }; _ => { 0 } }",
+       CellValue(std::int64_t{10})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+
+  // `...rest` spread is a named refusal, not a silent miscompile.
+  auto spread = Parser("match [1, 2] with { [?h, ...?t] => { h }; "
+                       "_ => { 0 } }")
+                    .parseExpression();
+  ASSERT_TRUE(spread.has_value());
+  auto refused =
+      compiler.compileStatement(**spread, {}, ResultUse::Value);
+  EXPECT_FALSE(refused.has_value());
+  if (!refused) {
+    EXPECT_NE(formatDiagnostic(refused.error()).find("spread"),
+              std::string::npos);
+  }
+}
+
 TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};

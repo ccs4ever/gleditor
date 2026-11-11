@@ -758,10 +758,35 @@ private:
       }
       return;
     }
+    case ExprKind::ListPattern: {
+      // `[p0, …, pn]` — exact-length positional destructuring, the
+      // list analogue of the tuple pattern. Length is a runtime fact
+      // (#RANK_SIZE gates it); element types flow from List<T>.
+      if (subject != Scalar::List && subject != Scalar::Any &&
+          subject != Scalar::Bottom && subject != Scalar::Cell)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "list pattern requires a list subject");
+      Scalar elem = Scalar::Any;
+      std::optional<Type> elemRich;
+      if (rich && rich->name == "List" && rich->arguments.size() == 1) {
+        elemRich = rich->arguments.front();
+        elem     = scalarType(*elemRich).value_or(Scalar::Any);
+      }
+      for (const auto &child : pattern.children) {
+        if (!child) continue;
+        if (child->kind == ExprKind::Unary && child->text == "...")
+          refuse(*child, DiagnosticCode::InvalidDeclaration,
+                 "list spread patterns await a rank-tail host op — "
+                 "'[p, …, ...rest]' binds the remaining tail as a list");
+        if (child->kind != ExprKind::WildcardPattern)
+          preflightPattern(*child, elem, elemRich, depth + 1);
+      }
+      return;
+    }
     default:
       refuse(pattern, DiagnosticCode::InvalidDeclaration,
              "match lowering supports literal, wildcard, variable, 'none', "
-             "'Some(p)', 'S{f: p}' and '(p, …)' patterns");
+             "'Some(p)', 'S{f: p}', '(p, …)' and '[p, …]' patterns");
     }
   }
 
@@ -2436,6 +2461,35 @@ private:
                           {subject, scalar(static_cast<std::int64_t>(i + 1))},
                           temps[i], cursor);
       return cursor;
+    }
+    case ExprKind::ListPattern: {
+      // `[p0, …, pn]` — exact length is a runtime fact: #RANK_SIZE must
+      // equal n before any position read or test runs, so a short list
+      // falls through to `next` without binding partial variables.
+      const std::size_t n = pattern.children.size();
+      std::vector<CellRef> temps(n);
+      for (auto &t : temps) t = temporary();
+      CellRef tests = entry;
+      for (std::size_t i = n; i-- > 0;)
+        if (pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern &&
+            !(pattern.children[i]->kind == ExprKind::Unary &&
+              pattern.children[i]->text == "..."))
+          tests = emitPatternTest(*pattern.children[i], temps[i], tests,
+                                  next);
+      CellRef cursor = tests;
+      for (std::size_t i = n; i-- > 0;)
+        if (!(pattern.children[i]->kind == ExprKind::Unary &&
+              pattern.children[i]->text == "..."))
+          cursor = hostCall("#RANK_AT",
+                            {subject, scalar(static_cast<std::int64_t>(i + 1))},
+                            temps[i], cursor);
+      const auto size    = temporary();
+      const auto sizeEq  = temporary();
+      const auto sizeN   = scalar(static_cast<std::int64_t>(n));
+      return hostCall("#RANK_SIZE", {subject}, size,
+                      arithmetic(OpcodeKind::Eq, size, sizeN, sizeEq,
+                                 gate(sizeEq, cursor, next)));
     }
     default:
       refuse(pattern, DiagnosticCode::InvalidDeclaration,

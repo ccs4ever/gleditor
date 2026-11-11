@@ -3317,6 +3317,31 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     }
     return {items[pos]};
   }
+  if (opName == "#RANK_SIZE") {
+    // Length probe for the same two rank shapes #RANK_AT normalizes —
+    // counted on the links alone, without rendering every element.
+    const CellRef head =
+        args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+    if (head == noCell) return {std::int64_t{0}};
+    const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
+                         std::views::drop(1) | std::ranges::to<std::vector>();
+    std::size_t size = 0;
+    if (!grabbed.empty()) {
+      size = 1 + static_cast<std::size_t>(std::ranges::distance(
+                         rankAfter(core_.arena(), grabbed.front(),
+                                   core_.dims().step)));
+    } else {
+      // stdlib shape: the head IS element 0, so the rank count is the
+      // length. A compiler-materialized `[]` leaves a bare container
+      // head with no links — counted as 1 here, matching #RANK_AT's
+      // existing lone-head normalization (empty-list patterns are a
+      // documented residual).
+      size = static_cast<std::size_t>(
+          std::ranges::distance(rank(core_.arena(), head,
+                                     core_.dims().step)));
+    }
+    return {static_cast<std::int64_t>(size)};
+  }
   if (opName.starts_with("#HYPER_")) {
     const auto strArg = [&args](std::size_t i) -> std::string {
       if (i >= args.size()) return "";

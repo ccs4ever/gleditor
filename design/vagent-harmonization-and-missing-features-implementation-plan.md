@@ -993,10 +993,18 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    into sub-patterns. Compound elements round-trip through the host op's rendered `CellValue` as
    int64 refs, so nested tuple/record/`Some` patterns lower through the same path — verified by
    `MatchLowersTuplePatterns` (literal, wildcard, all-variable, nested-tuple and record-element
-   arms). **RESIDUAL**: list patterns `[p0, …, pn, ...rest?]` still refuse — prefix positions could
-   reuse `#RANK_AT`, but the `...rest` tail needs a rank-slice host op the surface does not yet
-   expose, and bare `[p, q]` length discipline (exact vs prefix) is undecided; positional
-   constructor patterns `S(p1,…,pn)` still need declaration parameter metadata for `#FIND`. Also landed: external `CompilerBindings` now propagate their declared `Type` into
+   arms). **List patterns `[p0, …, pn]` LANDED as exact-length**: a new `#RANK_SIZE` host op counts
+   either rank shape on the links alone (no per-element render), and `emitPatternTest` gates the
+   whole pattern on `size == n` before the `#RANK_AT` positional reads — a short or long list
+   falls through to the next arm without binding partial variables. Element types flow from
+   `List<T>`; nested list/tuple/record patterns round-trip through the same int64-ref channel —
+   verified by `MatchLowersListPatterns` (literal, wildcard, length-mismatch both directions,
+   nested-list and the `...rest` spread refusal). **RESIDUAL**: the `...rest` tail spread still
+   refuses by name — it needs a `#RANK_TAIL` host op returning the element cell at a position
+   (its `+d.step` chain IS the tail list) plus the checker's `List<T>` tail typing; the
+   compiler-materialized `[]` lone container head counts as length 1 under the shared
+   normalization (empty-list patterns are degenerate and documented); positional constructor
+   patterns `S(p1,…,pn)` still need declaration parameter metadata for `#FIND`. Also landed: external `CompilerBindings` now propagate their declared `Type` into
    `resultTypes_` (`binding()`), so `m: Map<K,V>` identifiers keep `Opt<V>` payload types instead of
    degrading to `Opt<any>`; and the parser stores `MicroVersionLiteral.text` as the canonical `"@…"`
    form (`token.text`, not `stringValue`) — previously every microversion literal refused
