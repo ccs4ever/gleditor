@@ -3297,25 +3297,36 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     if (head == noCell || head == core_.emptyListCell() || index < 1) {
       return {static_cast<std::int64_t>(core_.noneCell())};
     }
-    std::vector<CellValue> items;
-    const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
-                         std::views::drop(1) | std::ranges::to<std::vector>();
-    if (!grabbed.empty()) {
-      // Compiler container shape: the grab successor is element 0 and
-      // its step rank carries the rest.
-      const CellRef first = grabbed.front();
-      items.push_back(core_.render(first).value_or(CellValue{}));
-      for (const CellRef cell :
-           rankAfter(core_.arena(), first, core_.dims().step))
-        items.push_back(core_.render(cell).value_or(CellValue{}));
-    } else {
-      items = listToVector(head, std::nullopt);
-    }
-    const auto pos = static_cast<std::size_t>(index - 1);
+    const auto items = rankElements(head);
+    const auto pos   = static_cast<std::size_t>(index - 1);
     if (pos >= items.size()) {
       return {static_cast<std::int64_t>(core_.noneCell())};
     }
     return {items[pos]};
+  }
+  if (opName == "#RANK_TAIL") {
+    // `[p…, ...rest]` — the tail is a fresh list of the elements after
+    // position `skip` (0-based). Rebuilt through createList so the tail
+    // never aliases the subject's spine — push/pop mutate links in
+    // place, and a shared tail would corrupt the parent list. An
+    // exhausted tail is the canonical empty-list cell.
+    const CellRef head =
+        args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+    const std::int64_t skip =
+        args.size() > 1 ? toInt64(args[1]) : std::int64_t{0};
+    if (head == noCell || head == core_.emptyListCell() || skip <= 0) {
+      return {static_cast<std::int64_t>(head == noCell ||
+                                                head == core_.emptyListCell()
+                                            ? core_.emptyListCell()
+                                            : head)};
+    }
+    const auto items = rankElements(head);
+    if (static_cast<std::size_t>(skip) >= items.size()) {
+      return {static_cast<std::int64_t>(core_.emptyListCell())};
+    }
+    const auto tail =
+        createList(std::vector<CellValue>(items.begin() + skip, items.end()));
+    return {static_cast<std::int64_t>(tail.value_or(core_.emptyListCell()))};
   }
   if (opName == "#RANK_SIZE") {
     // Length probe for the same two rank shapes #RANK_AT normalizes —
@@ -3327,19 +3338,17 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     }
     const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
                          std::views::drop(1) | std::ranges::to<std::vector>();
-    std::size_t size = 0;
+    std::size_t size   = 0;
     if (!grabbed.empty()) {
-      size = 1 + static_cast<std::size_t>(std::ranges::distance(
-                         rankAfter(core_.arena(), grabbed.front(),
-                                   core_.dims().step)));
+      size = 1 + static_cast<std::size_t>(std::ranges::distance(rankAfter(
+                     core_.arena(), grabbed.front(), core_.dims().step)));
     } else {
       // stdlib shape: the head IS element 0, so the rank count is the
       // length. A bare unlinked head (never produced by `[]` now that
       // it names emptyListCell) still counts as 1, matching #RANK_AT's
       // lone-head normalization.
       size = static_cast<std::size_t>(
-          std::ranges::distance(rank(core_.arena(), head,
-                                     core_.dims().step)));
+          std::ranges::distance(rank(core_.arena(), head, core_.dims().step)));
     }
     return {static_cast<std::int64_t>(size)};
   }
@@ -3859,6 +3868,29 @@ VortexStdLib::createList(const std::vector<CellValue> &items,
                       return valueCell(v);
                     }) | std::ranges::to<std::vector>(),
                     listDim(dim));
+}
+
+std::vector<CellValue>
+VortexStdLib::rankElements(CellRef head, std::optional<DimRef> dim) const {
+  // Two rank shapes reach the rank ops: the stdlib's own lists head the
+  // chain themselves (e0 -step→ e1…, `createList`/`pushBack`), while the
+  // compiler's sequence literals hang a container head off the first
+  // element — head -grab→ e0 then e0 -step→ e1… (`materialize`).
+  // Normalize both to the rendered element vector.
+  if (head == core_.emptyListCell()) return {};
+  std::vector<CellValue> items;
+  const auto grabbed = rank(core_.arena(), head, core_.dims().grab) |
+                       std::views::drop(1) | std::ranges::to<std::vector>();
+  if (!grabbed.empty()) {
+    const CellRef first = grabbed.front();
+    items.push_back(core_.render(first).value_or(CellValue{}));
+    for (const CellRef cell :
+         rankAfter(core_.arena(), first, core_.dims().step))
+      items.push_back(core_.render(cell).value_or(CellValue{}));
+  } else {
+    items = listToVector(head, dim);
+  }
+  return items;
 }
 
 std::vector<CellValue>

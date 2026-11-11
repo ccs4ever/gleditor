@@ -665,7 +665,10 @@ private:
       return;
     case ExprKind::LogicVariable: {
       const auto index = localCount_++;
-      scopes_.back().emplace(pattern.text, Local{index, subject});
+      // `rich` is the position's checker Type when the caller knows it
+      // (List<T> element, Opt<T> payload, the spread tail's List<T>) —
+      // recording it lets arm bodies index and re-match the binding.
+      scopes_.back().emplace(pattern.text, Local{index, subject, rich});
       localReferences_[&pattern] = index;
       return;
     }
@@ -759,9 +762,10 @@ private:
       return;
     }
     case ExprKind::ListPattern: {
-      // `[p0, …, pn]` — exact-length positional destructuring, the
-      // list analogue of the tuple pattern. Length is a runtime fact
-      // (#RANK_SIZE gates it); element types flow from List<T>.
+      // `[p0, …, pn]` — positional destructuring, the list analogue of
+      // the tuple pattern. A trailing `...rest` binds the remaining
+      // tail as a `List<T>` through #RANK_TAIL; without one the length
+      // is exact (#RANK_SIZE gates it). Element types flow from List<T>.
       if (subject != Scalar::List && subject != Scalar::Any &&
           subject != Scalar::Bottom && subject != Scalar::Cell)
         refuse(pattern, DiagnosticCode::TypeMismatch,
@@ -772,14 +776,30 @@ private:
         elemRich = rich->arguments.front();
         elem     = scalarType(*elemRich).value_or(Scalar::Any);
       }
-      for (const auto &child : pattern.children) {
-        if (!child) continue;
-        if (child->kind == ExprKind::Unary && child->text == "...")
+      std::size_t spread = pattern.children.size();
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        const auto &child = pattern.children[i];
+        if (!child || child->kind != ExprKind::Unary || child->text != "...")
+          continue;
+        if (spread != pattern.children.size())
           refuse(*child, DiagnosticCode::InvalidDeclaration,
-                 "list spread patterns await a rank-tail host op — "
-                 "'[p, …, ...rest]' binds the remaining tail as a list");
-        if (child->kind != ExprKind::WildcardPattern)
-          preflightPattern(*child, elem, elemRich, depth + 1);
+                 "a list pattern takes at most one '...' spread");
+        if (i + 1 != pattern.children.size())
+          refuse(*child, DiagnosticCode::InvalidDeclaration,
+                 "the '...' spread must be the last list-pattern element");
+        spread = i;
+      }
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        const auto &child = pattern.children[i];
+        if (!child || child->kind == ExprKind::WildcardPattern) continue;
+        if (child->kind == ExprKind::Unary && child->text == "...") {
+          // The tail is itself a List<T> — the subject's own rich type.
+          if (!child->children.empty() && child->children[0])
+            preflightPattern(*child->children[0], Scalar::List, rich,
+                             depth + 1);
+          continue;
+        }
+        preflightPattern(*child, elem, elemRich, depth + 1);
       }
       return;
     }
@@ -2463,33 +2483,51 @@ private:
       return cursor;
     }
     case ExprKind::ListPattern: {
-      // `[p0, …, pn]` — exact length is a runtime fact: #RANK_SIZE must
-      // equal n before any position read or test runs, so a short list
-      // falls through to `next` without binding partial variables.
-      const std::size_t n = pattern.children.size();
-      std::vector<CellRef> temps(n);
+      // `[p0, …, pn]` needs #RANK_SIZE == n; `[p0, …, pn, ...rest]`
+      // relaxes the gate to >= n and binds the tail through #RANK_TAIL
+      // as a fresh List<T>. Either way a short list falls through to
+      // `next` without binding partial variables.
+      std::size_t fixed       = pattern.children.size();
+      bool hasSpread          = false;
+      const Expr *spreadInner = nullptr;
+      for (std::size_t i = 0; i < pattern.children.size(); ++i) {
+        const auto &child = pattern.children[i];
+        if (child && child->kind == ExprKind::Unary && child->text == "...") {
+          hasSpread = true;
+          fixed     = i;
+          spreadInner =
+              child->children.empty() ? nullptr : child->children[0].get();
+          break;
+        }
+      }
+      std::vector<CellRef> temps(fixed);
       for (auto &t : temps) t = temporary();
+      CellRef tailTemp;
       CellRef tests = entry;
-      for (std::size_t i = n; i-- > 0;)
+      if (spreadInner && spreadInner->kind != ExprKind::WildcardPattern) {
+        tailTemp = temporary();
+        tests    = emitPatternTest(*spreadInner, tailTemp, tests, next);
+      }
+      for (std::size_t i = fixed; i-- > 0;)
         if (pattern.children[i] &&
-            pattern.children[i]->kind != ExprKind::WildcardPattern &&
-            !(pattern.children[i]->kind == ExprKind::Unary &&
-              pattern.children[i]->text == "..."))
-          tests = emitPatternTest(*pattern.children[i], temps[i], tests,
-                                  next);
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          tests = emitPatternTest(*pattern.children[i], temps[i], tests, next);
       CellRef cursor = tests;
-      for (std::size_t i = n; i-- > 0;)
-        if (!(pattern.children[i]->kind == ExprKind::Unary &&
-              pattern.children[i]->text == "..."))
-          cursor = hostCall("#RANK_AT",
-                            {subject, scalar(static_cast<std::int64_t>(i + 1))},
-                            temps[i], cursor);
-      const auto size    = temporary();
-      const auto sizeEq  = temporary();
-      const auto sizeN   = scalar(static_cast<std::int64_t>(n));
+      if (tailTemp)
+        cursor = hostCall("#RANK_TAIL",
+                          {subject, scalar(static_cast<std::int64_t>(fixed))},
+                          tailTemp, cursor);
+      for (std::size_t i = fixed; i-- > 0;)
+        cursor = hostCall("#RANK_AT",
+                          {subject, scalar(static_cast<std::int64_t>(i + 1))},
+                          temps[i], cursor);
+      const auto size   = temporary();
+      const auto sizeOk = temporary();
+      const auto sizeN  = scalar(static_cast<std::int64_t>(fixed));
       return hostCall("#RANK_SIZE", {subject}, size,
-                      arithmetic(OpcodeKind::Eq, size, sizeN, sizeEq,
-                                 gate(sizeEq, cursor, next)));
+                      arithmetic(hasSpread ? OpcodeKind::Gte : OpcodeKind::Eq,
+                                 size, sizeN, sizeOk,
+                                 gate(sizeOk, cursor, next)));
     }
     default:
       refuse(pattern, DiagnosticCode::InvalidDeclaration,

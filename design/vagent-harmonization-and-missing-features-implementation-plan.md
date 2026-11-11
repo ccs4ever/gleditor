@@ -1013,11 +1013,16 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    falls through to the next arm without binding partial variables. Element types flow from
    `List<T>`; nested list/tuple/record patterns round-trip through the same int64-ref channel —
    verified by `MatchLowersListPatterns` (literal, wildcard, length-mismatch both directions,
-   nested-list and the `...rest` spread refusal). **RESIDUAL**: the `...rest` tail spread still
-   refuses by name — it needs a `#RANK_TAIL` host op returning the element cell at a position
-   (its `+d.step` chain IS the tail list, and an exhausted tail returns `emptyListCell()` now
-   that the canonical empty-list identity exists — Track 3A) plus the checker's `List<T>` tail
-   typing; positional constructor
+   nested-list). **LANDED — `...rest` tail spread**: a trailing
+   `...pattern` relaxes the length gate to `#RANK_SIZE >= n` and binds the tail through the new
+   `#RANK_TAIL` host op, which rebuilds elements `n…` via `createList` so the tail never aliases
+   the subject's spine (push/pop mutate links in place) — an exhausted tail is `emptyListCell()`.
+   The spread's inner pattern recurses through `emitPatternTest`, so `...?t`, `..._`, and even
+   nested `[?a, ...?t2]` tails work; `?t` binds `List<T>` (the checker's `checkPattern` already
+   typed the spread child against the whole `List<T>`). Non-trailing or doubled spreads refuse by
+   name. Pattern variables now also record their rich `Type` into `Local.rich`, so `t[i]` indexes
+   and `match t with` re-matches a spread tail. Pinned by `MatchLowersListSpread`. **RESIDUAL**:
+   positional constructor
    patterns `S(p1,…,pn)` still need declaration parameter metadata for `#FIND`. Also landed: external `CompilerBindings` now propagate their declared `Type` into
    `resultTypes_` (`binding()`), so `m: Map<K,V>` identifiers keep `Opt<V>` payload types instead of
    degrading to `Opt<any>`; and the parser stores `MicroVersionLiteral.text` as the canonical `"@…"`

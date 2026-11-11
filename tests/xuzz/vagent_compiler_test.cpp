@@ -1277,18 +1277,82 @@ TEST(VAgentCompilerTest, MatchLowersListPatterns) {
     EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
     EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
   }
+}
 
-  // `...rest` spread is a named refusal, not a silent miscompile.
-  auto spread = Parser("match [1, 2] with { [?h, ...?t] => { h }; "
-                       "_ => { 0 } }")
-                    .parseExpression();
-  ASSERT_TRUE(spread.has_value());
-  auto refused =
-      compiler.compileStatement(**spread, {}, ResultUse::Value);
-  EXPECT_FALSE(refused.has_value());
-  if (!refused) {
-    EXPECT_NE(formatDiagnostic(refused.error()).find("spread"),
-              std::string::npos);
+// `[p0, …, pn, ...rest]` — the fixed prefix gates on #RANK_SIZE >= n
+// and the tail binds through #RANK_TAIL as a fresh List<T>, so the
+// tail can be indexed and re-matched like any list. Malformed spreads
+// (non-trailing, doubled) stay named refusals.
+TEST(VAgentCompilerTest, MatchLowersListSpread) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return CompiledStatement{};
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      // [1,2,3,4] → h=1, t=[2,3,4] → t[1]+t[3]*10 = 2+40 = 42.
+      {"match [1, 2, 3, 4] with { [?h, ...?t] => { h + t[1] + t[3] * 10 "
+       "- h }; _ => { 0 } }",
+       CellValue(std::int64_t{42})},
+      // [...?t] alone binds the whole list.
+      {"match [4, 5] with { [...?t] => { t[1] + t[2] }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      // An exhausted tail is the canonical empty list — re-matching it
+      // against [] succeeds.
+      {"match [1, 2] with { [?a, ?b, ...?t] => { match t with { [] => "
+       "{ 9 }; _ => { 0 } } }; _ => { 0 } }",
+       CellValue(std::int64_t{9})},
+      // Too few elements for the fixed prefix falls through.
+      {"match [1] with { [?a, ?b, ...?t] => { a }; _ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      // `..._` ignores the tail but still relaxes the length gate.
+      {"match [1, 2, 3] with { [?a, ..._] => { a * 10 }; _ => { 0 } }",
+       CellValue(std::int64_t{10})},
+      // The tail is a real List<T>: nested spread re-matches it.
+      {"match [1, 2, 3, 4] with { [?h, ...[?a, ...?t2]] => { h + a + "
+       "t2[1] }; _ => { 0 } }",
+       CellValue(std::int64_t{6})},
+      // Spread over the canonical empty list binds [] — no phantom.
+      {"match [] with { [...?t] => { match t with { [] => { 3 }; "
+       "_ => { 0 } } }; _ => { 0 } }",
+       CellValue(std::int64_t{3})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(ctx.arena.asBool(statement.produced).value_or(false));
+    EXPECT_EQ(ctx.core.render(statement.result), testCase.expected);
+    EXPECT_EQ(ctx.vm.choiceDepth(), 0U);
+    EXPECT_EQ(ctx.arena.outstandingMarks(), 0U);
+  }
+
+  for (const char *bad :
+       {"match [1, 2] with { [...?r, ?x] => { x }; _ => { 0 } }",
+        "match [1, 2] with { [...?a, ...?b] => { a }; _ => { 0 } }"}) {
+    SCOPED_TRACE(bad);
+    auto expression = Parser(bad).parseExpression();
+    ASSERT_TRUE(expression.has_value());
+    auto refused =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_FALSE(refused.has_value());
+    if (!refused) {
+      EXPECT_NE(formatDiagnostic(refused.error()).find("..."),
+                std::string::npos);
+    }
   }
 }
 

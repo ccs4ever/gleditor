@@ -180,9 +180,14 @@ public:
   }
 
   // -- Module 5: std:collections ----------------------------------------------
-  /// The head of a non-empty list; nullopt is a valid empty list.
+  /// The head of a non-empty list; empty input names `emptyListCell()`.
   std::optional<CellRef> createList(const std::vector<CellValue> &items,
                                     std::optional<DimRef> dim = std::nullopt);
+  /// The element sequence of either rank shape — the compiler's
+  /// container head (-grab→ e0 -step→ e1…) and the stdlib's own
+  /// element-headed chain — normalized to rendered values.
+  [[nodiscard]] std::vector<CellValue>
+  rankElements(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   [[nodiscard]] std::vector<CellValue>
   listToVector(CellRef head, std::optional<DimRef> dim = std::nullopt) const;
   void pushBack(CellRef head, const CellValue &val,
