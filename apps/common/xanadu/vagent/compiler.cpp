@@ -3579,10 +3579,11 @@ private:
 
   // `base[i]` — map subscripts lower to std:map's logarithmic
   // d.left/d.right descent via the #MAP_GET host op (never #FIND, which
-  // is named-member lookup); string indexing lowers to #BYTE_AT with the
-  // checker's 1-based→0-based conversion; list indexing has no positional
-  // VM op yet, so it emits the host-call form the runtime's rank access
-  // will service.
+  // is named-member lookup); string indexing lowers to StrSlice's
+  // closed [k,k] interval so the character surface keeps the spec's
+  // 1-based domain with no arithmetic bridge; list indexing has no
+  // positional VM op yet, so it emits the host-call form the runtime's
+  // rank access will service.
   CellRef emitIndex(const Expr &expression, CellRef output,
                     CellRef continuation) {
     const auto &base  = *expression.children[0];
@@ -3601,21 +3602,17 @@ private:
       return emit(base, mapCell, emit(index, keyCell, op));
     }
     if (baseT == Scalar::Str) {
-      const auto strCell  = temporary();
-      const auto idxCell  = temporary();
-      const auto zeroBase = temporary();
-      const auto op       = mint(OpcodeKind::ByteAt);
-      bindIn(op, strCell);
-      // ByteAt reads the decremented index — `zeroBase` is filled by the
-      // Sub below at run time.
-      bindIn(op, zeroBase);
-      bindOut(op, output);
-      spin(op, jump(continuation));
-      // 1-based → 0-based: idx - 1, guarded by the checker's static
-      // index-0 refusal for literals; a computed 0 fails at run time.
-      const auto minus = arithmetic(OpcodeKind::Sub, idxCell,
-                                    scalar(std::int64_t{1}), zeroBase, op);
-      return emit(base, strCell, emit(index, idxCell, minus));
+      const auto strCell = temporary();
+      const auto idxCell = temporary();
+      // `s[k]` is the spec's 1-based element subscript yielding a
+      // character: the closed interval [k,k] through StrSlice produces
+      // the single-char Str directly, and the op's own negative
+      // from-end wrap (N+1+k) plus bounds failure covers the whole
+      // index domain — ByteAt is a byte-valued op, not the character
+      // surface, and its 1-based domain must not be shifted again.
+      const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, idxCell, idxCell,
+                                output, continuation);
+      return emit(base, strCell, emit(index, idxCell, op));
     }
     // List / CellList positional access — no scalar opcode walks a rank
     // to a position; emit the host-call form the runtime's rank-index

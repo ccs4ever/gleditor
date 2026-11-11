@@ -780,6 +780,12 @@ two structured sub-phases.
    `ActorError::ContractViolation`.
 1. **LANDED**: `ByteAt`/`StrSlice` VM opcodes are 1-based closed-interval with symmetric negative
    indexing (`vortex_vm.cpp:1888–1948`), including the `end == start - 1` empty-slice edge.
+1. **LANDED — `s[i]` emit fix**: `emitIndex`'s Str arm previously fed `idx - 1` into `ByteAt`
+   (already 1-based → off-by-one, `s[1]` failed, `s[2]` read char 0) and yielded the op's int64
+   byte where the checker types `Str`. It now lowers to `StrSlice(s, k, k)` — the closed interval
+   produces the single-char `Str` directly and the op's own `N+1+k` negative wrap plus bounds
+   `#Fail` covers the whole index domain with no arithmetic bridge. Pinned by
+   `VAgentHarmonizationTest.StringIndexing*` (`tests/xuzz/vagent_harmonization_test.cpp`).
 1. **RESIDUAL — slice edges**: `coll[start..end]` requires `TokenKind::DotDot` (Track 2A item 7);
    specify `end < start - 1` → `#Fail` (goal-directed) and negative slice bounds resolve via
    `N + 1 + k` before the closed-interval check (`text[2..-1]` yields "from character 2 to the end",
