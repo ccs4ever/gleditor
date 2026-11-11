@@ -970,9 +970,11 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    `let Pattern := Expr else Block` landed on the same machinery — pattern variables bind into the
    enclosing block scope, the else-block runs on match failure (the checker requires it to diverge
    for refutable patterns; statement failure surfaces as `produced=false` + Halt through the
-   wrapper). **RESIDUAL**: positional constructor patterns `S(p1,…,pn)` (need decl parameter names
-   for `#FIND`), tuple/list patterns, and `scan … with` (`ScanPush`/`ScanPop`) still refuse;
-   `?.`/`??` were already landed. Tuple/list patterns specifically await positional rank access:
+   wrapper). `scan … with` was never actually missing — it parses to the same `Binary "?"` node
+   as the infix scan and lowers through the landed `ScanPush`/`ScanPop` chain. **RESIDUAL**:
+   positional constructor patterns `S(p1,…,pn)` (need decl parameter names for `#FIND`) and
+   tuple/list patterns still refuse; `?.`/`??` were already landed. Tuple/list patterns
+   specifically await positional rank access:
    sequence literals chain element0 on `+d.grab` and the rest on `+d.step` (`materialize`), while
    `#RANK_AT`'s `listToVector` reads only the step rank — and is itself a stub returning `none`
    until the runtime's rank access lands, so emitting `#RANK_AT` bindings would silently bind
