@@ -108,6 +108,14 @@ struct FragmentContext {
   // against — flat member names (an agent's `def`s); capacity or
   // qualified calls are not in it and refuse as before.
   const std::map<std::string, MethodTarget, std::less<>> *methods{};
+  // Positional constructor patterns `S(p1,…,pn)` resolve parameter
+  // names through the record/event declarations — collected before
+  // the lowering walk so a pattern may precede its declaration in
+  // program order. Kept apart from the lowerer's `signatures` table:
+  // that one feeds arity checks whose lookups are order-sensitive,
+  // and populating it early would change which decls they see.
+  const std::map<std::string, std::vector<Parameter>, std::less<>>
+      *ctorParams{};
   // §5.5's deferred-eval sink — set by the program lowerer so `static`
   // operands evaluate once after the member walk, when every `def`
   // head's `sym +d.values` edge exists, rather than at their emission

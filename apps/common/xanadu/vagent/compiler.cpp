@@ -628,12 +628,25 @@ private:
              comparison(expression.text));
   }
 
+  // The record/event declaration a positional constructor pattern
+  // names — absent for host compiles (no declaration table) and for
+  // names that are not record/event constructors.
+  const std::vector<Parameter> *ctorParamsFor(const Expr &pattern) const {
+    if (!fragments_ || !fragments_->ctorParams) return nullptr;
+    const auto &table = *fragments_->ctorParams;
+    if (const auto it = table.find(pattern.text); it != table.end())
+      return &it->second;
+    return nullptr;
+  }
+
   // Whether a record-field sub-pattern stays testable on #FIND's
   // rendered output: scalars, `none`, variables and `Some(p)` of those
   // are; a nested record — bare or inside `Some` — is not, because the
   // field member's rendered content is its head-name text, not a cell
-  // ref a record pattern could walk. Other ctor forms return true so
-  // preflightPattern still reports their own refusal.
+  // ref a record pattern could walk. Positional constructors lower
+  // through the same #FIND chain, so they are unsafe here too; other
+  // ctor forms return true so preflightPattern still reports their
+  // own refusal.
   static bool fieldPatternSafe(const Expr &pattern) {
     switch (pattern.kind) {
     case ExprKind::RecordPattern:
@@ -641,8 +654,9 @@ private:
     case ExprKind::ListPattern:
       return false;
     case ExprKind::CtorPattern:
-      return pattern.children.empty() ||
-             fieldPatternSafe(*pattern.children.front());
+      return pattern.text == "Some" &&
+             (pattern.children.empty() ||
+              fieldPatternSafe(*pattern.children.front()));
     default:
       return true;
     }
@@ -650,11 +664,12 @@ private:
 
   // Recursive pattern preflight for `match` arms (Track 4A): literals
   // compare against the subject scalar, `?v` binds a local for the arm
-  // body, `Some(p)` recurses into the Opt payload type, and `S{f: p}`
-  // destructures named fields. The compiler holds no record-declaration
-  // metadata, so record-field bindings type as Any — downstream scalar
-  // checks then refuse rather than miscompile. Positional constructor,
-  // tuple and list patterns still refuse: they need that metadata.
+  // body, `Some(p)` recurses into the Opt payload type, `S{f: p}` and
+  // positional `S(p1,…,pn)` destructure record/event fields, and
+  // tuple/list patterns read positions through the rank ops. Record-
+  // field bindings still type as Any — #FIND yields rendered content,
+  // not a typed cell — so downstream scalar checks refuse rather than
+  // miscompile.
   void preflightPattern(const Expr &pattern, Scalar subject,
                         const std::optional<Type> &rich, std::size_t depth) {
     if (depth >= limits_.maxDepth)
@@ -692,23 +707,51 @@ private:
                "'none' pattern requires an Opt subject");
       return;
     case ExprKind::CtorPattern: {
-      if (pattern.text != "Some" || pattern.children.size() != 1 ||
-          !pattern.children[0])
-        refuse(pattern, DiagnosticCode::InvalidDeclaration,
-               "match lowering supports 'Some(p)' on Opt and named "
-               "record patterns 'S{f: p}'; positional constructor "
-               "patterns need declaration metadata");
-      Scalar elem        = Scalar::Any;
-      std::optional<Type> elemRich;
-      if (rich && rich->name == "Opt" && rich->arguments.size() == 1) {
-        elemRich = rich->arguments.front();
-        elem     = scalarType(*elemRich).value_or(Scalar::Any);
-      } else if (subject != Scalar::Opt && subject != Scalar::Any &&
-                 subject != Scalar::Bottom) {
-        refuse(pattern, DiagnosticCode::TypeMismatch,
-               "'Some' pattern requires an Opt subject");
+      if (pattern.text == "Some") {
+        if (pattern.children.size() != 1 || !pattern.children[0]) {
+          refuse(pattern, DiagnosticCode::InvalidDeclaration,
+                 "'Some' pattern requires exactly one payload pattern");
+          return;
+        }
+        Scalar elem = Scalar::Any;
+        std::optional<Type> elemRich;
+        if (rich && rich->name == "Opt" && rich->arguments.size() == 1) {
+          elemRich = rich->arguments.front();
+          elem     = scalarType(*elemRich).value_or(Scalar::Any);
+        } else if (subject != Scalar::Opt && subject != Scalar::Any &&
+                   subject != Scalar::Bottom) {
+          refuse(pattern, DiagnosticCode::TypeMismatch,
+                 "'Some' pattern requires an Opt subject");
+        }
+        preflightPattern(*pattern.children[0], elem, elemRich, depth + 1);
+        return;
       }
-      preflightPattern(*pattern.children[0], elem, elemRich, depth + 1);
+      // Positional `S(p1,…,pn)` — the record/event declaration's
+      // parameter list supplies each position's name and type; the
+      // checker's arity rule already ran against the same table.
+      const auto *params = ctorParamsFor(pattern);
+      if (!params) {
+        refuse(pattern, DiagnosticCode::InvalidDeclaration,
+               "positional constructor pattern names no record or event "
+               "declaration");
+        return;
+      }
+      if (subject != Scalar::Cell && subject != Scalar::Any &&
+          subject != Scalar::Bottom && subject != Scalar::Opt)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "constructor pattern requires a record subject");
+      if (pattern.children.size() != params->size())
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "constructor pattern arity does not match the "
+               "declaration");
+      for (std::size_t i = 0; i < pattern.children.size() && i < params->size();
+           ++i) {
+        const auto &child = pattern.children[i];
+        if (!child || child->kind == ExprKind::WildcardPattern) continue;
+        const auto &ptype = (*params)[i].type;
+        preflightPattern(*child, scalarType(ptype).value_or(Scalar::Any), ptype,
+                         depth + 1);
+      }
       return;
     }
     case ExprKind::RecordPattern: {
@@ -2400,6 +2443,26 @@ private:
     return readDepth;
   }
 
+  // The named-field test chain `S{f: p}` and positional `S(p1,…,pn)`
+  // share: every field #FINDs into a temp ahead of the recursive
+  // sub-pattern tests, which chain in reverse so all reads run before
+  // the first test gates the arm.
+  CellRef emitFieldPatternTests(
+      CellRef subject,
+      const std::vector<std::pair<std::string_view, const Expr *>> &fields,
+      CellRef entry, CellRef next) {
+    if (fields.empty()) return entry;
+    std::vector<CellRef> temps(fields.size());
+    for (auto &t : temps) t = temporary();
+    CellRef tests = entry;
+    for (std::size_t i = fields.size(); i-- > 0;)
+      tests = emitPatternTest(*fields[i].second, temps[i], tests, next);
+    CellRef cursor = tests;
+    for (std::size_t i = fields.size(); i-- > 0;)
+      cursor = findOp(subject, fields[i].first, temps[i], cursor);
+    return cursor;
+  }
+
   // Track 4A's recursive pattern emit: builds the test-and-bind chain
   // for one match-arm pattern against the cell `subject` already holds.
   // `entry` runs when the whole pattern matches with its bindings
@@ -2430,37 +2493,43 @@ private:
                       gate(isSome, next, entry));
     }
     case ExprKind::CtorPattern: {
-      // Only `Some(p)` lowers — the payload IS the subject cell (the
-      // erased-Opt encoding carries the payload CellValue directly), so
-      // the sub-pattern tests against `subject` itself.
-      const auto isSome = temporary();
-      const auto &sub   = *pattern.children.front();
-      CellRef payload   = entry;
-      if (sub.kind != ExprKind::WildcardPattern)
-        payload = emitPatternTest(sub, subject, entry, next);
-      return hostCall("#OPT_IS_SOME", {subject}, isSome,
-                      gate(isSome, payload, next));
+      if (pattern.text == "Some" && pattern.children.size() == 1 &&
+          pattern.children[0]) {
+        // The payload IS the subject cell (the erased-Opt encoding
+        // carries the payload CellValue directly), so the sub-pattern
+        // tests against `subject` itself. A malformed `Some` never
+        // matches — preflight already reported it.
+        const auto isSome = temporary();
+        const auto &sub   = *pattern.children[0];
+        CellRef payload   = entry;
+        if (sub.kind != ExprKind::WildcardPattern)
+          payload = emitPatternTest(sub, subject, entry, next);
+        return hostCall("#OPT_IS_SOME", {subject}, isSome,
+                        gate(isSome, payload, next));
+      }
+      if (pattern.text == "Some") return next;
+      // Positional `S(p1,…,pn)` resolves each position to its
+      // parameter's field name, then emits the named-field chain —
+      // identical to what `S{f: p}` produces for the same record.
+      const auto *params = ctorParamsFor(pattern);
+      if (!params || params->size() != pattern.children.size()) return next;
+      std::vector<std::pair<std::string_view, const Expr *>> fields;
+      for (std::size_t i = 0; i < params->size(); ++i)
+        if (pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          fields.emplace_back((*params)[i].name, pattern.children[i].get());
+      return emitFieldPatternTests(subject, fields, entry, next);
     }
     case ExprKind::RecordPattern: {
       // `S{f: p, …}` destructures by +d.name: each non-wildcard field
       // is #FIND-ed into a temp, then the sub-patterns test in order —
-      // all must pass for the arm to match. The finds are unconditional
-      // reads chained ahead of the test chain.
+      // all must pass for the arm to match.
       std::vector<std::pair<std::string_view, const Expr *>> fields;
       for (std::size_t i = 0; i < pattern.names.size(); ++i)
         if (i < pattern.children.size() && pattern.children[i] &&
             pattern.children[i]->kind != ExprKind::WildcardPattern)
           fields.emplace_back(pattern.names[i], pattern.children[i].get());
-      if (fields.empty()) return entry;
-      std::vector<CellRef> temps(fields.size());
-      for (auto &t : temps) t = temporary();
-      CellRef tests = entry;
-      for (std::size_t i = fields.size(); i-- > 0;)
-        tests = emitPatternTest(*fields[i].second, temps[i], tests, next);
-      CellRef cursor = tests;
-      for (std::size_t i = fields.size(); i-- > 0;)
-        cursor = findOp(subject, fields[i].first, temps[i], cursor);
-      return cursor;
+      return emitFieldPatternTests(subject, fields, entry, next);
     }
     case ExprKind::TuplePattern: {
       // `(p0, …, pn)` — position i reads through #RANK_AT's 1-based
@@ -2502,7 +2571,10 @@ private:
       }
       std::vector<CellRef> temps(fixed);
       for (auto &t : temps) t = temporary();
-      CellRef tailTemp;
+      // Value-initialized: `if (tailTemp)` below is the spread gate, so
+      // an indeterminate CellRef would mint a #RANK_TAIL against a
+      // garbage output cell on every non-spread pattern.
+      CellRef tailTemp{};
       CellRef tests = entry;
       if (spreadInner && spreadInner->kind != ExprKind::WildcardPattern) {
         tailTemp = temporary();

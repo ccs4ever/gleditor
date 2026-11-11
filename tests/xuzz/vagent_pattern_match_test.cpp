@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "common/xanadu/vagent/compiler.hpp"
+#include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
@@ -219,6 +220,104 @@ TEST(VAgentPatternMatchTest, LetRecordPatternMissRunsTheElse) {
   EXPECT_FALSE(h.produced(*miss));
   EXPECT_EQ(h.vm.choiceDepth(), 0U);
   EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+}
+
+// Positional `S(p1,…,pn)` resolves position i to the declaration's
+// i-th parameter name, then emits the same #FIND chain `S{f: p}`
+// produces — parameter types flow into the bindings, so `?a` binds
+// Int here where a named record field would honestly type as Any.
+TEST(VAgentPatternMatchTest, PositionalCtorPatternsBindByDeclOrder) {
+  PatternHarness h;
+  const std::map<std::string, std::vector<Parameter>, std::less<>> decls{
+      {"Point",
+       {Parameter{"x", Type{"Int", {}}, false, {}},
+        Parameter{"y", Type{"Int", {}}, false, {}}}}};
+  FragmentContext fragments;
+  fragments.ctorParams = &decls;
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement = h.compiler.compileStatement(**expression, {},
+                                                 ResultUse::Value, &fragments);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    h.run(*statement);
+    return *statement;
+  };
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      // a binds x=1, b binds y=2.
+      {"match Point{x: 1, y: 2} with { Point(?a, ?b) => { a * 10 + b }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{12})},
+      // Literal and wildcard positions mix freely.
+      {"match Point{x: 1, y: 2} with { Point(1, ?b) => { b * 100 }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{200})},
+      {"match Point{x: 1, y: 2} with { Point(_, 2) => { 5 }; _ => { 0 } }",
+       CellValue(std::int64_t{5})},
+      // A literal mismatch falls through without binding partials.
+      {"match Point{x: 1, y: 2} with { Point(9, ?b) => { b }; "
+       "_ => { 7 } }",
+       CellValue(std::int64_t{7})},
+      // Arm order still decides: the exact literal arm wins over the
+      // all-wildcard positional arm.
+      {"match Point{x: 3, y: 4} with { Point(3, 4) => { 1 }; "
+       "Point(_, _) => { 2 }; _ => { 0 } }",
+       CellValue(std::int64_t{1})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = compileRun(testCase.source);
+    ASSERT_TRUE(h.produced(statement));
+    EXPECT_EQ(h.result(statement), testCase.expected);
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+    EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+  }
+}
+
+TEST(VAgentPatternMatchTest, PositionalCtorPatternsRefuseWithoutMetadata) {
+  PatternHarness h;
+  const std::map<std::string, std::vector<Parameter>, std::less<>> decls{
+      {"Point",
+       {Parameter{"x", Type{"Int", {}}, false, {}},
+        Parameter{"y", Type{"Int", {}}, false, {}}}}};
+  FragmentContext fragments;
+  fragments.ctorParams = &decls;
+  const auto tryCompile = [&](std::string_view source,
+                              const FragmentContext *ctx) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    return h.compiler.compileStatement(**expression, {}, ResultUse::Value, ctx);
+  };
+  // No declaration table at all (bare host compile), an unknown
+  // constructor name, and arity mismatches all refuse by name.
+  EXPECT_FALSE(
+      tryCompile("match Point{x: 1, y: 2} with { Point(?a, ?b) => { a }; "
+                 "_ => { 0 } }",
+                 nullptr)
+          .has_value());
+  EXPECT_FALSE(tryCompile("match Point{x: 1, y: 2} with { Other(?a) => { a }; "
+                          "_ => { 0 } }",
+                          &fragments)
+                   .has_value());
+  EXPECT_FALSE(tryCompile("match Point{x: 1, y: 2} with { Point(?a) => { a }; "
+                          "_ => { 0 } }",
+                          &fragments)
+                   .has_value());
+  EXPECT_FALSE(tryCompile("match Point{x: 1, y: 2} with { Point(?a, ?b, ?c) => "
+                          "{ a }; _ => { 0 } }",
+                          &fragments)
+                   .has_value());
+  // A positional ctor inside a record field stays refused: #FIND
+  // renders member content, not a walkable cell ref.
+  EXPECT_FALSE(tryCompile("match Outer{inner: Point{x: 1, y: 2}} with { "
+                          "Outer{inner: Point(?a, ?b)} => { a }; _ => { 0 } }",
+                          &fragments)
+                   .has_value());
 }
 
 } // namespace

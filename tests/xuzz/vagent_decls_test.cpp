@@ -177,6 +177,26 @@ TEST(VagentDeclsTest, AgentImageAssembles) {
   EXPECT_NE(image->imageRecord, noCell);
 }
 
+TEST(VagentDeclsTest, PositionalCtorPatternsSeeForwardDeclarations) {
+  // The record is declared AFTER the agent whose `def` destructures
+  // it positionally — the lowerer's ctor-params pre-pass must collect
+  // declarations before the member walk or this body would refuse.
+  DeclHarness h;
+  auto image = h.lower(R"(
+    module demo
+    agent A {
+      def pick(): Int {
+        match Point{x: 1, y: 2} with {
+          Point(?a, ?b) => { a * 10 + b }
+          _ => { 0 }
+        }
+      }
+    }
+    record Point { x: Int, y: Int }
+  )");
+  ASSERT_TRUE(image.has_value());
+}
+
 TEST(VagentDeclsTest, StubKindsMintSymbolsAndRecord) {
   DeclHarness h;
   auto image = h.lower(R"(

@@ -94,6 +94,10 @@ struct Lowerer {
   // through `sym +d.values → head` at run.
   std::map<std::string, CellRef, std::less<>> symbols;
   std::map<std::string, std::vector<Parameter>, std::less<>> signatures;
+  // Record/event parameter lists for positional constructor patterns
+  // `S(p1,…,pn)` — pre-collected before the walk so a pattern may
+  // destructure a declaration that appears later in program order.
+  std::map<std::string, std::vector<Parameter>, std::less<>> ctorParams;
   std::map<std::string, MethodTarget, std::less<>> methods;
   std::map<CellRef, std::size_t> clauseCounts;
 
@@ -107,6 +111,17 @@ struct Lowerer {
     context.bindings       = &bindings;
     context.pendingStatics = &pendingStatics;
     context.module         = program.module;
+    context.ctorParams     = &ctorParams;
+    for (const auto &decl : program.declarations) collectCtorParams(decl);
+  }
+
+  // Records and events are the only declaration kinds a positional
+  // constructor pattern may name — the checker's CtorPattern gate
+  // admits exactly those, so this table mirrors it.
+  void collectCtorParams(const Decl &decl) {
+    if (decl.kind == DeclKind::Record || decl.kind == DeclKind::Event)
+      ctorParams.emplace(decl.name, decl.parameters);
+    for (const auto &member : decl.members) collectCtorParams(member);
   }
 
   [[nodiscard]] const auto &dims() const { return core.dims(); }
