@@ -344,9 +344,8 @@ TEST(VAgentCompilerTest,
   ScalarHarness h;
   const auto value = h.arena.makeScalarCell(std::int64_t{5});
   CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
-  for (const auto source :
-       {"1 + 2.0", "\"1\" + \"2\"", "true & 1", "not false",
-        "(value := 1) | ()", "value := \"bad\"", "true < false"}) {
+  for (const auto source : {"1 + 2.0", "\"1\" + \"2\"", "(value := 1) | ()",
+                            "value := \"bad\"", "true < false"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.compile(source, bindings));
@@ -534,8 +533,7 @@ TEST(VAgentCompilerTest, ScopeAndConditionErrorsMintNoGraph) {
   for (const auto source :
        {"{ let local := 1; { let hidden := 2 }; hidden }",
         "{ let local := 1; let local := 2 }", "{ let local: Str := 1; local }",
-        "{ let _: Int := 1 }", "if false then 1 else 2",
-        "if value <- 1 then () else ()",
+        "{ let _: Int := 1 }", "if value <- 1 then () else ()",
         "if { value := 1; () } then () else ()", "if 1 then 2",
         "if 1 then 2 else ()", "(if 1 then value := 1 else value := 2) | ()",
         "{ value := 1 } | ()"}) {
@@ -617,8 +615,7 @@ TEST(VAgentCompilerTest, DiscardDoesNotPermitAmbiguousOrImpureConditions) {
   ScalarHarness h;
   const auto value = h.arena.makeScalarCell(std::int64_t{1});
   const CompilerBindings bindings{{"value", {value, Type{"Int", {}}}}};
-  for (const auto source : {"if false then 1 else ()",
-                            "if value <- 2 then 1 else ()", "if 1 then 2"}) {
+  for (const auto source : {"if value <- 2 then 1 else ()", "if 1 then 2"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.compile(source, bindings, ResultUse::Discard));

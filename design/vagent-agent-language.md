@@ -1276,9 +1276,13 @@ procedural control flow, pure Boolean logic, goal-directed search, and relationa
   `a < b & b < c`. `==` compares values of one static type; `1 == 1.0` is a type error.
 - `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `not`, `and`,
   and `or` operate directly on `Bool` values without creating choice points. In Tier 3 goal-directed
-  expressions, an expression of type `Bool` whose outermost operator is not a comparison is rejected
-  with the message "compare with `== true`", because a `false` value is a success. `sealed == false`
-  is accepted: its outermost operator is a comparison, which fails when `sealed` is `true`.
+  expressions, a `Bool` operand whose outermost operator is not a comparison gets an implicit
+  truthiness gate at the consumption site: `if flag` behaves as `if flag == true`, `flag & x` as
+  `flag == true & x`, `flag | y` as `flag == true | y`, and `not flag` as `not (flag == true)`.
+  The gate applies only to `Bool` — `Int`, `Float`, and `Str` keep their value semantics — and
+  only at consumption: `let b := flag` still yields `false` as a successful value. Decl-level
+  conditions (`where`, `when`, handler guards, contracts) still require the explicit comparison
+  until their fragment bodies grow the same gate.
 - `&` is goal conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|`
   is alternation (`#Choice`).
 - Postfix `opt?` is **goal-directed soft unwrapping** (P32): if `Some(v)`, yields $v$; if `none`,
@@ -2672,7 +2676,7 @@ names this event; without it, the handler reads `occurrence.amount`. The paramet
 a field of the event, not an automatically imported local. `:=` is permitted here because each
 assignment is a bounded statement (§8.3). The local disappears after the turn; `total` survives it.
 
-#### A `Bool` value is not a condition: `==`, guards, total `if`
+#### `Bool` truthiness at conditions: `if`, guards, total `if`
 
 ```vagent
 event Enable
@@ -2683,17 +2687,20 @@ agent Switch {
   var count: Int := 0
   on Enable { enabled := true }
   on Work {
-    if enabled == true then count := count + 1
+    if enabled then count := count + 1
   }
 }
 ```
 
 A `Work{}` before `Enable{}` leaves `count` at 0 and the handler succeeds. After enabling, it
 increments. `if` without `else` succeeds with `()` when its condition fails; it does not fail the
-handler. Writing `if enabled then ...` would be rejected: even the value `false` is a successful
-expression, so the checker requires the explicit comparison. To skip the whole handler instead, put
-`where enabled == true` after `on Work`. Conditions and guards are pure; assignments belong in the
-body (§8.2).
+handler. A bare `Bool` test is gated by truthiness — `if enabled` behaves as
+`if enabled == true` — because a `false` value is a successful expression and would otherwise
+always take the then arm. The same gate applies to `not`, `&`, and `|` operands; it does not
+apply in value positions, where `false` remains a legitimate result. To skip the whole handler
+instead, put `where enabled == true` after `on Work` — declaration-level conditions still spell
+the comparison explicitly until their fragment bodies take the gate. Conditions and guards are
+pure; assignments belong in the body (§8.2).
 
 #### First result versus search: `|`, comparisons and parentheses
 

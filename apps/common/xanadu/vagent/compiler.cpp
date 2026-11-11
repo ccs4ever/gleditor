@@ -609,11 +609,17 @@ private:
              "scalar operands require the same static type");
   }
 
-  static void conditionValue(const Expr &expression, Scalar type) {
-    if (type == Scalar::Bool &&
-        !(expression.kind == ExprKind::Binary && comparison(expression.text)))
-      refuse(expression, DiagnosticCode::TypeMismatch,
-             "a Bool search operand must be compared explicitly");
+  // Bool truthiness gate (plan §10.1): a Bool-typed operand that is not
+  // already a comparison gets an implicit #Branch on
+  // VortexCore::evaluateTruthiness — the same gate `expr == true` emits —
+  // so `if flag`, `flag & x`, `flag | y` and `not flag` behave exactly
+  // like their explicit-comparison forms. Decl-level conditions keep the
+  // explicit requirement until their fragment bodies grow the gate.
+  bool boolGate(const Expr &expression) const {
+    const auto found = types_.find(&expression);
+    return found != types_.end() && found->second == Scalar::Bool &&
+           !(expression.kind == ExprKind::Binary &&
+             comparison(expression.text));
   }
 
   Scalar preflight(const Expr &expression, bool bounded, std::size_t depth,
@@ -716,7 +722,6 @@ private:
                  "unary '-' requires a number");
         type = value;
       } else if (expression.text == "not") {
-        conditionValue(operand, value);
         type = Scalar::Unit;
       } else if (expression.text == "?" || expression.text == "!") {
         // Postfix unwrap: `opt?` soft-unwraps (#Fail on none), `opt!`
@@ -798,12 +803,8 @@ private:
         if (const auto it = resultTypes_.find(&right); it != resultTypes_.end())
           resultTypes_[&expression] = it->second;
       } else if (op == "&") {
-        conditionValue(left, leftType);
-        conditionValue(right, rightType);
         type = leftType == Scalar::Bottom ? Scalar::Bottom : rightType;
       } else if (op == "|") {
-        conditionValue(left, leftType);
-        conditionValue(right, rightType);
         requireSame(expression, leftType, rightType);
         type = leftType == Scalar::Bottom ? rightType : leftType;
       } else {
@@ -921,9 +922,7 @@ private:
       if (expression.children.size() != 2 && expression.children.size() != 3)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
                "invalid scalar conditional arity");
-      const auto test =
-          preflight(*expression.children[0], false, depth + 1, true);
-      conditionValue(*expression.children[0], test);
+      preflight(*expression.children[0], false, depth + 1, true);
       const auto thenType =
           preflight(*expression.children[1], bounded, depth + 1, pure, false,
                     expression.children.size() == 2 ? ResultUse::Value : use);
@@ -2267,8 +2266,15 @@ private:
       const auto success = copy(output, cells_->unit, continuation);
       bindIn(choice, reference(success));
       spin(readDepth, choice);
-      spin(choice,
-           emit(*expression.children.front(), input, cut(depth, cells_->fail)));
+      // `not flag` ≡ `not (flag == true)`: a bare Bool operand is gated on
+      // truthiness first — falsy reads as operand failure, so `not`
+      // succeeds; truthy continues to the operand-succeeded fail path.
+      if (boolGate(*expression.children.front()))
+        spin(choice, emit(*expression.children.front(), input,
+                          gate(input, cut(depth, cells_->fail), cells_->fail)));
+      else
+        spin(choice, emit(*expression.children.front(), input,
+                          cut(depth, cells_->fail)));
       return readDepth;
     }
     case ExprKind::Binary: {
@@ -2277,8 +2283,29 @@ private:
       const auto &op    = expression.text;
       if (op == "|") {
         const auto choice = mint(OpcodeKind::Choice);
-        bindIn(choice, reference(emit(right, output, continuation)));
-        spin(choice, emit(left, output, continuation));
+        // Bool operands gate on truthiness (§10.1): a falsy left falls
+        // through to the right arm, a falsy right fails the alternation —
+        // identical to wrapping each side in `== true`.
+        CellRef rightEntry;
+        if (boolGate(right)) {
+          const auto rightVal = temporary();
+          rightEntry = emit(right, rightVal,
+                            gate(rightVal, copy(output, rightVal, continuation),
+                                 cells_->fail));
+        } else {
+          rightEntry = emit(right, output, continuation);
+        }
+        bindIn(choice, reference(rightEntry));
+        CellRef leftEntry;
+        if (boolGate(left)) {
+          const auto leftVal = temporary();
+          leftEntry          = emit(
+              left, leftVal,
+              gate(leftVal, copy(output, leftVal, continuation), cells_->fail));
+        } else {
+          leftEntry = emit(left, output, continuation);
+        }
+        spin(choice, leftEntry);
         return choice;
       }
       if (op == "?") {
@@ -2311,8 +2338,23 @@ private:
         return emit(left, subjTemp, pushOp);
       }
       const auto leftValue = temporary();
-      if (op == "&")
-        return emit(left, leftValue, emit(right, output, continuation));
+      if (op == "&") {
+        // Bool operands gate on truthiness (§10.1): a falsy side fails
+        // the sequence — identical to `side == true` on each operand.
+        CellRef rightEntry;
+        if (boolGate(right)) {
+          const auto rightVal = temporary();
+          rightEntry = emit(right, rightVal,
+                            gate(rightVal, copy(output, rightVal, continuation),
+                                 cells_->fail));
+        } else {
+          rightEntry = emit(right, output, continuation);
+        }
+        if (boolGate(left))
+          return emit(left, leftValue,
+                      gate(leftValue, rightEntry, cells_->fail));
+        return emit(left, leftValue, rightEntry);
+      }
       const auto rightValue = temporary();
       if (op == ":=" || op == "<-") {
         // An owner-relative field write: #SET walks the runtime owner's
@@ -2455,8 +2497,16 @@ private:
               : copy(output, cells_->unit, continuation);
       bindIn(choice, reference(onFalse));
       const auto onTrue = emit(*expression.children[1], output, continuation);
-      spin(choice,
-           emit(*expression.children[0], temporary(), cut(depth, onTrue)));
+      // A bare Bool test gates on truthiness (§10.1): falsy fails into
+      // the Choice's else arm — identical to `test == true`.
+      if (boolGate(*expression.children[0])) {
+        const auto testVal = temporary();
+        spin(choice, emit(*expression.children[0], testVal,
+                          gate(testVal, cut(depth, onTrue), cells_->fail)));
+      } else {
+        spin(choice,
+             emit(*expression.children[0], temporary(), cut(depth, onTrue)));
+      }
       spin(readDepth, choice);
       return readDepth;
     }

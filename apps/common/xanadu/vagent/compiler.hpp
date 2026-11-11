@@ -162,7 +162,10 @@ struct FragmentBodyRequest {
 // outstanding, and folded in as a literal). A block is one nested expression
 // in this API, not a plan-body sequencer: failure rolls the whole statement
 // back. Each child statement takes its first result. Conditional conditions
-// are pure and test success, not Bool truth. Value-producing conditional
+// are pure and test success; a Bool-typed operand that is not already a
+// comparison gets an implicit truthiness gate at the consumption site (plan
+// §10.1), so `if flag` ≡ `if flag == true` while `false` stays a successful
+// value everywhere else. Value-producing conditional
 // arms share a scalar type (or fail); discarded arms may differ and produce
 // Unit on success. Surviving code"…"/splice nodes are named compile
 // refusals — expansion completes before lowering. Unsupported syntax is

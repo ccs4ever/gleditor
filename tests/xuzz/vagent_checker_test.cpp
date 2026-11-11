@@ -112,14 +112,29 @@ TEST(VagentCheckerTest, AwaitBindingsAreAvailableAfterResumption) {
   EXPECT_TRUE(errors.empty()) << describe(errors);
 }
 
-TEST(VagentCheckerTest, RejectsBareBoolConditionsAndBooleanSearchOperands) {
+TEST(VagentCheckerTest, RejectsBareBoolDeclConditions) {
+  // Decl-level conditions — the [guard] bracket, where/when, contracts —
+  // are consumed by the runtime's produced-test, which a bare Bool would
+  // always satisfy, so they keep requiring the explicit comparison until
+  // their fragment bodies grow the truthiness gate (plan §10.1).
   rejects(
       R"(event Tick agent A { var enabled: Bool := true on Tick [enabled] {} })",
       DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { true & () } })",
-          DiagnosticCode::TypeMismatch);
-  rejects(R"(event Tick agent A { on Tick { not false } })",
-          DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, AllowsBareBoolExpressionConditions) {
+  // Expression positions — if/while tests and not/&/| operands — take
+  // the implicit Bool truthiness gate: `if flag` ≡ `if flag == true`.
+  EXPECT_TRUE(
+      diagnostics(
+          R"(event Tick agent A { var enabled: Bool := true on Tick { if enabled then () } })")
+          .empty());
+  EXPECT_TRUE(
+      diagnostics(
+          R"(event Tick agent A { var enabled: Bool := true on Tick { enabled & () } })")
+          .empty());
+  EXPECT_TRUE(
+      diagnostics(R"(event Tick agent A { on Tick { not false } })").empty());
 }
 
 TEST(VagentCheckerTest, RejectsTransitiveImpureConditions) {

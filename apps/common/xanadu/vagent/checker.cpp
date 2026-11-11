@@ -328,7 +328,8 @@ private:
                     std::vector<std::string> &coveredConstructors,
                     bool &hasWildcard);
   Type infer(const Expr &expression, Environment &env, Context context);
-  Type condition(const Expr &expression, Environment &env, Context context);
+  Type condition(const Expr &expression, Environment &env, Context context,
+                 bool allowBareBool = false);
   Type place(const Expr &expression, Environment &env, Context context);
   Type term(const Expr &expression, Environment &env, Context context,
             bool bind);
@@ -1784,8 +1785,7 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
           }
         auto argContext = operand(context);
         if (expected != unknown) argContext.result = expected;
-        expectType(infer(argument, env, argContext), expected,
-                   argument.loc);
+        expectType(infer(argument, env, argContext), expected, argument.loc);
       };
   for (std::size_t i = 0; i < expression.children.size(); ++i) {
     const auto expected = i < predicate->parameters.size()
@@ -1797,12 +1797,18 @@ Type Checker::term(const Expr &expression, Environment &env, Context context,
 }
 
 Type Checker::condition(const Expr &expression, Environment &env,
-                        Context context) {
+                        Context context, bool allowBareBool) {
   context.pure        = true;
   context.stageEffect = false;
   context.suspend     = false;
   auto value          = infer(expression, env, context);
-  if (value.name == "Bool" &&
+  // Bool truthiness gate (plan §10.1): expression-level conditions —
+  // if/while tests and the not/&/| operand positions — may take a bare
+  // Bool; the emitter routes it through VortexCore::evaluateTruthiness
+  // via #Branch, identical to the `== true` idiom. Decl-level conditions
+  // (where/when/guards/contracts) still require the explicit comparison
+  // until their fragment bodies grow the same gate.
+  if (!allowBareBool && value.name == "Bool" &&
       !(expression.kind == ExprKind::Binary && comparison(expression.text)))
     report(DiagnosticCode::TypeMismatch,
            "a Bool condition must compare with '== true' or '== false'",
@@ -2285,16 +2291,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     if (expression.text == "not") {
       auto local = copyEnvironment(env, expression.loc);
-      auto value =
-          expression.children.empty()
-              ? unknown
-              : infer(*expression.children.front(), local, operand(context));
-      if (value.name == "Bool" &&
-          !(expression.children[0]->kind == ExprKind::Binary &&
-            comparison(expression.children[0]->text)))
-        report(DiagnosticCode::TypeMismatch,
-               "a Bool operand of 'not' must be compared explicitly",
-               expression.loc);
+      if (!expression.children.empty())
+        infer(*expression.children.front(), local, operand(context));
       return unit;
     }
     auto value = child(0, operand(context));
@@ -2402,30 +2400,11 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
           env[name] = binding;
       }
       expectType(right, left, rightExpr.loc);
-      for (const auto *part : {&leftExpr, &rightExpr}) {
-        const auto &value = part == &leftExpr ? left : right;
-        if (value.name == "Bool" &&
-            !(part->kind == ExprKind::Binary && comparison(part->text)))
-          report(DiagnosticCode::TypeMismatch,
-                 "Bool alternatives must compare explicitly", part->loc);
-      }
       return left;
     }
     auto left  = infer(leftExpr, env, operand(context));
     auto right = infer(rightExpr, env, operand(context));
-    if (expression.text == "&") {
-      if (left.name == "Bool" &&
-          !(leftExpr.kind == ExprKind::Binary && comparison(leftExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               leftExpr.loc);
-      if (right.name == "Bool" &&
-          !(rightExpr.kind == ExprKind::Binary && comparison(rightExpr.text)))
-        report(DiagnosticCode::TypeMismatch,
-               "Bool conjunction operands must compare explicitly",
-               rightExpr.loc);
-      return right;
-    }
+    if (expression.text == "&") return right;
     if (comparison(expression.text)) {
       if (left.name == "MicroVersion" || right.name == "MicroVersion") {
         expectType(right, left, rightExpr.loc);
@@ -2861,7 +2840,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::If: {
     auto testEnv = copyEnvironment(env, expression.loc);
     if (!expression.children.empty())
-      condition(*expression.children[0], testEnv, operand(context));
+      condition(*expression.children[0], testEnv, operand(context), true);
     auto thenEnv  = testEnv;
     auto thenType = expression.children.size() > 1
                         ? infer(*expression.children[1], thenEnv, context)
@@ -2881,7 +2860,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::While: {
     auto local = copyEnvironment(env, expression.loc);
     if (!expression.children.empty())
-      condition(*expression.children[0], local, operand(context));
+      condition(*expression.children[0], local, operand(context), true);
     if (expression.children.size() > 1)
       infer(*expression.children[1], local, context);
     return unit;
