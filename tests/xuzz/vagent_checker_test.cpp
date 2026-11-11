@@ -1611,6 +1611,332 @@ TEST(VagentCheckerTest, MapTypeSynthesisMethodsAndSubscript) {
       DiagnosticCode::TypeMismatch);
 }
 
+TEST(VagentCheckerTest, MapKeyDomainAdmitsOnlyCanonicalScalars) {
+  const auto valid = diagnostics(R"(
+    agent A {
+      def keys(c: Cell): Int {
+        let by_str: Map<Str, Int> := Map { "k": 1 }
+        let by_int: Map<Int, Str> := Map { 7: "v" }
+        let by_bool: Map<Bool, Str> := Map { true: "v", false: "w" }
+        let by_cell: Map<Cell, Str> := Map { c: "cell" }
+        let lit_bool: Map<Bool, Int> := Map { false: 0 }
+        let lit_cell: Map<Cell, Int> := Map { c: 0 }
+        1
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // Float is a scalar but not an ordered canonical key.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<Float, Int> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // CellRef is a C++-internal name, never a surface key type.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<CellRef, Int> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // MicroVersion orders lexicographically at the VM boundary — it may be
+  // a value but never a key.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<MicroVersion, Int> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<List<Int>, Str> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // The same domains bind literal inference, not just annotations.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m := Map { 1.5: "x" }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m := Map { @HEAD: 1 }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, MapValueDomainAdmitsTypesAndDefersCategories) {
+  const auto valid = diagnostics(R"(
+    event Ping
+    agent A {
+      def values(c: Cell): Int {
+        let scalars: Map<Str, Float> := Map {}
+        let cell_map: Map<Str, Cell> := Map {}
+        let list_map: Map<Str, List<Int>> := Map {}
+        let nested: Map<Str, Map<Int, Str>> := Map {}
+        let opt_map: Map<Str, Opt<Int>> := Map {}
+        let code_map: Map<Str, Code> := Map {}
+        let version_map: Map<Str, MicroVersion> := Map {}
+        let scalar_union: Map<Str, CellValue> := Map {}
+        let err_map: Map<Str, ZigzagError> := Map {}
+        let unit_map: Map<Str, ()> := Map {}
+        let event_map: Map<Str, Ping> := Map {}
+        1
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // Every deferred agent-runtime handle category rejects at formation.
+  for (const std::string_view deferred :
+       {"Agent", "Space", "Intention", "Timer", "Event"}) {
+    SCOPED_TRACE(std::string(deferred));
+    const std::string source = std::string(R"(
+    agent A {
+      def f(): Int {
+        let m: Map<Str, )") + std::string(deferred) +
+                               R"(> := Map {}
+        1
+      }
+    }
+  )";
+    rejects(source, DiagnosticCode::TypeMismatch);
+  }
+
+  // Result is return-type-only — rejected in map value position.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let m: Map<Str, Result<Int, Str>> := Map {}
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Literal inference applies the same deferred rule.
+  rejects(
+      R"(
+    agent A {
+      def f(a: Agent): Int {
+        let m := Map { "k": a }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  rejects(
+      R"(
+    agent A {
+      def f(e: Event): Int {
+        let m := Map { "k": e }
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+}
+
+TEST(VagentCheckerTest, ResultTypeIsAdmittedOnlyAsSignatureResult) {
+  const auto valid = diagnostics(R"(
+    import std:zigzag as zz
+    agent A {
+      def seal(c: Cell): Result<MicroVersion, ZigzagError> {
+        zz.promote(c, none)
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // A let annotation is a value position.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let r: Result<Int, Str> := 0
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // A parameter is a value position.
+  rejects(
+      R"(
+    agent A {
+      def f(r: Result<Int, Str>): Int { 1 }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // A record field is a value position.
+  rejects(
+      R"(
+    record Box { r: Result<Int, Str> }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Result nested inside another type argument is still a value position.
+  rejects(
+      R"(
+    agent A {
+      def f(): List<Result<Int, Str>> { [] }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // A user declaration named Result shadows the builtin generic and
+  // stays an ordinary value type.
+  const auto shadowed = diagnostics(R"(
+    record Result { ok: Bool }
+    agent A {
+      def f(r: Result): Int { 1 }
+    }
+  )");
+  EXPECT_TRUE(shadowed.empty()) << describe(shadowed);
+}
+
+TEST(VagentCheckerTest, ZigzagSurfaceIsQualifierKeyedAndImportGated) {
+  const auto valid = diagnostics(R"(
+    import std:zigzag as zz
+    agent A {
+      def exercise(c: Cell, v: CellValue): Int {
+        let made: Cell := zz.make_cell("hello")
+        let text: Str := zz.text_of(made)
+        zz.set_text(made, "world")
+        zz.set_value(made, v)
+        zz.set_value(made, "scalar")
+        zz.set_value(made, 42)
+        zz.set_value(made, 1.5)
+        zz.set_value(made, true)
+        let dim: Cell := zz.resolve_dim("d.x")
+        let sealed := zz.promote(made, none)
+        let sealed_budget := zz.promote(made, 100)
+        1
+      }
+      def seal(c: Cell): Result<MicroVersion, ZigzagError> {
+        zz.promote(c, none)
+      }
+    }
+  )");
+  EXPECT_TRUE(valid.empty()) << describe(valid);
+
+  // Without the import the qualified spelling resolves nothing.
+  rejects(
+      R"(
+    agent A {
+      def f(): Int {
+        let c := zz.make_cell("x")
+        1
+      }
+    }
+  )",
+      DiagnosticCode::UnknownName);
+
+  // The import alone admits no unqualified row — every §10.4 verb is
+  // qualifier-keyed.
+  rejects(
+      R"(
+    import std:zigzag
+    agent A {
+      def f(): Int {
+        let c := make_cell("x")
+        1
+      }
+    }
+  )",
+      DiagnosticCode::UnknownName);
+
+  rejects(
+      R"(
+    import std:zigzag as zz
+    agent A {
+      def f(c: Cell): Int {
+        let t := text_of(c)
+        1
+      }
+    }
+  )",
+      DiagnosticCode::UnknownName);
+
+  // make_cell's Str parameter is enforced under the zigzag qualifier.
+  rejects(
+      R"(
+    import std:zigzag as zz
+    agent A {
+      def f(): Int {
+        let c := zz.make_cell(42)
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Cell is not a CellValue member — the union is scalars only.
+  rejects(
+      R"(
+    import std:zigzag as zz
+    agent A {
+      def f(c: Cell): Int {
+        zz.set_value(c, c)
+        1
+      }
+    }
+  )",
+      DiagnosticCode::TypeMismatch);
+
+  // Unqualified make_cell still resolves to std:meta's (any) -> Cell row:
+  // the int argument only fits the meta signature, never §10.4's Str.
+  const auto metaKeepsResolution = diagnostics(R"(
+    import std:meta
+    import std:zigzag as zz
+    agent A {
+      def f(): Int {
+        let c: Cell := make_cell(42)
+        let d: Cell := zz.make_cell("x")
+        1
+      }
+    }
+  )");
+  EXPECT_TRUE(metaKeepsResolution.empty()) << describe(metaKeepsResolution);
+}
+
 TEST(VagentCheckerTest, MicroVersionTypeCheckingAndIsolation) {
   const auto valid = diagnostics(R"(
     agent A {
