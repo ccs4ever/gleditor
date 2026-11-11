@@ -969,7 +969,11 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    metadata, so downstream scalar checks refuse rather than miscompile. **RESIDUAL**: positional
    constructor patterns `S(p1,…,pn)` (need decl parameter names for `#FIND`), tuple/list patterns,
    `let Pattern := Expr else Block`, and `scan … with` (`ScanPush`/`ScanPop`) still refuse;
-   `?.`/`??` were already landed. Also landed: external `CompilerBindings` now propagate their
+   `?.`/`??` were already landed. Tuple/list patterns specifically await positional rank access:
+   sequence literals chain element0 on `+d.grab` and the rest on `+d.step` (`materialize`), while
+   `#RANK_AT`'s `listToVector` reads only the step rank — and is itself a stub returning `none`
+   until the runtime's rank access lands, so emitting `#RANK_AT` bindings would silently bind
+   `none`. Also landed: external `CompilerBindings` now propagate their
    declared `Type` into `resultTypes_` (`binding()`), so `m: Map<K,V>` identifiers keep `Opt<V>`
    payload types instead of degrading to `Opt<any>`; and the parser stores
    `MicroVersionLiteral.text` as the canonical `"@…"` form (`token.text`, not `stringValue`) —
