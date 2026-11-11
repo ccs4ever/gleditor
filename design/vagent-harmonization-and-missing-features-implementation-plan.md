@@ -194,20 +194,22 @@ primitives, 2-degree orthogonal tree dimensions, and the hypertime substrate bri
    (`vortex_stdlib.hpp:254–258, 645`).
 1. **LANDED**: `std:zigzag` primitives `zzMakeCell`/`zzTextOf`/`zzSetText`/`zzSetValue`/
    `zzResolveDim`/`zzPromote(root, std::optional<std::size_t> maxOps)` returning `std::optional`
-   (`vortex_stdlib.hpp:347–353`, impls `7225–7300`). Residual: the `grant.immutable == false`
-   promote check has no plumbing — no `ActorGrant` reaches `VortexStdLib`; the real quota is
-   `PromotionBudget::maxOps`. Replace the check with an explicit capability note (`mayPromote`) or
-   drop it; do not leave both specifications live.
-1. **LANDED + residual hardening**: `zzPromote` already passes `extraRoots` = `d.dims` head +
+   (`vortex_stdlib.hpp:347–353`, impls `7225–7300`). **LANDED**: the capability story is now
+   explicit — `ActorGrant::mayPromote` (`mesh_actor.hpp`) gates image-spawn promotes at three
+   `image_spawn.cpp` sites, reconciled with `immutable`'s redispatch-only requirement; the stdlib
+   `zzPromote` path has no dead `grant.immutable` check (real quota stays
+   `PromotionBudget::maxOps`).
+1. **LANDED**: `zzPromote` passes `extraRoots` = `d.dims` head +
    `shadowOrder()` + relocation targets and calls
-   `boundStore_->repointCurrentVersion(promoted->version)` (`vortex_stdlib.cpp:7267–7300`).
-   Residual: the relocation chase follows only `root`'s single `+d.mesh.relocation` POS link, which
-   yields the *marker* cell, not the referent decoded by `relocationTarget`
-   (`relocation_marks.hpp:45–64`). Replace with `harvestRelocationTargets(core_.arena())` appended
-   to `extraRoots` — the canonical arena-wide sweep `seedProgramImage` uses (`lineage.cpp:264–265`)
-   — so `Cell` map keys minted via `refCell()` marks (Track 1C) and all marked slots promote.
-   Consider a `wholeSpace` budget option for image-grade promotes (`exportImageToStore` precedent,
-   `vortex_stdlib.cpp:6754–6757`).
+   `boundStore_->repointCurrentVersion(promoted->version)`.
+   Residual **LANDED**: `zzPromote` now appends `harvestRelocationTargetsFor(arena, root)` to
+   `extraRoots` (`vortex_stdlib.cpp` ~:7743) — marked Int64 payloads naming ephemeral referents
+   (incl. `Cell` map keys via `refCell()` marks and `var.slot` holders carrying the
+   `d.mesh.relocation`→`"cell"` manifest) become promote roots through the same discovery walk
+   promote runs; the POS-link chase still seeds the marker cell itself. Scoped `For` is deliberate
+   (arena-wide sweeps pull stdlib-internal refCells into unrelated publishes —
+   `MeshActorResumeTest` regression); the `wholeSpace` image-grade option is exercised by
+   `seedProgramImage`'s arena-wide `harvestRelocationTargets`.
 1. **LANDED**: `zzCloneToChain` appends via `rankTail` on both `d.clone` and `d.spin`
    (`vortex_stdlib.cpp:6366–6382`).
 
