@@ -1030,8 +1030,11 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    the subject's spine (push/pop mutate links in place) — an exhausted tail is `emptyListCell()`.
    The spread's inner pattern recurses through `emitPatternTest`, so `...?t`, `..._`, and even
    nested `[?a, ...?t2]` tails work; `?t` binds `List<T>` (the checker's `checkPattern` already
-   typed the spread child against the whole `List<T>`). Non-trailing or doubled spreads refuse by
-   name. Pattern variables now also record their rich `Type` into `Local.rich`, so `t[i]` indexes
+   typed the spread child against the whole `List<T>`). Non-trailing or doubled spreads are
+   **Syntax refusals at parse time** (r1 ergo M6 — the parser enforces the pinned
+   `ListPattern ::= "[" Pattern {"," Pattern} [","] ["..." Pattern] "]"` grammar; spec
+   `vagent-agent-language.md` EBNF updated to match). Pattern variables now also record their
+   rich `Type` into `Local.rich`, so `t[i]` indexes
    and `match t with` re-matches a spread tail. Pinned by `MatchLowersListSpread`. **LANDED —
    positional constructor patterns `S(p1,…,pn)`**: the lowerer pre-collects record/event parameter
    lists into `FragmentContext::ctorParams` before the member walk (forward references resolve;

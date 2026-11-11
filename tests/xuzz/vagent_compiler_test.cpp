@@ -1282,7 +1282,8 @@ TEST(VAgentCompilerTest, MatchLowersListPatterns) {
 // `[p0, …, pn, ...rest]` — the fixed prefix gates on #RANK_SIZE >= n
 // and the tail binds through #RANK_TAIL as a fresh List<T>, so the
 // tail can be indexed and re-matched like any list. Malformed spreads
-// (non-trailing, doubled) stay named refusals.
+// (non-trailing, doubled) are Syntax refusals at parse time — the
+// pinned grammar admits `...` only as the final element, once.
 TEST(VAgentCompilerTest, MatchLowersListSpread) {
   zigzag::vortex::WorkerContext ctx;
   Compiler compiler{ctx.core, ctx.vm};
@@ -1345,14 +1346,8 @@ TEST(VAgentCompilerTest, MatchLowersListSpread) {
         "match [1, 2] with { [...?a, ...?b] => { a }; _ => { 0 } }"}) {
     SCOPED_TRACE(bad);
     auto expression = Parser(bad).parseExpression();
-    ASSERT_TRUE(expression.has_value());
-    auto refused =
-        compiler.compileStatement(**expression, {}, ResultUse::Value);
-    EXPECT_FALSE(refused.has_value());
-    if (!refused) {
-      EXPECT_NE(formatDiagnostic(refused.error()).find("..."),
-                std::string::npos);
-    }
+    ASSERT_FALSE(expression.has_value());
+    EXPECT_EQ(expression.error().code, DiagnosticCode::Syntax);
   }
 }
 

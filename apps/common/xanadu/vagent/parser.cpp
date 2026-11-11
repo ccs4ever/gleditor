@@ -1039,13 +1039,22 @@ ExprPtr Parser::pattern() {
     Mode records(allowRecord_, true);
     auto pat = make(ExprKind::ListPattern, token.loc);
     if (!accept(TokenKind::CloseBracket)) {
+      // `...` spread is tail-only and unique — the pinned grammar is
+      // `ListPattern ::= "[" Pattern ("," Pattern)* ["," "..." Pattern] "]"`.
+      // Enforced here so misuse is a Syntax diagnostic, not a lowering
+      // refusal; expression `List` spreads ([a, ...xs, b]) are unaffected.
+      bool spreadSeen = false;
       for (;;) {
         if (accept(TokenKind::Ellipsis)) {
+          if (spreadSeen) fail("list pattern allows at most one '...' spread");
+          spreadSeen = true;
           auto spread =
               make(ExprKind::Unary, tokens_[position_ - 1].loc, "...");
           spread->children.push_back(pattern());
           pat->children.push_back(std::move(spread));
         } else {
+          if (spreadSeen)
+            fail("'...' spread must be the last list pattern element");
           pat->children.push_back(pattern());
         }
         if (!accept(TokenKind::Comma)) break;

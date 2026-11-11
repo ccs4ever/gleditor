@@ -1686,7 +1686,9 @@ WildcardPattern ::= '_' ;
 VariablePattern ::= '?' Ident ;
 CtorPattern   ::= Ident [ '(' [ Pattern { ',' Pattern } ] ')' ] ;
 TuplePattern  ::= '(' [ Pattern { ',' Pattern } ] ')' ;
-ListPattern   ::= '[' [ Pattern { ',' Pattern } ] [ ( ',' | ',...' | '...' ) Pattern ] ']' ;
+ListPattern   ::= '[' [ Pattern { ',' Pattern } ] [ ',' ] [ '...' Pattern ] ']' ;
+                  -- the '...' spread element is unique and must be final;
+                  -- misuse is a Syntax diagnostic at parse time
 RecordPattern ::= Ident '{' [ FieldPattern { ',' FieldPattern } [ ',' ] ] '}' ;
 FieldPattern  ::= Ident ':' Pattern | VariablePattern ;
 

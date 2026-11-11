@@ -1346,6 +1346,26 @@ TEST(VAgentParserTest, DelimiterOrthogonalityTuplesListsAndRecords) {
   EXPECT_EQ((*listSpread)->children[1]->children[0]->text, "rest");
 }
 
+TEST(VAgentParserTest, ListPatternSpreadIsTailOnlyAndUnique) {
+  // `ListPattern ::= "[" Pattern ("," Pattern)* ["," "..." Pattern] "]"` —
+  // misuse is a Syntax diagnostic at parse time, not a lowering refusal.
+  for (const auto source : {"match xs with { [?a, ...?b, ?c] => { 0 } }",
+                            "match xs with { [?a, ...?b, ...?c] => { 0 } }",
+                            "match xs with { [...?a, ?b] => { 0 } }"}) {
+    SCOPED_TRACE(source);
+    auto parsed = Parser(source).parseExpression();
+    ASSERT_FALSE(parsed);
+    EXPECT_EQ(parsed.error().code, DiagnosticCode::Syntax);
+  }
+  for (const auto source : {"match xs with { [?a, ...?b] => { 0 } }",
+                            "match xs with { [...?t] => { 0 } }",
+                            "match xs with { [?a, ..._] => { 0 } }"}) {
+    SCOPED_TRACE(source);
+    auto parsed = Parser(source).parseExpression();
+    ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
+  }
+}
+
 TEST(VAgentParserTest, PatternMatchingAndMatchArms) {
   const std::string source = R"(
     match item with {
