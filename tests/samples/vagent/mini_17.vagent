@@ -4,8 +4,8 @@ event Withdraw
 event RemoveOwn
 
 agent Reporter {
-  on Report { tell parent available("bolt") }
-  on Withdraw { untell parent available("bolt") }
+  on Report { tell parent! available("bolt") }
+  on Withdraw { untell parent! available("bolt") }
 }
 agent Receiver {
   var reporter: Opt<Agent> := none

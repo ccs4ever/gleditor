@@ -165,20 +165,24 @@ TEST(VAgentParserTest, ParsesGoalClausesPlanBindingsAndBeliefHandlers) {
   EXPECT_EQ(wait->recovery->kind, ExprKind::Fail);
 }
 
-TEST(VAgentParserTest, AssignmentIsLoosestAndRightAssociative) {
-  // §8.4's 13-level table puts assignment at level 1 — looser than every
-  // operator — and right-associative, so `a <- b := 1 | 2 & c` reads
-  // `a <- (b := (1 | (2 & c)))`: `|` (3) sits looser than `&` (4).
+TEST(VAgentParserTest, GoalConjunctionIsOutermostAndAssignmentRightAssociates) {
+  // The operational grammar `Expr ::= Assign { '&' Assign }` makes goal
+  // conjunction `&` the loosest combinator; assignment stays
+  // right-associative inside each arm, so `a <- b := 1 | 2 & c` reads
+  // `(a <- (b := (1 | 2))) & c` — never `a <- (… & c)`.
   auto parsed = Parser("a <- b := 1 | 2 & c").parseExpression();
   ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
   const auto &root = **parsed;
-  EXPECT_EQ(root.text, "<-");
+  EXPECT_EQ(root.text, "&");
   ASSERT_EQ(root.children.size(), 2U);
-  const auto &assignment = root.children[1];
-  EXPECT_EQ(assignment->text, ":=");
-  const auto &alternation = assignment->children[1];
+  const auto &assignment = root.children[0];
+  EXPECT_EQ(assignment->text, "<-");
+  ASSERT_EQ(assignment->children.size(), 2U);
+  const auto &inner = assignment->children[1];
+  EXPECT_EQ(inner->text, ":=");
+  const auto &alternation = inner->children[1];
   EXPECT_EQ(alternation->text, "|");
-  EXPECT_EQ(alternation->children[1]->text, "&");
+  EXPECT_EQ(root.children[1]->text, "c");
 }
 
 TEST(VAgentParserTest, NotIsLooserThanComparisonAndTighterThanAlternation) {
@@ -192,21 +196,20 @@ TEST(VAgentParserTest, NotIsLooserThanComparisonAndTighterThanAlternation) {
 }
 
 TEST(VAgentParserTest, RangeScanAndArithmeticKeepTheirSpecifiedPrecedence) {
-  // Level order: scan `?` (2) < `|` (3) < `to`/`by` range (9) < `+` (10).
-  // So `subject ? 1 | 2 to 6 by 2 + 1` reads
-  // `subject ? (1 | ((2 to 6 by (2 + 1))))`.
+  // `ToExpr ::= Alt [ 'to' Alt [ 'by' Alt ] ]` puts each range operand at
+  // alternation level while `to`/`by` stay looser, so
+  // `subject ? 1 | 2 to 6 by 2 + 1` scans `subject` against
+  // `(1 | 2) to 6 by (2 + 1)`.
   auto parsed = Parser("subject ? 1 | 2 to 6 by 2 + 1").parseExpression();
   ASSERT_TRUE(parsed) << (parsed ? "" : formatDiagnostic(parsed.error()));
   const auto &scan = **parsed;
   EXPECT_EQ(scan.text, "?");
-  const auto &alternation = scan.children[1];
-  EXPECT_EQ(alternation->kind, ExprKind::Binary);
-  EXPECT_EQ(alternation->text, "|");
-  const auto &range = alternation->children[1];
+  const auto &range = scan.children[1];
   EXPECT_EQ(range->kind, ExprKind::Range);
   EXPECT_EQ(range->text, "to");
   ASSERT_EQ(range->children.size(), 3U);
-  EXPECT_EQ(range->children[0]->text, "2");
+  EXPECT_EQ(range->children[0]->text, "|");
+  EXPECT_EQ(range->children[1]->text, "6");
   EXPECT_EQ(range->children[2]->text, "+");
 }
 

@@ -40,64 +40,62 @@ struct Operator {
   bool nonAssociative{false};
 };
 
-// §8.4's 13-level hierarchy, pinned verbatim (lower number binds looser):
-//   1  assignment `:=`/`<-`            right-associative
-//   2  infix string scan `?`           non-associative
-//   3  alternation `|`                 choice points
-//   4  goal conjunction `&`
-//   5  null coalescing `??`
-//   6  logical disjunction `or`
-//   7  logical conjunction `and`
-//   8  equality & comparison           non-associative
-//   9  range `..`/`to … by`            non-associative
-//   10 additive `+`/`-`/`++`
-//   11 multiplicative `*`/`/`/`%`
-//   12 unary `-`/`not`/`!`/`*`         (postfix `?`/`!` live in postfix())
-//   13 primary/call/index/field/`?.`
-// `not` is the one justified deviation from the table's level-12 listing:
-// the operational grammar's `NotExpr ::= 'not' NotExpr | Cmp` binds `not`
-// looser than comparisons but tighter than `and`/`or`/`|` — kept so
-// `not x == 2 | 3` stays `(not (x == 2)) | 3` (operand minimum 8 in
-// prefix()).
+// The operational grammar's Expr production, pinned verbatim (lower number
+// binds looser):
+//   Expr    ::= Assign { '&' Assign }   — '&' is the outermost combinator
+//   Assign  ::= Scan [ ':=' | '<-' Assign ]   right-associative
+//   Scan    ::= ToExpr [ '?' ToExpr ]         non-associative
+//   ToExpr  ::= Alt [ 'to' Alt [ 'by' Alt ] ] '..' shares the range level
+//   Alt     ::= NotExpr { '|' NotExpr }
+//   NotExpr ::= 'not' NotExpr | Cmp
+//   Cmp     ::= Concat [ CmpOp Concat ]       non-associative
+//   Concat/Add/Mul/Unary/Postfix follow tighter.
+// The §8.4 table's levels 5–7 (`??`, `or`, `and`) slot between '|' and the
+// comparison level where the grammar leaves them implicit.
+// `not` is the one justified deviation from a flat unary reading: the
+// grammar's `NotExpr ::= 'not' NotExpr | Cmp` binds it looser than
+// comparisons but tighter than `and`/`or`/`|` — operand minimum 9 in
+// prefix() keeps `not x == 2 | 3` as `(not (x == 2)) | 3`.
 std::optional<Operator> binaryOperator(const Token &token) {
   switch (token.kind) {
+  case TokenKind::Ampersand:
+    return Operator{1};
   case TokenKind::Assign:
   case TokenKind::RevAssign:
-    return Operator{1, true};
+    return Operator{2, true};
   case TokenKind::Scan:
   case TokenKind::Question:
-    return Operator{2, false, true};
+    return Operator{3, false, true};
+  case TokenKind::DotDot:
+    return Operator{4, false, true};
   case TokenKind::Alternation:
-    return Operator{3};
-  case TokenKind::Ampersand:
-    return Operator{4};
-  case TokenKind::DoubleQuestion:
     return Operator{5};
+  case TokenKind::DoubleQuestion:
+    return Operator{6};
   case TokenKind::Equal:
   case TokenKind::NotEqual:
   case TokenKind::Less:
   case TokenKind::LessEqual:
   case TokenKind::Greater:
   case TokenKind::GreaterEqual:
-    return Operator{8, false, true};
-  case TokenKind::DotDot:
     return Operator{9, false, true};
   case TokenKind::Concat:
+    return Operator{10};
   case TokenKind::Plus:
   case TokenKind::Minus:
-    return Operator{10};
+    return Operator{11};
   case TokenKind::Star:
   case TokenKind::Slash:
   case TokenKind::Percent:
-    return Operator{11};
+    return Operator{12};
   case TokenKind::Keyword:
-    if (token.text == "or") return Operator{6};
-    if (token.text == "and") return Operator{7};
+    if (token.text == "or") return Operator{7};
+    if (token.text == "and") return Operator{8};
     break;
   default:
     break;
   }
-  if (token.text == "to") return Operator{9, false, true};
+  if (token.text == "to") return Operator{4, false, true};
   return std::nullopt;
 }
 
@@ -477,10 +475,32 @@ Type Parser::type() {
     rejectQuestionSuffix();
     return result;
   }
-  if (accept(TokenKind::OpenParen)) {
-    expect(TokenKind::CloseParen, "')' in the unit type");
+  if (at(TokenKind::OpenParen)) {
+    take();
+    layout();
+    if (accept(TokenKind::CloseParen)) {
+      rejectQuestionSuffix();
+      return Type{"()", {}};
+    }
+    // `(T1, T2, …)` is the certified heterogeneous tuple type (P35);
+    // `(T)` stays a parenthesized type and `(T,)` a 1-tuple, matching the
+    // pattern-side trailing-comma rule.
+    std::vector<Type> elements;
+    bool trailingComma = false;
+    for (;;) {
+      elements.push_back(type());
+      layout();
+      if (!accept(TokenKind::Comma)) break;
+      layout();
+      if (at(TokenKind::CloseParen)) {
+        trailingComma = true;
+        break;
+      }
+    }
+    expect(TokenKind::CloseParen, "')' after a tuple type");
     rejectQuestionSuffix();
-    return Type{"()", {}};
+    if (elements.size() == 1 && !trailingComma) return elements.front();
+    return Type{"Tuple", std::move(elements)};
   }
   std::string name;
   if (accept(TokenKind::KwMap) || acceptWord("Map")) {
@@ -1187,9 +1207,9 @@ ExprPtr Parser::expression(int minimum) {
     result->children.push_back(std::move(left));
     result->children.push_back(
         expression(op->precedence + (op->rightAssociative ? 0 : 1)));
-    // The `by` step is an arithmetic operand — additive level (10) keeps
-    // `1 to 10 by 2 + 1` spelling `2 + 1` while comparisons and looser
-    // forms cannot appear as a step.
+    // The `by` step is an arithmetic operand — concat-and-tighter keeps
+    // `1 to 10 by 2 + 1` spelling `2 + 1` while comparisons, ranges and
+    // looser forms cannot appear as a step.
     if (token.text == "to" && acceptWord("by"))
       result->children.push_back(expression(10));
     if (op->nonAssociative) {
@@ -1211,10 +1231,11 @@ ExprPtr Parser::prefix() {
       at(TokenKind::Star)) {
     take();
     auto result = make(ExprKind::Unary, token.loc, token.text);
-    // Unary operands bind at level 12 — tighter than every binary operator
-    // — so `-x * y` is `(-x) * y` and `!x & y` is `(!x) & y`. `not` alone
-    // keeps its landed `NotExpr` binding (see binaryOperator's comment).
-    result->children.push_back(expression(token.text == "not" ? 8 : 12));
+    // Unary operands bind tighter than every binary operator — `-x * y`
+    // is `(-x) * y` and `!x & y` is `(!x) & y`. `not` alone keeps its
+    // `NotExpr` binding at the comparison level (see binaryOperator's
+    // comment).
+    result->children.push_back(expression(token.text == "not" ? 9 : 13));
     return finish(std::move(result));
   }
   return postfix(primary());
@@ -1621,8 +1642,10 @@ ExprPtr Parser::primary() {
     // 'static' Unary — the operand binds at unary level, so the folded
     // form is written parenthesized: static (60 * 1000) folds the product
     // while static 60 * 1000 folds 60 and multiplies the result (§5.5).
+    // Minimum 13 sits above every binary level, leaving only the
+    // prefix/postfix operand — the same bound prefix() gives `-`/`!`/`*`.
     auto result = make(ExprKind::Static, staged.loc);
-    result->children.push_back(expression(12));
+    result->children.push_back(expression(13));
     return finish(std::move(result));
   }
   if (token.kind == TokenKind::Keyword && token.text != "self") {
