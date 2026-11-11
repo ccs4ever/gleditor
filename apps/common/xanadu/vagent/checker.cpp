@@ -3644,10 +3644,16 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
   preflight();
   buildResolutionIndex();
   for (const auto &imported : program_.imports) {
+    // std:compiler:* names the metacircular pipeline's own modules — the
+    // bootstrap checks each unit standalone, so the import is an
+    // acknowledged capability gate, not a load request. No module
+    // references a sibling's symbols statically; StagedCompiler (Phase
+    // 5.2) is what orchestrates them as agents.
     const bool supported =
         imported.path == "std:agent" || imported.path == "std:goal" ||
         imported.path == "std:meta" || imported.path == "std:zigzag" ||
-        imported.path == "std:hypertime";
+        imported.path == "std:hypertime" ||
+        imported.path.starts_with("std:compiler:");
     // §5.1: run/value_of become reserved names under the meta import.
     metaImported_ = metaImported_ || imported.path == "std:meta";
     require(supported, DiagnosticCode::InvalidDeclaration,
