@@ -178,15 +178,22 @@ struct TestCertificate {
         X509_gmtime_adj(X509_get_notAfter(certificate), 60) == nullptr ||
         X509_set_pubkey(certificate, key) != 1)
       throw std::runtime_error("test TLS certificate creation failed");
-    X509_NAME *name = X509_get_subject_name(certificate);
+    // OpenSSL 4 returns a const subject name; the fixture needs the same
+    // name as subject and issuer, so build one explicitly.
+    X509_NAME *name = X509_NAME_new();
     const std::string commonNameText(commonName);
-    if (X509_NAME_add_entry_by_txt(
+    if (!name ||
+        X509_NAME_add_entry_by_txt(
             name, "CN", MBSTRING_ASC,
-            reinterpret_cast<const unsigned char *>(commonNameText.c_str()), -1,
-            -1, 0) != 1 ||
+            reinterpret_cast<const unsigned char *>(commonNameText.c_str()),
+            -1, -1, 0) != 1 ||
+        X509_set_subject_name(certificate, name) != 1 ||
         X509_set_issuer_name(certificate, name) != 1 ||
-        X509_sign(certificate, key, EVP_sha256()) <= 0)
+        X509_sign(certificate, key, EVP_sha256()) <= 0) {
+      X509_NAME_free(name);
       throw std::runtime_error("test TLS certificate signing failed");
+    }
+    X509_NAME_free(name);
     X509V3_CTX extensionContext{};
     X509V3_set_ctx(&extensionContext, certificate, certificate, nullptr,
                    nullptr, 0);

@@ -331,11 +331,17 @@ private:
         !X509_gmtime_adj(X509_getm_notAfter(certificate), 3600) ||
         X509_set_pubkey(certificate, key) != 1)
       throw std::runtime_error("SMTP TLS fixture certificate setup failed");
-    auto *name = X509_get_subject_name(certificate);
-    X509_NAME_add_entry_by_txt(
-        name, "CN", MBSTRING_ASC,
-        reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
-    X509_set_issuer_name(certificate, name);
+    // OpenSSL 4 returns a const subject name; the fixture needs the same
+    // name as subject and issuer, so build one explicitly.
+    auto *name = X509_NAME_new();
+    if (name) {
+      X509_NAME_add_entry_by_txt(
+          name, "CN", MBSTRING_ASC,
+          reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0);
+      X509_set_subject_name(certificate, name);
+      X509_set_issuer_name(certificate, name);
+      X509_NAME_free(name);
+    }
     X509V3_CTX extensionContext;
     X509V3_set_ctx(&extensionContext, certificate, certificate, nullptr,
                    nullptr, 0);

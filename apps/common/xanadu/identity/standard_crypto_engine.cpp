@@ -596,7 +596,9 @@ StandardCryptoEngine::generateCsr(
     return std::unexpected(ValidationError::SerializationError);
   }
 
-  X509_NAME *name = X509_REQ_get_subject_name(req.get());
+  // OpenSSL 4 returns a const subject name, so the entries are collected on
+  // a fresh name and installed with X509_REQ_set_subject_name.
+  X509_NAME *name = X509_NAME_new();
   if (!name) {
     return std::unexpected(ValidationError::SerializationError);
   }
@@ -606,6 +608,7 @@ StandardCryptoEngine::generateCsr(
             name, "CN", MBSTRING_UTF8,
             reinterpret_cast<const unsigned char *>(cn.c_str()), -1, -1,
             0) <= 0) {
+      X509_NAME_free(name);
       return std::unexpected(ValidationError::SerializationError);
     }
   }
@@ -614,8 +617,15 @@ StandardCryptoEngine::generateCsr(
             name, "OU", MBSTRING_UTF8,
             reinterpret_cast<const unsigned char *>(deviceId.c_str()), -1, -1,
             0) <= 0) {
+      X509_NAME_free(name);
       return std::unexpected(ValidationError::SerializationError);
     }
+  }
+  const bool subjectInstalled =
+      X509_REQ_set_subject_name(req.get(), name) == 1;
+  X509_NAME_free(name);
+  if (!subjectInstalled) {
+    return std::unexpected(ValidationError::SerializationError);
   }
 
   const PubKey32 devPub = deviceSigner.publicKey();
@@ -697,7 +707,12 @@ StandardCryptoEngine::createDelegationCertificate(
     return std::unexpected(ValidationError::SerializationError);
   }
 
-  X509_NAME *certSubj  = X509_get_subject_name(cert.get());
+  // OpenSSL 4 returns a const subject name, so the entries are collected on
+  // a fresh name and installed with X509_set_subject_name.
+  X509_NAME *certSubj = X509_NAME_new();
+  if (!certSubj) {
+    return std::unexpected(ValidationError::SerializationError);
+  }
   const std::string cn = !constraints.deviceName.empty()
                              ? constraints.deviceName
                              : constraints.deviceId;
@@ -712,22 +727,34 @@ StandardCryptoEngine::createDelegationCertificate(
         reinterpret_cast<const unsigned char *>(constraints.deviceId.c_str()),
         -1, -1, 0);
   }
+  const bool subjectInstalled =
+      X509_set_subject_name(cert.get(), certSubj) == 1;
+  X509_NAME_free(certSubj);
+  if (!subjectInstalled) {
+    return std::unexpected(ValidationError::SerializationError);
+  }
 
-  X509_NAME *issuerName      = X509_get_issuer_name(cert.get());
+  X509_NAME *issuerName = X509_NAME_new();
+  if (!issuerName) {
+    return std::unexpected(ValidationError::SerializationError);
+  }
   const std::string authorCn = !constraints.authorName.empty()
                                    ? constraints.authorName
                                    : "Xanadu Master Authority";
-  if (X509_NAME_add_entry_by_txt(
-          issuerName, "CN", MBSTRING_UTF8,
-          reinterpret_cast<const unsigned char *>(authorCn.c_str()), -1, -1,
-          0) <= 0) {
-    return std::unexpected(ValidationError::SerializationError);
-  }
+  const int issuerCnAdded = X509_NAME_add_entry_by_txt(
+      issuerName, "CN", MBSTRING_UTF8,
+      reinterpret_cast<const unsigned char *>(authorCn.c_str()), -1, -1, 0);
   if (!constraints.authorEmail.empty()) {
     X509_NAME_add_entry_by_txt(issuerName, "emailAddress", MBSTRING_UTF8,
                                reinterpret_cast<const unsigned char *>(
                                    constraints.authorEmail.c_str()),
                                -1, -1, 0);
+  }
+  const bool issuerInstalled =
+      issuerCnAdded > 0 && X509_set_issuer_name(cert.get(), issuerName) == 1;
+  X509_NAME_free(issuerName);
+  if (!issuerInstalled) {
+    return std::unexpected(ValidationError::SerializationError);
   }
 
   if (ASN1_TIME_set(X509_getm_notBefore(cert.get()),
@@ -842,8 +869,9 @@ StandardCryptoEngine::authorizeCsr(
   const ASN1_BIT_STRING *csrSig = nullptr;
   const X509_ALGOR *csrAlg      = nullptr;
   X509_REQ_get0_signature(req.get(), &csrSig, &csrAlg);
-  if (csrSig && csrSig->length == 64) {
-    std::span<const std::uint8_t, 32> sBytes(csrSig->data + 32, 32);
+  if (csrSig && ASN1_STRING_length(csrSig) == 64) {
+    const auto *sigData = ASN1_STRING_get0_data(csrSig);
+    std::span<const std::uint8_t, 32> sBytes(sigData + 32, 32);
     if (!isCanonicalEd25519Scalar(sBytes)) {
       return std::unexpected(ValidationError::CsrSignatureInvalid);
     }
@@ -858,7 +886,7 @@ StandardCryptoEngine::authorizeCsr(
   }
 
   CertificateConstraints effective = constraints;
-  X509_NAME *reqSubj               = X509_REQ_get_subject_name(req.get());
+  const X509_NAME *reqSubj             = X509_REQ_get_subject_name(req.get());
   if (reqSubj && effective.deviceName.empty()) {
     char cnBuf[256] = {};
     if (X509_NAME_get_text_by_NID(reqSubj, NID_commonName, cnBuf,
@@ -1009,8 +1037,9 @@ std::expected<void, ValidationError> StandardCryptoEngine::verifyDelegation(
   const ASN1_BIT_STRING *sig = nullptr;
   const X509_ALGOR *alg      = nullptr;
   X509_get0_signature(&sig, &alg, x509Cert.get());
-  if (sig && sig->length == 64) {
-    std::span<const std::uint8_t, 32> sBytes(sig->data + 32, 32);
+  if (sig && ASN1_STRING_length(sig) == 64) {
+    const auto *sigData = ASN1_STRING_get0_data(sig);
+    std::span<const std::uint8_t, 32> sBytes(sigData + 32, 32);
     if (!isCanonicalEd25519Scalar(sBytes)) {
       return std::unexpected(ValidationError::DelegationSignatureInvalid);
     }
@@ -1040,7 +1069,7 @@ std::expected<void, ValidationError> StandardCryptoEngine::verifyDelegation(
   }
   X509_set_version(rootCert.get(), 2);
   ASN1_INTEGER_set_uint64(X509_get_serialNumber(rootCert.get()), 0);
-  X509_NAME *issName = X509_get_issuer_name(x509Cert.get());
+  const X509_NAME *issName = X509_get_issuer_name(x509Cert.get());
   X509_set_subject_name(rootCert.get(), issName);
   X509_set_issuer_name(rootCert.get(), issName);
   if (!ASN1_TIME_set(X509_getm_notBefore(rootCert.get()), 0)) {
