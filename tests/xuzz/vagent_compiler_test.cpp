@@ -1189,9 +1189,8 @@ TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
   const auto root = ctx.core.render(map.result);
   ASSERT_TRUE(root.has_value());
   ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
-  const CompilerBindings bindings{{"m", {map.result,
-                                         Type{"Map", {Type{"Int", {}},
-                                                       Type{"Int", {}}}}}}};
+  const CompilerBindings bindings{
+      {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
 
   // `m[1]` hits — Some(?x) binds the payload and `x + 1` runs on it.
   auto hit = compileRun("match m[1] with { Some(?x) => { x + 1 }; "
@@ -1206,6 +1205,73 @@ TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
                          bindings);
   ASSERT_TRUE(produced(miss));
   EXPECT_EQ(ctx.core.render(miss.result), CellValue(std::int64_t{7}));
+}
+
+// Track 4A residual: `let Pattern := expr else block` reuses the
+// match pattern machinery — the pattern test binds on success and the
+// else-block runs on failure (the checker requires it to diverge).
+TEST(VAgentCompilerTest, LetPatternBindsAndElseDiverges) {
+  ScalarHarness h;
+
+  // Irrefutable `?x` needs no else and binds for the rest of the block.
+  auto simple = h.compile("{ let ?x := 40 + 2; x + 1 }");
+  ASSERT_TRUE(simple) << (simple ? "" : formatDiagnostic(simple.error()));
+  h.run(*simple);
+  EXPECT_TRUE(h.produced(*simple));
+  EXPECT_EQ(h.core.render(simple->result), CellValue(std::int64_t{43}));
+
+  // Record destructuring binds named fields into the block scope.
+  // Field bindings honestly type as Any (no record-decl metadata), so
+  // the result is the field value itself rather than arithmetic on it.
+  auto record = h.compile(
+      "{ let Point{x: ?a, y: ?b} := Point{x: 20, y: 22} else { fail }; "
+      "a }");
+  ASSERT_TRUE(record) << (record ? "" : formatDiagnostic(record.error()));
+  h.run(*record);
+  EXPECT_TRUE(h.produced(*record));
+  EXPECT_EQ(h.core.render(record->result), CellValue(std::int64_t{20}));
+
+  // `Some(?x)` over an Opt<Int> map index needs the WorkerContext's
+  // stdlib handler for `Map {…}`/`m[k]` — hit binds, miss fails.
+  zigzag::vortex::WorkerContext ctx;
+  Compiler ctxCompiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source,
+                              const CompilerBindings &bindings = {}) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        ctxCompiler.compileStatement(**expression, bindings, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    return *statement;
+  };
+
+  auto map             = compileRun("Map { 1: 41 }");
+  const auto mapCursor = ctx.vm.spawnCursor(map.entry);
+  ctx.vm.setCursorOpcode(mapCursor, map.entry);
+  ASSERT_TRUE(ctx.vm.run(mapCursor).success);
+  const auto root = ctx.core.render(map.result);
+  ASSERT_TRUE(root.has_value());
+  ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
+  const CompilerBindings bindings{
+      {"m", {map.result, Type{"Map", {Type{"Int", {}}, Type{"Int", {}}}}}}};
+
+  auto hit =
+      compileRun("{ let Some(?x) := m[1] else { fail }; x + 1 }", bindings);
+  const auto hitCursor = ctx.vm.spawnCursor(hit.entry);
+  ctx.vm.setCursorOpcode(hitCursor, hit.entry);
+  ASSERT_TRUE(ctx.vm.run(hitCursor).success);
+  EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{42}));
+
+  // The statement wrapper turns a body failure into produced=false +
+  // Halt — the else-block's `fail` surfaces as an unproduced halt,
+  // not a VM error.
+  auto miss = compileRun("{ let Some(?x) := m[2] else { fail }; x }", bindings);
+  const auto missCursor = ctx.vm.spawnCursor(miss.entry);
+  ctx.vm.setCursorOpcode(missCursor, miss.entry);
+  ASSERT_TRUE(ctx.vm.run(missCursor).success);
+  EXPECT_FALSE(ctx.arena.asBool(miss.produced).value_or(true));
 }
 
 // Track 4C/4E: `#`-labelled host ops execute through the WorkerContext's

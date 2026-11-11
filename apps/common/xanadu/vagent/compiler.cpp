@@ -712,8 +712,13 @@ private:
     if (depth >= limits_.maxDepth || ++nodeCount_ > limits_.maxNodes)
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar compiler syntax budget exceeded");
+    // `let Pattern := expr else …` stores its else-block in `recovery`;
+    // every other expression metadata form stays refused here.
+    const bool patternLet =
+        expression.kind == ExprKind::Let && expression.text.empty();
     if (expression.scope || expression.recipients || expression.deadline ||
-        expression.guard || expression.recovery || expression.binding ||
+        expression.guard || (expression.recovery && !patternLet) ||
+        expression.binding ||
         (expression.annotation && expression.kind != ExprKind::Let) ||
         (!expression.names.empty() && expression.kind != ExprKind::Record))
       refuse(expression, DiagnosticCode::InvalidDeclaration,
@@ -957,6 +962,27 @@ private:
       break;
     }
     case ExprKind::Let: {
+      if (expression.text.empty()) {
+        // `let Pattern := expr [else block]`: children are
+        // [pattern, initializer]; pattern variables bind into the
+        // enclosing block scope exactly like name-let locals.
+        arity(2);
+        if (!declaration || scopes_.empty())
+          refuse(expression, DiagnosticCode::InvalidPosition,
+                 "scalar locals must be direct block statements");
+        const auto rhs =
+            preflight(*expression.children[1], false, depth + 1, pure);
+        std::optional<Type> rich;
+        if (const auto found = resultTypes_.find(expression.children[1].get());
+            found != resultTypes_.end())
+          rich = found->second;
+        preflightPattern(*expression.children[0], rhs, rich, depth + 1);
+        if (expression.recovery)
+          preflight(*expression.recovery, bounded, depth + 1, pure, true,
+                    ResultUse::Discard);
+        type = Scalar::Unit;
+        break;
+      }
       arity(1);
       if (!declaration || scopes_.empty())
         refuse(expression, DiagnosticCode::InvalidPosition,
@@ -2611,6 +2637,20 @@ private:
     case ExprKind::Cells:
       return emitCells(expression, output, continuation);
     case ExprKind::Let: {
+      if (expression.text.empty()) {
+        // On a match the pattern's bindings hold and the let yields
+        // Unit; on failure the else-block runs — the checker requires
+        // it to diverge for refutable patterns, so `fail` is the safe
+        // continuation when no else was written.
+        const auto subject = temporary();
+        CellRef next       = cells_->fail;
+        if (expression.recovery)
+          next = emit(*expression.recovery, temporary(), cells_->fail);
+        const auto entry = copy(output, cells_->unit, continuation);
+        return emit(
+            *expression.children[1], subject,
+            emitPatternTest(*expression.children[0], subject, entry, next));
+      }
       const auto &init = *expression.children.front();
       const auto slot  = resolved(expression);
       const auto tail  = copy(output, cells_->unit, continuation);
