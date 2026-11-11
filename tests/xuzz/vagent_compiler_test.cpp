@@ -1118,6 +1118,96 @@ TEST(VAgentCompilerTest, MatchLowersToEqBranchChainWithoutChoicePoints) {
   }
 }
 
+// Track 4A: `none`/`Some(p)` discriminate the erased Opt encoding and
+// `S{f: p}` destructures record fields through #FIND — both lowering to
+// the same Eq/gate chain with zero #Choice.
+TEST(VAgentCompilerTest, MatchLowersOptAndRecordPatterns) {
+  ScalarHarness h;
+  const struct {
+    const char *source;
+    CellValue expected;
+  } cases[] = {
+      // `none`'s payload type is Opt<any> — a bound `?x` is honestly
+      // Any, so arms yield literals; payload typing is covered by
+      // MatchSomeBindsTheOptPayload's Opt<Int> map index.
+      {"match none with { none => { 7 }; Some(?x) => { 3 } }",
+       CellValue(std::int64_t{7})},
+      {"match none with { Some(?x) => { 3 }; none => { 9 } }",
+       CellValue(std::int64_t{9})},
+      {"match Point{x: 3, y: 4} with { Point{x: 3, y: 4} => { 42 }; "
+       "Point{x: ?a, y: ?b} => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{42})},
+      {"match Point{x: 3, y: 5} with { Point{x: 3, y: 4} => { 42 }; "
+       "Point{x: ?a, y: ?b} => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{1})},
+      {"match Point{x: 9, y: 9} with { Point{x: 3, y: 4} => { 42 }; "
+       "_ => { 0 } }",
+       CellValue(std::int64_t{0})},
+      // MicroVersionLiteral patterns compare the canonical "@…" cell.
+      {"match @HEAD with { @HEAD => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{1})},
+      {"match @HEAD with { @2a4 => { 1 }; _ => { 0 } }",
+       CellValue(std::int64_t{0})},
+  };
+  for (const auto &testCase : cases) {
+    SCOPED_TRACE(testCase.source);
+    auto statement = h.compile(testCase.source);
+    ASSERT_TRUE(statement) << (statement ? ""
+                                         : formatDiagnostic(statement.error()));
+    h.run(*statement);
+    EXPECT_TRUE(h.produced(*statement));
+    EXPECT_EQ(h.core.render(statement->result), testCase.expected);
+    EXPECT_EQ(h.vm.choiceDepth(), 0U);
+    EXPECT_EQ(h.arena.outstandingMarks(), 0U);
+  }
+}
+
+TEST(VAgentCompilerTest, MatchSomeBindsTheOptPayload) {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source,
+                              const CompilerBindings &bindings = {}) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, bindings, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+  const auto produced = [&](const CompiledStatement &s) {
+    return ctx.arena.asBool(s.produced).value_or(false);
+  };
+
+  auto map = compileRun("Map { 1: 41 }");
+  ASSERT_TRUE(produced(map));
+  const auto root = ctx.core.render(map.result);
+  ASSERT_TRUE(root.has_value());
+  ASSERT_TRUE(std::holds_alternative<std::int64_t>(*root));
+  const CompilerBindings bindings{{"m", {map.result,
+                                         Type{"Map", {Type{"Int", {}},
+                                                       Type{"Int", {}}}}}}};
+
+  // `m[1]` hits — Some(?x) binds the payload and `x + 1` runs on it.
+  auto hit = compileRun("match m[1] with { Some(?x) => { x + 1 }; "
+                        "none => { 0 } }",
+                        bindings);
+  ASSERT_TRUE(produced(hit));
+  EXPECT_EQ(ctx.core.render(hit.result), CellValue(std::int64_t{42}));
+
+  // `m[2]` misses — the none arm wins and Some never binds.
+  auto miss = compileRun("match m[2] with { Some(?x) => { x + 1 }; "
+                         "none => { 7 } }",
+                         bindings);
+  ASSERT_TRUE(produced(miss));
+  EXPECT_EQ(ctx.core.render(miss.result), CellValue(std::int64_t{7}));
+}
+
 // Track 4C/4E: `#`-labelled host ops execute through the WorkerContext's
 // stdlib handler — the path `m[k]`, `Map {…}`, `m.len()`, `has(m,k)` and
 // the `none`/`??` Opt ops all lower onto.

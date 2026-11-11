@@ -1012,8 +1012,10 @@ ExprPtr Parser::pattern() {
   }
   if (token.kind == TokenKind::MicroVersionLiteral) {
     take();
-    return make(ExprKind::MicroVersionLiteral, token.loc,
-                token.stringValue.empty() ? token.text : token.stringValue);
+    // token.text is the canonical "@…" form the compiler's literals_
+    // channel and the hypertime ops expect; stringValue is the bare
+    // segment path without the sigil.
+    return make(ExprKind::MicroVersionLiteral, token.loc, token.text);
   }
   if (token.kind == TokenKind::OpenParen) {
     take();
@@ -1427,7 +1429,7 @@ ExprPtr Parser::primary() {
     return make(ExprKind::Duration, token.loc, token.text);
   case TokenKind::MicroVersionLiteral:
     take();
-    return make(ExprKind::MicroVersionLiteral, token.loc, token.stringValue);
+    return make(ExprKind::MicroVersionLiteral, token.loc, token.text);
   case TokenKind::LogicVariable:
     take();
     return make(ExprKind::LogicVariable, token.loc, token.stringValue);

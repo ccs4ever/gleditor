@@ -541,6 +541,11 @@ private:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "scalar lowering does not yet support binding type " +
                  typeName(found->second.type));
+    // External bindings carry their declared Type just like locals —
+    // without this an `m: Map<K,V>` identifier loses its arguments and
+    // `m[k]` degrades to Opt<any> (Track 4A's pattern payload types
+    // read the same channel).
+    resultTypes_[&expression] = found->second.type;
     if (!core_.arena().contains(found->second.cell))
       refuse(expression, DiagnosticCode::UnknownName,
              "binding cell is not present in this arena");
@@ -621,6 +626,84 @@ private:
     return found != types_.end() && found->second == Scalar::Bool &&
            !(expression.kind == ExprKind::Binary &&
              comparison(expression.text));
+  }
+
+  // Recursive pattern preflight for `match` arms (Track 4A): literals
+  // compare against the subject scalar, `?v` binds a local for the arm
+  // body, `Some(p)` recurses into the Opt payload type, and `S{f: p}`
+  // destructures named fields. The compiler holds no record-declaration
+  // metadata, so record-field bindings type as Any — downstream scalar
+  // checks then refuse rather than miscompile. Positional constructor,
+  // tuple and list patterns still refuse: they need that metadata.
+  void preflightPattern(const Expr &pattern, Scalar subject,
+                        const std::optional<Type> &rich, std::size_t depth) {
+    if (depth >= limits_.maxDepth)
+      refuse(pattern, DiagnosticCode::InvalidDeclaration,
+             "match pattern nesting exceeds the syntax budget");
+    switch (pattern.kind) {
+    case ExprKind::WildcardPattern:
+      return;
+    case ExprKind::LogicVariable: {
+      const auto index = localCount_++;
+      scopes_.back().emplace(pattern.text, Local{index, subject});
+      localReferences_[&pattern] = index;
+      return;
+    }
+    case ExprKind::Integer:
+    case ExprKind::Float:
+    case ExprKind::String:
+    case ExprKind::Boolean:
+    case ExprKind::MicroVersionLiteral: {
+      const auto patternType = preflight(pattern, false, depth + 1, true);
+      // Any marks a position whose type the compiler cannot see (a
+      // record field, an unknown Opt payload) — the literal's check
+      // defers to run time rather than refusing statically.
+      if (subject != Scalar::Any)
+        requireSame(pattern, subject, patternType);
+      return;
+    }
+    case ExprKind::None:
+      if (subject != Scalar::Opt && subject != Scalar::Any &&
+          subject != Scalar::Bottom && subject != Scalar::Cell)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "'none' pattern requires an Opt subject");
+      return;
+    case ExprKind::CtorPattern: {
+      if (pattern.text != "Some" || pattern.children.size() != 1 ||
+          !pattern.children[0])
+        refuse(pattern, DiagnosticCode::InvalidDeclaration,
+               "match lowering supports 'Some(p)' on Opt and named "
+               "record patterns 'S{f: p}'; positional constructor "
+               "patterns need declaration metadata");
+      Scalar elem        = Scalar::Any;
+      std::optional<Type> elemRich;
+      if (rich && rich->name == "Opt" && rich->arguments.size() == 1) {
+        elemRich = rich->arguments.front();
+        elem     = scalarType(*elemRich).value_or(Scalar::Any);
+      } else if (subject != Scalar::Opt && subject != Scalar::Any &&
+                 subject != Scalar::Bottom) {
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "'Some' pattern requires an Opt subject");
+      }
+      preflightPattern(*pattern.children[0], elem, elemRich, depth + 1);
+      return;
+    }
+    case ExprKind::RecordPattern:
+      if (subject != Scalar::Cell && subject != Scalar::Any &&
+          subject != Scalar::Bottom && subject != Scalar::Opt)
+        refuse(pattern, DiagnosticCode::TypeMismatch,
+               "record pattern requires a record subject");
+      for (std::size_t i = 0; i < pattern.names.size(); ++i)
+        if (i < pattern.children.size() && pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          preflightPattern(*pattern.children[i], Scalar::Any, std::nullopt,
+                           depth + 1);
+      return;
+    default:
+      refuse(pattern, DiagnosticCode::InvalidDeclaration,
+             "match lowering supports literal, wildcard, variable, 'none', "
+             "'Some(p)' and 'S{f: p}' patterns");
+    }
   }
 
   Scalar preflight(const Expr &expression, bool bounded, std::size_t depth,
@@ -953,9 +1036,14 @@ private:
       const auto subject =
           preflight(*expression.children[0], false, depth + 1, pure);
       if (subject == Scalar::Bottom || subject == Scalar::Unit ||
-          subject == Scalar::Cell || subject == Scalar::CellList)
+          subject == Scalar::CellList)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "match lowering supports Int, Float, Str and Bool scrutinees");
+               "match lowering supports Int, Float, Str, Bool, Opt, Cell "
+               "and Any scrutinees");
+      std::optional<Type> scrutRich;
+      if (const auto found = resultTypes_.find(expression.children[0].get());
+          found != resultTypes_.end())
+        scrutRich = found->second;
       Scalar result  = Scalar::Bottom;
       bool sawResult = false;
       for (std::size_t i = 1; i < expression.children.size(); ++i) {
@@ -965,29 +1053,7 @@ private:
           refuse(arm, DiagnosticCode::InvalidDeclaration,
                  "malformed match arm");
         scopes_.emplace_back();
-        const auto &pattern = *arm.children[0];
-        switch (pattern.kind) {
-        case ExprKind::WildcardPattern:
-          break;
-        case ExprKind::LogicVariable: {
-          const auto index = localCount_++;
-          scopes_.back().emplace(pattern.text, Local{index, subject});
-          localReferences_[&pattern] = index;
-          break;
-        }
-        case ExprKind::Integer:
-        case ExprKind::Float:
-        case ExprKind::String:
-        case ExprKind::Boolean: {
-          const auto patternType = preflight(pattern, false, depth + 1, true);
-          requireSame(pattern, subject, patternType);
-          break;
-        }
-        default:
-          refuse(pattern, DiagnosticCode::InvalidDeclaration,
-                 "match lowering supports literal, wildcard and variable "
-                 "patterns");
-        }
+        preflightPattern(*arm.children[0], subject, scrutRich, depth + 1);
         if (arm.guard) {
           const auto &guard = *arm.guard;
           if (guard.kind != ExprKind::Binary || !comparison(guard.text) ||
@@ -2204,6 +2270,74 @@ private:
     return readDepth;
   }
 
+  // Track 4A's recursive pattern emit: builds the test-and-bind chain
+  // for one match-arm pattern against the cell `subject` already holds.
+  // `entry` runs when the whole pattern matches with its bindings
+  // filled; `next` is the fallthrough when it fails — the same contract
+  // the scalar arm chain used, so no #Choice is minted for tests.
+  CellRef emitPatternTest(const Expr &pattern, CellRef subject,
+                          CellRef entry, CellRef next) {
+    switch (pattern.kind) {
+    case ExprKind::WildcardPattern:
+      return entry;
+    case ExprKind::LogicVariable:
+      return copy(resolved(pattern), subject, entry);
+    case ExprKind::Integer:
+    case ExprKind::Float:
+    case ExprKind::String:
+    case ExprKind::Boolean:
+    case ExprKind::MicroVersionLiteral: {
+      const auto matches = temporary();
+      return arithmetic(OpcodeKind::Eq, subject,
+                        literalCell(literals_.at(&pattern)), matches,
+                        gate(matches, entry, next));
+    }
+    case ExprKind::None: {
+      // Opt is erased: `none` matches iff the subject's content is the
+      // canonical none cell, which #OPT_IS_SOME reports inverted.
+      const auto isSome = temporary();
+      return hostCall("#OPT_IS_SOME", {subject}, isSome,
+                      gate(isSome, next, entry));
+    }
+    case ExprKind::CtorPattern: {
+      // Only `Some(p)` lowers — the payload IS the subject cell (the
+      // erased-Opt encoding carries the payload CellValue directly), so
+      // the sub-pattern tests against `subject` itself.
+      const auto isSome = temporary();
+      const auto &sub   = *pattern.children.front();
+      CellRef payload   = entry;
+      if (sub.kind != ExprKind::WildcardPattern)
+        payload = emitPatternTest(sub, subject, entry, next);
+      return hostCall("#OPT_IS_SOME", {subject}, isSome,
+                      gate(isSome, payload, next));
+    }
+    case ExprKind::RecordPattern: {
+      // `S{f: p, …}` destructures by +d.name: each non-wildcard field
+      // is #FIND-ed into a temp, then the sub-patterns test in order —
+      // all must pass for the arm to match. The finds are unconditional
+      // reads chained ahead of the test chain.
+      std::vector<std::pair<std::string_view, const Expr *>> fields;
+      for (std::size_t i = 0; i < pattern.names.size(); ++i)
+        if (i < pattern.children.size() && pattern.children[i] &&
+            pattern.children[i]->kind != ExprKind::WildcardPattern)
+          fields.emplace_back(pattern.names[i], pattern.children[i].get());
+      if (fields.empty()) return entry;
+      std::vector<CellRef> temps(fields.size());
+      for (auto &t : temps) t = temporary();
+      CellRef tests = entry;
+      for (std::size_t i = fields.size(); i-- > 0;)
+        tests = emitPatternTest(*fields[i].second, temps[i], tests, next);
+      CellRef cursor = tests;
+      for (std::size_t i = fields.size(); i-- > 0;)
+        cursor = findOp(subject, fields[i].first, temps[i], cursor);
+      return cursor;
+    }
+    default:
+      refuse(pattern, DiagnosticCode::InvalidDeclaration,
+             "unsupported match pattern in lowering");
+    }
+  }
+
   CellRef emit(const Expr &expression, CellRef output, CellRef continuation) {
     if (discarded_.contains(&expression))
       return emitValue(expression, temporary(),
@@ -2530,18 +2664,8 @@ private:
                             arithmetic(operation(guard.text), left, right,
                                        holds, gate(holds, entry, next))));
         }
-        if (pattern.kind == ExprKind::LogicVariable)
-          entry = copy(resolved(pattern), subject, entry);
-        if (pattern.kind == ExprKind::Integer ||
-            pattern.kind == ExprKind::Float ||
-            pattern.kind == ExprKind::String ||
-            pattern.kind == ExprKind::Boolean) {
-          const auto matches = temporary();
-          entry = arithmetic(OpcodeKind::Eq, subject,
-                             literalCell(literals_.at(&pattern)), matches,
-                             gate(matches, entry, next));
-        }
-        next = entry;
+        entry = emitPatternTest(pattern, subject, entry, next);
+        next  = entry;
       }
       return emit(*expression.children[0], subject, next);
     }

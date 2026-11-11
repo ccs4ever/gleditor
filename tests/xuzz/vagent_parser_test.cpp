@@ -1425,12 +1425,15 @@ TEST(VAgentParserTest, MicroVersionLiteralsAndSafeNavigationAndCoalescing) {
   auto mvHead = Parser("@HEAD").parseExpression();
   ASSERT_TRUE(mvHead);
   EXPECT_EQ((*mvHead)->kind, ExprKind::MicroVersionLiteral);
-  EXPECT_EQ((*mvHead)->text, "HEAD");
+  // text carries the canonical "@…" form — the sigil the compiler's
+  // literals_ channel and hypertime ops consume; stringValue was the
+  // bare segment path and dropped it.
+  EXPECT_EQ((*mvHead)->text, "@HEAD");
 
   auto mvId = Parser("@2a4").parseExpression();
   ASSERT_TRUE(mvId);
   EXPECT_EQ((*mvId)->kind, ExprKind::MicroVersionLiteral);
-  EXPECT_EQ((*mvId)->text, "2a4");
+  EXPECT_EQ((*mvId)->text, "@2a4");
 
   auto safeNav = Parser("target?.state?.name").parseExpression();
   ASSERT_TRUE(safeNav);

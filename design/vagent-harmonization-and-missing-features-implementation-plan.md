@@ -199,17 +199,16 @@ primitives, 2-degree orthogonal tree dimensions, and the hypertime substrate bri
    `image_spawn.cpp` sites, reconciled with `immutable`'s redispatch-only requirement; the stdlib
    `zzPromote` path has no dead `grant.immutable` check (real quota stays
    `PromotionBudget::maxOps`).
-1. **LANDED**: `zzPromote` passes `extraRoots` = `d.dims` head +
-   `shadowOrder()` + relocation targets and calls
-   `boundStore_->repointCurrentVersion(promoted->version)`.
-   Residual **LANDED**: `zzPromote` now appends `harvestRelocationTargetsFor(arena, root)` to
-   `extraRoots` (`vortex_stdlib.cpp` ~:7743) — marked Int64 payloads naming ephemeral referents
-   (incl. `Cell` map keys via `refCell()` marks and `var.slot` holders carrying the
-   `d.mesh.relocation`→`"cell"` manifest) become promote roots through the same discovery walk
-   promote runs; the POS-link chase still seeds the marker cell itself. Scoped `For` is deliberate
-   (arena-wide sweeps pull stdlib-internal refCells into unrelated publishes —
-   `MeshActorResumeTest` regression); the `wholeSpace` image-grade option is exercised by
-   `seedProgramImage`'s arena-wide `harvestRelocationTargets`.
+1. **LANDED**: `zzPromote` passes `extraRoots` = `d.dims` head + `shadowOrder()` + relocation
+   targets and calls `boundStore_->repointCurrentVersion(promoted->version)`. Residual **LANDED**:
+   `zzPromote` now appends `harvestRelocationTargetsFor(arena, root)` to `extraRoots`
+   (`vortex_stdlib.cpp` ~:7743) — marked Int64 payloads naming ephemeral referents (incl. `Cell` map
+   keys via `refCell()` marks and `var.slot` holders carrying the `d.mesh.relocation`→`"cell"`
+   manifest) become promote roots through the same discovery walk promote runs; the POS-link chase
+   still seeds the marker cell itself. Scoped `For` is deliberate (arena-wide sweeps pull
+   stdlib-internal refCells into unrelated publishes — `MeshActorResumeTest` regression); the
+   `wholeSpace` image-grade option is exercised by `seedProgramImage`'s arena-wide
+   `harvestRelocationTargets`.
 1. **LANDED**: `zzCloneToChain` appends via `rankTail` on both `d.clone` and `d.spin`
    (`vortex_stdlib.cpp:6366–6382`).
 
@@ -905,18 +904,17 @@ two structured sub-phases.
    parameter types; nullary-goal pattern → `InvalidPosition` "Cannot match pattern on nullary goal;
    use where or default" (`checker.cpp:3368–3393`); goal parameters populate the parent env before
    arm checking (`:3342–3363`).
-1. **LANDED — `GoalPattern` positional `TermPattern` binding**: the plan header's
-   `goalPattern` children are checked positionally against goal parameters
-   (`checker.cpp` `DeclKind::Plan`): arity mismatch → `TypeMismatch`, each argument runs
-   `checkPattern` against its parameter's type, `?v` names bind into the env for the whole
-   `PlanBody`, and parameters no pattern names stay visible under their declared names.
-   `G()` binds nothing; bare `G` keeps name visibility. Lowering (`decls.cpp` `DeclKind::Plan`)
-   rewrites `?v`→parameter renames through guard/body/arm exprs (applied after `buildPlanArm`
-   so arm `?v`s shadow) and conjoins literal arguments as `param == lit` guard tests; complex
-   patterns refuse until Track 4A's full-pattern lowering. Parser scopes bare-ident→
-   `CtorPattern` to the goal-pattern argument list via `goalPatternArgs_`; the ~8 bare-ident
-   sites migrated to `?v` (`vagent_*_test.cpp`, `metaprogramming.md`). Edge semantics per spec
-   §6.1/§7.2:
+1. **LANDED — `GoalPattern` positional `TermPattern` binding**: the plan header's `goalPattern`
+   children are checked positionally against goal parameters (`checker.cpp` `DeclKind::Plan`): arity
+   mismatch → `TypeMismatch`, each argument runs `checkPattern` against its parameter's type, `?v`
+   names bind into the env for the whole `PlanBody`, and parameters no pattern names stay visible
+   under their declared names. `G()` binds nothing; bare `G` keeps name visibility. Lowering
+   (`decls.cpp` `DeclKind::Plan`) rewrites `?v`→parameter renames through guard/body/arm exprs
+   (applied after `buildPlanArm` so arm `?v`s shadow) and conjoins literal arguments as
+   `param == lit` guard tests; complex patterns refuse until Track 4A's full-pattern lowering.
+   Parser scopes bare-ident→ `CtorPattern` to the goal-pattern argument list via `goalPatternArgs_`;
+   the ~8 bare-ident sites migrated to `?v` (`vagent_*_test.cpp`, `metaprogramming.md`). Edge
+   semantics per spec §6.1/§7.2:
    - **Bare `Ident` is a nullary constructor pattern, not a parameter name** (spec §6.1,
      `missing-features.md:485–487`): `plan direct for Reach(target)` matches only the nullary ctor
      `target`, and existing sites that used bare identifiers as parameter names — `Work(v)`,
@@ -963,21 +961,28 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
    guard refuses (checker-proven exhaustiveness). `Find`/`Linked` are member-access ops
    (`findOp`/`linkedOp`, `compiler.cpp:1540–1562`), not match ops. Zero `#Choice` for covered scalar
    cases.
-1. **RESIDUAL — full pattern coverage**: extend preflight (`compiler.cpp:713–788`) and emit beyond
-   the scalar subset to ctor/tuple/list/record/wildcard/variable/`MicroVersionLiteral` patterns
-   currently refused at `:754–757`.
-1. **RESIDUAL — `MicroVersionLiteral` comparison**: lower via parse-then-
-   `MicroversionId::operator==`/`operator<=>` (`microversion.hpp:158–165`) — a `MicroversionId` is a
-   segment path, not bits; the cell encoding is the canonical `"@…"` string cell (the
-   `std:hypertime` ops take `std::string_view`, `vortex_stdlib.cpp:3112–3202`).
+1. **PARTIALLY LANDED — extended pattern coverage**: `preflightPattern` + `emitPatternTest`
+   (`compiler.cpp`) now lower `none`, `Some(p)` on `Opt<T>` (erased-Opt discrimination via
+   `#OPT_IS_SOME`; the payload IS the subject cell), `S{f: p}` record destructuring (per-field
+   `#FIND` + recursive sub-pattern tests), and `MicroVersionLiteral` patterns (canonical `"@…"` cell
+   `Eq`). Record-field bindings type as `Scalar::Any` — the compiler holds no record-declaration
+   metadata, so downstream scalar checks refuse rather than miscompile. **RESIDUAL**: positional
+   constructor patterns `S(p1,…,pn)` (need decl parameter names for `#FIND`), tuple/list patterns,
+   `let Pattern := Expr else Block`, and `scan … with` (`ScanPush`/`ScanPop`) still refuse;
+   `?.`/`??` were already landed. Also landed: external `CompilerBindings` now propagate their
+   declared `Type` into `resultTypes_` (`binding()`), so `m: Map<K,V>` identifiers keep `Opt<V>`
+   payload types instead of degrading to `Opt<any>`; and the parser stores
+   `MicroVersionLiteral.text` as the canonical `"@…"` form (`token.text`, not `stringValue`) —
+   previously every microversion literal refused preflight's sigil check, so the emit path was dead.
 1. **LANDED invariant**: zero `#Choice` for pattern matching — zero choice points on `choiceStack_`,
    arm side effects cannot be destroyed by trailing rollbacks (`#Fail` survives only as the shared
    `cells_->fail` exhaustion fallthrough).
 1. **RESIDUAL**: lower `let Pattern := Expr else Block` — test match, bind on success, branch to
-   compiled `else` on failure.
-1. **RESIDUAL**: lower `?.`/`??`/`scan … with` to conditional branching on the `Opt<T>` functor-term
-   discriminator defined in Track 3B item 3 (head text `"none"`/`"Some"` or arity via
-   `Find`/`Linked`) — **not** `tag == 1`; `scan` via `OpcodeKind::ScanPush`/ `ScanPop`.
+   compiled `else` on failure (the `emitPatternTest`/`preflightPattern` pair is reusable here).
+1. **PARTIALLY LANDED**: `?.`/`??` already lower through `#OPT_IS_SOME`/`#OPT_UNWRAP`/
+   `#OPT_COALESCE` host ops on the erased-Opt encoding (not `tag == 1`, and not the Track 3B
+   functor-term discriminator — the encoding is payload-or-`noneCell`). **RESIDUAL**: `scan … with`
+   via `OpcodeKind::ScanPush`/`ScanPop`.
 
 ### 5.2 Track 4B: Multi-Arm Plan Lowering & BDI Intention Scheduler (P36) — PARTIALLY LANDED
 
@@ -1457,43 +1462,41 @@ contract conditions. The required `flag == true` reads as vacuous noise.
 
 **Why the rule exists — it is not vacuous.** Vagent conditions consume the *success channel*, never
 value truthiness. `if cond` emits `cond → temp` inside a `Choice(onFalse, cond → cut → onTrue)`:
-cond's *failure* takes the else arm, its *success* the then arm, and the yielded value is
-discarded (`compiler.cpp:2447–2461`). `a & b` sequences — a's value drops into a temp, only its
-success/failure matters (`:2314`). `a | b` is alternation over successes. `not a` inverts success.
-A `Bool` expression **always succeeds** — `false` is a successful value
-(`VAgentCompilerTest.FalseAndUnitAreSuccessfulValuesRatherThanFailure`). So `if flag` would
-always take `then`; `flag & x` would never gate; `not flag` would always fail. `flag == true` is
-the manual bridge that converts Bool truthiness into the failure channel: it *fails* when flag is
-false. Removing the requirement without adding the bridge would silently invert program meaning.
+cond's *failure* takes the else arm, its *success* the then arm, and the yielded value is discarded
+(`compiler.cpp:2447–2461`). `a & b` sequences — a's value drops into a temp, only its
+success/failure matters (`:2314`). `a | b` is alternation over successes. `not a` inverts success. A
+`Bool` expression **always succeeds** — `false` is a successful value
+(`VAgentCompilerTest.FalseAndUnitAreSuccessfulValuesRatherThanFailure`). So `if flag` would always
+take `then`; `flag & x` would never gate; `not flag` would always fail. `flag == true` is the manual
+bridge that converts Bool truthiness into the failure channel: it *fails* when flag is false.
+Removing the requirement without adding the bridge would silently invert program meaning.
 
 **The fix — implicit Bool truthiness gate (BTG).** Wherever the checker currently demands "Bool
 operand must be a comparison", accept a bare `Bool` and have the emitter insert the gate
 automatically: emit the Bool to a temp, then `gate(temp, success-continuation, #Fail)`. This is
-literally what `expr == true` compiles to today (`compiler.cpp:2368–2373` — `arithmetic(Eq, …,
-matches, gate(matches, …, fail))`), so every newly-accepted program is runtime-identical to its
-already-legal verbose form. Zero semantic drift; purely ergonomic.
+literally what `expr == true` compiles to today (`compiler.cpp:2368–2373` —
+`arithmetic(Eq, …, matches, gate(matches, …, fail))`), so every newly-accepted program is
+runtime-identical to its already-legal verbose form. Zero semantic drift; purely ergonomic.
 
 **Semantics.**
 
-- Bool `false` = failure *in goal/choice positions only*. Value positions (`let b := flag`,
-  call args, `:=` RHS, record fields, `Opt<Bool>` payloads) are untouched — `false` remains a
-  successful value.
-- `if flag` ≡ `if flag == true`; `flag & x` ≡ `flag == true & x`; `flag | y` ≡
-  `flag == true | y`; `not flag` ≡ `not (flag == true)`; `where flag`, `when`, guards, contract
-  conditions likewise.
+- Bool `false` = failure *in goal/choice positions only*. Value positions (`let b := flag`, call
+  args, `:=` RHS, record fields, `Opt<Bool>` payloads) are untouched — `false` remains a successful
+  value.
+- `if flag` ≡ `if flag == true`; `flag & x` ≡ `flag == true & x`; `flag | y` ≡ `flag == true | y`;
+  `not flag` ≡ `not (flag == true)`; `where flag`, `when`, guards, contract conditions likewise.
 - `flag | y` becomes goal-alternation "first truthy wins, else fail" — it cannot yield `false`,
   matching `|`'s spec status ("NEVER denotes logical disjunction", `agent-language.md:311`).
-  Bool-valued disjunction that must *produce* `false` belongs to Tier-2 `or` — still
-  unimplemented, separate residual.
-- Non-Bool truthy types (`Int`/`Str`/`Float`) are **not** gated: `if 0` keeps today's
-  always-then semantics. Rationale: `Bool` exists solely to carry truth; `Int`/`Str` truthiness is
-  incidental C-legacy. Extending the gate to them is a larger semantic change deserving its own
-  proposal — flagged as an open question, not assumed.
+  Bool-valued disjunction that must *produce* `false` belongs to Tier-2 `or` — still unimplemented,
+  separate residual.
+- Non-Bool truthy types (`Int`/`Str`/`Float`) are **not** gated: `if 0` keeps today's always-then
+  semantics. Rationale: `Bool` exists solely to carry truth; `Int`/`Str` truthiness is incidental
+  C-legacy. Extending the gate to them is a larger semantic change deserving its own proposal —
+  flagged as an open question, not assumed.
 - `Opt<Bool>` is unaffected — still requires unwrap before any condition position.
 - Comparisons keep yielding their right operand on success (unchanged). A Bool-typed comparison
-  result already *is* a gate, so the emitter gates only when the operand is `Bool`-typed **and**
-  not already a comparison — the same predicate as today's refusal, now emitting instead of
-  refusing.
+  result already *is* a gate, so the emitter gates only when the operand is `Bool`-typed **and** not
+  already a comparison — the same predicate as today's refusal, now emitting instead of refusing.
 
 **Audit surface** — LANDED as designed, with the decl-level gate riding a `condition` flag:
 
@@ -1501,26 +1504,26 @@ already-legal verbose form. Zero semantic drift; purely ergonomic.
   conditions, plan + arm + handler guards pass `true`; `not`/`&`/`|` operand diagnostics removed.
   Still strict: `match` arm guards (emit assumes `left OP right` shape — a bare Bool would read
   `children[1]` out of bounds) and method contracts (no gated emission path).
-- `compiler.cpp`: `conditionValue` replaced by `boolGate` (Bool-typed, non-comparison); emit
-  gates landed at `if` test, `&`/`|` operands, `not` operand — each falsy arm routes to
-  `cells_->fail`/the `if` Choice's else arm with choice-depth discipline preserved.
+- `compiler.cpp`: `conditionValue` replaced by `boolGate` (Bool-typed, non-comparison); emit gates
+  landed at `if` test, `&`/`|` operands, `not` operand — each falsy arm routes to `cells_->fail`/the
+  `if` Choice's else arm with choice-depth discipline preserved.
 - Decl-level gate: `FragmentInfo::condition` (checker.hpp) set by `decls.cpp::emitHead`'s new
-  parameter at the four condition sites (await guard, clause `where` via `lowerClauseBody`,
-  goal holdsTest, goal drop/succeed); `fragment.cpp` forwards it on `FragmentBodyRequest`;
-  `emitWrapped` gates a Bool-typed non-comparison body root so falsy → `produced=false` —
-  identical to the `== true` guard head. Verified A/B: `where enabled` ≡ `where enabled == true`
-  (identical `out` across plan-selection runs).
+  parameter at the four condition sites (await guard, clause `where` via `lowerClauseBody`, goal
+  holdsTest, goal drop/succeed); `fragment.cpp` forwards it on `FragmentBodyRequest`; `emitWrapped`
+  gates a Bool-typed non-comparison body root so falsy → `produced=false` — identical to the
+  `== true` guard head. Verified A/B: `where enabled` ≡ `where enabled == true` (identical `out`
+  across plan-selection runs).
 - Tests: `VagentCheckerTest.DeclConditionsTakeTheBoolGate` +
-  `RejectsBareBoolMatchGuardsAndContracts` + `AllowsBareBoolExpressionConditions`;
-  compiler-test rejection lists updated (`if false`, `true & 1`, `not false` now compile).
+  `RejectsBareBoolMatchGuardsAndContracts` + `AllowsBareBoolExpressionConditions`; compiler-test
+  rejection lists updated (`if false`, `true & 1`, `not false` now compile).
 - Spec: `agent-language.md` Bool sections rewritten for the two-channel model.
-- **Residual — pre-existing, unrelated to BTG**: a plan whose `where` guard precedes an
-  unguarded sibling plan leaves a prior `on Event` var write unapplied (`enabled` stayed `false`
-  after `Go`); reproduces identically with explicit `== true`, so it predates the gate — track
-  under P36 multi-arm/plan-selection residuals.
+- **Residual — pre-existing, unrelated to BTG**: a plan whose `where` guard precedes an unguarded
+  sibling plan leaves a prior `on Event` var write unapplied (`enabled` stayed `false` after `Go`);
+  reproduces identically with explicit `== true`, so it predates the gate — track under P36
+  multi-arm/plan-selection residuals.
 
 **Rejected alternative — goal-aware Bool production.** Making `Bool` expressions *fail* on `false`
-in every goal position (VM-level truthiness) was rejected: `let b := false`, `f(false)`,
-`x := flag` must keep yielding `false`, so Bool would need position-sensitive duality leaking
-into the VM. Gating at *consumption* keeps Bool a pure value and interprets it only where a test
-is required — the minimal iconic/Sarl bridge.
+in every goal position (VM-level truthiness) was rejected: `let b := false`, `f(false)`, `x := flag`
+must keep yielding `false`, so Bool would need position-sensitive duality leaking into the VM.
+Gating at *consumption* keeps Bool a pure value and interprets it only where a test is required —
+the minimal iconic/Sarl bridge.
