@@ -2050,6 +2050,14 @@ def parse(s: Str): Opt<MicroVersion>
 - `lca` computes the Lowest Common Ancestor between two microversions in $O(\log N)$ time using
   `Chronofilade` skip-links.
 - `MicroVersion` literals `@<id>` are statically validated and unforgeable.
+- **Store membership.** `lca`, `depth`, `jump_ancestor`, and `children` answer only for versions
+  the bound store actually contains (`segmentedOps().indexOf`/`contains`); a well-formed name the
+  store does not hold — including a foreign store's version exchanged over the swarm — yields
+  `none`, never a name-prefix approximation that would fabricate ancestry. `children` returns `none`
+  when no store is bound or the version is not a member, and the empty list for a membered leaf.
+  `parent`, `next`, `branch`, `branch_letters`, `path`, `is_ancestor_of`, `to_str`, and `parse`
+  remain pure name arithmetic over `MicroversionId` — they say nothing about any particular
+  store's topology.
 
 ### 10.7 Runtime settings
 

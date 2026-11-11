@@ -413,7 +413,8 @@ public:
   hyperJumpAncestor(std::string_view v, std::int64_t steps);
   [[nodiscard]] std::optional<std::string> hyperParent(std::string_view v);
   [[nodiscard]] std::optional<std::string> hyperNext(std::string_view v);
-  [[nodiscard]] std::vector<std::string> hyperChildren(std::string_view v);
+  [[nodiscard]] std::optional<std::vector<std::string>>
+  hyperChildren(std::string_view v);
   [[nodiscard]] std::optional<std::string> hyperBranch(std::string_view v,
                                                        std::int64_t ordinal);
   [[nodiscard]] std::string hyperBranchLetters(std::int64_t ordinal);

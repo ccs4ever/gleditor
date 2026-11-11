@@ -1336,9 +1336,13 @@ TEST(VortexStdLibTest, HypertimeModuleOperations) {
   EXPECT_TRUE(h.stdlib.hyperIsAncestorOf("2", "2a4"));
   EXPECT_FALSE(h.stdlib.hyperIsAncestorOf("2a4", "2"));
 
-  EXPECT_EQ(h.stdlib.hyperDepth("2a2"), 4);
-  EXPECT_EQ(h.stdlib.hyperJumpAncestor("2a2", 2), "2");
-  EXPECT_EQ(h.stdlib.hyperLca("2a1", "2b1"), "2");
+  // lca/depth/jump_ancestor are store-validated: with no bound store a
+  // well-formed name has no topology here and the answer is none — never
+  // a name-arithmetic approximation that could fabricate foreign ancestry.
+  EXPECT_EQ(h.stdlib.hyperDepth("2a2"), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperJumpAncestor("2a2", 2), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperLca("2a1", "2b1"), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperChildren("2a2"), std::nullopt);
 
   std::vector<std::string> path = h.stdlib.hyperPath("2a1");
   ASSERT_EQ(path.size(), 3u);
@@ -1362,8 +1366,7 @@ TEST(VortexStdLibTest, HypertimeModuleOperations) {
 
   auto callLca = h.stdlib.call("std:hypertime/lca",
                                {std::string("2a1"), std::string("2b1")});
-  ASSERT_EQ(callLca.size(), 1u);
-  EXPECT_EQ(std::get<std::string>(callLca[0]), "2");
+  EXPECT_TRUE(callLca.empty());
 
   // Store-backed queries
   xanadu::Store store;
@@ -1382,6 +1385,38 @@ TEST(VortexStdLibTest, HypertimeModuleOperations) {
   auto promotedVer = h.stdlib.zzPromote(testCell, std::nullopt);
   EXPECT_TRUE(promotedVer.has_value());
   EXPECT_EQ(h.stdlib.hyperHead(), promotedVer);
+
+  // Store-membership validation: member versions resolve through the
+  // chronofilade; a well-formed name the store does not contain is none.
+  ASSERT_TRUE(promotedVer.has_value());
+  EXPECT_TRUE(h.stdlib.hyperDepth(*promotedVer).has_value());
+  EXPECT_TRUE(h.stdlib.hyperLca(*promotedVer, curHead).has_value());
+  const auto jumped = h.stdlib.hyperJumpAncestor(*promotedVer, 1);
+  EXPECT_TRUE(jumped.has_value());
+  EXPECT_NE(*jumped, *promotedVer);
+  // promote() writes a chain of ops, so curHead's children are the chain's
+  // first step — non-empty — while the promoted head is a membered leaf:
+  // has_value with an empty list, distinct from a non-member's none.
+  const auto headKids = h.stdlib.hyperChildren(curHead);
+  ASSERT_TRUE(headKids.has_value());
+  EXPECT_FALSE(headKids->empty());
+  const auto leafKids = h.stdlib.hyperChildren(*promotedVer);
+  ASSERT_TRUE(leafKids.has_value());
+  EXPECT_TRUE(leafKids->empty());
+
+  std::string foreign;
+  for (const char *candidate : {"2a2", "3a1", "4a1", "5a1", "9a9"}) {
+    if (!store.segmentedOps().contains(xanadu::MicroversionId::parse(
+            candidate))) {
+      foreign = candidate;
+      break;
+    }
+  }
+  ASSERT_FALSE(foreign.empty());
+  EXPECT_EQ(h.stdlib.hyperDepth(foreign), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperLca(foreign, *promotedVer), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperJumpAncestor(foreign, 1), std::nullopt);
+  EXPECT_EQ(h.stdlib.hyperChildren(foreign), std::nullopt);
 }
 
 } // namespace

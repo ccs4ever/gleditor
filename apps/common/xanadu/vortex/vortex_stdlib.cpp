@@ -3343,10 +3343,11 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {};
     }
     if (opName == "#HYPER_CHILDREN") {
-      auto kids = hyperChildren(strArg(0));
+      const auto kids = hyperChildren(strArg(0));
+      if (!kids) return {};
       std::vector<CellValue> items;
-      items.reserve(kids.size());
-      for (auto &s : kids) items.emplace_back(std::move(s));
+      items.reserve(kids->size());
+      for (auto &s : *kids) items.emplace_back(std::move(s));
       return {static_cast<std::int64_t>(createList(items).value_or(noCell))};
     }
     if (opName == "#HYPER_BRANCH") {
@@ -7983,33 +7984,21 @@ std::optional<std::string> VortexStdLib::hyperLca(std::string_view a,
   const auto mvB = tryParseMv(b);
   if (!mvA || !mvB) return std::nullopt;
 
-  if (boundStore_ && boundStore_->chronofilade()) {
-    const auto opA = boundStore_->segmentedOps().indexOf(*mvA);
-    const auto opB = boundStore_->segmentedOps().indexOf(*mvB);
-    if (opA && opB) {
-      if (const auto lcaIdx =
-              boundStore_->chronofilade()->lowestCommonAncestor(*opA, *opB)) {
-        if (const auto mvLca = boundStore_->segmentedOps().idOf(*lcaIdx)) {
-          return mvLca->str();
-        }
-      }
+  // Store-validated only: a MicroversionId is a name, and name-prefix
+  // approximations fabricate ancestry for foreign-store versions — unsafe
+  // for swarm MicroVersion exchange. No bound store or a non-member input
+  // is `none`, never a guess.
+  if (!boundStore_ || !boundStore_->chronofilade()) return std::nullopt;
+  const auto opA = boundStore_->segmentedOps().indexOf(*mvA);
+  const auto opB = boundStore_->segmentedOps().indexOf(*mvB);
+  if (!opA || !opB) return std::nullopt;
+  if (const auto lcaIdx =
+          boundStore_->chronofilade()->lowestCommonAncestor(*opA, *opB)) {
+    if (const auto mvLca = boundStore_->segmentedOps().idOf(*lcaIdx)) {
+      return mvLca->str();
     }
   }
-
-  // Pure string fallback: common prefix of path()
-  const auto pathA = mvA->path();
-  const auto pathB = mvB->path();
-  std::optional<MicroversionId> lastCommon;
-  const std::size_t minLen = std::min(pathA.size(), pathB.size());
-  for (std::size_t i = 0; i < minLen; ++i) {
-    if (pathA[i] == pathB[i]) {
-      lastCommon = pathA[i];
-    } else {
-      break;
-    }
-  }
-  if (!lastCommon) return std::nullopt;
-  return lastCommon->str();
+  return std::nullopt;
 }
 
 std::vector<std::string> VortexStdLib::hyperPath(std::string_view v) {
@@ -8035,14 +8024,15 @@ std::optional<std::int64_t> VortexStdLib::hyperDepth(std::string_view v) {
   const auto mv = tryParseMv(v);
   if (!mv) return std::nullopt;
 
-  if (boundStore_ && boundStore_->chronofilade()) {
-    if (const auto opIdx = boundStore_->segmentedOps().indexOf(*mv)) {
-      if (const auto d = boundStore_->chronofilade()->depth(*opIdx)) {
-        return static_cast<std::int64_t>(*d);
-      }
-    }
+  // Chronofilade depth is store topology, not name arithmetic — a
+  // well-formed name absent from the bound store has no depth here.
+  if (!boundStore_ || !boundStore_->chronofilade()) return std::nullopt;
+  const auto opIdx = boundStore_->segmentedOps().indexOf(*mv);
+  if (!opIdx) return std::nullopt;
+  if (const auto d = boundStore_->chronofilade()->depth(*opIdx)) {
+    return static_cast<std::int64_t>(*d);
   }
-  return static_cast<std::int64_t>(mv->path().size());
+  return std::nullopt;
 }
 
 std::optional<std::string> VortexStdLib::hyperJumpAncestor(std::string_view v,
@@ -8050,22 +8040,18 @@ std::optional<std::string> VortexStdLib::hyperJumpAncestor(std::string_view v,
   const auto mv = tryParseMv(v);
   if (!mv || steps < 0) return std::nullopt;
 
-  if (boundStore_ && boundStore_->chronofilade()) {
-    if (const auto opIdx = boundStore_->segmentedOps().indexOf(*mv)) {
-      if (const auto ancIdx = boundStore_->chronofilade()->jumpAncestor(
-              *opIdx, static_cast<std::size_t>(steps))) {
-        if (const auto ancId = boundStore_->segmentedOps().idOf(*ancIdx)) {
-          return ancId->str();
-        }
-      }
+  // Same store-membership rule as hyperLca/hyperDepth: jumping ancestors
+  // of a non-member name would fabricate a lineage the store never had.
+  if (!boundStore_ || !boundStore_->chronofilade()) return std::nullopt;
+  const auto opIdx = boundStore_->segmentedOps().indexOf(*mv);
+  if (!opIdx) return std::nullopt;
+  if (const auto ancIdx = boundStore_->chronofilade()->jumpAncestor(
+          *opIdx, static_cast<std::size_t>(steps))) {
+    if (const auto ancId = boundStore_->segmentedOps().idOf(*ancIdx)) {
+      return ancId->str();
     }
   }
-
-  auto cur = *mv;
-  for (std::int64_t i = 0; i < steps; ++i) {
-    cur = cur.parent();
-  }
-  return cur.str();
+  return std::nullopt;
 }
 
 std::optional<std::string> VortexStdLib::hyperParent(std::string_view v) {
@@ -8080,10 +8066,17 @@ std::optional<std::string> VortexStdLib::hyperNext(std::string_view v) {
   return mv->next().str();
 }
 
-std::vector<std::string> VortexStdLib::hyperChildren(std::string_view v) {
-  if (!boundStore_) return {};
+std::optional<std::vector<std::string>>
+VortexStdLib::hyperChildren(std::string_view v) {
   const auto mv = tryParseMv(v);
-  if (!mv) return {};
+  // nullopt surfaces "no bound store / non-member" as `none`, distinct
+  // from a membered version that simply has no children (empty list).
+  // Store::children probes derived names, so the parent itself must be
+  // verified first — a foreign-store name could collide with real ones.
+  if (!boundStore_ || !mv ||
+      !boundStore_->segmentedOps().contains(*mv)) {
+    return std::nullopt;
+  }
   const auto kids = boundStore_->children(*mv);
   std::vector<std::string> result;
   result.reserve(kids.size());
