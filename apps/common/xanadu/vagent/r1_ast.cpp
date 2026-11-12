@@ -677,6 +677,55 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
     }
   }
 
+  // Remaining scalar/string/ExprPtr fields ride vars records so declaration
+  // round-trip is field-faithful, not kind-only.
+  const auto putText = [&](std::string_view key, std::string_view text) {
+    if (const auto r = varsRecord(arena, core, node, key, true)) {
+      zigzag::expectWritten(
+          arena.link(*r, core.dims().values, Posward, arena.makeCell(text)));
+    }
+  };
+  const auto putInt = [&](std::string_view key, std::int64_t v) {
+    if (const auto r = varsRecord(arena, core, node, key, true)) {
+      zigzag::expectWritten(
+          arena.link(*r, core.dims().values, Posward, arena.makeScalarCell(v)));
+    }
+  };
+  const auto putExpr = [&](std::string_view key, const ExprPtr &e) {
+    if (!e) return;
+    if (const auto r = varsRecord(arena, core, node, key, true)) {
+      if (auto sub = marshalAstToR1(arena, core, *e)) {
+        zigzag::expectWritten(
+            arena.link(*r, core.dims().values, Posward, *sub));
+      }
+    }
+  };
+
+  for (std::size_t i = 0; i < decl.names.size(); ++i)
+    putText("name." + std::to_string(i), decl.names[i]);
+  if (decl.target) putText("target", *decl.target);
+  if (decl.goalKind)
+    putText("goalKind", decl.goalKind == GoalKind::Achieve   ? "achieve"
+                        : decl.goalKind == GoalKind::Perform ? "perform"
+                                                             : "maintain");
+  if (decl.planBindings) {
+    // The marker record preserves engaged-vs-absent — `plan G()` binds
+    // nothing yet still counts as a present (empty) binding list.
+    putInt("planBindings",
+           static_cast<std::int64_t>(decl.planBindings->size()));
+    for (std::size_t i = 0; i < decl.planBindings->size(); ++i)
+      putText("planBinding." + std::to_string(i), (*decl.planBindings)[i]);
+  }
+  if (decl.binding) putText("binding", *decl.binding);
+  if (decl.priority) putInt("priority", *decl.priority);
+  if (decl.native) putInt("native", 1);
+  if (decl.effect) putInt("effect", 1);
+  if (decl.preempts) putInt("preempts", 1);
+  putExpr("guard", decl.guard);
+  putExpr("initializer", decl.initializer);
+  putExpr("trigger", decl.trigger);
+  putExpr("deadline", decl.deadline);
+
   CellRef prevChild      = noCell;
   const auto attachChild = [&](CellRef child) {
     if (prevChild == noCell) {
@@ -727,6 +776,39 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
       }
     }
     attachChild(armCell);
+  }
+
+  // Contracts and goal clauses carry a kind token plus a condition
+  // expression — the same name/values/grab triple plan.arm uses, tagged
+  // "contract"/"goalclause" so unmarshal routes them out of the body slot.
+  for (const auto &contract : decl.contracts) {
+    const auto cCell = arena.makeCell("contract");
+    zigzag::expectWritten(arena.link(
+        cCell, core.dims().values, Posward,
+        arena.makeCell(contract.postcondition ? "ensures" : "requires")));
+    if (contract.condition) {
+      auto cRes = marshalAstToR1(arena, core, *contract.condition);
+      if (!cRes) return cRes;
+      zigzag::expectWritten(
+          arena.link(cCell, core.dims().grab, Posward, *cRes));
+    }
+    attachChild(cCell);
+  }
+
+  for (const auto &clause : decl.goalClauses) {
+    const auto gCell = arena.makeCell("goalclause");
+    zigzag::expectWritten(arena.link(
+        gCell, core.dims().values, Posward,
+        arena.makeCell(clause.kind == GoalClause::Kind::Succeed ? "succeed"
+                       : clause.kind == GoalClause::Kind::Drop  ? "drop"
+                                                                : "holds")));
+    if (clause.condition) {
+      auto gRes = marshalAstToR1(arena, core, *clause.condition);
+      if (!gRes) return gRes;
+      zigzag::expectWritten(
+          arena.link(gCell, core.dims().grab, Posward, *gRes));
+    }
+    attachChild(gCell);
   }
 
   if (decl.body) {
@@ -830,16 +912,66 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
     decl.result = parseTypeString(arena.textOf(*v));
   }
 
-  // The plan header's structural GoalPattern is a vars record — the same
-  // slot marshalDeclToR1 writes it to.
+  // Scalar/string/ExprPtr fields ride vars records — the same slots
+  // marshalDeclToR1 writes. "name.N"/"planBinding.N" restore in rank order.
+  std::vector<std::string> planBindings;
+  bool planBindingsSeen = false;
   for (const auto rec : zigzag::rankAfter(arena, root, core.dims().vars)) {
-    if (arena.textOf(rec) != "goalPattern") continue;
-    if (const auto gv = arena.linked(rec, core.dims().values, Posward)) {
-      if (auto g = unmarshalR1ToAst(arena, core, *gv)) {
-        decl.goalPattern = std::move(*g);
+    const auto k = arena.textOf(rec);
+    const auto v = arena.linked(rec, core.dims().values, Posward);
+    if (k == "goalPattern") {
+      if (v) {
+        if (auto g = unmarshalR1ToAst(arena, core, *v)) {
+          decl.goalPattern = std::move(*g);
+        }
+      }
+    } else if (k.starts_with("name.")) {
+      if (v) decl.names.push_back(arena.textOf(*v));
+    } else if (k.starts_with("planBinding.")) {
+      planBindingsSeen = true;
+      if (v) planBindings.push_back(arena.textOf(*v));
+    } else if (k == "planBindings") {
+      planBindingsSeen = true;
+    } else if (k == "target") {
+      if (v) decl.target = arena.textOf(*v);
+    } else if (k == "goalKind") {
+      if (v) {
+        const auto t  = arena.textOf(*v);
+        decl.goalKind = t == "perform"    ? GoalKind::Perform
+                        : t == "maintain" ? GoalKind::Maintain
+                                          : GoalKind::Achieve;
+      }
+    } else if (k == "binding") {
+      if (v) decl.binding = arena.textOf(*v);
+    } else if (k == "priority") {
+      if (v) {
+        if (const auto p = arena.asInt64(*v)) decl.priority = *p;
+      }
+    } else if (k == "native") {
+      decl.native = true;
+    } else if (k == "effect") {
+      decl.effect = true;
+    } else if (k == "preempts") {
+      decl.preempts = true;
+    } else if (k == "guard" || k == "initializer" || k == "trigger" ||
+               k == "deadline") {
+      ExprPtr *slot = k == "guard"         ? &decl.guard
+                      : k == "initializer" ? &decl.initializer
+                      : k == "trigger"     ? &decl.trigger
+                                           : &decl.deadline;
+      if (v) {
+        if (auto sub = unmarshalR1ToAst(arena, core, *v)) {
+          *slot = std::move(*sub);
+        }
+      }
+    } else if (k == "line") {
+      if (v) {
+        if (const auto ln = arena.asInt64(*v))
+          decl.loc.line = static_cast<std::uint32_t>(*ln);
       }
     }
   }
+  if (planBindingsSeen) decl.planBindings = std::move(planBindings);
 
   if (const auto firstChild = arena.linked(root, core.dims().grab, Posward)) {
     for (const auto childCell :
@@ -878,6 +1010,35 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
           }
         }
         decl.planArms.push_back(std::move(arm));
+      } else if (tag == "contract") {
+        Contract contract;
+        if (const auto gv =
+                arena.linked(childCell, core.dims().values, Posward)) {
+          contract.postcondition = arena.textOf(*gv) == "ensures";
+        }
+        if (const auto bg =
+                arena.linked(childCell, core.dims().grab, Posward)) {
+          if (auto c = unmarshalR1ToAst(arena, core, *bg)) {
+            contract.condition = std::move(*c);
+          }
+        }
+        decl.contracts.push_back(std::move(contract));
+      } else if (tag == "goalclause") {
+        GoalClause clause;
+        if (const auto gv =
+                arena.linked(childCell, core.dims().values, Posward)) {
+          const auto t = arena.textOf(*gv);
+          clause.kind  = t == "drop"    ? GoalClause::Kind::Drop
+                         : t == "holds" ? GoalClause::Kind::Holds
+                                        : GoalClause::Kind::Succeed;
+        }
+        if (const auto bg =
+                arena.linked(childCell, core.dims().grab, Posward)) {
+          if (auto c = unmarshalR1ToAst(arena, core, *bg)) {
+            clause.condition = std::move(*c);
+          }
+        }
+        decl.goalClauses.push_back(std::move(clause));
       } else if (tag.starts_with("decl.")) {
         auto mRes = unmarshalR1ToDecl(arena, core, childCell);
         if (!mRes) return mRes;

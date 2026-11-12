@@ -854,3 +854,76 @@ TEST(VAgentR1AstTest, DeclKindsRoundTripLosslessly) {
     EXPECT_EQ(back->name, "probe") << c.tag;
   }
 }
+
+// Decl field payloads must survive the R1 round-trip — contracts, goal
+// kind/clauses, bindings, flags and the ExprPtr fields were previously dropped.
+TEST(VAgentR1AstTest, DeclFieldsRoundTrip) {
+  MetaTestFixture f;
+  Decl decl;
+  decl.kind     = DeclKind::Method;
+  decl.name     = "work";
+  decl.effect   = true;
+  decl.preempts = true;
+  decl.priority = 7;
+  decl.binding  = "self";
+  decl.names    = {"a", "b"};
+  decl.target   = "goalG";
+
+  auto mk = [](ExprKind k, const char *t) {
+    auto e  = std::make_unique<Expr>();
+    e->kind = k;
+    e->text = t;
+    return e;
+  };
+  decl.guard       = mk(ExprKind::Identifier, "g");
+  decl.initializer = mk(ExprKind::Integer, "1");
+  decl.trigger     = mk(ExprKind::Identifier, "ev");
+  decl.deadline    = mk(ExprKind::Duration, "5s");
+
+  Contract req;
+  req.postcondition = false;
+  req.condition     = mk(ExprKind::Identifier, "pre");
+  decl.contracts.push_back(std::move(req));
+  Contract ens;
+  ens.postcondition = true;
+  ens.condition     = mk(ExprKind::Identifier, "post");
+  decl.contracts.push_back(std::move(ens));
+
+  GoalClause gc;
+  gc.kind      = GoalClause::Kind::Holds;
+  gc.condition = mk(ExprKind::Identifier, "cond");
+  decl.goalClauses.push_back(std::move(gc));
+
+  decl.planBindings = std::vector<std::string>{"?x", "?y"};
+
+  auto cell = marshalDeclToR1(f.arena, f.core, decl);
+  ASSERT_TRUE(cell.has_value()) << cell.error();
+
+  auto back = unmarshalR1ToDecl(f.arena, f.core, *cell);
+  ASSERT_TRUE(back.has_value()) << back.error();
+  const auto &d = *back;
+  EXPECT_TRUE(d.effect);
+  EXPECT_TRUE(d.preempts);
+  ASSERT_TRUE(d.priority.has_value());
+  EXPECT_EQ(*d.priority, 7);
+  ASSERT_TRUE(d.binding.has_value());
+  EXPECT_EQ(*d.binding, "self");
+  EXPECT_EQ(d.names, (std::vector<std::string>{"a", "b"}));
+  ASSERT_TRUE(d.target.has_value());
+  EXPECT_EQ(*d.target, "goalG");
+  ASSERT_TRUE(d.guard && d.initializer && d.trigger && d.deadline);
+  EXPECT_EQ(d.guard->text, "g");
+  EXPECT_EQ(d.initializer->text, "1");
+  EXPECT_EQ(d.trigger->text, "ev");
+  EXPECT_EQ(d.deadline->kind, ExprKind::Duration);
+  ASSERT_EQ(d.contracts.size(), 2u);
+  EXPECT_FALSE(d.contracts[0].postcondition);
+  EXPECT_EQ(d.contracts[0].condition->text, "pre");
+  EXPECT_TRUE(d.contracts[1].postcondition);
+  EXPECT_EQ(d.contracts[1].condition->text, "post");
+  ASSERT_EQ(d.goalClauses.size(), 1u);
+  EXPECT_EQ(d.goalClauses[0].kind, GoalClause::Kind::Holds);
+  EXPECT_EQ(d.goalClauses[0].condition->text, "cond");
+  ASSERT_TRUE(d.planBindings.has_value());
+  EXPECT_EQ(*d.planBindings, (std::vector<std::string>{"?x", "?y"}));
+}
