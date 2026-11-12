@@ -1676,7 +1676,17 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `if enabled` now gates via BTG; only `match` arm guards and method contracts still
   require explicit `==`, verified against `allowBareBool` call sites). `bool_and`/
   `bool_or`/`bool_not` are named in the corrected Tier-2 rows; a dedicated `std:logic`
-  builtin-function table remains open (no such section exists yet).
+  builtin-function table remains open (no such section exists yet). **Further landed**:
+  `5e08bcf9` `missing-features.md` §8.4 K/V domain (K=`Str/Int/Bool/Cell` via `mapKeyType`,
+  V=full-range `validateType` with admission-vs-storability gating, cell-backed V by root
+  index); §12 row 4 verified already matching the landed K set. `f3d3648a` §8.1 reserved-word
+  list synced exactly to `isReservedWord` (added `and`/`or`/`true`/`false`). `866f5948` §10.1
+  `scalar funcs` row documents the 13 unqualified `std:agent` builtins (`abs`…`str_to_int`,
+  `bool_not`) — signatures verified against the checker table (`byte_at`/`str_to_int` →
+  `Opt<Int>`). `f51cb810` prefix-`!` generation/force-unwrap truth table in spec §8.2 +
+  guide (`!Opt<T>`→`T`, `!List<T>`→element, `!Str`→`Str`, else `TypeMismatch`). Remaining open:
+  `std:logic`/`std:goal`/`std:collections`/`std:string`/`std:meta` have no §10.x module sections
+  (only `std:agent`/`io`/`env`/`zigzag`/`map`/`hypertime` do); `if`-Opt spelling guidance.
 
 **C++ pipeline end-state (r1 B2 resolution):** for this iteration the C++ frontend
 (`lexer`/`parser`/`expand`/`resolve`/`checker`/`compiler`/`decls`/`frontend`/`ast_clone`/
