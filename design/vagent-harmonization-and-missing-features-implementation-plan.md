@@ -1251,8 +1251,17 @@ the successor emitter).
    25, `5 to 1 by -1`→15 descending, `5..1` and `1 to 5 by 0`→0 iters). This chose **arithmetic
    iteration over materialize-to-`List`** for the loop path: it keeps `for` self-contained and
    leaves the still-open Range-as-value question (materialize vs `#RANGE_*` host op) untouched for
-   standalone `a..b` expressions and slice indices, which still refuse. Still refused: `ForBelieves`
-   (clause-query iteration, the heaviest of the four — needs the belief/term lowering substrate).
+   standalone `a..b` expressions and slice indices, which still refuse. **`ForBelieves` is
+   substrate-blocked, not an `emitValue` increment** — audited: `Term`/`Believes`/`FindAll` marshal
+   to goal cells only inside `decls.cpp`'s declaration/turn path (`marshalTermExpr`, `#FIND`/`#SET`
+   hops, `holdsBeliefs`), and solution enumeration runs through the `#GOAL_*` backtracking engine +
+   `zigzag::Vlog`/`mesh_evaluator`'s Prolog path — none of which exposes a solve→solutions-list
+   result an expression emitter can iterate. Lowering `for believes T do B` needs a new
+   expression-context query driver (term→goal lowering + per-solution variable capture into
+   `localCells_`), i.e. the belief/term substrate itself — Phase-5-scale, correctly deferred. With
+   `While`/`For`(list,map,range) landed, Track 4C's scalar-expression lowering scope is otherwise
+   complete; the residual `default:` refusals are agent/action/belief forms (`Emit`, `Tell`,
+   `Spawn`, `AwaitTerm`, …) that belong to later phases, not this track.
 
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already 1-based
    and lowering is identity: `emitIndex` passes the index verbatim into the `#MAP_GET`/`#RANK_AT`
