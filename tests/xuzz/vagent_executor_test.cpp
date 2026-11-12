@@ -4408,6 +4408,123 @@ TEST(VagentExecutorTest, ZigzagOpsExecuteInAgentClause) {
   EXPECT_EQ(arena.textOf(*val), "hi");
 }
 
+TEST(VagentExecutorTest, MetaCellResultReadsViaZigzag) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var a: Cell := agent_cell()\n"
+                             "  var outtext: Str := \"\"\n"
+                             "  on Probe {\n"
+                             "    a := make_cell(\"alpha\")\n"
+                             "    outtext := zz.text_of(a)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "outtext", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), "alpha");
+}
+
+TEST(VagentExecutorTest, StdMetaOptionalReadsCoalesce) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var node: Cell := agent_cell()\n"
+                             "  var plus: Cell := agent_cell()\n"
+                             "  var ty: Cell := agent_cell()\n"
+                             "  var lit: Cell := agent_cell()\n"
+                             "  var four: Cell := agent_cell()\n"
+                             "  var note_cell: Cell := agent_cell()\n"
+                             "  var empty: Cell := agent_cell()\n"
+                             "  var gvc: Cell := agent_cell()\n"
+                             "  var child: Cell := agent_cell()\n"
+                             "  var vcell: Cell := agent_cell()\n"
+                             "  var misschild: Cell := agent_cell()\n"
+                             "  var nm: Opt<Str> := none\n"
+                             "  var gv: Opt<Cell> := none\n"
+                             "  var g: Opt<Cell> := none\n"
+                             "  var cn: Opt<Str> := none\n"
+                             "  var vn: Opt<Cell> := none\n"
+                             "  var enm: Opt<Str> := none\n"
+                             "  var eg: Opt<Cell> := none\n"
+                             "  var kind: Str := \"\"\n"
+                             "  var name_text: Str := \"\"\n"
+                             "  var annot: Str := \"\"\n"
+                             "  var child_kind: Str := \"\"\n"
+                             "  var child_text: Str := \"\"\n"
+                             "  var note: Str := \"\"\n"
+                             "  var miss_name: Str := \"\"\n"
+                             "  var miss_child_text: Str := \"\"\n"
+                             "  on Probe {\n"
+                             "    node := zz.make_cell(\"bin.add\")\n"
+                             "    plus := zz.make_cell(\"+\")\n"
+                             "    set_link(node, \"d.name\", plus)\n"
+                             "    ty := zz.make_cell(\"Int\")\n"
+                             "    set_values(node, ty)\n"
+                             "    lit := zz.make_cell(\"lit.int\")\n"
+                             "    four := zz.make_cell(\"4\")\n"
+                             "    set_link(lit, \"d.name\", four)\n"
+                             "    set_link(node, \"d.grab\", lit)\n"
+                             "    note_cell := zz.make_cell(\"line-note\")\n"
+                             "    set_var(node, \"note\", note_cell)\n"
+                             "    empty := zz.make_cell(\"empty\")\n"
+                             "    kind := zz.text_of(node)\n"
+                             "    nm := label_of(node)\n"
+                             "    name_text := nm ?? \"NONAME\"\n"
+                             "    gv := values_of(node)\n"
+                             "    gvc := gv ?? node\n"
+                             "    annot := zz.text_of(gvc)\n"
+                             "    g := grab_of(node)\n"
+                             "    child := g ?? node\n"
+                             "    child_kind := zz.text_of(child)\n"
+                             "    cn := label_of(child)\n"
+                             "    child_text := cn ?? \"NOCHILDNAME\"\n"
+                             "    vn := var_of(node, \"note\")\n"
+                             "    vcell := vn ?? node\n"
+                             "    note := zz.text_of(vcell)\n"
+                             "    enm := label_of(empty)\n"
+                             "    miss_name := enm ?? \"MISS\"\n"
+                             "    eg := grab_of(empty)\n"
+                             "    misschild := eg ?? empty\n"
+                             "    miss_child_text := zz.text_of(misschild)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readStr = [&](std::string_view name) -> std::string {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return "<no-record>";
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? arena.textOf(*val) : "<no-value>";
+  };
+
+  EXPECT_EQ(readStr("kind"), "bin.add");
+  EXPECT_EQ(readStr("name_text"), "+");
+  EXPECT_EQ(readStr("annot"), "Int");
+  EXPECT_EQ(readStr("child_kind"), "lit.int");
+  EXPECT_EQ(readStr("child_text"), "4");
+  EXPECT_EQ(readStr("note"), "line-note");
+  EXPECT_EQ(readStr("miss_name"), "MISS");
+  EXPECT_EQ(readStr("miss_child_text"), "empty");
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
