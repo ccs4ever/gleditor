@@ -1540,7 +1540,11 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   Needs a marked-ref channel or persistent canonical cells + a promote-boundary test.
 - **`d.marshal` is minted lazily but filed in no dimension vocabulary**
   (`marshal.hpp:89` vs `lineage.hpp:46–82`): unfiled session mints fork fold resolution
-  across seal/regenesis — file it beside the other vagent dims.
+  across seal/regenesis — file it beside the other vagent dims. **LANDED**: `d.marshal`
+  added to `kMetaDimensionNames` (`lineage.hpp`) — verified it was the only unfiled
+  lazily-minted `d.*` dim (cross-checked every `findOrMintDimension("d.*")` call site
+  against the three filed arrays); `FilingFilesTheWholeVocabularyOnce` now sweeps and
+  resolves it on the filed fold.
 - **Spawn-grant attenuation gap**: only the `spawnImage` path attenuates against parent
   budget (`mesh_actor.cpp:183–249`); ordinary `spawn` passes `parentBudget=nullptr`
   (`mesh_actor.cpp:150–155`) — recursive spawn multiplies quota. Also: `units > 2`-style
