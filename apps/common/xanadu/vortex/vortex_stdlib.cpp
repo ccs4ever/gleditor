@@ -3190,6 +3190,29 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       return {static_cast<std::int64_t>(
           target.value_or(core_.noneCell()))};
     }
+    if (opName == "#ZZ_SET_LINK") {
+      // `zz.set_link(cell, "d.step", target)` — the .vagent-facing
+      // name-keyed Posward link write, the write-side counterpart of
+      // zz.follow. The raw #ZZ_LINK op takes a DimRef int64 and a dir
+      // int that .vagent source cannot produce; this resolves the dim
+      // name and always links Posward, returning Bool success. Single
+      // Posward links only — rank appends (vars records) still go
+      // through the meta verbs' rankTail path.
+      const CellRef cell =
+          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+      const std::string dimName =
+          args.size() > 1 && std::holds_alternative<std::string>(args[1])
+              ? std::get<std::string>(args[1])
+              : "";
+      const CellRef target =
+          args.size() > 2 ? static_cast<CellRef>(toInt64(args[2])) : noCell;
+      const auto dim = zzResolveDim(dimName);
+      if (!dim || cell == noCell || target == noCell ||
+          !core_.arena().contains(cell) || !core_.arena().contains(target)) {
+        return {false};
+      }
+      return {core_.setLink(cell, *dim, DimVector::POS, target).has_value()};
+    }
   }
   if (opName.starts_with("#ENV_")) {
     if (opName == "#ENV_ARGS") {

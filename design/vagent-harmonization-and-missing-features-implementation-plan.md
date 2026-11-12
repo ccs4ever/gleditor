@@ -1816,13 +1816,23 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `xs := xs ++ [10]` ×3 then `n := xs[2]` left `n` at its `0` init — `++` list concat does not
   materialize a rank list `#RANK_AT` can index (the scalar `++` path refuses non-`Str`, so list
   concat either faults or lowers to a non-rank shape). Iterative stack via `List` is blocked on a
-  working concat/list-literal→rank producer. The remaining viable traversal is a ZigZag cell-chain
-  stack driven by expression-level `zz.*` write ops — which needs `zz.link`/`zz.insert`/ `zz.unlink`
-  exposed as checker-signed expression ops (already lowered in `kCalls`) — or a def-reentrancy fix.
-  Structure *writes* still need the already-lowered `zz.link`/`zz.insert`/`zz.unlink` exposed with
-  verified return types; the other `#ZZ_*` dim ops
+  working concat/list-literal→rank producer. **Traversal UNBLOCKED — `zz.set_link` + the
+  ZigZag cell-chain stack (this session):** added `#ZZ_SET_LINK`/`zz.set_link(cell, dimname,
+  target) -> Bool` (`vortex_stdlib.cpp` dispatch, `compiler.cpp` `kCalls`, `checker.cpp` signature)
+  — the name-keyed Posward link-write counterpart of `zz.follow`, resolving the dim via
+  `zzResolveDim` and returning `Bool` success. With `zz.make_cell` + `zz.set_link` + `zz.follow`,
+  `.vagent` builds an explicit **cell-chain stack**: each frame is a fresh `make_cell("stk")` whose
+  `d.step` links to the previous top and whose `d.values` holds the payload `Cell`, with a sentinel
+  `bottom` cell marking empty. Iterative DFS in a single `on`-clause frame (mutable agent `var`s —
+  no recursion, no `List`) pops by `top := follow(top,"d.step")!` *before* pushing children so they
+  stack on the remaining chain. `VagentExecutorTest.ZigzagCellChainStackWalksTree` builds a
+  `root.grab→A, A.step→B, A.grab→a1` tree entirely through `zz.set_link`, walks it, and collects
+  `root,B,A,a1,` — proving read *and* write composition in `while` loops. **The R1 AST reader is now
+  unblocked**: grab→step child chains and vars ranks both traverse via `zz.follow`, and structure
+  writes go through `zz.set_link`. Remaining `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
-  lack checker signatures — expose them individually once each is pinned.
+  lack checker signatures — expose individually once each return type is pinned; `line`/`col`
+  `int64` scalars still need a typed value-read op (`zz.value_of`) for full field parity.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via

@@ -1191,6 +1191,9 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Str")}, named("Cell"), false);
     if (name == "follow")
       return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
+    if (name == "set_link")
+      return builtin({named("Cell"), named("Str"), named("Cell")},
+                     named("Bool"), false);
     if (name == "promote")
       return builtin(
           {named("Cell"), optional(named("Int"))},

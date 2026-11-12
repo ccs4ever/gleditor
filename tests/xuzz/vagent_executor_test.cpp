@@ -4576,6 +4576,71 @@ TEST(VagentExecutorTest, ZigzagFollowWalksDimChainInLoop) {
   EXPECT_EQ(readStr("out"), "zero,one,two,");
 }
 
+TEST(VagentExecutorTest, ZigzagCellChainStackWalksTree) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var out: Str := \"\"\n"
+                             "  var bottom: Cell := agent_cell()\n"
+                             "  var top: Cell := agent_cell()\n"
+                             "  var node: Cell := agent_cell()\n"
+                             "  var ac: Opt<Cell> := none\n"
+                             "  var ck: Opt<Cell> := none\n"
+                             "  var child: Cell := agent_cell()\n"
+                             "  var sn: Cell := agent_cell()\n"
+                             "  var root: Cell := agent_cell()\n"
+                             "  var a: Cell := agent_cell()\n"
+                             "  var a1: Cell := agent_cell()\n"
+                             "  var b: Cell := agent_cell()\n"
+                             "  on Probe {\n"
+                             "    root := zz.make_cell(\"root\")\n"
+                             "    a := zz.make_cell(\"A\")\n"
+                             "    a1 := zz.make_cell(\"a1\")\n"
+                             "    b := zz.make_cell(\"B\")\n"
+                             "    zz.set_link(root, \"d.grab\", a)\n"
+                             "    zz.set_link(a, \"d.step\", b)\n"
+                             "    zz.set_link(a, \"d.grab\", a1)\n"
+                             "    bottom := zz.make_cell(\"BOT\")\n"
+                             "    top := bottom\n"
+                             "    sn := zz.make_cell(\"stk\")\n"
+                             "    zz.set_link(sn, \"d.step\", top)\n"
+                             "    zz.set_link(sn, \"d.values\", root)\n"
+                             "    top := sn\n"
+                             "    while top != bottom do {\n"
+                             "      ac := zz.follow(top, \"d.values\")\n"
+                             "      node := ac!\n"
+                             "      ac := zz.follow(top, \"d.step\")\n"
+                             "      top := ac!\n"
+                             "      out := out ++ zz.text_of(node) ++ \",\"\n"
+                             "      ck := zz.follow(node, \"d.grab\")\n"
+                             "      while ck != none do {\n"
+                             "        child := ck!\n"
+                             "        sn := zz.make_cell(\"stk\")\n"
+                             "        zz.set_link(sn, \"d.step\", top)\n"
+                             "        zz.set_link(sn, \"d.values\", child)\n"
+                             "        top := sn\n"
+                             "        ck := zz.follow(child, \"d.step\")\n"
+                             "      }\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "out", false);
+  ASSERT_TRUE(rec);
+  const auto val =
+      arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), "root,B,A,a1,");
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
