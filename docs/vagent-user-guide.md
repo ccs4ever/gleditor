@@ -664,8 +664,9 @@ its right operand, so `accepted` becomes true after trying the second alternativ
 necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always succeeds.
 
 `not expression` succeeds with unit if the expression fails and fails if it succeeds. It does not
-negate a returned Bool value. `!list` generates list elements, `!string` generates characters,
-`*value` obtains a size, and `++` concatenates lists or strings.
+negate a returned Bool value. Prefix `!` is generation/force-unwrap: `!opt` unwraps an `Opt<T>`
+to `T`, `!list` generates list elements, `!string` generates characters; any other operand is a
+type error. `*value` obtains a size, and `++` concatenates lists or strings.
 
 ### The four-tier evaluation hierarchy
 

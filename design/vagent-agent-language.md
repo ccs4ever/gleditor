@@ -1297,6 +1297,11 @@ procedural control flow, pure Boolean logic, goal-directed search, and relationa
   `else`. It never faults the turn.
 - Postfix `opt!` / `opt.unwrap()` is **assertive hard unwrapping**: if `Some(v)`, yields $v$; if
   `none`, raises fatal `ActorError::ContractViolation`, halting the turn.
+- Prefix `!e` is **generation / force-unwrap**, distinct from both postfix unwraps and from the
+  descoped `!`-cut. On `Opt<T>` it force-unwraps to `T`; on `List<T>` it generates elements
+  (type `T`); on `Str` it generates characters (type stays `Str`). Any other operand is a
+  `TypeMismatch` — "force unwrap or generation requires an Opt, string or list". A bounded
+  `let x := !xs` takes only the first generated value.
 - Safe navigation `?.` propagates `none` on absent bases: `user?.address?.zip_code`.
 - Null coalescing `??` provides a fallback on `none`: `user?.nickname ?? "Anonymous"`.
 - A statement is bounded: its first result is taken and its choice points are cut (V13,
