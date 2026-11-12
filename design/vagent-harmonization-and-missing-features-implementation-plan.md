@@ -1746,7 +1746,22 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `StdMetaCellStructureVerbsLowerFromVagentSource` (end-to-end lowering+dispatch). One residual:
   `Opt`/`List`-returning verbs still only lower as bare top-level statement RHS — `?`/`??`/call-arg
   wrappers break `hostVerbOf` hoisting (the same limitation `grab_of`/ `var_of`/`clauses_of` already
-  have), so unwrapping `link_of`'s `Opt<Cell>` inside an expression is not yet possible.
+  have), so unwrapping `link_of`'s `Opt<Cell>` inside an expression is not yet possible. **Deeper
+  blocker found by the first `.vagent` R1-reader attempt** (a self-contained build-then-read probe
+  in an agent `on` clause, since reverted unverified): `emitSpine` flushes each non-verb run into an
+  independent `emitDeclHead` segment, so `let` bindings are segment-local and do not carry across
+  verb boundaries. `Cell`-valued agent `var`s do persist, and a pure-scalar `sentinel := "start"`
+  proved the clause body and var assignment execute — but `zz.make_cell` → `zz.text_of` did **not**
+  round-trip a `Cell` var through the agent-clause scalar segments (every read returned `""`),
+  isolating the failure to the `Cell`/`zz.*` value path rather than clause or var execution.
+  Composing the R1 schema in `.vagent` therefore needs one of: (a) verified `Cell`-var ↔ `zz.*`
+  value flow across `emitSpine` segments (the likely fix — the `Cell` is stored but `zz.text_of`
+  reads it empty, suggesting the var holds a scalar-encoded cellref the op does not resolve, or the
+  segment emits the read against the wrong frame); (b) expression-level dim-structure ops — the
+  compiler-table `link`/`step`/`insert`/`unlink`/`delete`/`clone_chain`/`duplicate` entries exist
+  but lack `checker.cpp` signatures, so they are not yet callable; or (c) `let`-binding scope shared
+  across flushed segments. This is a Phase-5.2-class lowering residual that now gates the first
+  pass-migration increment ahead of the `Opt`/`List` hoisting note.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
