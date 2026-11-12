@@ -227,6 +227,47 @@ TEST(VagentExecutorTest, HostVerbStatementRunsThroughTheSegmentSpine) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, MapMethodCallInSpineBodyIsNotACapabilityCall) {
+  // r2 vortex M1: `m.get(k)` is `Ident.name`-shaped like `Cap.m(...)`,
+  // but `m` names no capacity — it must lower through the scalar
+  // segment, not mint an unresolvable capcall host step.
+  ExecutorHarness h;
+  const auto image = h.lower("module demo\nevent Tick\npredicate done()\n"
+                             "agent A {\n"
+                             "  on Tick {\n"
+                             "    let m := Map{\"a\": 1}\n"
+                             "    let v := m.get(\"a\")\n"
+                             "    believe done()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+
+  const auto step   = h.ctx.core.dims().step;
+  const auto clause = [&]() -> CellRef {
+    for (const CellRef module :
+         zigzag::rankAfter(arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
+      for (const CellRef sym :
+           zigzag::rankAfter(arena, module, h.ctx.core.dims().vars))
+        if (arena.textOf(sym) == "Tick")
+          return *zigzag::rankAfter(arena, sym, h.ctx.core.dims().clause)
+                      .begin();
+    return zigzag::noCell;
+  }();
+  ASSERT_NE(clause, zigzag::noCell);
+  const auto spine =
+      zigzag::rankAfter(arena, clause, step) | std::ranges::to<std::vector>();
+
+  const auto verbDim = h.ctx.core.findOrMintDimension("d.verb");
+  std::vector<std::string> verbs;
+  for (const CellRef member : spine)
+    if (const auto verb = arena.linked(member, verbDim, DimVector::POS))
+      verbs.push_back(arena.textOf(*verb));
+  EXPECT_THAT(verbs, ::testing::Not(::testing::Contains("capcall")));
+  EXPECT_THAT(verbs, ::testing::Not(::testing::Contains("effectcall")));
+  EXPECT_THAT(verbs, ::testing::Contains("believe"));
+}
+
 // -- §6.3-amended selection: virtual weight-order, where fuel, tried ----------
 
 struct SelectorFixture {

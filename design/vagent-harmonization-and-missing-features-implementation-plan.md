@@ -1269,10 +1269,14 @@ be added at the default arms (or in the successor emitter).
    (`:1200–1208`) routes them to `mintHostStep` (`:625–666`), minting a `capcall` with
    `capacity` = base text that the executor can never resolve (`executor.cpp:1866–1910`) — a
    position-dependent mislower in any clause/lifecycle body containing a host verb.
-   **Residual**: narrow `isCapacityCall`/`hostVerbOf`'s `hoisted` predicate to exclude
-   `:`-qualified bases and non-capacity receivers, and specify where spine-position
-   module/map/opt calls lower (route to the run-segment `emitDeclHead`→`compiler.cpp`
-   `moduleCallee`/`mapMethod` path or dedicated host steps). Unqualified
+   **Residual — LANDED (r2 follow-up)**: `isCapacityCall` is now a `Lowerer` member
+   consulting `capacityNames_` (ctor-populated from `DeclKind::Capacity` names +
+   `extends` bases, `Skill` `implements`, and `Uses` imports — exactly the names a
+   `+d.capacity` rank can hold, `decls.cpp:115–129`,`:285–294`,`:1160`); `:`-qualified
+   bases and non-capacity receivers (`m.get`, `o.unwrap`, `std:zigzag.*`, `ht.*`)
+   fall through to the scalar `run` segment → `emitDeclHead`→`compiler.cpp`
+   `moduleCallee`/`mapMethod` path. Pinned by
+   `VagentExecutorTest.MapMethodCallInSpineBodyIsNotACapabilityCall`. Unqualified
    `make_cell` keeps resolving to the landed `std:meta` verb (`decls.cpp:301` →
    `executor.cpp:1078–1092` — scalar-value → int64-index semantics, *different* from §10.4's
    `Str → Cell`). `resolve_dim` is a new name coexisting with the landed `dim_named`

@@ -16,14 +16,21 @@ carrying this file.
 (vortex M1; verified `decls.cpp:268–274`, `:358–374`, `:625–666`,
 `executor.cpp:1866–1910`)
 
-**ACCEPTED.** Real position-dependent mislower: `let c := std:zigzag.make_cell(…)`
+**ACCEPTED — FIXED.** Real position-dependent mislower: `let c := std:zigzag.make_cell(…)`
 inside a clause/lifecycle body containing a host verb mints a `capcall` that can
 never resolve. The r1 prescription guarded the wrong predicate — `metaVerbNameOf`
 already rejects `:`-qualified bases (`decls.cpp:342–345`). Plan Track 4C item 6
 rewritten to name `isCapacityCall`/`hostVerbOf`'s `hoisted` predicate as the guard
-site, exclude `:`-qualified bases and non-capacity receivers, and specify where
-spine-position module/map/opt calls lower. **Code residual queued** (decls.cpp
-narrowing + tests) — highest-priority code item after this disposition.
+site. **Code fix landed same-session**: `isCapacityCall`/`hostVerbOf`/
+`bodyHasHostVerb` are now `Lowerer` members; `isCapacityCall` requires the
+receiver ∈ `capacityNames_` (ctor-populated from `DeclKind::Capacity` names +
+`extends` bases + `Skill` `implements` + `Uses` imports — exactly what a
+`+d.capacity` rank can hold) and rejects `:`-qualified bases; non-capacity
+`Ident.name()` calls fall into the scalar `run` segment → `emitDeclHead`→
+`compiler.cpp` `moduleCallee`/`mapMethod`. Pinned by
+`VagentExecutorTest.MapMethodCallInSpineBodyIsNotACapabilityCall`; all existing
+capcall/install/effect tests still pass; Vagent surface at the 34-failure
+pre-existing baseline.
 
 ### A2. `#MAP_SET` marks operand under-marks cell-index payloads → silent stale
 refs across `promote` (vortex M2 + codebase M3-part; independent convergence;

@@ -6,6 +6,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -112,7 +113,21 @@ struct Lowerer {
     context.pendingStatics = &pendingStatics;
     context.module         = program.module;
     context.ctorParams     = &ctorParams;
-    for (const auto &decl : program.declarations) collectCtorParams(decl);
+    for (const auto &decl : program.declarations) {
+      collectCtorParams(decl);
+      // Names a `Cap.method(...)` call may legally carry: every declared
+      // capacity plus its `extends` bases, every skill's `implements`
+      // list, and every `uses` import (an external capacity a skill can
+      // still provide at run time). isCapacityCall consults this so
+      // module-qualified and ordinary receiver calls are not mislowered
+      // to unresolvable capcall host steps (r2 vortex M1).
+      if (decl.kind == DeclKind::Capacity) {
+        capacityNames_.insert(decl.name);
+        for (const auto &n : decl.names) capacityNames_.insert(n);
+      } else if (decl.kind == DeclKind::Skill || decl.kind == DeclKind::Uses) {
+        for (const auto &n : decl.names) capacityNames_.insert(n);
+      }
+    }
   }
 
   // Records and events are the only declaration kinds a positional
@@ -264,13 +279,18 @@ struct Lowerer {
   // host verb too — the `Ident.name` callee makes it syntactically
   // unambiguous, and the runtime resolves the installed instance the
   // capacity rides on. An unqualified `method(...)` keeps the scalar
-  // path: nothing here can tell it from an ordinary call.
-  static bool isCapacityCall(const Expr &expr) {
-    return expr.kind == ExprKind::Call && !expr.children.empty() &&
-           expr.children.front()->kind == ExprKind::Field &&
-           !expr.children.front()->children.empty() &&
-           expr.children.front()->children.front()->kind ==
-               ExprKind::Identifier;
+  // path: nothing here can tell it from an ordinary call. The receiver
+  // must name a declared/imported capacity — `std:zigzag.make_cell`,
+  // `m.get(k)`, `o.unwrap()` are `Ident.name`-shaped too but can never
+  // resolve as capcall, so they keep the scalar path (r2 vortex M1).
+  bool isCapacityCall(const Expr &expr) const {
+    if (expr.kind != ExprKind::Call || expr.children.empty() ||
+        expr.children.front()->kind != ExprKind::Field ||
+        expr.children.front()->children.empty() ||
+        expr.children.front()->children.front()->kind != ExprKind::Identifier)
+      return false;
+    const auto &base = expr.children.front()->children.front()->text;
+    return base.find(':') == std::string::npos && capacityNames_.contains(base);
   }
 
   static bool isMetaVerb(std::string_view name) {
@@ -355,10 +375,10 @@ struct Lowerer {
   // the verb hoisted out of `x := <verb>` / `let x := <verb>`. The
   // two callers (the spine gate and the emitter) must agree on this
   // or a bound verb lowers as dead scalar code.
-  static const Expr *hostVerbOf(const Expr &stmt) {
+  const Expr *hostVerbOf(const Expr &stmt) const {
     if (isHostVerb(stmt.kind) || isCapacityCall(stmt) || isMetaCall(stmt))
       return &stmt;
-    const auto hoisted = [](const Expr &inner) {
+    const auto hoisted = [&](const Expr &inner) {
       return isHostVerb(inner.kind) || isCapacityCall(inner) ||
              isMetaCall(inner);
     };
@@ -375,7 +395,7 @@ struct Lowerer {
 
   // Any host-verb statement among the body's top level (a bare verb as
   // the whole body counts as a one-member spine).
-  static bool bodyHasHostVerb(const Expr &body) {
+  bool bodyHasHostVerb(const Expr &body) const {
     if (body.kind == ExprKind::Block) {
       for (const auto &child : body.children)
         if (hostVerbOf(*child)) return true;
@@ -1135,6 +1155,9 @@ struct Lowerer {
     std::int64_t turns{0};
   };
   std::map<std::string, EffectSig, std::less<>> effectSigs_;
+  // Capacity names a `Cap.method()` call may resolve against — see the
+  // ctor's population comment. isCapacityCall's receiver check.
+  std::set<std::string> capacityNames_;
   DimRef capacityDim() {
     if (capacityDim_ == zigzag::noCell)
       capacityDim_ = core.findOrMintDimension("d.capacity");
