@@ -794,6 +794,11 @@ SubscriptAssignStmt ::= Expr "[" Expr "]" ":=" Expr
 - **Reserved Keyword**: `Map` is a reserved keyword (`TokenKind::KwMap`), guaranteeing zero
   lookahead ambiguity between map literals (`Map { ... }`) and record literals (`Record { ... }`).
   Empty map literals `Map {}` are valid and type-inferred from context.
+- **Key/value domain**: `K` is restricted to `Str`, `Int`, `Bool`, or `Cell` — enforced at both
+  `Map<K,V>` literal formation and `Map` type admission (`checker.cpp` `mapKeyType`). `V` admits
+  every type `validateType` accepts (full-range), but a value whose lowering has not landed yet
+  refuses at store time — type admission is not immediate storability. A cell-backed `V` is stored
+  by root index (reference semantics); scalar `K`/`V` take the `CellValue` path.
 - **Tripartite Lookup Semantics**:
   1. **Goal-Directed Failure (`map[key]?`)**: Evaluates key lookup; if absent, emits `#Fail` and
      backtracks to the nearest choice point.
