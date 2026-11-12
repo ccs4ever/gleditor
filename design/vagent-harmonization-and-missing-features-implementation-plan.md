@@ -483,19 +483,16 @@ primitives, 2-degree orthogonal tree dimensions, and the hypertime substrate bri
      see runtime ephemerality (it is computed from the emit channel); each mint site decodes the
      payload to a `CellRef` and gates on `isEphemeral` before `markCellRelocation` — persistent
      referents store the same int64 payload unmarked.
-1. **RESIDUAL — AVL balancing (required for the $O(\\log N)$ claim)**: the landed BST is unbalanced;
-   sorted insertion degenerates to $O(N)$/op. Specify and implement **AVL**:
-   - Allocate a third dimension `d.height` beside `d.left`/`d.right` (`vortex_core.hpp`,
-     `initGenesis`, `kGenesisDimensionNames`); each key cell links `+d.height` to an `Int64` scalar
-     cell holding subtree height. (Scalar-bits storage on the key cell was rejected: `Str` key cells
-     are text-kind and cannot carry height bits.)
-   - Parent backlinks already exist via `-d.left`/`-d.right` reciprocal links; insertion walks back
-     up recomputing heights — including the `-d.grab` uplink when the walk reaches the root — and
-     performs single/double rotations when $|\\text{balance}| > 1$. `d.height` cell reads/writes
-     deduct fuel through `consumeWork` alongside the link/unlink fuel.
-   - Rotations update only `mapRoot +d.grab`, `d.left`/`d.right` links, and `d.height` scalars;
-     `+d.step` in-order rank is strictly rotation-invariant; `consumeWork` per link/unlink.
-   - Deletion remains deferred beyond Phase 1 (documented caveat below).
+1. **LANDED — AVL balancing**: `d.height` is minted in `initGenesis`
+   (`vortex_core.cpp:75`), declared in `SystemDimensions` (`vortex_core.hpp:60`), and registered in
+   `kGenesisDimensionNames` (`lineage.hpp:46–53`). Height store-read-recompute, single/double
+   rotations, descent, and marked insertion with rebalancing live at `vortex_stdlib.cpp:3992–4373`;
+   `std:map:set` consumes the marks bitmask at `:8030–8037`. Pinned by
+   `VagentMapAvlTest.SortedInsertRotatesAndStaysBalanced` (`vagent_map_test.cpp:120`),
+   `SingleAndDoubleRotationsBothOccur` (`:244`), and the legacy-height test (`:220–239`). Deletion
+   remains deferred beyond Phase 1 (documented caveat below). *(The pre-implementation RESIDUAL
+   spec — allocate `d.height`, rotations on `|balance| > 1`, `+d.step` rank-invariance — is
+   superseded by the landed code above.)*
 1. **RESIDUAL — fuel wording**: `consumeWork(1)` already sits inside both descent loops
    (`vortex_stdlib.cpp:3686` in `mapKeyCell`, `:3737` in `mapSet`; `:3715` is the empty-map
    `!rootNode` fast path, not a descent); `mapSet` performs its own descent and does not call
@@ -531,18 +528,13 @@ primitives, 2-degree orthogonal tree dimensions, and the hypertime substrate bri
    APIs.
 1. **RESIDUAL — store-membership validation**: *(corrected r1 — the premise was inverted:
    `hyperLca`/`hyperDepth`/`hyperJumpAncestor`/`hyperChildren` are already store-validated
-   fail-closed at `vortex_stdlib.cpp:8074–8166`; only `hyperIsAncestorOf`/`hyperPath`/
-   `hyperParent`/`hyperNext`/`hyperBranch` remain name-arithmetic.)* the landed
-   `hyperLca`/`hyperDepth`/`hyperJumpAncestor` fall back to `path()`/name-prefix approximations when store resolution fails
-   (`vortex_stdlib.cpp:7530–7543`, `:7576`, `:7595–7599`); `hyperChildren` already fails closed —
-   `{}` unbound, else `Store::children` candidates verified by `opsSpool.contains` (`:7614–7625`,
-   `store.cpp:2066–2084`). `MicroversionId::parse` accepts any well-formed name — a foreign-store
-   `@2a4` silently yields fabricated ancestry, unsafe for swarm `MicroVersion` exchange. Specify:
-   for `lca`/`depth`/`jump_ancestor`, `segmentedOps().indexOf(mv)` must resolve in the bound store
-   or the call returns `none`/`HypertimeError` — never a name-prefix approximation; `children` keeps
-   its fail-closed path but must surface "no bound store" distinctly from "no children". Pure naming
-   primitives (`parent`/`next`/`branch`/`to_str`/`parse`) remain name-arithmetic, documented as
-   such.
+   fail-closed.)* **LANDED (r2 re-baseline)**: `hyperLca`/`hyperDepth`/`hyperJumpAncestor`/
+   `hyperChildren` resolve through `boundStore_->segmentedOps().indexOf`/`.contains` and return
+   `nullopt`/empty on any failure — no `path()`/name-prefix fallback exists
+   (`vortex_stdlib.cpp:8097–8203`; `hyperChildren` already distinguishes no-bound-store from
+   membered-no-children). Residual: document name-arithmetic for `is_ancestor_of`/`path`/
+   `parent`/`next`/`branch` (+ `to_str`/`parse`/`branch_letters` naming primitives) and note
+   `latest`/`head`/`heads`/`repoint_head` are bound-store-gated (`:8217–8244`).
 
 ### 2.5 Track 1E: Vortex Stdlib Image Parity (Invariant 5) — PENDING
 
@@ -1262,11 +1254,20 @@ be added at the default arms (or in the successor emitter).
    return as `Result<MicroVersion, ZigzagError>`; host-side `std::nullopt`/`false` results map to
    the §10.4 error channel (`ZigzagError`/`none`), and `resolve_dim` returns the dimension root's
    `Cell` — dimension roots are manifold cells, no minting (`zzResolveDim`,
-   `vortex_stdlib.cpp:7250–7265`). **Call-classification order**: `metaVerbNameOf` (`decls.cpp:313`)
-   is the single funnel for `isMetaCall`/`hostVerbOf`/`bodyHasHostVerb`/`mintHostStep`
-   (`:325`/`:333`/`:353`/`:493`) and matches `ExprKind::Field` callees by bare field name with no
-   qualifier check — so `std:zigzag.make_cell` would mint `meta:make_cell`. The `std:zigzag`
-   dispatch check must precede `metaVerbNameOf` (one guard covers every predicate), and unqualified
+   `vortex_stdlib.cpp:7250–7265`). **Call-classification order** *(corrected r2 — the r1 text guarded the wrong
+   predicate)*: `metaVerbNameOf` (`decls.cpp:329`) already rejects module-qualified bases
+   (`base.text.find(':')`, `:342–345`), so `std:zigzag.make_cell` cannot mint `meta:make_cell`.
+   The live misclassifier is **`isCapacityCall`** (`decls.cpp:268–274`): it returns true for
+   *any* `Call` whose callee is `Field` on an `Identifier` base — module-qualified
+   (`std:zigzag.make_cell`, `ht.lca`), map methods (`m.get`/`has`/`keys`/`len`), opt methods
+   (`o.unwrap()`). `hostVerbOf` (`:358–374`) hoists matching `let`/assign inits and `emitSpine`
+   (`:1200–1208`) routes them to `mintHostStep` (`:625–666`), minting a `capcall` with
+   `capacity` = base text that the executor can never resolve (`executor.cpp:1866–1910`) — a
+   position-dependent mislower in any clause/lifecycle body containing a host verb.
+   **Residual**: narrow `isCapacityCall`/`hostVerbOf`'s `hoisted` predicate to exclude
+   `:`-qualified bases and non-capacity receivers, and specify where spine-position
+   module/map/opt calls lower (route to the run-segment `emitDeclHead`→`compiler.cpp`
+   `moduleCallee`/`mapMethod` path or dedicated host steps). Unqualified
    `make_cell` keeps resolving to the landed `std:meta` verb (`decls.cpp:301` →
    `executor.cpp:1078–1092` — scalar-value → int64-index semantics, *different* from §10.4's
    `Str → Cell`). `resolve_dim` is a new name coexisting with the landed `dim_named`
@@ -1534,11 +1535,68 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   Prefix `!` stays generation/unwrap (NOT free); `!`-cut remains descoped. Tests:
   `VortexStdLibTest.BoolNotFlipsStrictlyAcrossPayloads` (Cpp-mode — the checked-in
   `assets/vortex-stdlib` image predates the export and must be regenerated via
-  `make stdlib-image` before `std:logic/bool_not` resolves under `ImageThenCpp`),
+  `VORTEX_STDLIB_OUT=assets/vortex-stdlib make stdlib-image` (the default
+  `VORTEX_STDLIB_OUT` is `build/vortex-stdlib-image`, not the checked-in asset)
+  before `std:logic/bool_not` resolves under `ImageThenCpp`),
   `VAgentCompilerTest.BoolNotExecutesThroughTheVm`,
   `VagentCheckerTest.BoolNotTypesBoolToBool`.
 - **`stage_*` defs in `compiler.vagent` are dead code** — the walk hardcodes the table;
-  wire the clauses through the defs or delete them.
+  wire the clauses through the defs or delete them. (Wiring is infeasible today: emit
+  payloads marshal literals/terms/records only — no calls/identifiers — so `stage:
+  stage_name(0)` cannot appear in a `StageRequest`; near-term fix is delete or keep
+  explicitly for the future dispatch design.)
+- **`#MAP_SET` marks operand under-marks cell-index payloads** (r2 vortex+codebase,
+  verified `compiler.cpp:2368–2372`/`:2801–2805`/`:3889–3893`): the bitmask is
+  `(kScalar == Scalar::Cell ? 1 : 0) | (vScalar == Scalar::Cell ? 2 : 0)` — only
+  `Scalar::Cell` sets bits. But `Scalar::Map` is always a runtime cell index
+  (`#MAP_CREATE` root), `Scalar::Opt` is value-dependent (`Opt<Cell>`/cell-backed `V`
+  → index, `Opt<Int>` → scalar), and `Scalar::List`/`Tuple`/`CellList`/`Any` need the
+  producer's channel. An unmarked ephemeral int64 stored via `map[k] := v` or
+  `emitMapLiteral` is invisible to `harvestRelocationTargetsFor`/
+  `restateMarkedSlots` → **silent stale ref across `promote`** — checker-admitted
+  today (`outer["k"] := inner` where `inner: Map`). Fix per the plan's own channel
+  rule ("bit set iff the lowering yields a cell index, computed per-store from the
+  actual payload kind", Track 4C item 5): extend the marks computation to the full
+  scalar channel taxonomy + audit non-map `writeValue`/`FieldSet`/list-`valueCell`
+  mint sites + widen the P16 manifest inventory.
+- **Phase-5.1 parity oracle is not viable as specified** (r2 architect, verified):
+  (a) no `.vagent` surface can author or fully read the R1 AST schema — `std:meta`
+  exposes `grab_of`/`step_of`/`values_of`/`set_values`/`set_var` only; there is no
+  generic dim-link verb, no `+d.name` accessor, no rank-append (`meta.cpp:3019–3050`,
+  `cell_path.cpp:131–141` literals-only); (b) the C++ marshal is lossy —
+  `kR1AstKinds` (`r1_ast.hpp:13–56`, 42 entries) omits ~29 tags `marshalAstToR1`
+  emits, and `marshalDeclToR1` (`r1_ast.cpp:548–570`) collapses 13 of 19 `DeclKind`s
+  (incl. `Goal`/`Record`/`Behavior`/`Predicate`/`Handler`) into `"decl.event"`.
+  Prerequisite: either complete `kR1AstKinds` + real `DeclKind` tags (or scope the
+  harness corpus to the covered subset explicitly) **and** name the `.vagent`
+  cell-structure I/O surface (new `std:meta`/`std:zigzag` verbs, or an explicit
+  record/term-encoding exchange decision) in the milestone-tagged residuals.
+- **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** (r2
+  zigzag, verified `microversion.cpp:110–175`): `MicroversionId::parse` rejects the
+  `@` sigil and has no `HEAD` segment — `parent(@2a4)`/`to_str(@HEAD)` return `none`
+  today; only bare-name strings (`"2a4"`) parse. Track 4E item 1's "parsed via
+  `MicroversionId::parse`" prescribes an impossible parse. **Decision needed**:
+  (a) lower `MicroVersionLiteral` to the bare `MicroversionId::str()` form with
+  `@HEAD` → a `head()` host call or documented freeze-at-eval rule, or (b) teach
+  `tryParseMv`/`MicroversionId::parse` the `@` sigil + define `HEAD` resolution.
+  Add a `parent(@2a4)`/`to_str(@HEAD)` round-trip test to the §7.1 hypertime row.
+- **Prefix-`!` generation has no lowering owner** (r2 ergo, verified
+  `compiler.cpp:963–971` vs `checker.cpp:2326–2328`): checker types `!s: Str→Str`,
+  `!xs: List<T>→T`, `!opt: Opt<T>→T`, but the compiler's `Unary "!"` preflight arm
+  requires `Scalar::Opt` and refuses everything else — a checker-clean program
+  cannot compile and no doc says whether that's intended (spec `agent-language.md`
+  and `vicon-goal-directed-language.md` §5.2 `std:goal/bang` present it as live).
+  **Residual**: add a Track-4C item owning generation lowering (vicon
+  `std:goal/bang` walk-along-first-axis is the model) including the non-Opt arm and
+  a non-misleading diagnostic — or descope generation alongside `!`-cut and narrow
+  the checker's Str/List arms to match.
+- **Spec/guide doc-sync for the decided operator surface** (r2 ergo):
+  `agent-language.md` Tier-2 row still lists `not` as pure-Boolean (landed: goal-negation
+  →`Unit`), §8.4 level-12 still says "`not` boolean", Tier-3 still lists `!` as cut
+  (descoped), `and`/`or` shown as working though lowering refuses; `vagent-user-guide.md`
+  `:496–498`/`:510` still teaches bare-Bool rejection though BTG landed; `bool_not`
+  absent from all three docs. Deliverable: amend the Tier tables + §8.4 note +
+  user-guide condition sections + add `bool_not` to builtin tables.
 
 **C++ pipeline end-state (r1 B2 resolution):** for this iteration the C++ frontend
 (`lexer`/`parser`/`expand`/`resolve`/`checker`/`compiler`/`decls`/`frontend`/`ast_clone`/
