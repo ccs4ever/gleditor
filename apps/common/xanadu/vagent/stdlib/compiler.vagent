@@ -47,52 +47,13 @@ behavior StagedCompiler {
   var request_count: Int := 0
 
   // -------------------------------------------------------------------------
-  // Stage dispatch table — the contract a same-arena driver reads.
-  // -------------------------------------------------------------------------
-
-  def stage_count(): Int {
-    8
-  }
-
-  def stage_name(i: Int): Str {
-    if i == 0 then "lex"
-    else if i == 1 then "parse"
-    else if i == 2 then "resolve"
-    else if i == 3 then "expand"
-    else if i == 4 then "check"
-    else if i == 5 then "emit"
-    else if i == 6 then "lower"
-    else if i == 7 then "assemble"
-    else "unknown"
-  }
-
-  def stage_module(i: Int): Str {
-    if i == 0 then "std:compiler:lexer"
-    else if i == 1 then "std:compiler:parser"
-    else if i == 2 then "std:compiler:resolve"
-    else if i == 3 then "std:compiler:expand"
-    else if i == 4 then "std:compiler:checker"
-    else if i == 5 then "std:compiler:emitter"
-    else if i == 6 then "std:compiler:decls"
-    else if i == 7 then "std:compiler:fragment"
-    else "std:compiler:unknown"
-  }
-
-  def stage_agent(i: Int): Str {
-    if i == 0 then "Lexer"
-    else if i == 1 then "AstParser"
-    else if i == 2 then "ScopeResolver"
-    else if i == 3 then "AstExpander"
-    else if i == 4 then "AstChecker"
-    else if i == 5 then "AstEmitter"
-    else if i == 6 then "DeclLowerer"
-    else if i == 7 then "FragmentAssembler"
-    else "Unknown"
-  }
-
-  // -------------------------------------------------------------------------
   // Entry clauses — the refusal arm and the eight-stage walk, in-turn.
   // -------------------------------------------------------------------------
+  // The stage table lives only in the walk's StageRequest literals below:
+  // member `def`s are unreachable outside agent scope, and emit payloads
+  // marshal literals/terms/records only — `stage_name(0)` cannot appear in
+  // a StageRequest, so accessor defs for the same table would be dead
+  // parallel copies (§6.5 residual, resolved by deletion).
 
   // Lexical analysis is the only stage whose refusal the orchestrator
   // can decide itself: an empty unit has no tokens to hand downstream.

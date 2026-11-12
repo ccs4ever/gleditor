@@ -1576,10 +1576,12 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `VAgentCompilerTest.BoolNotExecutesThroughTheVm`,
   `VagentCheckerTest.BoolNotTypesBoolToBool`.
 - **`stage_*` defs in `compiler.vagent` are dead code** — the walk hardcodes the table;
-  wire the clauses through the defs or delete them. (Wiring is infeasible today: emit
-  payloads marshal literals/terms/records only — no calls/identifiers — so `stage:
-  stage_name(0)` cannot appear in a `StageRequest`; near-term fix is delete or keep
-  explicitly for the future dispatch design.)
+  wire the clauses through the defs or delete them. **RESOLVED — deleted**: member `def`s are
+  unreachable outside agent scope (`MemberDefCallRefusesOutsideAgentScope`) and emit payloads
+  marshal literals/terms/records only, so `stage_name(0)` could never appear in a
+  `StageRequest` — the four accessors were unreachable dead parallel copies of the walk's
+  inline table. Removed; a comment records why the table lives only in the literals.
+  `StagedCompiler*` + `StdlibCompilerModulesCheckClean` + `ParseAllStdlibModulesToR1Ast` pass.
 - **`#MAP_SET` marks operand under-marks cell-index payloads** (r2 vortex+codebase,
   verified `compiler.cpp:2368–2372`/`:2801–2805`/`:3889–3893`) — **PARTIALLY LANDED**:
   `payloadMayBeCellRef` (`compiler.cpp`) now computes the bitmask per payload kind
