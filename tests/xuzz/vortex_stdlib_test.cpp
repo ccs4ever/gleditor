@@ -436,29 +436,34 @@ TEST(VortexStdLibTest, SpatialSymbolResolutionAndInvocation) {
 }
 
 TEST(VortexStdLibTest, BoolNotFlipsStrictlyAcrossPayloads) {
-  // The checked-in assets/vortex-stdlib image predates this export; the
-  // C++ bootstrap is the surface under test until the image regenerates.
+  // The export must resolve identically through the checked-in stdlib
+  // image (the shipping path) and the C++ bootstrap (the stage-0
+  // fallback) — run the payload battery under both policies.
   struct PolicyGuard {
     ~PolicyGuard() { resetStdlibPolicyForTesting(); }
   } guard;
+  const auto check = [] {
+    TestHarness h;
+    EXPECT_TRUE(h.stdlib.has("std:logic/bool_not"));
+
+    auto t = h.stdlib.call("std:logic/bool_not", {std::int64_t{1}});
+    ASSERT_EQ(t.size(), 1u);
+    EXPECT_EQ(t[0], CellValue(false));
+
+    auto f = h.stdlib.call("std:logic/bool_not", {CellValue{false}});
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0], CellValue(true));
+
+    // Outside {0,1} the op refuses with an empty result — a string that
+    // toInt64 would coerce to 0 must not silently become `true`.
+    EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::int64_t{2}}).empty());
+    EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::string{"x"}}).empty());
+  };
+
   resetStdlibPolicyForTesting();
+  check();
   setStdlibSource(StdlibMode::Cpp);
-
-  TestHarness h;
-  EXPECT_TRUE(h.stdlib.has("std:logic/bool_not"));
-
-  auto t = h.stdlib.call("std:logic/bool_not", {std::int64_t{1}});
-  ASSERT_EQ(t.size(), 1u);
-  EXPECT_EQ(t[0], CellValue(false));
-
-  auto f = h.stdlib.call("std:logic/bool_not", {CellValue{false}});
-  ASSERT_EQ(f.size(), 1u);
-  EXPECT_EQ(f[0], CellValue(true));
-
-  // Outside {0,1} the op refuses with an empty result — a string that
-  // toInt64 would coerce to 0 must not silently become `true`.
-  EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::int64_t{2}}).empty());
-  EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::string{"x"}}).empty());
+  check();
 }
 
 TEST(VortexStdLibTest, StringModuleOperations) {

@@ -1542,11 +1542,11 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `TypeMismatch` on non-Bool), and lowered by `compiler.cpp` to a `#BOOL_NOT` `hostCall` —
   the same op the stdlib export services, so every surface shares one implementation.
   Prefix `!` stays generation/unwrap (NOT free); `!`-cut remains descoped. Tests:
-  `VortexStdLibTest.BoolNotFlipsStrictlyAcrossPayloads` (Cpp-mode — the checked-in
-  `assets/vortex-stdlib` image predates the export and must be regenerated via
-  `VORTEX_STDLIB_OUT=assets/vortex-stdlib make stdlib-image` (the default
-  `VORTEX_STDLIB_OUT` is `build/vortex-stdlib-image`, not the checked-in asset)
-  before `std:logic/bool_not` resolves under `ImageThenCpp`),
+  `VortexStdLibTest.BoolNotFlipsStrictlyAcrossPayloads` (runs under both the
+  checked-in image and the C++ bootstrap — the image was regenerated via
+  `VORTEX_STDLIB_OUT=<empty-dir> make stdlib-image` then swapped into
+  `assets/vortex-stdlib`; note `--out` requires an empty/nonexistent dir, so the
+  checked-in asset cannot be regenerated in place),
   `VAgentCompilerTest.BoolNotExecutesThroughTheVm`,
   `VagentCheckerTest.BoolNotTypesBoolToBool`.
 - **`stage_*` defs in `compiler.vagent` are dead code** — the walk hardcodes the table;
