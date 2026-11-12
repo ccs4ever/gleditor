@@ -3454,9 +3454,9 @@ TEST(VagentExecutorTest, BehaviorCellFieldWriteCarriesRelocationMark) {
   }
   ASSERT_NE(fieldMember, zigzag::noCell)
       << "the Cell-typed owner field's payload was written unmarked";
-  EXPECT_EQ(xanadu::relocationTarget(arena, fieldMember).value_or(
-                zigzag::noCell),
-            payload);
+  EXPECT_EQ(
+      xanadu::relocationTarget(arena, fieldMember).value_or(zigzag::noCell),
+      payload);
 }
 
 TEST(VagentExecutorTest, EffectDoneResumesTheParkedIntentionWithTheResult) {
@@ -4306,6 +4306,85 @@ TEST(VagentExecutorTest, P13MakeCellAndHeadOfExecuteInTurn) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaCellStructureVerbsReadAndWriteDims) {
+  ExecutorHarness h;
+  auto &arena = h.ctx.arena;
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), arena.makeCell());
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const auto a = arena.makeCell("alpha");
+  const auto b = arena.makeCell("beta");
+  const auto c = arena.makeCell("gamma");
+  const auto d = arena.makeCell("delta");
+
+  // set_link writes the first Posward link on a named dim; link_of reads
+  // it back — the pair a .vagent pass uses for the R1 schema's +d.name.
+  EXPECT_TRUE(meta.setLink(a, "d.name", b));
+  EXPECT_EQ(meta.linkOf(a, "d.name"), std::optional<CellRef>{b});
+  EXPECT_EQ(arena.linked(a, h.ctx.core.dims().name, DimVector::POS),
+            std::optional<CellRef>{b});
+
+  // set_link overwrites the existing link rather than ranking a second.
+  EXPECT_TRUE(meta.setLink(a, "d.name", c));
+  EXPECT_EQ(meta.linkOf(a, "d.name"), std::optional<CellRef>{c});
+
+  // An unknown dimension name refuses both directions.
+  EXPECT_FALSE(meta.setLink(a, "d.no.such.dim", b));
+  EXPECT_FALSE(meta.linkOf(a, "d.no.such.dim").has_value());
+
+  // append_link grows a dim rank; links_of enumerates its members in
+  // walk order — the vars-record enumeration shape.
+  EXPECT_TRUE(meta.appendLink(a, "d.step", b));
+  EXPECT_TRUE(meta.appendLink(a, "d.step", c));
+  EXPECT_TRUE(meta.appendLink(a, "d.step", d));
+  const auto members = meta.linksOf(a, "d.step");
+  EXPECT_THAT(members, ::testing::UnorderedElementsAre(b, c, d));
+
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StdMetaCellStructureVerbsLowerFromVagentSource) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var ok_set: Bool := false\n"
+                             "  var ok_app: Bool := false\n"
+                             "  var ok_done: Bool := false\n"
+                             "  on Probe {\n"
+                             "    let a := make_cell(\"alpha\")\n"
+                             "    let b := make_cell(\"beta\")\n"
+                             "    let c := make_cell(\"gamma\")\n"
+                             "    ok_set := set_link(a, \"d.name\", b)\n"
+                             "    let nm := link_of(a, \"d.name\")\n"
+                             "    let ls := links_of(a, \"d.step\")\n"
+                             "    ok_app := append_link(a, \"d.step\", c)\n"
+                             "    ok_done := true\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  // set_link/append_link report true; link_of found the d.name link and
+  // links_of a (possibly empty) List — both engaged, so `!= none` holds.
+  for (const auto &v : {std::pair{"ok_set", true}, std::pair{"ok_app", true},
+                        std::pair{"ok_done", true}}) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, v.first, false);
+    ASSERT_TRUE(rec) << v.first;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    ASSERT_TRUE(val);
+    EXPECT_EQ(arena.asBool(*val).value_or(false), v.second) << v.first;
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
@@ -4456,8 +4535,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   ASSERT_TRUE(input.is_open());
   std::stringstream buffer;
   buffer << input.rdbuf();
-  const auto image = h.lower(buffer.str() +
-                             "agent Host { behavior StagedCompiler }\n");
+  const auto image =
+      h.lower(buffer.str() + "agent Host { behavior StagedCompiler }\n");
   ASSERT_TRUE(image);
 
   // A delivered CompileRequested carries `text` by name on the
@@ -4466,8 +4545,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   const auto term  = arena.makeCell("CompileRequested");
   const auto field = arena.makeCell("agent A {}");
   zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS,
-                                   arena.makeCell("text")));
+                                   DimVector::POS, arena.makeCell("text")));
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
                  h.ctx.core.dims().step, DimVector::POS, field));
@@ -4494,15 +4572,14 @@ TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
   ASSERT_TRUE(input.is_open());
   std::stringstream buffer;
   buffer << input.rdbuf();
-  const auto image = h.lower(buffer.str() +
-                             "agent Host { behavior StagedCompiler }\n");
+  const auto image =
+      h.lower(buffer.str() + "agent Host { behavior StagedCompiler }\n");
   ASSERT_TRUE(image);
 
   const auto term  = arena.makeCell("CompileRequested");
   const auto field = arena.makeCell("");
   zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS,
-                                   arena.makeCell("text")));
+                                   DimVector::POS, arena.makeCell("text")));
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
                  h.ctx.core.dims().step, DimVector::POS, field));

@@ -204,7 +204,7 @@ struct Lowerer {
     const FragmentKey key{decl.loc, ordinal++};
     fragments.emplace(
         key, FragmentRecord{.body   = CodeBody{std::string{label}, effective,
-                                               cloneExpr(body)},
+                                             cloneExpr(body)},
                             .closed = true});
     infos.emplace(key, FragmentInfo{.result      = std::move(result),
                                     .pure        = false,
@@ -365,6 +365,10 @@ struct Lowerer {
         "values_of",
         "set_values",
         "set_var",
+        "link_of",
+        "links_of",
+        "set_link",
+        "append_link",
     };
     return kVerbs.contains(name);
   }

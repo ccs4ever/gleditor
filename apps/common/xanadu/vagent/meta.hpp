@@ -669,6 +669,20 @@ public:
   bool setValues(CellRef cell, CellRef val);
   bool setVar(CellRef owner, std::string_view key, CellRef val);
 
+  /// Generic dim-structure I/O — the verbs a `.vagent` pass needs to
+  /// author/read cell graphs the dedicated grab/step/values accessors do
+  /// not name (the R1 AST schema's `+d.name` text, its `+d.vars` records,
+  /// and rank appends). `dim` is a dimension name resolved through
+  /// dimNamed (`"d.name"`, `"d.grab"`, `"d.vars"`, …); an unknown name
+  /// refuses. `linksOf` walks the dim's rank ring and excludes @p cell
+  /// itself — the vars-record enumeration shape.
+  [[nodiscard]] std::optional<CellRef> linkOf(CellRef cell,
+                                              std::string_view dim) const;
+  [[nodiscard]] std::vector<CellRef> linksOf(CellRef cell,
+                                             std::string_view dim) const;
+  bool setLink(CellRef cell, std::string_view dim, CellRef val);
+  bool appendLink(CellRef cell, std::string_view dim, CellRef val);
+
   /// Append @p head on the agent's `d.code` rank; refuses a second
   ///  head carrying an existing `d.name` label.
   [[nodiscard]] MetaMutation registerHead(CellRef head) const;

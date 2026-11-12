@@ -1260,7 +1260,7 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
     const auto ref  = [&](std::string_view name, CellRef cell) {
       if (const auto rec = varsRecord(pend, name, /*mint=*/true))
         zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
-                                         refCell(arena, core_, cell)));
+                                          refCell(arena, core_, cell)));
     };
     ref("beliefClause", m.clause);
     ref("grab", factClause);
@@ -2091,7 +2091,7 @@ MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
   // clauses share one formal list.
   const auto canonical = clauseFormals(*host);
   const auto matchSig  = [&](CellRef head, std::string_view role,
-                             bool testArm) -> MetaMutation {
+                            bool testArm) -> MetaMutation {
     const auto sig = signatureOf(head);
     if (!sig.descriptor)
       return std::unexpected(std::format(
@@ -2099,13 +2099,13 @@ MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
     if (!testArm && sig.resultType != "()")
       return std::unexpected(
           std::format("graft_plan: {} must be Code<()>-shaped (result '{}')",
-                      role, sig.resultType));
+                       role, sig.resultType));
     if (!canonical.descriptor) return {};
     if (sig.params != canonical.params ||
         (testArm && sig.resultType != canonical.resultType))
       return std::unexpected(std::format(
           "graft_plan: {} signature does not match the goal's clause "
-          "formals",
+           "formals",
           role));
     return {};
   };
@@ -3053,6 +3053,37 @@ bool MetaRuntime::setVar(CellRef owner, std::string_view key, CellRef val) {
   return arena().link(*rec, core_.dims().values, Posward, val).has_value();
 }
 
+std::optional<CellRef> MetaRuntime::linkOf(CellRef cell,
+                                           std::string_view dim) const {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell)) return std::nullopt;
+  return arena().linked(cell, *d, Posward);
+}
+
+std::vector<CellRef> MetaRuntime::linksOf(CellRef cell,
+                                          std::string_view dim) const {
+  std::vector<CellRef> out;
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell)) return out;
+  for (const auto member : zigzag::rankAfter(arena(), cell, *d))
+    out.push_back(member);
+  return out;
+}
+
+bool MetaRuntime::setLink(CellRef cell, std::string_view dim, CellRef val) {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell) || !arena().contains(val)) return false;
+  return arena().link(cell, *d, Posward, val).has_value();
+}
+
+bool MetaRuntime::appendLink(CellRef cell, std::string_view dim, CellRef val) {
+  const auto d = dimNamed(dim);
+  if (!d || !arena().contains(cell) || !arena().contains(val)) return false;
+  return arena()
+      .link(zigzag::rankTail(arena(), cell, *d), *d, Posward, val)
+      .has_value();
+}
+
 std::expected<std::vector<CellRef>, std::string>
 MetaRuntime::collectCoveredOps(CellRef head) const {
   auto &arena      = core_.arena();
@@ -3456,9 +3487,9 @@ std::size_t MetaRuntime::drainPendingRegisters() {
     const auto fail  = [&](std::string_view reason) {
       if (const auto rec =
               varsRecord(binds_.agentCell, std::format("fault:{}", label),
-                         /*mint=*/true)) {
+                          /*mint=*/true)) {
         zigzag::expectWritten(arena().link(*rec, core_.dims().values, Posward,
-                                           arena().makeCell(reason)));
+                                            arena().makeCell(reason)));
       }
     };
 

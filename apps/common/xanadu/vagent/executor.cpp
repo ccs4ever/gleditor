@@ -373,7 +373,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     const auto position = std::ranges::to<std::vector>(
                               zigzag::rankAfter(arena, agent, dims.outbox))
                               .size();
-    const auto entry    = arena.makeCell();
+    const auto entry = arena.makeCell();
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, agent, dims.outbox), dims.outbox,
                    DimVector::POS, entry));
@@ -1216,6 +1216,31 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (metaArgs.size() < 3) return false;
         bool ok = meta.setVar(asCell(metaArgs[0]), asStr(metaArgs[1]),
                               asCell(metaArgs[2]));
+        resVal  = CellValue{ok};
+      } else if (metaVerb == "link_of") {
+        if (metaArgs.size() < 2) return false;
+        auto l = meta.linkOf(asCell(metaArgs[0]), asStr(metaArgs[1]));
+        resVal = CellValue{l ? static_cast<std::int64_t>(*l) : std::int64_t{0}};
+      } else if (metaVerb == "links_of") {
+        if (metaArgs.size() < 2) return false;
+        CellRef outHead = arena.makeCell("List");
+        for (CellRef c :
+             meta.linksOf(asCell(metaArgs[0]), asStr(metaArgs[1]))) {
+          zigzag::expectWritten(
+              arena.link(zigzag::rankTail(arena, outHead, core.dims().step),
+                         core.dims().step, DimVector::POS,
+                         arena.makeScalarCell(static_cast<std::int64_t>(c))));
+        }
+        resVal = CellValue{static_cast<std::int64_t>(outHead)};
+      } else if (metaVerb == "set_link") {
+        if (metaArgs.size() < 3) return false;
+        bool ok = meta.setLink(asCell(metaArgs[0]), asStr(metaArgs[1]),
+                               asCell(metaArgs[2]));
+        resVal  = CellValue{ok};
+      } else if (metaVerb == "append_link") {
+        if (metaArgs.size() < 3) return false;
+        bool ok = meta.appendLink(asCell(metaArgs[0]), asStr(metaArgs[1]),
+                                  asCell(metaArgs[2]));
         resVal  = CellValue{ok};
       } else {
         return false;
@@ -3272,8 +3297,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
     };
 
-    const auto spine   = zigzag::rankAfter(arena, planCell, core.dims().step) |
-                         std::ranges::to<std::vector>();
+    const auto spine = zigzag::rankAfter(arena, planCell, core.dims().step) |
+                       std::ranges::to<std::vector>();
     const auto stepIdx = static_cast<std::size_t>(
         meta.intentionField(intention, "step").value_or(0));
     bool ok = true;

@@ -152,7 +152,8 @@ bool isStdMetaReservedName(std::string_view name) {
          name == "boot_linker" || name == "join_batch" ||
          name == "build_fragment" || name == "compile_fragment" ||
          name == "grab_of" || name == "step_of" || name == "values_of" ||
-         name == "set_values" || name == "set_var";
+         name == "set_values" || name == "set_var" || name == "link_of" ||
+         name == "links_of" || name == "set_link" || name == "append_link";
 }
 
 bool directWaitPosition(const Expr &expression) {
@@ -1262,6 +1263,13 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "set_values")
       return builtin({named("Cell"), named("Cell")}, named("Bool"), false);
     if (name == "set_var")
+      return builtin({named("Cell"), named("Str"), named("Cell")},
+                     named("Bool"), false);
+    if (name == "link_of")
+      return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
+    if (name == "links_of")
+      return builtin({named("Cell"), named("Str")}, list(named("Cell")));
+    if (name == "set_link" || name == "append_link")
       return builtin({named("Cell"), named("Str"), named("Cell")},
                      named("Bool"), false);
     // §6.1's mutation half (phase 4): the graft verbs, their durable
@@ -3460,7 +3468,7 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
     for (const auto &name : decl.names) {
       const auto *capacity = global(name);
       const bool builtin   = name == "Clock" || name == "Schedules" ||
-                             name == "Logging" || name == "Accepts";
+                           name == "Logging" || name == "Accepts";
       require(builtin || (capacity && capacity->kind == DeclKind::Capacity),
               DiagnosticCode::UnknownName,
               "unknown used capacity '" + name + "'", decl.loc);

@@ -1726,27 +1726,27 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   compiler scalar→`Scalar::Opt`/`resultTypes_→Opt<Int>` **and** VM ops emit `noneCell` not fail; or
   (b) ops fail-on-bad-input → checker `Int` not `Opt<Int>` (the `let b: Opt<Int>` assignment still
   works via `Int`→`Opt` promotion). Picking either unilaterally would break the other two layers.
-- **Phase-5.1 parity oracle is not viable as specified** (r2 architect, verified): (a) no `.vagent`
-  surface can author or fully read the R1 AST schema — `std:meta` exposes
-  `grab_of`/`step_of`/`values_of`/`set_values`/`set_var` only; there is no generic dim-link verb, no
-  `+d.name` accessor, no rank-append (`meta.cpp:3019–3050`, `cell_path.cpp:131–141` literals-only);
-  (b) the C++ marshal is lossy — **RESOLVED at the kind level**: `kR1AstKinds` now carries every tag
-  `marshalAstToR1`/`marshalDeclToR1` emit (was 42, missing ~29 expr tags), `marshalDeclToR1` gives
-  each of the 19 `DeclKind`s a distinct `decl.*` tag with `unmarshalR1ToDecl` recognizing all of
-  them (was collapsing 13 into `"decl.event"`), and `marshalAstToR1` is now **total** — the five
-  formerly-refused `ExprKind`s (`Duration`→`lit.duration`, `Range`→`range`, `Index`→`index`,
-  `ForBelieves`→`for.believes`, `FindAll`→`findall`) marshal and unmarshal; verified by
-  `VAgentR1AstTest.DeclKindsRoundTripLosslessly` and `NewlyCoveredKindsRoundTrip`. The `Expr`
-  optional fields are now marshaled too — `guard`/`recovery`/`scope`/`recipients`/`deadline` ride
-  vars records and `binding`/`names` round-trip (`VAgentR1AstTest.ExprOptionalFieldsRoundTrip`). The
-  `Decl` payloads are likewise field-faithful — `names`/`target`/`goalKind`/`planBindings`
-  (engaged-vs-absent preserved for `plan G()`)/`binding`/`priority`/`native`/`effect`/`preempts`/
-  `guard`/`initializer`/`trigger`/`deadline` ride vars records and `contracts`/`goalClauses` marshal
-  as tagged child cells (`VAgentR1AstTest.DeclFieldsRoundTrip`); only `SourceLocation` column/offset
-  remain unmarshal. **Still open**: (a) the `.vagent` cell-structure I/O surface (new
-  `std:meta`/`std:zigzag` verbs, or an explicit record/term-encoding exchange decision) remains an
-  owner decision to name in the milestone-tagged residuals — the C++ marshal is now
-  kind-and-field-faithful, so (b) is resolved pending that surface.
+- **Phase-5.1 parity oracle prerequisites — both resolved.** (b) the C++ marshal is
+  kind-and-field-faithful — `kR1AstKinds` carries every emitted tag, all 19 `DeclKind`s have
+  distinct `decl.*` tags, `marshalAstToR1` is total over all 71 `ExprKind`s, and `Expr`+`Decl`
+  optional fields/`contracts`/`goalClauses`/`SourceLocation` line+col round-trip
+  (`VAgentR1AstTest.*`; only `offset` remains unmarshal, consistent across both). (a) the `.vagent`
+  cell-structure I/O surface — **owner decision: extend `std:meta` verbs** — is now implemented:
+  four generic dim-structure verbs `link_of(cell,dim)`/`links_of(cell,dim)`/
+  `set_link(cell,dim,val)`/`append_link(cell,dim,val)` resolve a dimension name through `dimNamed`
+  and read/write first-links, walk dim ranks, and rank-append
+  (`MetaRuntime::linkOf/linksOf/setLink/appendLink`, `executor.cpp` `meta:` dispatch, `checker.cpp`
+  signatures + reserved names, `decls.cpp` `kVerbs`, `checker.vagent` `is_impure_call`). Together
+  with the existing `make_cell`/`value_of`/`label_of`/`set_var`/
+  `var_of`/`dim_named`/`grab_of`/`step_of`/`values_of`/`set_values`/`clauses_of`, a `.vagent` pass
+  can author and read the full R1 schema — kind tag (cell content via `value_of`), `+d.name` text
+  (`label_of`/`link_of`+`set_link`), children (`grab_of`/`step_of` chain or `set_link`), `+d.values`
+  annotations, and `+d.vars` records (`set_var`/`var_of`, enumerated via `links_of(node,"d.vars")`).
+  Verified by `VagentExecutorTest.StdMetaCellStructureVerbsReadAndWriteDims` (method-level) and
+  `StdMetaCellStructureVerbsLowerFromVagentSource` (end-to-end lowering+dispatch). One residual:
+  `Opt`/`List`-returning verbs still only lower as bare top-level statement RHS — `?`/`??`/call-arg
+  wrappers break `hostVerbOf` hoisting (the same limitation `grab_of`/ `var_of`/`clauses_of` already
+  have), so unwrapping `link_of`'s `Opt<Cell>` inside an expression is not yet possible.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via

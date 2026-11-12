@@ -80,6 +80,8 @@ agent AstChecker {
     else if name == "compile_fragment" then true
     else if name == "set_values" then true
     else if name == "set_var" then true
+    else if name == "set_link" then true
+    else if name == "append_link" then true
     else false
   }
 
