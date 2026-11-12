@@ -3364,6 +3364,35 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
         createList(std::vector<CellValue>(items.begin() + skip, items.end()));
     return {static_cast<std::int64_t>(tail.value_or(core_.emptyListCell()))};
   }
+  if (opName == "#RANK_SLICE") {
+    // `list[start..end]` — the rank analogue of StrSlice: a 1-based
+    // inclusive interval with the same negative from-end wrap (N+1+k)
+    // and the same empty (`end == start-1`) vs out-of-bounds split.
+    // Rebuilt through createList so the slice never aliases the
+    // subject's spine, matching #RANK_TAIL's copy discipline. An
+    // out-of-bounds slice names noneCell, the same failure channel
+    // #RANK_AT uses for an out-of-range position.
+    const CellRef head =
+        args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+    const std::int64_t rawLo = args.size() > 1 ? toInt64(args[1]) : 0;
+    const std::int64_t rawHi = args.size() > 2 ? toInt64(args[2]) : 0;
+    if (head == noCell || head == core_.emptyListCell()) {
+      return {static_cast<std::int64_t>(core_.emptyListCell())};
+    }
+    const auto items      = rankElements(head);
+    const auto sz         = static_cast<std::int64_t>(items.size());
+    const std::int64_t lo = rawLo < 0 ? sz + 1 + rawLo : rawLo;
+    const std::int64_t hi = rawHi < 0 ? sz + 1 + rawHi : rawHi;
+    if (hi == lo - 1) {
+      return {static_cast<std::int64_t>(core_.emptyListCell())};
+    }
+    if (lo < 1 || hi > sz || hi < lo - 1) {
+      return {static_cast<std::int64_t>(core_.noneCell())};
+    }
+    const auto slice = createList(
+        std::vector<CellValue>(items.begin() + (lo - 1), items.begin() + hi));
+    return {static_cast<std::int64_t>(slice.value_or(core_.emptyListCell()))};
+  }
   if (opName == "#RANK_SIZE") {
     // Length probe for the same two rank shapes #RANK_AT normalizes —
     // counted on the links alone, without rendering every element.

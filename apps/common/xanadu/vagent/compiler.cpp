@@ -1865,24 +1865,33 @@ private:
       if (index.kind == ExprKind::Integer && magnitude(index) == 0)
         refuse(index, DiagnosticCode::InvalidPosition,
                "Index 0 is invalid in 1-based indexing; indices start at 1");
-      // `str[start..end]` — a two-child Range index is a slice: preflight
-      // the bounds as Int and keep the Str result; the Range node is
-      // consumed as bounds, never emitted as a value. emitIndex lowers it
-      // to StrSlice's 1-based inclusive interval. List/map slicing still
-      // refuse (no rank-slice op yet), matching the checker's rule.
+      // `coll[start..end]` — a two-child Range index is a slice: preflight
+      // the bounds as Int and keep the container's type (Str→Str,
+      // List<T>/CellList→the same List<T>); the Range node is consumed as
+      // bounds, never emitted as a value. emitIndex lowers Str to
+      // StrSlice and List to #RANK_SLICE — both the 1-based inclusive
+      // interval. Map/tuple slicing still refuse, matching the checker.
       if (index.kind == ExprKind::Range && index.children.size() == 2) {
         const auto baseType = preflight(base, false, depth + 1, pure);
-        if (baseType != Scalar::Str)
+        if (baseType != Scalar::Str && baseType != Scalar::List &&
+            baseType != Scalar::CellList)
           refuse(index, DiagnosticCode::TypeMismatch,
-                 "range indexing (slicing) supports strings only");
+                 "range indexing (slicing) supports Str and List only");
         for (const auto &bound : index.children) {
           const auto bt = preflight(*bound, false, depth + 1, pure);
           if (bt != Scalar::Int && bt != Scalar::Bottom)
             refuse(*bound, DiagnosticCode::TypeMismatch,
                    "slice bounds must be Int");
         }
-        resultTypes_[&expression] = Type{"Str", {}};
-        type                      = Scalar::Str;
+        // A slice keeps the container's rich type: Str stays Str and a
+        // List<T>/CellList keeps its element domain on resultTypes_.
+        if (baseType == Scalar::Str) {
+          resultTypes_[&expression] = Type{"Str", {}};
+        } else if (const auto bit = resultTypes_.find(&base);
+                   bit != resultTypes_.end()) {
+          resultTypes_[&expression] = bit->second;
+        }
+        type = baseType;
         break;
       }
       const auto baseType  = preflight(base, false, depth + 1, pure);
@@ -4278,6 +4287,22 @@ private:
       const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, idxCell, idxCell,
                                 output, continuation);
       return emit(base, strCell, emit(index, idxCell, op));
+    }
+    // `list[start..end]` — a two-child Range index is a slice over the
+    // rank: no scalar opcode walks a subrange, so it lowers to the
+    // #RANK_SLICE host op (the same 1-based inclusive interval StrSlice
+    // uses; the op owns negative wrap and the empty/out-of-bounds split).
+    // Map/Tuple never reach here — the checker and preflight refuse
+    // their Range index before emission.
+    if (index.kind == ExprKind::Range && index.children.size() == 2) {
+      const auto listCell = temporary();
+      const auto loCell   = temporary();
+      const auto hiCell   = temporary();
+      const auto op       = hostCall("#RANK_SLICE", {listCell, loCell, hiCell},
+                                     output, continuation);
+      return emit(base, listCell,
+                  emit(*index.children[0], loCell,
+                       emit(*index.children[1], hiCell, op)));
     }
     // List / CellList positional access — no scalar opcode walks a rank
     // to a position; emit the host-call form the runtime's rank-index

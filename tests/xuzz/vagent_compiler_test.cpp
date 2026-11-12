@@ -511,7 +511,7 @@ TEST(VAgentCompilerTest, ForIteratesAnInclusiveIntRange) {
 
 // `str[start..end]` / `str[start to end]` lowers to StrSlice's 1-based
 // inclusive interval — the same op single-char `s[k]` uses as [k,k].
-// List/map slicing still refuse (no rank-slice op), matching the checker.
+// Map/tuple slicing still refuse (no rank-slice semantics for them).
 TEST(VAgentCompilerTest, StringSliceLowersToInclusiveStrSlice) {
   ScalarHarness h;
   auto slice = h.compile(R"("hello"[2..4])");
@@ -532,14 +532,36 @@ TEST(VAgentCompilerTest, StringSliceLowersToInclusiveStrSlice) {
   h.run(*empty);
   EXPECT_EQ(h.core.render(empty->result), CellValue(std::string{}));
 
-  // Bounds are expressions evaluated once; a non-Str base refuses.
+  // Bounds are expressions evaluated once; a non-Str/non-List base refuses.
   auto dyn = h.compile(R"({ let lo := 2; "hello"[lo..4] })");
   ASSERT_TRUE(dyn.has_value()) << (dyn ? "" : dyn.error().detail);
   h.run(*dyn);
   EXPECT_EQ(h.core.render(dyn->result), CellValue(std::string("ell")));
 
-  auto listSlice = h.compile("[1, 2, 3][1..2]");
-  ASSERT_FALSE(listSlice);
+  auto mapSlice = h.compile(R"(Map { "a": 1 }[1..2])");
+  ASSERT_FALSE(mapSlice);
+}
+
+// `list[start..end]` lowers to the #RANK_SLICE host op — the rank analogue
+// of StrSlice's 1-based inclusive interval — so like `list[i]` it needs
+// HostHarness's WorkerContext stdlib handler. Slice then index to observe
+// the elements; the slice itself is a rank head ref, not a scalar.
+TEST(VAgentCompilerTest, ListSliceLowersToRankSlice) {
+  HostHarness h;
+  auto sum = h.compile("{ let s := [10, 20, 30, 40][2..3]; s[1] + s[2] }");
+  ASSERT_TRUE(sum.has_value()) << (sum ? "" : sum.error().detail);
+  h.run(*sum);
+  EXPECT_EQ(h.ctx.core.render(sum->result), CellValue(std::int64_t{50}));
+
+  // `to` spells the same bounds; negative indices wrap from the end.
+  auto neg = h.compile("{ let s := [10, 20, 30, 40][-2..-1]; s[1] + s[2] }");
+  ASSERT_TRUE(neg.has_value()) << (neg ? "" : neg.error().detail);
+  h.run(*neg);
+  EXPECT_EQ(h.ctx.core.render(neg->result), CellValue(std::int64_t{70}));
+
+  // Map/tuple Range indexing still refuses before minting.
+  EXPECT_FALSE(h.compile(R"(Map { "a": 1 }[1..2])"));
+  EXPECT_FALSE(h.compile("(1, 2)[1..2]"));
 }
 
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {

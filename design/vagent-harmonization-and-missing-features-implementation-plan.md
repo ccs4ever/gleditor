@@ -738,8 +738,8 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
    - **PARTIAL**: slice `coll[start..end]` — `TokenKind::DotDot` exists and the parser emits
      `ExprKind::Index` whose index child is `ExprKind::Range` (no dedicated `Slice` node). **`Str`
      slicing LANDED** (checker Index infer → `Str`, preflight bounds→`Int`, `emitIndex`→`StrSlice`;
-     see Track 4C); `[T]` list slicing still refuses pending a rank-slice op — the `[T]`→`[T]`
-     slice-typing rule is the residual.
+     see Track 4C); **`Str` and `[T]`/`CellList` slicing LANDED** (`StrSlice` for strings,
+     `#RANK_SLICE` for ranks) — map/tuple slicing is the residual.
 1. **RESIDUAL — guard/arm context consistency**: state the guard-expression production per
    declaration kind — `headerExpression()` (record literals disabled) for single-arm `plan… where`
    and `on Event where` guards (`parser.cpp:488–491, 662–664`), `expression()` for multi-arm
@@ -1254,24 +1254,30 @@ the successor emitter).
    leaves the still-open Range-as-value question (materialize vs `#RANGE_*` host op) untouched for
    standalone `a..b` expressions, which still refuse. **`str[start..end]`/`str[start to end]`
    slicing LANDED** — a two-child `Range` index is a slice, not a scalar position: the checker
-   (`checker.cpp` Index infer) returns `Str` for a `Str` base and refuses list/map slicing, the
-   compiler `preflight` preflights the two bounds as `Int` (the `Range` node is consumed as bounds,
-   never emitted as a value), and `emitIndex` lowers it to `StrSlice(str, lo, hi)` — the same
-   1-based inclusive interval single-char `s[k]` uses as `[k,k]`, so negative wrap and the
-   `end == start-1` empty / `end < start-1` fail edges come free. Pinned by
-   `VAgentCompilerTest.StringSliceLowersToInclusiveStrSlice` (`"hello"[2..4]`→"ell",
-   `[1 to 2]`→"he", `[3..2]`→"", dynamic bound, `[1,2,3][1..2]` refuses). List slicing still refuses
-   pending a rank-slice op. **`ForBelieves` is substrate-blocked, not an `emitValue` increment** —
-   audited: `Term`/`Believes`/`FindAll` marshal to goal cells only inside `decls.cpp`'s
-   declaration/turn path (`marshalTermExpr`, `#FIND`/`#SET` hops, `holdsBeliefs`), and solution
-   enumeration runs through the `#GOAL_*` backtracking engine + `zigzag::Vlog`/`mesh_evaluator`'s
-   Prolog path — none of which exposes a solve→solutions-list result an expression emitter can
-   iterate. Lowering `for believes T do B` needs a new expression-context query driver (term→goal
-   lowering + per-solution variable capture into `localCells_`), i.e. the belief/term substrate
-   itself — Phase-5-scale, correctly deferred. With `While`/`For`(list,map,range) landed, Track 4C's
-   scalar-expression lowering scope is otherwise complete; the residual `default:` refusals are
-   agent/action/belief forms (`Emit`, `Tell`, `Spawn`, `AwaitTerm`, …) that belong to later phases,
-   not this track.
+   (`checker.cpp` Index infer) returns `Str` for a `Str` base and the same `List<T>` for a
+   `List`/`CellList` base (map/tuple still refuse), the compiler `preflight` preflights the two
+   bounds as `Int` (the `Range` node is consumed as bounds, never emitted as a value), and
+   `emitIndex` lowers Str to `StrSlice(str, lo, hi)` — the same 1-based inclusive interval
+   single-char `s[k]` uses as `[k,k]`, so negative wrap and the `end == start-1` empty /
+   `end < start-1` fail edges come free. **List/CellList slicing LANDED** through a new
+   `#RANK_SLICE` host op (`vortex_stdlib.cpp`, beside `#RANK_AT`/`#RANK_TAIL`): `rankElements`→
+   vector, StrSlice's bound math (1-based, `N+1+k` negative wrap, `end==start-1`→empty,
+   `end<start-1`/OOB→`noneCell` — the same failure channel `#RANK_AT` uses), rebuilt via
+   `createList` so the slice never aliases the subject's spine. `emitIndex` lowers it to
+   `hostCall("#RANK_SLICE")` like `list[i]`→`#RANK_AT`. Pinned by
+   `StringSliceLowersToInclusiveStrSlice` (`"hello"[2..4]`→"ell", `[1 to 2]`→"he", `[3..2]`→"",
+   dynamic bound, Map refuses) and `ListSliceLowersToRankSlice` (`[10,20,30,40][2..3]`→s[1]+s[2]=50,
+   `[-2..-1]`→70, Tuple refuses). Map/tuple slicing still refuses. **`ForBelieves` is
+   substrate-blocked, not an `emitValue` increment** — audited: `Term`/`Believes`/`FindAll` marshal
+   to goal cells only inside `decls.cpp`'s declaration/turn path (`marshalTermExpr`, `#FIND`/`#SET`
+   hops, `holdsBeliefs`), and solution enumeration runs through the `#GOAL_*` backtracking engine +
+   `zigzag::Vlog`/`mesh_evaluator`'s Prolog path — none of which exposes a solve→solutions-list
+   result an expression emitter can iterate. Lowering `for believes T do B` needs a new
+   expression-context query driver (term→goal lowering + per-solution variable capture into
+   `localCells_`), i.e. the belief/term substrate itself — Phase-5-scale, correctly deferred. With
+   `While`/`For`(list,map,range) landed, Track 4C's scalar-expression lowering scope is otherwise
+   complete; the residual `default:` refusals are agent/action/belief forms (`Emit`, `Tell`,
+   `Spawn`, `AwaitTerm`, …) that belong to later phases, not this track.
 
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already 1-based
    and lowering is identity: `emitIndex` passes the index verbatim into the `#MAP_GET`/`#RANK_AT`
