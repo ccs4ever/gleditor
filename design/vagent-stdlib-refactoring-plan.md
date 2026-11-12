@@ -90,19 +90,20 @@ and the harmonization docs, not assumed.
   inside a `def` body re-emits `#MAP_CREATE` + N×`#MAP_SET` + AVL cell churn per call**
   (`compiler.cpp:4393–4425` → `vortex_stdlib.cpp:4320–4470`) — strictly worse than `match` for
   constant dispatch; hoist to an agent `var` or use `match`. **Zero uses in stdlib.**
-- **`?` is the goal-directed scan operator** (`subject ? scan_expr`), retained as P33 Form B
-  alongside `scan subject with { ... }` Form A (the only `scan` keyword form; both lower to
-  `Binary "?"`, `parser.cpp:1550–1561`). Precedence level 2, non-associative — above the
-  assignment-level ops (`:=`/`<-`, level 1), below every other binary op
-  (`agent-language.md:1387–1401`). Operands: checker-admitted
+- **`?` is the goal-directed scan operator** (`s ? scan_expr`), retained as P33 Form B alongside
+  `scan s with { ... }` Form A (the only `scan` keyword form; both lower to `Binary "?"`,
+  `parser.cpp:1550–1561`). Precedence level 2, non-associative — above the assignment-level ops
+  (`:=`/`<-`, level 1), below every other binary op (`agent-language.md:1387–1401`). The `?` rule
+  itself constrains only the *left* operand to `Str` and returns the right's type
+  (`checker.cpp:2441–2444`) — the RHS is any expression, which is what makes `s ? is_x()`
+  (member-call RHS) legal. Scan *builtins* admitted behind `import std:goal`:
   `tab move tab_end find match upto many any bal subject pos` (`checker.cpp:1114–1123`); the
   compiler lowers only `tab move match many upto any find pos subject` — nine names
   (`compiler.cpp:313–315,4230–4285`) — **`bal`/`tab_end` are phantom** (admitted, no lowering,
   cannot compile). `subject`/`pos`/`scan` are additionally real `std:goal` exports
-  (`vortex_stdlib.cpp:5633–5687`); the rest are compiler builtins behind the `import std:goal (…)`
-  capability gate. Postfix-`?` vs infix-`?` disambiguation: a postfix `?` is soft unwrap only when
-  the next token cannot start an operand — `opt? - 1`, `opt? (e)`, `opt? !e`, `a?[1]` parse as
-  *scans*; unwrap-then-index needs `(opt?)[1]` (`agent-language.md:1752–1757`).
+  (`vortex_stdlib.cpp:5633–5687`). Postfix-`?` vs infix-`?` disambiguation: a postfix `?` is soft
+  unwrap only when the next token cannot start an operand — `opt? - 1`, `opt? (e)`, `opt? !e`,
+  `a?[1]` parse as *scans*; unwrap-then-index needs `(opt?)[1]` (`agent-language.md:1752–1757`).
 - **Goal/BDI decls — placement & lowering matrix** (verified `parser.cpp:839,853–856,896`,
   `decls.cpp:1466–1467,1700–1770,1851–1904,2056–2057,234–249`):
   - `predicate`/`question`/`event`/`record` are **top-level-only** facts/decls (no body).
@@ -164,35 +165,44 @@ vocabulary must record.
 
 ### Plan — scan-fragment idiom (owner ruling)
 
-**Scan builtins never take a subject.** `ScanPush` — emitted only by `subject ? expr` /
-`scan subject with {…}` (`compiler.cpp:3025–3052`, `parser.cpp:1550–1561`) — is the *only* binder;
+**Scan builtins never take a subject.** `ScanPush`/`ScanPop` — the only *opcode* frame binder,
+emitted by `s ? expr` / `scan s with {…}` (`compiler.cpp:3025–3052`, `parser.cpp:1550–1561`; the
+woven `std:goal` `scan` routine pushes an equivalent frame via `New`/`Link`/`Value`,
+`vortex_stdlib.cpp:5592–5613`) — is the binder;
 `any`/`match`/`many`/`upto`/`find`/`tab`/`move`/`pos`/`subject` all read the ambient `d.scan` rank
 tail on `home` (`vortex_vm.cpp:1227–1610`). So the dedup target is the **charset data**, not a
 helper shape:
 
-1. **`is_*` → ambient scan goals, no subject param.** `def is_digit() { any(DIGITS) }` — a
-   goal-native def whose body is the scan fragment. Callers attach the subject themselves:
-   `c ? is_digit()` or inside `scan c with { is_digit() & … }`. Bare `is_digit()` outside an open
-   frame fails closed (`rankTail(home, d.scan) == home` → no subject → fail,
-   `vortex_vm.cpp:1484–1494`) — accepted per owner. The old `is_x(c: Str)` signature dies: a subject
-   param would be dead weight since `any` can't see it.
+1. **`is_*` → ambient scan goals, no subject param.** `def is_digit(): Int { any(DIGITS) }` — a
+   goal-native def whose body is the scan fragment (`: Int` is required — an unannotated def
+   defaults its result to `()` and the checker refuses the `Int`-yielding `any` body,
+   `checker.cpp:3627,3664–3665`). Callers attach the subject themselves: `c ? is_digit()` or inside
+   `scan c with { is_digit() & … }`. Bare `is_digit()` outside an open frame fails closed
+   (`rankTail(home, d.scan) == home` → no subject → fail, `vortex_vm.cpp:1484–1494`) — accepted per
+   owner. The old `is_x(c: Str)` signature dies: a subject param would be dead weight since `any`
+   can't see it.
 
 1. **`in_class`/`scan_class`/`scan_*` helpers are dropped.** `in_class(c,set)` re-binds a subject
    per call — unidiomatic and pays a full scan frame (`ScanPush`+`ChoiceDepth`+`Choice`+
    `ScanPop`+`Cut`) for a 1-char test. `scan_*` (`src ? (tab(many(SET)) | "")`) is already one line
    — write it inline; `many`/`upto` take the *charset*, not a predicate, so no `is_*`-as-argument
-   form exists.
+   form exists. Called `scan_*` defs inline at their call sites and are removed; uncalled ones
+   follow the dead-code rule below (verbatim cross-file duplicates removed, unique ones
+   `// reserved`-marked — not deleted).
 
 1. **Charsets dedup as data.** Agent `var`s hold each canonical charset once where reused
    (`var DIGITS: Str := "0123456789"` — readable by member defs and usable as `any(DIGITS)`/
    `many(DIGITS)` args); literals inline where single-use. This is the only remaining dedup — the
-   nine `is_*` copies collapse to nine one-line `any(SET)` defs differing only in the set.
+   surviving `is_*` copies collapse to one-line `any(SET)` defs differing only in the set.
 
 1. **Call-site rewrite rule.** `is_x(c)` → `c ? is_x()` in goal position (`if`/`while`/`&`/`|`/
-   `not`/guards) — the `== true` caller-compensation mostly evaporates since goal position needs no
-   `Bool`. Where a `Bool` *value* is consumed: `if c ? is_x() then true else false` (§6a). A
-   `rest ? is_x()` test on position 1 also replaces the `str_slice(rest,0,1)` extraction for
-   single-char tests.
+   `not`/decl-level guards) — **delete** the `== true` compensation (goal position needs no `Bool`;
+   `c ? is_x() == true` parses `c ? (is_x() == true)` → `Int == Bool` `TypeMismatch`,
+   `checker.cpp:2429`). `?`'s right operand is greedy — `c ? g1 & g2` runs `g2` inside the frame
+   (usually intended); write `(c ? is_x()) & y` when `y` must run outside, `not (c ? is_x())` for
+   negation (`not` binds tighter than `?`, `parser.cpp:1252`). Where a `Bool` *value* is consumed:
+   `if c ? is_x() then true else false` (§6a). A `rest ? is_x()` test on position 1 also replaces
+   the `str_slice(rest,0,1)` extraction for single-char tests.
 
 1. **Fix the cross-file divergences** — bugs, not style: `is_whitespace`(lexer, no `\n`) vs
    `is_space`(parser, has `\n`) become distinct charset `var`s; the two whitespace-skip algorithms
@@ -247,12 +257,12 @@ Three concrete defects (verified):
 ### Plan — corrected per critique, then per owner ruling
 
 **Track A — scan-fragment idiom (owner ruling): goals compose under one bound subject.** Scan
-builtins take no subject argument; `subject ? goal` / `scan subject with {…}` is the only binder,
-and every scan builtin reads the ambient `d.scan` frame (`vortex_vm.cpp:1227–1610`). The
-Bool-wrapper idiom dies entirely — the dominant form needs no `Bool` at all:
+builtins take no subject argument; `s ? goal` / `scan s with {…}` is the only binder, and every scan
+builtin reads the ambient `d.scan` frame (`vortex_vm.cpp:1227–1610`). The Bool-wrapper idiom dies
+entirely — the dominant form needs no `Bool` at all:
 
 ```vagent
-// goal position — if/while/&/|/not/guards, no materialization:
+// goal position — if/while/&/|/not/decl-level guards, no materialization:
 c ? is_digit()
 scan rest with { is_ident_start() & tab(many(IDENT_PARTS)) }
 
@@ -260,12 +270,15 @@ scan rest with { is_ident_start() & tab(many(IDENT_PARTS)) }
 if c ? is_digit() then true else false
 ```
 
-`is_*` are ambient no-arg defs (`def is_digit() { any(DIGITS) }`, §3); `scan_*` wrappers are inlined
-(`src ? (tab(many(SET)) | "")`). Callers that previously relied on goal-failure semantics (`== true`
-guards) must be audited — a goal-position call now *succeeds* where the old `def:Bool` returned
-`false`; that is the *intended* fix but is a semantic change to record. Where the old def genuinely
-needed a `Bool` value (§6a boundary), keep the `if … then true else false` materialization — it is
-one line, not the three-line `let`-init wrapper.
+`is_*` are ambient no-arg defs (`def is_digit(): Int { any(DIGITS) }`, §3); `scan_*` wrappers are
+inlined (`src ? (tab(many(SET)) | "")`). In goal positions the rewrite is behaviour-identical — the
+old `let res := …; if res > 0` defs were already succeed-or-fail goals in `: Bool` clothing (they
+could never return `false`; scan failure propagated through the `let` init). The real deltas live in
+**value positions** (`let`/arg/`return`/match-scrutinee) where `c ? is_x()` yields an `Int`
+position-or-fail, never a `Bool` — those callers get the `if … then true else false` materialization
+per the §6a boundary — and in the producer-side `== false`/`!=` bugs audited under §6a/P3. Rewrite
+mechanically per §3.4's rule: delete `== true`, parenthesize `(c ? is_x())` when siblings must run
+outside the frame.
 
 **Track B — `byte_at` char-code predicates: REMOVED (was unviable).** The committed sketch could not
 compile: `byte_at` is `Opt<Int>` to the checker but `Int` to emitter preflight, so `?`-unwrap is
@@ -373,16 +386,16 @@ Two distinct "goal" targets exist and must not be conflated:
   pattern-only, no `succeeded()` builtin, and `predicate` is bodiless/ top-level-only.
   `and`/`or`/`bool_not`/`match` also yield `Bool` but don't apply to a raw scan.
 - **Goal-native `def`** — a `def` whose body *is* the goal expression
-  (`def is_digit(c:Str): Int { c ? any(S) }`, or a `; ()` unit tail) compiles today
+  (`def has_prefix(s: Str): Int { s ? match("pre") }`, or a `; ()` unit tail) compiles today
   (`compiler.cpp:3193–3201`); block failure propagates as goal failure. Use it where only
-  *success/failure* is consumed — `if`/`while`/`&`/`|`/`not`/guard positions — and the `Bool` was a
-  materialization artifact. **This is the real move from Boolean logic to goal logic:** keep
-  value-consumed classifiers `def:Bool`; convert condition-only ones to goal-native defs where it
-  removes a materialization artifact.
-- **Ambient scan-fragment `def`** (owner ruling, §3/§4) — `def is_digit() { any(DIGITS) }` takes *no
-  subject param*; its scan reads whatever `?`/`scan` frame the caller opened (dynamically scoped
-  `d.scan` rank on `home`, `vortex_vm.cpp:1227–1610`). Valid only inside an open frame — bare use
-  fails closed (`tail == home` → no subject → fail). This is the idiomatic form for char-class
+  *success/failure* is consumed — `if`/`while`/`&`/`|`/`not`/decl-level guard positions — and the
+  `Bool` was a materialization artifact. **This is the real move from Boolean logic to goal logic:**
+  keep value-consumed classifiers `def:Bool`; convert condition-only ones to goal-native defs where
+  it removes a materialization artifact.
+- **Ambient scan-fragment `def`** (owner ruling, §3/§4) — `def is_digit(): Int { any(DIGITS) }`
+  takes *no subject param*; its scan reads whatever `?`/`scan` frame the caller opened (dynamically
+  scoped `d.scan` rank on `home`, `vortex_vm.cpp:1227–1610`). Valid only inside an open frame — bare
+  use fails closed (`tail == home` → no subject → fail). This is the idiomatic form for char-class
   vocabulary: the subject attaches at the composition site (`c ? is_digit()`), not in the def
   signature.
 
@@ -516,16 +529,16 @@ ______________________________________________________________________
 
 ## 8. Phasing & verification gates
 
-| Phase                        | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Gate                                                                                                                             |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **P0 — probes**              | New `TEST()`s firing member defs via `agent { on Ev { … } }`: (a) `match` in member-def position, (b) `Map` mutation in member-def, (c) sibling helper call, (d) **ambient scan-fragment** — `subject ? is_x()` where `is_x` is a member def whose body is bare `any(SET)`, incl. inside `scan s with {…}` (proves `d.scan` composition through the call boundary). `byte_at` probe **dropped** (unviable). Each probe has a stated fallback (defer idiom to post-5.2). | each probe `exec`s green in `VagentExecutorTest` style                                                                           |
-| **P1 — WS1+WS2 foundation**  | Add `diagnostics()`-clean baseline for the 11 pass modules; scan-fragment idiom in **lexer.vagent** only — `is_*`→ambient `any(SET)` defs + charset `var`s, `is_x(c)`→`c ? is_x()` call sites, `scan_*` inlined, Track-A materialization where `Bool` consumed                                                                                                                                                                                                          | checker-clean baseline + `parseProgramToR1`; behaviour spot-check                                                                |
-| **P2 — WS3 mechanical**      | All literal→literal dispatch → `match`+`_ =>`; `Map` only where priced; fix stale vocab, `?`=8, opcode wildcard, `[guard]`→`where`, import trimming, dead-code `// reserved` marking                                                                                                                                                                                                                                                                                    | per-file checker-clean; deliberate fixes documented                                                                              |
-| **P3 — WS2 Track A rollout** | remaining `let res := …; if res>0` wrappers → goal-position `subject ? is_x()` (dominant) or `if <scan> then true else false` where `Bool` consumed (§6a); parser.vagent mirrors lexer canonical tables                                                                                                                                                                                                                                                                 | checker-clean; **caller + producer** `== false`/`!= true`/`!= false` audit; post-conversion "total Bool" contract written        |
-| **P4 — WS1 cross-file**      | parser.vagent dedup vs lexer canonical sets; canonical vocabulary appendix (Appendix A) generated from C++ oracles                                                                                                                                                                                                                                                                                                                                                      | checker-clean; divergence list empty                                                                                             |
-| **Deferred — WS4b**          | belief/intention/scope stores → per §6b's fate table + §7.2-fork decision; *not* a single clause-bank target                                                                                                                                                                                                                                                                                                                                                            | blocked on 5.2 dispatch + agent-cell binding + member-def host-verb fix (not substrate)                                          |
-| **Deferred — Track B / U-1** | `byte_at` predicates                                                                                                                                                                                                                                                                                                                                                                                                                                                    | blocked on `byte_at`/`str_to_int` type unification (U-1); `str_slice` shares only the 0-based indexing convention, no type split |
-| **Deferred — Track C / U-2** | `str_contains`/`char_in_set` builtin                                                                                                                                                                                                                                                                                                                                                                                                                                    | optional C++ work                                                                                                                |
+| Phase                        | Scope                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Gate                                                                                                                             |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **P0 — probes**              | New `TEST()`s firing member defs via `agent { on Ev { … } }`: (a) `match` in member-def position, (b) `Map` mutation in member-def, (c) sibling helper call, (d) **ambient scan-fragment** — `s ? is_x()` where `is_x` is a member def whose body is bare `any(SET)`, incl. inside `scan s with {…}` (proves `d.scan` composition through the call boundary). `byte_at` probe **dropped** (unviable). Each probe has a stated fallback (defer idiom to post-5.2). | each probe `exec`s green in `VagentExecutorTest` style                                                                           |
+| **P1 — WS1+WS2 foundation**  | Add `diagnostics()`-clean baseline for the 11 pass modules; scan-fragment idiom in **lexer.vagent** only — `is_*`→ambient `any(SET)` defs + charset `var`s, `is_x(c)`→`c ? is_x()` call sites, `scan_*` inlined, Track-A materialization where `Bool` consumed                                                                                                                                                                                                    | checker-clean baseline + `parseProgramToR1`; behaviour spot-check                                                                |
+| **P2 — WS3 mechanical**      | All literal→literal dispatch → `match`+`_ =>`; `Map` only where priced; fix stale vocab, `?`=8, opcode wildcard, `[guard]`→`where`, import trimming, dead-code `// reserved` marking                                                                                                                                                                                                                                                                              | per-file checker-clean; deliberate fixes documented                                                                              |
+| **P3 — WS2 Track A rollout** | remaining `let res := …; if res>0` wrappers → goal-position `s ? is_x()` (dominant) or `if <scan> then true else false` where `Bool` consumed (§6a); parser.vagent mirrors lexer canonical tables                                                                                                                                                                                                                                                                 | checker-clean; **caller + producer** `== false`/`!= true`/`!= false` audit; post-conversion "total Bool" contract written        |
+| **P4 — WS1 cross-file**      | parser.vagent dedup vs lexer canonical sets; canonical vocabulary appendix (Appendix A) generated from C++ oracles                                                                                                                                                                                                                                                                                                                                                | checker-clean; divergence list empty                                                                                             |
+| **Deferred — WS4b**          | belief/intention/scope stores → per §6b's fate table + §7.2-fork decision; *not* a single clause-bank target                                                                                                                                                                                                                                                                                                                                                      | blocked on 5.2 dispatch + agent-cell binding + member-def host-verb fix (not substrate)                                          |
+| **Deferred — Track B / U-1** | `byte_at` predicates                                                                                                                                                                                                                                                                                                                                                                                                                                              | blocked on `byte_at`/`str_to_int` type unification (U-1); `str_slice` shares only the 0-based indexing convention, no type split |
+| **Deferred — Track C / U-2** | `str_contains`/`char_in_set` builtin                                                                                                                                                                                                                                                                                                                                                                                                                              | optional C++ work                                                                                                                |
 
 Every phase is independently committable; P0 unblocks the risky idioms before broad rollout. Nothing
 here changes C++ *compiler* code — it is `.vagent`-source changes plus new `TEST()`s added to the
@@ -536,14 +549,14 @@ ______________________________________________________________________
 
 ## 9. Open decisions for review
 
-1. **`?` scan operator — RULED (owner): keep for now.** `subject ? scan_expr` stays; not removed.
-   The sigil-overload concern (`?var`/`opt?`/`??`/`?.`/`?` scan) is recorded but deferred — "more
-   pressing issues." `scan subject with {}` (P33 Form A) is the recommended multi-statement form.
-   This refactor removes the *Bool-wrapper idiom*, not the operator. (`U-3`)
+1. **`?` scan operator — RULED (owner): keep for now.** `s ? scan_expr` stays; not removed. The
+   sigil-overload concern (`?var`/`opt?`/`??`/`?.`/`?` scan) is recorded but deferred — "more
+   pressing issues." `scan s with {}` (P33 Form A) is the recommended multi-statement form. This
+   refactor removes the *Bool-wrapper idiom*, not the operator. (`U-3`)
 1. **Char-class end-state** — ambient `is_*` scan-fragment defs + charset `var`s now (**RULED,
    owner**: `in_class`/`scan_class`/`scan_*` helpers dropped — `any(set)` reads the ambient `d.scan`
-   frame, subject attaches via `subject ? goal`, bare use fails closed); `byte_at` ranges after
-   `U-1`; `str_contains`/`char_in_set` builtin (`U-2`) as the clean target. Confirm the sequencing.
+   frame, subject attaches via `s ? goal`, bare use fails closed); `byte_at` ranges after `U-1`;
+   `str_contains`/`char_in_set` builtin (`U-2`) as the clean target. Confirm the sequencing.
 1. **`match` vs `Map` split** — confirmed: `match` for all literal→literal/tag dispatch; `Map` only
    for mutable/name→value, priced or agent-`var`-hoisted.
 1. **Slot tables → real substrate** — deferred to Phase-5 (gap is 5.2 dispatch, substrate exists in
@@ -578,7 +591,7 @@ in `vagent_executor_test.cpp`.
 | **P-R5** | `stdlib/emitter.vagent`                                          | `opcode_*`/`emit_*` → `match`; fix 57→**68** staleness, `#ADD` collision, third opcode mapping                                                                                                 | opcode vocabulary is manifold data (`mintOpcode`)                                  | medium (largest table)  | revert file                             |
 | **P-R6** | `stdlib/{decls,expand,fragment,resolve,mind,arbitration}.vagent` | classifiers/dispatch → `match`; fix invented tags/`SystemDimensions` re-encode; **repair `== false` bugs** (`should_trigger_restoration`, `arbitrate_scored_candidate`); `// reserved` marking | ditto                                                                              | low–medium              | revert files                            |
 | **P-R7** | `stdlib/{compiler,coordinator}.vagent` (live)                    | `[guard]`→`where guard` migration only                                                                                                                                                         | canonical guard form                                                               | trivial                 | revert; re-verify the two tested agents |
-| **P-R8** | `tests/xuzz/vagent_executor_test.cpp` (new TESTs)                | P0 probes: `match`/`Map`/sibling-call/**ambient `any`-in-def via `subject ?`+`scan with`** in member-def via `on`-firing agents                                                                | probes need C++ harness to fire member defs                                        | low                     | drop probes; defer idioms               |
+| **P-R8** | `tests/xuzz/vagent_executor_test.cpp` (new TESTs)                | P0 probes: `match`/`Map`/sibling-call/**ambient `any`-in-def via `s ?`+`scan with`** in member-def via `on`-firing agents                                                                      | probes need C++ harness to fire member defs                                        | low                     | drop probes; defer idioms               |
 
 **Fallback for all:** every `.vagent` module is an uncalled scaffold today, so a bad refactor cannot
 regress runtime behaviour — worst case is a checker diagnostic, reverted per-file. The two live
@@ -593,26 +606,29 @@ Generated from C++ oracles — **never hand-counted** — this is the single sou
 converge on and the contract a future `std:chars`/`std:scan` module owns once 5.2 lands. Each entry
 names its oracle so drift is detectable.
 
-| domain                    | oracle                                                                           | notes / traps                                                                                                                                                                                                                                                                                                             |
-| ------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R1 AST kinds              | `kR1AstKinds` (`r1_ast.hpp:13–115`)                                              | **91** tags; `decl.*`/`stmt.*`/`lit.*` invented tags in stdlib are *not* canonical; module/import are program-level, marshalled as bare `"import"` cells (`parser.cpp:330–333`)                                                                                                                                           |
-| opcodes                   | `OpcodeKind` (`vortex_vm.hpp:28–143`)                                            | **68** enumerators — 57 non-scan (0–56) + 11 `Scan*` (57–67); `kLastOpcodeKind`=67 is last *ordinal*                                                                                                                                                                                                                      |
-| keywords / reserved words | `isReservedWord` (`token.cpp:9–79`)                                              | **69** words — the real oracle; `is_keyword` (30-way), `is_decl_keyword`, `is_stmt_keyword` are stale subsets to reconcile                                                                                                                                                                                                |
-| scan builtins             | `checker.cpp:1114–1123` (admitted) vs `compiler.cpp:313–315,4230–4285` (lowered) | lowered set is **9** — `tab move match many upto any find pos subject`; `subject`/`pos`/`scan` are also real `std:goal` exports (`vortex_stdlib.cpp:5633–5687`); **`bal`/`tab_end` are phantom** (admitted, no lowering → `compiler.cpp:4288`)                                                                            |
-| scan state                | `vortex_vm.cpp:1227–1251,1476–1610`                                              | `d.scan` rank on `home` is the **ambient** scan stack — `ScanPush`/`ScanPop` bracket `?`/`scan`; every scan builtin reads `rankTail(home, d.scan)`; **subject is never an argument**; bare scan goals outside a frame fail closed (`tail == home` → no subject → fail); `subject ? goal` is the universal attachment form |
-| scan semantics            | `vortex_vm.cpp:1435–1555`, `vortex_stdlib.cpp:5064–5067`                         | **`find`/`upto` are first-result-only, NOT Icon's resumable generators** — single result, no re-choice opcode (vs `std:goal/to`'s `#GOAL_TO_RECHOICE`); `upto` used once bounded (`lexer.vagent:185`), `find` nowhere                                                                                                     |
-| belief names              | `checker.cpp:2956–2984` vs `compiler.cpp:2218–2224` + `marshal.hpp:106–111`      | **`believes`/`findall`/`for believes`/scalar `believes` are phantom** — checker-admitted, compiler-refused; **`forget ?var` is marshal-refused** instead — `LogicVariable` hits `marshalTermExpr`'s default via `decls.cpp:1146`                                                                                          |
-| char classes              | the `is_*`/`scan_*` defs                                                         | canonical sets incl. the `is_whitespace`(no `\n`)/`is_space`(has `\n`) divergence to resolve; `#` is a *target*-language comment, VAgent uses `//`/`/* */`                                                                                                                                                                |
-| precedence                | `agent-language.md:1387–1401`                                                    | 13 levels; `?` scan at level 2 — above assignment (`:=`/`<-`), below choice (`\|`) and every other binary op                                                                                                                                                                                                              |
-| sigil cluster             | `agent-language.md` unwrap/scan sections                                         | `?var` logic var, `opt?` soft unwrap, `??` coalesce, `?.` safe-nav, `?` scan, postfix `!`/`?` disambiguation (`agent-language.md:1752–1757`)                                                                                                                                                                              |
-| escapes / literals        | lexer/parser sources                                                             | `cells"…"` adjacency, `@<id>` MicroVersion literals, the escape set                                                                                                                                                                                                                                                       |
+| domain                    | oracle                                                                                    | notes / traps                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1 AST kinds              | `kR1AstKinds` (`r1_ast.hpp:13–115`)                                                       | **91** tags; `decl.*`/`stmt.*`/`lit.*` invented tags in stdlib are *not* canonical; module/import are program-level, marshalled as bare `"import"` cells (`parser.cpp:330–333`)                                                                                                                                                                                                                                                                                                                                                                               |
+| opcodes                   | `OpcodeKind` (`vortex_vm.hpp:28–143`)                                                     | **68** enumerators — 57 non-scan (0–56) + 11 `Scan*` (57–67); `kLastOpcodeKind`=67 is last *ordinal*                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| keywords / reserved words | `isReservedWord` (`token.cpp:9–79`)                                                       | **69** words — the real oracle; `is_keyword` (30-way), `is_decl_keyword`, `is_stmt_keyword` are stale subsets to reconcile                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| scan builtins             | `checker.cpp:1114–1123` (admitted) vs `compiler.cpp:313–315,4230–4285` (lowered)          | lowered set is **9** — `tab move match many upto any find pos subject`; `subject`/`pos`/`scan` are also real `std:goal` exports (`vortex_stdlib.cpp:5633–5687`); **`bal`/`tab_end` are phantom** (admitted, no lowering → `compiler.cpp:4288`)                                                                                                                                                                                                                                                                                                                |
+| scan state                | `vortex_vm.cpp:1227–1251,1272–1614`                                                       | `d.scan` rank on `home` is the **ambient** scan stack — `ScanPush`/`ScanPop` bracket `?`/`scan`; every scan builtin reads `rankTail(home, d.scan)`; **subject is never an argument**; bare scan goals outside a frame fail closed (`tail == home` → no subject → fail); `s ? goal` is the universal attachment form; **query ops are read-only** — `any`/`many`/`match`/`upto`/`find`/`pos`/`subject` yield positions without advancing the cursor; only `tab`/`move` `writeValue` it (`vortex_vm.cpp:1301,1340`) — so `is_a() & is_b()` tests one char twice |
+| scan semantics            | `vortex_vm.cpp:1390–1555`, `vortex_stdlib.cpp:5064–5067`                                  | **`find`/`upto` are first-result-only, NOT Icon's resumable generators** — single result, no re-choice opcode (vs `std:goal/to`'s `#GOAL_TO_RECHOICE`); `upto` used once bounded (`lexer.vagent:185`), `find` nowhere; **`many` fails on an empty run** (`vortex_vm.cpp:1424–1431`) — Icon-faithful, and what makes the `\| ""` fallback load-bearing                                                                                                                                                                                                         |
+| belief names              | `checker.cpp:2956–2984` vs `compiler.cpp:2218–2224` + `marshal.hpp:106–111`               | **`believes`/`findall`/`for believes`/scalar `believes` are phantom** — checker-admitted, compiler-refused; **`forget ?var` is marshal-refused** instead — `LogicVariable` hits `marshalTermExpr`'s default via `decls.cpp:1146`                                                                                                                                                                                                                                                                                                                              |
+| char classes              | C++ scanner char handling (`lexer.cpp`/`token.cpp`) + `is_*` defs as *surface* vocabulary | canonical sets incl. the `is_whitespace`(no `\n`)/`is_space`(has `\n`) divergence to resolve; `#` is a *target*-language comment, VAgent uses `//`/`/* */`; charset `var`s use SCREAMING_CASE (new convention vs lowercase house vars)                                                                                                                                                                                                                                                                                                                        |
+| precedence                | `agent-language.md:1387–1401`                                                             | 13 levels; `?` scan at level 2 — above assignment (`:=`/`<-`), below choice (`\|`) and every other binary op                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| sigil cluster             | `agent-language.md` unwrap/scan sections                                                  | `?var` logic var, `opt?` soft unwrap, `??` coalesce, `?.` safe-nav, `?` scan, postfix `!`/`?` disambiguation (`agent-language.md:1752–1757`)                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| escapes / literals        | lexer/parser sources                                                                      | `cells"…"` adjacency, `@<id>` MicroVersion literals, the escape set                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 **Semantic caveats to carry into any `std:chars`/`std:scan` design:** `find`/`upto` non-generator
 semantics (a resumable-generator form is future work, not planned); `byte_at` 0-based + `U-1` type
 split; `pos` 1-arg lowering is checker-unreachable dead code (`checker.cpp:1123` 0-arity vs
 `compiler.cpp:4264–4277`); `operator_precedence` `0`-sentinel could be `Opt<Int>` under P32. For the
-char-class helpers specifically: `any(set)` tests only the frame's current position — advancing
-needs `tab`/`move`/`many` composition inside the same frame; charset membership is O(len(set)) per
-call — the motivation for a typed set primitive (Track C); the pure-goal alternative
-`c ? any(set) & true | false` exists for condition-only callers; and `tab(many(set)) | ""`'s tail is
-a *total* empty-string fallback — dropping it makes the scan fail instead of yielding `""`.
+char-class helpers specifically: `any(set)` tests only the frame's current position without
+advancing the cursor — consumption needs `tab`/`move` and runs need `many` composition inside the
+same frame; charset membership is O(len(set)) per call — the motivation for a typed set primitive
+(Track C); `c ? any(set)` alone is the complete condition-only form — the older
+`c ? any(set) & true | false` decoration is semantically inert (`| false` fails via the Bool gate,
+`compiler.cpp:3004–3008`) and never yields `false`; and `tab(many(set)) | ""`'s tail is a *total*
+empty-string fallback (`many` fails on empty run) — dropping it makes the scan fail instead of
+yielding `""`.
