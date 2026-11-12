@@ -455,15 +455,49 @@ TEST(VAgentCompilerTest, ForIteratesMapKeysAndKeyValuePairs) {
   EXPECT_EQ(h.ctx.core.render(total), CellValue(std::int64_t{6}));
 }
 
+// `for i in a..b` / `a to b` iterates the forward inclusive Int range
+// arithmetically — no rank and no `#` host op — so ScalarHarness's bare VM
+// runs it. `by`-stepped and descending ranges still refuse.
+TEST(VAgentCompilerTest, ForIteratesAnInclusiveIntRange) {
+  ScalarHarness h;
+  const auto total = h.arena.makeScalarCell(std::int64_t{0});
+  auto statement   = h.compile("for i in 1..5 do { total := total + i }",
+                               {{"total", {total, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(total), CellValue(std::int64_t{15}));
+
+  // `to` spells the same inclusive range; expressions evaluate once.
+  const auto n = h.arena.makeScalarCell(std::int64_t{0});
+  auto counted = h.compile("for i in 2 to 4 do { n := n + 1 }",
+                           {{"n", {n, Type{"Int", {}}}}});
+  ASSERT_TRUE(counted.has_value()) << (counted ? "" : counted.error().detail);
+  h.run(*counted);
+  EXPECT_EQ(h.core.render(n), CellValue(std::int64_t{3}));
+
+  // A descending bound is empty under the forward-only protocol.
+  const auto down = h.arena.makeScalarCell(std::int64_t{0});
+  auto backward   = h.compile("for i in 5..1 do { down := down + 1 }",
+                              {{"down", {down, Type{"Int", {}}}}});
+  ASSERT_TRUE(backward.has_value())
+      << (backward ? "" : backward.error().detail);
+  h.run(*backward);
+  EXPECT_EQ(h.core.render(down), CellValue(std::int64_t{0}));
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
   // `[1, 2]` (List), `none` (Opt), `while`, single-binding `for x in
-  // list`/`map` and `for (k, v) in map` now have scalar lowerings — they
-  // compile rather than refuse, so they left this list. Range literals,
-  // for-destructuring over a non-map, range iterables, for-believes,
+  // list`/`map`, `for (k, v) in map` and forward `for i in a..b`/`a to b`
+  // now have scalar lowerings — they compile rather than refuse, so they
+  // left this list. Standalone range literals, `by`-stepped/descending
+  // range iterables, for-destructuring over a non-map, for-believes,
   // durations and unresolved names still refuse before any cell mints.
   for (const auto source :
-       {"unknown", "method()", "1 to 3", "for (k, v) in [1] do ()", "1s"}) {
+       {"unknown", "method()", "1 to 3", "for (k, v) in [1] do ()",
+        "for i in 1 to 5 by 2 do ()", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);

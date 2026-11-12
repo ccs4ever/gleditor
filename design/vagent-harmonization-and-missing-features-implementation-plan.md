@@ -1236,9 +1236,21 @@ the successor emitter).
    `#RANK_SIZE`/`#RANK_AT` loop; `forBindings_` now carries `{key,value,overMap}` slots) and
    `for (k, v) in map` additionally `#MAP_GET`s each value into the second slot per iteration;
    destructuring over a non-map still refuses. Pinned by
-   `VAgentCompilerTest.ForIteratesMapKeysAndKeyValuePairs`. Still refused: `Range` iterables,
-   `ForBelieves`. `Range` (`a to b [by c]`) is a lazy Int sequence — decide materialize-to-`List` vs
-   a `#RANGE_*` host op; `ForBelieves` iterates a clause query, the heaviest of the four.
+   `VAgentCompilerTest.ForIteratesMapKeysAndKeyValuePairs`. **`For` extended to forward inclusive
+   `Int` ranges** — `for i in a..b` / `a to b` with no `by` step iterates arithmetically, never
+   materializing a rank: preflight requires a single binding and two `Int` bounds (children.size()
+   ==2; `by`-stepped forms refuse), `forBindings_` gains an `overRange` flag; emit evaluates
+   `lo`/`hi` once, computes `lenCell = hi-lo+1` (≤0 ⇒ empty since `iCell` starts at 1 — no clamp
+   needed) and runs `curCell` from `lo`→`hi`, binding `x := curCell` each iteration on the same
+   bounded `ChoiceDepth`- head loop — pure `Add`/`Sub`/`Lte`/`Value`, so it needs **no `#` host op**
+   and runs under the bare `ScalarHarness`. Pinned by
+   `VAgentCompilerTest.ForIteratesAnInclusiveIntRange` (`1..5`→sum 15, `2 to 4`→3 iters, descending
+   `5..1`→0 iters). This chose **arithmetic iteration over materialize-to-`List`** for the loop
+   path: it keeps `for` self-contained and leaves the still-open Range-as-value question
+   (materialize vs `#RANGE_*` host op) untouched for standalone `a..b` expressions and slice
+   indices, which still refuse. Still refused: `by`-stepped/descending range iterables (the
+   step-direction protocol is undesigned), `ForBelieves` (clause-query iteration, the heaviest of
+   the four).
 
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already 1-based
    and lowering is identity: `emitIndex` passes the index verbatim into the `#MAP_GET`/`#RANK_AT`

@@ -2068,6 +2068,35 @@ private:
                "for-in binds one name or a (k, v) pair");
       const auto &collection = *expression.children[0];
       const auto &body       = *expression.children[1];
+      // `for i in a..b` / `a to b` — a forward inclusive Int range with no
+      // `by` step iterates arithmetically (count = stop-start+1, non-positive
+      // ⇒ empty, x the running value), never materializing a rank. `by`-
+      // stepped and descending ranges stay refused pending the step-
+      // direction protocol; the collection node itself is consumed here.
+      if (collection.kind == ExprKind::Range) {
+        if (destructure || collection.children.size() != 2 ||
+            !expression.binding)
+          refuse(collection, DiagnosticCode::TypeMismatch,
+                 "for-in range iteration supports a..b / a to b only");
+        const auto lo =
+            preflight(*collection.children[0], false, depth + 1, pure);
+        const auto hi =
+            preflight(*collection.children[1], false, depth + 1, pure);
+        if (lo != Scalar::Int || hi != Scalar::Int)
+          refuse(collection, DiagnosticCode::TypeMismatch,
+                 "for-in range bounds must be Int");
+        const auto index = localCount_++;
+        scopes_.emplace_back();
+        if (*expression.binding != "_")
+          scopes_.back().emplace(*expression.binding,
+                                 Local{index, Scalar::Int});
+        preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
+        scopes_.pop_back();
+        forBindings_[&expression] = {index, index, false, true};
+        resultTypes_[&expression] = Type{"()", {}};
+        type                      = Scalar::Unit;
+        break;
+      }
       const auto collScalar  = preflight(collection, false, depth + 1, pure);
       const auto rich        = resultTypes_.find(&collection);
       const bool richMap     = rich != resultTypes_.end() &&
@@ -3197,6 +3226,52 @@ private:
       const auto &body       = *expression.children[1];
       const auto slots       = forBindings_.at(&expression);
       const auto destructure = expression.names.size() == 2;
+      if (slots.overRange) {
+        // `for i in a..b` / `a to b` — forward inclusive Int range, no
+        // `by`. lo/hi evaluate once; lenCell = hi-lo+1 (≤0 ⇒ empty, since
+        // iCell starts at 1) and curCell runs lo→hi binding x each
+        // iteration — pure arithmetic + the shared bounded ChoiceDepth-
+        // head loop, no rank and no `#` host op. for yields Unit.
+        const auto &loExpr   = *collection.children[0];
+        const auto &hiExpr   = *collection.children[1];
+        const auto loCell    = temporary();
+        const auto hiCell    = temporary();
+        const auto curCell   = temporary();
+        const auto curNext   = temporary();
+        const auto iCell     = temporary();
+        const auto iNext     = temporary();
+        const auto lenCell   = temporary();
+        const auto spanCell  = temporary();
+        const auto condVal   = temporary();
+        const auto oneCell   = scalar(std::int64_t{1});
+        const auto depth     = scalar(std::int64_t{0});
+        const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+        const auto choice    = mint(OpcodeKind::Choice);
+        const auto onExit    = copy(output, cells_->unit, continuation);
+        bindIn(choice, reference(onExit));
+        const auto curTail = copy(curCell, curNext, readDepth);
+        const auto curInc =
+            arithmetic(OpcodeKind::Add, curCell, oneCell, curNext, curTail);
+        const auto iTail = copy(iCell, iNext, curInc);
+        const auto iInc =
+            arithmetic(OpcodeKind::Add, iCell, oneCell, iNext, iTail);
+        const auto bodyEntry = emit(body, temporary(), iInc);
+        const auto bindKey =
+            copy(localCells_.at(slots.key), curCell, bodyEntry);
+        const auto gateOp = gate(condVal, cut(depth, bindKey), cells_->fail);
+        const auto lteOp =
+            arithmetic(OpcodeKind::Lte, iCell, lenCell, condVal, gateOp);
+        spin(readDepth, choice);
+        spin(choice, lteOp);
+        bindOut(readDepth, depth);
+        const auto initI   = copy(iCell, oneCell, readDepth);
+        const auto initCur = copy(curCell, loCell, initI);
+        const auto lenAdd =
+            arithmetic(OpcodeKind::Add, spanCell, oneCell, lenCell, initCur);
+        const auto spanSub =
+            arithmetic(OpcodeKind::Sub, hiCell, loCell, spanCell, lenAdd);
+        return emit(loExpr, loCell, emit(hiExpr, hiCell, spanSub));
+      }
       const auto iterCell    = temporary();
       const auto mapCell     = slots.overMap ? temporary() : iterCell;
       const auto keyCell     = temporary();
@@ -4327,6 +4402,7 @@ private:
     std::size_t key;
     std::size_t value;
     bool overMap;
+    bool overRange;
   };
   std::unordered_map<const Expr *, ForSlots> forBindings_;
   // §5.3's per-literal in-scope local snapshot — preflight's scopes_
