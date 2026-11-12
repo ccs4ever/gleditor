@@ -830,9 +830,12 @@ two structured sub-phases.
    op — none → `ContractViolationKind::Precondition`, a real trap channel without an ABI
    change. Pinned by `VAgentCompilerTest.PostfixUnwrapSoftFailsHardViolates`.
    `base?.field : Opt<U>`; `opt ?? fallback : T` (`checker.cpp:2359–2398`). Residual:
-   the `map[k]?`/`map[k]!` flag-on-`Index` parser change (currently Unwrap-of-Index
-   nodes) and `#OPT_UNWRAP_*`'s none→none degrade (now unreachable behind the
-   precondition for `!`; still the payload `?`'s fail arm never reads).
+   the `map[k]?`/`map[k]!` flag-on-`Index` parser change and `#OPT_UNWRAP_*`'s
+   none→none degrade are **both contingent on the bare-`map[k]` typing decision
+   below** — under the landed `Opt<V>` typing, `m[k]?`/`m[k]!` already work
+   correctly as unwrap-of-`Index` (verified: `VagentExecutorTest` `:1696–1719`
+   pins miss→noneCell, `??` coalesce, `?`→produced=false, `!`→Precondition), so
+   the flag is only needed if bare `map[k]` becomes assertive `V`.
 1. **SUPERSEDED — `Opt<T>` runtime encoding**: the functor-term spec below was never landed;
    the canonical encoding is the **erased payload-or-`noneCell`** form (`#OPT_IS_SOME`/
    `#OPT_UNWRAP*`/`#OPT_COALESCE` over `int64(noneCell())`, `vortex_stdlib.cpp:3261–3303`;
