@@ -1250,16 +1250,22 @@ the successor emitter).
    and runs under the bare `ScalarHarness`. Pinned by
    `VAgentCompilerTest.ForIteratesAnInclusiveIntRange` (`1..5`→15, `2 to 4`→3 iters, `1 to 9 by 2`→
    25, `5 to 1 by -1`→15 descending, `5..1` and `1 to 5 by 0`→0 iters). This chose **arithmetic
-   iteration over materialize-to-`List`** for the loop path: it keeps `for` self-contained and
-   leaves the still-open Range-as-value question (materialize vs `#RANGE_*` host op) untouched for
-   standalone `a..b` expressions, which still refuse. **`str[start..end]`/`str[start to end]`
-   slicing LANDED** — a two-child `Range` index is a slice, not a scalar position: the checker
-   (`checker.cpp` Index infer) returns `Str` for a `Str` base and the same `List<T>` for a
-   `List`/`CellList` base (map/tuple still refuse), the compiler `preflight` preflights the two
-   bounds as `Int` (the `Range` node is consumed as bounds, never emitted as a value), and
-   `emitIndex` lowers Str to `StrSlice(str, lo, hi)` — the same 1-based inclusive interval
-   single-char `s[k]` uses as `[k,k]`, so negative wrap and the `end == start-1` empty /
-   `end < start-1` fail edges come free. **List/CellList slicing LANDED** through a new
+   iteration over materialize-to-`List`** for the loop path: it keeps `for` self-contained. **The
+   Range-as-value question is now RESOLVED toward materialize** — a standalone
+   `a..b`/`a to b [by c]` is a first-class `List<Int>` (`2a5896fe`): the `<range>` pseudo-type
+   unified into `List<Int>` (it existed only to route for-inference, whose `List` branch already
+   binds `Int`), `preflight` types the value `List`, and `emitValue` lowers it to a new
+   `#RANGE_LIST` host op that walks `step>0?cur<=hi:cur>=hi` — the loop's
+   `(hi-cur)*step>=0&&step!=0` predicate without the multiply, so value and iteration agree. A
+   materialized range gets indexing, slicing and nested-`for` free; `for i in a..b` keeps its
+   arithmetic loop. Pinned by `RangeLiteralMaterializesToListOfInt`.
+   **`str[start..end]`/`str[start to end]` slicing LANDED** — a two-child `Range` index is a slice,
+   not a scalar position: the checker (`checker.cpp` Index infer) returns `Str` for a `Str` base and
+   the same `List<T>` for a `List`/`CellList` base (map/tuple still refuse), the compiler
+   `preflight` preflights the two bounds as `Int` (the `Range` node is consumed as bounds, never
+   emitted as a value), and `emitIndex` lowers Str to `StrSlice(str, lo, hi)` — the same 1-based
+   inclusive interval single-char `s[k]` uses as `[k,k]`, so negative wrap and the `end == start-1`
+   empty / `end < start-1` fail edges come free. **List/CellList slicing LANDED** through a new
    `#RANK_SLICE` host op (`vortex_stdlib.cpp`, beside `#RANK_AT`/`#RANK_TAIL`): `rankElements`→
    vector, StrSlice's bound math (1-based, `N+1+k` negative wrap, `end==start-1`→empty,
    `end<start-1`/OOB→`noneCell` — the same failure channel `#RANK_AT` uses), rebuilt via
