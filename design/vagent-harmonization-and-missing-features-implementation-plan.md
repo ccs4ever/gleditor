@@ -1462,12 +1462,29 @@ the successor emitter).
 
 #### Deliverables (Track 4E)
 
-1. Lower `MicroVersionLiteral` expressions by compiling a constant descriptor holding the canonical
-   `"@…"` string cell parsed via `MicroversionId::parse`.
-1. Lower relational comparisons between `MicroVersion` values to `VortexStdLib` comparison
-   primitives evaluating `MicroversionId::operator<=>`.
-1. Lower hypertime calls (`lca`, `path`, `parent`, etc.) to `std:hypertime` dispatch — subject to
-   the Track 1D store-membership validation (`none`/`HypertimeError` on foreign-store versions).
+1. ~~Lower `MicroVersionLiteral` expressions~~ — **LANDED**: the lexer canonicalizes `@…` to
+   `"@" + MicroversionId::str()` and the compiler copies that cell verbatim (`compiler.cpp`
+   `MicroVersionLiteral` emit).
+1. **PENDING — `MicroVersion` comparisons.** The checker types every `MicroVersion` comparison
+   `Bool` (`checker.cpp` ~2410), but the generic scalar comparison path is a guard that yields the
+   right operand, not a `Bool`. Two findings from the audit:
+   - **Do NOT lower to string comparison.** `MicroversionId::str()` is not order-preserving:
+     `branchLetters` is bijective base-26 (`aa`=ordinal 27 sorts after `z`=26 ordinally but
+     `"aa" < "z"` lexically), and unpadded decimal segment numbers invert too (`"a10" < "a2"`
+     lexically, 10 > 2). Ordering must go through `MicroversionId::operator<=>` (segment-wise
+     branch-ordinal then number, then length).
+   - **`"@…"` sigil decode gap (latent, affects all `#HYPER_*`).** The cell stores `"@" + str()`
+     (sigil included), but `tryParseMv`/`MicroversionId::parse` do not strip `@`, so every hypertime
+     version-arg op returns `none` on literal cells today. Fix once in the decode path (strip a
+     leading `@`, resolve `HEAD` via `boundStore_->primaryCurrentVersion()`), then all ops benefit.
+   - **Design:** add a `#HYPER_CMP` host op that decodes both operands and returns the `operator<=>`
+     sign as `Int` (`-1`/`0`/`1`); emit `arithmetic(surfaceOp, sign, 0)` so `==`/`!=`/
+     `<`/`<=`/`>`/`>=` all reuse the working `Int` compare → `Bool`. `HEAD` resolves through
+     `boundStore_`; unparseable/foreign inputs → `none`.
+1. ~~Lower hypertime calls (`lca`, `path`, `parent`, etc.)~~ — **LANDED** in signature-table +
+   `#HYPER_*` dispatch (`vortex_stdlib.cpp` `buildHypertimeModule`), subject to the Track 1D
+   store-membership validation — but see the `"@…"` sigil decode gap above, which currently makes
+   version-arg ops return `none` on literal inputs until the decode is fixed.
 
 ______________________________________________________________________
 
