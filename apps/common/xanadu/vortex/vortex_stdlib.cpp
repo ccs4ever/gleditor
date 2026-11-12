@@ -3393,6 +3393,27 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
         std::vector<CellValue>(items.begin() + (lo - 1), items.begin() + hi));
     return {static_cast<std::int64_t>(slice.value_or(core_.emptyListCell()))};
   }
+  if (opName == "#RANGE_LIST") {
+    // `a..b [by c]` materialized to List<Int> — the inclusive Int sequence
+    // a range value denotes. The `step > 0 ? cur <= hi : cur >= hi` bound
+    // is the for-loop's `(hi - cur) * step >= 0 && step != 0` predicate
+    // rewritten without the multiply, so value and iteration agree and a
+    // huge bound can't overflow the product. A zero step (or an
+    // unreachable direction) yields the canonical empty list, matching
+    // the loop's zero-iteration case.
+    const std::int64_t lo   = args.empty() ? 0 : toInt64(args[0]);
+    const std::int64_t hi   = args.size() > 1 ? toInt64(args[1]) : 0;
+    const std::int64_t step = args.size() > 2 ? toInt64(args[2]) : 1;
+    std::vector<CellValue> items;
+    if (step != 0) {
+      for (std::int64_t cur = lo; step > 0 ? cur <= hi : cur >= hi;
+           cur += step) {
+        items.emplace_back(cur);
+      }
+    }
+    return {static_cast<std::int64_t>(
+        createList(items).value_or(core_.emptyListCell()))};
+  }
   if (opName == "#RANK_SIZE") {
     // Length probe for the same two rank shapes #RANK_AT normalizes —
     // counted on the links alone, without rendering every element.

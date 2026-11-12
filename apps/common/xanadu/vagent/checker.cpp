@@ -2459,7 +2459,12 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Range:
     for (const auto &item : expression.children)
       expectType(infer(*item, env, operand(context)), named("Int"), item->loc);
-    return named("<range>");
+    // A range value is the inclusive Int sequence it denotes — the same
+    // List<Int> a materialized `[lo..hi]` would be, so indexing, slicing
+    // and nested `for` all reuse the list rules. `for i in a..b` still
+    // binds Int through the List branch; the `<range>` pseudo-type is
+    // gone now that ranges are first-class values.
+    return list(named("Int"));
   case ExprKind::Call:
     return call(expression, env, context);
   case ExprKind::Index: {

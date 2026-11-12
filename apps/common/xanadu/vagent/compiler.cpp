@@ -2074,12 +2074,26 @@ private:
       type                      = Scalar::Unit;
       break;
     }
-    case ExprKind::Range:
-      // `a to b [by c]` — a lazy Int sequence with no materialized
-      // lowering yet; refuse rather than emit an empty rank.
-      refuse(expression, DiagnosticCode::InvalidDeclaration,
-             "range literals are not supported by the scalar lowering "
-             "iteration");
+    case ExprKind::Range: {
+      // `a..b` / `a to b [by c]` as a value — the inclusive Int sequence
+      // materialized to List<Int> through #RANGE_LIST (emitValue). The
+      // `for`-collection form is intercepted in the For case before this
+      // runs, so reaching here means value position; the checker already
+      // typed the node List<Int>.
+      const auto arity = expression.children.size();
+      if (arity != 2 && arity != 3)
+        refuse(expression, DiagnosticCode::InvalidDeclaration,
+               "range literal is a..b / a to b [by c]");
+      for (const auto &bound : expression.children) {
+        const auto bt = preflight(*bound, false, depth + 1, pure);
+        if (bt != Scalar::Int && bt != Scalar::Bottom)
+          refuse(*bound, DiagnosticCode::TypeMismatch,
+                 "range bounds and step must be Int");
+      }
+      resultTypes_[&expression] = Type{"List", {Type{"Int", {}}}};
+      type                      = Scalar::List;
+      break;
+    }
     case ExprKind::For: {
       // `for x in list do body` and `for (k, v) in map do body` —
       // List/CellList single-binding and Map key/value destructuring.
@@ -3470,6 +3484,23 @@ private:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "a residual splice reached lowering; the expand stage "
              "substitutes every splice before compile");
+    case ExprKind::Range: {
+      // `a..b` / `a to b [by c]` materialized to List<Int> — #RANGE_LIST
+      // walks the same inclusive predicate the for-loop uses, so a range
+      // value and `for i in range` agree on the sequence. Bounds evaluate
+      // left-to-right; `by c` supplies the step, else a literal 1.
+      const auto loCell = temporary();
+      const auto hiCell = temporary();
+      CellRef stepArg   = scalar(std::int64_t{1});
+      if (expression.children.size() == 3) stepArg = temporary();
+      const auto op = hostCall("#RANGE_LIST", {loCell, hiCell, stepArg}, output,
+                               continuation);
+      CellRef tail  = op;
+      if (expression.children.size() == 3)
+        tail = emit(*expression.children[2], stepArg, op);
+      return emit(*expression.children[0], loCell,
+                  emit(*expression.children[1], hiCell, tail));
+    }
     default:
       // Preflight has already refused every non-scalar constructor.
       return jump(cells_->fail);

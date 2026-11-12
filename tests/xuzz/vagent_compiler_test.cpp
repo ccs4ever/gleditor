@@ -564,16 +564,46 @@ TEST(VAgentCompilerTest, ListSliceLowersToRankSlice) {
   EXPECT_FALSE(h.compile("(1, 2)[1..2]"));
 }
 
+// A standalone `a..b`/`a to b [by c]` is a first-class List<Int> value —
+// #RANGE_LIST materializes the same inclusive sequence `for` iterates
+// arithmetically, so indexing/slicing/nested-for all reuse list rules.
+TEST(VAgentCompilerTest, RangeLiteralMaterializesToListOfInt) {
+  HostHarness h;
+  auto forward = h.compile("{ let r := 1..5; r[1] + r[5] }");
+  ASSERT_TRUE(forward.has_value()) << (forward ? "" : forward.error().detail);
+  h.run(*forward);
+  EXPECT_EQ(h.ctx.core.render(forward->result), CellValue(std::int64_t{6}));
+
+  // `by c` steps and descending bounds produce the same sequence `for`
+  // would walk: 1 to 9 by 2 → [1,3,5,7,9]; 5 to 1 by -1 → [5..1].
+  auto stepped = h.compile("{ let r := 1 to 9 by 2; r[1] + r[4] }");
+  ASSERT_TRUE(stepped.has_value()) << (stepped ? "" : stepped.error().detail);
+  h.run(*stepped);
+  EXPECT_EQ(h.ctx.core.render(stepped->result), CellValue(std::int64_t{8}));
+
+  auto down = h.compile("{ let r := 5 to 1 by -1; r[1] + r[5] }");
+  ASSERT_TRUE(down.has_value()) << (down ? "" : down.error().detail);
+  h.run(*down);
+  EXPECT_EQ(h.ctx.core.render(down->result), CellValue(std::int64_t{6}));
+
+  // A materialized range iterates and slices like any List<Int>.
+  auto nested = h.compile(
+      "{ let r := 1..4; let n := 0; for x in r do { n := n + x }; n }");
+  ASSERT_TRUE(nested.has_value()) << (nested ? "" : nested.error().detail);
+  h.run(*nested);
+  EXPECT_EQ(h.ctx.core.render(nested->result), CellValue(std::int64_t{10}));
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
   // `[1, 2]` (List), `none` (Opt), `while`, single-binding `for x in
-  // list`/`map`, `for (k, v) in map` and `for i in a..b`/`a to b [by c]`
-  // now have scalar lowerings — they compile rather than refuse, so they
-  // left this list. Standalone range literals, for-destructuring over a
-  // non-map, for-believes, durations and unresolved names still refuse
-  // before any cell mints.
+  // list`/`map`, `for (k, v) in map`, `for i in a..b`/`a to b [by c]`
+  // and standalone range literals (now List<Int> via #RANGE_LIST) all
+  // have lowerings — they compile rather than refuse, so they left this
+  // list. For-destructuring over a non-map, for-believes, durations and
+  // unresolved names still refuse before any cell mints.
   for (const auto source :
-       {"unknown", "method()", "1 to 3", "for (k, v) in [1] do ()", "1s"}) {
+       {"unknown", "method()", "for (k, v) in [1] do ()", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);
