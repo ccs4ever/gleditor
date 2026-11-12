@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "../../apps/common/xanadu/relocation_marks.hpp"
 #include "../../apps/common/xanadu/vagent/compiler.hpp"
 #include "../../apps/common/xanadu/vagent/decls.hpp"
 #include "../../apps/common/xanadu/vagent/executor.hpp"
@@ -3405,6 +3406,57 @@ TEST(VagentExecutorTest, SkillMethodReadsAndWritesFrameFields) {
   ASSERT_TRUE(exec(h.execution("Go"), h.ctx));
   EXPECT_EQ(r().value_or(-1), 21);
   EXPECT_EQ(speed().value_or(-1), 21);
+}
+
+TEST(VagentExecutorTest, BehaviorCellFieldWriteCarriesRelocationMark) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "event Probe { h: Cell }\n"
+                             "behavior Watcher {\n"
+                             "  var c: Cell := agent_cell()\n"
+                             "  on Probe as ev { c := ev.h }\n"
+                             "}\n"
+                             "agent Host {\n"
+                             "  behavior Watcher\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  auto &core  = h.ctx.core;
+
+  // Deliver Probe carrying an ephemeral cell as 'h' — the same term
+  // encoding StdMetaHostVerbs uses: scalar int64 payload +d.name tag.
+  const auto payload = arena.makeCell("payload");
+  ASSERT_TRUE(zigzag::isEphemeral(payload));
+  const auto term  = arena.makeCell("Probe");
+  const auto field = arena.makeScalarCell(static_cast<std::int64_t>(payload));
+  zigzag::expectWritten(
+      arena.link(field, core.dims().name, DimVector::POS, arena.makeCell("h")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term, core.dims().step),
+                 core.dims().step, DimVector::POS, field));
+  exec.deliver(arena, core,
+               Delivery{.agent       = image->agentCell,
+                        .percept     = "Probe",
+                        .payloadCell = term});
+
+  ASSERT_TRUE(exec(h.execution(), h.ctx));
+
+  // `c := ev.h` inside the behavior member lowered to a 4-input #SET
+  // whose marks operand licensed the cell-index payload (P39). The
+  // member is runtime-resolved, so the mark — not an emission record —
+  // is what carries the referent across a promote.
+  CellRef fieldMember = zigzag::noCell;
+  for (const auto slot : xanadu::markedRelocationSlots(arena)) {
+    const auto label = arena.linked(slot, core.dims().name, DimVector::POS);
+    if (label && arena.textOf(*label) == "c") fieldMember = slot;
+  }
+  ASSERT_NE(fieldMember, zigzag::noCell)
+      << "the Cell-typed owner field's payload was written unmarked";
+  EXPECT_EQ(xanadu::relocationTarget(arena, fieldMember).value_or(
+                zigzag::noCell),
+            payload);
 }
 
 TEST(VagentExecutorTest, EffectDoneResumesTheParkedIntentionWithTheResult) {

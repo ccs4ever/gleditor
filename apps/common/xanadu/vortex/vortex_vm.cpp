@@ -18,6 +18,7 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 
@@ -968,6 +969,39 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                 core_.writeValue(member, 0, std::nullopt, inputs[2], &fault);
             if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
             wrote = res.has_value();
+            if (wrote) {
+              // P39 deep-marks: the optional fourth input licenses a
+              // relocation mark on the written payload — bit0 = the
+              // value may be a cell index. writeValue lands on
+              // masterOf(member), so the mark and its stale-clear
+              // check both address the master. A licensed payload that
+              // decodes to an ephemeral cell gets the mark; anything
+              // else drops a stale one, or the harvest would read the
+              // plain integer as a position at the next fold — the
+              // same syncMark discipline mapSet applies per slot.
+              const auto marks =
+                  inputs.size() >= 4 ? toInt(inputs[3]) : std::int64_t{0};
+              const bool licensed = (marks & xanadu::fieldSetMarkValue) != 0;
+              const CellRef slot  = core_.arena()
+                                       .cloneMaster(member, core_.dims().clone)
+                                       .value_or(member);
+              const auto target = xanadu::relocationTarget(core_.arena(), slot);
+              if (licensed && target && zigzag::isEphemeral(*target)) {
+                const auto reloc =
+                    core_.findOrMintDimension(xanadu::cellRelocationDimension);
+                // markCellRelocation is not idempotent — the linked()
+                // guard decides the mint, as in mapSet's syncMark.
+                if (!core_.arena().linked(slot, reloc, zigzag::DimVector::POS))
+                  xanadu::markCellRelocation(core_.arena(), core_, slot);
+              } else if (const auto reloc = xanadu::findDimensionByName(
+                             core_.arena(), xanadu::cellRelocationDimension,
+                             &core_)) {
+                if (const auto stale = core_.arena().linked(
+                        slot, *reloc, zigzag::DimVector::POS))
+                  zigzag::expectWritten(core_.arena().unlink(
+                      slot, *reloc, zigzag::DimVector::POS));
+              }
+            }
             break;
           }
         }

@@ -1580,8 +1580,19 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   stay unmarked because `syncMark` decodes the bits as a `CellRef` and a marked
   scalar int64 could alias an ephemeral index. Pinned by
   `VAgentCompilerTest.MapSetMarksReflectPayloadCellChannels` (List/Map/nested-Map
-  values → 2, `Opt<Cell>` → 2, `Opt<Int>`/Int → 0). **Residual**: the same audit
-  for non-map write paths — `writeValue`/`FieldSet`/list-`valueCell` mint sites —
+  values → 2, `Opt<Cell>` → 2, `Opt<Int>`/Int → 0). **FieldSet channel landed**:
+  `#SET` gained an optional fourth marks input (`fieldSetMarkValue`,
+  `foreign_op_handle.hpp`) — the compiler binds `payloadMayBeCellRef(right)` at
+  owner-field `:=` lowering (`compiler.cpp` ~:2906), the VM marks the resolved
+  master slot after `writeValue` with the same mint-gate/stale-clear discipline
+  (`vortex_vm.cpp` ~:972), and `meta.cpp` registers both the legacy 3-input and
+  new 4-input shapes. Pinned by `VagentMarksTest.FieldSet{MarksLicensedCellPayload,
+  LicenseAndClearDiscipline,MarkedPayloadPromotesAndRestates}` (real
+  `promote`→`restateMarkedSlots` boundary) and
+  `VagentExecutorTest.BehaviorCellFieldWriteCarriesRelocationMark` (end-to-end
+  `c := ev.h` on a mounted behavior). **Residual**: the same audit for the
+  remaining non-map write paths — `writeValue`/`std:zigzag:set_value`, list
+  `valueCell` constructors, and `marshalTermExpr`/host-step cell-valued leaves —
   plus nested-content restatement (a marked List head is restated, but cell refs
   *inside* the list's elements need the harvest walk to reach them) and the P16
   manifest inventory widening.

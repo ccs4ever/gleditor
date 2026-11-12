@@ -2903,6 +2903,14 @@ private:
           bindIn(set, ownerCell());
           bindIn(set, textCell(left.text));
           bindIn(set, rightValue);
+          // P39: the fourth input is #SET's marks license — bit0 when
+          // the written payload may be a cell index, computed from the
+          // expression's type exactly like #MAP_SET's value bit. The
+          // member's payload slot is runtime-resolved, so the mark
+          // must ride the opcode, not a follow-up op.
+          bindIn(set, scalar(std::int64_t{
+                    payloadMayBeCellRef(&right) ? xanadu::fieldSetMarkValue
+                                                 : 0}));
           bindOut(set, wrote);
           spin(set, jump(gate(wrote, copy(output, cells_->unit, continuation),
                               cells_->fail)));

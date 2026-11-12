@@ -163,6 +163,10 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       // readable; the ceiling scalar above is the enum's last ordinal.
       {static_cast<std::int64_t>(OpcodeKind::Find), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::FieldSet), 3, 1},
+      // P39: #SET gained an optional marks operand — the 4-input shape
+      // licenses a relocation mark on the written payload; 3-input
+      // records minted before it stay valid (marks default to 0).
+      {static_cast<std::int64_t>(OpcodeKind::FieldSet), 4, 1},
       {static_cast<std::int64_t>(OpcodeKind::RunCall), 4, 0},
       {static_cast<std::int64_t>(OpcodeKind::RunResume), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::StrLen), 1, 1},

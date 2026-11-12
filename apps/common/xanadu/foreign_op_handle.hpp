@@ -32,6 +32,13 @@ inline constexpr std::string_view cellRelocationMarker    = "cell";
 /// decodes the stored bits and gates on isEphemeral before marking.
 inline constexpr std::int64_t mapSetMarkKey   = 0x1;
 inline constexpr std::int64_t mapSetMarkValue = 0x2;
+
+/// `#SET`'s (FieldSet) marks operand: a single-slot license — bit 0
+/// licenses a relocation mark on the written member's payload when it
+/// decodes to an ephemeral cell index. Same mint-gate/clear discipline
+/// as mapSet's syncMark; the compiler sets the bit from the written
+/// expression's payload channel, never from runtime value shape.
+inline constexpr std::int64_t fieldSetMarkValue = 0x1;
 [[nodiscard]] bool isCellRelocationHandle(const zigzag::Manifold &manifold,
                                           zigzag::CellRef handle,
                                           const SpanReader &reader);
