@@ -1747,21 +1747,26 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `Opt`/`List`-returning verbs still only lower as bare top-level statement RHS — `?`/`??`/call-arg
   wrappers break `hostVerbOf` hoisting (the same limitation `grab_of`/ `var_of`/`clauses_of` already
   have), so unwrapping `link_of`'s `Opt<Cell>` inside an expression is not yet possible. **Deeper
-  blocker found by the first `.vagent` R1-reader attempt** (a self-contained build-then-read probe
-  in an agent `on` clause, since reverted unverified): `emitSpine` flushes each non-verb run into an
-  independent `emitDeclHead` segment, so `let` bindings are segment-local and do not carry across
-  verb boundaries. `Cell`-valued agent `var`s do persist, and a pure-scalar `sentinel := "start"`
-  proved the clause body and var assignment execute — but `zz.make_cell` → `zz.text_of` did **not**
-  round-trip a `Cell` var through the agent-clause scalar segments (every read returned `""`),
-  isolating the failure to the `Cell`/`zz.*` value path rather than clause or var execution.
-  Composing the R1 schema in `.vagent` therefore needs one of: (a) verified `Cell`-var ↔ `zz.*`
-  value flow across `emitSpine` segments (the likely fix — the `Cell` is stored but `zz.text_of`
-  reads it empty, suggesting the var holds a scalar-encoded cellref the op does not resolve, or the
-  segment emits the read against the wrong frame); (b) expression-level dim-structure ops — the
-  compiler-table `link`/`step`/`insert`/`unlink`/`delete`/`clone_chain`/`duplicate` entries exist
-  but lack `checker.cpp` signatures, so they are not yet callable; or (c) `let`-binding scope shared
-  across flushed segments. This is a Phase-5.2-class lowering residual that now gates the first
-  pass-migration increment ahead of the `Opt`/`List` hoisting note.
+  blocker found by the first `.vagent` R1-reader attempt** (probes in an agent `on` clause, since
+  reverted unverified): `emitSpine` flushes each non-verb run into an independent `emitDeclHead`
+  segment, so `let` bindings are segment-local and do not carry across verb boundaries.
+  `Cell`-valued agent `var`s persist and a pure-scalar `sentinel := "start"` proved the clause body
+  and var assignment execute — but **`std:zigzag`'s `#ZZ_*` opcodes do not produce correct values
+  inside agent-clause scalar segments at all**: the minimal same-segment probe
+  `let c := zz.make_cell("hi"); out := zz.text_of(c)` left `out == ""`. The ops do dispatch —
+  `VortexVM`'s `hostOp_` is wired (`worker_context.hpp:69` → `VortexStdLib::call` → the `#ZZ_`
+  branch at `vortex_stdlib.cpp:3046`) — so the failure is in the fragment's input/output value
+  binding as `emitDeclHead` compiles `zz.*` calls, not in dispatch. No stdlib module exercises a
+  `zz.*` call at runtime (`coordinator.vagent` imports `std:zigzag` but never calls it), so this
+  path is untested until now. Composing the R1 schema in `.vagent` therefore needs one of: (a) fix
+  `#ZZ_*` arg/result binding inside agent-clause `emitDeclHead` segments (debug how the compiled
+  fragment passes the `Cell`-typed operand to `toInt64` and returns the produced `CellValue` —
+  likely the segment emits the call against the wrong frame or drops the output wing); (b)
+  expression-level dim-structure ops — the compiler-table `link`/`step`/`insert`/`unlink`/`delete`/
+  `clone_chain`/`duplicate` entries exist but lack `checker.cpp` signatures, so they are not yet
+  callable; or (c) `let`-binding scope shared across flushed segments. This is a Phase-5.2-class
+  lowering residual that now gates the first pass-migration increment ahead of the `Opt`/`List`
+  hoisting note.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
