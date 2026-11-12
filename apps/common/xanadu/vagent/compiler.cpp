@@ -1076,6 +1076,15 @@ private:
           type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
                      ? Scalar::Bottom
                      : effective;
+        } else if (op == "and" || op == "or") {
+          // Tier-2 pure Bool operators (checker §8.4 levels 6–7) —
+          // value-level, distinct from the goal `&`/`|` combinators.
+          if (effective != Scalar::Bool && effective != Scalar::Bottom)
+            refuse(expression, DiagnosticCode::TypeMismatch,
+                   "'and'/'or' require Bool operands");
+          type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
+                     ? Scalar::Bottom
+                     : Scalar::Bool;
         } else {
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "scalar lowering does not yet support operator '" + op + "'");
@@ -2861,6 +2870,16 @@ private:
         return emit(right, rightValue,
                     copy(resolved(left), rightValue,
                          copy(output, cells_->unit, continuation)));
+      }
+      if (op == "and" || op == "or") {
+        // Tier-2 Bool operators: pure value ops — both operands
+        // evaluate into temps, then #BOOL_AND/#BOOL_OR combine the
+        // strict {bool,int64{0,1}} payloads. Distinct from goal `&`/`|`,
+        // which sequence/choose rather than produce a Bool.
+        const auto boolOp =
+            hostCall(op == "and" ? "#BOOL_AND" : "#BOOL_OR",
+                     {leftValue, rightValue}, output, continuation);
+        return emit(left, leftValue, emit(right, rightValue, boolOp));
       }
       CellRef operationEntry = cells_->fail;
       if (comparison(op)) {

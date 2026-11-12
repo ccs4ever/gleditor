@@ -457,7 +457,49 @@ TEST(VortexStdLibTest, BoolNotFlipsStrictlyAcrossPayloads) {
     // Outside {0,1} the op refuses with an empty result — a string that
     // toInt64 would coerce to 0 must not silently become `true`.
     EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::int64_t{2}}).empty());
-    EXPECT_TRUE(h.stdlib.call("std:logic/bool_not", {std::string{"x"}}).empty());
+    EXPECT_TRUE(
+        h.stdlib.call("std:logic/bool_not", {std::string{"x"}}).empty());
+  };
+
+  resetStdlibPolicyForTesting();
+  check();
+  setStdlibSource(StdlibMode::Cpp);
+  check();
+}
+
+TEST(VortexStdLibTest, BoolAndOrCombineStrictlyAcrossPayloads) {
+  // Same dual-surface contract as bool_not: the checked-in image and
+  // the C++ bootstrap must resolve and service the exports identically.
+  struct PolicyGuard {
+    ~PolicyGuard() { resetStdlibPolicyForTesting(); }
+  } guard;
+  const auto check = [] {
+    TestHarness h;
+    EXPECT_TRUE(h.stdlib.has("std:logic/bool_and"));
+    EXPECT_TRUE(h.stdlib.has("std:logic/bool_or"));
+
+    auto tt = h.stdlib.call("std:logic/bool_and", {true, true});
+    ASSERT_EQ(tt.size(), 1u);
+    EXPECT_EQ(tt[0], CellValue(true));
+    auto tf = h.stdlib.call("std:logic/bool_and", {true, false});
+    ASSERT_EQ(tf.size(), 1u);
+    EXPECT_EQ(tf[0], CellValue(false));
+    auto ot = h.stdlib.call("std:logic/bool_or", {false, true});
+    ASSERT_EQ(ot.size(), 1u);
+    EXPECT_EQ(ot[0], CellValue(true));
+    auto ff = h.stdlib.call("std:logic/bool_or", {false, false});
+    ASSERT_EQ(ff.size(), 1u);
+    EXPECT_EQ(ff[0], CellValue(false));
+
+    // int64{0,1} payloads combine like bools; anything outside the strict
+    // domain refuses empty rather than coercing.
+    auto mixed = h.stdlib.call("std:logic/bool_and", {std::int64_t{1}, true});
+    ASSERT_EQ(mixed.size(), 1u);
+    EXPECT_EQ(mixed[0], CellValue(true));
+    EXPECT_TRUE(
+        h.stdlib.call("std:logic/bool_and", {std::int64_t{2}, true}).empty());
+    EXPECT_TRUE(
+        h.stdlib.call("std:logic/bool_or", {std::string{"x"}, true}).empty());
   };
 
   resetStdlibPolicyForTesting();

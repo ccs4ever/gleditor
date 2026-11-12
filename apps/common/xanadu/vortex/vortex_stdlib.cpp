@@ -3275,6 +3275,25 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     if (value != 0 && value != 1) return {};
     return {value == 0};
   }
+  // `bool_and`/`bool_or` — the value-level Bool operators shared across
+  // vortex (spec §8.4 levels 6–7). Same strict domain as #BOOL_NOT:
+  // int64{0,1} or bool payloads only; anything else refuses empty.
+  if (opName == "#BOOL_AND" || opName == "#BOOL_OR") {
+    if (args.size() < 2) return {};
+    const auto strictBool = [](const CellValue &v) -> std::optional<bool> {
+      if (std::holds_alternative<bool>(v)) return std::get<bool>(v);
+      if (std::holds_alternative<std::int64_t>(v)) {
+        const auto i = std::get<std::int64_t>(v);
+        if (i == 0) return false;
+        if (i == 1) return true;
+      }
+      return std::nullopt;
+    };
+    const auto a = strictBool(args[0]);
+    const auto b = strictBool(args[1]);
+    if (!a || !b) return {};
+    return {opName == "#BOOL_AND" ? (*a && *b) : (*a || *b)};
+  }
   // Track 4C's `Opt` ops. `none` is the canonical `core_.noneCell()` ref
   // carried as an int64 payload — the same identity the VM's empty-host-
   // result arm and the compiler's `none` literal emit.
@@ -4711,6 +4730,23 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
     exportSymbol(mod, "bool_not", op);
+  }
+
+  // bool_and/bool_or: (bool, bool) -> bool (#BOOL_AND/#BOOL_OR) — the
+  // value-level companions to goal `&`/`|`; the .vagent `and`/`or`
+  // operators emit the same ops, strict {0,1} domain shared with
+  // bool_not.
+  for (const auto &[name, label] :
+       {std::pair{"bool_and", "#BOOL_AND"}, {"bool_or", "#BOOL_OR"}}) {
+    CellRef in1 = core_.arena().makeCell();
+    CellRef in2 = core_.arena().makeCell();
+    CellRef out = core_.arena().makeCell();
+    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, label);
+    core_.bindInput(op, in1);
+    core_.bindInput(op, in2);
+    core_.bindOutput(op, out);
+    routineBindings_[op] = {.inputParams = {in1, in2}, .outputParams = {out}};
+    exportSymbol(mod, name, op);
   }
 
   // Predicate: equal/2

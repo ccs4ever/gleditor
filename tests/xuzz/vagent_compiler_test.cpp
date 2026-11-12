@@ -1622,6 +1622,43 @@ TEST(VAgentCompilerTest, BoolNotExecutesThroughTheVm) {
   EXPECT_EQ(ctx.core.render(cmp.result), CellValue(false));
 }
 
+TEST(VAgentCompilerTest, AndOrExecuteAsBoolValueOps) {
+  // `and`/`or` are Tier-2 Bool value operators (spec §8.4 levels 6–7)
+  // lowered to #BOOL_AND/#BOOL_OR — distinct from the goal `&`/`|`
+  // combinators, which sequence/choose rather than produce a Bool.
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compileRun = [&](std::string_view source) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, {}, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    if (!statement) return CompiledStatement{};
+    const auto cursor = ctx.vm.spawnCursor(statement->entry);
+    ctx.vm.setCursorOpcode(cursor, statement->entry);
+    const auto ran = ctx.vm.run(cursor);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    return *statement;
+  };
+
+  EXPECT_EQ(ctx.core.render(compileRun("true and false").result),
+            CellValue(false));
+  EXPECT_EQ(ctx.core.render(compileRun("true or false").result),
+            CellValue(true));
+  EXPECT_EQ(ctx.core.render(compileRun("false or false").result),
+            CellValue(false));
+  // `==` yields the right operand on match (unify-style), so Bool
+  // composition comes from literals and bool_not, not comparisons.
+  EXPECT_EQ(
+      ctx.core.render(compileRun("bool_not(false) and bool_not(true)").result),
+      CellValue(false));
+  EXPECT_EQ(
+      ctx.core.render(compileRun("bool_not(true) or bool_not(false)").result),
+      CellValue(true));
+}
+
 TEST(VAgentCompilerTest, MapSetMarksReflectPayloadCellChannels) {
   // r2 vortex/codebase: #MAP_SET's marks bitmask must mark every payload
   // kind that can carry a cell index — Map/Opt(cell)/List/Tuple — not

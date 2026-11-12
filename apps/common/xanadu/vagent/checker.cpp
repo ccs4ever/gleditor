@@ -2440,8 +2440,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     if (expression.text == "-" && left.name == "Time" && right.name == "Time")
       return named("Duration");
     if (expression.text == "and" || expression.text == "or") {
-      // Tier-2 pure boolean operators (spec §8.4 levels 6–7): Bool→Bool.
-      // Lowering still refuses them — typing them here keeps `1 and 2`
+      // Tier-2 pure boolean operators (spec §8.4 levels 6–7): Bool→Bool,
+      // lowered to #BOOL_AND/#BOOL_OR. Typing them here keeps `1 and 2`
       // from silently typing as Int arithmetic on the fallthrough below.
       require(left.name == "Bool" || left == unknown,
               DiagnosticCode::TypeMismatch, "'and'/'or' require Bool operands",
