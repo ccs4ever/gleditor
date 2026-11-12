@@ -1907,6 +1907,27 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `Opt<any>` (not `Opt<Str>`), so `Map`-valued symbol tables fault on `!`-unwrap in this harness;
   a cell-rank symbol table (proven `make_cell`/`set_link`/`follow`/`text_of`) is the reliable
   substrate for resolve.
+- **Third real `.vagent` pass landed — `ResolveIdentsPass`** (this session): the first resolve
+  slice. Walk1 spine-DFS collects every `decl.*` node's `name→kind` into a **cell-rank symbol
+  table** — entries are `zz.make_cell(name)` cells chained `+d.step`, kind text under `+d.values`,
+  prepended so the newest binding is found first (last-visited-wins, matching C++ `resolve`'s
+  innermost-scope shadowing). Walk2 re-walks the **full field-faithful tree** (spine children
+  last-sibling-first, then `+d.vars` sub-ASTs in reverse vars-rank order) and, for each `ident`
+  node, rank-walks the table comparing `text_of(entry) == iname`, keeping the first match —
+  emitting `name=boundKind` or `name=MISS`. Over a real
+  `module/event/predicate/goal/agent{on where; plan…believe}` program it resolves the `on`-trigger
+  `ident:Tick` (a `+d.vars` sub-AST) through the member-decl collision to `decl.event` — the
+  top-level event visited after the agent's `decl.handler:Tick` — and the `adopt Work()` call
+  callee `ident:Work` to `decl.goal`, byte-for-byte against a C++ `std::map` last-wins reference.
+  `believe weather("fog")` and `plan … for Work` produce no `ident` nodes (goal-patterns and
+  believe-clauses carry their refs as names/patterns, not `Identifier` exprs) — call-callee idents
+  are covered because `namedCall` marshals the callee as an `ident` child. Two more
+  pass-authoring constraints pinned: **`==`/`!=` return the operand type, not `Bool`** (`Str==Str`
+  types `Str`), so a `Bool` binding must wrap the comparison in `if … then true else false` —
+  conditions themselves are lenient (`condition()` only gates decl-level `where`/`when`), but
+  `var b: Bool := x == y` is a `TypeMismatch`; and the first-match guard uses nested
+  statement-`if` (`if matchf == true then { if found == "" then { … } }`) since `&` did not
+  typecheck as a Bool combinator in that position.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via

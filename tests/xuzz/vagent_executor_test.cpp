@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -5160,6 +5161,266 @@ TEST(VagentExecutorTest, DeclCatalogPass) {
   EXPECT_NE(expected.find("decl.handler:Tick"), std::string::npos);
   EXPECT_NE(expected.find("decl.event:Tick"), std::string::npos);
   EXPECT_NE(expected.find("decl.predicate:weather"), std::string::npos);
+}
+
+TEST(VagentExecutorTest, ResolveIdentsPass) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  // A program whose identifiers exercise the resolve slice: the on-Tick
+  // trigger (a +d.vars sub-AST) and the adopt Work() call callee (an
+  // ident child of the call node). "Tick" is named by both the top-level
+  // event and the agent's member handler — the collision the symbol
+  // table's last-visited-wins ordering must settle.
+  auto artifacts = compileArtifacts(
+      "module demo\n"
+      "event Tick\n"
+      "predicate weather(s: Str)\n"
+      "goal Work() perform\n"
+      "agent A {\n"
+      "  on Tick { adopt Work() }\n"
+      "  plan w for Work { believe weather(\"fog\") }\n"
+      "}\n");
+  ASSERT_TRUE(artifacts.has_value());
+  auto astRootRes =
+      marshalProgramToR1(h.ctx.arena, h.ctx.core, artifacts->program);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+
+  // Resolve slice: walk1 catalogs every decl.* node's name->kind into a
+  // cell-rank symbol table (entries chained +d.step, name as cell text,
+  // kind under +d.values, prepended so the newest binding is found
+  // first); walk2 re-walks the full field-faithful tree and, for each
+  // ident node, looks its +d.name up in the table — emitting
+  // name=boundKind or name=MISS. Cell ranks stand in for a Map because
+  // #MAP_GET's Opt<any> faults on unwrap in this executor path.
+  const auto image = h.lower(
+      "module resolve\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent R {\n"
+      "  var out: Str := \"\"\n"
+      "  var bottom: Cell := agent_cell()\n"
+      "  var top: Cell := agent_cell()\n"
+      "  var node: Cell := agent_cell()\n"
+      "  var ac: Opt<Cell> := none\n"
+      "  var ck: Opt<Cell> := none\n"
+      "  var child: Cell := agent_cell()\n"
+      "  var sn: Cell := agent_cell()\n"
+      "  var root: Cell := agent_cell()\n"
+      "  var agentc: Cell := agent_cell()\n"
+      "  var nm: Opt<Cell> := none\n"
+      "  var kind: Str := \"\"\n"
+      "  var dname: Str := \"\"\n"
+      "  var isd: Bool := false\n"
+      "  var symbot: Cell := agent_cell()\n"
+      "  var symhead: Cell := agent_cell()\n"
+      "  var e: Cell := agent_cell()\n"
+      "  var kc: Cell := agent_cell()\n"
+      "  var cur: Cell := agent_cell()\n"
+      "  var nxt: Opt<Cell> := none\n"
+      "  var kk: Opt<Cell> := none\n"
+      "  var kcell: Cell := agent_cell()\n"
+      "  var iname: Str := \"\"\n"
+      "  var found: Str := \"\"\n"
+      "  var cn: Str := \"\"\n"
+      "  var ktext: Str := \"\"\n"
+      "  var matchf: Bool := false\n"
+      "  var isi: Bool := false\n"
+      "  var piece: Str := \"\"\n"
+      "  var vr: Opt<Cell> := none\n"
+      "  var vrec: Cell := agent_cell()\n"
+      "  var vv: Opt<Cell> := none\n"
+      "  var vc: Cell := agent_cell()\n"
+      "  var vnm: Opt<Cell> := none\n"
+      "  def is_decl(k: Str): Bool {\n"
+      "    if k == \"decl.agent\" then true\n"
+      "    else if k == \"decl.event\" then true\n"
+      "    else if k == \"decl.record\" then true\n"
+      "    else if k == \"decl.predicate\" then true\n"
+      "    else if k == \"decl.question\" then true\n"
+      "    else if k == \"decl.capacity\" then true\n"
+      "    else if k == \"decl.skill\" then true\n"
+      "    else if k == \"decl.behavior\" then true\n"
+      "    else if k == \"decl.goal\" then true\n"
+      "    else if k == \"decl.plan\" then true\n"
+      "    else if k == \"decl.fn\" then true\n"
+      "    else if k == \"decl.answer\" then true\n"
+      "    else if k == \"decl.handler\" then true\n"
+      "    else if k == \"decl.field\" then true\n"
+      "    else if k == \"decl.uses\" then true\n"
+      "    else if k == \"decl.install\" then true\n"
+      "    else if k == \"decl.behavioruse\" then true\n"
+      "    else if k == \"decl.belief\" then true\n"
+      "    else if k == \"decl.lifecycle\" then true\n"
+      "    else false\n"
+      "  }\n"
+      "  on Probe {\n"
+      "    agentc := agent_cell()\n"
+      "    root := zz.follow(agentc, \"d.r1ast\")!\n"
+      "    symbot := zz.make_cell(\"SYMBOT\")\n"
+      "    symhead := symbot\n"
+      "    bottom := zz.make_cell(\"BOT\")\n"
+      "    top := bottom\n"
+      "    sn := zz.make_cell(\"stk\")\n"
+      "    zz.set_link(sn, \"d.step\", top)\n"
+      "    zz.set_link(sn, \"d.values\", root)\n"
+      "    top := sn\n"
+      "    // WALK 1 — spine DFS; prepend each decl's name->kind entry.\n"
+      "    while top != bottom do {\n"
+      "      ac := zz.follow(top, \"d.values\")\n"
+      "      node := ac!\n"
+      "      ac := zz.follow(top, \"d.step\")\n"
+      "      top := ac!\n"
+      "      kind := zz.text_of(node)\n"
+      "      isd := is_decl(kind)\n"
+      "      nm := zz.follow(node, \"d.name\")\n"
+      "      dname := if nm != none then zz.text_of(nm!) ++ \"\" else \"\"\n"
+      "      e := zz.make_cell(dname)\n"
+      "      kc := zz.make_cell(kind)\n"
+      "      zz.set_link(e, \"d.values\", kc)\n"
+      "      zz.set_link(e, \"d.step\", symhead)\n"
+      "      symhead := if isd == true then e else symhead\n"
+      "      ck := zz.follow(node, \"d.grab\")\n"
+      "      while ck != none do {\n"
+      "        child := ck!\n"
+      "        sn := zz.make_cell(\"stk\")\n"
+      "        zz.set_link(sn, \"d.step\", top)\n"
+      "        zz.set_link(sn, \"d.values\", child)\n"
+      "        top := sn\n"
+      "        ck := zz.follow(child, \"d.step\")\n"
+      "      }\n"
+      "    }\n"
+      "    // WALK 2 — full DFS; resolve each ident's name in the table.\n"
+      "    sn := zz.make_cell(\"stk\")\n"
+      "    zz.set_link(sn, \"d.step\", top)\n"
+      "    zz.set_link(sn, \"d.values\", root)\n"
+      "    top := sn\n"
+      "    while top != bottom do {\n"
+      "      ac := zz.follow(top, \"d.values\")\n"
+      "      node := ac!\n"
+      "      ac := zz.follow(top, \"d.step\")\n"
+      "      top := ac!\n"
+      "      kind := zz.text_of(node)\n"
+      "      nm := zz.follow(node, \"d.name\")\n"
+      "      iname := if nm != none then zz.text_of(nm!) ++ \"\" else \"\"\n"
+      "      cur := symhead\n"
+      "      found := \"\"\n"
+      "      while cur != symbot do {\n"
+      "        cn := zz.text_of(cur)\n"
+      "        matchf := if cn == iname then true else false\n"
+      "        kk := zz.follow(cur, \"d.values\")\n"
+      "        kcell := kk!\n"
+      "        ktext := zz.text_of(kcell)\n"
+      "        if matchf == true then {\n"
+      "          if found == \"\" then {\n"
+      "            found := ktext\n"
+      "          }\n"
+      "        }\n"
+      "        nxt := zz.follow(cur, \"d.step\")\n"
+      "        cur := nxt!\n"
+      "      }\n"
+      "      isi := if kind == \"ident\" then true else false\n"
+      "      piece := iname ++ \"=\" ++ (if found == \"\" then \"MISS\" else found) ++ \",\"\n"
+      "      if isi == true then {\n"
+      "        out := out ++ piece\n"
+      "      }\n"
+      "      vr := zz.follow(node, \"d.vars\")\n"
+      "      while vr != none do {\n"
+      "        vrec := vr!\n"
+      "        vv := zz.follow(vrec, \"d.values\")\n"
+      "        vc := vv ?? vrec\n"
+      "        vnm := zz.follow(vc, \"d.name\")\n"
+      "        sn := zz.make_cell(\"stk\")\n"
+      "        zz.set_link(sn, \"d.step\", top)\n"
+      "        zz.set_link(sn, \"d.values\", vc)\n"
+      "        top := if vnm != none then sn else top\n"
+      "        vr := zz.follow(vrec, \"d.vars\")\n"
+      "      }\n"
+      "      ck := zz.follow(node, \"d.grab\")\n"
+      "      while ck != none do {\n"
+      "        child := ck!\n"
+      "        sn := zz.make_cell(\"stk\")\n"
+      "        zz.set_link(sn, \"d.step\", top)\n"
+      "        zz.set_link(sn, \"d.values\", child)\n"
+      "        top := sn\n"
+      "        ck := zz.follow(child, \"d.step\")\n"
+      "      }\n"
+      "    }\n"
+      "  }\n"
+      "}\n");
+  ASSERT_TRUE(image);
+
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+  std::string expected;
+
+  // WALK1 reference: spine DFS collecting decl.* name->kind, last write
+  // wins — matching the .vagent prepend + first-match-wins table.
+  std::map<std::string, std::string> sym;
+  std::function<void(CellRef)> collect = [&](CellRef cell) {
+    const auto kind = arena.textOf(cell);
+    const auto nm   = arena.linked(cell, dims.name, DimVector::POS);
+    if (kind.rfind("decl.", 0) == 0 && nm)
+      sym[arena.textOf(*nm)] = kind;
+    std::vector<CellRef> kids;
+    for (auto c = arena.linked(cell, dims.grab, DimVector::POS); c;
+         c = arena.linked(*c, dims.step, DimVector::POS))
+      kids.push_back(*c);
+    for (auto it = kids.rbegin(); it != kids.rend(); ++it) collect(*it);
+  };
+  collect(astRoot);
+
+  // WALK2 reference: full DFS — spine children last-sibling-first, then
+  // vars sub-ASTs in reverse vars-rank order (the proven field-faithful
+  // order). Emit name=boundKind|MISS for each ident node.
+  std::function<void(CellRef)> resolve = [&](CellRef cell) {
+    const auto kind = arena.textOf(cell);
+    if (kind == "ident") {
+      const auto nm = arena.linked(cell, dims.name, DimVector::POS);
+      const std::string name =
+          nm ? arena.textOf(*nm) : std::string{};
+      const auto it = sym.find(name);
+      expected += name + "=" +
+                  (it == sym.end() ? "MISS" : it->second) + ",";
+    }
+    std::vector<CellRef> kids;
+    for (auto c = arena.linked(cell, dims.grab, DimVector::POS); c;
+         c = arena.linked(*c, dims.step, DimVector::POS))
+      kids.push_back(*c);
+    for (auto it = kids.rbegin(); it != kids.rend(); ++it) resolve(*it);
+    std::vector<CellRef> varsubs;
+    for (auto rec = arena.linked(cell, dims.vars, DimVector::POS); rec;
+         rec = arena.linked(*rec, dims.vars, DimVector::POS)) {
+      const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+      if (val && arena.linked(*val, dims.name, DimVector::POS))
+        varsubs.push_back(*val);
+    }
+    for (auto it = varsubs.rbegin(); it != varsubs.rend(); ++it)
+      resolve(*it);
+  };
+  resolve(astRoot);
+
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(
+      h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+          .has_value());
+
+  const auto outcome = exec(h.execution("Probe"), h.ctx);
+  ASSERT_TRUE(outcome) << static_cast<int>(outcome.error());
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "out", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), expected);
+  // The trigger ident resolves through the +d.vars sub-AST walk, and the
+  // call callee through the spine. Pin the collision outcome: "Tick"
+  // binds the top-level event (visited after the member handler), not
+  // decl.handler — and "Work" binds the goal.
+  EXPECT_NE(expected.find("Tick=decl.event"), std::string::npos) << expected;
+  EXPECT_NE(expected.find("Work=decl.goal"), std::string::npos) << expected;
 }
 
 TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
