@@ -1178,7 +1178,7 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
 1. **LANDED invariant**: `#CutChoiceDepth` (compiled via `bounded()` = `ChoiceDepth` + `Cut`) cuts
    choice points at statement boundaries, preventing procedural side effects from backtracking.
 
-### 5.3 Track 4C: Logarithmic Map Subscript & Pending Expression Lowering (P31, P37, P39) — PENDING
+### 5.3 Track 4C: Logarithmic Map Subscript & Pending Expression Lowering (P31, P37, P39) — PARTIALLY LANDED
 
 The scalar `Compiler` (`compiler.hpp:158–169`) is a scalar-subset compiler that refuses unsupported
 syntax: `preflight` default-refuses at `compiler.cpp:2019–2021` and `emitValue` default-refuses at
@@ -1452,7 +1452,7 @@ the successor emitter).
    manifold count), not a silent constant.
 1. The child initializes cooperatively on subsequent runtime turns.
 
-### 5.5 Track 4E: Hypertime Operation Lowering & Chronofilade Dispatch (P38) — PENDING
+### 5.5 Track 4E: Hypertime Operation Lowering & Chronofilade Dispatch (P38) — PARTIALLY LANDED
 
 #### Target Files (Track 4E)
 
