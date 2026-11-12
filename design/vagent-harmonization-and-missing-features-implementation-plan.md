@@ -1663,15 +1663,20 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `std:goal/bang` walk-along-first-axis is the model) including the non-Opt arm and
   a non-misleading diagnostic — or descope generation alongside `!`-cut and narrow
   the checker's Str/List arms to match.
-- **Spec/guide doc-sync for the decided operator surface** (r2 ergo):
+- **Spec/guide doc-sync for the decided operator surface** (r2 ergo) — **PARTIALLY LANDED**:
   `agent-language.md` Tier-2 row still lists `not` as pure-Boolean (landed: goal-negation
   →`Unit`), §8.4 level-12 still says "`not` boolean", Tier-3 still lists `!` as cut
   (descoped); `and`/`or` lowering has now landed (`#BOOL_AND`/`#BOOL_OR`) so docs
   showing them as working are accurate; `vagent-user-guide.md`
   `:496–498`/`:510` still teaches bare-Bool rejection though BTG landed; `bool_not`,
-  `bool_and`, `bool_or` absent from all three docs. Deliverable: amend the Tier tables +
-  §8.4 note + user-guide condition sections + add the three `std:logic` bool ops to
-  builtin tables.
+  `bool_and`, `bool_or` absent from all three docs. **Landed `9a9e6420`**: corrected the
+  `not`/`!`-cut/`and`-`or` semantics across `agent-language.md` (Tier table, V14, §8.4
+  precedence, truthiness bullet), `vagent-language-harmonization.md` (exec summary + Tier
+  table), and `vagent-user-guide.md` (Tier table + the "Conditions test success" section —
+  `if enabled` now gates via BTG; only `match` arm guards and method contracts still
+  require explicit `==`, verified against `allowBareBool` call sites). `bool_and`/
+  `bool_or`/`bool_not` are named in the corrected Tier-2 rows; a dedicated `std:logic`
+  builtin-function table remains open (no such section exists yet).
 
 **C++ pipeline end-state (r1 B2 resolution):** for this iteration the C++ frontend
 (`lexer`/`parser`/`expand`/`resolve`/`checker`/`compiler`/`decls`/`frontend`/`ast_clone`/
