@@ -1888,10 +1888,25 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
     (outcome still reports `"ok"`). Hoisting to `t2 := zz.text_of(vc2)` then `t2 == kind` works.
     Rule: bind every `zz.*`/host-verb result to a `let`/`var` before using it in `==`, `+`, `++` or
     an if-condition.
-  - **Compound Bool conditions mixing `Opt` comparisons don't typecheck.** `while vk != none and
-    iters < 40` fails the frontend (`'and'/'or' require Bool operands`, `expected <none>, got Int`);
-    `Opt<Cell> != none` yields a non-`Bool` the `and`/`or` table rejects. Keep loop guards to a
-    single `Opt`/`Cell` comparison and bound iteration with a nested counter check instead.
+  - **`and`/`or` are NOT the boolean combinators — `&`/`|` are.** `a == b or c == d` fails the
+    frontend (`'and'/'or' require Bool operands`); stdlib `.vagent` (`arbitration.vagent`) combines
+    comparisons with `(x == y) & (p == q)` and `a == "" | b == c`. Explicit `== true`/`== false`
+    is the Bool convention. Keep loop guards to a single comparison and prefer nested if-else over
+    boolean chains for classification.
+- **Second real `.vagent` pass landed — `DeclCatalogPass`** (this session): a spine-only DFS (decls
+  never hide in `+d.vars` sub-ASTs) emits `kind:name` for every `decl.*` node, filtered by a
+  `is_decl` **member `def`** — a 19-branch nested-if classifier over the canonical `kR1AstKinds`
+  `decl.*` tags, i.e. the correct version of the classifier role `ast.vagent`'s stale invented tags
+  (`lit.cell`, `dot`, `decl.method`, `decl.param`) diverge from. Member-def dispatch works: `isd :=
+  is_decl(kind)` is called per-node inside the `while` walk. The emission computes `piece` (kind +
+  `:name` + `,`) *before* the `if isd == true` block so the block holds only a pure-`Str` append —
+  no host-verb inside the nested statement-`if`. Matches a C++ `decl.*`-prefix reference
+  byte-for-byte over a real `module/event/predicate/agent{on where}` program (`decl.agent:A`,
+  `decl.handler:Tick`, `decl.event:Tick`, `decl.predicate:weather`, …). This is the declaration
+  index — the env-construction artifact resolve's scope walk consumes. Note `#MAP_GET` returns
+  `Opt<any>` (not `Opt<Str>`), so `Map`-valued symbol tables fault on `!`-unwrap in this harness;
+  a cell-rank symbol table (proven `make_cell`/`set_link`/`follow`/`text_of`) is the reliable
+  substrate for resolve.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via

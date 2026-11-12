@@ -7,7 +7,10 @@
 
 #include <algorithm>
 #include <fstream>
+#include <functional>
 #include <sstream>
+#include <string>
+#include <vector>
 
 #include "../../apps/common/xanadu/relocation_marks.hpp"
 #include "../../apps/common/xanadu/vagent/compiler.hpp"
@@ -5012,6 +5015,151 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
   const auto val = arena.linked(*rec, dims.values, DimVector::POS);
   ASSERT_TRUE(val);
   EXPECT_EQ(arena.textOf(*val), expected);
+}
+
+TEST(VagentExecutorTest, DeclCatalogPass) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  // A real program whose decl.* nodes (top-level and the handler member
+  // nested under the agent) the catalog must name.
+  auto artifacts = compileArtifacts(
+      "module demo\n"
+      "event Tick\n"
+      "predicate weather(s: Str)\n"
+      "agent A { on Tick where 1 < 2 { } }\n");
+  ASSERT_TRUE(artifacts.has_value());
+  auto astRootRes =
+      marshalProgramToR1(h.ctx.arena, h.ctx.core, artifacts->program);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+
+  // Spine-only DFS (decls never hide in +d.vars sub-ASTs): emit
+  // kind:name for every decl.* node. is_decl is a member def — the
+  // correct kR1AstKinds classifier ast.vagent's stale tags diverge from.
+  const auto image = h.lower(
+      "module catalog\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent C {\n"
+      "  var out: Str := \"\"\n"
+      "  var bottom: Cell := agent_cell()\n"
+      "  var top: Cell := agent_cell()\n"
+      "  var node: Cell := agent_cell()\n"
+      "  var ac: Opt<Cell> := none\n"
+      "  var ck: Opt<Cell> := none\n"
+      "  var child: Cell := agent_cell()\n"
+      "  var sn: Cell := agent_cell()\n"
+      "  var root: Cell := agent_cell()\n"
+      "  var agentc: Cell := agent_cell()\n"
+      "  var nm: Opt<Cell> := none\n"
+      "  var kind: Str := \"\"\n"
+      "  var piece: Str := \"\"\n"
+      "  var isd: Bool := false\n"
+      "  def is_decl(k: Str): Bool {\n"
+      "    if k == \"decl.agent\" then true\n"
+      "    else if k == \"decl.event\" then true\n"
+      "    else if k == \"decl.record\" then true\n"
+      "    else if k == \"decl.predicate\" then true\n"
+      "    else if k == \"decl.question\" then true\n"
+      "    else if k == \"decl.capacity\" then true\n"
+      "    else if k == \"decl.skill\" then true\n"
+      "    else if k == \"decl.behavior\" then true\n"
+      "    else if k == \"decl.goal\" then true\n"
+      "    else if k == \"decl.plan\" then true\n"
+      "    else if k == \"decl.fn\" then true\n"
+      "    else if k == \"decl.answer\" then true\n"
+      "    else if k == \"decl.handler\" then true\n"
+      "    else if k == \"decl.field\" then true\n"
+      "    else if k == \"decl.uses\" then true\n"
+      "    else if k == \"decl.install\" then true\n"
+      "    else if k == \"decl.behavioruse\" then true\n"
+      "    else if k == \"decl.belief\" then true\n"
+      "    else if k == \"decl.lifecycle\" then true\n"
+      "    else false\n"
+      "  }\n"
+      "  on Probe {\n"
+      "    agentc := agent_cell()\n"
+      "    root := zz.follow(agentc, \"d.r1ast\")!\n"
+      "    bottom := zz.make_cell(\"BOT\")\n"
+      "    top := bottom\n"
+      "    sn := zz.make_cell(\"stk\")\n"
+      "    zz.set_link(sn, \"d.step\", top)\n"
+      "    zz.set_link(sn, \"d.values\", root)\n"
+      "    top := sn\n"
+      "    while top != bottom do {\n"
+      "      ac := zz.follow(top, \"d.values\")\n"
+      "      node := ac!\n"
+      "      ac := zz.follow(top, \"d.step\")\n"
+      "      top := ac!\n"
+      "      kind := zz.text_of(node)\n"
+      "      nm := zz.follow(node, \"d.name\")\n"
+      "      piece := kind ++ (if nm != none then \":\" ++ zz.text_of(nm!) else \"\") ++ \",\"\n"
+      "      isd := is_decl(kind)\n"
+      "      if isd == true then {\n"
+      "        out := out ++ piece\n"
+      "      }\n"
+      "      ck := zz.follow(node, \"d.grab\")\n"
+      "      while ck != none do {\n"
+      "        child := ck!\n"
+      "        sn := zz.make_cell(\"stk\")\n"
+      "        zz.set_link(sn, \"d.step\", top)\n"
+      "        zz.set_link(sn, \"d.values\", child)\n"
+      "        top := sn\n"
+      "        ck := zz.follow(child, \"d.step\")\n"
+      "      }\n"
+      "    }\n"
+      "  }\n"
+      "}\n");
+  ASSERT_TRUE(image);
+
+  // C++ reference: spine DFS, emit kind:name for decl.* nodes in the same
+  // reverse-sibling pop order (children pushed forward).
+  auto &arena = h.ctx.arena;
+  const auto dims = h.ctx.core.dims();
+  std::string expected;
+  // Match the .vagent stack: children push forward so they pop
+  // last-sibling-first — equivalently recurse children in reverse rank
+  // order, node before its descendants.
+  std::function<void(CellRef)> walk = [&](CellRef cell) {
+    const auto kind = arena.textOf(cell);
+    const auto nm   = arena.linked(cell, dims.name, DimVector::POS);
+    // is_decl accepts exactly the 19 decl.* tags — the "decl." prefix is
+    // their shared discriminator in kR1AstKinds.
+    if (kind.rfind("decl.", 0) == 0) {
+      expected += std::string(kind);
+      if (nm) {
+        expected += ":";
+        expected += arena.textOf(*nm);
+      }
+      expected += ",";
+    }
+    std::vector<CellRef> kids;
+    for (auto c = arena.linked(cell, dims.grab, DimVector::POS); c;
+         c = arena.linked(*c, dims.step, DimVector::POS))
+      kids.push_back(*c);
+    for (auto it = kids.rbegin(); it != kids.rend(); ++it) walk(*it);
+  };
+  walk(astRoot);
+
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(
+      h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+          .has_value());
+
+  const auto outcome = exec(h.execution("Probe"), h.ctx);
+  ASSERT_TRUE(outcome) << static_cast<int>(outcome.error());
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "out", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), expected);
+  EXPECT_NE(expected.find("decl.agent:A"), std::string::npos);
+  EXPECT_NE(expected.find("decl.handler:Tick"), std::string::npos);
+  EXPECT_NE(expected.find("decl.event:Tick"), std::string::npos);
+  EXPECT_NE(expected.find("decl.predicate:weather"), std::string::npos);
 }
 
 TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
