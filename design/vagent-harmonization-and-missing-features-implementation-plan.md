@@ -1726,14 +1726,12 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   the covered subset explicitly) **and** name the `.vagent` cell-structure I/O surface (new
   `std:meta`/`std:zigzag` verbs, or an explicit record/term-encoding exchange decision) in the
   milestone-tagged residuals.
-- **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** (r2 zigzag, verified
-  `microversion.cpp:110–175`): `MicroversionId::parse` rejects the `@` sigil and has no `HEAD`
-  segment — `parent(@2a4)`/`to_str(@HEAD)` return `none` today; only bare-name strings (`"2a4"`)
-  parse. Track 4E item 1's "parsed via `MicroversionId::parse`" prescribes an impossible parse.
-  **Decision needed**: (a) lower `MicroVersionLiteral` to the bare `MicroversionId::str()` form with
-  `@HEAD` → a `head()` host call or documented freeze-at-eval rule, or (b) teach
-  `tryParseMv`/`MicroversionId::parse` the `@` sigil + define `HEAD` resolution. Add a
-  `parent(@2a4)`/`to_str(@HEAD)` round-trip test to the §7.1 hypertime row.
+- **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
+  (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
+  new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
+  `boundStore_->primaryCurrentVersion()`; all `#HYPER_*` version-arg ops route through it, so
+  `parent(@2a4)`/`to_str(@HEAD)` decode correctly (previously every version-arg op returned `none`
+  on literal cells). `#HYPER_CMP` comparison lowering landed in the same commit.
 - **Prefix-`!` generation has no lowering owner** (r2 ergo, verified `compiler.cpp:963–971` vs
   `checker.cpp:2326–2328`): checker types `!s: Str→Str`, `!xs: List<T>→T`, `!opt: Opt<T>→T`, but the
   compiler's `Unary "!"` preflight arm requires `Scalar::Opt` and refuses everything else — a
