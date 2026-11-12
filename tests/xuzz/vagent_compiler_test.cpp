@@ -326,13 +326,40 @@ TEST(VAgentCompilerTest,
   EXPECT_EQ(h.core.render(value), CellValue(std::int64_t{5}));
 }
 
+TEST(VAgentCompilerTest, WhileLoopsUntilItsConditionFails) {
+  ScalarHarness h;
+  const auto counter = h.arena.makeScalarCell(std::int64_t{0});
+  const auto total   = h.arena.makeScalarCell(std::int64_t{0});
+  auto statement = h.compile("while counter < 5 do { total := total + counter; "
+                             "counter := counter + 1 }",
+                             {{"counter", {counter, Type{"Int", {}}}},
+                              {"total", {total, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value());
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(counter), CellValue(std::int64_t{5}));
+  EXPECT_EQ(h.core.render(total), CellValue(std::int64_t{10}));
+}
+
+TEST(VAgentCompilerTest, WhileWithAFalseConditionNeverRunsItsBody) {
+  ScalarHarness h;
+  const auto counter = h.arena.makeScalarCell(std::int64_t{0});
+  auto statement     = h.compile("while counter < 0 do counter := counter + 1",
+                                 {{"counter", {counter, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value());
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.core.render(counter), CellValue(std::int64_t{0}));
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
-  // `[1, 2]` (List) and `none` (Opt) now have scalar lowerings — they
-  // compile rather than refuse, so they left this list. Range, loops,
-  // durations and unresolved names still refuse before any cell mints.
-  for (const auto source : {"unknown", "method()", "1 to 3",
-                            "while 1 < 2 do ()", "for x in [1] do ()", "1s"}) {
+  // `[1, 2]` (List) and `none` (Opt) now have scalar lowerings, and `while`
+  // lowers to a bounded loop — they compile rather than refuse, so they left
+  // this list. Range, for-loops, durations and unresolved names still refuse
+  // before any cell mints.
+  for (const auto source :
+       {"unknown", "method()", "1 to 3", "for x in [1] do ()", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);

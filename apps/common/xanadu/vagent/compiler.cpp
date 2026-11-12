@@ -2027,13 +2027,25 @@ private:
       type                      = Scalar::MicroVersion;
       break;
     }
+    case ExprKind::While: {
+      // `while cond do body` — a bounded loop yielding Unit. The condition
+      // is pure; the body runs in the enclosing bounded/pure context with
+      // its value discarded (the loop's result is Unit, written only on
+      // exit). For/ForBelieves/Range stay refused below.
+      arity(2);
+      preflight(*expression.children[0], false, depth + 1, true);
+      preflight(*expression.children[1], bounded, depth + 1, pure, false,
+                ResultUse::Discard);
+      resultTypes_[&expression] = Type{"()", {}};
+      type                      = Scalar::Unit;
+      break;
+    }
     case ExprKind::Range:
       // `a to b [by c]` — a lazy Int sequence with no materialized
       // lowering yet; refuse rather than emit an empty rank.
       refuse(expression, DiagnosticCode::InvalidDeclaration,
              "range literals are not supported by the scalar lowering "
              "iteration");
-    case ExprKind::While:
     case ExprKind::For:
     case ExprKind::ForBelieves:
       refuse(expression, DiagnosticCode::InvalidDeclaration,
@@ -3070,6 +3082,33 @@ private:
       } else {
         spin(choice,
              emit(*expression.children[0], temporary(), cut(depth, onTrue)));
+      }
+      spin(readDepth, choice);
+      return readDepth;
+    }
+    case ExprKind::While: {
+      // Bounded loop yielding Unit — no new opcode. The loop-head is the
+      // ChoiceDepth read, re-entered every iteration via the body's jump
+      // back, so `cut(depth)` clears that iteration's choice point and the
+      // choice stack stays O(1) rather than O(iterations). cond success →
+      // cut → body → jump(readDepth); cond failure → the Choice's else arm
+      // writes Unit and continues (the exit). The body value is discarded —
+      // while's result is Unit, produced only on exit.
+      const auto &cond     = *expression.children[0];
+      const auto &body     = *expression.children[1];
+      const auto depth     = scalar(std::int64_t{0});
+      const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+      bindOut(readDepth, depth);
+      const auto choice = mint(OpcodeKind::Choice);
+      const auto onExit = copy(output, cells_->unit, continuation);
+      bindIn(choice, reference(onExit));
+      const auto bodyEntry = emit(body, temporary(), readDepth);
+      if (boolGate(cond)) {
+        const auto testVal = temporary();
+        spin(choice, emit(cond, testVal,
+                          gate(testVal, cut(depth, bodyEntry), cells_->fail)));
+      } else {
+        spin(choice, emit(cond, temporary(), cut(depth, bodyEntry)));
       }
       spin(readDepth, choice);
       return readDepth;

@@ -1183,8 +1183,9 @@ The scalar `Compiler` (`compiler.hpp:158–169`) is a scalar-subset compiler tha
 syntax: `preflight` default-refuses at `compiler.cpp:2019–2021` and `emitValue` default-refuses at
 `:3124` (r3: cites re-corrected — the r1 anchors pointed at unrelated arms). **LANDED cases already
 present**: `Index`, `Map`, `SafeNav`, `Coalesce`, `Tuple`, `MicroVersionLiteral`. Genuinely pending:
-`Range`, `While`, `For`, `ForBelieves` (`SoftUnwrap`/`HardUnwrap` landed r3 — `opt?`→gate+`#Fail`,
-`opt!`→`#OPT_UNWRAP_HARD`+`#OPT_IS_SOME` `-d.contract` precondition) — real cases must be added at
+`Range`, `For`, `ForBelieves` (`SoftUnwrap`/`HardUnwrap` landed r3 — `opt?`→gate+`#Fail`,
+`opt!`→`#OPT_UNWRAP_HARD`+`#OPT_IS_SOME` `-d.contract` precondition; `While` landed — bounded
+`ChoiceDepth`-head loop per the design below) — real cases must be added at
 the default arms (or in the successor emitter).
 
 #### Target Files (Track 4C)
@@ -1202,7 +1203,10 @@ the default arms (or in the successor emitter).
 1. Add real `case` arms for `ExprKind::Range`, `While`, `For`, `ForBelieves`
    (`HardUnwrap`/`SoftUnwrap` LANDED r3; `Index`/`Map`/`SafeNav`/
    `Coalesce`/`Tuple`/`MicroVersionLiteral` already have cases) to `preflight()` and `emitValue()` —
-   replacing the `default:` refusals.
+   replacing the `default:` refusals. **`While` LANDED** — preflight types it `Unit` (cond pure,
+   body `ResultUse::Discard` in the enclosing bounded/pure context) and `emitValue` lowers it per the
+   design below; pinned by `VAgentCompilerTest.WhileLoopsUntilItsConditionFails` /
+   `WhileWithAFalseConditionNeverRunsItsBody` (block-body side effects retained, choice stack O(1)).
 
    **Lowering design (derived from the `if` emit pattern, `compiler.cpp:3053–3075`)**: the emitter
    is continuation-passing — `emit(e, out, cont)` returns the entry cell of a graph that reaches
