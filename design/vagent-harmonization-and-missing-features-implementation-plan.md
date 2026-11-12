@@ -1185,8 +1185,10 @@ syntax: `preflight` default-refuses at `compiler.cpp:2019–2021` and `emitValue
 present**: `Index`, `Map`, `SafeNav`, `Coalesce`, `Tuple`, `MicroVersionLiteral`. Genuinely pending:
 `Range`, `For`, `ForBelieves` (`SoftUnwrap`/`HardUnwrap` landed r3 — `opt?`→gate+`#Fail`,
 `opt!`→`#OPT_UNWRAP_HARD`+`#OPT_IS_SOME` `-d.contract` precondition; `While` landed — bounded
-`ChoiceDepth`-head loop per the design below) — real cases must be added at
-the default arms (or in the successor emitter).
+`ChoiceDepth`-head loop per the design below; `For` landed for `List`/`CellList` single-binding —
+collection-eval-once + `#RANK_SIZE`/`#RANK_AT` host ops + `scopes_` element bind over the same
+bounded loop, Map/destructuring/range iterables still refused) — real cases must be added at the
+default arms (or in the successor emitter).
 
 #### Target Files (Track 4C)
 
@@ -1204,8 +1206,8 @@ the default arms (or in the successor emitter).
    (`HardUnwrap`/`SoftUnwrap` LANDED r3; `Index`/`Map`/`SafeNav`/
    `Coalesce`/`Tuple`/`MicroVersionLiteral` already have cases) to `preflight()` and `emitValue()` —
    replacing the `default:` refusals. **`While` LANDED** — preflight types it `Unit` (cond pure,
-   body `ResultUse::Discard` in the enclosing bounded/pure context) and `emitValue` lowers it per the
-   design below; pinned by `VAgentCompilerTest.WhileLoopsUntilItsConditionFails` /
+   body `ResultUse::Discard` in the enclosing bounded/pure context) and `emitValue` lowers it per
+   the design below; pinned by `VAgentCompilerTest.WhileLoopsUntilItsConditionFails` /
    `WhileWithAFalseConditionNeverRunsItsBody` (block-body side effects retained, choice stack O(1)).
 
    **Lowering design (derived from the `if` emit pattern, `compiler.cpp:3053–3075`)**: the emitter
@@ -1213,30 +1215,43 @@ the default arms (or in the successor emitter).
    `cont`; `spin(op, jump(cont))` links ops; `jump(cell)` mints a `Jump`; `gate(cond,onT,onF)` is a
    `Branch`; `cut(depth,onT)` wraps a `#Cut`+`#ChoiceDepth`. A `while` is expressible with **no new
    opcode**: loop-head = a `ChoiceDepth` read cell re-entered each iteration (so `cut(depth)` clears
-   that iteration's choice point and the choice stack stays O(1), not O(iterations)); cond emits with
-   success→`cut(depth, bodyEntry)` and failure→the outer `continuation` via the `Choice`'s else arm;
-   body's `continuation` is `jump(loopHead)` so it re-enters. Emit order: mint `readDepth`/`depth`/
-   `choice`, emit `body` first (continuation=`jump(readDepth)`) to get `bodyEntry`, then emit `cond`
-   (continuation=`cut(depth, bodyEntry)`) spinned into `choice`, `bindIn(choice, continuation)`,
-   `spin(readDepth, choice)`, return `readDepth`. Result type `Unit` (checker `:2878`); termination
-   is fuel-bounded by the VM's per-op `consumeWork`, not a static bound. `for` additionally needs the
-   collection-eval-once + element-bind + destructuring protocol over `List`/`Map`/`Range`; `Range`
+   that iteration's choice point and the choice stack stays O(1), not O(iterations)); cond emits
+   with success→`cut(depth, bodyEntry)` and failure→the outer `continuation` via the `Choice`'s else
+   arm; body's `continuation` is `jump(loopHead)` so it re-enters. Emit order: mint
+   `readDepth`/`depth`/ `choice`, emit `body` first (continuation=`jump(readDepth)`) to get
+   `bodyEntry`, then emit `cond` (continuation=`cut(depth, bodyEntry)`) spinned into `choice`,
+   `bindIn(choice, continuation)`, `spin(readDepth, choice)`, return `readDepth`. Result type `Unit`
+   (checker `:2878`); termination is fuel-bounded by the VM's per-op `consumeWork`, not a static
+   bound. **`For` LANDED (first increment)** — `for x in list do body` over `List`/`CellList` with a
+   single binding: preflight scopes `x` via `scopes_`/`localCount_` (element type from `List<T>`),
+   refuses destructuring and non-list iterables; emit evaluates the collection once into `collCell`,
+   `#RANK_SIZE`→`lenCell`, a 1-based `iCell` counter `Lte`-gates a `ChoiceDepth`-head loop (same
+   O(1) choice-stack shape as `while`), `#RANK_AT(collCell,iCell)`→`elemCell`→`copy` into `x`'s
+   `localCells_` slot each iteration, body→`iCell+1`→loop-head, exit writes `Unit`. Pinned by
+   `VAgentCompilerTest.ForRunsItsBodyOncePerElement` / `ForIteratesAListBindingEachElement` /
+   `ForOverAnEmptyListNeverRunsItsBody` — these run under a new `HostHarness` (`WorkerContext`)
+   because `#RANK_*` are `#` host ops the bare `ScalarHarness` VM leaves inert. Still refused: Map
+   key/value + `(k,v)` destructuring iteration, `Range` iterables, `ForBelieves`. `Range`
    (`a to b [by c]`) is a lazy Int sequence — decide materialize-to-`List` vs a `#RANGE_*` host op;
    `ForBelieves` iterates a clause query, the heaviest of the four.
+
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already 1-based
    and lowering is identity: `emitIndex` passes the index verbatim into the `#MAP_GET`/`#RANK_AT`
    host calls and string indexing into `ternaryOp(StrSlice)` (`compiler.cpp:3890–3928`, `:3780`),
    and the host ops are 1-based closed-interval (`ByteAt`/`StrSlice`, Track 3A). There is no 0-based
    memory offset in the contract — literal index 0 → `InvalidPosition` (Track 3A item 2).
+
 1. **Tripartite map lookup** (single rule per Track 3B item 4): `map[k]?` lowers to
    `std:map:get(map, key)` branching to `cells_->fail` on the `none` term cell; `map[k]` and
    `map[k]!` lower to `mapGet` with a presence test raising `ActorError::ContractViolation`/
    `KeyNotFound` on `none`; `map.get(k)` materializes `Opt<V>`. Read ops need no channel-directed
    variant — marks live on the *stored* slot cells and restate in place (Track 1C item 5); a lookup
    argument is transient and compares by payload position.
+
 1. **Strict Invariant**: do NOT lower map subscripts via `OpcodeKind::Find` (an $O(N)$ linear scan
    on records); lookup executes the AVL descent along `d.left`/`d.right` ($O(\\log N)$ after Track
    1C item 6).
+
 1. For `map[key] := val`, lower to `std:map:set(map, key, val, marks)` — **channel-directed**:
    `marks` is the bitmask of Track 1C item 5 (bit 0 = key slot holds a cell index, bit 1 = value
    slot holds a cell index), computed per store from the actual payload kind — bit set iff the
@@ -1268,6 +1283,7 @@ the default arms (or in the successor emitter).
    `vagent-agent-language.md`'s proposal enumerations (`P26–P38`/`P26–P30, P36–P38` at `:10`, `:28`,
    `:34`, `:67`, `:2157`, `:3870`) gain P39, and its §11 register table gains the P39 row with the
    "all twenty-seven proposals" count (`:2159`) bumped, in the same pass.
+
 1. Lower `std:zigzag` calls (`make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`,
    `promote`) to the registered `std:zigzag` module ops — `buildZigzagModule`
    (`vortex_stdlib.cpp:5840`, `moduleBuilders_` at `vortex_stdlib.hpp:616`) with impls at
@@ -1631,12 +1647,11 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `resultTypes_=Int` (`compiler.cpp:1467,1496`) and the VM ops **backtrack/fail** on bad input
   (`vortex_vm.cpp:1989-1997,2047-2068`) rather than producing a `none` cell. Consequence:
   `byte_at(s,i)?` passes the checker (`Opt<Int>` unwraps to `Int`) but the compiler refuses —
-  `value != Scalar::Opt` → "unwrap requires an Opt operand" (`compiler.cpp:998`). No test
-  exercises the unwrap (latent). Resolution needs the intended semantics decided: (a) ops produce
-  `none` → compiler scalar→`Scalar::Opt`/`resultTypes_→Opt<Int>` **and** VM ops emit `noneCell`
-  not fail; or (b) ops fail-on-bad-input → checker `Int` not `Opt<Int>` (the `let b: Opt<Int>`
-  assignment still works via `Int`→`Opt` promotion). Picking either unilaterally would break the
-  other two layers.
+  `value != Scalar::Opt` → "unwrap requires an Opt operand" (`compiler.cpp:998`). No test exercises
+  the unwrap (latent). Resolution needs the intended semantics decided: (a) ops produce `none` →
+  compiler scalar→`Scalar::Opt`/`resultTypes_→Opt<Int>` **and** VM ops emit `noneCell` not fail; or
+  (b) ops fail-on-bad-input → checker `Int` not `Opt<Int>` (the `let b: Opt<Int>` assignment still
+  works via `Int`→`Opt` promotion). Picking either unilaterally would break the other two layers.
 - **Phase-5.1 parity oracle is not viable as specified** (r2 architect, verified): (a) no `.vagent`
   surface can author or fully read the R1 AST schema — `std:meta` exposes
   `grab_of`/`step_of`/`values_of`/`set_values`/`set_var` only; there is no generic dim-link verb, no
@@ -1689,9 +1704,9 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   table wires only `std:map`/`std:zigzag`/`std:hypertime`; `std:string`/`std:collections`/
   `std:logic` are Vortex-internal modules not yet reachable as `std:<m>.<fn>()` from `.vagent`
   (Track 4C/4E), and `std:meta`/`std:goal` already reach the surface via the builtin/prelude paths
-  documented in the user-guide `std:meta` table + §10.1 `functions`/`scalar funcs` rows.
-  Documenting unwired modules as §10.x would document unusable surface — defer until the call
-  table grows. `if`-Opt spelling verified already correct (`[x]` presence test, §9.3 `[w]` arm).
+  documented in the user-guide `std:meta` table + §10.1 `functions`/`scalar funcs` rows. Documenting
+  unwired modules as §10.x would document unusable surface — defer until the call table grows.
+  `if`-Opt spelling verified already correct (`[x]` presence test, §9.3 `[w]` arm).
 
 **C++ pipeline end-state (r1 B2 resolution):** for this iteration the C++ frontend
 (`lexer`/`parser`/`expand`/`resolve`/`checker`/`compiler`/`decls`/`frontend`/`ast_clone`/ `r1_ast`,
