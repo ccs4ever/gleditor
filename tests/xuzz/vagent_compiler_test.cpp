@@ -455,9 +455,11 @@ TEST(VAgentCompilerTest, ForIteratesMapKeysAndKeyValuePairs) {
   EXPECT_EQ(h.ctx.core.render(total), CellValue(std::int64_t{6}));
 }
 
-// `for i in a..b` / `a to b` iterates the forward inclusive Int range
+// `for i in a..b` / `a to b [by c]` iterates the inclusive Int range
 // arithmetically — no rank and no `#` host op — so ScalarHarness's bare VM
-// runs it. `by`-stepped and descending ranges still refuse.
+// runs it. The `(hi-cur)*step >= 0 && step != 0` bound admits ascending,
+// descending and stepped forms and yields zero iterations when the step
+// cannot reach the far bound or is zero.
 TEST(VAgentCompilerTest, ForIteratesAnInclusiveIntRange) {
   ScalarHarness h;
   const auto total = h.arena.makeScalarCell(std::int64_t{0});
@@ -477,27 +479,46 @@ TEST(VAgentCompilerTest, ForIteratesAnInclusiveIntRange) {
   h.run(*counted);
   EXPECT_EQ(h.core.render(n), CellValue(std::int64_t{3}));
 
-  // A descending bound is empty under the forward-only protocol.
+  // A `by` step strides the same inclusive interval: 1,3,5,7,9.
+  const auto stepped = h.arena.makeScalarCell(std::int64_t{0});
+  auto byTwo = h.compile("for i in 1 to 9 by 2 do { stepped := stepped + i }",
+                         {{"stepped", {stepped, Type{"Int", {}}}}});
+  ASSERT_TRUE(byTwo.has_value()) << (byTwo ? "" : byTwo.error().detail);
+  h.run(*byTwo);
+  EXPECT_EQ(h.core.render(stepped), CellValue(std::int64_t{25}));
+
+  // A negative step walks the interval down: 5,4,3,2,1.
   const auto down = h.arena.makeScalarCell(std::int64_t{0});
-  auto backward   = h.compile("for i in 5..1 do { down := down + 1 }",
+  auto backward   = h.compile("for i in 5 to 1 by -1 do { down := down + i }",
                               {{"down", {down, Type{"Int", {}}}}});
   ASSERT_TRUE(backward.has_value())
       << (backward ? "" : backward.error().detail);
   h.run(*backward);
-  EXPECT_EQ(h.core.render(down), CellValue(std::int64_t{0}));
+  EXPECT_EQ(h.core.render(down), CellValue(std::int64_t{15}));
+
+  // The default +1 step cannot descend, and a zero step never advances —
+  // both run zero iterations rather than looping.
+  const auto empty = h.arena.makeScalarCell(std::int64_t{0});
+  for (const auto source : {"for i in 5..1 do { empty := empty + 1 }",
+                            "for i in 1 to 5 by 0 do { empty := empty + 1 }"}) {
+    SCOPED_TRACE(source);
+    auto run = h.compile(source, {{"empty", {empty, Type{"Int", {}}}}});
+    ASSERT_TRUE(run.has_value()) << (run ? "" : run.error().detail);
+    h.run(*run);
+  }
+  EXPECT_EQ(h.core.render(empty), CellValue(std::int64_t{0}));
 }
 
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
   // `[1, 2]` (List), `none` (Opt), `while`, single-binding `for x in
-  // list`/`map`, `for (k, v) in map` and forward `for i in a..b`/`a to b`
+  // list`/`map`, `for (k, v) in map` and `for i in a..b`/`a to b [by c]`
   // now have scalar lowerings — they compile rather than refuse, so they
-  // left this list. Standalone range literals, `by`-stepped/descending
-  // range iterables, for-destructuring over a non-map, for-believes,
-  // durations and unresolved names still refuse before any cell mints.
+  // left this list. Standalone range literals, for-destructuring over a
+  // non-map, for-believes, durations and unresolved names still refuse
+  // before any cell mints.
   for (const auto source :
-       {"unknown", "method()", "1 to 3", "for (k, v) in [1] do ()",
-        "for i in 1 to 5 by 2 do ()", "1s"}) {
+       {"unknown", "method()", "1 to 3", "for (k, v) in [1] do ()", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);

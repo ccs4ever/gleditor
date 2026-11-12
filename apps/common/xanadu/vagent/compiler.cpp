@@ -2068,23 +2068,26 @@ private:
                "for-in binds one name or a (k, v) pair");
       const auto &collection = *expression.children[0];
       const auto &body       = *expression.children[1];
-      // `for i in a..b` / `a to b` — a forward inclusive Int range with no
-      // `by` step iterates arithmetically (count = stop-start+1, non-positive
-      // ⇒ empty, x the running value), never materializing a rank. `by`-
-      // stepped and descending ranges stay refused pending the step-
-      // direction protocol; the collection node itself is consumed here.
+      // `for i in a..b` / `a to b [by c]` — an inclusive Int range iterates
+      // arithmetically, never materializing a rank. The continue condition
+      // `(hi - cur) * step >= 0 && step != 0` is direction-agnostic, so
+      // ascending, descending and `by`-stepped forms share one loop; the
+      // collection node itself is consumed here, not emitted.
       if (collection.kind == ExprKind::Range) {
-        if (destructure || collection.children.size() != 2 ||
-            !expression.binding)
+        const auto arity = collection.children.size();
+        if (destructure || (arity != 2 && arity != 3) || !expression.binding)
           refuse(collection, DiagnosticCode::TypeMismatch,
-                 "for-in range iteration supports a..b / a to b only");
+                 "for-in range iteration supports a..b / a to b [by c]");
         const auto lo =
             preflight(*collection.children[0], false, depth + 1, pure);
         const auto hi =
             preflight(*collection.children[1], false, depth + 1, pure);
-        if (lo != Scalar::Int || hi != Scalar::Int)
+        const auto st = arity == 3 ? preflight(*collection.children[2], false,
+                                               depth + 1, pure)
+                                   : Scalar::Int;
+        if (lo != Scalar::Int || hi != Scalar::Int || st != Scalar::Int)
           refuse(collection, DiagnosticCode::TypeMismatch,
-                 "for-in range bounds must be Int");
+                 "for-in range bounds and step must be Int");
         const auto index = localCount_++;
         scopes_.emplace_back();
         if (*expression.binding != "_")
@@ -3227,23 +3230,29 @@ private:
       const auto slots       = forBindings_.at(&expression);
       const auto destructure = expression.names.size() == 2;
       if (slots.overRange) {
-        // `for i in a..b` / `a to b` — forward inclusive Int range, no
-        // `by`. lo/hi evaluate once; lenCell = hi-lo+1 (≤0 ⇒ empty, since
-        // iCell starts at 1) and curCell runs lo→hi binding x each
-        // iteration — pure arithmetic + the shared bounded ChoiceDepth-
-        // head loop, no rank and no `#` host op. for yields Unit.
+        // `for i in a..b` / `a to b [by c]` — inclusive Int range, no rank
+        // and no `#` host op. lo/hi/step evaluate once; curCell runs the
+        // sequence binding x each iteration and advances by stepCell. The
+        // continue condition `(hi - cur) * step >= 0 && step != 0` is
+        // direction-agnostic — it admits ascending, descending and stepped
+        // forms on the one bounded ChoiceDepth-head loop, is inclusive of
+        // the endpoint, and yields zero iterations when the step cannot
+        // reach hi or is zero. for yields Unit.
         const auto &loExpr   = *collection.children[0];
         const auto &hiExpr   = *collection.children[1];
+        const bool hasStep   = collection.children.size() == 3;
+        const Expr *stepExpr = hasStep ? collection.children[2].get() : nullptr;
         const auto loCell    = temporary();
         const auto hiCell    = temporary();
+        const auto stepCell  = hasStep ? temporary() : scalar(std::int64_t{1});
         const auto curCell   = temporary();
         const auto curNext   = temporary();
-        const auto iCell     = temporary();
-        const auto iNext     = temporary();
-        const auto lenCell   = temporary();
-        const auto spanCell  = temporary();
+        const auto diffCell  = temporary();
+        const auto prodCell  = temporary();
+        const auto geCell    = temporary();
+        const auto neCell    = temporary();
         const auto condVal   = temporary();
-        const auto oneCell   = scalar(std::int64_t{1});
+        const auto zeroCell  = scalar(std::int64_t{0});
         const auto depth     = scalar(std::int64_t{0});
         const auto readDepth = mint(OpcodeKind::ChoiceDepth);
         const auto choice    = mint(OpcodeKind::Choice);
@@ -3251,26 +3260,28 @@ private:
         bindIn(choice, reference(onExit));
         const auto curTail = copy(curCell, curNext, readDepth);
         const auto curInc =
-            arithmetic(OpcodeKind::Add, curCell, oneCell, curNext, curTail);
-        const auto iTail = copy(iCell, iNext, curInc);
-        const auto iInc =
-            arithmetic(OpcodeKind::Add, iCell, oneCell, iNext, iTail);
-        const auto bodyEntry = emit(body, temporary(), iInc);
+            arithmetic(OpcodeKind::Add, curCell, stepCell, curNext, curTail);
+        const auto bodyEntry = emit(body, temporary(), curInc);
         const auto bindKey =
             copy(localCells_.at(slots.key), curCell, bodyEntry);
         const auto gateOp = gate(condVal, cut(depth, bindKey), cells_->fail);
-        const auto lteOp =
-            arithmetic(OpcodeKind::Lte, iCell, lenCell, condVal, gateOp);
+        const auto andOp =
+            arithmetic(OpcodeKind::And, geCell, neCell, condVal, gateOp);
+        const auto neOp =
+            arithmetic(OpcodeKind::Neq, stepCell, zeroCell, neCell, andOp);
+        const auto geOp =
+            arithmetic(OpcodeKind::Gte, prodCell, zeroCell, geCell, neOp);
+        const auto mulOp =
+            arithmetic(OpcodeKind::Mul, diffCell, stepCell, prodCell, geOp);
+        const auto subOp =
+            arithmetic(OpcodeKind::Sub, hiCell, curCell, diffCell, mulOp);
         spin(readDepth, choice);
-        spin(choice, lteOp);
+        spin(choice, subOp);
         bindOut(readDepth, depth);
-        const auto initI   = copy(iCell, oneCell, readDepth);
-        const auto initCur = copy(curCell, loCell, initI);
-        const auto lenAdd =
-            arithmetic(OpcodeKind::Add, spanCell, oneCell, lenCell, initCur);
-        const auto spanSub =
-            arithmetic(OpcodeKind::Sub, hiCell, loCell, spanCell, lenAdd);
-        return emit(loExpr, loCell, emit(hiExpr, hiCell, spanSub));
+        const auto initCur = copy(curCell, loCell, readDepth);
+        const auto afterHi =
+            hasStep ? emit(*stepExpr, stepCell, initCur) : initCur;
+        return emit(loExpr, loCell, emit(hiExpr, hiCell, afterHi));
       }
       const auto iterCell    = temporary();
       const auto mapCell     = slots.overMap ? temporary() : iterCell;
