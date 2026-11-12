@@ -5062,6 +5062,76 @@ TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
   EXPECT_TRUE(varsRecord(arena, h.ctx.core, astRoot, "line", false).has_value());
 }
 
+TEST(VagentExecutorTest, R1AccessorsViaMemberDefs) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  auto exprRes = Parser("for i in xs do i").parseExpression();
+  ASSERT_TRUE(exprRes.has_value());
+  auto astRootRes = marshalAstToR1(h.ctx.arena, h.ctx.core, **exprRes);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+
+  // The ast.vagent access layer as member defs: each wraps one zz.* op and
+  // returns a single value, so the on-clause orchestrates traversal while
+  // defs own field access. This is the shape every migrated pass takes —
+  // on->def->zz.* composition over the R1 cell schema.
+  const auto image = h.lower(
+      "module reader\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent R {\n"
+      "  var vout: Str := \"\"\n"
+      "  var root: Cell := agent_cell()\n"
+      "  var agentc: Cell := agent_cell()\n"
+      "  var vr: Opt<Cell> := none\n"
+      "  var vrec: Cell := agent_cell()\n"
+      "  var vv: Opt<Cell> := none\n"
+      "  var vc: Cell := agent_cell()\n"
+      "  var iv: Opt<Int> := none\n"
+      "  var seg: Str := \"\"\n"
+      "  def kind_of(c: Cell): Str { zz.text_of(c) }\n"
+      "  def name_of(c: Cell): Opt<Cell> { zz.follow(c, \"d.name\") }\n"
+      "  def dval_of(c: Cell): Opt<Cell> { zz.follow(c, \"d.values\") }\n"
+      "  def varr_of(c: Cell): Opt<Cell> { zz.follow(c, \"d.vars\") }\n"
+      "  def ival_of(c: Cell): Opt<Int> { zz.int_of(c) }\n"
+      "  on Probe {\n"
+      "    agentc := agent_cell()\n"
+      "    root := zz.follow(agentc, \"d.r1ast\")!\n"
+      "    vout := vout ++ kind_of(root)\n"
+      "    vr := varr_of(root)\n"
+      "    while vr != none do {\n"
+      "      vrec := vr!\n"
+      "      vv := dval_of(vrec)\n"
+      "      vc := vv ?? root\n"
+      "      iv := ival_of(vc)\n"
+      "      seg := if iv != none then \"int:\" ++ int_to_str(iv!) else \"text:\" ++ kind_of(vc)\n"
+      "      vout := vout ++ kind_of(vrec) ++ \"=\" ++ seg ++ \",\"\n"
+      "      vr := varr_of(vrec)\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(
+      h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+          .has_value());
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "vout", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(val);
+  // kind_of(root)="for", then the vars rank via the defs — same records
+  // R1ReaderDumpsVarsRecords reads inline, now through member defs.
+  EXPECT_EQ(arena.textOf(*val), "forline=int:1,col=int:1,binding=text:i,");
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
