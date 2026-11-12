@@ -15,6 +15,7 @@
 #include "../../apps/common/xanadu/vagent/frontend.hpp"
 #include "../../apps/common/xanadu/vagent/meta.hpp"
 #include "../../apps/common/xanadu/vagent/parser.hpp"
+#include "../../apps/common/xanadu/vagent/r1_ast.hpp"
 #include "../../apps/common/xanadu/vagent/records.hpp"
 
 namespace {
@@ -4639,6 +4640,109 @@ TEST(VagentExecutorTest, ZigzagCellChainStackWalksTree) {
       arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(val);
   EXPECT_EQ(arena.textOf(*val), "root,B,A,a1,");
+}
+
+TEST(VagentExecutorTest, R1ReaderDumpsExprPreOrder) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  // Marshal a real parsed expression into the harness arena — the same
+  // cells a compiler pass would read.
+  auto exprRes = Parser("1 + 2 * 3").parseExpression();
+  ASSERT_TRUE(exprRes.has_value());
+  auto astRootRes = marshalAstToR1(h.ctx.arena, h.ctx.core, **exprRes);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+
+  // The .vagent reader: iterative DFS over the grab->step child chain via
+  // the cell-chain stack, emitting kind[:name] pre-order. Children are
+  // pushed forward so they pop last-sibling-first — the same reverse
+  // sibling order the C++ reference walker below uses.
+  const auto image = h.lower(
+      "module reader\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent R {\n"
+      "  var out: Str := \"\"\n"
+      "  var bottom: Cell := agent_cell()\n"
+      "  var top: Cell := agent_cell()\n"
+      "  var node: Cell := agent_cell()\n"
+      "  var ac: Opt<Cell> := none\n"
+      "  var ck: Opt<Cell> := none\n"
+      "  var child: Cell := agent_cell()\n"
+      "  var sn: Cell := agent_cell()\n"
+      "  var root: Cell := agent_cell()\n"
+      "  var agentc: Cell := agent_cell()\n"
+      "  var nm: Opt<Cell> := none\n"
+      "  var suffix: Str := \"\"\n"
+      "  on Probe {\n"
+      "    agentc := agent_cell()\n"
+      "    root := zz.follow(agentc, \"d.r1ast\")!\n"
+      "    bottom := zz.make_cell(\"BOT\")\n"
+      "    top := bottom\n"
+      "    sn := zz.make_cell(\"stk\")\n"
+      "    zz.set_link(sn, \"d.step\", top)\n"
+      "    zz.set_link(sn, \"d.values\", root)\n"
+      "    top := sn\n"
+      "    while top != bottom do {\n"
+      "      ac := zz.follow(top, \"d.values\")\n"
+      "      node := ac!\n"
+      "      ac := zz.follow(top, \"d.step\")\n"
+      "      top := ac!\n"
+      "      out := out ++ zz.text_of(node)\n"
+      "      nm := zz.follow(node, \"d.name\")\n"
+      "      suffix := if nm != none then \":\" ++ zz.text_of(nm!) else \"\"\n"
+      "      out := out ++ suffix ++ \",\"\n"
+      "      ck := zz.follow(node, \"d.grab\")\n"
+      "      while ck != none do {\n"
+      "        child := ck!\n"
+      "        sn := zz.make_cell(\"stk\")\n"
+      "        zz.set_link(sn, \"d.step\", top)\n"
+      "        zz.set_link(sn, \"d.values\", child)\n"
+      "        top := sn\n"
+      "        ck := zz.follow(child, \"d.step\")\n"
+      "      }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+
+  // Inject the marshaled root onto the agent cell so zz.follow can reach it.
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(
+      h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+          .has_value());
+
+  // C++ reference walker: identical pre-order dump, children visited
+  // last-sibling-first to match the stack's reverse push order.
+  auto &arena       = h.ctx.arena;
+  const auto &dims  = h.ctx.core.dims();
+  std::function<std::string(CellRef)> dump =
+      [&](CellRef cell) -> std::string {
+    std::string s = arena.textOf(cell);
+    if (const auto n = arena.linked(cell, dims.name, DimVector::POS))
+      s += ":" + arena.textOf(*n);
+    s += ",";
+    std::vector<CellRef> kids;
+    for (auto c = arena.linked(cell, dims.grab, DimVector::POS); c;
+         c = arena.linked(*c, dims.step, DimVector::POS))
+      kids.push_back(*c);
+    for (auto it = kids.rbegin(); it != kids.rend(); ++it)
+      s += dump(*it);
+    return s;
+  };
+  const std::string expected = dump(astRoot);
+  EXPECT_EQ(expected, "binary:+,binary:*,lit.int:3,lit.int:2,lit.int:1,");
+
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "out", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), expected);
 }
 
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {

@@ -1827,12 +1827,23 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   no recursion, no `List`) pops by `top := follow(top,"d.step")!` *before* pushing children so they
   stack on the remaining chain. `VagentExecutorTest.ZigzagCellChainStackWalksTree` builds a
   `root.grab→A, A.step→B, A.grab→a1` tree entirely through `zz.set_link`, walks it, and collects
-  `root,B,A,a1,` — proving read *and* write composition in `while` loops. **The R1 AST reader is now
-  unblocked**: grab→step child chains and vars ranks both traverse via `zz.follow`, and structure
-  writes go through `zz.set_link`. Remaining `#ZZ_*` dim ops
+  `root,B,A,a1,` — proving read *and* write composition in `while` loops. **The first real
+  `.vagent` R1 AST reader is BUILT and verified (this session):**
+  `VagentExecutorTest.R1ReaderDumpsExprPreOrder` marshals a parsed `1 + 2 * 3` via
+  `marshalAstToR1` into the harness arena, links the root onto the agent cell
+  (`agentCell.d.r1ast`), and runs a `.vagent` agent that DFS-walks the grab→step child chain via
+  the cell-chain stack — emitting `kind[:name]` pre-order into a var. A C++ reference walker over
+  the same cells produces the identical string
+  (`binary:+,binary:*,lit.int:3,lit.int:2,lit.int:1,` — children pop last-sibling-first because
+  they push forward onto the stack). **This establishes the pass-migration parity harness:**
+  marshal an AST/decl/program into the arena → inject the root cell onto the agent → `.vagent`
+  reads it with `zz.follow`/`zz.set_link`/`zz.text_of` → compare against a C++ reference walker.
+  The reader currently covers the structural child spine (`d.grab`/`d.step`) and `d.name`; vars
+  records (`line`/`col`/`binding`/`name.N`/`guard`/`recovery`/`scope`/`recipients`/`deadline`)
+  still need a keyed `d.vars`-rank walk plus a typed `int64` value read (`zz.value_of`) for full
+  field parity. Remaining `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
-  lack checker signatures — expose individually once each return type is pinned; `line`/`col`
-  `int64` scalars still need a typed value-read op (`zz.value_of`) for full field parity.
+  lack checker signatures — expose individually once each return type is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
