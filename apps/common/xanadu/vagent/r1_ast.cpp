@@ -552,21 +552,61 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   case DeclKind::Event:
     kindTag = "decl.event";
     break;
+  case DeclKind::Record:
+    kindTag = "decl.record";
+    break;
+  case DeclKind::Predicate:
+    kindTag = "decl.predicate";
+    break;
+  case DeclKind::Question:
+    kindTag = "decl.question";
+    break;
+  case DeclKind::Capacity:
+    kindTag = "decl.capacity";
+    break;
+  case DeclKind::Skill:
+    kindTag = "decl.skill";
+    break;
+  case DeclKind::Behavior:
+    kindTag = "decl.behavior";
+    break;
+  case DeclKind::Goal:
+    kindTag = "decl.goal";
+    break;
   case DeclKind::Plan:
     kindTag = "decl.plan";
-    break;
-  case DeclKind::Belief:
-    kindTag = "decl.belief";
     break;
   case DeclKind::Method:
     kindTag = "decl.fn";
     break;
+  case DeclKind::Answer:
+    kindTag = "decl.answer";
+    break;
+  case DeclKind::Handler:
+    kindTag = "decl.handler";
+    break;
   case DeclKind::Field:
     kindTag = "decl.field";
     break;
-  default:
-    kindTag = "decl.event";
+  case DeclKind::Uses:
+    kindTag = "decl.uses";
     break;
+  case DeclKind::Install:
+    kindTag = "decl.install";
+    break;
+  case DeclKind::BehaviorUse:
+    kindTag = "decl.behavioruse";
+    break;
+  case DeclKind::Belief:
+    kindTag = "decl.belief";
+    break;
+  case DeclKind::Lifecycle:
+    kindTag = "decl.lifecycle";
+    break;
+  default:
+    return std::unexpected(
+        std::format("marshalDeclToR1: unsupported DeclKind {}",
+                    static_cast<int>(decl.kind)));
   }
 
   const auto node = arena.makeCell(kindTag);
@@ -708,14 +748,40 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
     decl.kind = DeclKind::Agent;
   } else if (kindTag == "decl.event") {
     decl.kind = DeclKind::Event;
+  } else if (kindTag == "decl.record") {
+    decl.kind = DeclKind::Record;
+  } else if (kindTag == "decl.predicate") {
+    decl.kind = DeclKind::Predicate;
+  } else if (kindTag == "decl.question") {
+    decl.kind = DeclKind::Question;
+  } else if (kindTag == "decl.capacity") {
+    decl.kind = DeclKind::Capacity;
+  } else if (kindTag == "decl.skill") {
+    decl.kind = DeclKind::Skill;
+  } else if (kindTag == "decl.behavior") {
+    decl.kind = DeclKind::Behavior;
+  } else if (kindTag == "decl.goal") {
+    decl.kind = DeclKind::Goal;
   } else if (kindTag == "decl.plan") {
     decl.kind = DeclKind::Plan;
-  } else if (kindTag == "decl.belief") {
-    decl.kind = DeclKind::Belief;
   } else if (kindTag == "decl.fn") {
     decl.kind = DeclKind::Method;
+  } else if (kindTag == "decl.answer") {
+    decl.kind = DeclKind::Answer;
+  } else if (kindTag == "decl.handler") {
+    decl.kind = DeclKind::Handler;
   } else if (kindTag == "decl.field") {
     decl.kind = DeclKind::Field;
+  } else if (kindTag == "decl.uses") {
+    decl.kind = DeclKind::Uses;
+  } else if (kindTag == "decl.install") {
+    decl.kind = DeclKind::Install;
+  } else if (kindTag == "decl.behavioruse") {
+    decl.kind = DeclKind::BehaviorUse;
+  } else if (kindTag == "decl.belief") {
+    decl.kind = DeclKind::Belief;
+  } else if (kindTag == "decl.lifecycle") {
+    decl.kind = DeclKind::Lifecycle;
   }
 
   if (const auto n = arena.linked(root, core.dims().name, Posward)) {

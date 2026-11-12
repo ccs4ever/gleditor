@@ -723,3 +723,50 @@ TEST(VAgentR1AstTest, RoundTripProgramAndDeclarations) {
   ASSERT_NE(unmarshaled->declarations[0].members[0].body, nullptr);
   EXPECT_EQ(unmarshaled->declarations[0].members[0].body->text, "42");
 }
+
+// Every DeclKind must marshal to a distinct decl.* tag and unmarshal back to
+// the same kind — previously 13 of 19 kinds collapsed into "decl.event".
+TEST(VAgentR1AstTest, DeclKindsRoundTripLosslessly) {
+  struct Case {
+    DeclKind kind;
+    std::string_view tag;
+  };
+  const Case cases[] = {
+      {DeclKind::Agent, "decl.agent"},
+      {DeclKind::Event, "decl.event"},
+      {DeclKind::Record, "decl.record"},
+      {DeclKind::Predicate, "decl.predicate"},
+      {DeclKind::Question, "decl.question"},
+      {DeclKind::Capacity, "decl.capacity"},
+      {DeclKind::Skill, "decl.skill"},
+      {DeclKind::Behavior, "decl.behavior"},
+      {DeclKind::Goal, "decl.goal"},
+      {DeclKind::Plan, "decl.plan"},
+      {DeclKind::Method, "decl.fn"},
+      {DeclKind::Answer, "decl.answer"},
+      {DeclKind::Handler, "decl.handler"},
+      {DeclKind::Field, "decl.field"},
+      {DeclKind::Uses, "decl.uses"},
+      {DeclKind::Install, "decl.install"},
+      {DeclKind::BehaviorUse, "decl.behavioruse"},
+      {DeclKind::Belief, "decl.belief"},
+      {DeclKind::Lifecycle, "decl.lifecycle"},
+  };
+  ASSERT_EQ(sizeof(cases) / sizeof(cases[0]), 19u);
+
+  for (const auto &c : cases) {
+    MetaTestFixture f;
+    Decl decl;
+    decl.kind = c.kind;
+    decl.name = "probe";
+
+    auto cell = marshalDeclToR1(f.arena, f.core, decl);
+    ASSERT_TRUE(cell.has_value()) << c.tag;
+    EXPECT_EQ(f.arena.textOf(*cell), c.tag);
+
+    auto back = unmarshalR1ToDecl(f.arena, f.core, *cell);
+    ASSERT_TRUE(back.has_value()) << c.tag << ": " << back.error();
+    EXPECT_EQ(back->kind, c.kind) << c.tag;
+    EXPECT_EQ(back->name, "probe") << c.tag;
+  }
+}
