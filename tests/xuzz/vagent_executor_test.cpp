@@ -4981,6 +4981,87 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
   EXPECT_EQ(arena.textOf(*val), expected);
 }
 
+TEST(VagentExecutorTest, VagentWritesVarsRecordsOntoAstNode) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  // Marshal a small expression so there is a real AST node to annotate.
+  auto exprRes = Parser("1 + 2").parseExpression();
+  ASSERT_TRUE(exprRes.has_value());
+  auto astRootRes = marshalAstToR1(h.ctx.arena, h.ctx.core, **exprRes);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+
+  // The write counterpart of the reader: .vagent mints vars records —
+  // record text = key, +d.values -> value cell — and appends each onto
+  // the node's +d.vars rank by walking to the tail and linking
+  // tail.d.vars -> record, exactly as C++ varsRecord(mint) does. Records
+  // carry no +d.owner, so they are unscoped and match any owner on read.
+  const auto image = h.lower(
+      "module writer\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent W {\n"
+      "  var node: Cell := agent_cell()\n"
+      "  var agentc: Cell := agent_cell()\n"
+      "  var rec: Cell := agent_cell()\n"
+      "  var val: Cell := agent_cell()\n"
+      "  var tail: Cell := agent_cell()\n"
+      "  var vr: Opt<Cell> := none\n"
+      "  on Probe {\n"
+      "    agentc := agent_cell()\n"
+      "    node := zz.follow(agentc, \"d.r1ast\")!\n"
+      "    rec := zz.make_cell(\"annot\")\n"
+      "    val := zz.make_cell(\"resolved:Int\")\n"
+      "    zz.set_link(rec, \"d.values\", val)\n"
+      "    tail := node\n"
+      "    vr := zz.follow(node, \"d.vars\")\n"
+      "    while vr != none do {\n"
+      "      tail := vr!\n"
+      "      vr := zz.follow(vr!, \"d.vars\")\n"
+      "    }\n"
+      "    zz.set_link(tail, \"d.vars\", rec)\n"
+      "    rec := zz.make_cell(\"note\")\n"
+      "    val := zz.make_cell(\"beta\")\n"
+      "    zz.set_link(rec, \"d.values\", val)\n"
+      "    tail := node\n"
+      "    vr := zz.follow(node, \"d.vars\")\n"
+      "    while vr != none do {\n"
+      "      tail := vr!\n"
+      "      vr := zz.follow(vr!, \"d.vars\")\n"
+      "    }\n"
+      "    zz.set_link(tail, \"d.vars\", rec)\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(
+      h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+          .has_value());
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+
+  // C++ reads the records back through the same varsRecord path the real
+  // passes use — proving .vagent-authored annotations are indistinguishable
+  // from marshal-time ones.
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+  const auto rec1  = varsRecord(arena, h.ctx.core, astRoot, "annot", false);
+  ASSERT_TRUE(rec1);
+  const auto v1 = arena.linked(*rec1, dims.values, DimVector::POS);
+  ASSERT_TRUE(v1);
+  EXPECT_EQ(arena.textOf(*v1), "resolved:Int");
+  const auto rec2 = varsRecord(arena, h.ctx.core, astRoot, "note", false);
+  ASSERT_TRUE(rec2);
+  const auto v2 = arena.linked(*rec2, dims.values, DimVector::POS);
+  ASSERT_TRUE(v2);
+  EXPECT_EQ(arena.textOf(*v2), "beta");
+  // The pre-existing marshal records must still resolve alongside the
+  // appended ones — rank order is append-only, keys stay unique.
+  EXPECT_TRUE(varsRecord(arena, h.ctx.core, astRoot, "line", false).has_value());
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {

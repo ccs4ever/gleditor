@@ -1857,8 +1857,16 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   byte-for-byte (`program:demo→decl.agent:A→decl.handler:Tick[trigger=aident]→block→
   decl.predicate:weather→param:s|Str→decl.event:Tick`, 208 chars). **Sub-AST vars values are
   detected but not yet recursed into** — true inline recursion needs either the def-reentrancy fix
-  or a two-pass collect-then-dump; the `a<kind>` marker pins their presence/kind for now. Remaining
-  `#ZZ_*` dim ops
+  or a two-pass collect-then-dump; the `a<kind>` marker pins their presence/kind for now. **The write
+  surface is now proven too:** `VagentExecutorTest.VagentWritesVarsRecordsOntoAstNode` has `.vagent`
+  mint vars records (`zz.make_cell(key)` → record text, `zz.set_link(rec,"d.values",val)` → value
+  cell) and append each onto a node's `+d.vars` rank by tail-walking `follow(x,"d.vars")` then
+  `zz.set_link(tail,"d.vars",rec)` — the same shape `varsRecord(mint)` produces. Records carry no
+  `+d.owner`, so they are unscoped and `varsRecord(...,false)` reads them back byte-identically
+  (`annot→"resolved:Int"`, `note→"beta"`) alongside the marshal-time `line`/`col` records. This is
+  the annotate/transform capability resolve-stamping and type-annotation passes need. Int-scalar
+  record values still need a `CellValue`-typed `zz.set_value` path (its arg is `CellValue`, not a
+  bare `Int` literal). Remaining `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
   lack checker signatures — expose individually once each return type is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
