@@ -1738,13 +1738,15 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `ForBelieves`→`for.believes`, `FindAll`→`findall`) marshal and unmarshal; verified by
   `VAgentR1AstTest.DeclKindsRoundTripLosslessly` and `NewlyCoveredKindsRoundTrip`. The `Expr`
   optional fields are now marshaled too — `guard`/`recovery`/`scope`/`recipients`/`deadline` ride
-  vars records and `binding`/`names` round-trip (`VAgentR1AstTest.ExprOptionalFieldsRoundTrip`).
-  **Still open**: the `Decl` field payloads (`names`/`target`/`goalKind`/`planBindings`/`contracts`/
-  `goalClauses`/`initializer`/`trigger`/`binding`/`priority`/`deadline`/`native`/`effect`/`preempts`)
-  are not marshaled, so declaration round-trip is kind-faithful but not field-complete; and (a) the
-  `.vagent` cell-structure I/O surface (new `std:meta`/`std:zigzag` verbs, or an explicit
-  record/term-encoding exchange decision) remains an owner decision to name in the milestone-tagged
-  residuals.
+  vars records and `binding`/`names` round-trip (`VAgentR1AstTest.ExprOptionalFieldsRoundTrip`). The
+  `Decl` payloads are likewise field-faithful — `names`/`target`/`goalKind`/`planBindings`
+  (engaged-vs-absent preserved for `plan G()`)/`binding`/`priority`/`native`/`effect`/`preempts`/
+  `guard`/`initializer`/`trigger`/`deadline` ride vars records and `contracts`/`goalClauses` marshal
+  as tagged child cells (`VAgentR1AstTest.DeclFieldsRoundTrip`); only `SourceLocation` column/offset
+  remain unmarshal. **Still open**: (a) the `.vagent` cell-structure I/O surface (new
+  `std:meta`/`std:zigzag` verbs, or an explicit record/term-encoding exchange decision) remains an
+  owner decision to name in the milestone-tagged residuals — the C++ marshal is now
+  kind-and-field-faithful, so (b) is resolved pending that surface.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
