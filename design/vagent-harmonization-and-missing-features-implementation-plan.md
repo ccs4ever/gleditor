@@ -1848,9 +1848,17 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   the int64 payload, non-scalar/absent→`noneCell`, matching the `#OPT_*` contract. The vars test now
   classifies each record's value (`zz.int_of`→`int:N`, else `zz.text_of`→`text:val`) and matches a
   C++ reference walker exactly (`line=int:1,col=int:1,binding=text:i,`). **The `.vagent` R1 read
-  surface is now field-complete**: kind, `d.name`, `d.values`, the `d.grab`/`d.step` child spine,
-  and every `+d.vars` record (text values, int64 scalars, and sub-AST cells reachable for
-  recursion). Remaining `#ZZ_*` dim ops
+  surface is now field-complete AND proven end-to-end on a whole program:**
+  `VagentExecutorTest.R1ReaderDumpsProgramFieldFaithful` marshals a real
+  `module/event/predicate/agent{on}` program via `marshalProgramToR1`, injects the root, and runs
+  one `on`-clause DFS that emits `kind[:name][|type][vars],` per node — vars values classified as
+  `i<int>` (`zz.int_of`), `a<kind>` (sub-AST cells detected by their `+d.name` link, which every
+  AST node carries and bare text cells lack), or `t<text>` — matching a C++ reference dump
+  byte-for-byte (`program:demo→decl.agent:A→decl.handler:Tick[trigger=aident]→block→
+  decl.predicate:weather→param:s|Str→decl.event:Tick`, 208 chars). **Sub-AST vars values are
+  detected but not yet recursed into** — true inline recursion needs either the def-reentrancy fix
+  or a two-pass collect-then-dump; the `a<kind>` marker pins their presence/kind for now. Remaining
+  `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
   lack checker signatures — expose individually once each return type is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**

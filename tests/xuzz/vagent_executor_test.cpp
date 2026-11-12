@@ -4827,6 +4827,160 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
   EXPECT_EQ(expected, "line=int:1,col=int:1,binding=text:i,");
 }
 
+TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  // Marshal a whole parsed program — decls, params, members, on-clauses —
+  // into R1 cells, the same surface a compiler pass would consume.
+  auto artifacts = compileArtifacts(
+      "module demo\n"
+      "event Tick\n"
+      "predicate weather(s: Str)\n"
+      "agent A { on Tick { } }\n");
+  ASSERT_TRUE(artifacts.has_value());
+  auto astRootRes =
+      marshalProgramToR1(h.ctx.arena, h.ctx.core, artifacts->program);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+
+  // Field-faithful reader: iterative DFS over the grab->step child spine.
+  // Each popped node emits kind[:name][|type][vars], where vars walks the
+  // +d.vars rank — int64 scalars via zz.int_of, sub-AST values detected by
+  // their +d.name link (every AST node carries one; bare text cells do
+  // not), everything else as text. Children push forward so they pop
+  // last-sibling-first, matching the C++ reference's reverse recursion.
+  const auto image = h.lower(
+      "module reader\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent R {\n"
+      "  var out: Str := \"\"\n"
+      "  var bottom: Cell := agent_cell()\n"
+      "  var top: Cell := agent_cell()\n"
+      "  var node: Cell := agent_cell()\n"
+      "  var ac: Opt<Cell> := none\n"
+      "  var ck: Opt<Cell> := none\n"
+      "  var child: Cell := agent_cell()\n"
+      "  var sn: Cell := agent_cell()\n"
+      "  var root: Cell := agent_cell()\n"
+      "  var agentc: Cell := agent_cell()\n"
+      "  var nm: Opt<Cell> := none\n"
+      "  var ty: Opt<Cell> := none\n"
+      "  var vr: Opt<Cell> := none\n"
+      "  var vrec: Cell := agent_cell()\n"
+      "  var vv: Opt<Cell> := none\n"
+      "  var vc: Cell := agent_cell()\n"
+      "  var iv: Opt<Int> := none\n"
+      "  var vnm: Opt<Cell> := none\n"
+      "  var seg: Str := \"\"\n"
+      "  var vark: Str := \"\"\n"
+      "  on Probe {\n"
+      "    agentc := agent_cell()\n"
+      "    root := zz.follow(agentc, \"d.r1ast\")!\n"
+      "    bottom := zz.make_cell(\"BOT\")\n"
+      "    top := bottom\n"
+      "    sn := zz.make_cell(\"stk\")\n"
+      "    zz.set_link(sn, \"d.step\", top)\n"
+      "    zz.set_link(sn, \"d.values\", root)\n"
+      "    top := sn\n"
+      "    while top != bottom do {\n"
+      "      ac := zz.follow(top, \"d.values\")\n"
+      "      node := ac!\n"
+      "      ac := zz.follow(top, \"d.step\")\n"
+      "      top := ac!\n"
+      "      out := out ++ zz.text_of(node)\n"
+      "      nm := zz.follow(node, \"d.name\")\n"
+      "      ty := zz.follow(node, \"d.values\")\n"
+      "      out := out ++ (if nm != none then \":\" ++ zz.text_of(nm!) else \"\")\n"
+      "      out := out ++ (if ty != none then \"|\" ++ zz.text_of(ty!) else \"\")\n"
+      "      vark := \"\"\n"
+      "      vr := zz.follow(node, \"d.vars\")\n"
+      "      while vr != none do {\n"
+      "        vrec := vr!\n"
+      "        vv := zz.follow(vrec, \"d.values\")\n"
+      "        vc := vv ?? vrec\n"
+      "        iv := zz.int_of(vc)\n"
+      "        vnm := zz.follow(vc, \"d.name\")\n"
+      "        seg := if vv == none then \"none\"\n"
+      "               else if iv != none then \"i\" ++ int_to_str(iv!)\n"
+      "               else if vnm != none then \"a\" ++ zz.text_of(vc)\n"
+      "               else \"t\" ++ zz.text_of(vc)\n"
+      "        vark := vark ++ zz.text_of(vrec) ++ \"=\" ++ seg ++ \";\"\n"
+      "        vr := zz.follow(vrec, \"d.vars\")\n"
+      "      }\n"
+      "      out := out ++ \"[\" ++ vark ++ \"],\"\n"
+      "      ck := zz.follow(node, \"d.grab\")\n"
+      "      while ck != none do {\n"
+      "        child := ck!\n"
+      "        sn := zz.make_cell(\"stk\")\n"
+      "        zz.set_link(sn, \"d.step\", top)\n"
+      "        zz.set_link(sn, \"d.values\", child)\n"
+      "        top := sn\n"
+      "        ck := zz.follow(child, \"d.step\")\n"
+      "      }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(
+      h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+          .has_value());
+
+  // C++ reference: identical field-faithful dump. Children recurse
+  // last-sibling-first to match the stack's reverse push order.
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+  std::function<std::string(CellRef)> dump =
+      [&](CellRef cell) -> std::string {
+    std::string s = arena.textOf(cell);
+    if (const auto n = arena.linked(cell, dims.name, DimVector::POS))
+      s += ":" + arena.textOf(*n);
+    if (const auto t = arena.linked(cell, dims.values, DimVector::POS))
+      s += "|" + arena.textOf(*t);
+    s += "[";
+    for (auto rec = arena.linked(cell, dims.vars, DimVector::POS); rec;
+         rec = arena.linked(*rec, dims.vars, DimVector::POS)) {
+      s += arena.textOf(*rec) + "=";
+      const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+      if (!val) {
+        s += "none;";
+      } else if (const auto n = arena.asInt64(*val)) {
+        s += "i" + std::to_string(*n) + ";";
+      } else if (arena.linked(*val, dims.name, DimVector::POS)) {
+        s += "a" + arena.textOf(*val) + ";";
+      } else {
+        s += "t" + arena.textOf(*val) + ";";
+      }
+    }
+    s += "],";
+    std::vector<CellRef> kids;
+    for (auto c = arena.linked(cell, dims.grab, DimVector::POS); c;
+         c = arena.linked(*c, dims.step, DimVector::POS))
+      kids.push_back(*c);
+    for (auto it = kids.rbegin(); it != kids.rend(); ++it)
+      s += dump(*it);
+    return s;
+  };
+  const std::string expected = dump(astRoot);
+  // A real program marshals to a multi-decl tree — decls, params, the
+  // on-clause — so the faithful dump is far from a bare root. The floor
+  // guards against a degenerate both-sides-empty false pass.
+  EXPECT_GT(expected.size(), 200u);
+
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "out", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), expected);
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {
