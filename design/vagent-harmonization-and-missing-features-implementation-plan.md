@@ -1793,14 +1793,27 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `follow(c,"d.grab")`/`"d.step"`/`"d.name"`/`"d.values"` — in expression position.
   `VagentExecutorTest.ZigzagFollowWalksDimChainInLoop` builds a `grab→step` chain via `set_link` and
   walks it in `while cur != none do { cell := cur!; …; cur := zz.follow(cell,"d.step") }`,
-  collecting `zero,one,two,`. **Remaining reader surface:** `zz.follow` reads single Posward links
-  only — the `+d.vars` records (`line`/`col`/`binding`/`name.N`/optional-fields) are a *rank* of
-  records needing a `zz.links(cell,dim)->List<Cell>` rank-enumeration op plus a keyed record lookup,
-  and structure *writes* need the already-lowered `zz.link`/`zz.insert`/`zz.unlink` exposed with
-  verified return types. The other `#ZZ_*` dim ops (`step`/`insert`/`unlink`/`link`/`delete`/
-  `clone_chain`/`duplicate`) are lowered in `kCalls` but lack checker signatures and their table
-  return types are unverified against the ops' actual `CellValue` — expose them individually once
-  each is pinned.
+  collecting `zero,one,two,`. **Traversal probe results (this session, verified by focused tests):**
+  the full R1 *read* surface is nearly reachable with `zz.follow`+`zz.text_of` alone — a ZigZag rank
+  is just a same-dim Posward link chain (`RankView::operator++` follows `linked(cur,dim,dir)`), so
+  `+d.vars` records enumerate by looping `follow(rec,"d.vars")` (record text = key via `zz.text_of`,
+  value via `follow(rec,"d.values")`); children walk `follow(node,"d.grab")` then
+  `follow(c,"d.step")`. Only `line`/`col` are `int64` scalars (`zz.text_of`→`""` — they need a
+  value-read op or stay excluded from structural parity); `binding`/`name.N` are text cells and
+  `guard`/`recovery`/`scope`/`recipients`/`deadline` are sub-AST nodes needing recursion or a
+  key→shape table. **Two `.vagent` execution constraints now characterized:** (1) `var` is
+  member-level only — `def`/`on` bodies take immutable `let` locals plus `:=` assigns to agent
+  `var`s, so mutable loop cursors/accumulators must be agent `var`s; (2) recursive `def`s are
+  **non-reentrant** — param/local slots are shared across calls, so a def that reads a param both
+  before and after a nested call sees the deepest value (self-recursion consuming the param before
+  recursing, e.g. a chain `count`, works; mutual `Int` recursion works; the grab→`step` tree walk
+  returned `a1[a1[a1[],],]` because `walk`'s `node` was clobbered). Iterative algorithms or a
+  reentrancy fix are required. A `List<Cell>` explicit-stack probe compiled but produced empty
+  output — `++`/`[i]`/`[a..b]` runtime support for `Cell` lists is unverified and is the next thing
+  to pin before the reader can be iterative. Structure *writes* still need the already-lowered
+  `zz.link`/`zz.insert`/`zz.unlink` exposed with verified return types; the other `#ZZ_*` dim ops
+  (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
+  lack checker signatures — expose them individually once each is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
