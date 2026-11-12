@@ -1855,9 +1855,14 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `i<int>` (`zz.int_of`), `a<kind>` (sub-AST cells detected by their `+d.name` link, which every
   AST node carries and bare text cells lack), or `t<text>` — matching a C++ reference dump
   byte-for-byte (`program:demo→decl.agent:A→decl.handler:Tick[trigger=aident]→block→
-  decl.predicate:weather→param:s|Str→decl.event:Tick`, 208 chars). **Sub-AST vars values are
-  detected but not yet recursed into** — true inline recursion needs either the def-reentrancy fix
-  or a two-pass collect-then-dump; the `a<kind>` marker pins their presence/kind for now. **The write
+  decl.predicate:weather→param:s|Str→decl.event:Tick`, 208 chars). **Sub-AST vars values are now
+  recursed into iteratively** — the vars scan pushes any value carrying `+d.name` (guard, recovery,
+  trigger, initializer, scope…) back onto the same cell-chain stack (`make_cell`→`d.step`→top,
+  `d.values`→node, `top := if vnm != none then sn else top`), so they pop after the spine children
+  in reverse vars-rank order and their own `d.grab`/`d.step` spines recurse the same way — no def
+  reentrancy needed. The fixture's `on Tick where 1 < 2` handler now produces a `guard` (binary,
+  with lit.int children) and a `trigger` (ident) sub-AST, both expanded as full node lines; pinned by
+  `guard=abinary`/`trigger=aident` markers plus the `binary:<`/`ident:Tick` expansions. **The write
   surface is now proven too:** `VagentExecutorTest.VagentWritesVarsRecordsOntoAstNode` has `.vagent`
   mint vars records (`zz.make_cell(key)` → record text, `zz.set_link(rec,"d.values",val)` → value
   cell) and append each onto a node's `+d.vars` rank by tail-walking `follow(x,"d.vars")` then

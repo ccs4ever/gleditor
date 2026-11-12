@@ -4838,7 +4838,7 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
       "module demo\n"
       "event Tick\n"
       "predicate weather(s: Str)\n"
-      "agent A { on Tick { } }\n");
+      "agent A { on Tick where 1 < 2 { } }\n");
   ASSERT_TRUE(artifacts.has_value());
   auto astRootRes =
       marshalProgramToR1(h.ctx.arena, h.ctx.core, artifacts->program);
@@ -4849,8 +4849,11 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
   // Each popped node emits kind[:name][|type][vars], where vars walks the
   // +d.vars rank — int64 scalars via zz.int_of, sub-AST values detected by
   // their +d.name link (every AST node carries one; bare text cells do
-  // not), everything else as text. Children push forward so they pop
-  // last-sibling-first, matching the C++ reference's reverse recursion.
+  // not) and pushed back onto the same stack so guard/recovery/trigger/
+  // initializer sub-trees recurse iteratively, everything else as text.
+  // Children push forward so they pop last-sibling-first, matching the
+  // C++ reference's reverse recursion; vars sub-ASTs sit below the spine
+  // children and pop after, in reverse vars-rank order.
   const auto image = h.lower(
       "module reader\n"
       "import std:meta\n"
@@ -4909,6 +4912,16 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
       "               else if vnm != none then \"a\" ++ zz.text_of(vc)\n"
       "               else \"t\" ++ zz.text_of(vc)\n"
       "        vark := vark ++ zz.text_of(vrec) ++ \"=\" ++ seg ++ \";\"\n"
+      // A vars value carrying +d.name is itself an AST node (guard,
+      // recovery, trigger, initializer, scope…). Push it on the same
+      // cell-chain stack so the walk recurses into it iteratively — no
+      // def reentrancy needed. `if` is expression-only, so non-AST
+      // values orphan the frame (top unchanged) rather than skip a
+      // statement; the stray cell is never linked into the walk.
+      "        sn := zz.make_cell(\"stk\")\n"
+      "        zz.set_link(sn, \"d.step\", top)\n"
+      "        zz.set_link(sn, \"d.values\", vc)\n"
+      "        top := if vnm != none then sn else top\n"
       "        vr := zz.follow(vrec, \"d.vars\")\n"
       "      }\n"
       "      out := out ++ \"[\" ++ vark ++ \"],\"\n"
@@ -4964,6 +4977,18 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
       kids.push_back(*c);
     for (auto it = kids.rbegin(); it != kids.rend(); ++it)
       s += dump(*it);
+    // Vars values carrying +d.name are sub-ASTs the .vagent walk pushes
+    // onto the same stack during the vars scan — they sit below the spine
+    // children, so they pop after, in reverse vars-rank order.
+    std::vector<CellRef> varsubs;
+    for (auto rec = arena.linked(cell, dims.vars, DimVector::POS); rec;
+         rec = arena.linked(*rec, dims.vars, DimVector::POS)) {
+      const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+      if (val && arena.linked(*val, dims.name, DimVector::POS))
+        varsubs.push_back(*val);
+    }
+    for (auto it = varsubs.rbegin(); it != varsubs.rend(); ++it)
+      s += dump(*it);
     return s;
   };
   const std::string expected = dump(astRoot);
@@ -4971,6 +4996,13 @@ TEST(VagentExecutorTest, R1ReaderDumpsProgramFieldFaithful) {
   // on-clause — so the faithful dump is far from a bare root. The floor
   // guards against a degenerate both-sides-empty false pass.
   EXPECT_GT(expected.size(), 200u);
+  // The guard/trigger vars sub-ASTs must appear BOTH as a<kind> markers
+  // in the parent's vars AND as their own expanded node lines — the
+  // latter only appears if the walk recursed into them.
+  EXPECT_NE(expected.find("guard=abinary"), std::string::npos);
+  EXPECT_NE(expected.find("trigger=aident"), std::string::npos);
+  EXPECT_NE(expected.find("binary:<"), std::string::npos);
+  EXPECT_NE(expected.find("ident:Tick"), std::string::npos);
 
   ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
 
