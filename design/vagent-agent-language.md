@@ -1246,10 +1246,10 @@ ______________________________________________________________________
 - Keywords. Reserved everywhere:
 
   ```text
-  achieve adopt agent answer ask await behavior believe believes by capacity case consume def
-  default do drop effect else emit event extends fail findall for forget goal if implements
-  import in install key let Map match mount native none not on plan predicate question record
-  return revise self skill spawn stop tell terminate then to uninstall unmount untell uses var
+  achieve adopt agent and answer ask await behavior believe believes by capacity case consume def
+  default do drop effect else emit event extends fail false findall for forget goal if implements
+  import in install key let Map match mount native none not on or plan predicate question record
+  return revise self skill spawn stop tell terminate then to true uninstall unmount untell uses var
   where while with within yield
   ```
 
