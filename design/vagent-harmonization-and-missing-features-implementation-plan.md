@@ -1809,9 +1809,18 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   recursing, e.g. a chain `count`, works; mutual `Int` recursion works; the grab→`step` tree walk
   returned `a1[a1[a1[],],]` because `walk`'s `node` was clobbered). Iterative algorithms or a
   reentrancy fix are required. A `List<Cell>` explicit-stack probe compiled but produced empty
-  output — `++`/`[i]`/`[a..b]` runtime support for `Cell` lists is unverified and is the next thing
-  to pin before the reader can be iterative. Structure *writes* still need the already-lowered
-  `zz.link`/`zz.insert`/`zz.unlink` exposed with verified return types; the other `#ZZ_*` dim ops
+  output. Correction to an earlier read: `#RANK_AT`/`#RANK_SLICE`/`#RANK_TAIL`/`#RANK_SIZE` **are**
+  implemented (`vortex_stdlib.cpp:3345+`) and already serve tuple destructuring and `for x in list`
+  — they read *rank-shaped* lists via `rankElements` (self-headed `e0 -step→ e1…` or container-head
+  `-grab→ e0`). The gap is the *producer* side, now confirmed by a `List<Int>` probe:
+  `xs := xs ++ [10]` ×3 then `n := xs[2]` left `n` at its `0` init — `++` list concat does not
+  materialize a rank list `#RANK_AT` can index (the scalar `++` path refuses non-`Str`, so list
+  concat either faults or lowers to a non-rank shape). Iterative stack via `List` is blocked on a
+  working concat/list-literal→rank producer. The remaining viable traversal is a ZigZag cell-chain
+  stack driven by expression-level `zz.*` write ops — which needs `zz.link`/`zz.insert`/ `zz.unlink`
+  exposed as checker-signed expression ops (already lowered in `kCalls`) — or a def-reentrancy fix.
+  Structure *writes* still need the already-lowered `zz.link`/`zz.insert`/`zz.unlink` exposed with
+  verified return types; the other `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
   lack checker signatures — expose them individually once each is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
