@@ -664,6 +664,13 @@ marshalDeclToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
           arena.makeScalarCell(static_cast<std::int64_t>(decl.loc.line))));
     }
   }
+  if (decl.loc.column > 0) {
+    if (const auto r = varsRecord(arena, core, node, "col", true)) {
+      zigzag::expectWritten(arena.link(
+          *r, core.dims().values, Posward,
+          arena.makeScalarCell(static_cast<std::int64_t>(decl.loc.column))));
+    }
+  }
 
   // The plan's structural GoalPattern rides a vars record like an
   // expression's guard/recovery — it is a CtorPattern AST cell, not a
@@ -964,10 +971,14 @@ unmarshalR1ToDecl(const zigzag::ArenaManifold &arena,
           *slot = std::move(*sub);
         }
       }
-    } else if (k == "line") {
+    } else if (k == "line" || k == "col") {
       if (v) {
-        if (const auto ln = arena.asInt64(*v))
-          decl.loc.line = static_cast<std::uint32_t>(*ln);
+        if (const auto n = arena.asInt64(*v)) {
+          if (k == "line")
+            decl.loc.line = static_cast<std::uint32_t>(*n);
+          else
+            decl.loc.column = static_cast<std::uint32_t>(*n);
+        }
       }
     }
   }
