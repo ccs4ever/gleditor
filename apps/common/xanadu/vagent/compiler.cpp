@@ -2052,36 +2052,66 @@ private:
              "range literals are not supported by the scalar lowering "
              "iteration");
     case ExprKind::For: {
-      // `for x in list do body` — List/CellList single-binding first
-      // increment. The collection evaluates once into a cell; #RANK_SIZE
-      // probes its length and an index counter walks #RANK_AT into the
-      // binding's local each iteration (the same rank shapes `list[i]`
-      // reads). Map key/value iteration, (k,v) destructuring and range
-      // iterables stay refused pending their protocols; for yields Unit.
+      // `for x in list do body` and `for (k, v) in map do body` —
+      // List/CellList single-binding and Map key/value destructuring.
+      // The collection evaluates once; a bare rank walks #RANK_SIZE/
+      // #RANK_AT directly, a Map first materializes #MAP_KEYS into the
+      // same rank shape and binds values through #MAP_GET. Range
+      // iterables and ForBelieves stay refused pending their protocols;
+      // for yields Unit.
       arity(2);
-      if (!expression.binding || !expression.names.empty())
+      const bool destructure = expression.names.size() == 2;
+      const bool singleBind  = expression.binding.has_value();
+      if (destructure == singleBind || expression.names.size() > 2 ||
+          (!destructure && !expression.names.empty()))
         refuse(expression, DiagnosticCode::InvalidDeclaration,
-               "for-in destructuring binds are not supported by the "
-               "scalar lowering iteration");
+               "for-in binds one name or a (k, v) pair");
       const auto &collection = *expression.children[0];
       const auto &body       = *expression.children[1];
       const auto collScalar  = preflight(collection, false, depth + 1, pure);
-      if (collScalar != Scalar::List && collScalar != Scalar::CellList)
+      const auto rich        = resultTypes_.find(&collection);
+      const bool richMap     = rich != resultTypes_.end() &&
+                           rich->second.name == "Map" &&
+                           rich->second.arguments.size() == 2;
+      const bool isMap = collScalar == Scalar::Map || richMap;
+      if (destructure && !isMap)
         refuse(collection, DiagnosticCode::TypeMismatch,
-               "for-in lowering currently supports list iterables only");
-      Scalar element = Scalar::Any;
-      if (const auto rich = resultTypes_.find(&collection);
-          rich != resultTypes_.end() && rich->second.name == "List" &&
-          rich->second.arguments.size() == 1)
-        if (const auto e = scalarType(rich->second.arguments.front()))
-          element = *e;
-      const auto index = localCount_++;
+               "for (k, v) destructuring requires a map iterable");
+      if (!destructure && collScalar != Scalar::List &&
+          collScalar != Scalar::CellList && !isMap)
+        refuse(collection, DiagnosticCode::TypeMismatch,
+               "for-in lowering currently supports list and map iterables");
+      // The item a single binding receives: List<T>→T, Map<K,V>→K (the
+      // keys). A (k, v) pair binds K into names[0] and V into names[1].
+      Scalar item = Scalar::Any, value = Scalar::Any;
+      if (rich != resultTypes_.end()) {
+        if (rich->second.name == "List" && rich->second.arguments.size() == 1) {
+          if (const auto e = scalarType(rich->second.arguments.front()))
+            item = *e;
+        } else if (richMap) {
+          if (const auto k = scalarType(rich->second.arguments[0])) item = *k;
+          if (const auto v = scalarType(rich->second.arguments[1])) value = *v;
+        }
+      }
       scopes_.emplace_back();
-      if (*expression.binding != "_")
-        scopes_.back().emplace(*expression.binding, Local{index, element});
-      preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
-      scopes_.pop_back();
-      forBindings_[&expression] = index;
+      if (destructure) {
+        const auto ki = localCount_++;
+        const auto vi = localCount_++;
+        if (expression.names[0] != "_")
+          scopes_.back().emplace(expression.names[0], Local{ki, item});
+        if (expression.names[1] != "_")
+          scopes_.back().emplace(expression.names[1], Local{vi, value});
+        preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
+        scopes_.pop_back();
+        forBindings_[&expression] = {ki, vi, isMap};
+      } else {
+        const auto index = localCount_++;
+        if (*expression.binding != "_")
+          scopes_.back().emplace(*expression.binding, Local{index, item});
+        preflight(body, bounded, depth + 1, pure, false, ResultUse::Discard);
+        scopes_.pop_back();
+        forBindings_[&expression] = {index, index, isMap};
+      }
       resultTypes_[&expression] = Type{"()", {}};
       type                      = Scalar::Unit;
       break;
@@ -3153,21 +3183,27 @@ private:
       return readDepth;
     }
     case ExprKind::For: {
-      // `for x in list do body` — the collection evaluates once into
-      // collCell, #RANK_SIZE gives lenCell, and a 1-based index counter
-      // walks #RANK_AT into the binding's localCells_ slot each iteration
-      // before the body runs and the counter increments. The loop reuses
-      // While's bounded ChoiceDepth-head shape so the choice stack stays
-      // O(1); for yields Unit on exit. Map/destructuring/range never reach
-      // here — preflight refuses them.
+      // `for x in list` / `for (k, v) in map` — the iterable resolves to
+      // iterCell, the rank the loop walks: a List/CellList emits its head
+      // there directly, a Map routes the collection into mapCell and
+      // #MAP_KEYS materializes the keys rank into iterCell. #RANK_SIZE
+      // gives lenCell and a 1-based iCell counter walks #RANK_AT into the
+      // key slot each iteration; a (k,v) pair additionally #MAP_GETs the
+      // value into the value slot. The loop reuses While's bounded
+      // ChoiceDepth-head shape so the choice stack stays O(1); for yields
+      // Unit on exit. Range/ForBelieves never reach here — preflight
+      // refuses them.
       const auto &collection = *expression.children[0];
       const auto &body       = *expression.children[1];
-      const auto xCell       = localCells_.at(forBindings_.at(&expression));
-      const auto collCell    = temporary();
+      const auto slots       = forBindings_.at(&expression);
+      const auto destructure = expression.names.size() == 2;
+      const auto iterCell    = temporary();
+      const auto mapCell     = slots.overMap ? temporary() : iterCell;
+      const auto keyCell     = temporary();
+      const auto valCell     = destructure ? temporary() : keyCell;
       const auto lenCell     = temporary();
       const auto iCell       = temporary();
       const auto iNext       = temporary();
-      const auto elemCell    = temporary();
       const auto condVal     = temporary();
       const auto oneCell     = scalar(std::int64_t{1});
       const auto depth       = scalar(std::int64_t{0});
@@ -3179,9 +3215,18 @@ private:
       const auto incEntry =
           arithmetic(OpcodeKind::Add, iCell, oneCell, iNext, incTail);
       const auto bodyEntry = emit(body, temporary(), incEntry);
-      const auto bindOp    = copy(xCell, elemCell, bodyEntry);
+      const auto keySlot   = localCells_.at(slots.key);
+      const auto valSlot   = localCells_.at(slots.value);
+      // Innermost-last bind chain: value slot (destructure), then key
+      // slot, then the body — #MAP_GET feeds valCell ahead of both.
+      const auto bindKey = copy(keySlot, keyCell, bodyEntry);
+      const auto bindVal =
+          destructure ? copy(valSlot, valCell, bindKey) : bindKey;
+      const auto getVal = destructure ? hostCall("#MAP_GET", {mapCell, keyCell},
+                                                 valCell, bindVal)
+                                      : bindKey;
       const auto fetchOp =
-          hostCall("#RANK_AT", {collCell, iCell}, elemCell, bindOp);
+          hostCall("#RANK_AT", {iterCell, iCell}, keyCell, getVal);
       const auto gateOp = gate(condVal, cut(depth, fetchOp), cells_->fail);
       const auto lteOp =
           arithmetic(OpcodeKind::Lte, iCell, lenCell, condVal, gateOp);
@@ -3189,8 +3234,12 @@ private:
       spin(choice, lteOp);
       bindOut(readDepth, depth);
       const auto initIOp = copy(iCell, oneCell, readDepth);
-      const auto lenOp   = hostCall("#RANK_SIZE", {collCell}, lenCell, initIOp);
-      return emit(collection, collCell, lenOp);
+      const auto lenOp   = hostCall("#RANK_SIZE", {iterCell}, lenCell, initIOp);
+      if (slots.overMap) {
+        const auto keysOp = hostCall("#MAP_KEYS", {mapCell}, iterCell, lenOp);
+        return emit(collection, mapCell, keysOp);
+      }
+      return emit(collection, iterCell, lenOp);
     }
     case ExprKind::Match: {
       const auto subject = temporary();
@@ -4268,10 +4317,18 @@ private:
   std::size_t localCount_{0};
   std::vector<CellRef> localCells_;
   std::unordered_map<const Expr *, std::size_t> localReferences_;
-  // `for x in list` — the For node → the loop binding's localCells_ index,
-  // recorded in preflight once the element type is known so emit can write
-  // each #RANK_AT result into the same slot the body's `x` resolves to.
-  std::unordered_map<const Expr *, std::size_t> forBindings_;
+  // `for x in list` / `for (k, v) in map` — the For node → its loop
+  // bindings' localCells_ indices plus whether the iterable is a Map
+  // (keys via #MAP_KEYS, values via #MAP_GET) rather than a bare rank.
+  // Recorded in preflight once the element/key/value types are known so
+  // emit can write each fetched item into the same slots the body's
+  // names resolve to.
+  struct ForSlots {
+    std::size_t key;
+    std::size_t value;
+    bool overMap;
+  };
+  std::unordered_map<const Expr *, ForSlots> forBindings_;
   // §5.3's per-literal in-scope local snapshot — preflight's scopes_
   // is popped by emit, so each code"…" records its visible locals for
   // frameBindings to materialize into the env-join overlay.

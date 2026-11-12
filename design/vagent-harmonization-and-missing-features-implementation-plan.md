@@ -1185,10 +1185,11 @@ syntax: `preflight` default-refuses at `compiler.cpp:2019–2021` and `emitValue
 present**: `Index`, `Map`, `SafeNav`, `Coalesce`, `Tuple`, `MicroVersionLiteral`. Genuinely pending:
 `Range`, `For`, `ForBelieves` (`SoftUnwrap`/`HardUnwrap` landed r3 — `opt?`→gate+`#Fail`,
 `opt!`→`#OPT_UNWRAP_HARD`+`#OPT_IS_SOME` `-d.contract` precondition; `While` landed — bounded
-`ChoiceDepth`-head loop per the design below; `For` landed for `List`/`CellList` single-binding —
-collection-eval-once + `#RANK_SIZE`/`#RANK_AT` host ops + `scopes_` element bind over the same
-bounded loop, Map/destructuring/range iterables still refused) — real cases must be added at the
-default arms (or in the successor emitter).
+`ChoiceDepth`-head loop per the design below; `For` landed for `List`/`CellList` single-binding and
+`Map` key iteration + `(k,v)` destructuring — collection-eval-once +
+`#RANK_SIZE`/`#RANK_AT`/`#MAP_KEYS`/`#MAP_GET` host ops + `scopes_` element bind over the same
+bounded loop, `Range` iterables still refused) — real cases must be added at the default arms (or in
+the successor emitter).
 
 #### Target Files (Track 4C)
 
@@ -1230,10 +1231,14 @@ default arms (or in the successor emitter).
    `localCells_` slot each iteration, body→`iCell+1`→loop-head, exit writes `Unit`. Pinned by
    `VAgentCompilerTest.ForRunsItsBodyOncePerElement` / `ForIteratesAListBindingEachElement` /
    `ForOverAnEmptyListNeverRunsItsBody` — these run under a new `HostHarness` (`WorkerContext`)
-   because `#RANK_*` are `#` host ops the bare `ScalarHarness` VM leaves inert. Still refused: Map
-   key/value + `(k,v)` destructuring iteration, `Range` iterables, `ForBelieves`. `Range`
-   (`a to b [by c]`) is a lazy Int sequence — decide materialize-to-`List` vs a `#RANGE_*` host op;
-   `ForBelieves` iterates a clause query, the heaviest of the four.
+   because `#RANK_*` are `#` host ops the bare `ScalarHarness` VM leaves inert. **`For` extended to
+   `Map`** — `for k in map` iterates keys (`#MAP_KEYS`→`createList` rank walked by the same
+   `#RANK_SIZE`/`#RANK_AT` loop; `forBindings_` now carries `{key,value,overMap}` slots) and
+   `for (k, v) in map` additionally `#MAP_GET`s each value into the second slot per iteration;
+   destructuring over a non-map still refuses. Pinned by
+   `VAgentCompilerTest.ForIteratesMapKeysAndKeyValuePairs`. Still refused: `Range` iterables,
+   `ForBelieves`. `Range` (`a to b [by c]`) is a lazy Int sequence — decide materialize-to-`List` vs
+   a `#RANGE_*` host op; `ForBelieves` iterates a clause query, the heaviest of the four.
 
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already 1-based
    and lowering is identity: `emitIndex` passes the index verbatim into the `#MAP_GET`/`#RANK_AT`

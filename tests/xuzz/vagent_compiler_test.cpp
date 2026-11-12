@@ -422,13 +422,46 @@ TEST(VAgentCompilerTest, ForOverAnEmptyListNeverRunsItsBody) {
   EXPECT_EQ(h.ctx.core.render(n), CellValue(std::int64_t{0}));
 }
 
+// `for k in map` iterates the keys (#MAP_KEYS → the shared rank walk) and
+// `for (k, v) in map` additionally binds each value through #MAP_GET —
+// both `#` host ops, so HostHarness again.
+TEST(VAgentCompilerTest, ForIteratesMapKeysAndKeyValuePairs) {
+  HostHarness h;
+  const auto mapType = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
+  auto mapStmt       = h.compile("Map { \"a\": 1, \"b\": 2, \"c\": 3 }");
+  ASSERT_TRUE(mapStmt.has_value()) << (mapStmt ? "" : mapStmt.error().detail);
+  h.run(*mapStmt);
+  ASSERT_TRUE(h.produced(*mapStmt));
+  const CompilerBindings mbind{{"m", {mapStmt->result, mapType}}};
+
+  // Single binding receives each key — three entries, so three bodies.
+  const auto n             = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  CompilerBindings keyBind = mbind;
+  keyBind.emplace("n", CompilerBinding{n, Type{"Int", {}}, false});
+  auto keys = h.compile("for k in m do { n := n + 1 }", keyBind);
+  ASSERT_TRUE(keys.has_value()) << (keys ? "" : keys.error().detail);
+  h.run(*keys);
+  EXPECT_TRUE(h.produced(*keys));
+  EXPECT_EQ(h.ctx.core.render(n), CellValue(std::int64_t{3}));
+
+  // (k, v) destructures — the Int values sum to 1+2+3.
+  const auto total          = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  CompilerBindings pairBind = mbind;
+  pairBind.emplace("total", CompilerBinding{total, Type{"Int", {}}, false});
+  auto pairs = h.compile("for (k, v) in m do { total := total + v }", pairBind);
+  ASSERT_TRUE(pairs.has_value()) << (pairs ? "" : pairs.error().detail);
+  h.run(*pairs);
+  EXPECT_TRUE(h.produced(*pairs));
+  EXPECT_EQ(h.ctx.core.render(total), CellValue(std::int64_t{6}));
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
-  // `[1, 2]` (List), `none` (Opt), `while` and single-binding `for x in
-  // list` now have scalar lowerings — they compile rather than refuse, so
-  // they left this list. Range, for-destructuring/map/range iterables,
-  // for-believes, durations and unresolved names still refuse before any
-  // cell mints.
+  // `[1, 2]` (List), `none` (Opt), `while`, single-binding `for x in
+  // list`/`map` and `for (k, v) in map` now have scalar lowerings — they
+  // compile rather than refuse, so they left this list. Range literals,
+  // for-destructuring over a non-map, range iterables, for-believes,
+  // durations and unresolved names still refuse before any cell mints.
   for (const auto source :
        {"unknown", "method()", "1 to 3", "for (k, v) in [1] do ()", "1s"}) {
     SCOPED_TRACE(source);
