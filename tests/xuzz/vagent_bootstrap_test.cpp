@@ -768,6 +768,46 @@ TEST(VAgentR1AstTest, NewlyCoveredKindsRoundTrip) {
   }
 }
 
+// The ExprPtr-valued optional fields and the binding name must survive the
+// R1 round-trip — previously only guard/recovery/names were marshaled.
+TEST(VAgentR1AstTest, ExprOptionalFieldsRoundTrip) {
+  MetaTestFixture f;
+  Expr expr;
+  expr.kind = ExprKind::Tell;
+  expr.text = "tell";
+
+  auto mk = [](ExprKind k, const char *t) {
+    auto e  = std::make_unique<Expr>();
+    e->kind = k;
+    e->text = t;
+    return e;
+  };
+  expr.guard      = mk(ExprKind::Identifier, "g");
+  expr.recovery   = mk(ExprKind::Identifier, "r");
+  expr.scope      = mk(ExprKind::Identifier, "s");
+  expr.recipients = mk(ExprKind::Identifier, "rcp");
+  expr.deadline   = mk(ExprKind::Duration, "5s");
+  expr.binding    = "loopVar";
+  expr.names      = {"k", "v"};
+
+  auto cell = marshalAstToR1(f.arena, f.core, expr);
+  ASSERT_TRUE(cell.has_value()) << cell.error();
+
+  auto back = unmarshalR1ToAst(f.arena, f.core, *cell);
+  ASSERT_TRUE(back.has_value()) << back.error();
+  const auto &e = **back;
+  ASSERT_TRUE(e.guard && e.recovery && e.scope && e.recipients && e.deadline);
+  EXPECT_EQ(e.guard->text, "g");
+  EXPECT_EQ(e.recovery->text, "r");
+  EXPECT_EQ(e.scope->text, "s");
+  EXPECT_EQ(e.recipients->text, "rcp");
+  EXPECT_EQ(e.deadline->kind, ExprKind::Duration);
+  EXPECT_EQ(e.deadline->text, "5s");
+  ASSERT_TRUE(e.binding.has_value());
+  EXPECT_EQ(*e.binding, "loopVar");
+  EXPECT_EQ(e.names, (std::vector<std::string>{"k", "v"}));
+}
+
 // Every DeclKind must marshal to a distinct decl.* tag and unmarshal back to
 // the same kind — previously 13 of 19 kinds collapsed into "decl.event".
 TEST(VAgentR1AstTest, DeclKindsRoundTripLosslessly) {

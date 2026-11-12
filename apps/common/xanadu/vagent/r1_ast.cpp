@@ -307,20 +307,28 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
     }
   }
 
-  if (expr.guard) {
-    if (const auto r = varsRecord(arena, core, node, "guard", true)) {
-      if (auto gRes = marshalAstToR1(arena, core, *expr.guard)) {
+  // ExprPtr-valued optional fields ride vars records — guard/recovery plus
+  // scope (believes-from), recipients and deadline (action forms) — so the
+  // round-trip stays field-faithful rather than kind-only.
+  const std::pair<std::string_view, const ExprPtr *> exprFields[] = {
+      {"guard", &expr.guard},       {"recovery", &expr.recovery},
+      {"scope", &expr.scope},       {"recipients", &expr.recipients},
+      {"deadline", &expr.deadline},
+  };
+  for (const auto &[key, field] : exprFields) {
+    if (!*field) continue;
+    if (const auto r = varsRecord(arena, core, node, key, true)) {
+      if (auto sub = marshalAstToR1(arena, core, **field)) {
         zigzag::expectWritten(
-            arena.link(*r, core.dims().values, Posward, *gRes));
+            arena.link(*r, core.dims().values, Posward, *sub));
       }
     }
   }
-  if (expr.recovery) {
-    if (const auto r = varsRecord(arena, core, node, "recovery", true)) {
-      if (auto recRes = marshalAstToR1(arena, core, *expr.recovery)) {
-        zigzag::expectWritten(
-            arena.link(*r, core.dims().values, Posward, *recRes));
-      }
+
+  if (expr.binding) {
+    if (const auto r = varsRecord(arena, core, node, "binding", true)) {
+      zigzag::expectWritten(arena.link(*r, core.dims().values, Posward,
+                                       arena.makeCell(*expr.binding)));
     }
   }
 
@@ -533,17 +541,23 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
           expr->loc.column = static_cast<std::uint32_t>(*colVal);
         }
       }
-    } else if (k == "guard") {
+    } else if (k == "guard" || k == "recovery" || k == "scope" ||
+               k == "recipients" || k == "deadline") {
+      // The ExprPtr-valued optional fields marshalAstToR1 writes as vars
+      // records — restore whichever slot the key names.
+      ExprPtr *slot = k == "guard"        ? &expr->guard
+                      : k == "recovery"   ? &expr->recovery
+                      : k == "scope"      ? &expr->scope
+                      : k == "recipients" ? &expr->recipients
+                                          : &expr->deadline;
       if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-        if (auto g = unmarshalR1ToAst(arena, core, *v)) {
-          expr->guard = std::move(*g);
+        if (auto sub = unmarshalR1ToAst(arena, core, *v)) {
+          *slot = std::move(*sub);
         }
       }
-    } else if (k == "recovery") {
+    } else if (k == "binding") {
       if (const auto v = arena.linked(rec, core.dims().values, Posward)) {
-        if (auto recRes = unmarshalR1ToAst(arena, core, *v)) {
-          expr->recovery = std::move(*recRes);
-        }
+        expr->binding = arena.textOf(*v);
       }
     } else if (k.starts_with("name.")) {
       // Indexed "name.N" records marshal Expr::names in rank order —
