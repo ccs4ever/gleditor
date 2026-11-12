@@ -1189,6 +1189,8 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
       return builtin({named("Cell"), named("CellValue")}, unit, false);
     if (name == "resolve_dim")
       return builtin({named("Str")}, named("Cell"), false);
+    if (name == "follow")
+      return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
     if (name == "promote")
       return builtin(
           {named("Cell"), optional(named("Int"))},

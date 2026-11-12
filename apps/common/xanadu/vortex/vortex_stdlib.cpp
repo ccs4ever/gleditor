@@ -3167,6 +3167,29 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       if (ver) return {*ver};
       return {};
     }
+    if (opName == "#ZZ_FOLLOW") {
+      // `zz.follow(cell, "d.name")` — the .vagent-facing single-link read.
+      // #ZZ_STEP returns int64(noCell) for an absent link, which the
+      // Opt contract cannot distinguish from an engaged cellref; this op
+      // resolves the dim name and encodes the Posward link as Opt<Cell>
+      // (engaged → cellref, absent → noneCell) so `??`, `?`, `!` and
+      // `!= none` compose in expression position — the reach the
+      // top-level-only std:meta grab_of/step_of/link_of verbs lack.
+      const CellRef cell =
+          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+      const std::string dimName =
+          args.size() > 1 && std::holds_alternative<std::string>(args[1])
+              ? std::get<std::string>(args[1])
+              : "";
+      if (cell == noCell || !core_.arena().contains(cell)) {
+        return {static_cast<std::int64_t>(core_.noneCell())};
+      }
+      const auto dim = zzResolveDim(dimName);
+      if (!dim) return {static_cast<std::int64_t>(core_.noneCell())};
+      const auto target = core_.readLink(cell, *dim, DimVector::POS);
+      return {static_cast<std::int64_t>(
+          target.value_or(core_.noneCell()))};
+    }
   }
   if (opName.starts_with("#ENV_")) {
     if (opName == "#ENV_ARGS") {

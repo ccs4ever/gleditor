@@ -346,6 +346,8 @@ private:
         {"std:zigzag/set_value", {"#ZZ_SET_VALUE", Type{"()", {}}, 2}},
         {"std:zigzag/resolve_dim", {"#ZZ_RESOLVE_DIM", Type{"Cell", {}}, 1}},
         {"std:zigzag/promote", {"#ZZ_PROMOTE", Type{"Cell", {}}, 1}},
+        {"std:zigzag/follow",
+         {"#ZZ_FOLLOW", Type{"Opt", {Type{"Cell", {}}}}, 2}},
         {"std:zigzag/step", {"#ZZ_STEP", Type{"Cell", {}}, 2}},
         {"std:zigzag/insert", {"#ZZ_INSERT", Type{"Cell", {}}, 3}},
         {"std:zigzag/unlink", {"#ZZ_UNLINK", Type{"Bool", {}}, 3}},

@@ -4525,6 +4525,57 @@ TEST(VagentExecutorTest, StdMetaOptionalReadsCoalesce) {
   EXPECT_EQ(readStr("miss_child_text"), "empty");
 }
 
+TEST(VagentExecutorTest, ZigzagFollowWalksDimChainInLoop) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var node: Cell := agent_cell()\n"
+                             "  var c0: Cell := agent_cell()\n"
+                             "  var c1: Cell := agent_cell()\n"
+                             "  var c2: Cell := agent_cell()\n"
+                             "  var cur: Opt<Cell> := none\n"
+                             "  var cell: Cell := agent_cell()\n"
+                             "  var out: Str := \"\"\n"
+                             "  var first: Str := \"\"\n"
+                             "  on Probe {\n"
+                             "    node := zz.make_cell(\"root\")\n"
+                             "    c0 := zz.make_cell(\"zero\")\n"
+                             "    c1 := zz.make_cell(\"one\")\n"
+                             "    c2 := zz.make_cell(\"two\")\n"
+                             "    set_link(node, \"d.grab\", c0)\n"
+                             "    set_link(c0, \"d.step\", c1)\n"
+                             "    set_link(c1, \"d.step\", c2)\n"
+                             "    let head := zz.follow(node, \"d.grab\")\n"
+                             "    first := zz.text_of(head!)\n"
+                             "    cur := zz.follow(node, \"d.grab\")\n"
+                             "    while cur != none do {\n"
+                             "      cell := cur!\n"
+                             "      out := out ++ zz.text_of(cell) ++ \",\"\n"
+                             "      cur := zz.follow(cell, \"d.step\")\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readStr = [&](std::string_view name) -> std::string {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return "<no-record>";
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? arena.textOf(*val) : "<no-value>";
+  };
+
+  EXPECT_EQ(readStr("first"), "zero");
+  EXPECT_EQ(readStr("out"), "zero,one,two,");
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {

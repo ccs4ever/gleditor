@@ -1780,7 +1780,27 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   hoisting, so unwrapping must go through a `var` intermediate (the pattern above), not
   `f(label_of(c) ?? d)`. `emitSpine`'s segment-local `let` scoping is the same root cause and is now
   understood, not a separate blocker. Baseline comparison: the 34 remaining `Vagent*`/`StdMeta*`
-  failures are the pre-existing actor-lifecycle/adapter set, unchanged by this work.
+  failures are the pre-existing actor-lifecycle/adapter set, unchanged by this work. **Traversal
+  enabler landed — `zz.follow`:** meta verbs are top-level-only (`hostVerbOf` matches clause-spine
+  statements, never `def` bodies/loops/nested expressions), so they cannot walk the R1 grab→`step`
+  child chain iteratively. `zz.*` ops *are* expression-level and compose in `while`/`for`/recursion,
+  but `#ZZ_STEP` returns `int64(noCell)` for an absent link — a sentinel the `Opt` contract cannot
+  distinguish from an engaged cellref, and it is shared with the zigzag UI cursor ops so it cannot
+  be re-encoded. Added `#ZZ_FOLLOW`/`zz.follow(cell, dimname) -> Opt<Cell>` (`vortex_stdlib.cpp`
+  dispatch, `compiler.cpp` `kCalls`, `checker.cpp` signature): it resolves the dim name via
+  `zzResolveDim`, reads the Posward link, and encodes engaged→cellref / absent→`noneCell`. One op
+  covers every single-link read the meta verbs provide —
+  `follow(c,"d.grab")`/`"d.step"`/`"d.name"`/`"d.values"` — in expression position.
+  `VagentExecutorTest.ZigzagFollowWalksDimChainInLoop` builds a `grab→step` chain via `set_link` and
+  walks it in `while cur != none do { cell := cur!; …; cur := zz.follow(cell,"d.step") }`,
+  collecting `zero,one,two,`. **Remaining reader surface:** `zz.follow` reads single Posward links
+  only — the `+d.vars` records (`line`/`col`/`binding`/`name.N`/optional-fields) are a *rank* of
+  records needing a `zz.links(cell,dim)->List<Cell>` rank-enumeration op plus a keyed record lookup,
+  and structure *writes* need the already-lowered `zz.link`/`zz.insert`/`zz.unlink` exposed with
+  verified return types. The other `#ZZ_*` dim ops (`step`/`insert`/`unlink`/`link`/`delete`/
+  `clone_chain`/`duplicate`) are lowered in `kCalls` but lack checker signatures and their table
+  return types are unverified against the ops' actual `CellValue` — expose them individually once
+  each is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
