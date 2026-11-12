@@ -1385,7 +1385,18 @@ the successor emitter).
    §10.4's `Cell`/`Result<MicroVersion,…>` spellings (amended to `Cell` in this change) are
    canonical.
 
-### 5.4 Track 4D: Dynamic Image Spawning Performative (P29, P38) — PENDING
+### 5.4 Track 4D: Dynamic Image Spawning Performative (P29, P38) — LANDED
+
+**Status: LANDED.** `image_spawn.cpp`/`image_spawn.hpp` implement the full lifecycle — `spawnCell`
+(validate via the `imageRecord.ops` `MetaRuntime::validate` walk → native `zigzag::promote` with
+`d.dims`+relocation `extraRoots` → `restateMarkedSlots` P16 restatement → `cachedFold`
+`rebuildManifold`) and `spawnVersion` (parse + store-membership check → `cachedFold`), both ending
+at `MeshActorRuntime::spawnImage` with `ActorLineage{fold, &store_, fold}` carrying the
+`shared_ptr<const Manifold>` `ownedBase` + store `reader`. The cache is a bounded LRU keyed by
+`MicroversionId` (`cacheLimit_`); `mayPromote` gates admission and `spawnAdmitted` attenuates the
+child grant to the parent's remaining cells/instructions budget (`mesh_actor.cpp`). Verified by
+`VagentImageSpawnTest` (MicroVersion/Cell arms, foreign+unlicensed refusal, LRU eviction,
+dangling-actor safety).
 
 #### Target Files (Track 4D)
 
