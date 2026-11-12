@@ -36,14 +36,20 @@ pre-existing baseline.
 refs across `promote` (vortex M2 + codebase M3-part; independent convergence;
 verified `compiler.cpp:2368–2372`/`:2801–2805`/`:3889–3893`)
 
-**ACCEPTED.** The bitmask sets bits only for `Scalar::Cell`, but `Scalar::Map`
-is always a runtime cell index, `Scalar::Opt` is value-dependent, and
-`List`/`Tuple`/`CellList`/`Any` need the producer's channel — checker-admitted
-`outer["k"] := inner` stores an unmarked ephemeral int64 that goes stale across
-`promote`. §6.5 ledger entry added (extend marks per the plan's own channel
-rule + audit `writeValue`-family mint sites + widen P16 inventory). Stale
-"stores refuse until pending lowerings land" claims flagged. **Code residual
-queued** — second-highest priority.
+**ACCEPTED — PARTIALLY FIXED same-session.** The bitmask set bits only for
+`Scalar::Cell`, but `Scalar::Map` is always a runtime cell index, `Scalar::Opt`
+is value-dependent, and `List`/`Tuple`/`CellList`/`Any` need the producer's
+channel — checker-admitted `outer["k"] := inner` stored an unmarked ephemeral
+int64 that went stale across `promote`. **Landed**: `payloadMayBeCellRef`
+(`compiler.cpp`) computes the bitmask per payload kind at all three `#MAP_SET`
+sites — `Cell`/`CellList`/`Map`/`Tuple`/`List`/`Any` always mark; `Opt<V>` marks
+iff `V` can carry a cell index (nested `Opt` always — its none arm is the
+ephemeral `noneCell`); definite scalars stay unmarked because `syncMark` decodes
+the bits as a `CellRef` and a marked scalar int64 could alias an ephemeral index.
+Pinned by `VAgentCompilerTest.MapSetMarksReflectPayloadCellChannels`
+(List/Map → 2, `Opt<Cell>` → 2, `Opt<Int>`/Int → 0). **Residual queued**: the
+non-map write paths (`writeValue`/`FieldSet`/list-`valueCell`), nested-content
+restatement depth, and the P16 manifest inventory — §6.5 ledger entry updated.
 
 ### A3. Phase-5.1 parity oracle not viable: no `.vagent` R1-AST cell I/O +
 lossy C++ marshal (architect M1; verified `r1_ast.cpp:548–570`, `meta.cpp:3019–3050`)

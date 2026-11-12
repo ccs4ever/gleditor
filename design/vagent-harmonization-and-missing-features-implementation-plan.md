@@ -1555,19 +1555,20 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   stage_name(0)` cannot appear in a `StageRequest`; near-term fix is delete or keep
   explicitly for the future dispatch design.)
 - **`#MAP_SET` marks operand under-marks cell-index payloads** (r2 vortex+codebase,
-  verified `compiler.cpp:2368–2372`/`:2801–2805`/`:3889–3893`): the bitmask is
-  `(kScalar == Scalar::Cell ? 1 : 0) | (vScalar == Scalar::Cell ? 2 : 0)` — only
-  `Scalar::Cell` sets bits. But `Scalar::Map` is always a runtime cell index
-  (`#MAP_CREATE` root), `Scalar::Opt` is value-dependent (`Opt<Cell>`/cell-backed `V`
-  → index, `Opt<Int>` → scalar), and `Scalar::List`/`Tuple`/`CellList`/`Any` need the
-  producer's channel. An unmarked ephemeral int64 stored via `map[k] := v` or
-  `emitMapLiteral` is invisible to `harvestRelocationTargetsFor`/
-  `restateMarkedSlots` → **silent stale ref across `promote`** — checker-admitted
-  today (`outer["k"] := inner` where `inner: Map`). Fix per the plan's own channel
-  rule ("bit set iff the lowering yields a cell index, computed per-store from the
-  actual payload kind", Track 4C item 5): extend the marks computation to the full
-  scalar channel taxonomy + audit non-map `writeValue`/`FieldSet`/list-`valueCell`
-  mint sites + widen the P16 manifest inventory.
+  verified `compiler.cpp:2368–2372`/`:2801–2805`/`:3889–3893`) — **PARTIALLY LANDED**:
+  `payloadMayBeCellRef` (`compiler.cpp`) now computes the bitmask per payload kind
+  at all three `#MAP_SET` sites (`emitHostCall`, `map[k] := v`, `emitMapLiteral`):
+  `Cell`/`CellList`/`Map`/`Tuple`/`List`/`Any` always mark; `Opt<V>` marks iff `V`
+  can carry a cell index (nested `Opt` always — its none arm is the ephemeral
+  `noneCell`); definite scalars (`Int`/`Float`/`Str`/`Bool`/`MicroVersion`/`Range`)
+  stay unmarked because `syncMark` decodes the bits as a `CellRef` and a marked
+  scalar int64 could alias an ephemeral index. Pinned by
+  `VAgentCompilerTest.MapSetMarksReflectPayloadCellChannels` (List/Map/nested-Map
+  values → 2, `Opt<Cell>` → 2, `Opt<Int>`/Int → 0). **Residual**: the same audit
+  for non-map write paths — `writeValue`/`FieldSet`/list-`valueCell` mint sites —
+  plus nested-content restatement (a marked List head is restated, but cell refs
+  *inside* the list's elements need the harvest walk to reach them) and the P16
+  manifest inventory widening.
 - **Phase-5.1 parity oracle is not viable as specified** (r2 architect, verified):
   (a) no `.vagent` surface can author or fully read the R1 AST schema — `std:meta`
   exposes `grab_of`/`step_of`/`values_of`/`set_values`/`set_var` only; there is no

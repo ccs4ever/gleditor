@@ -2351,6 +2351,51 @@ private:
     spin(op, jump(continuation));
     return op;
   }
+  // Whether `expr`'s lowered payload stores a cell index in its int64
+  // channel — the #MAP_SET marks bits license relocation marking only
+  // for those. Scalar::Cell-only marking under-marked Map/Opt/List/
+  // Tuple/CellList/Any payloads, leaving ephemeral refs stale across
+  // promote (r2 vortex/codebase). The converse is also unsafe: a marked
+  // scalar int64 can alias an ephemeral index, so definite scalars stay
+  // unmarked. `any` marks because its payload is unknown — a missed
+  // cell ref is certain corruption, a coincidental alias is not.
+  bool payloadMayBeCellRef(const Expr *expr) const {
+    const auto scalar = types_.at(expr);
+    if (scalar == Scalar::Opt) {
+      // The erased payload is the argument's own channel or the
+      // ephemeral noneCell ref; mark iff the argument can carry a cell
+      // index. A nested Opt always can — its none arm is noneCell.
+      const auto rt = resultTypes_.find(expr);
+      if (rt == resultTypes_.end() || rt->second.name != "Opt" ||
+          rt->second.arguments.size() != 1)
+        return true;
+      const auto arg = scalarType(rt->second.arguments.front());
+      if (!arg.has_value()) return true;
+      switch (*arg) {
+      case Scalar::Int:
+      case Scalar::Float:
+      case Scalar::Str:
+      case Scalar::Bool:
+      case Scalar::MicroVersion:
+      case Scalar::Range:
+      case Scalar::Bottom:
+        return false;
+      default:
+        return true;
+      }
+    }
+    switch (scalar) {
+    case Scalar::Cell:
+    case Scalar::CellList:
+    case Scalar::Map:
+    case Scalar::Tuple:
+    case Scalar::List:
+    case Scalar::Any:
+      return true;
+    default:
+      return false;
+    }
+  }
   // Emit a `#`-labelled host call over the operand expressions. Each
   // operand lands in a temporary, evaluated left-to-right, then the
   // Nop host op consumes them on its inputsOf wing. `#MAP_SET` gets the
@@ -2363,13 +2408,12 @@ private:
     for (auto &t : argTemps) t = temporary();
     std::vector<CellRef> args = argTemps;
     // `#MAP_SET`'s P39 channel bitmask is compiler-computed, never a user
-    // operand — bit0 key-is-Cell, bit1 value-is-Cell off the {map,key,val}
-    // operand order every set form shares.
+    // operand — bit0 key-payload-may-be-cell, bit1 value ditto, off the
+    // {map,key,val} operand order every set form shares.
     if (label == "#MAP_SET" && operands.size() >= 3) {
-      const auto kScalar = types_.at(operands[1]);
-      const auto vScalar = types_.at(operands[2]);
-      args.push_back(scalar(std::int64_t{(kScalar == Scalar::Cell ? 1 : 0) |
-                                         (vScalar == Scalar::Cell ? 2 : 0)}));
+      args.push_back(
+          scalar(std::int64_t{(payloadMayBeCellRef(operands[1]) ? 1 : 0) |
+                              (payloadMayBeCellRef(operands[2]) ? 2 : 0)}));
     }
     CellRef entry = hostCall(label, args, output, continuation);
     for (std::size_t i = argTemps.size(); i-- > 0;)
@@ -2792,17 +2836,15 @@ private:
           // `map[k] := v` — #MAP_SET mutates the tree in place and
           // returns the root; the statement discards it (Unit). The
           // marks operand is the P39 channel bitmask over the emitted
-          // operand Scalars: bit0 key-is-Cell, bit1 value-is-Cell.
+          // operand payloads: bit0 key-may-carry-cell, bit1 value ditto.
           const auto &mapExpr = *left.children[0];
           const auto &keyExpr = *left.children[1];
           const auto mapCell  = temporary();
           const auto keyCell  = temporary();
           const auto valCell  = temporary();
-          const auto kScalar  = types_.at(&keyExpr);
-          const auto vScalar  = types_.at(&right);
           const auto marksCell =
-              scalar(std::int64_t{(kScalar == Scalar::Cell ? 1 : 0) |
-                                  (vScalar == Scalar::Cell ? 2 : 0)});
+              scalar(std::int64_t{(payloadMayBeCellRef(&keyExpr) ? 1 : 0) |
+                                  (payloadMayBeCellRef(&right) ? 2 : 0)});
           const auto setResult = temporary();
           const auto setOp =
               hostCall("#MAP_SET", {mapCell, keyCell, valCell, marksCell},
@@ -3886,11 +3928,9 @@ private:
     // is the chain head.
     CellRef tail = copy(output, root, continuation);
     for (std::size_t i = pairs; i-- > 0;) {
-      const auto kScalar = types_.at(expression.children[i * 2].get());
-      const auto vScalar = types_.at(expression.children[i * 2 + 1].get());
-      const auto marks =
-          scalar(std::int64_t{(kScalar == Scalar::Cell ? 1 : 0) |
-                              (vScalar == Scalar::Cell ? 2 : 0)});
+      const auto marks = scalar(std::int64_t{
+          (payloadMayBeCellRef(expression.children[i * 2].get()) ? 1 : 0) |
+          (payloadMayBeCellRef(expression.children[i * 2 + 1].get()) ? 2 : 0)});
       tail = hostCall("#MAP_SET", {root, temps[i * 2], temps[i * 2 + 1], marks},
                       root, tail);
     }

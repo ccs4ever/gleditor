@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -5,6 +6,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -1617,6 +1620,78 @@ TEST(VAgentCompilerTest, BoolNotExecutesThroughTheVm) {
   // Nested calls compose — the op's Bool output feeds the next flip.
   auto cmp = compileRun("bool_not(bool_not(false))");
   EXPECT_EQ(ctx.core.render(cmp.result), CellValue(false));
+}
+
+TEST(VAgentCompilerTest, MapSetMarksReflectPayloadCellChannels) {
+  // r2 vortex/codebase: #MAP_SET's marks bitmask must mark every payload
+  // kind that can carry a cell index — Map/Opt(cell)/List/Tuple — not
+  // just Scalar::Cell, or ephemeral refs stored through them go stale
+  // across promote. Definite scalars must stay unmarked: syncMark decodes
+  // the bits as a CellRef, so a marked int64 could alias an ephemeral
+  // index.
+  ScalarHarness h;
+  const auto grab          = h.core.dims().grab;
+  const auto step          = h.core.dims().step;
+  const auto marksOperands = [&](std::string_view source,
+                                 const CompilerBindings &bindings = {}) {
+    const auto base = h.compiler.programOps().size();
+    auto statement  = h.compile(source, bindings);
+    EXPECT_TRUE(statement.has_value());
+    if (!statement) return std::vector<std::int64_t>{};
+    const auto &ops = h.compiler.programOps();
+    std::vector<std::int64_t> marks;
+    for (std::size_t i = base; i < ops.size(); ++i) {
+      const CellRef op = ops[i];
+      if (h.arena.textOf(op) != "#MAP_SET") continue;
+      const auto first = h.arena.linked(op, grab, zigzag::DimVector::POS);
+      EXPECT_TRUE(first.has_value());
+      if (!first) continue;
+      // Inputs chain grab(POS)→step(POS); the last slot names the
+      // marks literal cell, whose content is the bitmask itself.
+      CellRef last = zigzag::noCell;
+      for (CellRef slot = *first; slot != zigzag::noCell;
+           slot         = h.arena.linked(slot, step, zigzag::DimVector::POS)
+                      .value_or(zigzag::noCell))
+        last = slot;
+      EXPECT_NE(last, zigzag::noCell);
+      if (last == zigzag::noCell) continue;
+      const auto ref = h.core.render(last);
+      EXPECT_TRUE(ref.has_value() &&
+                  std::holds_alternative<std::int64_t>(*ref));
+      if (!ref || !std::holds_alternative<std::int64_t>(*ref)) continue;
+      const auto marksCell = static_cast<CellRef>(std::get<std::int64_t>(*ref));
+      const auto value     = h.core.render(marksCell);
+      EXPECT_TRUE(value.has_value() &&
+                  std::holds_alternative<std::int64_t>(*value));
+      if (!value || !std::holds_alternative<std::int64_t>(*value)) continue;
+      marks.push_back(std::get<std::int64_t>(*value));
+    }
+    return marks;
+  };
+
+  // A List value payload marks the value channel; the Str key does not.
+  EXPECT_EQ(marksOperands("Map { \"k\": [1, 2] }"),
+            std::vector<std::int64_t>{2});
+  // A scalar value stays unmarked — marking it could alias a cell index.
+  EXPECT_EQ(marksOperands("Map { \"k\": 5 }"), std::vector<std::int64_t>{0});
+  // A nested Map literal emits its own #MAP_SET chain too — the outer
+  // value marks 2, the inner scalar pair marks 0.
+  const auto nested = marksOperands("Map { \"k\": Map { \"a\": 1 } }");
+  ASSERT_EQ(nested.size(), 2u);
+  EXPECT_NE(std::ranges::find(nested, 0), nested.end());
+  EXPECT_NE(std::ranges::find(nested, 2), nested.end());
+
+  // Opt<V> marks iff V can carry a cell index: `mc["a"]` is Opt<Cell>
+  // (marks), `mi["a"]` is Opt<Int> (scalar payload — unmarked).
+  const auto cellMapType = Type{"Map", {Type{"Str", {}}, Type{"Cell", {}}}};
+  const auto intMapType  = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
+  const auto anchor      = h.arena.makeCell();
+  const CompilerBindings bindings{{"mc", {anchor, cellMapType}},
+                                  {"mi", {anchor, intMapType}}};
+  EXPECT_EQ(marksOperands("Map { \"k\": mc[\"a\"] }", bindings),
+            std::vector<std::int64_t>{2});
+  EXPECT_EQ(marksOperands("Map { \"k\": mi[\"a\"] }", bindings),
+            std::vector<std::int64_t>{0});
 }
 
 } // namespace
