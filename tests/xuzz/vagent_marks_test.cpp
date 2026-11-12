@@ -413,9 +413,9 @@ TEST(VagentMarksTest, FieldSetMarksLicensedCellPayload) {
   const auto referent = f.h.arena.makeCell("referent");
   ASSERT_TRUE(zigzag::isEphemeral(referent));
   f.build("f");
-  ASSERT_TRUE(f.runSet(
-      f.h.arena.makeScalarCell(static_cast<std::int64_t>(referent)),
-      fieldSetMarkValue));
+  ASSERT_TRUE(
+      f.runSet(f.h.arena.makeScalarCell(static_cast<std::int64_t>(referent)),
+               fieldSetMarkValue));
   EXPECT_EQ(f.h.core.render(f.wrote), CellValue(true));
   EXPECT_EQ(f.h.arena.asInt64(f.member).value_or(-1),
             static_cast<std::int64_t>(referent));
@@ -437,12 +437,12 @@ TEST(VagentMarksTest, FieldSetLicenseAndClearDiscipline) {
 
   // Licensed cell payload marks; a licensed scalar rewrite clears —
   // the harvest would otherwise read the plain -7 as a position.
-  ASSERT_TRUE(f.runSet(
-      f.h.arena.makeScalarCell(static_cast<std::int64_t>(referent)),
-      fieldSetMarkValue));
+  ASSERT_TRUE(
+      f.runSet(f.h.arena.makeScalarCell(static_cast<std::int64_t>(referent)),
+               fieldSetMarkValue));
   ASSERT_TRUE(hasRelocationMark(f.h.arena, f.h.core, f.member));
-  ASSERT_TRUE(f.runSet(f.h.arena.makeScalarCell(std::int64_t{-7}),
-                       fieldSetMarkValue));
+  ASSERT_TRUE(
+      f.runSet(f.h.arena.makeScalarCell(std::int64_t{-7}), fieldSetMarkValue));
   EXPECT_EQ(f.h.arena.asInt64(f.member).value_or(-1), -7);
   EXPECT_FALSE(hasRelocationMark(f.h.arena, f.h.core, f.member))
       << "a licensed scalar payload drops the stale mark";
@@ -459,8 +459,7 @@ TEST(VagentMarksTest, FieldSetMarkedPayloadPromotesAndRestates) {
   const auto subject  = arena.makeCell("subject");
   const auto member   = arena.makeCell();
   const auto label    = arena.makeCell("f");
-  zigzag::expectWritten(
-      arena.link(subject, core.dims().step, Posward, member));
+  zigzag::expectWritten(arena.link(subject, core.dims().step, Posward, member));
   zigzag::expectWritten(arena.link(member, core.dims().name, Posward, label));
 
   const auto set = vm.mintOpcode(OpcodeKind::FieldSet, "#SET");
@@ -481,8 +480,7 @@ TEST(VagentMarksTest, FieldSetMarkedPayloadPromotesAndRestates) {
   EXPECT_EQ(harvested.front(), referent);
 
   zigzag::PromotionBudget budget{};
-  auto promoted =
-      zigzag::promote(store, at, arena, subject, budget, harvested);
+  auto promoted = zigzag::promote(store, at, arena, subject, budget, harvested);
   ASSERT_TRUE(promoted.has_value());
   const auto twinOf = [&](const CellRef ref) -> CellRef {
     const auto it =
@@ -504,12 +502,70 @@ TEST(VagentMarksTest, FieldSetMarkedPayloadPromotesAndRestates) {
       << "promote copies Int64 payloads verbatim — pre-restate it names "
          "the dead arena position";
 
-  const auto restated = xanadu::restateMarkedSlots(store, promoted->version,
-                                                   arena, *promoted);
+  const auto restated =
+      xanadu::restateMarkedSlots(store, promoted->version, arena, *promoted);
   folded = store.rebuildManifold(restated);
   EXPECT_EQ(folded.asInt64(memberTwin).value_or(-1),
             static_cast<std::int64_t>(refTwin))
       << "the field payload names the referent's persistent twin";
+}
+
+TEST(VagentMarksTest, MapSetMarkedPayloadPromotesAndRestates) {
+  Store store;
+  const auto at = store.sliceGenesis(MicroversionId{});
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  VortexStdLib stdlib{core, vm};
+
+  // The real #MAP_SET channel — not a hand-marked fixture: the value
+  // bit licenses the mark, the op mints it on the ephemeral referent.
+  const auto referent = arena.makeCell("referent");
+  const auto map      = stdlib.createMap();
+  ASSERT_NE(map, noCell);
+  stdlib.mapSet(map, "k", CellValue(static_cast<std::int64_t>(referent)),
+                mapSetMarkValue);
+
+  const auto entries = mapEntries(arena, core, map);
+  ASSERT_EQ(entries.size(), 1U);
+  const auto valueCell = entries.front().second;
+  ASSERT_TRUE(hasRelocationMark(arena, core, valueCell));
+
+  // The referent hangs off the value payload only — invisible to the
+  // edge walk, reachable only through the harvest's marked-slot scan.
+  const auto harvested = harvestRelocationTargets(arena);
+  EXPECT_NE(std::ranges::find(harvested, referent), harvested.end())
+      << "the marked value slot's referent is a promotion root";
+
+  zigzag::PromotionBudget budget{};
+  auto promoted = zigzag::promote(store, at, arena, map, budget, harvested);
+  ASSERT_TRUE(promoted.has_value());
+  const auto twinOf = [&](const CellRef ref) -> CellRef {
+    const auto it =
+        std::find(promoted->arena.begin(), promoted->arena.end(), ref);
+    return it == promoted->arena.end()
+               ? noCell
+               : promoted->cells[static_cast<std::size_t>(
+                     it - promoted->arena.begin())];
+  };
+  const CellRef valueTwin = twinOf(valueCell);
+  const CellRef refTwin   = twinOf(referent);
+  ASSERT_NE(valueTwin, noCell);
+  ASSERT_NE(refTwin, noCell);
+
+  auto folded = store.rebuildManifold(promoted->version);
+  ASSERT_TRUE(folded.contains(valueTwin));
+  EXPECT_EQ(folded.asInt64(valueTwin).value_or(-1),
+            static_cast<std::int64_t>(referent))
+      << "promote copies Int64 payloads verbatim — pre-restate it names "
+         "the dead arena position";
+
+  const auto restated =
+      xanadu::restateMarkedSlots(store, promoted->version, arena, *promoted);
+  folded = store.rebuildManifold(restated);
+  EXPECT_EQ(folded.asInt64(valueTwin).value_or(-1),
+            static_cast<std::int64_t>(refTwin))
+      << "the map value payload names the referent's persistent twin";
 }
 
 // -- the P16 flag window

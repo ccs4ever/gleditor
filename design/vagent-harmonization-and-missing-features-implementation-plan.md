@@ -1590,7 +1590,10 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   LicenseAndClearDiscipline,MarkedPayloadPromotesAndRestates}` (real
   `promote`→`restateMarkedSlots` boundary) and
   `VagentExecutorTest.BehaviorCellFieldWriteCarriesRelocationMark` (end-to-end
-  `c := ev.h` on a mounted behavior). **`writeValue`/`set_value` audited safe**:
+  `c := ev.h` on a mounted behavior). Promote-boundary coverage now exists for
+  both real channels — `VagentMarksTest.MapSetMarkedPayloadPromotesAndRestates`
+  drives `stdlib.mapSet`→harvest→`promote`→`restateMarkedSlots`→twin check, and
+  `FieldSetMarkedPayloadPromotesAndRestates` the same for `#SET`. **`writeValue`/`set_value` audited safe**:
   `CellValue` (`vortex_core.hpp:30`) is `variant<string,double,int64_t,bool>` —
   no cell-reference variant — and the checker types `set_value`'s `val` param as
   `CellValue` (`checker.cpp:1188`), so no `Cell`-typed value can reach the
