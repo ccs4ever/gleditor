@@ -279,11 +279,10 @@ one mark per statement.
 Boolean logic, backtracking search, and relational queries. Evaluation is partitioned into four
 orthogonal tiers: Tier 1 (Procedural sequencing via `;` and `\n` with `#CutChoiceDepth`), Tier 2
 (Pure Boolean logic via `and`, `or` producing 0 choice points; Bool-valued negation is the
-`bool_not` builtin), Tier 3 (Goal-directed
-execution via `&` conjunction, `|` alternation, and `not` negation→`Unit`; `!`-cut is descoped —
-prefix `!` is generation/unwrap), and Tier 4 (Relational belief queries
-via `believes (...)` over Horn clauses on `d.clause`). *Price:* Prolog's overload of semicolon for
-disjunction is banished.
+`bool_not` builtin), Tier 3 (Goal-directed execution via `&` conjunction, `|` alternation, and `not`
+negation→`Unit`; `!`-cut is descoped — prefix `!` is generation/unwrap), and Tier 4 (Relational
+belief queries via `believes (...)` over Horn clauses on `d.clause`). *Price:* Prolog's overload of
+semicolon for disjunction is banished.
 
 **V15. Delimiter orthogonality and unified declaration guards (P35).** Delimiters are partitioned
 strictly by grammatical and semantic role: `(...)` for heterogeneous fixed-arity tuples (e.g.
@@ -1265,31 +1264,30 @@ ______________________________________________________________________
 Evaluation in VAgent is governed by the **Four-Tier Evaluation Hierarchy** (P34), separating
 procedural control flow, pure Boolean logic, goal-directed search, and relational Horn queries:
 
-| Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                        |
-| :--------- | :---------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------- |
-| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Executes sequentially along `+d.spin`. Bounded by `#CutChoiceDepth`. Failure halts plan/handler.               |
-| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Operates on `Bool` values eagerly — both operands evaluate (`#BOOL_AND`/`#BOOL_OR`). Emits 0 choice points; never backtracks. Bool-valued negation is the `bool_not` builtin, not an operator. |
+| Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                                                        |
+| :--------- | :---------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Executes sequentially along `+d.spin`. Bounded by `#CutChoiceDepth`. Failure halts plan/handler.                                                                                                                               |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Operates on `Bool` values eagerly — both operands evaluate (`#BOOL_AND`/`#BOOL_OR`). Emits 0 choice points; never backtracks. Bool-valued negation is the `bool_not` builtin, not an operator.                                 |
 | **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit` (`#Fail`-driven). `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut. |
-| **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`.            |
+| **Tier 4** | **Relational Belief Queries** | `believes (...)` | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`.                                                                                                                            |
 
 #### Tier Semantics and Options
 
 - `a < b` produces `b` or fails; `a == b` produces `b` or fails. Comparison does not chain: write
   `a < b & b < c`. `==` compares values of one static type; `1 == 1.0` is a type error.
-- `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `and`
-  and `or` operate directly on `Bool` values without creating choice points; Bool-valued
-  negation is the `bool_not(b)` builtin. `not` is not a Bool operator — it is Tier-3
-  goal-directed negation yielding `Unit`. In Tier 3 goal-directed
-  expressions, a `Bool` operand whose outermost operator is not a comparison gets an implicit
-  truthiness gate at the consumption site: `if flag` behaves as `if flag == true`, `flag & x` as
-  `flag == true & x`, `flag | y` as `flag == true | y`, and `not flag` as `not (flag == true)`. The
-  gate applies only to `Bool` — `Int`, `Float`, and `Str` keep their value semantics — and only at
-  consumption: `let b := flag` still yields `false` as a successful value. The same gate covers
-  declaration-level conditions whose bodies emit as condition-flagged fragments — clause `where`
-  guards, handler `[guards]`, `await` guards, and goal `succeed`/`drop`/`holds` conditions — so
-  `where enabled` behaves as `where enabled == true`. Two positions still require the explicit
-  comparison: `match` arm guards (they lower as `left OP right` and would misread a bare `Bool`) and
-  method contracts (no gated emission path yet).
+- `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `and` and `or`
+  operate directly on `Bool` values without creating choice points; Bool-valued negation is the
+  `bool_not(b)` builtin. `not` is not a Bool operator — it is Tier-3 goal-directed negation yielding
+  `Unit`. In Tier 3 goal-directed expressions, a `Bool` operand whose outermost operator is not a
+  comparison gets an implicit truthiness gate at the consumption site: `if flag` behaves as
+  `if flag == true`, `flag & x` as `flag == true & x`, `flag | y` as `flag == true | y`, and
+  `not flag` as `not (flag == true)`. The gate applies only to `Bool` — `Int`, `Float`, and `Str`
+  keep their value semantics — and only at consumption: `let b := flag` still yields `false` as a
+  successful value. The same gate covers declaration-level conditions whose bodies emit as
+  condition-flagged fragments — clause `where` guards, handler `[guards]`, `await` guards, and goal
+  `succeed`/`drop`/`holds` conditions — so `where enabled` behaves as `where enabled == true`. Two
+  positions still require the explicit comparison: `match` arm guards (they lower as `left OP right`
+  and would misread a bare `Bool`) and method contracts (no gated emission path yet).
 - `&` is goal conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|`
   is alternation (`#Choice`).
 - Postfix `opt?` is **goal-directed soft unwrapping** (P32): if `Some(v)`, yields $v$; if `none`,
@@ -1298,10 +1296,10 @@ procedural control flow, pure Boolean logic, goal-directed search, and relationa
 - Postfix `opt!` / `opt.unwrap()` is **assertive hard unwrapping**: if `Some(v)`, yields $v$; if
   `none`, raises fatal `ActorError::ContractViolation`, halting the turn.
 - Prefix `!e` is **generation / force-unwrap**, distinct from both postfix unwraps and from the
-  descoped `!`-cut. On `Opt<T>` it force-unwraps to `T`; on `List<T>` it generates elements
-  (type `T`); on `Str` it generates characters (type stays `Str`). Any other operand is a
-  `TypeMismatch` — "force unwrap or generation requires an Opt, string or list". A bounded
-  `let x := !xs` takes only the first generated value.
+  descoped `!`-cut. On `Opt<T>` it force-unwraps to `T`; on `List<T>` it generates elements (type
+  `T`); on `Str` it generates characters (type stays `Str`). Any other operand is a `TypeMismatch` —
+  "force unwrap or generation requires an Opt, string or list". A bounded `let x := !xs` takes only
+  the first generated value.
 - Safe navigation `?.` propagates `none` on absent bases: `user?.address?.zip_code`.
 - Null coalescing `??` provides a fallback on `none`: `user?.nickname ?? "Anonymous"`.
 - A statement is bounded: its first result is taken and its choice points are cut (V13,
@@ -1386,21 +1384,21 @@ speculative position is undone if control backtracks over it.
 Operator precedence is strictly ordered across 13 non-overlapping levels (P33, P34). Binary
 operators associate left unless marked.
 
-| Level | Category                 | Operators                           | Notes                                                                   |
-| ----- | ------------------------ | ----------------------------------- | ----------------------------------------------------------------------- |
-| 1     | Assignment (Lowest)      | `:=`, `<-`                          | right-associative                                                       |
-| 2     | Infix String Scanning    | `?`                                 | above assignment, below choice; `s ? e1 & e2` parses as `s ? (e1 & e2)` |
-| 3     | Alternation / Choice     | `\|`                                | introduces choice points (`#Choice`)                                    |
-| 4     | Goal Conjunction         | `&`                                 | chains goal-directed successes                                          |
-| 5     | Null Coalescing          | `??`                                | fallback if left is `none`                                              |
-| 6     | Logical Disjunction      | `or`                                | pure boolean value op, eager; 0 choice points                            |
-| 7     | Logical Conjunction      | `and`                               | pure boolean value op, eager; 0 choice points                            |
-| 8     | Equality & Comparison    | `==`, `!=`, `<`, `<=`, `>`, `>=`    | non-associative; compares static types                                  |
-| 9     | Range Construction       | `..`, `to` … `by`                   | inclusive interval / loop range                                         |
-| 10    | Additive & Concatenation | `+`, `-`, `++`                      | `++` concatenates strings and lists                                     |
-| 11    | Multiplicative           | `*`, `/`, `%`                       | arithmetic                                                              |
+| Level | Category                 | Operators                           | Notes                                                                                                      |
+| ----- | ------------------------ | ----------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 1     | Assignment (Lowest)      | `:=`, `<-`                          | right-associative                                                                                          |
+| 2     | Infix String Scanning    | `?`                                 | above assignment, below choice; `s ? e1 & e2` parses as `s ? (e1 & e2)`                                    |
+| 3     | Alternation / Choice     | `\|`                                | introduces choice points (`#Choice`)                                                                       |
+| 4     | Goal Conjunction         | `&`                                 | chains goal-directed successes                                                                             |
+| 5     | Null Coalescing          | `??`                                | fallback if left is `none`                                                                                 |
+| 6     | Logical Disjunction      | `or`                                | pure boolean value op, eager; 0 choice points                                                              |
+| 7     | Logical Conjunction      | `and`                               | pure boolean value op, eager; 0 choice points                                                              |
+| 8     | Equality & Comparison    | `==`, `!=`, `<`, `<=`, `>`, `>=`    | non-associative; compares static types                                                                     |
+| 9     | Range Construction       | `..`, `to` … `by`                   | inclusive interval / loop range                                                                            |
+| 10    | Additive & Concatenation | `+`, `-`, `++`                      | `++` concatenates strings and lists                                                                        |
+| 11    | Multiplicative           | `*`, `/`, `%`                       | arithmetic                                                                                                 |
 | 12    | Unary & Unwrap           | `-`, `not`, `!`, `*`, `?`           | `not` goal-negation → `Unit`; prefix `!e` generates; `*e` length; postfix `?` soft unwrap, `!` hard unwrap |
-| 13    | Primary (Highest)        | call `()`, `[]`, `.`, safe nav `?.` | subscripting is 1-based $[1, N]$                                        |
+| 13    | Primary (Highest)        | call `()`, `[]`, `.`, safe nav `?.` | subscripting is 1-based $[1, N]$                                                                           |
 
 Under this hierarchy, `s ? tab(a) & tab(b)` parses naturally as `s ? (tab(a) & tab(b))` without
 requiring manual parentheses. Choice points from generators are cut at statement boundaries
@@ -1964,17 +1962,17 @@ imported explicitly.
 
 ### 10.1 The `std:agent` package
 
-| Part         | Contents                                                                                                                                                                                                                                                                                                                                                                     |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| genesis      | receives the fifteen dimensions of §5.1 from the adapter (V10); creates the reserved fields                                                                                                                                                                                                                                                                                  |
-| dispatcher   | handler merge (§5.7), the settle loop, `consume`, await matching and capture                                                                                                                                                                                                                                                                                                 |
-| deliberation | `adopt`, selection, `continue`, isolated reconsideration, multi-arm plan execution with `m_arm`/`cp_arm` rollback (P36), maintain intentions, restorers and back-off, `fail_step`                                                                                                                                                                                            |
-| beliefs      | set-with-sources assert, retract and keyed revise; clause walk; `findall`                                                                                                                                                                                                                                                                                                    |
-| relay        | the host's fan-out into hosted spaces                                                                                                                                                                                                                                                                                                                                        |
-| capacities   | `Schedules` (`after(d: Duration, e: Event): Timer`, `periodic(d: Duration, e: Event): Timer`, `cancel(t: Timer)`); `Clock` (`now(): Time`); `Accepts` (`accepts(sender: Agent, goal_name: Str)`); `Logging` (`info(m: Str)`, `debug(m: Str)`)                                                                                                                                |
-| functions    | `intentions(): [Intention]` (top-level only; a drop covers their subgoals), `is_maintain(i: Intention)` (succeeds or fails), `restorers(i: Intention): [Intention]`, `members(s: Space): [Agent]`, `children(): [Agent]`, `text(x): Str` (built into the checker for every type)                                                                                             |
+| Part         | Contents                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| genesis      | receives the fifteen dimensions of §5.1 from the adapter (V10); creates the reserved fields                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| dispatcher   | handler merge (§5.7), the settle loop, `consume`, await matching and capture                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| deliberation | `adopt`, selection, `continue`, isolated reconsideration, multi-arm plan execution with `m_arm`/`cp_arm` rollback (P36), maintain intentions, restorers and back-off, `fail_step`                                                                                                                                                                                                                                                                                                                            |
+| beliefs      | set-with-sources assert, retract and keyed revise; clause walk; `findall`                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| relay        | the host's fan-out into hosted spaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| capacities   | `Schedules` (`after(d: Duration, e: Event): Timer`, `periodic(d: Duration, e: Event): Timer`, `cancel(t: Timer)`); `Clock` (`now(): Time`); `Accepts` (`accepts(sender: Agent, goal_name: Str)`); `Logging` (`info(m: Str)`, `debug(m: Str)`)                                                                                                                                                                                                                                                                |
+| functions    | `intentions(): [Intention]` (top-level only; a drop covers their subgoals), `is_maintain(i: Intention)` (succeeds or fails), `restorers(i: Intention): [Intention]`, `members(s: Space): [Agent]`, `children(): [Agent]`, `text(x): Str` (built into the checker for every type)                                                                                                                                                                                                                             |
 | scalar funcs | `abs(i: Int): Int`, `min(a: Int, b: Int): Int`, `max(a: Int, b: Int): Int`, `clamp(v: Int, lo: Int, hi: Int): Int`, `bool_not(b: Bool): Bool` (Bool-valued negation — `not` is the Tier-3 goal combinator, not this), `trim(s: Str): Str`, `to_lower(s: Str): Str`, `to_upper(s: Str): Str`, `str_len(s: Str): Int`, `byte_at(s: Str, i: Int): Opt<Int>` (`none` out of range), `str_slice(s: Str, from: Int, to: Int): Str`, `int_to_str(i: Int): Str`, `str_to_int(s: Str): Opt<Int>` (`none` on no parse) |
-| events       | `Initialize`, `Destroy`, `GoalAchieved{intention, goal}`, `GoalFailed{intention, goal, cause}`, `GoalDropped{intention, goal}`, `PlanFailed{intention, plan, cause}`, `EffectFailed{capacity, method, cause}`, `ConditionFault{intention, cause}`, `ChildDown{child}`, `ChildStopping{child, cause}`, `SpawnFailed{child}`, `DeliveryFailed{to, kind, cause}`, `Moved{name}` |
+| events       | `Initialize`, `Destroy`, `GoalAchieved{intention, goal}`, `GoalFailed{intention, goal, cause}`, `GoalDropped{intention, goal}`, `PlanFailed{intention, plan, cause}`, `EffectFailed{capacity, method, cause}`, `ConditionFault{intention, cause}`, `ChildDown{child}`, `ChildStopping{child, cause}`, `SpawnFailed{child}`, `DeliveryFailed{to, kind, cause}`, `Moved{name}`                                                                                                                                 |
 
 A timer is an entry in `$timers`: id, due time, period, and a copied event. When it falls due, the
 adapter asks for a wake turn and the event is dispatched to the agent itself. `Logging` writes

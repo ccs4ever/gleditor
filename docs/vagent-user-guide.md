@@ -349,11 +349,11 @@ type declarations to keep `?` reserved for expression unwrap and pattern variabl
 
   **Scan-vs-unwrap trap**: `?` is also the inline string-scanning operator, and the parser picks
   between them by lookahead. A `?` followed by anything that can start an operand — `-`, `*`, `(`,
-  `!`, `[`, a literal, an identifier — is the scan `s ? e`, not an unwrap. So `opt? - 1` scans
-  `opt` for `-1`, and `a?[1]` scans `a` for the list `[1]`; neither unwraps. Write `(opt?)[1]`
-  for unwrap-then-index, and parenthesize rather than rely on asymmetries: `opt? + 1` happens to
-  parse as `(opt?) + 1` only because `+` cannot start an operand. `??` and `?.` are single tokens
-  and always win before `?` is considered.
+  `!`, `[`, a literal, an identifier — is the scan `s ? e`, not an unwrap. So `opt? - 1` scans `opt`
+  for `-1`, and `a?[1]` scans `a` for the list `[1]`; neither unwraps. Write `(opt?)[1]` for
+  unwrap-then-index, and parenthesize rather than rely on asymmetries: `opt? + 1` happens to parse
+  as `(opt?) + 1` only because `+` cannot start an operand. `??` and `?.` are single tokens and
+  always win before `?` is considered.
 
 - **Safe navigation (`?.`)**: Traverses members or method calls, propagating `none` if the base is
   `none`:
@@ -495,8 +495,8 @@ expression succeeds; it does not convert the expression's value to a Boolean.
 
 That matters for `Bool`: both `true` and `false` are values that successfully evaluate. In an
 expression-level condition such as `if`, a bare `Bool` is gated for you — `if enabled` behaves as
-`if enabled == true`. Two positions still want the explicit `enabled == true` spelling: `match`
-arm guards and method contracts.
+`if enabled == true`. Two positions still want the explicit `enabled == true` spelling: `match` arm
+guards and method contracts.
 
 **Try.** Suppose an `enabled: Bool` field currently holds `false`. Before looking at the table,
 write down which expressions produce a value and which fail. In particular, distinguish the
@@ -506,12 +506,12 @@ ______________________________________________________________________
 
 **Check your reasoning.** These are expression traces, not complete source units or CLI output:
 
-| Expression while enabled is false      | Predicted result                                                                         |
-| -------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `enabled`                              | Succeeds with the value `false`; as an `if` condition it is gated to `enabled == true`.      |
-| `enabled == true`                      | Fails: it produces no value.                                                             |
-| `if enabled == true then ()`           | Skips the body and succeeds with `()`.                                                   |
-| `if enabled == true then () else fail` | Runs the failing else arm, so the whole expression fails.                                |
+| Expression while enabled is false      | Predicted result                                                                        |
+| -------------------------------------- | --------------------------------------------------------------------------------------- |
+| `enabled`                              | Succeeds with the value `false`; as an `if` condition it is gated to `enabled == true`. |
+| `enabled == true`                      | Fails: it produces no value.                                                            |
+| `if enabled == true then ()`           | Skips the body and succeeds with `()`.                                                  |
+| `if enabled == true then () else fail` | Runs the failing else arm, so the whole expression fails.                               |
 
 When enabled is true, the comparison succeeds with `true`, and either `if` form runs its body and
 succeeds with `()`. The following complete unit uses that distinction:
@@ -664,20 +664,20 @@ its right operand, so `accepted` becomes true after trying the second alternativ
 necessary: `value == 1 | 2` means `(value == 1) | 2`, whose second arm always succeeds.
 
 `not expression` succeeds with unit if the expression fails and fails if it succeeds. It does not
-negate a returned Bool value. Prefix `!` is generation/force-unwrap: `!opt` unwraps an `Opt<T>`
-to `T`, `!list` generates list elements, `!string` generates characters; any other operand is a
-type error. `*value` obtains a size, and `++` concatenates lists or strings.
+negate a returned Bool value. Prefix `!` is generation/force-unwrap: `!opt` unwraps an `Opt<T>` to
+`T`, `!list` generates list elements, `!string` generates characters; any other operand is a type
+error. `*value` obtains a size, and `++` concatenates lists or strings.
 
 ### The four-tier evaluation hierarchy
 
 VAgent partitions computation into four distinct, non-interfering evaluation tiers:
 
-| Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
-| :--------- | :---------------------------- | :----------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
-| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`        | Deterministic evaluation over `Bool` values, eager — both operands evaluate. Emits zero choice points onto the VM choice stack. Bool-valued negation is the `bool_not` builtin.                                                                                                                                                                          |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not`   | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut.                                                                                                                                               |
-| **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 3 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
+| Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
+| :--------- | :---------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Deterministic evaluation over `Bool` values, eager — both operands evaluate. Emits zero choice points onto the VM choice stack. Bool-valued negation is the `bool_not` builtin.                                                                                                                                                                        |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut.                                                                                                                                          |
+| **Tier 4** | **Relational Belief Queries** | `believes (...)` | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 3 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
 
 #### Multi-predicate belief queries
 

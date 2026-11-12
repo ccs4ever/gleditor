@@ -343,12 +343,12 @@ procedural statement separators. The semicolon NEVER denotes disjunction anywher
 
 ### 5.2 The Four-Tier Evaluation Hierarchy
 
-| Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                        |
-| :--------- | :---------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------- |
-| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Executes sequentially along `+d.spin`. Failure halts plan and triggers intention reconsideration.              |
-| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`        | Operates on `Bool` values eagerly — both operands evaluate. Emits no choice points. Bool-valued negation is the `bool_not` builtin. |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not`   | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a cut. |
-| **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`.            |
+| Tier       | Category                      | Operators        | Semantics & VM Lowering                                                                                                                                                                          |
+| :--------- | :---------------------------- | :--------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tier 1** | **Procedural Sequencing**     | `\n`, `;`        | Executes sequentially along `+d.spin`. Failure halts plan and triggers intention reconsideration.                                                                                                |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Operates on `Bool` values eagerly — both operands evaluate. Emits no choice points. Bool-valued negation is the `bool_not` builtin.                                                              |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a cut. |
+| **Tier 4** | **Relational Belief Queries** | `believes (...)` | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`.                                                                                              |
 
 ### 5.3 Multi-Predicate Belief Queries
 
