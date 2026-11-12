@@ -347,6 +347,14 @@ type declarations to keep `?` reserved for expression unwrap and pattern variabl
     raises `ActorError::ContractViolation`, halting the current turn immediately and discarding
     uncommitted turn state.
 
+  **Scan-vs-unwrap trap**: `?` is also the inline string-scanning operator, and the parser picks
+  between them by lookahead. A `?` followed by anything that can start an operand — `-`, `*`, `(`,
+  `!`, `[`, a literal, an identifier — is the scan `s ? e`, not an unwrap. So `opt? - 1` scans
+  `opt` for `-1`, and `a?[1]` scans `a` for the list `[1]`; neither unwraps. Write `(opt?)[1]`
+  for unwrap-then-index, and parenthesize rather than rely on asymmetries: `opt? + 1` happens to
+  parse as `(opt?) + 1` only because `+` cannot start an operand. `??` and `?.` are single tokens
+  and always win before `?` is considered.
+
 - **Safe navigation (`?.`)**: Traverses members or method calls, propagating `none` if the base is
   `none`:
 
@@ -886,6 +894,10 @@ let id := packet ? (tab(match("ID:")) & tab(upto(";")))
 Under VAgent's 13-tier operator precedence, the infix scanning operator `?` sits at level 2, binding
 below goal conjunction `&` (level 4). This guarantees that `s ? tab(a) & tab(b)` parses naturally as
 `s ? (tab(a) & tab(b))` without requiring manual parentheses.
+
+The same `?` is also postfix soft unwrap — see the scan-vs-unwrap trap under
+[Canonical options and unwrapping](#canonical-options-and-unwrapping): the parser chooses scan vs
+unwrap by whether an operand can follow the `?`.
 
 The following complete checkable unit demonstrates inline scanning:
 

@@ -620,9 +620,12 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
    `binaryOperator` treats as the infix scan operator (`parser.cpp:50–52`); postfix `expr?` is
    guarded by `!startsOperand(peek(1))` (`parser.cpp:1165`). Structured `scan subject with { }` is
    parsed (`parser.cpp:1401–1413`); `allowScan_` is deleted; scanning state is read via
-   `subject()`/`pos()`/`tab_end()` builtins. Residual: document the trap — `opt? - 1`, `opt? * 2`,
-   `opt? (e)`, `opt? !e` all parse as *scans* (`opt ? (-1)` etc.), not unwrap-then-operate; users
-   must parenthesize `(opt?) - 1`.
+   `subject()`/`pos()`/`tab_end()` builtins. **LANDED — trap documented**: `opt? - 1`, `opt? * 2`,
+   `opt? (e)`, `opt? !e` and `a?[1]` all parse as *scans* (`opt ? (-1)` etc.), not
+   unwrap-then-operate; `opt? + 1` parses as `(opt?) + 1` only because `+` cannot start an
+   operand; unwrap-then-index needs `(opt?)[1]`; `??`/`?.` lex as single tokens first. Written
+   up in `vagent-agent-language.md` (post-Option-operations bullet) and `vagent-user-guide.md`
+   (scan-vs-unwrap trap + scanning-section cross-ref).
 1. **LANDED**: four-tier evaluation hierarchy (Tier 1 procedural sequencing with `#CutChoiceDepth`
    via `bounded()`; Tier 2 pure boolean `not`/`and`/`or`; Tier 3 goal-directed `&`/`|`/`!`; Tier 4
    `believes` over `d.clause`); `;` banished as a disjunction operator.

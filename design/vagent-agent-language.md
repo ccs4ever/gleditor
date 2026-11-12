@@ -1742,6 +1742,14 @@ Notes the grammar cannot carry:
 - **Option operations (P32).** Postfix `?` is soft unwrap (`#Fail` on `none`). Postfix `!` is hard
   unwrap (`ContractViolation` on `none`). Safe navigation `?.` and null coalescing `??` avoid
   backtracking.
+- **`?` scan/unwrap disambiguation (landed, `parser.cpp` postfix loop).** A postfix `?` becomes
+  soft unwrap only when the following token cannot start an operand; a `?` followed by an
+  operand-starting token is the level-2 infix scan `s ? e`. Concretely `opt? - 1`, `opt? * 2`,
+  `opt? (e)`, `opt? !e` and `a?[1]` all parse as scans — `-`, `*`, `(`, `!` and `[` start
+  operands — while `opt? + 1` parses as `(opt?) + 1` only because `+` does not start an operand.
+  Unwrap-then-index therefore requires parentheses: `(opt?)[1]`, never `opt?[1]` (a scan whose
+  right side is the list literal `[1]`). `??` and `?.` lex as single tokens and are consumed
+  before `?` is ever considered.
 - **Action operands are postfix expressions**, so `emit E{...} & next()` is
   `(emit E{...}) & next()`, and an `in`, `for`, `by`, `within`, `from` or `else` after an action
   belongs to it.
