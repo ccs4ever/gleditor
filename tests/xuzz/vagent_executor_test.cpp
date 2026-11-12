@@ -4745,6 +4745,67 @@ TEST(VagentExecutorTest, R1ReaderDumpsExprPreOrder) {
   EXPECT_EQ(arena.textOf(*val), expected);
 }
 
+TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  // `for i in xs do i` binds `i` — the for-node carries a "binding" vars
+  // record (text) beside the int64 "line"/"col" scalars every node gets.
+  auto exprRes = Parser("for i in xs do i").parseExpression();
+  ASSERT_TRUE(exprRes.has_value());
+  auto astRootRes = marshalAstToR1(h.ctx.arena, h.ctx.core, **exprRes);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+
+  // Walk the root's +d.vars rank: each record's text is its key and its
+  // +d.values link is the value. Scalars render "" via text_of, so this
+  // pins key presence and rank order, not scalar payloads.
+  const auto image = h.lower(
+      "module reader\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Probe\n"
+      "agent R {\n"
+      "  var vout: Str := \"\"\n"
+      "  var root: Cell := agent_cell()\n"
+      "  var agentc: Cell := agent_cell()\n"
+      "  var vr: Opt<Cell> := none\n"
+      "  var vrec: Cell := agent_cell()\n"
+      "  var vv: Opt<Cell> := none\n"
+      "  var vtext: Str := \"\"\n"
+      "  on Probe {\n"
+      "    agentc := agent_cell()\n"
+      "    root := zz.follow(agentc, \"d.r1ast\")!\n"
+      "    vr := zz.follow(root, \"d.vars\")\n"
+      "    while vr != none do {\n"
+      "      vrec := vr!\n"
+      "      vv := zz.follow(vrec, \"d.values\")\n"
+      "      vtext := if vv != none then zz.text_of(vv!) else \"\"\n"
+      "      vout := vout ++ zz.text_of(vrec) ++ \"=\" ++ vtext ++ \",\"\n"
+      "      vr := zz.follow(vrec, \"d.vars\")\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(
+      h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+          .has_value());
+
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "vout", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(val);
+  // Rank order is marshal order: line, col, then binding.
+  EXPECT_EQ(arena.textOf(*val), "line=,col=,binding=i,");
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {

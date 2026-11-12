@@ -1838,10 +1838,15 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   they push forward onto the stack). **This establishes the pass-migration parity harness:**
   marshal an AST/decl/program into the arena → inject the root cell onto the agent → `.vagent`
   reads it with `zz.follow`/`zz.set_link`/`zz.text_of` → compare against a C++ reference walker.
-  The reader currently covers the structural child spine (`d.grab`/`d.step`) and `d.name`; vars
-  records (`line`/`col`/`binding`/`name.N`/`guard`/`recovery`/`scope`/`recipients`/`deadline`)
-  still need a keyed `d.vars`-rank walk plus a typed `int64` value read (`zz.value_of`) for full
-  field parity. Remaining `#ZZ_*` dim ops
+  The reader currently covers the structural child spine (`d.grab`/`d.step`), `d.name`, **and the
+  `+d.vars` keyed-record walk** — `VagentExecutorTest.R1ReaderDumpsVarsRecords` marshals
+  `for i in xs do i` and reads the for-node's vars rank via `follow(node,"d.vars")`→first record,
+  `follow(rec,"d.vars")`→next (same rank dim), `text_of(rec)`=key, `follow(rec,"d.values")`=value,
+  emitting `line=,col=,binding=i,` in marshal rank order — no new op needed. Remaining for full
+  field parity: `int64` scalar payloads (`line`/`col`/`priority`/`native`/`effect`/`planBindings`)
+  render `""` via `text_of` and need a typed value read (`zz.int_of`/`zz.value_of`); sub-AST vars
+  values (`guard`/`recovery`/`scope`/`recipients`/`deadline`/`goalPattern`) are reachable as cells
+  and recurse through the same child-spine walk. Remaining `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
   lack checker signatures — expose individually once each return type is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
