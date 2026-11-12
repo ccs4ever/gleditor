@@ -1080,14 +1080,23 @@ private:
           if (effective == Scalar::CellList)
             refuse(expression, DiagnosticCode::TypeMismatch,
                    "cell lists do not support comparison; compare elements");
-          if (op != "==" && op != "!=" && effective != Scalar::Bottom &&
-              effective != Scalar::Int && effective != Scalar::Float &&
-              effective != Scalar::Str)
-            refuse(expression, DiagnosticCode::TypeMismatch,
-                   "ordered comparison requires numbers or strings");
-          type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
-                     ? Scalar::Bottom
-                     : rightType;
+          if (effective == Scalar::MicroVersion) {
+            // MicroVersion comparison is Bool-valued (the checker types it
+            // Bool, not the operand a guard-style scalar comparison yields).
+            // Ordering goes through MicroversionId::operator<=> via #HYPER_CMP
+            // — the "@…" str() cells are NOT order-preserving, so this can't
+            // reuse the scalar compare path.
+            type = Scalar::Bool;
+          } else {
+            if (op != "==" && op != "!=" && effective != Scalar::Bottom &&
+                effective != Scalar::Int && effective != Scalar::Float &&
+                effective != Scalar::Str)
+              refuse(expression, DiagnosticCode::TypeMismatch,
+                     "ordered comparison requires numbers or strings");
+            type = leftType == Scalar::Bottom || rightType == Scalar::Bottom
+                       ? Scalar::Bottom
+                       : rightType;
+          }
         } else if (op == "++") {
           if (effective != Scalar::Str && effective != Scalar::Bottom)
             refuse(expression, DiagnosticCode::TypeMismatch,
@@ -3114,11 +3123,27 @@ private:
       }
       CellRef operationEntry = cells_->fail;
       if (comparison(op)) {
-        const auto matches = temporary();
-        operationEntry =
-            arithmetic(operation(op), leftValue, rightValue, matches,
-                       gate(matches, copy(output, rightValue, continuation),
-                            cells_->fail));
+        const auto cmpEffective = types_.at(&left) == Scalar::Bottom
+                                      ? types_.at(&right)
+                                      : types_.at(&left);
+        if (cmpEffective == Scalar::MicroVersion) {
+          // Bool-valued MV comparison: #HYPER_CMP yields the
+          // MicroversionId::operator<=> sign as an Int, and comparing that
+          // sign against 0 with the surface op gives the Bool. The "@…"
+          // str() cells are not order-preserving, so the scalar string
+          // compare (and its operand-yielding guard) can't be used.
+          const auto sign = temporary();
+          operationEntry =
+              hostCall("#HYPER_CMP", {leftValue, rightValue}, sign,
+                       arithmetic(operation(op), sign, cells_->zero, output,
+                                  continuation));
+        } else {
+          const auto matches = temporary();
+          operationEntry =
+              arithmetic(operation(op), leftValue, rightValue, matches,
+                         gate(matches, copy(output, rightValue, continuation),
+                              cells_->fail));
+        }
       } else {
         operationEntry = arithmetic(operation(op), leftValue, rightValue,
                                     output, continuation);

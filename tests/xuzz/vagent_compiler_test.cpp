@@ -594,6 +594,35 @@ TEST(VAgentCompilerTest, RangeLiteralMaterializesToListOfInt) {
   EXPECT_EQ(h.ctx.core.render(nested->result), CellValue(std::int64_t{10}));
 }
 
+// MicroVersion comparisons are Bool-valued and order by
+// MicroversionId::operator<=> (segment-wise branch-ordinal then number),
+// NOT by the lexical order of the "@…" str() cells — "@aa1" (branch 27)
+// sorts AFTER "@z1" (branch 26) even though "aa" < "z" as strings. #HYPER_CMP
+// is a host op, so this needs the WorkerContext harness.
+TEST(VAgentCompilerTest, MicroVersionComparisonsUseMicroversionIdOrder) {
+  HostHarness h;
+  const auto check = [&](std::string_view source, bool expected) {
+    auto statement = h.compile(source);
+    ASSERT_TRUE(statement) << (statement ? "" : statement.error().detail);
+    EXPECT_EQ(statement->resultType, (Type{"Bool", {}}));
+    h.run(*statement);
+    EXPECT_EQ(h.ctx.core.render(statement->result), CellValue(expected))
+        << source;
+  };
+  check("@a1 == @a1", true);
+  check("@a1 != @b1", true);
+  check("@a1 < @b1", true); // branch a(1) < b(2)
+  check("@b1 > @a1", true);
+  check("@a1 <= @a1", true);
+  check("@b1 >= @a1", true);
+  check("@a1 >= @b1", false);
+  // The case string comparison gets wrong: branch aa is ordinal 27 > z(26),
+  // so @aa1 > @z1 even though "@aa1" < "@z1" lexically.
+  check("@aa1 > @z1", true);
+  check("@z1 < @aa1", true);
+  check("@aa1 < @z1", false);
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
   // `[1, 2]` (List), `none` (Opt), `while`, single-binding `for x in

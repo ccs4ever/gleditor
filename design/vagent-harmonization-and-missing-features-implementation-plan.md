@@ -1452,39 +1452,35 @@ the successor emitter).
    manifold count), not a silent constant.
 1. The child initializes cooperatively on subsequent runtime turns.
 
-### 5.5 Track 4E: Hypertime Operation Lowering & Chronofilade Dispatch (P38) — PARTIALLY LANDED
+### 5.5 Track 4E: Hypertime Operation Lowering & Chronofilade Dispatch (P38) — LANDED
 
 #### Target Files (Track 4E)
 
-- `apps/common/xanadu/vagent/compiler.cpp` (pending `MicroVersionLiteral`/hypertime call cases — see
-  Track 4C)
-- `apps/common/xanadu/vortex/vortex_stdlib.cpp:7499–7727` (landed: `std:hypertime` impls)
+- `apps/common/xanadu/vagent/compiler.cpp` (landed: `MicroVersionLiteral` preflight/emit,
+  `#HYPER_CMP` comparison lowering, `std:hypertime` signature table)
+- `apps/common/xanadu/vortex/vortex_stdlib.cpp` (landed: `std:hypertime` impls, `#HYPER_*` dispatch,
+  `tryParseMv` sigil strip + `resolveMvArg`/`hyperCmp`)
 
 #### Deliverables (Track 4E)
 
 1. ~~Lower `MicroVersionLiteral` expressions~~ — **LANDED**: the lexer canonicalizes `@…` to
    `"@" + MicroversionId::str()` and the compiler copies that cell verbatim (`compiler.cpp`
    `MicroVersionLiteral` emit).
-1. **PENDING — `MicroVersion` comparisons.** The checker types every `MicroVersion` comparison
-   `Bool` (`checker.cpp` ~2410), but the generic scalar comparison path is a guard that yields the
-   right operand, not a `Bool`. Two findings from the audit:
-   - **Do NOT lower to string comparison.** `MicroversionId::str()` is not order-preserving:
-     `branchLetters` is bijective base-26 (`aa`=ordinal 27 sorts after `z`=26 ordinally but
-     `"aa" < "z"` lexically), and unpadded decimal segment numbers invert too (`"a10" < "a2"`
-     lexically, 10 > 2). Ordering must go through `MicroversionId::operator<=>` (segment-wise
-     branch-ordinal then number, then length).
-   - **`"@…"` sigil decode gap (latent, affects all `#HYPER_*`).** The cell stores `"@" + str()`
-     (sigil included), but `tryParseMv`/`MicroversionId::parse` do not strip `@`, so every hypertime
-     version-arg op returns `none` on literal cells today. Fix once in the decode path (strip a
-     leading `@`, resolve `HEAD` via `boundStore_->primaryCurrentVersion()`), then all ops benefit.
-   - **Design:** add a `#HYPER_CMP` host op that decodes both operands and returns the `operator<=>`
-     sign as `Int` (`-1`/`0`/`1`); emit `arithmetic(surfaceOp, sign, 0)` so `==`/`!=`/
-     `<`/`<=`/`>`/`>=` all reuse the working `Int` compare → `Bool`. `HEAD` resolves through
-     `boundStore_`; unparseable/foreign inputs → `none`.
+1. ~~Lower relational comparisons between `MicroVersion` values~~ — **LANDED** via `#HYPER_CMP`. The
+   checker types every `MicroVersion` comparison `Bool` (`checker.cpp` ~2410), distinct from the
+   operand-yielding guard the generic scalar path uses. Ordering goes through
+   `MicroversionId::operator<=>` — **not** string comparison, since `str()` is not order-preserving
+   (`branchLetters` is bijective base-26: `aa`=27 > `z`=26 ordinally but `"aa" < "z"` lexically;
+   unpadded segment numbers invert too). `#HYPER_CMP` decodes both operands and returns the `<=>`
+   sign as `Int`; the emit compares that sign against `0` with the surface op → `Bool` for all six
+   operators. Verified by `@aa1 > @z1` (true under `<=>`, false under string order).
 1. ~~Lower hypertime calls (`lca`, `path`, `parent`, etc.)~~ — **LANDED** in signature-table +
    `#HYPER_*` dispatch (`vortex_stdlib.cpp` `buildHypertimeModule`), subject to the Track 1D
-   store-membership validation — but see the `"@…"` sigil decode gap above, which currently makes
-   version-arg ops return `none` on literal inputs until the decode is fixed.
+   store-membership validation. The audit surfaced and fixed a latent **`"@…"` sigil decode gap**:
+   cells store `"@" + str()` but `tryParseMv`/`parse` never stripped `@`, so every version-arg op
+   returned `none` on literal inputs. `tryParseMv` now strips the sigil and all hyper ops route
+   through `resolveMvArg`, which additionally resolves the `@HEAD`/`@head` sentinel via
+   `boundStore_->primaryCurrentVersion()` — so literal and HEAD arguments now decode correctly.
 
 ______________________________________________________________________
 

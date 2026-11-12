@@ -3529,6 +3529,13 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       if (res) return {*res};
       return {};
     }
+    if (opName == "#HYPER_CMP") {
+      // MicroVersion ordering for the compiler's Bool-valued comparisons:
+      // the operator<=> sign as an Int the caller compares against 0.
+      auto c = hyperCmp(strArg(0), strArg(1));
+      if (c) return {*c};
+      return {};
+    }
   }
   if (opName.starts_with("#NAV_")) {
     if (opName == "#NAV_HOP_HEAD") {
@@ -8172,6 +8179,10 @@ void VortexStdLib::buildMapModule(CellRef mod) {
 namespace {
 std::optional<MicroversionId> tryParseMv(std::string_view text) {
   try {
+    // Cells carry the canonical "@…" surface form (sigil + str()); the bare
+    // str() path is what MicroversionId::parse reads, so drop the sigil.
+    // Op outputs already return bare str(), so this is a no-op for them.
+    if (!text.empty() && text.front() == '@') text.remove_prefix(1);
     if (text.empty()) return std::nullopt;
     return MicroversionId::parse(text);
   } catch (...) {
@@ -8180,10 +8191,38 @@ std::optional<MicroversionId> tryParseMv(std::string_view text) {
 }
 } // namespace
 
+std::optional<MicroversionId>
+VortexStdLib::resolveMvArg(std::string_view text) {
+  // "@HEAD"/"@head" names the bound store's primary current version — a
+  // dynamic value only resolvable with a store, unlike the literal "@…"
+  // paths tryParseMv decodes. Everything else falls through to the parse.
+  std::string_view bare = text;
+  if (!bare.empty() && bare.front() == '@') bare.remove_prefix(1);
+  if (bare == "HEAD" || bare == "head") {
+    if (!boundStore_) return std::nullopt;
+    return boundStore_->primaryCurrentVersion();
+  }
+  return tryParseMv(text);
+}
+
+std::optional<std::int64_t> VortexStdLib::hyperCmp(std::string_view a,
+                                                   std::string_view b) {
+  const auto mvA = resolveMvArg(a);
+  const auto mvB = resolveMvArg(b);
+  if (!mvA || !mvB) return std::nullopt;
+  // operator<=> orders segment-wise (branch ordinal, then number, then
+  // length) — NOT the lexical order of the "@…" str() cells, which inverts
+  // on bijective-base-26 branch letters and unpadded segment numbers.
+  const auto ord = *mvA <=> *mvB;
+  if (ord < 0) return std::int64_t{-1};
+  if (ord > 0) return std::int64_t{1};
+  return std::int64_t{0};
+}
+
 std::optional<std::string> VortexStdLib::hyperLca(std::string_view a,
                                                   std::string_view b) {
-  const auto mvA = tryParseMv(a);
-  const auto mvB = tryParseMv(b);
+  const auto mvA = resolveMvArg(a);
+  const auto mvB = resolveMvArg(b);
   if (!mvA || !mvB) return std::nullopt;
 
   // Store-validated only: a MicroversionId is a name, and name-prefix
@@ -8204,7 +8243,7 @@ std::optional<std::string> VortexStdLib::hyperLca(std::string_view a,
 }
 
 std::vector<std::string> VortexStdLib::hyperPath(std::string_view v) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv || mv->isZero()) return {};
   const auto p = mv->path();
   std::vector<std::string> result;
@@ -8216,14 +8255,14 @@ std::vector<std::string> VortexStdLib::hyperPath(std::string_view v) {
 }
 
 bool VortexStdLib::hyperIsAncestorOf(std::string_view a, std::string_view d) {
-  const auto mvA = tryParseMv(a);
-  const auto mvD = tryParseMv(d);
+  const auto mvA = resolveMvArg(a);
+  const auto mvD = resolveMvArg(d);
   if (!mvA || !mvD) return false;
   return mvA->isAncestorOf(*mvD);
 }
 
 std::optional<std::int64_t> VortexStdLib::hyperDepth(std::string_view v) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv) return std::nullopt;
 
   // Chronofilade depth is store topology, not name arithmetic — a
@@ -8239,7 +8278,7 @@ std::optional<std::int64_t> VortexStdLib::hyperDepth(std::string_view v) {
 
 std::optional<std::string> VortexStdLib::hyperJumpAncestor(std::string_view v,
                                                            std::int64_t steps) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv || steps < 0) return std::nullopt;
 
   // Same store-membership rule as hyperLca/hyperDepth: jumping ancestors
@@ -8257,20 +8296,20 @@ std::optional<std::string> VortexStdLib::hyperJumpAncestor(std::string_view v,
 }
 
 std::optional<std::string> VortexStdLib::hyperParent(std::string_view v) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv) return std::nullopt;
   return mv->parent().str();
 }
 
 std::optional<std::string> VortexStdLib::hyperNext(std::string_view v) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv) return std::nullopt;
   return mv->next().str();
 }
 
 std::optional<std::vector<std::string>>
 VortexStdLib::hyperChildren(std::string_view v) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   // nullopt surfaces "no bound store / non-member" as `none`, distinct
   // from a membered version that simply has no children (empty list).
   // Store::children probes derived names, so the parent itself must be
@@ -8290,7 +8329,7 @@ VortexStdLib::hyperChildren(std::string_view v) {
 
 std::optional<std::string> VortexStdLib::hyperBranch(std::string_view v,
                                                      std::int64_t ordinal) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv || ordinal <= 0) return std::nullopt;
   return mv->branch(static_cast<std::uint32_t>(ordinal)).str();
 }
@@ -8323,20 +8362,20 @@ std::vector<std::string> VortexStdLib::hyperHeads() {
 
 bool VortexStdLib::hyperRepointHead(std::string_view v) {
   if (!boundStore_) return false;
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv) return false;
   boundStore_->repointCurrentVersion(*mv);
   return true;
 }
 
 std::optional<std::string> VortexStdLib::hyperToStr(std::string_view v) {
-  const auto mv = tryParseMv(v);
+  const auto mv = resolveMvArg(v);
   if (!mv) return std::nullopt;
   return mv->str();
 }
 
 std::optional<std::string> VortexStdLib::hyperParse(std::string_view s) {
-  const auto mv = tryParseMv(s);
+  const auto mv = resolveMvArg(s);
   if (!mv) return std::nullopt;
   return mv->str();
 }

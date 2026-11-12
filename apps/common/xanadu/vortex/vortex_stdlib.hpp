@@ -409,6 +409,11 @@ public:
   }
 
   // -- Module 14: std:hypertime -----------------------------------------------
+  // Decodes a "@…"/HEAD cell argument to a MicroversionId for the hyper ops.
+  [[nodiscard]] std::optional<xanadu::MicroversionId>
+  resolveMvArg(std::string_view text);
+  [[nodiscard]] std::optional<std::int64_t> hyperCmp(std::string_view a,
+                                                     std::string_view b);
   [[nodiscard]] std::optional<std::string> hyperLca(std::string_view a,
                                                     std::string_view b);
   [[nodiscard]] std::vector<std::string> hyperPath(std::string_view v);
