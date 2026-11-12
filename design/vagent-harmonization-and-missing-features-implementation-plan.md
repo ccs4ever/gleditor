@@ -1730,18 +1730,19 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   surface can author or fully read the R1 AST schema — `std:meta` exposes
   `grab_of`/`step_of`/`values_of`/`set_values`/`set_var` only; there is no generic dim-link verb, no
   `+d.name` accessor, no rank-append (`meta.cpp:3019–3050`, `cell_path.cpp:131–141` literals-only);
-  (b) the C++ marshal is lossy — **RESOLVED at the kind level**: `kR1AstKinds` now carries all 79
-  tags `marshalAstToR1`/`marshalDeclToR1` emit (was 42, missing ~29 expr tags), and
-  `marshalDeclToR1` gives each of the 19 `DeclKind`s a distinct `decl.*` tag with
-  `unmarshalR1ToDecl` recognizing all of them (was collapsing 13 into `"decl.event"`); verified by
-  `VAgentR1AstTest.DeclKindsRoundTripLosslessly`. **Still open**: `marshalAstToR1` refuses five
-  `ExprKind`s outright (`Duration`, `Range`, `Index`, `ForBelieves`, `FindAll` — `Range` is
-  test-pinned unsupported) and the `Decl` field payloads (`guard`/`trigger`/`contracts`/
-  `goalClauses`/`names`/`target`/`goalKind`/`planBindings`/`binding`/`priority`/`deadline`/
-  `native`/`effect`/`preempts`) are not marshaled, so round-trip is kind-faithful but not
-  field-complete; and (a) the `.vagent` cell-structure I/O surface (new `std:meta`/`std:zigzag`
-  verbs, or an explicit record/term-encoding exchange decision) remains an owner decision to name in
-  the milestone-tagged residuals.
+  (b) the C++ marshal is lossy — **RESOLVED at the kind level**: `kR1AstKinds` now carries every tag
+  `marshalAstToR1`/`marshalDeclToR1` emit (was 42, missing ~29 expr tags), `marshalDeclToR1` gives
+  each of the 19 `DeclKind`s a distinct `decl.*` tag with `unmarshalR1ToDecl` recognizing all of
+  them (was collapsing 13 into `"decl.event"`), and `marshalAstToR1` is now **total** — the five
+  formerly-refused `ExprKind`s (`Duration`→`lit.duration`, `Range`→`range`, `Index`→`index`,
+  `ForBelieves`→`for.believes`, `FindAll`→`findall`) marshal and unmarshal; verified by
+  `VAgentR1AstTest.DeclKindsRoundTripLosslessly` and `NewlyCoveredKindsRoundTrip`. **Still open**:
+  the `Decl` field payloads (`guard`/`trigger`/`contracts`/`goalClauses`/`names`/`target`/
+  `goalKind`/`planBindings`/`binding`/`priority`/`deadline`/`native`/`effect`/`preempts`) and the
+  analogous `Expr` fields (`scope`/`recipients`/`deadline`/`binding`) are not marshaled, so
+  round-trip is kind-faithful but not field-complete; and (a) the `.vagent` cell-structure I/O
+  surface (new `std:meta`/`std:zigzag` verbs, or an explicit record/term-encoding exchange decision)
+  remains an owner decision to name in the milestone-tagged residuals.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via

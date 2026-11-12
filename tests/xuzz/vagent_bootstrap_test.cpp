@@ -663,7 +663,9 @@ TEST(VAgentR1AstTest, RoundTripAll18KindsWithRankGeometry) {
 TEST(VAgentR1AstTest, UnsupportedKindReturnsUnexpected) {
   MetaTestFixture f;
   Expr expr;
-  expr.kind = ExprKind::Range; // Unsupported kind in R1 AST vocabulary
+  // marshalAstToR1 covers every ExprKind; an out-of-range cast still hits
+  // the default refusal rather than emitting an unknown tag.
+  expr.kind = static_cast<ExprKind>(200);
   expr.text = "..";
 
   auto res = marshalAstToR1(f.arena, f.core, expr);
@@ -722,6 +724,48 @@ TEST(VAgentR1AstTest, RoundTripProgramAndDeclarations) {
             "Int");
   ASSERT_NE(unmarshaled->declarations[0].members[0].body, nullptr);
   EXPECT_EQ(unmarshaled->declarations[0].members[0].body->text, "42");
+}
+
+// The five ExprKinds marshalAstToR1 used to refuse now round-trip: Duration
+// (text leaf), Range/Index/ForBelieves/FindAll (children chains).
+TEST(VAgentR1AstTest, NewlyCoveredKindsRoundTrip) {
+  struct Case {
+    ExprKind kind;
+    std::string_view tag;
+    std::string text;
+    int children;
+  };
+  const Case cases[] = {
+      {ExprKind::Duration, "lit.duration", "5s", 0},
+      {ExprKind::Range, "range", "..", 2},
+      {ExprKind::Index, "index", "", 2},
+      {ExprKind::ForBelieves, "for.believes", "", 2},
+      {ExprKind::FindAll, "findall", "", 2},
+  };
+
+  for (const auto &c : cases) {
+    MetaTestFixture f;
+    Expr expr;
+    expr.kind = c.kind;
+    expr.text = c.text;
+    for (int i = 0; i < c.children; ++i) {
+      auto child  = std::make_unique<Expr>();
+      child->kind = ExprKind::Integer;
+      child->text = std::to_string(i);
+      expr.children.push_back(std::move(child));
+    }
+
+    auto cell = marshalAstToR1(f.arena, f.core, expr);
+    ASSERT_TRUE(cell.has_value()) << c.tag;
+    EXPECT_EQ(f.arena.textOf(*cell), c.tag);
+
+    auto back = unmarshalR1ToAst(f.arena, f.core, *cell);
+    ASSERT_TRUE(back.has_value()) << c.tag << ": " << back.error();
+    EXPECT_EQ((*back)->kind, c.kind) << c.tag;
+    EXPECT_EQ((*back)->text, c.text) << c.tag;
+    EXPECT_EQ((*back)->children.size(), static_cast<std::size_t>(c.children))
+        << c.tag;
+  }
 }
 
 // Every DeclKind must marshal to a distinct decl.* tag and unmarshal back to

@@ -18,6 +18,7 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "lit.str",
     "lit.unit",
     "lit.microversion",
+    "lit.duration",
     "ident",
     // Operators and references.
     "unary",
@@ -37,11 +38,14 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "term",
     "map",
     "tuple",
+    "range",
+    "index",
     "match",
     "match.arm",
     // Loops.
     "while",
     "for",
+    "for.believes",
     // Statements and verbs.
     "return",
     "fail",
@@ -70,6 +74,7 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "static",
     // Belief and code literals.
     "believes",
+    "findall",
     "code",
     // Patterns.
     "pattern.tuple",

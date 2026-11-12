@@ -261,6 +261,21 @@ marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   case ExprKind::HardUnwrap:
     kindTag = "unwrap.hard";
     break;
+  case ExprKind::Duration:
+    kindTag = "lit.duration";
+    break;
+  case ExprKind::Range:
+    kindTag = "range";
+    break;
+  case ExprKind::Index:
+    kindTag = "index";
+    break;
+  case ExprKind::ForBelieves:
+    kindTag = "for.believes";
+    break;
+  case ExprKind::FindAll:
+    kindTag = "findall";
+    break;
   default:
     return std::unexpected(
         std::format("marshalAstToR1: unsupported ExprKind {}",
@@ -470,6 +485,16 @@ unmarshalR1ToAst(const zigzag::ArenaManifold &arena,
     kind = ExprKind::SoftUnwrap;
   } else if (kindTag == "unwrap.hard") {
     kind = ExprKind::HardUnwrap;
+  } else if (kindTag == "lit.duration") {
+    kind = ExprKind::Duration;
+  } else if (kindTag == "range") {
+    kind = ExprKind::Range;
+  } else if (kindTag == "index") {
+    kind = ExprKind::Index;
+  } else if (kindTag == "for.believes") {
+    kind = ExprKind::ForBelieves;
+  } else if (kindTag == "findall") {
+    kind = ExprKind::FindAll;
   } else {
     return std::unexpected(std::format(
         "unmarshalR1ToAst: unrecognized R1 AST kind tag '{}'", kindTag));
