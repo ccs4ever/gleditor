@@ -1865,6 +1865,26 @@ private:
       if (index.kind == ExprKind::Integer && magnitude(index) == 0)
         refuse(index, DiagnosticCode::InvalidPosition,
                "Index 0 is invalid in 1-based indexing; indices start at 1");
+      // `str[start..end]` — a two-child Range index is a slice: preflight
+      // the bounds as Int and keep the Str result; the Range node is
+      // consumed as bounds, never emitted as a value. emitIndex lowers it
+      // to StrSlice's 1-based inclusive interval. List/map slicing still
+      // refuse (no rank-slice op yet), matching the checker's rule.
+      if (index.kind == ExprKind::Range && index.children.size() == 2) {
+        const auto baseType = preflight(base, false, depth + 1, pure);
+        if (baseType != Scalar::Str)
+          refuse(index, DiagnosticCode::TypeMismatch,
+                 "range indexing (slicing) supports strings only");
+        for (const auto &bound : index.children) {
+          const auto bt = preflight(*bound, false, depth + 1, pure);
+          if (bt != Scalar::Int && bt != Scalar::Bottom)
+            refuse(*bound, DiagnosticCode::TypeMismatch,
+                   "slice bounds must be Int");
+        }
+        resultTypes_[&expression] = Type{"Str", {}};
+        type                      = Scalar::Str;
+        break;
+      }
       const auto baseType  = preflight(base, false, depth + 1, pure);
       const auto indexType = preflight(index, false, depth + 1, pure);
       const auto baseRich  = resultTypes_.find(&base);
@@ -4234,6 +4254,20 @@ private:
     }
     if (baseT == Scalar::Str) {
       const auto strCell = temporary();
+      // `str[start..end]` — a two-child Range index is a slice: emit the
+      // bounds separately into StrSlice's 1-based inclusive interval
+      // rather than collapsing to the single-position [k,k] a scalar
+      // index uses. The op's own negative wrap and empty/fail edges
+      // cover the whole slice domain.
+      if (index.kind == ExprKind::Range && index.children.size() == 2) {
+        const auto loCell = temporary();
+        const auto hiCell = temporary();
+        const auto op = ternaryOp(OpcodeKind::StrSlice, strCell, loCell, hiCell,
+                                  output, continuation);
+        return emit(base, strCell,
+                    emit(*index.children[0], loCell,
+                         emit(*index.children[1], hiCell, op)));
+      }
       const auto idxCell = temporary();
       // `s[k]` is the spec's 1-based element subscript yielding a
       // character: the closed interval [k,k] through StrSlice produces

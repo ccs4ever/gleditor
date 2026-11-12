@@ -509,6 +509,39 @@ TEST(VAgentCompilerTest, ForIteratesAnInclusiveIntRange) {
   EXPECT_EQ(h.core.render(empty), CellValue(std::int64_t{0}));
 }
 
+// `str[start..end]` / `str[start to end]` lowers to StrSlice's 1-based
+// inclusive interval — the same op single-char `s[k]` uses as [k,k].
+// List/map slicing still refuse (no rank-slice op), matching the checker.
+TEST(VAgentCompilerTest, StringSliceLowersToInclusiveStrSlice) {
+  ScalarHarness h;
+  auto slice = h.compile(R"("hello"[2..4])");
+  ASSERT_TRUE(slice.has_value()) << (slice ? "" : slice.error().detail);
+  EXPECT_EQ(slice->resultType, (Type{"Str", {}}));
+  h.run(*slice);
+  EXPECT_TRUE(h.produced(*slice));
+  EXPECT_EQ(h.core.render(slice->result), CellValue(std::string("ell")));
+
+  // `to` spells the same bounds; end == start-1 is the empty slice.
+  auto to = h.compile(R"("hello"[1 to 2])");
+  ASSERT_TRUE(to.has_value()) << (to ? "" : to.error().detail);
+  h.run(*to);
+  EXPECT_EQ(h.core.render(to->result), CellValue(std::string("he")));
+
+  auto empty = h.compile(R"("hello"[3..2])");
+  ASSERT_TRUE(empty.has_value()) << (empty ? "" : empty.error().detail);
+  h.run(*empty);
+  EXPECT_EQ(h.core.render(empty->result), CellValue(std::string{}));
+
+  // Bounds are expressions evaluated once; a non-Str base refuses.
+  auto dyn = h.compile(R"({ let lo := 2; "hello"[lo..4] })");
+  ASSERT_TRUE(dyn.has_value()) << (dyn ? "" : dyn.error().detail);
+  h.run(*dyn);
+  EXPECT_EQ(h.core.render(dyn->result), CellValue(std::string("ell")));
+
+  auto listSlice = h.compile("[1, 2, 3][1..2]");
+  ASSERT_FALSE(listSlice);
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
   // `[1, 2]` (List), `none` (Opt), `while`, single-binding `for x in

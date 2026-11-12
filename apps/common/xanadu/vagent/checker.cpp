@@ -2471,6 +2471,18 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
     }
     auto value = child(0, operand(context));
     auto index = child(1, operand(context));
+    // `coll[start..end]` — a two-child Range index is a slice, not a
+    // scalar position: its bounds were already required Int by Range's
+    // own infer, and the result keeps the container's element domain.
+    // Only string slicing lowers for now (StrSlice is the 1-based
+    // inclusive interval); list and map slicing still refuse.
+    if (expression.children[1]->kind == ExprKind::Range &&
+        expression.children[1]->children.size() == 2) {
+      if (value.name == "Str") return value;
+      report(DiagnosticCode::TypeMismatch,
+             "range indexing (slicing) supports strings only", expression.loc);
+      return unknown;
+    }
     if (value.name == "List" && value.arguments.size() == 1) {
       expectType(index, named("Int"), expression.loc);
       return value.arguments.front();
