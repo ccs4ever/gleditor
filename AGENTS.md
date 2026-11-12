@@ -251,6 +251,11 @@ file `make lint` rejects; `tools/check-config-harmony.sh` (run by both targets) 
   mdformat and can still overflow: shorten the prose, or promote `$$...$$` to a ```` ```math ````
   fence (exempt from `MD013`). A `$$...$$` block directly under a list item needs blank lines on
   both sides or mdformat refuses to write.
+- mdformat re-wrapping `.md` prose is **expected**, not drift: `make format` reflows any
+  `.md` whose lines no longer match its output, so a file's line breaks are not stable across runs.
+  Before patching or `edit`-ing a markdown file, **re-read the current lines** — a remembered
+  `old_string` or line range may have been reflowed since you last saw it (this is why
+  `format-check` churns otherwise-clean diffs).
 - Unfenced code in `design/` is invisible to both tools (mdl flags `#include` as a bad header,
   mdformat reflows it). Fence anything that looks like code.
 - `editorconfig-checker` is not a gate: it misreads clang-format continuation indents and table
