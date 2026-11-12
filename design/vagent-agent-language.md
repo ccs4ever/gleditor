@@ -278,8 +278,10 @@ one mark per statement.
 **V14. The Four-Tier Evaluation Hierarchy (P34).** Expressions do not conflate procedural execution,
 Boolean logic, backtracking search, and relational queries. Evaluation is partitioned into four
 orthogonal tiers: Tier 1 (Procedural sequencing via `;` and `\n` with `#CutChoiceDepth`), Tier 2
-(Pure Boolean logic via `not`, `and`, `or` producing 0 choice points), Tier 3 (Goal-directed
-execution via `&` conjunction, `|` alternation, and `!` cut), and Tier 4 (Relational belief queries
+(Pure Boolean logic via `and`, `or` producing 0 choice points; Bool-valued negation is the
+`bool_not` builtin), Tier 3 (Goal-directed
+execution via `&` conjunction, `|` alternation, and `not` negation→`Unit`; `!`-cut is descoped —
+prefix `!` is generation/unwrap), and Tier 4 (Relational belief queries
 via `believes (...)` over Horn clauses on `d.clause`). *Price:* Prolog's overload of semicolon for
 disjunction is banished.
 
@@ -1266,16 +1268,18 @@ procedural control flow, pure Boolean logic, goal-directed search, and relationa
 | Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                        |
 | :--------- | :---------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------- |
 | **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Executes sequentially along `+d.spin`. Bounded by `#CutChoiceDepth`. Failure halts plan/handler.               |
-| **Tier 2** | **Pure Boolean Logic**        | `not`, `and`, `or` | Operates on `Bool` values with short-circuiting. Emits 0 choice points; never backtracks.                      |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `!`     | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `!` cuts choice points (`#Cut`). |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`      | Operates on `Bool` values eagerly — both operands evaluate (`#BOOL_AND`/`#BOOL_OR`). Emits 0 choice points; never backtracks. Bool-valued negation is the `bool_not` builtin, not an operator. |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not` | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit` (`#Fail`-driven). `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut. |
 | **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`.            |
 
 #### Tier Semantics and Options
 
 - `a < b` produces `b` or fails; `a == b` produces `b` or fails. Comparison does not chain: write
   `a < b & b < c`. `==` compares values of one static type; `1 == 1.0` is a type error.
-- `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `not`, `and`,
-  and `or` operate directly on `Bool` values without creating choice points. In Tier 3 goal-directed
+- `true` and `false` are values of type `Bool`. In pure Boolean conditions (Tier 2), `and`
+  and `or` operate directly on `Bool` values without creating choice points; Bool-valued
+  negation is the `bool_not(b)` builtin. `not` is not a Bool operator — it is Tier-3
+  goal-directed negation yielding `Unit`. In Tier 3 goal-directed
   expressions, a `Bool` operand whose outermost operator is not a comparison gets an implicit
   truthiness gate at the consumption site: `if flag` behaves as `if flag == true`, `flag & x` as
   `flag == true & x`, `flag | y` as `flag == true | y`, and `not flag` as `not (flag == true)`. The
@@ -1384,13 +1388,13 @@ operators associate left unless marked.
 | 3     | Alternation / Choice     | `\|`                                | introduces choice points (`#Choice`)                                    |
 | 4     | Goal Conjunction         | `&`                                 | chains goal-directed successes                                          |
 | 5     | Null Coalescing          | `??`                                | fallback if left is `none`                                              |
-| 6     | Logical Disjunction      | `or`                                | pure boolean short-circuit; 0 choice points                             |
-| 7     | Logical Conjunction      | `and`                               | pure boolean short-circuit; 0 choice points                             |
+| 6     | Logical Disjunction      | `or`                                | pure boolean value op, eager; 0 choice points                            |
+| 7     | Logical Conjunction      | `and`                               | pure boolean value op, eager; 0 choice points                            |
 | 8     | Equality & Comparison    | `==`, `!=`, `<`, `<=`, `>`, `>=`    | non-associative; compares static types                                  |
 | 9     | Range Construction       | `..`, `to` … `by`                   | inclusive interval / loop range                                         |
 | 10    | Additive & Concatenation | `+`, `-`, `++`                      | `++` concatenates strings and lists                                     |
 | 11    | Multiplicative           | `*`, `/`, `%`                       | arithmetic                                                              |
-| 12    | Unary & Unwrap           | `-`, `not`, `!`, `*`, `?`, `!`      | `not` boolean; `!e` generates; `*e` length; `?` soft; `!` hard          |
+| 12    | Unary & Unwrap           | `-`, `not`, `!`, `*`, `?`           | `not` goal-negation → `Unit`; prefix `!e` generates; `*e` length; postfix `?` soft unwrap, `!` hard unwrap |
 | 13    | Primary (Highest)        | call `()`, `[]`, `.`, safe nav `?.` | subscripting is 1-based $[1, N]$                                        |
 
 Under this hierarchy, `s ? tab(a) & tab(b)` parses naturally as `s ? (tab(a) & tab(b))` without

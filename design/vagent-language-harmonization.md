@@ -40,8 +40,9 @@ The harmonized language is governed by five architectural invariants:
    strictly and exclusively a procedural statement separator/terminator; it is permanently banned
    from denoting logical disjunction. Four orthogonal tiers govern evaluation:
    - *Tier 1*: Statement sequencing (`;`, `\n`).
-   - *Tier 2*: Pure Boolean logic (`not`, `and`, `or`).
-   - *Tier 3*: Goal-directed execution (`&` conjunction, `|` alternation, `!` cut).
+   - *Tier 2*: Pure Boolean logic (`and`, `or`; Bool-valued negation is the `bool_not` builtin).
+   - *Tier 3*: Goal-directed execution (`&` conjunction, `|` alternation, `not` negation→`Unit`;
+     `!`-cut is descoped — prefix `!` is generation/unwrap).
    - *Tier 4*: Relational belief queries (`believes (P(?x) & Q(?x))`).
 1. **Orthogonal Delimiter Partitioning & Unified Matching (§6, P35)**: Square brackets `[...]` are
    freed from declaration headers: SARL's legacy `on Event [guard]` becomes `on Event where guard`
@@ -345,8 +346,8 @@ procedural statement separators. The semicolon NEVER denotes disjunction anywher
 | Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                        |
 | :--------- | :---------------------------- | :----------------- | :------------------------------------------------------------------------------------------------------------- |
 | **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Executes sequentially along `+d.spin`. Failure halts plan and triggers intention reconsideration.              |
-| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`, `not` | Operates on `Bool` values with short-circuiting. Emits no choice points.                                       |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `!`     | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `!` cuts choice points (`#Cut`). |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`        | Operates on `Bool` values eagerly — both operands evaluate. Emits no choice points. Bool-valued negation is the `bool_not` builtin. |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not`   | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a cut. |
 | **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over `d.clause` ranks. Multi-predicate queries compose via Tier 3 `&` and `\|`.            |
 
 ### 5.3 Multi-Predicate Belief Queries

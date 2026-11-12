@@ -493,9 +493,10 @@ An expression produces a value or fails. Some expressions can produce alternativ
 succeeds with its right operand when it matches and fails otherwise. A condition asks whether an
 expression succeeds; it does not convert the expression's value to a Boolean.
 
-That matters for `Bool`: both `true` and `false` are values that successfully evaluate. Write
-`enabled == true`, not `if enabled`. The checker rejects a bare Bool-valued condition to catch this
-mistake.
+That matters for `Bool`: both `true` and `false` are values that successfully evaluate. In an
+expression-level condition such as `if`, a bare `Bool` is gated for you — `if enabled` behaves as
+`if enabled == true`. Two positions still want the explicit `enabled == true` spelling: `match`
+arm guards and method contracts.
 
 **Try.** Suppose an `enabled: Bool` field currently holds `false`. Before looking at the table,
 write down which expressions produce a value and which fail. In particular, distinguish the
@@ -507,7 +508,7 @@ ______________________________________________________________________
 
 | Expression while enabled is false      | Predicted result                                                                         |
 | -------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `enabled`                              | Succeeds with the value `false`; using this bare Bool as a condition is a checker error. |
+| `enabled`                              | Succeeds with the value `false`; as an `if` condition it is gated to `enabled == true`.      |
 | `enabled == true`                      | Fails: it produces no value.                                                             |
 | `if enabled == true then ()`           | Skips the body and succeeds with `()`.                                                   |
 | `if enabled == true then () else fail` | Runs the failing else arm, so the whole expression fails.                                |
@@ -542,17 +543,18 @@ explicit `else fail`.
 predicted field after Add amounts 3 and -2 starting from 0. Explain whether the second handler
 fails.
 
-In a copy of Switch, deliberately replace `enabled == true` with `enabled`. Record whether checking
-accepts the edit and what its diagnostic means. Restore the comparison and check again. Make your
-predictions before reading the feedback below.
+In a copy of Switch, replace `enabled == true` with the bare `enabled`. Record whether checking
+accepts the edit and what the bare `Bool` means in that position. Restore the comparison and check
+again. Make your predictions before reading the feedback below.
 
 ______________________________________________________________________
 
 **Check your reasoning.** The Counter edit checks successfully. Its predicted count is 3 after both
 inputs: the negative input skips the update, and that handler still succeeds. The Switch edit is
-rejected with a diagnostic containing
-`TypeMismatch: a Bool condition must compare with '== true' or '== false'`; restoring the comparison
-makes the source check successfully again.
+*also* accepted: `if enabled` gates the bare `Bool` to `enabled == true`, so it behaves exactly as
+the explicit comparison. The gate is what makes a bare `Bool` safe in an `if` — without it, the
+`false` value would count as a success and always take the then arm. `match` arm guards and method
+contracts still spell `== true` explicitly.
 
 Those acceptance/rejection results are observable today. The counter values remain predictions until
 an executor exists. Before continuing, identify a field, a handler local, an event binding and a
@@ -672,8 +674,8 @@ VAgent partitions computation into four distinct, non-interfering evaluation tie
 | Tier       | Category                      | Operators          | Semantics & VM Lowering                                                                                                                                                                                                                                                                                                                                |
 | :--------- | :---------------------------- | :----------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Tier 1** | **Procedural Sequencing**     | `\n`, `;`          | Sequential execution along `+d.spin`. Semicolon is strictly a statement separator/terminator, NEVER disjunction. Enforces Griswold's Principle of Bounded Expressions: choice points created within a statement are automatically cut at statement boundaries (`#CutChoiceDepth`), ensuring procedural side effects never backtrack across statements. |
-| **Tier 2** | **Pure Boolean Logic**        | `not`, `and`, `or` | Deterministic evaluation over `Bool` values with short-circuiting. Emits zero choice points onto the VM choice stack.                                                                                                                                                                                                                                  |
-| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `!`     | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `!` cuts choice points (`#Cut`).                                                                                                                                                                                                                                         |
+| **Tier 2** | **Pure Boolean Logic**        | `and`, `or`        | Deterministic evaluation over `Bool` values, eager — both operands evaluate. Emits zero choice points onto the VM choice stack. Bool-valued negation is the `bool_not` builtin.                                                                                                                                                                          |
+| **Tier 3** | **Goal-Directed Execution**   | `&`, `\|`, `not`   | `&` chains successes; `\|` introduces backtracking choice points (`#Choice`); `not` is goal-directed negation yielding `Unit`. `!`-cut is descoped — prefix `!` is generation/unwrap, not a choice-point cut.                                                                                                                                               |
 | **Tier 4** | **Relational Belief Queries** | `believes (...)`   | Unification queries over Horn clause ranks (`d.clause`). Multi-predicate queries compose via Tier 3 `&` and `\|`. Inside belief terms, commas (`,`) remain strictly argument separators.                                                                                                                                                               |
 
 #### Multi-predicate belief queries
