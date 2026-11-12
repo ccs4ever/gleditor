@@ -2,7 +2,7 @@
 
 |           |                                                                                               |
 | --------- | --------------------------------------------------------------------------------------------- |
-| status    | implementation plan (revised post Round-2 vortex critique — see `…-review/r2-disposition.md`) |
+| status    | implementation plan (revised post Round-3 vortex critique — see `…-review/r3-disposition.md`) |
 | companion | `design/vagent-self-hosting-migration.md`,                                                    |
 |           | `design/vagent-harmonization-and-missing-features-implementation-plan.md`,                    |
 |           | `design/vagent-agent-language.md`, `design/vagent-language-harmonization.md`                  |
@@ -49,14 +49,15 @@ and the harmonization docs, not assumed.
 - **Comparisons are not `Bool`.** `==`/`!=`/`<`/`<=`/`>`/`>=` return the *operand* type
   (`Str==Str`→`Str`, `Int>=Int`→`Int`), **except** `MicroVersion` comparisons which yield `Bool`
   (`checker.cpp:2424–2439`). A `Bool` value is produced by `if … then true else false`, a
-  `def … : Bool` return, a `match` arm body, the Tier-2 `and`/`or`/`bool_not` ops on `Bool`
-  operands, or a goal succeed/fail materialized through `if`. (`==`/`!=` yield the operand value, so
-  `X == false` can never produce `true` — it is a goal-position idiom, not a negation; see §6a.)
-  `and`/`or` are the eager Tier-2 `Bool→Bool` ops and *require* `Bool` operands
-  (`#BOOL_AND`/`#BOOL_OR`, `checker.cpp:2457+`); `&`/`|` are Tier-3 **goal choice-point**
-  conjunction/alternation, not Boolean logic. `not` is goal-directed negation yielding `Unit` (not
-  `Bool` negation); `bool_not(b)` is the `Bool→Bool` builtin. Prefix `!` is generation/force-unwrap,
-  postfix `!` hard unwrap, postfix `?` soft unwrap, `??` null-coalesce, `?.` safe-nav.
+  `def … : Bool` return, a `match` arm body, Map `has`/`contains` tests and `MicroVersion`
+  comparisons (both yield `Bool`), the Tier-2 `and`/`or`/`bool_not` ops on `Bool` operands, or a
+  goal succeed/fail materialized through `if`. (`==`/`!=` yield the operand value, so `X == false`
+  can never produce `true` — it is a goal-position idiom, not a negation; see §6a.) `and`/`or` are
+  the eager Tier-2 `Bool→Bool` ops and *require* `Bool` operands (`#BOOL_AND`/`#BOOL_OR`,
+  `checker.cpp:2457+`); `&`/`|` are Tier-3 **goal choice-point** conjunction/alternation, not
+  Boolean logic. `not` is goal-directed negation yielding `Unit` (not `Bool` negation);
+  `bool_not(b)` is the `Bool→Bool` builtin. Prefix `!` is generation/force-unwrap, postfix `!` hard
+  unwrap, postfix `?` soft unwrap, `??` null-coalesce, `?.` safe-nav.
 - **Truthiness is three-tier, not one.** `boolGate` (`compiler.cpp:641–646`) truthy-gates only
   `Bool`-typed `if`/`while`/`for` conditions; other produced values are goal predicates whose value
   is discarded. Decl-level `where`/`when`/`holds`/`succeed when` guards are lenient; **match-arm
@@ -79,7 +80,8 @@ and the harmonization docs, not assumed.
   `let Pat := e else {…}` requires a diverging `else` for refutable patterns (`E313`). **Zero uses
   in stdlib.**
 - **`Map<K,V>`** is a tree-backed BST map — literals `Map{"k":v}` (colon), `m[k]:=v` mutation,
-  `m.get/has/keys/len/values`, `for (k,v) in m`; key domain includes `Str`/`Int`/`Bool`/`Cell`.
+  `m.get`/`has`/`contains`/`keys`/`len` (no `values` — `#MAP_GET`/`#MAP_HAS`/`#MAP_KEYS`/`#MAP_LEN`
+  only, `compiler.cpp:425–430`), `for (k,v) in m`; key domain includes `Str`/`Int`/`Bool`/`Cell`.
   `List<T>` is read-only (`xs[k]:=v` refused, `compiler.cpp:1052–1066`); `m[k].field := v` is
   refused (assignment LHS is `Identifier`/`Index` only, `compiler.cpp:1041–1045`). `m[k]`→`Opt<V>`
   today, but a **tripartite lookup rule is pending** (bare `m[k]`→assertive `V`, `m[k]?`→soft,
@@ -89,10 +91,11 @@ and the harmonization docs, not assumed.
   constant dispatch; hoist to an agent `var` or use `match`. **Zero uses in stdlib.**
 - **`?` is the goal-directed scan operator** (`subject ? scan_expr`), retained as P33 Form B
   alongside `scan subject with { ... }` Form A (the only `scan` keyword form; both lower to
-  `Binary "?"`, `parser.cpp:1550–1561`). Precedence level 2, non-associative, below every other
-  binary op (`agent-language.md:1387–1401`). Operands: checker-admitted
+  `Binary "?"`, `parser.cpp:1550–1561`). Precedence level 2, non-associative — above the
+  assignment-level ops (`:=`/`<-`, level 1), below every other binary op
+  (`agent-language.md:1387–1401`). Operands: checker-admitted
   `tab move tab_end find match upto many any bal subject pos` (`checker.cpp:1114–1123`); the
-  compiler lowers only `tab move match many upto any find pos subject`
+  compiler lowers only `tab move match many upto any find pos subject` — nine names
   (`compiler.cpp:313–315,4230–4285`) — **`bal`/`tab_end` are phantom** (admitted, no lowering,
   cannot compile). `subject`/`pos`/`scan` are additionally real `std:goal` exports
   (`vortex_stdlib.cpp:5633–5687`); the rest are compiler builtins behind the `import std:goal (…)`
@@ -106,13 +109,15 @@ and the harmonization docs, not assumed.
     top-level and as an agent/behavior member; `succeed when`/`drop when` **cannot** carry
     `believes` — only `holds` clauses get the belief peel (`decls.cpp:1700–1770` vs `1851–1864`), so
     the doc's `succeed when believes …` example does not lower.
-  - `plan … for Goal { case…=> }` is an agent/behavior member.
+  - `plan … for Goal { case…=> }` is admitted **both** top-level and as an agent/behavior member —
+    the same `parser.cpp:853–856` branch as `goal`; only Skill/Capacity refuse
+    (`checker.cpp:3531–3539` resolves a top-level plan's target via `global`).
   - `on +fact`/`on -fact` belief handlers and `on Event` handlers are **member-only**
     (`parser.cpp:839`); `on Event` accepts `where guard` (canonical) and deprecated `[guard]`
     (`parser.cpp:637–649`) — the two live files still use brackets.
   - `believe`/`revise`/`forget`/`tell`/`untell`/`adopt`/`await`/`achieve` are **host verbs** lowered
     only via `emitSpine` on *clause* bodies — **never** inside a `DeclKind::Method` member `def`
-    (which gets no spine, `decls.cpp:1869–1904`); a `believe` there emits a `()`/`true` stub *and*
+    (which gets no spine, `decls.cpp:1869–1904`); a `believe` there emits a `()` (Unit) stub *and*
     suppresses the `image.stubbed` audit (`decls.cpp:243`) — a latent silent-no-op bug (recorded as
     a residual, §6b).
   - **Phantom belief names:** `believes`/`findall`/`for believes`/scalar `believes` are
@@ -239,9 +244,10 @@ refused, `== none` is a `TypeMismatch`, and OOB `ByteAt` backtracks not `none`. 
 decision-blocked inconsistency (`…implementation-plan.md:1717–1728`, `U-1`). **Contingent form**
 (only after `U-1` unifies the type): a corrected sketch using the `fragment.vagent:64–80` idiom —
 keep `Opt`, test `!= none`, hard-unwrap `!` inside the branch, or — *if* `U-1` resolves `byte_at` to
-`Opt<Int>` — `match byte_at(c,0) with { none => false, Some(?code) => … }` (`?code` alone would bind
-the whole `Opt`, not the payload; the exact pattern depends on the `U-1` resolution direction).
-Until then char-class membership stays on `in_class`-on-`?`.
+`Opt<Int>` — `match byte_at(c,0) with { none => false; Some(?code) => … }` (`?code` alone would bind
+the whole `Opt`, not the payload; the exact pattern depends on the `U-1` resolution direction; arms
+separate on `;`/newline, not `,` — `parser.cpp:208–210,1502–1503`). Until then char-class membership
+stays on `in_class`-on-`?`.
 
 **Track C — optional `str_contains`/`char_in_set` builtin (deferred, `U-2`).** The clean long-term
 fix is a `Str,Str→Bool` membership primitive so char classes stop being hand-rolled. C++
@@ -269,22 +275,27 @@ justified (or the table is hoisted to an agent `var`).
 
 ### `match` conversions (literal→literal dispatch)
 
-| function                                                                                                                   | file:lines      | branches | dispatches on                            | wildcard semantics                                                                                                                                                                                                                   |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `opcode_kind`                                                                                                              | emitter:18–77   | 57       | `"#ADD"`… → Int                          | `_ => fail` (was silent `0`=`#ADD` collision)                                                                                                                                                                                        |
-| `opcode_name`                                                                                                              | emitter:79–138  | 57       | Int → `"#NAME"`                          | `_ => fail`                                                                                                                                                                                                                          |
-| `emit_binary_opcode`                                                                                                       | emitter:140–157 | 15       | op → opcode name                         | `_ => fail`; drop arms for non-existent `"&&"`/\`"                                                                                                                                                                                   |
-| `emit_unary_opcode`/`is_jump`/`is_terminal`                                                                                | emitter         | ~        | op → opcode/bool                         | `_ =>` per site                                                                                                                                                                                                                      |
-| `is_literal`/`is_expr`/`is_stmt`/`is_decl`/`is_control_flow`/`is_meta_expr`/`is_container_node`                            | ast:4–87        | ~60      | kind strings → Bool                      | `_ => false`; **fix stale tags to `kR1AstKinds` (91)**                                                                                                                                                                               |
-| `kind_tag_id`                                                                                                              | ast:89–118      | 27       | kind → Int ordinal                       | redesign ordinals to `kR1AstKinds`, not just convert                                                                                                                                                                                 |
-| `is_reserved_param`/`is_meta_reserved`/`is_numeric`/`is_comparison_op`/`is_arithmetic_op`/`is_bitwise_op`/`is_impure_call` | checker:12–101  | ~50      | name/op → Bool                           | `_ => false`; **fix `is_meta_reserved` (24 real, missing 11+2 extras), `is_bitwise_op` (`^`/`<<`/`>>` don't exist), `is_impure_call` (~14 missing), `infer_*` semantic divergence**                                                  |
-| `classify_statement_kind`/`classify_decl_kind`                                                                             | parser:124–151  | 10+11    | keyword → invented `"stmt.*"`/`"decl.*"` | **redesign, don't convert** — these tags don't exist in `kR1AstKinds`; re-derive against the real structural tags or mark `// reserved` (module/import are program-level, marshalled as bare `"import"` cells, `parser.cpp:330–333`) |
-| `is_keyword`                                                                                                               | lexer:53–63     | 30       | word → Bool                              | `_ => false`; **stale** — omits keywords the 69-word `isReservedWord` oracle has (`goal`/`predicate`/`believe`/`for`/`in`/`with`…); reconcile against `token.cpp:9–79` (Appendix A)                                                  |
-| `next_token_kind`/`next_token_text`                                                                                        | lexer:65–174    | 26+10    | char → kind/text                         | `match` on 1–2 char prefix **if kept** (else `// reserved`)                                                                                                                                                                          |
-| `is_decl_keyword`/`is_stmt_keyword`/`is_unary_operator`/`is_binary_operator`                                               | parser:57–118   | ~30      | keyword/op → Bool                        | `match`; fix `is_unary_operator` (omits `*`, `!` prefix-vs-postfix); `is_binary_operator` is *derived* (calls `operator_precedence`), not literal dispatch — keep as call or fold                                                    |
-| `is_*_decl` classifiers ×5 + `decl_disposition`                                                                            | decls:21–96     | ~        | `"decl.*"` → tag/disp                    | `match`; fix `decl.method`/`decl.behavior_use`→`decl.fn`/`decl.behavioruse`; include classifiers at `:60–96` + `lit.record`                                                                                                          |
-| `parse_path_head` + path/kind dispatch                                                                                     | expand          | ~        | path/head → kind                         | `match`; **fix invented `"paren"` tag (`expand.vagent:54`) + re-encoded `SystemDimensions` names → use the filed dimension vocabulary**                                                                                              |
-| fragment/emit dispatch                                                                                                     | fragment        | ~        | spec → cell/op                           | `match` per site                                                                                                                                                                                                                     |
+| function                                                                                                                             | file:lines      | branches | dispatches on                            | wildcard semantics                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------ | --------------- | -------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `opcode_kind`                                                                                                                        | emitter:18–77   | 57       | `"#ADD"`… → Int                          | `_ => fail` (was silent `0`=`#ADD` collision)                                                                                                                                                                                                                                                     |
+| `opcode_name`                                                                                                                        | emitter:79–138  | 57       | Int → `"#NAME"`                          | `_ => fail`                                                                                                                                                                                                                                                                                       |
+| `emit_binary_opcode`                                                                                                                 | emitter:140–157 | 15       | op → opcode name                         | `_ => fail`; drop arms for non-existent `"&&"`/`"\|\|"`                                                                                                                                                                                                                                           |
+| `emit_unary_opcode`/`is_jump`/`is_terminal`                                                                                          | emitter         | ~        | op → opcode/bool                         | `_ =>` per site                                                                                                                                                                                                                                                                                   |
+| `is_literal`/`is_expr`/`is_stmt`/`is_decl`/`is_control_flow`/`is_meta_expr`/`is_container_node`                                      | ast:4–87        | ~60      | kind strings → Bool                      | `_ => false`; **fix stale tags to `kR1AstKinds` (91)**                                                                                                                                                                                                                                            |
+| `kind_tag_id`                                                                                                                        | ast:89–118      | 27       | kind → Int ordinal                       | redesign ordinals to `kR1AstKinds`, not just convert                                                                                                                                                                                                                                              |
+| `is_reserved_param`/`is_meta_reserved`/`is_numeric`/`is_comparison_op`/`is_arithmetic_op`/`is_bitwise_op`/`is_impure_call`/`infer_*` | checker:12–131  | ~50      | name/op → Bool                           | `_ => false`; **fix `is_meta_reserved` (15 arms vs the 24-name `isStdMetaReservedName` oracle `checker.cpp:147–157` — missing 11, `reify`/`validate` extra though `kVerbs` members), `is_bitwise_op` (`^`/`<<`/`>>` don't exist), `is_impure_call` (~14 missing), `infer_*` semantic divergence** |
+| `classify_statement_kind`/`classify_decl_kind`                                                                                       | parser:124–151  | 10+11    | keyword → invented `"stmt.*"`/`"decl.*"` | **redesign, don't convert** — these tags don't exist in `kR1AstKinds`; re-derive against the real structural tags or mark `// reserved` (module/import are program-level, marshalled as bare `"import"` cells, `parser.cpp:330–333`)                                                              |
+| `is_keyword`                                                                                                                         | lexer:53–63     | 30       | word → Bool                              | `_ => false`; **stale** — omits keywords the 69-word `isReservedWord` oracle has (`goal`/`predicate`/`believe`/`for`/`in`/`with`…); reconcile against `token.cpp:9–79` (Appendix A)                                                                                                               |
+| `next_token_kind`/`next_token_text`                                                                                                  | lexer:65–174    | 26+10    | char → kind/text                         | `match` on 1–2 char prefix **if kept** (else `// reserved`)                                                                                                                                                                                                                                       |
+| `is_decl_keyword`/`is_stmt_keyword`/`is_unary_operator`/`is_binary_operator`                                                         | parser:57–118   | ~30      | keyword/op → Bool                        | `match`; fix `is_unary_operator` (omits `*`; postfix `?` also absent — `!` prefix already listed); `is_binary_operator` is *derived* (calls `operator_precedence`), not literal dispatch — keep as call or fold                                                                                   |
+| `is_*_decl` classifiers ×5 + `decl_disposition` + `record_lowered_decl`                                                              | decls:21–114    | ~        | `"decl.*"` → tag/disp                    | `match`; fix invented `decl.method`/`decl.behavior_use`→real `decl.fn`/`decl.behavioruse`; include classifiers at `:60–96`, `record_lowered_decl` `:102–114`, and `lit.record`                                                                                                                    |
+| `parse_path_head` + path/kind dispatch                                                                                               | expand          | ~        | path/head → kind                         | `match`; **fix invented `"paren"` tag (`expand.vagent:54`) + re-encoded `SystemDimensions` names → use the filed dimension vocabulary**                                                                                                                                                           |
+| fragment dispatch                                                                                                                    | fragment        | none     | —                                        | **no convertible dispatch** — `validate_descriptor_invariants` (`:51–62`) picks error strings via comparison guards + `error_msg` writes that `match` can't express (arm `where` = single `l cmp r`); mark `// reserved` or keep as-is                                                            |
+
+The table is the complete surveyed dispatch set. Anything found during P2 that isn't listed gets the
+same treatment: literal→literal scrutinee → `match` + `_ =>`; derived dispatch (a def calling
+`operator_precedence`-style helpers) stays a call; guard-chains with side effects stay
+`if`/`// reserved`.
 
 ### `Map` conversions (name→value, mutable — priced)
 
@@ -344,9 +355,11 @@ Two distinct "goal" targets exist and must not be conflated:
 goal-position idiom, not a negation. Two live defs are already broken by it:
 `should_trigger_restoration` (`mind.vagent:286–288`, doubly inverted) and
 `arbitrate_scored_candidate` (`arbitration.vagent:122`, dead then-block → unconditional `false`).
-Both sit in P-R6 scope; the audit must cover **producer-side** `== false`/`!= true` inside def
-bodies, not just callers, and the fail→`false` delta is identical only in *goal* positions — it
-flips in *value* positions (`let`/arg/`return`/match-scrutinee/`emit`/`and`/ `or`/contracts).
+Both sit in P-R6 scope; the audit must cover **producer-side** `== false`/`!= true`/`!= false`
+inside def bodies, not just callers (`!= false` is the same goal-trap shape — zero occurrences
+today, but the audit pattern list must name it), and the fail→`false` delta is identical only in
+*goal* positions — it flips in *value* positions (`let`/arg/`return`/match-scrutinee/`emit`/
+`and`/`or`/contracts).
 
 These classifiers are not BDI goals — a char-class test is not a `predicate` fact, `goal` objective,
 or `plan`. Forcing them into goal decls would be wrong. The refactor for value-consumed classifiers
@@ -360,20 +373,24 @@ done-condition, not a commitment to a single target.
 
 **Per-def fate table** — the candidates do not share one fate:
 
-| def                                                        | real nature                                               | fate                                                                          |
-| ---------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `can_trigger_plan`                                         | pure `==` over slots (`mind.vagent:273–276`)              | not belief-layer — `match`/inline per WS3                                     |
-| `match_belief`/`match_pattern_triple`                      | hand-rolled unification                                   | *deleted* by `?var`/`_` patterns once available — not converted               |
-| `evaluate_maintain_condition`/`should_trigger_restoration` | the maintain-`holds` machinery (`executor.cpp:3141–3249`) | repair/delete, not conversion; fix the `== false` bug (§6a)                   |
-| `holds_fact`/`query_pattern`/`query_belief_object`         | value-returning belief queries                            | need a *query* lowering that doesn't exist (`findall`/`believes` are phantom) |
+| def                                                        | real nature                                               | fate                                                                                                                                   |
+| ---------------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `can_trigger_plan`                                         | pure `==` over two params (`mind.vagent:273–276`)         | not belief-layer — `match`/inline per WS3                                                                                              |
+| `match_belief`/`match_pattern_triple`                      | hand-rolled unification                                   | *deleted* by `?var`/`_` patterns once available — not converted                                                                        |
+| `evaluate_maintain_condition`/`should_trigger_restoration` | the maintain-`holds` machinery (`executor.cpp:3141–3249`) | repair/delete, not conversion; fix the `== false` bug (§6a)                                                                            |
+| `assert_fact`/`retract_fact`                               | slot-table write/mutate (`mind.vagent:80–199`)            | write/mutate — `believe`/`forget` host verbs or §7.2-fork list mutation; clause-bank side, gated on 5.2 + the member-def host-verb fix |
+| `holds_fact`/`query_pattern`/`query_belief_object`         | value-returning belief queries                            | need a *query* lowering that doesn't exist (`findall`/`believes` are phantom)                                                          |
 
 **What lowers today vs what's phantom:**
 
-- Landed: `predicate` facts; `believe`/`revise`/`forget`/`tell`/`untell` *actions* (spine bodies
-  only); `on ±fact(?x)`/`holds believes p(?x)` handlers+clauses; `await <predicate>`
+- Landed: `predicate` facts; `believe Term` agent-member initial-belief declarations
+  (`parser.cpp:889–895`, `DeclKind::Belief`); `believe`/`revise`/`forget`/`tell`/`untell` *actions*
+  (spine bodies only); `on ±fact(?x)`/`holds believes p(?x)` handlers+clauses; `await <predicate>`
   (`executor.cpp:1603–1632`); `key` params.
 - Phantom (checker-admitted, compiler-refused — same class as `bal`/`tab_end`):
-  `believes`/`findall`/`for believes`/scalar `believes`/`forget ?var`.
+  `believes`/`findall`/`for believes`/scalar `believes` (`compiler.cpp:2218–2224`). `forget ?var` is
+  a different refusal stage — checker-admitted (`checker.cpp:3010–3015`) but marshal-refused:
+  `LogicVariable` hits `marshalTermExpr`'s default (`marshal.hpp:106–111`) via `decls.cpp:1146`.
 - `holds` is maintain-goal-clause-only; `on ±fact` reacts to changes, doesn't answer queries;
   `holds believes` is existential, `from self`-only, no readback (`executor.cpp:3208–3223`,
   `decls.cpp:1735–1747`).
@@ -386,19 +403,25 @@ has three semantics across doc/meta/executor; `untell` is exact-term `forget` no
 `CellValue`s only (compound args capture lossy functor-name strings); intentions ride `d.vars`
 records.
 
+**Sentinel returns are Phase-5 `Opt` cleanup candidates** (house rule: no sentinels in APIs):
+`query_belief_object`→`""` (`mind.vagent:248`), `get_intention_state`→`"unknown"`
+(`arbitration.vagent:204`), `get_intention_step`→`-1` (`arbitration.vagent:212`),
+`lookup_kind`→`"unresolved"` (`resolve.vagent:129`) — each becomes `Opt<T>` when its def's fate
+lands, not before (the `?`/`!` unwrap forms are what make that expressible).
+
 **The §7.2 fork (decision required):** harmonization §7.2's `mind.vagent` case study prescribes a
 *cheaper* target — `[Belief]` list + `Opt`-returning defs + `on QueryBelief` event-reply — using
 `for`/`match`/`Opt`/`++`/`return` that lower *today*, vs the clause-bank gated on 5.2 + unbuilt
 query lowering. **Decision rule:** prefer §7.2's list+`Opt`+event-reply for read-only belief
-queries; reserve the clause bank for write/mutate (`believe`/`revise`/`forget`) once 5.2
-
-- agent-cell binding land.
+queries; reserve the clause bank for write/mutate (`believe`/`revise`/`forget`) once 5.2 dispatch
+and agent-cell binding land.
 
 **Residual — latent bug, flag for its own fix:** belief host verbs inside a member `def` emit a
-silent `()`/`true` stub with the `image.stubbed` audit suppressed (`decls.cpp:1869–1904,243`) —
-member-def `emitSpine` is never invoked and member-def fragments lack agent-cell binding (`$owner`
-only for skill/behavior walks; `MetaRuntime::believe` fails without `binds_.agentCell`,
-`meta.cpp:1078–1081`). Any WS4b work must first fix or route around this.
+silent `()` (Unit) stub — `emitDeclHead` is always invoked `stubIsBoolean=false` on this path — with
+the `image.stubbed` audit suppressed (`decls.cpp:1869–1904,243`) — member-def `emitSpine` is never
+invoked and member-def fragments lack agent-cell binding (`$owner` only for skill/behavior walks;
+`MetaRuntime::believe` fails without `binds_.agentCell`, `meta.cpp:1078–1081`). Any WS4b work must
+first fix or route around this.
 
 This is **Phase-5**, sequenced after 5.2 dispatch + agent-cell binding — the gap is integration, not
 substrate (`meta.cpp:967–1149,1364–1419`).
@@ -421,14 +444,16 @@ Surfaced by the survey **and** Round-1 critique — fix while touching each file
 
 - **Stale R1 vocabulary** — `ast.vagent` classifiers use invented tags (`lit.cell`, `dot`, `scan`,
   `decl.method`, `decl.param`) and `kind_tag_id` ordinals diverging from `kR1AstKinds` (**91**
-  canonical tags, `r1_ast.hpp:13–115`); `expand.vagent:54` uses invented `"paren"`;
-  `decls.vagent`/`classify_decl_kind` use `decl.method`/`decl.behavior_use` (real:
-  `decl.fn`/`decl.behavioruse`) **plus invented `decl.module`/`decl.import`/`stmt.*`/`decl.unknown`
-  tags with no `kR1AstKinds`/`DeclKind` counterpart** — module/import are program-level, marshalled
-  as bare `"import"` cells; `checker.vagent` `is_meta_reserved` has 13 of 24 real names (+2 extras
-  `reify`/`validate`), `is_impure_call` misses ~14, `is_bitwise_op` lists nonexistent `^`/`<<`/`>>`,
-  and `infer_*` returns semantically-wrong types (comparisons→`"Bool"` not operand-type;
-  `not`→`"Bool"` not `Unit`; goal `&`/`|` as bitwise).
+  canonical tags, `r1_ast.hpp:13–115`); `expand.vagent:54` uses invented `"paren"`; `decls.vagent`
+  uses invented `decl.method`/`decl.behavior_use` (real: `decl.fn`/`decl.behavioruse`) while
+  `classify_decl_kind` emits `decl.method`/`decl.behavior`/`decl.module`/`decl.import`/
+  `decl.unknown` — **plus invented `stmt.*`/`decl.unknown` tags with no `kR1AstKinds`/`DeclKind`
+  counterpart** — module/import are program-level, marshalled as bare `"import"` cells;
+  `checker.vagent` `is_meta_reserved` has 15 arms covering 13 of the 24-name `isStdMetaReservedName`
+  oracle (`checker.cpp:147–157`, missing 11, `reify`/`validate` extra though `kVerbs` members),
+  `is_impure_call` misses ~14, `is_bitwise_op` lists nonexistent `^`/`<<`/`>>`, and `infer_*`
+  returns semantically-wrong types (comparisons→`"Bool"` not operand-type; `not`→`"Bool"` not
+  `Unit`; goal `&`/`|` as bitwise).
 - **`operator_precedence` `?`=8** inverts spec (level 2) and the table misses
   `<-`/`??`/`or`/`and`/`..`/`to`/`by`/`++` — a stale copy; make canonical.
 - **Deprecated `on Event [guard]` brackets** in the two live files (`compiler.vagent:62,77`;
@@ -455,21 +480,21 @@ ______________________________________________________________________
 
 ## 8. Phasing & verification gates
 
-| Phase                        | Scope                                                                                                                                                                                                                                                                       | Gate                                                                                                           |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| **P0 — probes**              | New `TEST()`s firing member defs via `agent { on Ev { … } }`: (a) `match` in member-def position, (b) `Map` mutation in member-def, (c) `in_class` sibling-helper call. `byte_at` probe **dropped** (unviable). Each probe has a stated fallback (defer idiom to post-5.2). | each probe `exec`s green in `VagentExecutorTest` style                                                         |
-| **P1 — WS1+WS2 foundation**  | Add `diagnostics()`-clean baseline for the 11 pass modules; `in_class`/`scan_class` collapse + Track-A `if`-idiom in **lexer.vagent** only                                                                                                                                  | checker-clean baseline + `parseProgramToR1`; behaviour spot-check                                              |
-| **P2 — WS3 mechanical**      | All literal→literal dispatch → `match`+`_ =>`; `Map` only where priced; fix stale vocab, `?`=8, opcode wildcard, `[guard]`→`where`, import trimming, dead-code `// reserved` marking                                                                                        | per-file checker-clean; deliberate fixes documented                                                            |
-| **P3 — WS2 Track A rollout** | remaining `let res := …; if res>0` wrappers → `if <scan> then true else false`; parser.vagent mirrors lexer canonical tables                                                                                                                                                | checker-clean; **caller + producer** `== false`/`!= true` audit; post-conversion "total Bool" contract written |
-| **P4 — WS1 cross-file**      | parser.vagent dedup vs lexer canonical sets; canonical vocabulary appendix (Appendix A) generated from C++ oracles                                                                                                                                                          | checker-clean; divergence list empty                                                                           |
-| **Deferred — WS4b**          | belief/intention/scope stores → per §6b's fate table + §7.2-fork decision; *not* a single clause-bank target                                                                                                                                                                | blocked on 5.2 dispatch + agent-cell binding + member-def host-verb fix (not substrate)                        |
-| **Deferred — Track B / U-1** | `byte_at` predicates                                                                                                                                                                                                                                                        | blocked on `byte_at`/`str_to_int`/`str_slice` type unification                                                 |
-| **Deferred — Track C / U-2** | `str_contains`/`char_in_set` builtin                                                                                                                                                                                                                                        | optional C++ work                                                                                              |
+| Phase                        | Scope                                                                                                                                                                                                                                                                       | Gate                                                                                                                             |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| **P0 — probes**              | New `TEST()`s firing member defs via `agent { on Ev { … } }`: (a) `match` in member-def position, (b) `Map` mutation in member-def, (c) `in_class` sibling-helper call. `byte_at` probe **dropped** (unviable). Each probe has a stated fallback (defer idiom to post-5.2). | each probe `exec`s green in `VagentExecutorTest` style                                                                           |
+| **P1 — WS1+WS2 foundation**  | Add `diagnostics()`-clean baseline for the 11 pass modules; `in_class`/`scan_class` collapse + Track-A `if`-idiom in **lexer.vagent** only                                                                                                                                  | checker-clean baseline + `parseProgramToR1`; behaviour spot-check                                                                |
+| **P2 — WS3 mechanical**      | All literal→literal dispatch → `match`+`_ =>`; `Map` only where priced; fix stale vocab, `?`=8, opcode wildcard, `[guard]`→`where`, import trimming, dead-code `// reserved` marking                                                                                        | per-file checker-clean; deliberate fixes documented                                                                              |
+| **P3 — WS2 Track A rollout** | remaining `let res := …; if res>0` wrappers → `if <scan> then true else false`; parser.vagent mirrors lexer canonical tables                                                                                                                                                | checker-clean; **caller + producer** `== false`/`!= true`/`!= false` audit; post-conversion "total Bool" contract written        |
+| **P4 — WS1 cross-file**      | parser.vagent dedup vs lexer canonical sets; canonical vocabulary appendix (Appendix A) generated from C++ oracles                                                                                                                                                          | checker-clean; divergence list empty                                                                                             |
+| **Deferred — WS4b**          | belief/intention/scope stores → per §6b's fate table + §7.2-fork decision; *not* a single clause-bank target                                                                                                                                                                | blocked on 5.2 dispatch + agent-cell binding + member-def host-verb fix (not substrate)                                          |
+| **Deferred — Track B / U-1** | `byte_at` predicates                                                                                                                                                                                                                                                        | blocked on `byte_at`/`str_to_int` type unification (U-1); `str_slice` shares only the 0-based indexing convention, no type split |
+| **Deferred — Track C / U-2** | `str_contains`/`char_in_set` builtin                                                                                                                                                                                                                                        | optional C++ work                                                                                                                |
 
 Every phase is independently committable; P0 unblocks the risky idioms before broad rollout. Nothing
-here changes C++ *compiler* code — it is `.vagent`-source changes plus new `TEST()` probes only (the
-P0 `TEST()`s are new C++ test files, the sanctioned way to fire member defs; no engine/compiler C++
-is modified).
+here changes C++ *compiler* code — it is `.vagent`-source changes plus new `TEST()`s added to the
+existing `tests/xuzz/vagent_executor_test.cpp` (the sanctioned way to fire member defs; no
+engine/compiler C++ is modified).
 
 ______________________________________________________________________
 
@@ -492,16 +517,19 @@ ______________________________________________________________________
    lowering. Decision rule proposed in §6b; confirm before any WS4b work.
 1. **Member-def host-verb silent stub (latent C++ bug, out of `.vagent` scope)** —
    `believe`/`revise`/`forget`/`tell`/`untell`/`adopt`/`await`/`achieve` inside a member `def` emit
-   a `()`/`true` stub with `image.stubbed` suppressed (`decls.cpp:1869–1904,243`). This is a
-   `decls.cpp`/`emitSpine` gap, not a `.vagent` change — it needs its own `P<k>` proposal in the
-   metacircular plan, not this register. Recorded here so WS4b doesn't build on it blindly.
+   a `()` (Unit) stub — `emitDeclHead` is always invoked `stubIsBoolean=false` on this path — with
+   `image.stubbed` suppressed (`decls.cpp:1869–1904,243`). This is a `decls.cpp`/`emitSpine` gap,
+   not a `.vagent` change — it needs its own `P<k>` proposal in the metacircular plan, not this
+   register. Recorded here so WS4b doesn't build on it blindly.
 
 ______________________________________________________________________
 
 ## 10. Proposal Register
 
-Every change to existing `.vagent` files is tracked here (`P-R<k>`), per the standing rule. None
-modifies C++ engine/compiler/runtime — only `.vagent` sources and new `TEST()` probes.
+Every change to existing `.vagent` files is tracked here (`P-R<k>` — the `P-R` namespace continues
+the register after the companion plans' P26–P39, and numbering may extend past P-R8), per the
+standing rule. None modifies C++ engine/compiler/runtime — only `.vagent` sources and new `TEST()`s
+in `vagent_executor_test.cpp`.
 
 | Prop     | Files touched                                                    | Change                                                                                                                                                                                         | Why not in caller/compiler                                                         | Cost                    | Fallback                                |
 | -------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------- | --------------------------------------- |
@@ -527,20 +555,25 @@ Generated from C++ oracles — **never hand-counted** — this is the single sou
 converge on and the contract a future `std:chars`/`std:scan` module owns once 5.2 lands. Each entry
 names its oracle so drift is detectable.
 
-| domain                    | oracle                                                                           | notes / traps                                                                                                                                                                                                         |
-| ------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R1 AST kinds              | `kR1AstKinds` (`r1_ast.hpp:13–115`)                                              | **91** tags; `decl.*`/`stmt.*`/`lit.*` invented tags in stdlib are *not* canonical; module/import are program-level, marshalled as bare `"import"` cells (`parser.cpp:330–333`)                                       |
-| opcodes                   | `OpcodeKind` (`vortex_vm.hpp:28–143`)                                            | **68** enumerators — 57 non-scan (0–56) + 11 `Scan*` (57–67); `kLastOpcodeKind`=67 is last *ordinal*                                                                                                                  |
-| keywords / reserved words | `isReservedWord` (`token.cpp:9–79`)                                              | **69** words — the real oracle; `is_keyword` (30-way), `is_decl_keyword`, `is_stmt_keyword` are stale subsets to reconcile                                                                                            |
-| scan builtins             | `checker.cpp:1114–1123` (admitted) vs `compiler.cpp:313–315,4230–4285` (lowered) | `subject`/`pos`/`scan` are real `std:goal` exports; `move`/`match`/`any`/`many`/`tab`/`upto`/`find` are compiler-lowered; **`bal`/`tab_end` are phantom** (admitted, no lowering)                                     |
-| scan semantics            | `vortex_vm.cpp:1435–1555`, `vortex_stdlib.cpp:5064–5067`                         | **`find`/`upto` are first-result-only, NOT Icon's resumable generators** — single result, no re-choice opcode (vs `std:goal/to`'s `#GOAL_TO_RECHOICE`); `upto` used once bounded (`lexer.vagent:185`), `find` nowhere |
-| belief names              | `checker.cpp:2956–2984` vs `compiler.cpp:2218–2224`                              | **`believes`/`findall`/`for believes`/scalar `believes`/`forget ?var` are phantom** — checker-admitted, compiler-refused                                                                                              |
-| char classes              | the `is_*`/`scan_*` defs                                                         | canonical sets incl. the `is_whitespace`(no `\n`)/`is_space`(has `\n`) divergence to resolve; `#` is a *target*-language comment, VAgent uses `//`/`/* */`                                                            |
-| precedence                | `agent-language.md:1387–1401`                                                    | 13 levels; `?` scan at level 2 (below \`                                                                                                                                                                              |
-| sigil cluster             | `agent-language.md` unwrap/scan sections                                         | `?var` logic var, `opt?` soft unwrap, `??` coalesce, `?.` safe-nav, `?` scan, postfix `!`/`?` disambiguation (`agent-language.md:1752–1757`)                                                                          |
-| escapes / literals        | lexer/parser sources                                                             | `cells"…"` adjacency, `@<id>` MicroVersion literals, the escape set                                                                                                                                                   |
+| domain                    | oracle                                                                           | notes / traps                                                                                                                                                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| R1 AST kinds              | `kR1AstKinds` (`r1_ast.hpp:13–115`)                                              | **91** tags; `decl.*`/`stmt.*`/`lit.*` invented tags in stdlib are *not* canonical; module/import are program-level, marshalled as bare `"import"` cells (`parser.cpp:330–333`)                                                                |
+| opcodes                   | `OpcodeKind` (`vortex_vm.hpp:28–143`)                                            | **68** enumerators — 57 non-scan (0–56) + 11 `Scan*` (57–67); `kLastOpcodeKind`=67 is last *ordinal*                                                                                                                                           |
+| keywords / reserved words | `isReservedWord` (`token.cpp:9–79`)                                              | **69** words — the real oracle; `is_keyword` (30-way), `is_decl_keyword`, `is_stmt_keyword` are stale subsets to reconcile                                                                                                                     |
+| scan builtins             | `checker.cpp:1114–1123` (admitted) vs `compiler.cpp:313–315,4230–4285` (lowered) | lowered set is **9** — `tab move match many upto any find pos subject`; `subject`/`pos`/`scan` are also real `std:goal` exports (`vortex_stdlib.cpp:5633–5687`); **`bal`/`tab_end` are phantom** (admitted, no lowering → `compiler.cpp:4288`) |
+| scan semantics            | `vortex_vm.cpp:1435–1555`, `vortex_stdlib.cpp:5064–5067`                         | **`find`/`upto` are first-result-only, NOT Icon's resumable generators** — single result, no re-choice opcode (vs `std:goal/to`'s `#GOAL_TO_RECHOICE`); `upto` used once bounded (`lexer.vagent:185`), `find` nowhere                          |
+| belief names              | `checker.cpp:2956–2984` vs `compiler.cpp:2218–2224` + `marshal.hpp:106–111`      | **`believes`/`findall`/`for believes`/scalar `believes` are phantom** — checker-admitted, compiler-refused; **`forget ?var` is marshal-refused** instead — `LogicVariable` hits `marshalTermExpr`'s default via `decls.cpp:1146`               |
+| char classes              | the `is_*`/`scan_*` defs                                                         | canonical sets incl. the `is_whitespace`(no `\n`)/`is_space`(has `\n`) divergence to resolve; `#` is a *target*-language comment, VAgent uses `//`/`/* */`                                                                                     |
+| precedence                | `agent-language.md:1387–1401`                                                    | 13 levels; `?` scan at level 2 — above assignment (`:=`/`<-`), below choice (`\|`) and every other binary op                                                                                                                                   |
+| sigil cluster             | `agent-language.md` unwrap/scan sections                                         | `?var` logic var, `opt?` soft unwrap, `??` coalesce, `?.` safe-nav, `?` scan, postfix `!`/`?` disambiguation (`agent-language.md:1752–1757`)                                                                                                   |
+| escapes / literals        | lexer/parser sources                                                             | `cells"…"` adjacency, `@<id>` MicroVersion literals, the escape set                                                                                                                                                                            |
 
 **Semantic caveats to carry into any `std:chars`/`std:scan` design:** `find`/`upto` non-generator
-semantics; `byte_at` 0-based + `U-1` type split; `pos` 1-arg lowering is checker-unreachable dead
-code (`checker.cpp:1123` 0-arity vs `compiler.cpp:4264–4277`); `operator_precedence` `0`-sentinel
-could be `Opt<Int>` under P32.
+semantics (a resumable-generator form is future work, not planned); `byte_at` 0-based + `U-1` type
+split; `pos` 1-arg lowering is checker-unreachable dead code (`checker.cpp:1123` 0-arity vs
+`compiler.cpp:4264–4277`); `operator_precedence` `0`-sentinel could be `Opt<Int>` under P32. For the
+char-class helpers specifically: `in_class(c, set)` assumes the `?`-scan's `&pos = 1` single-char
+step; charset membership is O(len(set)) per call — the motivation for a typed set primitive (Track
+C); the pure-goal alternative `c ? any(set) & true | false` exists for condition-only callers; and
+`scan_class`'s `| ""` tail is a *total* empty-string fallback — dropping it makes the scan fail
+instead of yielding `""`.
