@@ -1664,9 +1664,14 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   (`abs`…`str_to_int`, `bool_not`) — signatures verified against the checker table
   (`byte_at`/`str_to_int` → `Opt<Int>`). `f51cb810` prefix-`!` generation/force-unwrap truth table
   in spec §8.2 + guide (`!Opt<T>`→`T`, `!List<T>`→element, `!Str`→`Str`, else `TypeMismatch`).
-  Remaining open: `std:logic`/`std:goal`/`std:collections`/`std:string`/`std:meta` have no §10.x
-  module sections (only `std:agent`/`io`/`env`/`zigzag`/`map`/`hypertime` do); `if`-Opt spelling
-  guidance.
+  **Reclassified**: the "§10.x sections for `std:logic`/`std:goal`/`std:collections`/`std:string`/
+  `std:meta`" item is **feature-blocked, not doc work** — `compiler.cpp`'s `kCalls` module-call
+  table wires only `std:map`/`std:zigzag`/`std:hypertime`; `std:string`/`std:collections`/
+  `std:logic` are Vortex-internal modules not yet reachable as `std:<m>.<fn>()` from `.vagent`
+  (Track 4C/4E), and `std:meta`/`std:goal` already reach the surface via the builtin/prelude paths
+  documented in the user-guide `std:meta` table + §10.1 `functions`/`scalar funcs` rows.
+  Documenting unwired modules as §10.x would document unusable surface — defer until the call
+  table grows. `if`-Opt spelling verified already correct (`[x]` presence test, §9.3 `[w]` arm).
 
 **C++ pipeline end-state (r1 B2 resolution):** for this iteration the C++ frontend
 (`lexer`/`parser`/`expand`/`resolve`/`checker`/`compiler`/`decls`/`frontend`/`ast_clone`/ `r1_ast`,
