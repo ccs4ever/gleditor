@@ -823,13 +823,16 @@ two structured sub-phases.
 ##### Deliverables (Track 3B)
 
 1. **LANDED**: `Opt<T>` canonical type with `Some(T)`/`none`; legacy `[]` empty-check banned.
-1. **PARTIAL (r1 ergo M4)**: soft unwrap `opt?`/`map[k]?` → `Opt<T> -> T` and hard unwrap
-   `opt!`/`opt.unwrap()`/`map[k]!` → `Opt<T> -> T` are **checker-typed only** —
-   `SoftUnwrap`/`HardUnwrap` have no preflight/emitValue cases (compiler default refusal)
-   and `#OPT_UNWRAP_*` degrade to a none payload — no `#Fail`/`ContractViolation` channel
-   exists yet (`vortex_stdlib.cpp:3275–3281`); `base?.field : Opt<U>`; `opt ?? fallback : T`
-   (`checker.cpp:2359–2398`). Residual: unwrap emit cases + host-op trap channel + the
-   `map[k]?`/`map[k]!` flag-on-`Index` parser change (currently Unwrap-of-Index nodes).
+1. **LANDED (r3)**: soft unwrap `opt?` and hard unwrap `opt!` have preflight + emitValue
+   cases (`compiler.cpp` `ExprKind::SoftUnwrap`/`HardUnwrap`). `opt?` gates `#OPT_IS_SOME`
+   → unwrap arm vs `cells_->fail` (none fails the goal → produced=false halt).
+   `opt!` attaches an `#OPT_IS_SOME` `-d.contract` precondition to the `#OPT_UNWRAP_HARD`
+   op — none → `ContractViolationKind::Precondition`, a real trap channel without an ABI
+   change. Pinned by `VAgentCompilerTest.PostfixUnwrapSoftFailsHardViolates`.
+   `base?.field : Opt<U>`; `opt ?? fallback : T` (`checker.cpp:2359–2398`). Residual:
+   the `map[k]?`/`map[k]!` flag-on-`Index` parser change (currently Unwrap-of-Index
+   nodes) and `#OPT_UNWRAP_*`'s none→none degrade (now unreachable behind the
+   precondition for `!`; still the payload `?`'s fail arm never reads).
 1. **SUPERSEDED — `Opt<T>` runtime encoding**: the functor-term spec below was never landed;
    the canonical encoding is the **erased payload-or-`noneCell`** form (`#OPT_IS_SOME`/
    `#OPT_UNWRAP*`/`#OPT_COALESCE` over `int64(noneCell())`, `vortex_stdlib.cpp:3261–3303`;
@@ -1180,30 +1183,34 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
 ### 5.3 Track 4C: Logarithmic Map Subscript & Pending Expression Lowering (P31, P37, P39) — PENDING
 
 The scalar `Compiler` (`compiler.hpp:158–169`) is a scalar-subset compiler that refuses unsupported
-syntax: `preflight` default-refuses at `compiler.cpp:2000–2002` and `emitValue` default-refuses
-at `:3045–3047` (r1: cites corrected — earlier anchors were stale). **LANDED cases already
+syntax: `preflight` default-refuses at `compiler.cpp:2019–2021` and `emitValue` default-refuses
+at `:3124` (r3: cites re-corrected — the r1 anchors pointed at unrelated arms). **LANDED cases already
 present**: `Index`, `Map`, `SafeNav`, `Coalesce`, `Tuple`, `MicroVersionLiteral`. Genuinely
-pending: `HardUnwrap`, `SoftUnwrap`, `Range`, `While`, `For`, `ForBelieves` — real cases must
+pending: `Range`, `While`, `For`, `ForBelieves` (`SoftUnwrap`/`HardUnwrap` landed r3 —
+`opt?`→gate+`#Fail`, `opt!`→`#OPT_UNWRAP_HARD`+`#OPT_IS_SOME` `-d.contract` precondition)
+— real cases must
 be added at the default arms (or in the successor emitter).
 
 #### Target Files (Track 4C)
 
-- `apps/common/xanadu/vagent/compiler.cpp:2000–2002, 3045–3047` (the `default:` refusal arms —
+- `apps/common/xanadu/vagent/compiler.cpp:2019–2021, 3124` (the `default:` refusal arms —
   insertion points for pending cases)
 - `apps/common/xanadu/vagent/compiler.cpp:1696+` (`Binary` arm region)
-- `apps/common/xanadu/vagent/decls.cpp:313–359, 493–496` + `executor.cpp` (zigzag dispatch
+- `apps/common/xanadu/vagent/decls.cpp:349–394` + `executor.cpp` (zigzag dispatch
   classification ahead of `metaVerbNameOf`, Track 4C item 6)
-- `apps/common/xanadu/vagent/checker.cpp:3474–3476, 754–757, 753–773` (zigzag import allowlist,
-  `CellValue`/`ZigzagError`/`Result` type admission, Track 4C item 6)
+- `apps/common/xanadu/vagent/checker.cpp:3652–3656, 806–809, 790–813` (zigzag import
+  allowlist, `CellValue`/`ZigzagError`/`Result` type admission, Track 4C item 6)
 
 #### Deliverables (Track 4C)
 
-1. Add real `case` arms for `ExprKind::HardUnwrap`, `SoftUnwrap`, `Range`, `While`, `For`,
-   `ForBelieves` (r1: `Index`/`Map`/`SafeNav`/`Coalesce`/`Tuple`/`MicroVersionLiteral` already
-   have cases) to `preflight()` and `emitValue()` — replacing the `default:` refusals.
+1. Add real `case` arms for `ExprKind::Range`, `While`, `For`,
+   `ForBelieves` (`HardUnwrap`/`SoftUnwrap` LANDED r3; `Index`/`Map`/`SafeNav`/
+   `Coalesce`/`Tuple`/`MicroVersionLiteral` already have cases) to `preflight()`
+   and `emitValue()` — replacing the `default:` refusals.
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already
    1-based and lowering is identity: `emitIndex` passes the index verbatim into the
-   `#MAP_GET`/`#STR_AT`/`#RANK_AT`-family host calls (`compiler.cpp:3829–3867`), and the host ops
+   `#MAP_GET`/`#RANK_AT` host calls and string indexing into `ternaryOp(StrSlice)`
+   (`compiler.cpp:3890–3928`, `:3780`), and the host ops
    are 1-based closed-interval (`ByteAt`/`StrSlice`, Track 3A). There is no 0-based memory
    offset in the contract — literal index 0 → `InvalidPosition` (Track 3A item 2).
 1. **Tripartite map lookup** (single rule per Track 3B item 4): `map[k]?` lowers to
@@ -1264,33 +1271,36 @@ be added at the default arms (or in the successor emitter).
    the §10.4 error channel (`ZigzagError`/`none`), and `resolve_dim` returns the dimension root's
    `Cell` — dimension roots are manifold cells, no minting (`zzResolveDim`,
    `vortex_stdlib.cpp:7250–7265`). **Call-classification order** *(corrected r2 — the r1 text guarded the wrong
-   predicate)*: `metaVerbNameOf` (`decls.cpp:329`) already rejects module-qualified bases
-   (`base.text.find(':')`, `:342–345`), so `std:zigzag.make_cell` cannot mint `meta:make_cell`.
-   The live misclassifier is **`isCapacityCall`** (`decls.cpp:268–274`): it returns true for
-   *any* `Call` whose callee is `Field` on an `Identifier` base — module-qualified
-   (`std:zigzag.make_cell`, `ht.lca`), map methods (`m.get`/`has`/`keys`/`len`), opt methods
-   (`o.unwrap()`). `hostVerbOf` (`:358–374`) hoists matching `let`/assign inits and `emitSpine`
-   (`:1200–1208`) routes them to `mintHostStep` (`:625–666`), minting a `capcall` with
+   predicate; cites re-anchored r3)*: `metaVerbNameOf` (`decls.cpp:352`) already rejects
+   module-qualified bases (`base.text.find(':')`, `:365–368`), so `std:zigzag.make_cell`
+   cannot mint `meta:make_cell`. The live misclassifier was **`isCapacityCall`**
+   (`decls.cpp:289–297`): it returned true for *any* `Call` whose callee is `Field` on an
+   `Identifier` base — module-qualified (`std:zigzag.make_cell`, `ht.lca`), map methods
+   (`m.get`/`has`/`keys`/`len`), opt methods (`o.unwrap()`). `hostVerbOf` (`:381–397`)
+   hoists matching `let`/assign inits and `emitSpine` (`:1183+`) routes them to
+   `mintHostStep` (`:541+`), minting a `capcall` with
    `capacity` = base text that the executor can never resolve (`executor.cpp:1866–1910`) — a
    position-dependent mislower in any clause/lifecycle body containing a host verb.
    **Residual — LANDED (r2 follow-up)**: `isCapacityCall` is now a `Lowerer` member
    consulting `capacityNames_` (ctor-populated from `DeclKind::Capacity` names +
-   `extends` bases, `Skill` `implements`, and `Uses` imports — exactly the names a
-   `+d.capacity` rank can hold, `decls.cpp:115–129`,`:285–294`,`:1160`); `:`-qualified
+   `extends` bases and `Skill` `implements` — the names a `+d.capacity` rank can
+   hold; `Uses` imports are deliberately excluded: they lower to `+d.uses`, never
+   `+d.capacity`, and `uses` is member-only so the branch could not fire —
+   `decls.cpp:116–132`,`:289–297`,`:1163`); `:`-qualified
    bases and non-capacity receivers (`m.get`, `o.unwrap`, `std:zigzag.*`, `ht.*`)
    fall through to the scalar `run` segment → `emitDeclHead`→`compiler.cpp`
    `moduleCallee`/`mapMethod` path. Pinned by
    `VagentExecutorTest.MapMethodCallInSpineBodyIsNotACapabilityCall`. Unqualified
-   `make_cell` keeps resolving to the landed `std:meta` verb (`decls.cpp:301` →
+   `make_cell` keeps resolving to the landed `std:meta` verb (`decls.cpp:340` →
    `executor.cpp:1078–1092` — scalar-value → int64-index semantics, *different* from §10.4's
    `Str → Cell`). `resolve_dim` is a new name coexisting with the landed `dim_named`
-   (`checker.cpp:1131–1132`, `Str → Opt<Cell>` under `std:meta`) — no nominal collision;
+   (`checker.cpp:1244`, `Str → Opt<Cell>` under `std:meta`) — no nominal collision;
    `std:zigzag.resolve_dim` yields the `Cell`-typed result per amended §10.4 while `dim_named` keeps
    its meta semantics. Checker-side mirror: the zigzag signature rows admit `make_cell` **only**
    under the module qualifier — no hypertime-style `!qualifier ||` unqualified admission
-   (`checker.cpp:1050–1053`) — **all six** §10.4 rows are qualifier-keyed (calls appear only as
+   (`checker.cpp:1124–1163`) — **all six** §10.4 rows are qualifier-keyed (calls appear only as
    `std:zigzag.<name>(...)`; there is no unqualified admission for any row), so unqualified
-   `make_cell` keeps the `std:meta` `Cell` signature (`checker.cpp:1137`), matching the exec
+   `make_cell` keeps the `std:meta` `Cell` signature (`checker.cpp:1250`), matching the exec
    precedence, and `import std:zigzag` is required for every row. `CellValue` is admitted as the
    `{Str,Int,Float,Bool}` scalar-union surface type — §10.4's `set_value` signature is its defining
    use. Doc-sync: `vagent-metacircular-missing-features.md` §3.2's proposal sketches still show
@@ -1562,7 +1572,9 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   verified `compiler.cpp:2368–2372`/`:2801–2805`/`:3889–3893`) — **PARTIALLY LANDED**:
   `payloadMayBeCellRef` (`compiler.cpp`) now computes the bitmask per payload kind
   at all three `#MAP_SET` sites (`emitHostCall`, `map[k] := v`, `emitMapLiteral`):
-  `Cell`/`CellList`/`Map`/`Tuple`/`List`/`Any` always mark; `Opt<V>` marks iff `V`
+  `Cell`/`CellList`/`Map`/`Tuple`/`List`/`Any`/`Bottom` mark (r3 codebase MAJOR-1:
+  `Bottom` is inferred-only — `term.field`/unknown-`Code` `run` payloads can be cell
+  indices, so it marks like `Any`, including as an `Opt` argument); `Opt<V>` marks iff `V`
   can carry a cell index (nested `Opt` always — its none arm is the ephemeral
   `noneCell`); definite scalars (`Int`/`Float`/`Str`/`Bool`/`MicroVersion`/`Range`)
   stay unmarked because `syncMark` decodes the bits as a `CellRef` and a marked
@@ -1573,6 +1585,20 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   plus nested-content restatement (a marked List head is restated, but cell refs
   *inside* the list's elements need the harvest walk to reach them) and the P16
   manifest inventory widening.
+  **r3 zigzag MAJOR-1/2 (verified, dispositioned)**: the classifier has a known
+  hole — every `Opt`'s none arm is `int64(noneCell())`, an ephemeral ref, for
+  *any* `V`, so `Opt<scalar>` payloads store `none` unmarked → stale across
+  `promote` → `#OPT_IS_SOME` misreads. Deeper: `noneCell()`/`emptyListCell()` are
+  lazily minted **per arena** (`vortex_core.cpp:363–381`), so even a *marked*
+  sentinel restates to a persistent twin that never `==` the fresh per-arena mint —
+  `#OPT_*` identity guards miss, `head == emptyListCell()` guards miss, and a `[]`
+  twin makes `listToVector` fabricate `["[]"]` while `pushBack` links onto the
+  shared sentinel. **Marks cannot heal sentinel identity** — the only remedies are
+  persistent canonical cells or a scalar sentinel (the `storeVarRef` `int64{0}`
+  precedent); `Opt<scalar>` deliberately stays unmarked until then (marking adds
+  `Some(scalar)` alias risk without healing the none arm). Also queued: a
+  promote-boundary test for the map channel (ledger-required, currently only
+  synthetic fixtures) and the `types_.at`→find-or-mark fallback (applied).
 - **Phase-5.1 parity oracle is not viable as specified** (r2 architect, verified):
   (a) no `.vagent` surface can author or fully read the R1 AST schema — `std:meta`
   exposes `grab_of`/`step_of`/`values_of`/`set_values`/`set_var` only; there is no
@@ -1791,8 +1817,13 @@ runtime-identical to its already-legal verbose form. Zero semantic drift; purely
   spec §8.2 and this audit agree; an earlier draft of this line wrongly included contracts).
 - `flag | y` becomes goal-alternation "first truthy wins, else fail" — it cannot yield `false`,
   matching `|`'s spec status ("NEVER denotes logical disjunction", `agent-language.md:311`).
-  Bool-valued disjunction that must *produce* `false` belongs to Tier-2 `or` — still unimplemented,
-  separate residual.
+  Bool-valued disjunction that must *produce* `false` is Tier-2 `or` — landed as an
+  **eager** `#BOOL_OR` value op (`53aadc62`). Residual: the spec describes Tier-2
+  `and`/`or` as short-circuiting (`agent-language.md:1269`), but the landed ops
+  evaluate both operands — for Bool-typed operands that can *fail* (e.g. failable
+  calls like `is_ancestor_of`), `false and failable()` diverges between eager and
+  short-circuit. Whether eager-strict is the intended Bool semantics or a real
+  `#And`/`#Or` goal-short-circuit lowering is still owed is a semantic/doc decision.
 - Non-Bool truthy types (`Int`/`Str`/`Float`) are **not** gated: `if 0` keeps today's always-then
   semantics. Rationale: `Bool` exists solely to carry truth; `Int`/`Str` truthiness is incidental
   C-legacy. Extending the gate to them is a larger semantic change deserving its own proposal —

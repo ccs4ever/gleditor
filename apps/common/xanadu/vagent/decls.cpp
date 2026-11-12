@@ -116,15 +116,18 @@ struct Lowerer {
     for (const auto &decl : program.declarations) {
       collectCtorParams(decl);
       // Names a `Cap.method(...)` call may legally carry: every declared
-      // capacity plus its `extends` bases, every skill's `implements`
-      // list, and every `uses` import (an external capacity a skill can
-      // still provide at run time). isCapacityCall consults this so
-      // module-qualified and ordinary receiver calls are not mislowered
-      // to unresolvable capcall host steps (r2 vortex M1).
+      // capacity plus its `extends` bases, and every skill's `implements`
+      // list — the names a `+d.capacity` rank can hold. `uses` imports are
+      // deliberately absent: they lower to `+d.uses`, which `capcall`
+      // never matches, and the branch could not fire anyway (`uses` is a
+      // member-only decl, never a top-level program.declarations entry).
+      // isCapacityCall consults this so module-qualified and ordinary
+      // receiver calls are not mislowered to unresolvable capcall host
+      // steps (r2 vortex M1; r3 codebase MINOR-1).
       if (decl.kind == DeclKind::Capacity) {
         capacityNames_.insert(decl.name);
         for (const auto &n : decl.names) capacityNames_.insert(n);
-      } else if (decl.kind == DeclKind::Skill || decl.kind == DeclKind::Uses) {
+      } else if (decl.kind == DeclKind::Skill) {
         for (const auto &n : decl.names) capacityNames_.insert(n);
       }
     }

@@ -1659,6 +1659,66 @@ TEST(VAgentCompilerTest, AndOrExecuteAsBoolValueOps) {
       CellValue(true));
 }
 
+TEST(VAgentCompilerTest, PostfixUnwrapSoftFailsHardViolates) {
+  // P32/P33: `opt?` soft-unwraps — Some yields the payload, none fails the
+  // goal (#Fail → the statement wrapper's produced=false halt). `opt!`
+  // hard-unwraps — Some yields the payload, none raises a contract
+  // violation via a -d.contract precondition on the unwrap op.
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+  const auto compile = [&](std::string_view source,
+                           const CompilerBindings &bindings = {}) {
+    auto expression = Parser(source).parseExpression();
+    EXPECT_TRUE(expression.has_value());
+    auto statement =
+        compiler.compileStatement(**expression, bindings, ResultUse::Value);
+    EXPECT_TRUE(statement.has_value())
+        << (statement ? "" : formatDiagnostic(statement.error()));
+    return statement;
+  };
+  const auto run = [&](const CompiledStatement &statement) {
+    const auto cursor = ctx.vm.spawnCursor(statement.entry);
+    ctx.vm.setCursorOpcode(cursor, statement.entry);
+    return ctx.vm.run(cursor);
+  };
+  const auto produced = [&](const CompiledStatement &s) {
+    return ctx.arena.asBool(s.produced).value_or(false);
+  };
+
+  auto mapStmt = compile("Map { \"a\": 1, \"b\": 2 }");
+  ASSERT_TRUE(mapStmt.has_value());
+  ASSERT_TRUE(run(*mapStmt).success);
+  const auto mapType = Type{"Map", {Type{"Str", {}}, Type{"Int", {}}}};
+  const CompilerBindings bindings{{"m", {mapStmt->result, mapType}}};
+
+  // `?` on a hit unwraps to the payload; on a miss the goal fails —
+  // produced=false + Halt, not a VM error.
+  auto softHit = compile("m[\"a\"]?", bindings);
+  ASSERT_TRUE(softHit.has_value());
+  ASSERT_TRUE(run(*softHit).success);
+  EXPECT_TRUE(produced(*softHit));
+  EXPECT_EQ(ctx.core.render(softHit->result), CellValue(std::int64_t{1}));
+
+  auto softMiss = compile("m[\"missing\"]?", bindings);
+  ASSERT_TRUE(softMiss.has_value());
+  ASSERT_TRUE(run(*softMiss).success);
+  EXPECT_FALSE(produced(*softMiss));
+
+  // `!` on a hit unwraps identically; on a miss the precondition fails —
+  // a real ContractViolation, not a graceful produced=false.
+  auto hardHit = compile("m[\"a\"]!", bindings);
+  ASSERT_TRUE(hardHit.has_value());
+  ASSERT_TRUE(run(*hardHit).success);
+  EXPECT_TRUE(produced(*hardHit));
+  EXPECT_EQ(ctx.core.render(hardHit->result), CellValue(std::int64_t{1}));
+
+  auto hardMiss = compile("m[\"missing\"]!", bindings);
+  ASSERT_TRUE(hardMiss.has_value());
+  const auto violated = run(*hardMiss);
+  EXPECT_FALSE(violated.success);
+  EXPECT_EQ(violated.contractViolation, ContractViolationKind::Precondition);
+}
+
 TEST(VAgentCompilerTest, MapSetMarksReflectPayloadCellChannels) {
   // r2 vortex/codebase: #MAP_SET's marks bitmask must mark every payload
   // kind that can carry a cell index — Map/Opt(cell)/List/Tuple — not

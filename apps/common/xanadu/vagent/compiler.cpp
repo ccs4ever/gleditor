@@ -1,5 +1,6 @@
 #include "common/xanadu/vagent/compiler.hpp"
 
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/vagent/bootstrap.hpp"
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
@@ -961,11 +962,11 @@ private:
       } else if (expression.text == "not") {
         type = Scalar::Unit;
       } else if (expression.text == "?" || expression.text == "!") {
-        // Postfix unwrap: `opt?` soft-unwraps (#Fail on none), `opt!`
-        // hard-unwraps (fault on none). Both yield the Opt's inner type;
-        // the parser reaches here only for the postfix forms ('!' as a
-        // prefix is goal-directed negation handled elsewhere, '?' as a
-        // binary is the scan/search operator).
+        // Legacy `Unary "?"`/`"!"` spelling — the parser's postfix forms are
+        // SoftUnwrap/HardUnwrap kinds (own cases below); prefix `!` reaches
+        // here as generation/force-unwrap per the checker's Opt→T arm.
+        // `opt?` soft-unwraps (#Fail on none), `opt!`/`!opt` hard-unwraps
+        // (fault on none). Both yield the Opt's inner type.
         if (value != Scalar::Opt && value != Scalar::Bottom)
           refuse(expression, DiagnosticCode::TypeMismatch,
                  "unwrap '?'/'!' requires an Opt operand");
@@ -984,6 +985,28 @@ private:
                "scalar lowering supports only unary '-', 'not', '?' and "
                " '!'");
       }
+      break;
+    }
+    case ExprKind::SoftUnwrap:
+    case ExprKind::HardUnwrap: {
+      // Postfix `expr?`/`expr!` (P32/P33): both unwrap `Opt<T>` to `T`.
+      // `?` fails the goal on none, `!` raises a contract violation — the
+      // distinction lives in emit, not the type.
+      arity(1);
+      const auto &operand = *expression.children.front();
+      const auto value    = preflight(operand, false, depth + 1, pure);
+      if (value != Scalar::Opt && value != Scalar::Bottom)
+        refuse(expression, DiagnosticCode::TypeMismatch,
+               "unwrap requires an Opt operand");
+      if (const auto found = resultTypes_.find(&operand);
+          found != resultTypes_.end() && found->second.name == "Opt" &&
+          found->second.arguments.size() == 1)
+        resultTypes_[&expression] = found->second.arguments.front();
+      else if (const auto rt = resultType(value))
+        resultTypes_[&expression] = *rt;
+      type = value == Scalar::Bottom
+                 ? Scalar::Bottom
+                 : scalarType(resultTypes_[&expression]).value_or(Scalar::Any);
       break;
     }
     case ExprKind::Binary: {
@@ -2368,8 +2391,16 @@ private:
   // scalar int64 can alias an ephemeral index, so definite scalars stay
   // unmarked. `any` marks because its payload is unknown — a missed
   // cell ref is certain corruption, a coincidental alias is not.
+  // Opt<scalar> stays unmarked deliberately: its none arm IS an
+  // ephemeral noneCell ref, but relocation restates sentinels to twins
+  // that never equal the per-arena mint (r3 zigzag MAJOR-1/2), so
+  // marking trades a narrow none-arm staleness window for alias risk
+  // on every Some(scalar) without healing either — sentinel persistence
+  // is the prerequisite that makes the Opt arm markable.
   bool payloadMayBeCellRef(const Expr *expr) const {
-    const auto scalar = types_.at(expr);
+    const auto scalarIt = types_.find(expr);
+    const auto scalar =
+        scalarIt != types_.end() ? scalarIt->second : Scalar::Any;
     if (scalar == Scalar::Opt) {
       // The erased payload is the argument's own channel or the
       // ephemeral noneCell ref; mark iff the argument can carry a cell
@@ -2387,9 +2418,12 @@ private:
       case Scalar::Bool:
       case Scalar::MicroVersion:
       case Scalar::Range:
-      case Scalar::Bottom:
         return false;
       default:
+        // Bottom is NOT a definite scalar: inferred-only results
+        // (`term.field`, unknown-`Code` run) carry whatever channel the
+        // produced payload has — a cell index is possible (r3
+        // codebase MAJOR-1), so it marks like Any.
         return true;
       }
     }
@@ -2400,6 +2434,7 @@ private:
     case Scalar::Tuple:
     case Scalar::List:
     case Scalar::Any:
+    case Scalar::Bottom:
       return true;
     default:
       return false;
@@ -2420,9 +2455,9 @@ private:
     // operand — bit0 key-payload-may-be-cell, bit1 value ditto, off the
     // {map,key,val} operand order every set form shares.
     if (label == "#MAP_SET" && operands.size() >= 3) {
-      args.push_back(
-          scalar(std::int64_t{(payloadMayBeCellRef(operands[1]) ? 1 : 0) |
-                              (payloadMayBeCellRef(operands[2]) ? 2 : 0)}));
+      args.push_back(scalar(std::int64_t{
+          (payloadMayBeCellRef(operands[1]) ? xanadu::mapSetMarkKey : 0) |
+          (payloadMayBeCellRef(operands[2]) ? xanadu::mapSetMarkValue : 0)}));
     }
     CellRef entry = hostCall(label, args, output, continuation);
     for (std::size_t i = argTemps.size(); i-- > 0;)
@@ -2716,9 +2751,11 @@ private:
         return emit(*expression.children.front(), input, op);
       }
       if (expression.text == "?" || expression.text == "!") {
-        // Postfix unwrap: `opt?` soft (#Fail on none), `opt!` hard
-        // (fault on none). The opt module's unwrap op yields the Some
-        // payload or fails; both produce the Opt's inner type.
+        // Legacy `Unary "?"`/`"!"` spelling — the parser's postfix forms are
+        // SoftUnwrap/HardUnwrap kinds (own cases below); prefix `!` reaches
+        // here as generation/force-unwrap. The opt module's unwrap op
+        // yields the Some payload or the none degrade; both produce the
+        // Opt's inner type.
         const auto inner = temporary();
         const auto label =
             expression.text == "?" ? "#OPT_UNWRAP_SOFT" : "#OPT_UNWRAP_HARD";
@@ -2743,6 +2780,36 @@ private:
         spin(choice, emit(*expression.children.front(), input,
                           cut(depth, cells_->fail)));
       return readDepth;
+    }
+    case ExprKind::SoftUnwrap: {
+      // `opt?` — goal-directed soft unwrap (P32): Some yields the payload,
+      // none fails the goal. #OPT_IS_SOME gates the unwrap arm against the
+      // shared fail continuation — no trap channel needed because failure
+      // IS the none semantics here.
+      const auto baseCell = temporary();
+      const auto inner    = temporary();
+      const auto isSome   = temporary();
+      const auto someArm  = hostCall("#OPT_UNWRAP", {baseCell}, inner,
+                                     copy(output, inner, continuation));
+      const auto branch   = gate(isSome, someArm, cells_->fail);
+      const auto check = hostCall("#OPT_IS_SOME", {baseCell}, isSome, branch);
+      return emit(*expression.children.front(), baseCell, check);
+    }
+    case ExprKind::HardUnwrap: {
+      // `opt!` — assertive unwrap (P32): Some yields the payload; none
+      // raises ContractViolation. The host-op ABI has no trap channel, so
+      // the guard is a -d.contract precondition on the unwrap op: an
+      // #OPT_IS_SOME clause over the same operand fails on none →
+      // ContractViolationKind::Precondition before #OPT_UNWRAP_HARD runs
+      // (its none→none degrade is then unreachable).
+      const auto baseCell = temporary();
+      const auto inner    = temporary();
+      const auto unwrap   = hostCall("#OPT_UNWRAP_HARD", {baseCell}, inner,
+                                     copy(output, inner, continuation));
+      const auto clause   = mintNamed(OpcodeKind::Nop, "#OPT_IS_SOME");
+      bindIn(clause, baseCell);
+      core_.attachPrecondition(unwrap, clause);
+      return emit(*expression.children.front(), baseCell, unwrap);
     }
     case ExprKind::Binary: {
       const auto &left  = *expression.children[0];
@@ -2851,9 +2918,9 @@ private:
           const auto mapCell  = temporary();
           const auto keyCell  = temporary();
           const auto valCell  = temporary();
-          const auto marksCell =
-              scalar(std::int64_t{(payloadMayBeCellRef(&keyExpr) ? 1 : 0) |
-                                  (payloadMayBeCellRef(&right) ? 2 : 0)});
+          const auto marksCell = scalar(std::int64_t{
+              (payloadMayBeCellRef(&keyExpr) ? xanadu::mapSetMarkKey : 0) |
+              (payloadMayBeCellRef(&right) ? xanadu::mapSetMarkValue : 0)});
           const auto setResult = temporary();
           const auto setOp =
               hostCall("#MAP_SET", {mapCell, keyCell, valCell, marksCell},
@@ -3894,7 +3961,7 @@ private:
     const auto baseT  = types_.at(&base);
     const auto baseR  = resultTypes_.find(&base);
     const bool isMap  = baseT == Scalar::Map || (baseR != resultTypes_.end() &&
-                                                 baseR->second.name == "Map");
+                                                baseR->second.name == "Map");
     if (isMap) {
       const auto mapCell = temporary();
       const auto keyCell = temporary();
@@ -3948,8 +4015,12 @@ private:
     CellRef tail = copy(output, root, continuation);
     for (std::size_t i = pairs; i-- > 0;) {
       const auto marks = scalar(std::int64_t{
-          (payloadMayBeCellRef(expression.children[i * 2].get()) ? 1 : 0) |
-          (payloadMayBeCellRef(expression.children[i * 2 + 1].get()) ? 2 : 0)});
+          (payloadMayBeCellRef(expression.children[i * 2].get())
+               ? xanadu::mapSetMarkKey
+               : 0) |
+          (payloadMayBeCellRef(expression.children[i * 2 + 1].get())
+               ? xanadu::mapSetMarkValue
+               : 0)});
       tail = hostCall("#MAP_SET", {root, temps[i * 2], temps[i * 2 + 1], marks},
                       root, tail);
     }
