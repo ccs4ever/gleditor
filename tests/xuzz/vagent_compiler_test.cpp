@@ -56,6 +56,36 @@ struct ScalarHarness {
   }
 };
 
+// The WorkerContext twin of ScalarHarness: identical compile/run/produced
+// surface, but its VortexVM carries the stdlib host-op handler, so `#`-labelled
+// Nop ops (#RANK_SIZE/#RANK_AT/#MAP_*/module calls) actually execute instead
+// of sitting inert. Lowerings that read ranks or call std:* need this harness.
+struct HostHarness {
+  zigzag::vortex::WorkerContext ctx;
+  Compiler compiler{ctx.core, ctx.vm};
+
+  std::expected<CompiledStatement, Diagnostic>
+  compile(std::string_view source, const CompilerBindings &bindings = {},
+          ResultUse use = ResultUse::Value) {
+    auto expression = Parser(source).parseExpression();
+    if (!expression) return std::unexpected(expression.error());
+    return compiler.compileStatement(**expression, bindings, use);
+  }
+
+  void run(const CompiledStatement &statement) {
+    const auto cursor = ctx.vm.spawnCursor(statement.entry);
+    ctx.vm.setCursorOpcode(cursor, statement.entry);
+    const auto result = ctx.vm.run(cursor);
+    EXPECT_TRUE(result.success) << result.errorMessage;
+  }
+
+  bool produced(const CompiledStatement &statement) {
+    const auto value = ctx.arena.asBool(statement.produced);
+    EXPECT_TRUE(value.has_value());
+    return value.value_or(false);
+  }
+};
+
 TEST(VAgentCompilerTest, ArithmeticExecutesOnTheActualVortexVM) {
   ScalarHarness h;
   auto statement = h.compile("1 + 2 * 3 - 4 / 2");
@@ -352,14 +382,55 @@ TEST(VAgentCompilerTest, WhileWithAFalseConditionNeverRunsItsBody) {
   EXPECT_EQ(h.core.render(counter), CellValue(std::int64_t{0}));
 }
 
+// `for x in list` reads its iterable through #RANK_SIZE/#RANK_AT — `#` host
+// ops, so these need HostHarness's WorkerContext stdlib handler the bare
+// ScalarHarness VM does not register.
+TEST(VAgentCompilerTest, ForRunsItsBodyOncePerElement) {
+  HostHarness h;
+  const auto n   = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  auto statement = h.compile("for x in [1, 2, 3, 4] do { n := n + 1 }",
+                             {{"n", {n, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_EQ(h.ctx.core.render(n), CellValue(std::int64_t{4}));
+}
+
+TEST(VAgentCompilerTest, ForIteratesAListBindingEachElement) {
+  HostHarness h;
+  const auto total = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  auto statement = h.compile("for x in [1, 2, 3, 4] do { total := total + x }",
+                             {{"total", {total, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.ctx.core.render(total), CellValue(std::int64_t{10}));
+}
+
+TEST(VAgentCompilerTest, ForOverAnEmptyListNeverRunsItsBody) {
+  HostHarness h;
+  const auto n = h.ctx.arena.makeScalarCell(std::int64_t{0});
+  // `[]` is List<any>, so `x` binds Any — the body must not depend on x's
+  // element type to prove the loop simply never runs.
+  auto statement =
+      h.compile("for x in [] do { n := n + 1 }", {{"n", {n, Type{"Int", {}}}}});
+  ASSERT_TRUE(statement.has_value())
+      << (statement ? "" : statement.error().detail);
+  h.run(*statement);
+  EXPECT_TRUE(h.produced(*statement));
+  EXPECT_EQ(h.ctx.core.render(n), CellValue(std::int64_t{0}));
+}
+
 TEST(VAgentCompilerTest, UnsupportedSyntaxAndNamesRefuseBeforeMinting) {
   ScalarHarness h;
-  // `[1, 2]` (List) and `none` (Opt) now have scalar lowerings, and `while`
-  // lowers to a bounded loop — they compile rather than refuse, so they left
-  // this list. Range, for-loops, durations and unresolved names still refuse
-  // before any cell mints.
+  // `[1, 2]` (List), `none` (Opt), `while` and single-binding `for x in
+  // list` now have scalar lowerings — they compile rather than refuse, so
+  // they left this list. Range, for-destructuring/map/range iterables,
+  // for-believes, durations and unresolved names still refuse before any
+  // cell mints.
   for (const auto source :
-       {"unknown", "method()", "1 to 3", "for x in [1] do ()", "1s"}) {
+       {"unknown", "method()", "1 to 3", "for (k, v) in [1] do ()", "1s"}) {
     SCOPED_TRACE(source);
     const auto before = h.arena.cellCount();
     auto statement    = h.compile(source);
