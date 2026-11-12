@@ -596,7 +596,7 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
 - `apps/common/xanadu/vagent/lexer.cpp:281–400` (landed: `punctuation()` emits all P33/P35/P38
   tokens)
 - `apps/common/xanadu/vagent/parser.cpp:43–78` (landed: `binaryOperator` precedence table —
-  divergent, see item 6)
+  aligned to spec §8.4, see item 6)
 
 #### Deliverables (Track 2A)
 
@@ -678,12 +678,13 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
    parsed via `pattern()` (`parser.cpp:1066–1068` scopes bare-ident→`CtorPattern`), lowered at
    `decls.cpp:2114`. Residual (r1 ergo M5): *complex* goalPattern args (ctor/record/nested)
    type-check but refuse at lowering — `decls.cpp:2149–2158` admits only variable/wildcard/
-   literal elements; lowering mechanism unowned (see Track 4B residuals).
-1. **RESIDUAL — unwrap AST nodes**: add `ExprKind::HardUnwrap` (postfix `expr!`) and
-   `ExprKind::SoftUnwrap` (postfix `expr?`) and `ExprKind::HardUnwrap` (postfix `expr!`) —
-   **both landed** in `ast.hpp` with clone/r1_ast/resolve coverage, distinct from prefix
-   `ExprKind::Unary "!"` (Tier-3 generation, `checker.cpp:2321–2331`) so `!x` and `x!` cannot
-   collide. Residual: no preflight/emitValue cases — both hit the compiler default refusal;
+   literal elements; lowering mechanism unowned (r2: the "(see Track 4B residuals)" pointer
+   was dangling — Track 4B carries no such residual; owner still unassigned, §6.5).
+1. **PARTIAL — unwrap AST nodes**: `ExprKind::HardUnwrap` (postfix `expr!`) and
+   `ExprKind::SoftUnwrap` (postfix `expr?`) are **landed** in `ast.hpp` with
+   clone/r1_ast/resolve coverage, distinct from prefix `ExprKind::Unary "!"` (Tier-3
+   generation, `checker.cpp:2321–2331`) so `!x` and `x!` cannot collide. Residual: no
+   preflight/emitValue cases — both hit the compiler default refusal;
    Track 4C item 1 owns the emit path + host-op trap channel.
 
 ### 3.3 Track 2C: Recursive Descent Parser Extensions (P30, P35–P38) — PARTIALLY LANDED
@@ -1196,7 +1197,11 @@ be added at the default arms (or in the successor emitter).
 1. Add real `case` arms for `ExprKind::HardUnwrap`, `SoftUnwrap`, `Range`, `While`, `For`,
    `ForBelieves` (r1: `Index`/`Map`/`SafeNav`/`Coalesce`/`Tuple`/`MicroVersionLiteral` already
    have cases) to `preflight()` and `emitValue()` — replacing the `default:` refusals.
-1. Translate 1-based index $i$ to 0-based memory offset $i - 1$ for lists, strings, and arrays.
+1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already
+   1-based and lowering is identity: `emitIndex` passes the index verbatim into the
+   `#MAP_GET`/`#STR_AT`/`#RANK_AT`-family host calls (`compiler.cpp:3829–3867`), and the host ops
+   are 1-based closed-interval (`ByteAt`/`StrSlice`, Track 3A). There is no 0-based memory
+   offset in the contract — literal index 0 → `InvalidPosition` (Track 3A item 2).
 1. **Tripartite map lookup** (single rule per Track 3B item 4): `map[k]?` lowers to
    `std:map:get(map, key)` branching to `cells_->fail` on the `none` term cell; `map[k]` and
    `map[k]!` lower to `mapGet` with a presence test raising `ActorError::ContractViolation`/
