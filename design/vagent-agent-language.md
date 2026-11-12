@@ -1278,14 +1278,14 @@ procedural control flow, pure Boolean logic, goal-directed search, and relationa
   and `or` operate directly on `Bool` values without creating choice points. In Tier 3 goal-directed
   expressions, a `Bool` operand whose outermost operator is not a comparison gets an implicit
   truthiness gate at the consumption site: `if flag` behaves as `if flag == true`, `flag & x` as
-  `flag == true & x`, `flag | y` as `flag == true | y`, and `not flag` as `not (flag == true)`.
-  The gate applies only to `Bool` — `Int`, `Float`, and `Str` keep their value semantics — and
-  only at consumption: `let b := flag` still yields `false` as a successful value. The same gate
-  covers declaration-level conditions whose bodies emit as condition-flagged fragments — clause
-  `where` guards, handler `[guards]`, `await` guards, and goal `succeed`/`drop`/`holds`
-  conditions — so `where enabled` behaves as `where enabled == true`. Two positions still
-  require the explicit comparison: `match` arm guards (they lower as `left OP right` and would
-  misread a bare `Bool`) and method contracts (no gated emission path yet).
+  `flag == true & x`, `flag | y` as `flag == true | y`, and `not flag` as `not (flag == true)`. The
+  gate applies only to `Bool` — `Int`, `Float`, and `Str` keep their value semantics — and only at
+  consumption: `let b := flag` still yields `false` as a successful value. The same gate covers
+  declaration-level conditions whose bodies emit as condition-flagged fragments — clause `where`
+  guards, handler `[guards]`, `await` guards, and goal `succeed`/`drop`/`holds` conditions — so
+  `where enabled` behaves as `where enabled == true`. Two positions still require the explicit
+  comparison: `match` arm guards (they lower as `left OP right` and would misread a bare `Bool`) and
+  method contracts (no gated emission path yet).
 - `&` is goal conjunction: `e1 & e2` evaluates `e2` for each result of `e1` until `e2` succeeds. `|`
   is alternation (`#Choice`).
 - Postfix `opt?` is **goal-directed soft unwrapping** (P32): if `Some(v)`, yields $v$; if `none`,
@@ -1742,14 +1742,14 @@ Notes the grammar cannot carry:
 - **Option operations (P32).** Postfix `?` is soft unwrap (`#Fail` on `none`). Postfix `!` is hard
   unwrap (`ContractViolation` on `none`). Safe navigation `?.` and null coalescing `??` avoid
   backtracking.
-- **`?` scan/unwrap disambiguation (landed, `parser.cpp` postfix loop).** A postfix `?` becomes
-  soft unwrap only when the following token cannot start an operand; a `?` followed by an
+- **`?` scan/unwrap disambiguation (landed, `parser.cpp` postfix loop).** A postfix `?` becomes soft
+  unwrap only when the following token cannot start an operand; a `?` followed by an
   operand-starting token is the level-2 infix scan `s ? e`. Concretely `opt? - 1`, `opt? * 2`,
-  `opt? (e)`, `opt? !e` and `a?[1]` all parse as scans — `-`, `*`, `(`, `!` and `[` start
-  operands — while `opt? + 1` parses as `(opt?) + 1` only because `+` does not start an operand.
-  Unwrap-then-index therefore requires parentheses: `(opt?)[1]`, never `opt?[1]` (a scan whose
-  right side is the list literal `[1]`). `??` and `?.` lex as single tokens and are consumed
-  before `?` is ever considered.
+  `opt? (e)`, `opt? !e` and `a?[1]` all parse as scans — `-`, `*`, `(`, `!` and `[` start operands —
+  while `opt? + 1` parses as `(opt?) + 1` only because `+` does not start an operand.
+  Unwrap-then-index therefore requires parentheses: `(opt?)[1]`, never `opt?[1]` (a scan whose right
+  side is the list literal `[1]`). `??` and `?.` lex as single tokens and are consumed before `?` is
+  ever considered.
 - **Action operands are postfix expressions**, so `emit E{...} & next()` is
   `(emit E{...}) & next()`, and an `in`, `for`, `by`, `within`, `from` or `else` after an action
   belongs to it.
@@ -2028,7 +2028,7 @@ across orthogonal dimensions `d.left` and `d.right`, with invariant in-order ran
 
 ```vagent
 def get(map: Map<K, V>, key: K): Opt<V>
-def set(map: Map<K, V>, key: K, val: V): Map<K, V>
+def set(map: Map<K, V>, key: K, val: V, marks: Int): Map<K, V>
 def has(map: Map<K, V>, key: K): Bool
 def keys(map: Map<K, V>): [K]
 def len(map: Map<K, V>): Int
@@ -2038,6 +2038,22 @@ def len(map: Map<K, V>): Int
   step.
 - `set` inserts or updates an entry while preserving 2-regularity
   ($pos(A, d) = B \iff neg(B, d) = A$) and in-order rank on `+d.step`.
+- **`marks` is a lowering-computed bitmask, not a user argument** — `m[k] := v` and `Map{…}`
+  literals lower to `std:map:set` with `marks` set per store: bit 0 (`mapSetMarkKey`) licenses the
+  key slot as a cell index, bit 1 (`mapSetMarkValue`) licenses the value slot. A bit is set iff that
+  operand's lowering yields a cell reference (a `Cell`-typed payload, `CellList`, `Record`,
+  `code"…"` fragment, or a cell-bearing `List`/`Opt`/`Tuple`/`Map`/ `Any`/`Bottom` channel);
+  definite scalars emit `marks = 0`. A licensed slot whose decoded payload is an *ephemeral* cell
+  index is stamped with a `d.mesh.relocation → "cell"` marker so a later `promote` harvests the
+  referent and `restate` rewrites the copied index to its persistent twin; overwriting the slot with
+  a scalar or non-relocatable payload clears a stale mark. The operation is idempotent — it never
+  mints a duplicate marker.
+- **Store/read contract**: a cell-backed `V` is stored **by root index** — the slot holds the
+  value's structure root, giving reference semantics (two handles to the same stored structure
+  alias). Scalar `K`/`V` take the generic `CellValue` path unchanged. `Map<K, V>` *type-checks* for
+  every `V` `validateType` admits, but a value whose lowering has not landed yet (the pending
+  `List`/`Opt`/`Tuple` constructions) refuses at store time — admission is not immediate
+  storability.
 - Subscript syntax `m[k]` and `m[k] := v` lowers directly to `std:map:get` and `std:map:set`.
 
 ### 10.6 The `std:hypertime` module (P38)
@@ -2067,14 +2083,13 @@ def parse(s: Str): Opt<MicroVersion>
 - `lca` computes the Lowest Common Ancestor between two microversions in $O(\log N)$ time using
   `Chronofilade` skip-links.
 - `MicroVersion` literals `@<id>` are statically validated and unforgeable.
-- **Store membership.** `lca`, `depth`, `jump_ancestor`, and `children` answer only for versions
-  the bound store actually contains (`segmentedOps().indexOf`/`contains`); a well-formed name the
-  store does not hold — including a foreign store's version exchanged over the swarm — yields
-  `none`, never a name-prefix approximation that would fabricate ancestry. `children` returns `none`
-  when no store is bound or the version is not a member, and the empty list for a membered leaf.
-  `parent`, `next`, `branch`, `branch_letters`, `path`, `is_ancestor_of`, `to_str`, and `parse`
-  remain pure name arithmetic over `MicroversionId` — they say nothing about any particular
-  store's topology.
+- **Store membership.** `lca`, `depth`, `jump_ancestor`, and `children` answer only for versions the
+  bound store actually contains (`segmentedOps().indexOf`/`contains`); a well-formed name the store
+  does not hold — including a foreign store's version exchanged over the swarm — yields `none`,
+  never a name-prefix approximation that would fabricate ancestry. `children` returns `none` when no
+  store is bound or the version is not a member, and the empty list for a membered leaf. `parent`,
+  `next`, `branch`, `branch_letters`, `path`, `is_ancestor_of`, `to_str`, and `parse` remain pure
+  name arithmetic over `MicroversionId` — they say nothing about any particular store's topology.
 
 ### 10.7 Runtime settings
 
@@ -2707,13 +2722,12 @@ agent Switch {
 
 A `Work{}` before `Enable{}` leaves `count` at 0 and the handler succeeds. After enabling, it
 increments. `if` without `else` succeeds with `()` when its condition fails; it does not fail the
-handler. A bare `Bool` test is gated by truthiness — `if enabled` behaves as
-`if enabled == true` — because a `false` value is a successful expression and would otherwise
-always take the then arm. The same gate applies to `not`, `&`, and `|` operands and to
-declaration-level conditions (`where`, handler `[guards]`, `await` guards, goal conditions);
-it does not apply in value positions, where `false` remains a legitimate result. `match` arm
-guards and method contracts still spell the comparison explicitly. Conditions and guards are
-pure; assignments belong in the body (§8.2).
+handler. A bare `Bool` test is gated by truthiness — `if enabled` behaves as `if enabled == true` —
+because a `false` value is a successful expression and would otherwise always take the then arm. The
+same gate applies to `not`, `&`, and `|` operands and to declaration-level conditions (`where`,
+handler `[guards]`, `await` guards, goal conditions); it does not apply in value positions, where
+`false` remains a legitimate result. `match` arm guards and method contracts still spell the
+comparison explicitly. Conditions and guards are pure; assignments belong in the body (§8.2).
 
 #### First result versus search: `|`, comparisons and parentheses
 
