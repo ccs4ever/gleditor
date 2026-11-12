@@ -1746,27 +1746,34 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `StdMetaCellStructureVerbsLowerFromVagentSource` (end-to-end lowering+dispatch). One residual:
   `Opt`/`List`-returning verbs still only lower as bare top-level statement RHS — `?`/`??`/call-arg
   wrappers break `hostVerbOf` hoisting (the same limitation `grab_of`/ `var_of`/`clauses_of` already
-  have), so unwrapping `link_of`'s `Opt<Cell>` inside an expression is not yet possible. **Deeper
-  blocker found by the first `.vagent` R1-reader attempt** (probes in an agent `on` clause, since
-  reverted unverified): `emitSpine` flushes each non-verb run into an independent `emitDeclHead`
-  segment, so `let` bindings are segment-local and do not carry across verb boundaries.
-  `Cell`-valued agent `var`s persist and a pure-scalar `sentinel := "start"` proved the clause body
-  and var assignment execute — but **`std:zigzag`'s `#ZZ_*` opcodes do not produce correct values
-  inside agent-clause scalar segments at all**: the minimal same-segment probe
-  `let c := zz.make_cell("hi"); out := zz.text_of(c)` left `out == ""`. The ops do dispatch —
-  `VortexVM`'s `hostOp_` is wired (`worker_context.hpp:69` → `VortexStdLib::call` → the `#ZZ_`
-  branch at `vortex_stdlib.cpp:3046`) — so the failure is in the fragment's input/output value
-  binding as `emitDeclHead` compiles `zz.*` calls, not in dispatch. No stdlib module exercises a
-  `zz.*` call at runtime (`coordinator.vagent` imports `std:zigzag` but never calls it), so this
-  path is untested until now. Composing the R1 schema in `.vagent` therefore needs one of: (a) fix
-  `#ZZ_*` arg/result binding inside agent-clause `emitDeclHead` segments (debug how the compiled
-  fragment passes the `Cell`-typed operand to `toInt64` and returns the produced `CellValue` —
-  likely the segment emits the call against the wrong frame or drops the output wing); (b)
-  expression-level dim-structure ops — the compiler-table `link`/`step`/`insert`/`unlink`/`delete`/
-  `clone_chain`/`duplicate` entries exist but lack `checker.cpp` signatures, so they are not yet
-  callable; or (c) `let`-binding scope shared across flushed segments. This is a Phase-5.2-class
-  lowering residual that now gates the first pass-migration increment ahead of the `Opt`/`List`
-  hoisting note.
+  have), so unwrapping `link_of`'s `Opt<Cell>` inside an expression is not yet possible. **First
+  `.vagent` R1-reader attempt resolved the `#ZZ_*` mystery into two distinct, now-characterized
+  bugs.** (1) *Import-alias lowering — FIXED:* `moduleCallee` only recognized literal
+  `std:zigzag.make_cell` spellings (base containing `:`), so `import std:zigzag as zz` +
+  `zz.make_cell(...)` fell through to `emitRun` and emitted no `#ZZ_*` op — the checker resolved the
+  alias but the emitter did not. `FragmentContext` now carries a `moduleAliases` map (canonical
+  path→itself, `as` alias→canonical) populated from `Program::imports` in the `Lowerer`, and
+  `moduleCallee` resolves the qualifier through it. Verified by
+  `VagentExecutorTest.ZigzagOpsExecuteInAgentClause` (`out := zz.text_of(zz.make_cell("hi"))` →
+  `"hi"` in an agent `on` clause — `zz.*` ops now emit and produce correct values in clause scalar
+  segments; earlier "empty" results were this alias bug, not a fragment-binding fault). (2) *Meta
+  `Opt`/`Cell` result marshaling — the remaining blocker:* `let x := metaVerb(...)` binds the step's
+  `resVal` to the agent var via `bindVal` (`executor.cpp:1251–1283`), which routes any `int64`
+  satisfying `arena.contains(n)` through `storeVarRef` — a relocation-marked cell *reference* —
+  while scalar `:=` assigns store a plain `int64` scalar cell. `Cell`/`Opt<Cell>` meta results
+  (`make_cell`, `link_of`, `grab_of`, `values_of`, `var_of`, `step_of`) therefore land as refs that
+  `zz.*` ops cannot `toInt64`, so `zz.text_of(a)` on a meta-made cell reads `""`. Meta verbs return
+  *local* AST cells — not cross-boundary referents like `spawn`/`adopt` (which correctly use
+  `storeVarRef`/`refTypedResult` on their own paths) — so `bindVal`'s `arena.contains` heuristic is
+  wrong for them; it should store plain `int64` (matching scalar-assign semantics) unless the bound
+  var's declared type is a genuine ref handle. A second, independent defect: `Opt`-returning verbs
+  encode none as `int64(0)` (`executor.cpp:1202–1223`) but `#OPT_IS_SOME`/`#OPT_COALESCE` compare
+  against `noneCell()` (`vortex_stdlib.cpp:3303`), so `??`/`!` on `Opt` meta results treat none as
+  engaged. `label_of`'s `Opt<Str>` additionally flattens to a bare `CellValue{string}` rather than
+  the cellref-encoded `Opt` the `#OPT_*` ops expect. Fixing (2) — plain-`int64` storage for local
+  `Cell` results plus `noneCell()`-encoded `Opt` returns — is the gate for the first pass-migration
+  increment. `emitSpine`'s segment-local `let` scoping and the `Opt`/`List` bare-RHS hoisting
+  residual (above) still apply on top.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via

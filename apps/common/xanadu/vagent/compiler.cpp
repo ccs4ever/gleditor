@@ -387,16 +387,25 @@ private:
     return it != kCalls.end() ? &it->second : nullptr;
   }
   // A `std:<module>.<export>` callee is a Field whose base is a
-  // module-qualified Identifier (text contains ':'). Returns the split
-  // when the callee has that shape.
-  static bool moduleCallee(const Expr &callee, std::string &module,
-                           std::string &symbol) {
+  // module-qualified Identifier (text contains ':') — or an import
+  // alias the context's moduleAliases map resolves to one (`zz` →
+  // `std:zigzag` for `import std:zigzag as zz`). Without the alias arm
+  // a qualified call through `as` type-checks but lowers to emitRun,
+  // never reaching its `#` host op. Returns the split when the callee
+  // has that shape.
+  bool moduleCallee(const Expr &callee, std::string &module,
+                    std::string &symbol) const {
     if (callee.kind != ExprKind::Field || callee.children.empty()) return false;
     const auto &base = *callee.children.front();
-    if (base.kind != ExprKind::Identifier ||
-        base.text.find(':') == std::string::npos)
-      return false;
-    module = base.text;
+    if (base.kind != ExprKind::Identifier) return false;
+    std::string qualifier = base.text;
+    if (qualifier.find(':') == std::string::npos) {
+      if (!fragments_ || !fragments_->moduleAliases) return false;
+      const auto alias = fragments_->moduleAliases->find(qualifier);
+      if (alias == fragments_->moduleAliases->end()) return false;
+      qualifier = alias->second;
+    }
+    module = qualifier;
     symbol = callee.text;
     return true;
   }

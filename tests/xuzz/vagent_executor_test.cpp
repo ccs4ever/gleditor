@@ -4385,6 +4385,29 @@ TEST(VagentExecutorTest, StdMetaCellStructureVerbsLowerFromVagentSource) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, ZigzagOpsExecuteInAgentClause) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var outtext: Str := \"\"\n"
+                             "  on Probe {\n"
+                             "    outtext := zz.text_of(zz.make_cell(\"hi\"))\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "outtext", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), "hi");
+}
+
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
   ExecutorHarness h;
   VagentExecutor exec{[](std::string_view key) -> std::optional<std::int64_t> {

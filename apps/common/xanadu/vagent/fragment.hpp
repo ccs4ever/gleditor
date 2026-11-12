@@ -125,6 +125,15 @@ struct FragmentContext {
   // The compiling unit's module name — the `src:<module>:<line>:<col>`
   // head label's first segment (§6.7); absent for a module-less unit.
   std::optional<std::string> module;
+  // Import-qualifier → module-path resolution for `Alias.export(...)`
+  // callees. The checker resolves these for typing via program.imports;
+  // the emitter needs the same map or a qualified call through an `as`
+  // alias (`zz.make_cell`) misses moduleCallee's `std:`-prefix test and
+  // lowers to emitRun instead of its `#` host op. Keys are both the
+  // canonical `std:` path and any `as` alias; values are the path
+  // moduleCall keys on. Absent, only literal `std:`-qualified bases
+  // resolve — the pre-alias behavior.
+  const std::map<std::string, std::string, std::less<>> *moduleAliases{};
   mutable std::map<FragmentKey, FragmentObject> emitted;
 };
 

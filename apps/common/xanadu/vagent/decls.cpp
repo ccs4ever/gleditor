@@ -86,6 +86,11 @@ struct Lowerer {
   // after the member walk, when every `def` head is linked.
   std::vector<PendingStatic> pendingStatics;
   std::uint64_t ordinal{0};
+  // Import-qualifier → module-path table for `Alias.export(...)` callee
+  // resolution — the checker's program_.imports logic mirrored for the
+  // emitter, which sees only the callee Expr. Both the canonical `std:`
+  // path and each `as` alias key to the path moduleCall looks up.
+  std::map<std::string, std::string, std::less<>> moduleAliases_;
 
   // Name-keyed indexes gathered during the walk: module symbols (so a
   // plan/on host lookup is a find, not a rank scan) and the declared
@@ -112,7 +117,12 @@ struct Lowerer {
     context.bindings       = &bindings;
     context.pendingStatics = &pendingStatics;
     context.module         = program.module;
+    context.moduleAliases  = &moduleAliases_;
     context.ctorParams     = &ctorParams;
+    for (const auto &imported : program.imports) {
+      moduleAliases_[imported.path] = imported.path;
+      if (imported.alias) moduleAliases_[*imported.alias] = imported.path;
+    }
     for (const auto &decl : program.declarations) {
       collectCtorParams(decl);
       // Names a `Cap.method(...)` call may legally carry: every declared
