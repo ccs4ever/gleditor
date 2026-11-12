@@ -1203,6 +1203,22 @@ the default arms (or in the successor emitter).
    (`HardUnwrap`/`SoftUnwrap` LANDED r3; `Index`/`Map`/`SafeNav`/
    `Coalesce`/`Tuple`/`MicroVersionLiteral` already have cases) to `preflight()` and `emitValue()` —
    replacing the `default:` refusals.
+
+   **Lowering design (derived from the `if` emit pattern, `compiler.cpp:3053–3075`)**: the emitter
+   is continuation-passing — `emit(e, out, cont)` returns the entry cell of a graph that reaches
+   `cont`; `spin(op, jump(cont))` links ops; `jump(cell)` mints a `Jump`; `gate(cond,onT,onF)` is a
+   `Branch`; `cut(depth,onT)` wraps a `#Cut`+`#ChoiceDepth`. A `while` is expressible with **no new
+   opcode**: loop-head = a `ChoiceDepth` read cell re-entered each iteration (so `cut(depth)` clears
+   that iteration's choice point and the choice stack stays O(1), not O(iterations)); cond emits with
+   success→`cut(depth, bodyEntry)` and failure→the outer `continuation` via the `Choice`'s else arm;
+   body's `continuation` is `jump(loopHead)` so it re-enters. Emit order: mint `readDepth`/`depth`/
+   `choice`, emit `body` first (continuation=`jump(readDepth)`) to get `bodyEntry`, then emit `cond`
+   (continuation=`cut(depth, bodyEntry)`) spinned into `choice`, `bindIn(choice, continuation)`,
+   `spin(readDepth, choice)`, return `readDepth`. Result type `Unit` (checker `:2878`); termination
+   is fuel-bounded by the VM's per-op `consumeWork`, not a static bound. `for` additionally needs the
+   collection-eval-once + element-bind + destructuring protocol over `List`/`Map`/`Range`; `Range`
+   (`a to b [by c]`) is a lazy Int sequence — decide materialize-to-`List` vs a `#RANGE_*` host op;
+   `ForBelieves` iterates a clause query, the heaviest of the four.
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already 1-based
    and lowering is identity: `emitIndex` passes the index verbatim into the `#MAP_GET`/`#RANK_AT`
    host calls and string indexing into `ternaryOp(StrSlice)` (`compiler.cpp:3890–3928`, `:3780`),
