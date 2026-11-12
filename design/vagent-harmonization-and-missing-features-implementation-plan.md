@@ -1842,11 +1842,15 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `+d.vars` keyed-record walk** — `VagentExecutorTest.R1ReaderDumpsVarsRecords` marshals
   `for i in xs do i` and reads the for-node's vars rank via `follow(node,"d.vars")`→first record,
   `follow(rec,"d.vars")`→next (same rank dim), `text_of(rec)`=key, `follow(rec,"d.values")`=value,
-  emitting `line=,col=,binding=i,` in marshal rank order — no new op needed. Remaining for full
-  field parity: `int64` scalar payloads (`line`/`col`/`priority`/`native`/`effect`/`planBindings`)
-  render `""` via `text_of` and need a typed value read (`zz.int_of`/`zz.value_of`); sub-AST vars
-  values (`guard`/`recovery`/`scope`/`recipients`/`deadline`/`goalPattern`) are reachable as cells
-  and recurse through the same child-spine walk. Remaining `#ZZ_*` dim ops
+  emitting `line=,col=,binding=i,` in marshal rank order — no new op needed. **`int64` scalar
+  payloads now read too:** added `#ZZ_INT_OF`/`zz.int_of(cell) -> Opt<Int>` (`vortex_stdlib.cpp`
+  dispatch reading `arena.asInt64`, `compiler.cpp` `kCalls`, `checker.cpp` signature) — engaged→
+  the int64 payload, non-scalar/absent→`noneCell`, matching the `#OPT_*` contract. The vars test now
+  classifies each record's value (`zz.int_of`→`int:N`, else `zz.text_of`→`text:val`) and matches a
+  C++ reference walker exactly (`line=int:1,col=int:1,binding=text:i,`). **The `.vagent` R1 read
+  surface is now field-complete**: kind, `d.name`, `d.values`, the `d.grab`/`d.step` child spine,
+  and every `+d.vars` record (text values, int64 scalars, and sub-AST cells reachable for
+  recursion). Remaining `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
   lack checker signatures — expose individually once each return type is pinned.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**

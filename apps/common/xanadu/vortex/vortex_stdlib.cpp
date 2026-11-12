@@ -3213,6 +3213,21 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       }
       return {core_.setLink(cell, *dim, DimVector::POS, target).has_value()};
     }
+    if (opName == "#ZZ_INT_OF") {
+      // `zz.int_of(cell)` — read an int64 scalar cell as Opt<Int>. R1 vars
+      // records store line/col/priority/native/effect/planBindings as
+      // makeScalarCell int64s that zz.text_of renders ""; this is the typed
+      // read the .vagent reader needs for full field parity. Engaged → the
+      // int64 payload, absent/non-scalar → noneCell, matching the Opt
+      // contract #OPT_* ops compare against.
+      const CellRef cell =
+          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
+      if (cell == noCell || !core_.arena().contains(cell)) {
+        return {static_cast<std::int64_t>(core_.noneCell())};
+      }
+      const auto value = core_.arena().asInt64(cell);
+      return {value.value_or(static_cast<std::int64_t>(core_.noneCell()))};
+    }
   }
   if (opName.starts_with("#ENV_")) {
     if (opName == "#ENV_ARGS") {

@@ -4758,8 +4758,8 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
   const CellRef astRoot = *astRootRes;
 
   // Walk the root's +d.vars rank: each record's text is its key and its
-  // +d.values link is the value. Scalars render "" via text_of, so this
-  // pins key presence and rank order, not scalar payloads.
+  // +d.values link is the value. zz.int_of classifies int64 scalars
+  // (line/col) from text cells (binding) — the typed read text_of lacks.
   const auto image = h.lower(
       "module reader\n"
       "import std:meta\n"
@@ -4772,7 +4772,9 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
       "  var vr: Opt<Cell> := none\n"
       "  var vrec: Cell := agent_cell()\n"
       "  var vv: Opt<Cell> := none\n"
-      "  var vtext: Str := \"\"\n"
+      "  var vc: Cell := agent_cell()\n"
+      "  var iv: Opt<Int> := none\n"
+      "  var seg: Str := \"\"\n"
       "  on Probe {\n"
       "    agentc := agent_cell()\n"
       "    root := zz.follow(agentc, \"d.r1ast\")!\n"
@@ -4780,8 +4782,10 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
       "    while vr != none do {\n"
       "      vrec := vr!\n"
       "      vv := zz.follow(vrec, \"d.values\")\n"
-      "      vtext := if vv != none then zz.text_of(vv!) else \"\"\n"
-      "      vout := vout ++ zz.text_of(vrec) ++ \"=\" ++ vtext ++ \",\"\n"
+      "      vc := vv ?? root\n"
+      "      iv := zz.int_of(vc)\n"
+      "      seg := if iv != none then \"int:\" ++ int_to_str(iv!) else \"text:\" ++ zz.text_of(vc)\n"
+      "      vout := vout ++ zz.text_of(vrec) ++ \"=\" ++ seg ++ \",\"\n"
       "      vr := zz.follow(vrec, \"d.vars\")\n"
       "    }\n"
       "  }\n"
@@ -4793,17 +4797,34 @@ TEST(VagentExecutorTest, R1ReaderDumpsVarsRecords) {
       h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
           .has_value());
 
-  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
-
+  // C++ reference: same vars-rank walk, classifying int64 scalars from
+  // text the way zz.int_of/zz.text_of do.
   auto &arena      = h.ctx.arena;
   const auto &dims = h.ctx.core.dims();
+  std::string expected;
+  for (auto rec = arena.linked(astRoot, dims.vars, DimVector::POS); rec;
+       rec = arena.linked(*rec, dims.vars, DimVector::POS)) {
+    expected += arena.textOf(*rec) + "=";
+    const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+    if (!val) {
+      expected += "none,";
+      continue;
+    }
+    if (const auto n = arena.asInt64(*val))
+      expected += "int:" + std::to_string(*n) + ",";
+    else
+      expected += "text:" + arena.textOf(*val) + ",";
+  }
+
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+
   const auto rec =
       varsRecord(arena, h.ctx.core, image->agentCell, "vout", false);
   ASSERT_TRUE(rec);
   const auto val = arena.linked(*rec, dims.values, DimVector::POS);
   ASSERT_TRUE(val);
-  // Rank order is marshal order: line, col, then binding.
-  EXPECT_EQ(arena.textOf(*val), "line=,col=,binding=i,");
+  EXPECT_EQ(arena.textOf(*val), expected);
+  EXPECT_EQ(expected, "line=int:1,col=int:1,binding=text:i,");
 }
 
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {
