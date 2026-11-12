@@ -34,7 +34,11 @@ all majors since fixed or dispositioned.
 - `Opt<()>` marks while `Opt<Int>` doesn't — exotic edge, inconsistent but harmless
   direction (vortex MINOR-4).
 - `effectSigs_` populated during ordered decl walk, not upfront — pre-existing
-  asymmetry (vortex MINOR-5).
+  asymmetry (vortex MINOR-5). **LANDED**: the `Lowerer` ctor pre-pass now calls
+  `noteEffectSigs` per capacity decl alongside `capacityNames_`, so an effect
+  call lowered before its capacity decl still mints `effectcall` (deadline +
+  preempts intact). Pinned by
+  `VagentAdapterTest.EffectSignatureResolvesAcrossDeclOrder`.
 - Pseudo-capacity builtins (`Clock`/`Schedules`/`Logging`/`Accepts`) now
   compile-refuse where they runtime-refused — fail-fast, arguably better, unrecorded
   behavior change (vortex MINOR-2).
@@ -47,6 +51,8 @@ all majors since fixed or dispositioned.
 - Guide `if opt`/`not opt` on bare `Opt` semantically wrong — latent behind unwrap
   emit, now reachable; needs `if [x]` spelling guidance (ergo MINOR-5).
 - Promote-boundary test for the map channel — ledger-required, queued with sentinel work.
+  **LANDED**: `VagentMarksTest.MapSetMarkedPayloadPromotesAndRestates` drives the
+  real `stdlib.mapSet` → harvest → `promote` → `restate` → twin check.
 - `syncMark` clear-path dim lookup per overwrite — perf-only, cacheable (zigzag MINOR-4).
 - Proposal Register file-list audit — U-RB2 still pending (codebase MINOR-4, vortex confirms).
 - Track 1C `:490`/1D `:534`/`:537` cite drift — U-RB1 class (architect MINORs).

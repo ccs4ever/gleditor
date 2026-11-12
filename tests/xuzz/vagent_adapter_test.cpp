@@ -264,6 +264,33 @@ TEST(VagentAdapterTest, GenesisRewritesPidAndFailsEffectWaits) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentAdapterTest, EffectSignatureResolvesAcrossDeclOrder) {
+  AdapterHarness h;
+  // The agent and its plan precede the capacity and skill they name —
+  // effectSigs_ must populate in the Lowerer ctor's pre-pass, not lazily
+  // per-decl, or `Navigation.read()` lowers before the capacity is walked
+  // and mints capcall, silently dropping the within deadline (the staged
+  // entry would never park as "effect").
+  const auto image =
+      h.lower("module demo\nevent Tick\ngoal Work() perform\n"
+              "agent A {\n"
+              "  uses Navigation\n"
+              "  install Device\n"
+              "  on Tick { adopt Work() }\n"
+              "  plan w for Work { let r := Navigation.read() else cause }\n"
+              "}\n"
+              "capacity Navigation { effect def read(): Str within 9s }\n"
+              "native skill Device implements Navigation\n");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  auto &core  = h.ctx.core;
+  ASSERT_TRUE(h.adapter(h.execution(h.send("Tick")), h.ctx));
+  const auto staged =
+      VagentExecutor::drainOutbox(arena, core, image->agentCell);
+  ASSERT_EQ(staged.size(), 1u);
+  EXPECT_EQ(staged[0].kind, "effect");
+}
+
 TEST(VagentAdapterTest, FirstSpawnGenesisOnlyNotesThePid) {
   AdapterHarness h;
   const auto image =

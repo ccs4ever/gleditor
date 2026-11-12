@@ -127,6 +127,11 @@ struct Lowerer {
       if (decl.kind == DeclKind::Capacity) {
         capacityNames_.insert(decl.name);
         for (const auto &n : decl.names) capacityNames_.insert(n);
+        // effectSigs_ populates here too — a `Cap.effect()` call site can
+        // lower before its capacity decl is walked, and missing the
+        // signature mints capcall instead of effectcall, silently
+        // dropping the within deadline and preempts (r-queue residual).
+        noteEffectSigs(decl);
       } else if (decl.kind == DeclKind::Skill) {
         for (const auto &n : decl.names) capacityNames_.insert(n);
       }
@@ -140,6 +145,21 @@ struct Lowerer {
     if (decl.kind == DeclKind::Record || decl.kind == DeclKind::Event)
       ctorParams.emplace(decl.name, decl.parameters);
     for (const auto &member : decl.members) collectCtorParams(member);
+  }
+
+  // `effect` methods carry the wait's deadline on the signature — the
+  // call site lowers to `effectcall` and the park rides these turns, so
+  // they are recorded keyed "Cap.method". emplace keeps the first
+  // registration, so the ctor pre-pass and the capacity's own lowerDecl
+  // arm may both call this without conflict.
+  void noteEffectSigs(const Decl &decl) {
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method && member.effect) {
+        EffectSig sig{.preempts = member.preempts};
+        if (member.deadline && member.deadline->kind == ExprKind::Duration)
+          sig.turns = std::stoll(member.deadline->text);
+        effectSigs_.emplace(decl.name + "." + member.name, sig);
+      }
   }
 
   [[nodiscard]] const auto &dims() const { return core.dims(); }
@@ -1882,16 +1902,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // and its bodiless method signatures are the checker's surface.
     if (!symbols.contains(name)) mintSymbol(name);
     signatures.emplace(name, decl.parameters);
-    // `effect` methods carry the wait's deadline on the signature —
-    // the call site lowers to `effectcall` and the park rides these
-    // turns, so they are recorded here keyed "Cap.method".
-    for (const auto &member : decl.members)
-      if (member.kind == DeclKind::Method && member.effect) {
-        EffectSig sig{.preempts = member.preempts};
-        if (member.deadline && member.deadline->kind == ExprKind::Duration)
-          sig.turns = std::stoll(member.deadline->text);
-        effectSigs_.emplace(name + "." + member.name, sig);
-      }
+    noteEffectSigs(decl);
     return;
   }
   case DeclKind::Uses: {
