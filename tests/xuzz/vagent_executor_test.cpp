@@ -5,6 +5,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -5130,6 +5131,143 @@ TEST(VagentExecutorTest, R1AccessorsViaMemberDefs) {
   // kind_of(root)="for", then the vars rank via the defs — same records
   // R1ReaderDumpsVarsRecords reads inline, now through member defs.
   EXPECT_EQ(arena.textOf(*val), "forline=int:1,col=int:1,binding=text:i,");
+}
+
+TEST(VagentExecutorTest, AstVocabularyValidationPass) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  // A real program AST plus the canonical kind vocabulary filed on the
+  // program root's +d.ast.kinds rank by ensureR1AstVocabulary — the same
+  // cell structures the ast pass validates against.
+  auto artifacts = compileArtifacts("module demo\n"
+                                    "event Tick\n"
+                                    "predicate weather(s: Str)\n"
+                                    "agent A { on Tick { } }\n");
+  ASSERT_TRUE(artifacts.has_value());
+  auto astRootRes =
+      marshalProgramToR1(h.ctx.arena, h.ctx.core, artifacts->program);
+  ASSERT_TRUE(astRootRes.has_value());
+  const CellRef astRoot = *astRootRes;
+  ensureR1AstVocabulary(h.ctx.arena, h.ctx.core, astRoot);
+
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+
+  // Splice a bogus-kind leaf onto the program's child spine so the
+  // validator must report a MISS, not merely echo known tags.
+  CellRef lastKid = astRoot;
+  bool hasKid     = false;
+  for (auto c = arena.linked(astRoot, dims.grab, DimVector::POS); c;
+       c      = arena.linked(*c, dims.step, DimVector::POS)) {
+    lastKid = *c;
+    hasKid  = true;
+  }
+  const auto bogus = arena.makeCell("zzz.bogus");
+  if (hasKid)
+    zigzag::expectWritten(
+        arena.link(lastKid, dims.step, DimVector::POS, bogus));
+  else
+    zigzag::expectWritten(
+        arena.link(astRoot, dims.grab, DimVector::POS, bogus));
+
+  // The ast pass: iterative DFS over the child spine; for each node,
+  // membership-test its kind tag against the +d.ast.kinds vocabulary
+  // rank (exact text match — every AST node kind is a canonical tag).
+  const auto image =
+      h.lower("module validator\n"
+              "import std:meta\n"
+              "import std:zigzag as zz\n"
+              "event Probe\n"
+              "agent V {\n"
+              "  var out: Str := \"\"\n"
+              "  var bottom: Cell := agent_cell()\n"
+              "  var top: Cell := agent_cell()\n"
+              "  var node: Cell := agent_cell()\n"
+              "  var ac: Opt<Cell> := none\n"
+              "  var ck: Opt<Cell> := none\n"
+              "  var child: Cell := agent_cell()\n"
+              "  var sn: Cell := agent_cell()\n"
+              "  var root: Cell := agent_cell()\n"
+              "  var agentc: Cell := agent_cell()\n"
+              "  var kind: Str := \"\"\n"
+              "  var verdict: Str := \"\"\n"
+              "  var vk: Opt<Cell> := none\n"
+              "  var vc2: Cell := agent_cell()\n"
+              "  var hits: Int := 0\n"
+              "  var inc: Int := 0\n"
+              "  var t2: Str := \"\"\n"
+              "  on Probe {\n"
+              "    agentc := agent_cell()\n"
+              "    root := zz.follow(agentc, \"d.r1ast\")!\n"
+              "    bottom := zz.make_cell(\"BOT\")\n"
+              "    top := bottom\n"
+              "    sn := zz.make_cell(\"stk\")\n"
+              "    zz.set_link(sn, \"d.step\", top)\n"
+              "    zz.set_link(sn, \"d.values\", root)\n"
+              "    top := sn\n"
+              "    while top != bottom do {\n"
+              "      ac := zz.follow(top, \"d.values\")\n"
+              "      node := ac!\n"
+              "      ac := zz.follow(top, \"d.step\")\n"
+              "      top := ac!\n"
+              "      kind := zz.text_of(node)\n"
+              "      hits := 0\n"
+              "      vk := zz.follow(root, \"d.ast.kinds\")\n"
+              "      while vk != none do {\n"
+              "        vc2 := vk!\n"
+              "        t2 := zz.text_of(vc2)\n"
+              "        inc := if t2 == kind then 1 else 0\n"
+              "        hits := hits + inc\n"
+              "        vk := zz.follow(vc2, \"d.ast.kinds\")\n"
+              "      }\n"
+              "      verdict := if hits > 0 then \"ok\" else \"MISS\"\n"
+              "      out := out ++ kind ++ \":\" ++ verdict ++ \",\"\n"
+              "      ck := zz.follow(node, \"d.grab\")\n"
+              "      while ck != none do {\n"
+              "        child := ck!\n"
+              "        sn := zz.make_cell(\"stk\")\n"
+              "        zz.set_link(sn, \"d.step\", top)\n"
+              "        zz.set_link(sn, \"d.values\", child)\n"
+              "        top := sn\n"
+              "        ck := zz.follow(child, \"d.step\")\n"
+              "      }\n"
+              "    }\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+
+  const auto dim = h.ctx.core.findOrMintDimension("d.r1ast");
+  ASSERT_TRUE(h.ctx.core.setLink(image->agentCell, dim, DimVector::POS, astRoot)
+                  .has_value());
+
+  // C++ reference: identical preorder walk, membership = kind tag present
+  // in the filed vocab rank — the same check the .vagent rank walk runs.
+  std::function<std::string(CellRef)> dump = [&](CellRef cell) -> std::string {
+    const std::string kind = arena.textOf(cell);
+    const bool known = std::find(std::begin(kR1AstKinds), std::end(kR1AstKinds),
+                                 kind) != std::end(kR1AstKinds);
+    std::string s    = kind + (known ? ":ok," : ":MISS,");
+    std::vector<CellRef> kids;
+    for (auto c = arena.linked(cell, dims.grab, DimVector::POS); c;
+         c      = arena.linked(*c, dims.step, DimVector::POS))
+      kids.push_back(*c);
+    for (auto it = kids.rbegin(); it != kids.rend(); ++it) s += dump(*it);
+    return s;
+  };
+  const std::string expected = dump(astRoot);
+  EXPECT_NE(expected.find("zzz.bogus:MISS,"), std::string::npos);
+
+  const auto outcome = exec(h.execution("Probe"), h.ctx);
+  ASSERT_TRUE(outcome);
+  EXPECT_EQ(*outcome, "ok");
+
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "out", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.textOf(*val), expected);
 }
 
 TEST(VagentExecutorTest, StdMetaHostVerbsExecuteAndDrainPendingRegisters) {

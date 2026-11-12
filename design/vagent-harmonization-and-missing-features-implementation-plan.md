@@ -1869,6 +1869,24 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   bare `Int` literal). Remaining `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
   lack checker signatures — expose individually once each return type is pinned.
+- **First real `.vagent` pass landed — `AstVocabularyValidationPass`** (this session): a
+  `behavior`-shaped `on Probe` clause walks a C++-marshaled program AST via the cell-chain stack and,
+  for each node, membership-tests its kind tag against the canonical `+d.ast.kinds` rank that
+  `ensureR1AstVocabulary` files (~92 `kR1AstKinds` entries). It emits `kind:ok`/`kind:MISS` and
+  matches a C++ `std::find(kR1AstKinds)` reference byte-for-byte — a spliced `zzz.bogus` leaf is
+  correctly reported `MISS` while every real decl/param/block tag is `ok`. This is the first
+  end-to-end pass migration: read surface + rank-walk + string membership + verdict emission, all
+  in `.vagent`. Two `.vagent` lowering constraints surfaced and are now pinned for pass authors:
+  - **Host-verb calls cannot nest inside compound expressions.** `inc := if zz.text_of(vc2) == kind
+    then 1 else 0` silently produced empty `out` — the `zz.text_of` call as a `==` operand inside an
+    if-condition faults mid-clause, and a faulted clause discards its pending `out` var writes
+    (outcome still reports `"ok"`). Hoisting to `t2 := zz.text_of(vc2)` then `t2 == kind` works.
+    Rule: bind every `zz.*`/host-verb result to a `let`/`var` before using it in `==`, `+`, `++` or
+    an if-condition.
+  - **Compound Bool conditions mixing `Opt` comparisons don't typecheck.** `while vk != none and
+    iters < 40` fails the frontend (`'and'/'or' require Bool operands`, `expected <none>, got Int`);
+    `Opt<Cell> != none` yields a non-`Bool` the `and`/`or` table rejects. Keep loop guards to a
+    single `Opt`/`Cell` comparison and bound iteration with a nested counter check instead.
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
