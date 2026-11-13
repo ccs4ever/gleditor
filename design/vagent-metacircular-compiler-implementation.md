@@ -548,9 +548,14 @@ landed (`7eaf3b18`): an `if`/`match` condition is its own fragment, so `emitGuar
 `emitHead` in a read-only `SpineFrame` (`exportLets=false`) — guards inherit the shared cells for
 reads but bind nothing, keeping branch-local lets private across all five condition sites (`if`
 then/else, match literal positive/negative, wildcard `where`). `MemberDefSpineLetFeedsIfGuard`
-proves `pos > 0` runs while `small > 5` skips. Still open: `meta:` verb args keep
+proves `pos > 0` runs while `small > 5` skips. Non-param `match` subjects over spine lets then
+landed (`a9aa983f`): `literalMatchArms` accepts a let subject that is exported already or pending
+an unguarded flush, provided `assignsName` finds no `:=`/`<-` in any arm — arm bodies run between
+guard evals, so a writable subject could double-fire; params still qualify outright and
+field/`var`/computed subjects stay out. Still open: `meta:` verb args keep
 the `ident` name-channel (a spine-let there resolves by name, not cell — `evalMetaArg` has no frame
-consult), computed args (`v: x + 1`), and non-param-`match` subjects over spine lets.
+consult), computed args (`v: x + 1`), non-identifier match subjects, and variable/composite
+patterns.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
