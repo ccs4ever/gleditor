@@ -1632,6 +1632,44 @@ TEST(VagentExecutorTest, MemberDefMatchOnFieldSubjectFreezesScrutinee) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 5);
 }
 
+TEST(VagentExecutorTest, MemberDefMatchInBranchSkipsScrutineeSideEffect) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Regression: the scrutinee temporary may only fire for a match that
+  // executes unconditionally. `pick()` has a side effect, and the match
+  // sits in an `if` branch that never runs — gating the temp on the
+  // scalar-run accumulator (runGuards, empty here) instead of the
+  // branch context (guards) would have minted an unguarded
+  // `let _match0 := pick()` segment and called pick() anyway. With the
+  // correct gate the match stays scalar under the branch guard, so
+  // calls stays 0.
+  const auto image =
+      h.lower("module demo\nevent Boot\nevent SawTwo\nevent SawOther\n"
+              "agent A {\n"
+              "  var calls: Int := 0\n"
+              "  var gate: Int := 0\n"
+              "  on Boot { go() }\n"
+              "  def pick(): Int {\n"
+              "    calls := calls + 1\n"
+              "    2\n"
+              "  }\n"
+              "  def go() {\n"
+              "    if gate > 0 then {\n"
+              "      match pick() with {\n"
+              "        2 => { emit SawTwo{} }\n"
+              "        _ => { emit SawOther{} }\n"
+              "      }\n"
+              "    }\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "calls"), 0);
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  for (const auto &entry : outbox) EXPECT_NE(entry.payload, "SawTwo");
+}
+
 TEST(VagentExecutorTest, MemberDefMatchDuplicateLiteralFirstMatchWins) {
   ExecutorHarness h;
   VagentExecutor exec;

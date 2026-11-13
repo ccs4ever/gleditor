@@ -1734,8 +1734,14 @@ struct Lowerer {
             matchSubject =
                 stmt.children.empty() ? nullptr : stmt.children.front().get();
             spineMatch = literalMatchArms(stmt, params, run, runGuards.empty());
-            if (!spineMatch && runGuards.empty() && stmt.children.size() >= 2 &&
-                literalPatternsValid(stmt) &&
+            // The scrutinee rides the pending scalar run, so it needs the
+            // match unguarded (guards — emitOne's branch context, not the
+            // scalar-run accumulator) AND the run itself unguarded
+            // (runGuards) for the temp's segment to export it. Gating on
+            // runGuards alone would fire inside a branch-first match and
+            // evaluate an effectful subject unconditionally.
+            if (!spineMatch && guards.empty() && runGuards.empty() &&
+                stmt.children.size() >= 2 && literalPatternsValid(stmt) &&
                 !stmtHasSpineContent(*stmt.children.front())) {
               // The temp must be a snake_case scalar local — `$` names
               // are the expand stage's and fail the let's validName —
