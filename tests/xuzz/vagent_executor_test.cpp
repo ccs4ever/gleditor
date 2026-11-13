@@ -531,6 +531,43 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
   EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: x}"), "5");
 }
 
+TEST(VagentExecutorTest, DISABLED_SpineLetFlowsIntoComputedEmitField) {
+  // KNOWN GAP (reproduced): a bare ident field marshals as the
+  // spine-let's shared cell, but a *computed* field (`v: x + 1`) is a
+  // Binary expr marshalTermExpr refuses — mintHostStep returns the
+  // "does not lower" diagnostic and emitOne's host-verb fallback mints
+  // a no-op Unit stub, so the emit never reaches the outbox
+  // (entries.empty()). The fix lowers each computed field to a subfrag
+  // head the emit evaluates at run time — the member:call arg pattern —
+  // needing a marshalTermExpr computed-expr resolver plus an emit-side
+  // field evaluator. x=5, so v should read 6.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "event Seen { v: Int }\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    emit Seen{v: x + 1}\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena        = h.ctx.arena;
+  const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
+  const auto entries = zigzag::rankAfter(arena, img->agentCell, outbox) |
+                       std::ranges::to<std::vector>();
+  ASSERT_FALSE(entries.empty());
+  const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
+  ASSERT_TRUE(rec);
+  const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(ps && arena.asInt64(*ps));
+  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+  const auto fields =
+      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
+      std::ranges::to<std::vector>();
+  ASSERT_FALSE(fields.empty());
+  EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
+}
+
 TEST(VagentExecutorTest, AskRunsASpineBodiedAnswerAndBindsTheTail) {
   ExecutorHarness h;
   VagentExecutor exec;

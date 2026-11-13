@@ -573,10 +573,13 @@ list-element identifier args now consult `spineBindings` first, so a spine-let m
 shared value cell — `evalMetaArg`'s plain path reads the runtime value exactly as
 `marshalTermExpr`'s `spineIdentResolver` already does for emit field args — instead of falling
 through the `ident` name-channel to the bare name string. `MemberDefSpineLetFeedsMetaVerbArg` proves
-it white-box (`make_cell(x)` on a spine-let 5 mints a cell holding 5, not "x"). Still open: computed
-args (`v: x + 1` — needs a subfrag compiled with the caller's spine bindings plus a runtime reader),
-variable/composite patterns (need pattern bindings in arm scope), spine `while`/`for` back-edges,
-and `member:call`→`runSpine` caller-temp spill.
+it white-box (`make_cell(x)` on a spine-let 5 mints a cell holding 5, not "x"). Spine-bodied
+recursion's let clobber then landed as caller-save (`e90b7271` — `lets` registry + `runSpine`
+snapshot/restore; `MemberDefSpineRecursionLetsArePerActivation` reads `total == 60`). Still open:
+computed args (`v: x + 1` — reproduced as `DISABLED_SpineLetFlowsIntoComputedEmitField`, spec'd
+below), variable/composite patterns (need pattern bindings in arm scope), and spine `while`/`for`
+back-edges. The `member:call`→`runSpine` caller-temp spill closed earlier — composition is safe by
+construction and recursion is covered by the let caller-save.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
@@ -763,6 +766,30 @@ ref-typed lets survive; cells with no rendered value are skipped (an unwritten l
 restore, and a later `let` segment overwrites any callee write anyway). The per-activation frame
 remains the cleaner long-term shape but needs segment reads routed through indirection —
 save/restore works with the baked cell refs as-is.
+
+**Computed emit/term args — reproduced + implementation-ready:** a bare-ident field
+(`emit Seen{v: x}`) marshals as the spine-let's shared cell, but a *computed* field (`v: x + 1`, a
+`Binary`/non-literal expr) makes `marshalTermExpr` return its "does not lower" diagnostic; in
+`emitOne`'s host-verb path that error falls to the stub fallback (`decls.cpp` ~2078), which mints a
+no-op `Unit` head — the emit lowers "successfully" yet never reaches the outbox
+(`DISABLED_SpineLetFlowsIntoComputedEmitField`, `entries.empty()`). Two coordinated pieces, both
+mirroring machinery that already exists. (1) *Lowering* — `marshalTermExpr` (`marshal.hpp:61`) is a
+free function with no `emitHead`/bindings context, so it cannot lower a computed expr itself; give
+it (or a `marshalTerm`-level wrapper the emit path calls) a computed-expr resolver: on the `default`
+arm, hand the expr to a callback the `Lowerer` supplies that runs
+`emitHead(decl, expr, params+spineBindings-aware bindings, …)` and wraps the result head as a
+`subfrag`-marked scalar cell — exactly `mintMemberCallStep`'s arg loop (`decls.cpp:1586-1600`).
+Spine-lets resolve because `emitHead`'s bindings include `spineBindings`, baking each let's shared
+cell ref into the fragment so `runFragment` reads the live value. (2) *Runtime* — the emit host step
+stages `payload` wholesale (`executor.cpp:1450`); before `stageOutbox`, walk the payload's `+d.step`
+field children, and for each `kind=="subfrag"` cell run `meta.runFragment(head, spineArgs…)` (the
+`evalMemberArg` pattern at `executor.cpp:1340`) and write the produced `CellValue` into the field
+cell via `core.writeValue` — eager evaluation is correct because the emit runs while the lets hold
+their values, and it keeps the payload a plain marshaled term for downstream consumers. Edge cases:
+nested computed fields recurse through `marshalTermExpr`'s Record/Term arm so the resolver must be
+threaded, not just top-level; fields already literal/ident/term keep today's path untouched; a
+subfrag that refuses faults the emit the way a refusing member:call arg does. The same resolver
+generalizes to `goal`/`achieve` term args and `tell`/`untell` payloads — emit is the first consumer.
 
 **Nested/conditional spine calls — verified gap (this session):** `spineCallOf`/`valueSpineCallOf`
 match only *bare top-level* `Call`/`:=` statements (`decls.cpp:1221`,`:1239`). A spine-bodied callee
