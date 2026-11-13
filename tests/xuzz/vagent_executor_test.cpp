@@ -2957,6 +2957,37 @@ TEST(VagentExecutorTest, BelieveNestedComputedTermArgHoists) {
   EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
 }
 
+TEST(VagentExecutorTest, ReviseComputedTermArgHoists) {
+  // §5.2: revise shares believe's ground-term tail — `revise seen(x +
+  // 1)` clears the seen bank then asserts the computed fact, so x=5
+  // leaves exactly seen(6) and the earlier seen(1) is gone.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "predicate seen(v: Int)\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    believe seen(1)\n"
+                           "    revise seen(x + 1)\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena = h.ctx.arena;
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), img->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto facts = meta.beliefsOf("seen");
+  ASSERT_EQ(facts.size(), 1u);
+  const auto grab =
+      arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
+  ASSERT_TRUE(grab.has_value());
+  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
+                    std::ranges::to<std::vector>();
+  ASSERT_EQ(args.size(), 1u);
+  EXPECT_EQ(arena.asInt64(args[0]).value_or(-1), 6);
+}
+
 TEST(VagentExecutorTest, ToldFactAssertsInTheReceiversOwnTurn) {
   ExecutorHarness h;
   VagentExecutor exec;

@@ -799,26 +799,31 @@ lets, every computed field must be `spineFrameResolvable` (all idents in `params
 (`GuardedComputedEmitBranchPrivateLetStaysStubbed`). Verified: `GuardedComputedEmitFieldHoists`
 (`if x > 0 then emit Seen{v: x + 1}` → 6).
 
-**Extended to `tell`/`believe` (landed).** The hoist now generalizes past emit: `emitOne`'s
+**Extended to `tell`/`believe`/`revise` (landed).** The hoist now generalizes past emit: `emitOne`'s
 host-verb branch collects the `marshalTerm`-bound arg slots per verb — emit walks its event `Record`
 operand's field values (the operand node is the event name and must survive), `tell` walks
-`children[1]` (its payload; `children[0]` is the peer name), and `believe` walks `children[0]` —
-then freezes every non-marshalable leaf, recursing `Record`/`Term` the way `marshalTermExpr` does,
-into `_emit<N>` temps under the same top-level/guarded rules. `tell`/`believe` also needed
-`spineIdentResolver()` at their `marshalTerm` sites (`decls.cpp:872`, `:1205`) — scoped to those
-kinds so `untell`'s retraction patterns and `forget`'s `?x` captures keep literal names. Verified:
-`TellComputedTermArgHoists`, `GuardedTellComputedTermArgHoists`, `BelieveComputedTermArgHoists`,
-`BelieveNestedComputedTermArgHoists` — `reading("left", x + 1)` marshals `("left", 6)` through both
-the outbox and the belief bank, and `seen(Point{x: x + 1})` freezes the leaf one `Record` level down
-(the flat `+d.step` splice reads `[Point, 6]`). This is the *reachable* nested case the emit
-recursion anticipated: term args accept `Record`/`Term` shapes.
+`children[1]` (its payload; `children[0]` is the peer name), and `believe`/`revise` walk
+`children[0]` — then freezes every non-marshalable leaf, recursing `Record`/`Term` the way
+`marshalTermExpr` does, into `_emit<N>` temps under the same top-level/guarded rules.
+`tell`/`believe`/`revise` also needed `spineIdentResolver()` at their `marshalTerm` sites
+(`decls.cpp:872`, `:1205`) — scoped to those kinds so `untell`'s retraction patterns and `forget`'s
+`?x` captures keep literal names. Verified: `TellComputedTermArgHoists`,
+`GuardedTellComputedTermArgHoists`, `BelieveComputedTermArgHoists`,
+`BelieveNestedComputedTermArgHoists`, `ReviseComputedTermArgHoists` — `reading("left", x + 1)`
+marshals `("left", 6)` through both the outbox and the belief bank, `seen(Point{x: x + 1})` freezes
+the leaf one `Record` level down (the flat `+d.step` splice reads `[Point, 6]`), and a `revise`
+carrying `x + 1` clears the predicate's bank then asserts the computed fact. This is the *reachable*
+nested case the emit recursion anticipated: term args accept `Record`/`Term` shapes. `revise` is
+ground-term like `believe` (the checker's `term(…, kind == Forget)` pattern flag is `false` for it),
+so it shares the same tail and needed no pattern exclusion.
 
 **Residuals:** the leaf-walk is defensive for emit (scalar field values can't hold `Record`/ `Term`)
-but live for `tell`/`believe`. Remaining verbs' computed/nested term args — `ask`'s call args
-(`decls.cpp:905`), `achieve`'s goal term, `goal`/`revise`/`adopt`/`forget` and the rest of the
-generic tail — still carry no hoist; `forget`/`await`/`untell` additionally need pattern-aware
-handling (`LogicVariable` captures must not become `let` RHS). Each is the same pattern at a new
-arg-root site.
+but live for `tell`/`believe`/`revise`. Remaining verbs' computed/nested term args — `ask`'s call
+args (`decls.cpp:905`), `achieve`'s/`adopt`'s goal call (`marshalArg` refuses identifiers outright),
+`await`'s term (`decls.cpp:1101`), `install`/`mount`'s `marshalCallPayload`, and `forget`'s generic
+tail — still carry no hoist; `forget`/`await`/`untell` additionally need pattern-aware handling
+(`LogicVariable` captures must not become `let` RHS). Each is the same pattern at a new arg-root
+site.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the

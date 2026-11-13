@@ -1197,12 +1197,15 @@ struct Lowerer {
       return step;
     }
 
-    // believe's ground term resolves spine-frame idents (incl. `_emit<N>`
-    // temps the hoist minted); the pattern-carrying verbs sharing this
-    // tail — forget's `?x`, adopt's goal name — keep literal names.
-    const auto resolve = expr.kind == ExprKind::Believe ? spineIdentResolver()
-                                                        : TermIdentResolver{};
-    auto term          = marshalTerm(*expr.children.front(), resolve);
+    // believe/revise ground terms resolve spine-frame idents (incl.
+    // `_emit<N>` temps the hoist minted); the pattern-carrying verbs
+    // sharing this tail — forget's `?x`, adopt's goal name — keep
+    // literal names.
+    const auto resolve =
+        expr.kind == ExprKind::Believe || expr.kind == ExprKind::Revise
+            ? spineIdentResolver()
+            : TermIdentResolver{};
+    auto term = marshalTerm(*expr.children.front(), resolve);
     if (!term) return term;
     if (const auto rec = varsRecord(arena, core, step, "term", true))
       zigzag::expectWritten(
@@ -2099,7 +2102,7 @@ struct Lowerer {
             };
             const auto hoistsTerms = [](ExprKind k) {
               return k == ExprKind::Emit || k == ExprKind::Tell ||
-                     k == ExprKind::Believe;
+                     k == ExprKind::Believe || k == ExprKind::Revise;
             };
             if (hoistsTerms(verbStmt->kind) && !verbStmt->children.empty()) {
               emitRewrite = cloneExpr(*verbStmt);
@@ -2123,6 +2126,7 @@ struct Lowerer {
                 addRoot(1);
                 break;
               case ExprKind::Believe:
+              case ExprKind::Revise:
                 addRoot(0);
                 break;
               default:
