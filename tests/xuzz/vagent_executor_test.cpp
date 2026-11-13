@@ -1296,15 +1296,15 @@ TEST(VagentExecutorTest, MemberDefSpineRecursionParamsArePerActivation) {
   EXPECT_EQ(h.varInt(image->agentCell, "sumn"), 6);
 }
 
-// KNOWN GAP (§5.2): a spine-let is a compile-time-unvalued cell shared
-// through the one spineBindings map, so a recursive spine def's lets
-// clobber across activations — every level reads the deepest write.
-// go(n) binds x := n*10 then accumulates it; per-activation lets would
-// sum 30+20+10+0 = 60, but the shared cell collapses each read to the
-// last write (x=0) → total = 0. The fix is a per-activation let frame
-// (or caller-save of let cells around member:call); params already
-// work because args bind per call. Disabled until that lands.
-TEST(VagentExecutorTest, DISABLED_MemberDefSpineRecursionLetsArePerActivation) {
+// §5.2 caller-save: a recursive spine def shares one spineBindings map,
+// so its let cells would clobber across activations — every level would
+// read the deepest write. emitSpine publishes the clause's exported
+// lets as a `lets` chain and runSpine snapshots/restores them around
+// each member:call, giving per-activation values without minting fresh
+// cells. go(n) binds x := n*10 then accumulates it; the save/restore
+// sums 30+20+10+0 = 60. Params already worked because args bind per
+// call; agent vars are shared state by design.
+TEST(VagentExecutorTest, MemberDefSpineRecursionLetsArePerActivation) {
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\nevent Boot\nevent Tick\n"

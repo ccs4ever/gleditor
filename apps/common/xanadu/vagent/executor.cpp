@@ -2210,6 +2210,19 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                  std::optional<SpineTail> *tailOut) -> bool {
     std::optional<CellValue> tail;
     CellRef tailHead = noCell;
+    // §5.2 caller-save: emitSpine publishes the clause's exported
+    // spine-let cells as Int64 refs in a +d.values chain under `lets`.
+    // A member:call re-enters runSpine on those same shared cells, so
+    // without a save each recursive activation would read the deepest
+    // write — snapshot them around the call and restore on return.
+    std::vector<CellRef> letCells;
+    if (const auto lrec = varsRecord(arena, core, clause, "lets", false))
+      if (const auto lchain =
+              arena.linked(*lrec, core.dims().values, DimVector::POS))
+        for (const CellRef lv :
+             zigzag::rankAfter(arena, *lchain, core.dims().step))
+          if (const auto idx = arena.asInt64(lv))
+            letCells.push_back(static_cast<CellRef>(*idx));
     for (const CellRef member :
          zigzag::rankAfter(arena, clause, core.dims().step)) {
       // §5.2 conditional steps: a member lowered under `if cond then`
@@ -2243,8 +2256,22 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (skip) continue;
         }
       }
-      if (arena.linked(member, dims.verb, DimVector::POS).has_value()) {
-        if (!runHostStep(member, noCell, args)) return false;
+      if (const auto verbLink =
+              arena.linked(member, dims.verb, DimVector::POS)) {
+        // member:call is the only host step that re-enters runSpine, so
+        // it is the only one that can clobber this activation's let
+        // cells — save/restore them around the nested call. emit and
+        // the meta verbs never re-enter runSpine and need no save.
+        const bool memberCall = arena.textOf(*verbLink) == "member:call";
+        std::vector<std::pair<CellRef, CellValue>> saved;
+        if (memberCall)
+          for (const CellRef lc : letCells)
+            if (const auto v = core.render(lc)) saved.emplace_back(lc, *v);
+        const bool ok = runHostStep(member, noCell, args);
+        if (memberCall)
+          for (const auto &[lc, v] : saved)
+            core.writeValue(lc, 0, std::nullopt, v);
+        if (!ok) return false;
       } else {
         const auto outcome =
             meta.runFragment(member, args, exec.cursor, maxCycles);

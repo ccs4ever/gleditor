@@ -2103,6 +2103,34 @@ struct Lowerer {
     // a real tail. Clauses and Unit defs declare no result and keep
     // the Unit shape they always had.
     flushRun(decl.result.value_or(Type{"()"}));
+
+    // §5.2 caller-save registry: a recursive spine def shares this one
+    // spineBindings map across activations, so its let cells would
+    // clobber — publish each exported spine-let cell so runSpine can
+    // snapshot/restore them around a member:call. Cells ride as Int64
+    // refs in a +d.values chain on the clause, the guard-head
+    // convention, under a field name +d.step never ranks.
+    if (!spineBindings.empty()) {
+      if (const auto rec = varsRecord(arena, core, clause, "lets", true)) {
+        CellRef chain = noCell;
+        if (const auto linked =
+                arena.linked(*rec, dims().values, DimVector::POS))
+          chain = *linked;
+        if (chain == noCell) {
+          chain = arena.makeCell();
+          zigzag::expectWritten(
+              arena.link(*rec, dims().values, DimVector::POS, chain));
+        }
+        for (const auto &[name, binding] : spineBindings) {
+          if (!binding.spineLocal) continue;
+          const auto cv =
+              arena.makeScalarCell(static_cast<std::int64_t>(binding.cell));
+          zigzag::expectWritten(
+              arena.link(zigzag::rankTail(arena, chain, dims().step),
+                         dims().step, DimVector::POS, cv));
+        }
+      }
+    }
   }
 
   // Rewrites one plan arm into a plain guard/body pair on @p out. The

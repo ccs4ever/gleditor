@@ -568,15 +568,15 @@ yet force-exports the temp (`flushRun`'s new `forceExportLets`, decoupling expor
 `guards.empty()`) so the arm heads resolve it — safe because `_match<N>` is unique and only that
 match's equally-guarded heads read it. `spineFrameResolvable` gates the branch path so a subject
 naming a branch-local or pending-run let (invisible to the dedicated segment) stays scalar where
-those lets are in scope. `meta:` verb args then landed (`f20b3e83`): `mintHostStep`'s
-positional and list-element identifier args now consult `spineBindings` first, so a spine-let
-marshals as its shared value cell — `evalMetaArg`'s plain path reads the runtime value exactly as
+those lets are in scope. `meta:` verb args then landed (`f20b3e83`): `mintHostStep`'s positional and
+list-element identifier args now consult `spineBindings` first, so a spine-let marshals as its
+shared value cell — `evalMetaArg`'s plain path reads the runtime value exactly as
 `marshalTermExpr`'s `spineIdentResolver` already does for emit field args — instead of falling
-through the `ident` name-channel to the bare name string. `MemberDefSpineLetFeedsMetaVerbArg`
-proves it white-box (`make_cell(x)` on a spine-let 5 mints a cell holding 5, not "x"). Still open:
-computed args (`v: x + 1` — needs a subfrag compiled with the caller's spine bindings plus a
-runtime reader), variable/composite patterns (need pattern bindings in arm scope), spine
-`while`/`for` back-edges, and `member:call`→`runSpine` caller-temp spill.
+through the `ident` name-channel to the bare name string. `MemberDefSpineLetFeedsMetaVerbArg` proves
+it white-box (`make_cell(x)` on a spine-let 5 mints a cell holding 5, not "x"). Still open: computed
+args (`v: x + 1` — needs a subfrag compiled with the caller's spine bindings plus a runtime reader),
+variable/composite patterns (need pattern bindings in arm scope), spine `while`/`for` back-edges,
+and `member:call`→`runSpine` caller-temp spill.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
@@ -728,39 +728,40 @@ minted so far, not a liveness-minimal subset — a liveness pass or per-callsite
 is the optimization), spill `#BIND`/`#RESOLVE` traffic grows with temps×callsites, a spilled
 ref-holding local loses its relocation mark through `#BIND` (transient reads fine; a later durable
 store re-marks via `storeVarRef`). Statement-position *spine* member calls (`member:call` →
-`runSpine`) are a separate executor path this does not spill, but the gap is narrower than feared:
-a `member:call` host step runs *between* `+d.step` segments, so no scalar name-channel temp is ever
+`runSpine`) are a separate executor path this does not spill, but the gap is narrower than feared: a
+`member:call` host step runs *between* `+d.step` segments, so no scalar name-channel temp is ever
 live across it, and a caller's exported spine-let lives in a per-binding arena cell the callee
 cannot reach — `MemberDefSpineLetSurvivesSpineCall` proves `outer`'s `x` survives `inner`'s whole
 spine (`hits` reads 31). Spine-bodied recursion through an `if` guard already runs —
-`MemberDefSpineRecursionThroughIfGuard` recurses `countdown` and `MemberDefSpineRecursionParams-
-ArePerActivation` shows params bind per call (`sumn` sums to 6). What remains genuinely open is
-*spine-let* scope under recursion: a `let` is a compile-time-unvalued cell shared through the one
-`spineBindings` map, so every activation reads the deepest write — reproduced as
-`DISABLED_MemberDefSpineRecursionLetsArePerActivation` (`total` collapses to 0, not 60). The fix is
-a per-activation let frame, or caller-save of the clause's let cells around `member:call`; agent
-vars and params need none (vars are shared state by design, params bind per call). Scalar/expression-
-position recursion (the `RunCall`+spill path, including `let`-bound locals per
-`MemberDefLetLocalSurvivesScalarRecursion`) is the covered case today.
+`MemberDefSpineRecursionThroughIfGuard` recurses `countdown` and
+`MemberDefSpineRecursionParams- ArePerActivation` shows params bind per call (`sumn` sums to 6).
+What remains genuinely open is *spine-let* scope under recursion: a `let` is a compile-time-unvalued
+cell shared through the one `spineBindings` map, so every activation reads the deepest write —
+reproduced as `DISABLED_MemberDefSpineRecursionLetsArePerActivation` (`total` collapsed to 0, not
+60). **Fixed by caller-save** (below): `MemberDefSpineRecursionLetsArePerActivation` now passes with
+`total == 60`. Agent vars and params needed none (vars are shared state by design, params bind per
+call). Scalar/ expression-position recursion (the `RunCall`+spill path, including `let`-bound locals
+per `MemberDefLetLocalSurvivesScalarRecursion`) was already the covered case.
 
-**Spine-let caller-save — implementation-ready (scoped this session):** the cheaper of the two
-fixes is save/restore of the clause's let cells around each `member:call`, mirroring the `RunCall`
-spill. Two coordinated pieces. (1) *Registry* — `emitSpine` already accumulates every exported
-`let` into `spineBindings` (`CompilerBinding{cell,type,stateSide=false,spineLocal=true}`); after the
-statement loop, walk it and write each `spineLocal` cell's arena index as an `Int64` into a `lets`
-varsRecord on the clause — a `+d.values` chain exactly like the `guard` record's head list, so
-`runSpine` enumerates it with the same `varsRecord`/`rankAfter` walk. Cells-as-`Int64` matches the
-guard-head encoding (`arena.asInt64(gv)` → `CellRef`). (2) *Save/restore* — in `runSpine`'s member
-loop (`executor.cpp:~2246`), the `member:call` arm is the only dispatch that re-enters `runSpine`;
-other host steps and scalar segments never touch spine-let cells. Read the clause's `lets` chain
-once per `runSpine`, and around `runHostStep(member,…)` snapshot each cell via `core.render(cell)`
-(`optional<CellValue>`) and restore via `core.writeValue(cell, 0, std::nullopt, value)` — symmetric
-with how segments write lets. LIFO nesting makes self- and mutually-recursive calls correct: each
-frame protects its own level's cells. Edge cases: snapshot *all* exported lets conservatively (the
-spill's whole-working-set precedent — liveness is the optimization, not the fix); a `CellValue`
-that is itself a cell ref restores by identity, so ref-typed lets survive; non-`member:call` host
-steps (`emit`, meta verbs) need no snapshot since they can't re-enter `runSpine`. The per-activation
-frame remains the cleaner long-term shape but needs segment reads routed through indirection —
+**Spine-let caller-save — LANDED:** the cheaper of the two fixes, save/restore of the clause's let
+cells around each `member:call`, mirroring the `RunCall` spill. Two coordinated pieces, both in. (1)
+*Registry* — `emitSpine` (`decls.cpp`) already accumulates every exported `let` into `spineBindings`
+(`CompilerBinding{cell,type,stateSide=false,spineLocal=true}`); after the statement loop it walks
+the map and writes each `spineLocal` cell's arena index as an `Int64` into a `lets` varsRecord on
+the clause — a `+d.values`/`+d.step` chain exactly like the `guard` record's head list, under a
+field name `+d.step` never ranks, so `runSpine` enumerates it with the same `varsRecord`/`rankAfter`
+walk and cells-as-`Int64` matches the guard-head encoding (`arena.asInt64(gv)` → `CellRef`). (2)
+*Save/restore* — `runSpine` (`executor.cpp`) reads the clause's `lets` chain once per activation
+into a `CellRef` vector; in the member loop the `member:call` host step is the only dispatch that
+re-enters `runSpine` (emit and the meta verbs never do), so it alone snapshots each let cell via
+`core.render(cell)` (`optional<CellValue>`) before `runHostStep` and restores via
+`core.writeValue(cell, 0, std::nullopt, value)` after. LIFO nesting makes self- and
+mutually-recursive calls correct: each frame protects its own level's cells on the C++ stack. All
+exported lets are snapshotted conservatively (the spill's whole-working-set precedent — liveness is
+the optimization, not the fix); a `CellValue` that is itself a cell ref restores by identity, so
+ref-typed lets survive; cells with no rendered value are skipped (an unwritten let has nothing to
+restore, and a later `let` segment overwrites any callee write anyway). The per-activation frame
+remains the cleaner long-term shape but needs segment reads routed through indirection —
 save/restore works with the baked cell refs as-is.
 
 **Nested/conditional spine calls — verified gap (this session):** `spineCallOf`/`valueSpineCallOf`
@@ -1264,11 +1265,11 @@ ______________________________________________________________________
 lowers every `stdlib/*.vagent` through `h.lower` — the cognitive suite only parses them to R1.
 Eleven of thirteen produce a spawnable image today (`ast`, `lexer`, `parser`, `expand`, `resolve`,
 `checker`, `emitter`, `decls`, `mind`, `arbitration`, `compiler`). Two are pinned to Stage 2-4, not
-bugs: `fragment` calls host-service verbs (`build_fragment`, `validate`, `register`,
-`registration`) that exist nowhere yet — the same clause-body-only trap noted above — and
-`coordinator` declares two `agent`s against the one-agent-per-program image model
-(`LoweredImage::agentCell` is a single cell). The test asserts the failure set stays exactly
-`{coordinator, fragment}` so Stage 2-4 landing flips it deliberately.
+bugs: `fragment` calls host-service verbs (`build_fragment`, `validate`, `register`, `registration`)
+that exist nowhere yet — the same clause-body-only trap noted above — and `coordinator` declares two
+`agent`s against the one-agent-per-program image model (`LoweredImage::agentCell` is a single cell).
+The test asserts the failure set stays exactly `{coordinator, fragment}` so Stage 2-4 landing flips
+it deliberately.
 
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
