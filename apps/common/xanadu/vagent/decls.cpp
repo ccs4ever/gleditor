@@ -88,6 +88,9 @@ struct Lowerer {
   // unstable-subject match path mints — keeps two matches in one body
   // distinct; the collision loop still verifies against live bindings.
   std::size_t matchSeq{0};
+  // Counter for the computed-field temporaries (`_emit<N>`) the
+  // emit-field hoist mints — same discipline as `_match<N>`.
+  std::size_t emitSeq{0};
   FragmentContext context;
   // §5.5's deferred-eval sink — `static` operands (and `var`
   // initializers that are `static`) record here and evaluate once
@@ -2053,6 +2056,81 @@ struct Lowerer {
                                                   : stmt.text;
           }
           if (verbStmt) {
+            // §5.2 computed emit fields: a Record operand's direct field
+            // child marshalTermExpr can't lower (anything but a literal,
+            // ident, or record/term) freezes into `let _emit<N>` on the
+            // scalar run — the match-scrutinee pattern — so the field
+            // marshals as that let's ident→cell once flushRun exports
+            // it. Top-level only: a guarded emit's temp would need
+            // match's dedicated force-export segment, left as residual.
+            ExprPtr emitRewrite;
+            std::deque<Expr> emitTemps;
+            if (guards.empty() && runGuards.empty() &&
+                verbStmt->kind == ExprKind::Emit &&
+                !verbStmt->children.empty()) {
+              const Expr &operand    = *verbStmt->children.front();
+              const auto marshalable = [](ExprKind k) {
+                switch (k) {
+                case ExprKind::Identifier:
+                case ExprKind::Record:
+                case ExprKind::Term:
+                case ExprKind::String:
+                case ExprKind::Integer:
+                case ExprKind::Float:
+                case ExprKind::Boolean:
+                  return true;
+                default:
+                  return false;
+                }
+              };
+              bool anyComputed = false;
+              for (const auto &child : operand.children)
+                if (!marshalable(child->kind)) {
+                  anyComputed = true;
+                  break;
+                }
+              if (operand.kind == ExprKind::Record &&
+                  !operand.children.empty() && anyComputed) {
+                emitRewrite = cloneExpr(*verbStmt);
+                Expr &rec   = *emitRewrite->children.front();
+                for (std::size_t i = 0; i < operand.children.size(); ++i) {
+                  const Expr &field = *operand.children[i];
+                  if (marshalable(field.kind)) continue;
+                  std::string tmp;
+                  for (;;) {
+                    tmp = std::format("_emit{}", emitSeq++);
+                    bool clash =
+                        spineBindings.contains(tmp) || fields.contains(tmp);
+                    if (!clash)
+                      for (const Parameter &p : params)
+                        if (p.name == tmp) {
+                          clash = true;
+                          break;
+                        }
+                    if (!clash)
+                      for (const Expr *s : run)
+                        if (s->kind == ExprKind::Let && s->text == tmp) {
+                          clash = true;
+                          break;
+                        }
+                    if (!clash) break;
+                  }
+                  Expr let;
+                  let.kind = ExprKind::Let;
+                  let.text = tmp;
+                  let.loc  = field.loc;
+                  let.children.push_back(cloneExpr(field));
+                  emitTemps.push_back(std::move(let));
+                  run.push_back(&emitTemps.back());
+                  auto ident      = std::make_unique<Expr>();
+                  ident->kind     = ExprKind::Identifier;
+                  ident->text     = tmp;
+                  ident->loc      = field.loc;
+                  rec.children[i] = std::move(ident);
+                }
+                verbStmt = emitRewrite.get();
+              }
+            }
             flushRun(Type{"()"});
             auto step = mintHostStep(*verbStmt, decl, params, clauseName);
             if (step && !bound.empty()) {

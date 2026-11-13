@@ -531,16 +531,12 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
   EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: x}"), "5");
 }
 
-TEST(VagentExecutorTest, DISABLED_SpineLetFlowsIntoComputedEmitField) {
-  // KNOWN GAP (reproduced): a bare ident field marshals as the
-  // spine-let's shared cell, but a *computed* field (`v: x + 1`) is a
-  // Binary expr marshalTermExpr refuses — mintHostStep returns the
-  // "does not lower" diagnostic and emitOne's host-verb fallback mints
-  // a no-op Unit stub, so the emit never reaches the outbox
-  // (entries.empty()). The fix lowers each computed field to a subfrag
-  // head the emit evaluates at run time — the member:call arg pattern —
-  // needing a marshalTermExpr computed-expr resolver plus an emit-side
-  // field evaluator. x=5, so v should read 6.
+TEST(VagentExecutorTest, SpineLetFlowsIntoComputedEmitField) {
+  // §5.2: a *computed* field (`v: x + 1`) can't marshal directly —
+  // marshalTermExpr refuses the Binary — so emitSpine freezes it into a
+  // synthetic `let _emit<N>` on the scalar run (the match-scrutinee
+  // pattern) and rewrites the field to that let's ident. flushRun
+  // exports the temp's cell and the field binds it, so v reads 6.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto img = h.lower("module demo\nevent Tick\n"
@@ -566,6 +562,40 @@ TEST(VagentExecutorTest, DISABLED_SpineLetFlowsIntoComputedEmitField) {
       std::ranges::to<std::vector>();
   ASSERT_FALSE(fields.empty());
   EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
+}
+
+TEST(VagentExecutorTest, ComputedEmitFieldsHoistIndependently) {
+  // §5.2: each computed field freezes into its own `_emit<N>` temp, so
+  // a record mixing literals and several computed fields marshals all
+  // of them — x=5, y=2 gives v=x+1=6, w=x*y=10, s="hi" passthrough.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "event Seen { v: Int, w: Int, s: Str }\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    let y := 2\n"
+                           "    emit Seen{v: x + 1, w: x * y, s: \"hi\"}\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena        = h.ctx.arena;
+  const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
+  const auto entries = zigzag::rankAfter(arena, img->agentCell, outbox) |
+                       std::ranges::to<std::vector>();
+  ASSERT_EQ(entries.size(), 1u);
+  const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
+  ASSERT_TRUE(rec);
+  const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(ps && arena.asInt64(*ps));
+  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+  const auto fields =
+      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
+      std::ranges::to<std::vector>();
+  ASSERT_EQ(fields.size(), 3u);
+  EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
+  EXPECT_EQ(arena.asInt64(fields[1]).value_or(-1), 10);
+  EXPECT_EQ(arena.textOf(fields[2]), "hi");
 }
 
 TEST(VagentExecutorTest, AskRunsASpineBodiedAnswerAndBindsTheTail) {

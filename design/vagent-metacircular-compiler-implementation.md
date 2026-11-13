@@ -767,32 +767,34 @@ restore, and a later `let` segment overwrites any callee write anyway). The per-
 remains the cleaner long-term shape but needs segment reads routed through indirection —
 save/restore works with the baked cell refs as-is.
 
-**Computed emit/term args — reproduced + implementation-ready:** a bare-ident field
-(`emit Seen{v: x}`) marshals as the spine-let's shared cell, but a *computed* field (`v: x + 1`, a
-`Binary`/non-literal expr) makes `marshalTermExpr` return its "does not lower" diagnostic; in
-`emitOne`'s host-verb path that error falls to the stub fallback (`decls.cpp` ~2078), which mints a
-no-op `Unit` head — the emit lowers "successfully" yet never reaches the outbox
-(`DISABLED_SpineLetFlowsIntoComputedEmitField`, `entries.empty()`).
+**Computed emit/term args — top-level slice LANDED:** a bare-ident field (`emit Seen{v: x}`)
+marshals as the spine-let's shared cell, but a *computed* field (`v: x + 1`, a `Binary`/non-literal
+expr) made `marshalTermExpr` return its "does not lower" diagnostic; in `emitOne`'s host-verb path
+that error fell to the stub fallback (`decls.cpp` ~2078), which minted a no-op `Unit` head — the
+emit lowered "successfully" yet never reached the outbox (`entries.empty()`).
 
-**Preferred fix — hoist to a spine-let temp (lowering-only, no executor change).** The match
-scrutinee already proves the pattern (`decls.cpp:1810-1885`): an unstable expr freezes into
-`let _match<N> := <expr>` pushed onto the scalar `run`, force-exported, then referenced by ident. Do
-the same per computed emit field: in `emitOne`'s host-verb branch, when
-`verbStmt->kind == ExprKind::Emit` and its `children.front()` operand is a `Record` with field
-children, scan each direct field child — a kind outside
-`{Identifier, Record, Term, String, Integer, Float, Boolean}` is computed (what `marshalTermExpr`
-would refuse). For each, mint a unique `_emit<N>` temp (same clash check as `_match<N>`:
-`spineBindings`/`fields`/`params`/pending `run` lets), build a `Let` expr binding it to a
-`cloneExpr` of the field, push it onto `run`, and rewrite the field child to an
-`Identifier(_emit<N>)`. Then the existing `flushRun`+`mintHostStep` runs unchanged — the scalar
-segment computes `x + 1` reading spine-let `x`, exports `_emit<N>` to `spineBindings`, and
-`marshalTermExpr`'s `spineIdentResolver` resolves the field ident to that cell, so `v` binds 6.
-Top-level (unguarded) emits are the clean slice: `run`'s unguarded `flushRun` exports the temp ahead
-of `mintHostStep`. Guarded emits (`if`/`match` branches) need match's dedicated-segment +
-`forceExportLets` path *and* a `spineFrameResolvable` gate — a computed field referencing a
-branch-private let can't be seen by the dedicated segment, so those stay stubbed as a documented
-residual. Nested computed fields (a `Record`/`Term` child containing `x + 1` deeper) likewise stay
-stubbed — slice 1 covers only direct field children.
+**Fix that landed — hoist to a spine-let temp (lowering-only, no executor change).** The match
+scrutinee already proved the pattern (`decls.cpp` ~1810): an unstable expr freezes into
+`let _match<N> := <expr>` pushed onto the scalar `run`, force-exported, then referenced by ident.
+`emitOne`'s host-verb branch now does the same per computed emit field: when
+`verbStmt->kind == ExprKind::Emit`, top-level (`guards`/`runGuards` empty), and its
+`children.front()` operand is a `Record` with field children, each direct field child whose kind is
+outside `{Identifier, Record, Term, String, Integer, Float, Boolean}` (what `marshalTermExpr`
+accepts) is computed. For each, a unique `_emit<N>` temp is minted (same clash check as `_match<N>`:
+`spineBindings`/`fields`/`params`/pending `run` lets, counter `emitSeq`), a `Let` expr binds it to a
+`cloneExpr` of the field, it's pushed onto `run`, and the field child is rewritten to an
+`Identifier(_emit<N>)` on a `cloneExpr`'d emit (`emitRewrite`). The existing
+`flushRun`+`mintHostStep` then runs unchanged — the scalar segment computes `x + 1` reading
+spine-let `x`, exports `_emit<N>` to `spineBindings`, and `marshalTermExpr`'s `spineIdentResolver`
+resolves the field ident to that cell. Verified: `SpineLetFlowsIntoComputedEmitField` (`v: x + 1` →
+6\) and `ComputedEmitFieldsHoistIndependently` (mixed literal + two computed fields → 6/10/"hi").
+
+**Residuals:** guarded emits (`if`/`match` branches) still stub — their temp would need match's
+dedicated-segment + `forceExportLets` path *and* a `spineFrameResolvable` gate, since a computed
+field referencing a branch-private let can't be seen by the dedicated segment. Nested computed
+fields (a `Record`/`Term` child containing `x + 1` deeper) likewise stay stubbed — only *direct*
+field children hoist. Other host verbs' computed args (`goal`/`achieve`/`tell` term args) are the
+same pattern but unimplemented — emit is the first consumer.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the
