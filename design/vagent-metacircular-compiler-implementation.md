@@ -732,12 +732,16 @@ store re-marks via `storeVarRef`). Statement-position *spine* member calls (`mem
 a `member:call` host step runs *between* `+d.step` segments, so no scalar name-channel temp is ever
 live across it, and a caller's exported spine-let lives in a per-binding arena cell the callee
 cannot reach — `MemberDefSpineLetSurvivesSpineCall` proves `outer`'s `x` survives `inner`'s whole
-spine (`hits` reads 31). What remains genuinely open is *spine-bodied recursion*: a self-calling
-spine def shares one `CompilerBindings` map across activations, so its spine-let cells would clobber
-unless `runSpine`/`member:call` mints per-activation bindings — and that case is still inexpressible
-because conditional spine calls are the gap below. Scalar/expression-position recursion (the
-`RunCall`+spill path, including `let`-bound locals per `MemberDefLetLocalSurvivesScalarRecursion`)
-is the covered case today.
+spine (`hits` reads 31). Spine-bodied recursion through an `if` guard already runs —
+`MemberDefSpineRecursionThroughIfGuard` recurses `countdown` and `MemberDefSpineRecursionParams-
+ArePerActivation` shows params bind per call (`sumn` sums to 6). What remains genuinely open is
+*spine-let* scope under recursion: a `let` is a compile-time-unvalued cell shared through the one
+`spineBindings` map, so every activation reads the deepest write — reproduced as
+`DISABLED_MemberDefSpineRecursionLetsArePerActivation` (`total` collapses to 0, not 60). The fix is
+a per-activation let frame, or caller-save of the clause's let cells around `member:call`; agent
+vars and params need none (vars are shared state by design, params bind per call). Scalar/expression-
+position recursion (the `RunCall`+spill path, including `let`-bound locals per
+`MemberDefLetLocalSurvivesScalarRecursion`) is the covered case today.
 
 **Nested/conditional spine calls — verified gap (this session):** `spineCallOf`/`valueSpineCallOf`
 match only *bare top-level* `Call`/`:=` statements (`decls.cpp:1221`,`:1239`). A spine-bodied callee

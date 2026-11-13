@@ -1270,6 +1270,59 @@ TEST(VagentExecutorTest, MemberDefLetLocalSurvivesScalarRecursion) {
   EXPECT_EQ(h.varInt(image->agentCell, "total"), 60);
 }
 
+TEST(VagentExecutorTest, MemberDefSpineRecursionParamsArePerActivation) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // A spine-bodied recursive def — the metacircular pass-calling-
+  // itself case. `emit` makes go spine-bodied so the `if` branch's
+  // go(n-1) lowers as a guarded member:call (the if-guard mechanism
+  // already recurses emitOne into branches). Params are bound
+  // per-activation via call args, so summing n across the recursion
+  // must give 3+2+1+0 = 6 — this pins that spine-bodied recursion
+  // itself runs correctly end to end.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tick\n"
+                             "agent A {\n"
+                             "  var sumn: Int := 0\n"
+                             "  on Boot { go(3) }\n"
+                             "  def go(n: Int) {\n"
+                             "    emit Tick{}\n"
+                             "    let x := n * 10\n"
+                             "    if n > 0 then { go(n - 1) }\n"
+                             "    sumn := sumn + n\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "sumn"), 6);
+}
+
+// KNOWN GAP (§5.2): a spine-let is a compile-time-unvalued cell shared
+// through the one spineBindings map, so a recursive spine def's lets
+// clobber across activations — every level reads the deepest write.
+// go(n) binds x := n*10 then accumulates it; per-activation lets would
+// sum 30+20+10+0 = 60, but the shared cell collapses each read to the
+// last write (x=0) → total = 0. The fix is a per-activation let frame
+// (or caller-save of let cells around member:call); params already
+// work because args bind per call. Disabled until that lands.
+TEST(VagentExecutorTest, DISABLED_MemberDefSpineRecursionLetsArePerActivation) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\nevent Boot\nevent Tick\n"
+                             "agent A {\n"
+                             "  var total: Int := 0\n"
+                             "  on Boot { go(3) }\n"
+                             "  def go(n: Int) {\n"
+                             "    emit Tick{}\n"
+                             "    let x := n * 10\n"
+                             "    if n > 0 then { go(n - 1) }\n"
+                             "    total := total + x\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "total"), 60);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
