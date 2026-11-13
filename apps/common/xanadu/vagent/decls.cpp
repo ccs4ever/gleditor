@@ -616,6 +616,18 @@ struct Lowerer {
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
         const auto &child = *expr.children[i];
         if (child.kind == ExprKind::Identifier) {
+          // §5.2: a spine-let names a shared value cell, not a var record
+          // — the "ident" name-channel would miss it and hand the verb
+          // the bare name string. Marshal the cell itself so evalMetaArg's
+          // plain path reads the runtime value, the same resolution
+          // marshalTermExpr's spineIdentResolver gives term arguments.
+          const auto spineLet = spineBindings.find(child.text);
+          if (spineLet != spineBindings.end()) {
+            zigzag::expectWritten(
+                arena.link(zigzag::rankTail(arena, payload, dims().step),
+                           dims().step, DimVector::POS, spineLet->second.cell));
+            continue;
+          }
           const auto identCell = arena.makeCell(child.text);
           if (const auto rec = varsRecord(arena, core, identCell, "kind", true))
             zigzag::expectWritten(arena.link(
@@ -639,6 +651,15 @@ struct Lowerer {
           for (const auto &elem : child.children) {
             if (!elem) continue;
             if (elem->kind == ExprKind::Identifier) {
+              // Same spine-let resolution as the positional args above:
+              // the shared value cell, not the "ident" name-channel.
+              const auto spineLet = spineBindings.find(elem->text);
+              if (spineLet != spineBindings.end()) {
+                zigzag::expectWritten(arena.link(
+                    zigzag::rankTail(arena, listCell, dims().step), dims().step,
+                    DimVector::POS, spineLet->second.cell));
+                continue;
+              }
               const auto identCell = arena.makeCell(elem->text);
               if (const auto r =
                       varsRecord(arena, core, identCell, "kind", true))

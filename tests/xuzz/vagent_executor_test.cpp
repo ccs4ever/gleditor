@@ -7473,6 +7473,33 @@ TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  auto &arena = h.ctx.arena;
+  // §5.2: a spine-let passed as a meta verb's positional arg must marshal
+  // as its shared value cell, not the "ident" name-channel — otherwise the
+  // verb sees the bare name "x" instead of 5. `let c := make_cell(x)` lands
+  // the minted cell's ref on agent var `c` (the result/out binding); deref
+  // it to read the value make_cell actually received: 5 proves the value
+  // channel, "x" would mean the name-channel leaked through.
+  const auto image = h.lower("module demo\nimport std:meta\nevent Boot\n"
+                             "agent A {\n"
+                             "  on Boot { go() }\n"
+                             "  def go() {\n"
+                             "    let x := 5\n"
+                             "    let c := make_cell(x)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto minted = h.varInt(image->agentCell, "c");
+  ASSERT_TRUE(minted) << "make_cell result did not bind agent var c";
+  const auto content =
+      arena.asInt64(static_cast<CellRef>(*minted)).value_or(-999);
+  EXPECT_EQ(content, 5);
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation
