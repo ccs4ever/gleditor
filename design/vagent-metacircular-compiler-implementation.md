@@ -601,6 +601,21 @@ emits a guard scalar segment plus a `member:call` step `runSpine` skips when the
 `runSpine`, making spine defs scalar-callable from any expression position. Route (b) also unlocks
 spine defs as `RunCall` targets generally; route (a) is the narrower conditional-execution fix.
 
+**Route (a) mechanism — worked out (this session):** the guard does not need a new value channel —
+it reuses the clause-guard convention. A compound condition lowers once via `emitHead` to a
+Bool-producing fragment *head cell* (the same head `on X [cond]`/`where cond` clauses already mint
+on `+d.grab`). `emitSpine` then attaches that head to each spine member the compound guards as a
+`guard` varsRecord — the field name `await` already uses (`executor.cpp` `field("guard")`). In
+`runSpine`'s member loop, before dispatching *either* a host step or a scalar segment, read the
+member's `guard` record and `meta.runFragment(head, args, …)` it to a Bool — skip the member when
+false. Because scalar segments and `member:call` steps are both `+d.step` members, one check covers
+both, so `if c then { scalarStmt; memberCall }` guards them uniformly. `else` needs the negation —
+either a `not` head or a polarity flag on the guard record; nested compounds AND their guards.
+`while`/`match` re-evaluation per iteration is a later slice. First slice: single-level
+`if cond then { … }` no-`else` — which is exactly the verified `if n>0 then recur(n-1)` recursion
+case. The remaining hard part is the `decls` compound-walker (push each contained statement's
+members under the guard while keeping `flushRun` segment boundaries correct), not the executor.
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
