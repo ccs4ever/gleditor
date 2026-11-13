@@ -138,6 +138,12 @@ struct FragmentContext {
   // moduleCall keys on. Absent, only literal `std:`-qualified bases
   // resolve — the pre-alias behavior.
   const std::map<std::string, std::string, std::less<>> *moduleAliases{};
+  // §5.2's spine-let frame — set by the spine lowerer only while it
+  // compiles one +d.step scalar segment, so the segment resolves the
+  // body's accumulated `let` bindings and (when exportLets) publishes
+  // its own top-level lets for later segments. Null for every other
+  // fragment, leaving their bindings untouched.
+  const SpineFrame *spineFrame{};
   mutable std::map<FragmentKey, FragmentObject> emitted;
 };
 

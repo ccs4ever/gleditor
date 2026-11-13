@@ -1210,6 +1210,27 @@ TEST(VagentExecutorTest, MemberDefSpineCallPassesArgsAndChains) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
 }
 
+TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 scope visibility: a spine body is one lexical scope the host
+  // step splits into +d.step segments. `let x` lands in the first
+  // scalar segment's localCells_; the frame exports it so the trailing
+  // scalar segment resolves `x` to that same cell — hits reads 3 + 1.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\nagent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot { go() }\n"
+                             "  def go() {\n"
+                             "    let x := 3\n"
+                             "    emit Tock{}\n"
+                             "    hits := x + 1\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
+}
+
 TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
   ExecutorHarness h;
   VagentExecutor exec;

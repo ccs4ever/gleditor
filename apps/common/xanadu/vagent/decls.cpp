@@ -80,6 +80,10 @@ struct Lowerer {
   std::map<FragmentKey, FragmentMeta> metas;
   FragmentInfoMap infos;
   CompilerBindings bindings;
+  // §5.2's spine-let frame: the current spine body's accumulated
+  // top-level `let` bindings (name → {cell,type}), cleared per emitSpine
+  // and threaded through context.spineFrame into each scalar segment.
+  CompilerBindings spineBindings;
   FragmentContext context;
   // §5.5's deferred-eval sink — `static` operands (and `var`
   // initializers that are `static`) record here and evaluate once
@@ -1430,6 +1434,10 @@ struct Lowerer {
   void emitSpine(const Decl &decl, CellRef clause,
                  const std::vector<Parameter> &params,
                  std::string_view clauseName) {
+    // §5.2: each spine body is one lexical scope — its top-level `let`s
+    // accumulate here across the scalar segments host steps split them
+    // into, so a later segment resolves an earlier segment's binding.
+    spineBindings.clear();
     std::vector<const Expr *> statements;
     if (decl.body->kind == ExprKind::Block)
       for (const auto &child : decl.body->children)
@@ -1490,10 +1498,18 @@ struct Lowerer {
       run.clear();
       const auto guards = runGuards;
       runGuards.clear();
+      // §5.2: the segment resolves the body's accumulated `let` bindings
+      // and — only when unguarded, so its own lets bind unconditionally —
+      // publishes them for later segments. The frame is a synchronous
+      // local: compileFragment consumes it within this call.
+      SpineFrame frame{.bindings   = &spineBindings,
+                       .exportLets = guards.empty()};
+      context.spineFrame = &frame;
       auto head =
           emitDeclHead(decl, segment, params,
                        std::format("{}:seg{}", label(clauseName), member),
                        std::move(segmentResult), false);
+      context.spineFrame = nullptr;
       if (head) {
         attachGuards(*head, guards);
         linkMember(*head);

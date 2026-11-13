@@ -177,12 +177,24 @@ public:
       const OwnerFields *ownerFields = nullptr,
       const std::map<std::string, std::string, std::less<>> *capFieldNames =
           nullptr,
-      bool condition = false) {
+      bool condition = false, const SpineFrame *spine = nullptr) {
     try {
       if (&vm_.core() != &core_)
         refuse(body, DiagnosticCode::InvalidDeclaration,
                "compiler core and VM do not share an arena");
+      spine_            = spine;
+      spineExportArmed_ = spine && spine->exportLets && spine->bindings &&
+                          body.kind == ExprKind::Block;
+      // Spine-let cells are foreign to this segment's temporary() stream —
+      // register them so spillSet still saves/restores them across RunCall.
+      if (spine && spine->bindings)
+        for (const auto &[name, binding] : *spine->bindings)
+          temps_.push_back(binding.cell);
       scopes_.emplace_back();
+      // The body Block pushes exactly one scope over the params scope, so
+      // its direct `let` children bind while scopes_.size() is this depth
+      // — nested/branch lets sit deeper and stay segment-private.
+      spineExportDepth_ = scopes_.size() + 1;
       paramNames_.reserve(parameters.size());
       for (const auto &parameter : parameters) {
         const auto scalar = scalarType(parameter.type);
@@ -573,8 +585,11 @@ private:
     // `var`'s record exists before any body writes it, so the render
     // check's value contract would refuse legitimate write-before-
     // read state. The fragment reads/writes the record's +d.values at
-    // run time; the checker already proved the declared type.
-    if (!capName(expression.text) && !found->second.stateSide) {
+    // run time; the checker already proved the declared type. A spine-let
+    // cell is likewise compile-time-unvalued — its sibling segment writes
+    // it at run time — so it skips the same contract.
+    if (!capName(expression.text) && !found->second.stateSide &&
+        !found->second.spineLocal) {
       const auto rendered = core_.render(found->second.cell);
       const auto value    = rendered.value_or(CellValue{});
       const bool matches =
@@ -1227,6 +1242,12 @@ private:
             rich != resultTypes_.end())
           local.rich = rich->second;
         scopes_.back().emplace(expression.text, local);
+        // A spine segment's top-level `let` exports name→{cell,type} so
+        // later segments resolve it through the accumulated bindings —
+        // the cell is this fragment's own localCells_ slot, already a
+        // spill-covered temporary(). Nested lets stay segment-private.
+        if (spineExportArmed_ && scopes_.size() == spineExportDepth_)
+          pendingSpineExports_.emplace(expression.text, local);
       }
       localReferences_[&expression] = index;
       type = types_.at(expression.children.front().get()) == Scalar::Bottom
@@ -3904,6 +3925,19 @@ private:
     fragment.produced   = produced;
     fragment.resultType = resultType(type);
     body_               = nullptr;
+    // §5.2: publish this segment's top-level `let`s into the spine frame —
+    // name → {this fragment's localCells_ slot, declared Type} — so the
+    // next segment's bindings table resolves the shared cell. The slot is
+    // already a spill-covered temporary(); exportLets already gated the
+    // record to unguarded segments only.
+    if (spine_ && spine_->exportLets && spine_->bindings)
+      for (const auto &[name, local] : pendingSpineExports_) {
+        const auto type = local.rich.value_or(
+            resultType(local.type).value_or(Type{"any", {}}));
+        (*spine_->bindings)[name] =
+            CompilerBinding{localCells_.at(local.index), type,
+                            /*stateSide=*/false, /*spineLocal=*/true};
+      }
     return fragment;
   }
 
@@ -4583,6 +4617,15 @@ private:
   // manifest-carrying entries at emit time.
   std::unordered_map<const Expr *, std::map<std::string, Local, std::less<>>>
       staticCaptures_;
+  // §5.2's spine-let frame state — set only when this body is one +d.step
+  // scalar segment. `spineExportDepth_` is the scopes_.size() a top-level
+  // `let` binds at (params scope + body-Block scope); lets recorded in
+  // pendingSpineExports_ export name→{cell,type} into spine_->bindings at
+  // emitFragmentBody's end so later segments resolve them.
+  const SpineFrame *spine_{nullptr};
+  bool spineExportArmed_{false};
+  std::size_t spineExportDepth_{0};
+  std::map<std::string, Local, std::less<>> pendingSpineExports_;
   std::unordered_map<const Expr *, CellRef> externalReferences_;
   std::size_t nodeCount_{0};
   std::unordered_set<const Expr *> discarded_;
@@ -4679,7 +4722,7 @@ Compiler::compileFragmentBody(const FragmentBodyRequest &request) {
                   /*recordOps=*/true);
   return emitter.compileFragment(*request.body, request.parameters, request.use,
                                  request.ownerFields, request.capFieldNames,
-                                 request.condition);
+                                 request.condition, request.spine);
 }
 
 std::expected<void, std::vector<Diagnostic>>
