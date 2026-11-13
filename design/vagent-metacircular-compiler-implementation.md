@@ -457,6 +457,36 @@ verb — could land sooner for value-position calls, but only helps agent-var ta
 clause-local temporaries the language overwhelmingly uses. Statement-position side-effect helpers
 are the landed bounded slice; the universal activation frame is the real §5.2 residual.
 
+**Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
+execution actually has *three* storage classes, and the gap is narrower and more precise than "no
+per-invocation frame."
+
+1. **`#BIND`/`#RESOLVE` name-channel** — the *only* per-invocation storage. The caller's `#BIND` ops
+   land args on the cursor's `+d.vars`/`+d.values` channel and the callee prologue `#RESOLVE`s each
+   param name into a local (`compiler.cpp:3837-3864`). This channel lives on the pushed `#Call`
+   frame and dies with it — genuinely per-call.
+1. **`varsRecord` cells** — durable agent/intention/skill vars. Shared *by design* (agent state);
+   this is what host steps and `result`/`out` binding already target.
+1. **`temporary()`/`localCells_`/`output`/`produced` cells** — *shared compile-time arena cells*.
+   `emitFragmentBody` mints every local via `temporary()` (`compiler.cpp:3851-3854`), so params,
+   `let`/`var` locals, expression intermediates, and the result cells ALL live in one shared pool —
+   the `#RESOLVE` only *transports* a value off the per-call name-channel into a shared cell.
+
+So reentrancy is not a temps-only bug: a recursive call's prologue `#RESOLVE`s into the *same*
+`localCells_`, clobbering the outer frame's params and locals — matching the observed
+`n * fact(n-1)` corruption. The `#Call` frame holds only the return op (`compiler.cpp:3840`), not
+the locals. **The real residual is therefore: fragment-local storage must become per-invocation.**
+Two shapes are on the table — (a) allocate `localCells_`/temps on a per-call cell region the `#Call`
+frame owns and have ops dereference through it (a frame-relative operand kind or a locals-arena edge
+on the frame), or (b) keep named bindings *on* the `+d.vars` channel for the call's whole life and
+`#RESOLVE` them per read instead of copying once into shared temps. Option (b) reuses the existing
+name-channel but multiplies `#RESOLVE` traffic; option (a) is the conventional activation-record
+shape and also gives host steps a single frame cell to consult (unifying symptom 3). Either way the
+`#Call` frame — not a new side channel — is where the per-invocation locals belong, which makes this
+a VM calling-convention change (`vortex_vm.cpp` `RunCall`/`RunResume` + `meta.runFragment`'s frame
+push) rather than an executor-only patch. The intention `"frame"` record is the executor-side
+precedent for the same idea in varsRecord clothing.
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
