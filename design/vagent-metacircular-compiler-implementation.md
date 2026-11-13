@@ -588,6 +588,19 @@ store re-marks via `storeVarRef`), and statement-position *spine* member calls (
 `runSpine`) are a separate executor path this does not yet spill — scalar/expression-position
 recursion is the covered case.
 
+**Nested/conditional spine calls — verified gap (this session):** `spineCallOf`/`valueSpineCallOf`
+match only *bare top-level* `Call`/`:=` statements (`decls.cpp:1221`,`:1239`). A spine-bodied callee
+invoked inside a compound statement — `if n>0 then recur(n-1)`, a `while` body, a nested block —
+falls through `emitSpine`'s `run.push_back` into a scalar segment, where `emitMemberCall` lowers it
+as `RunCall`→`runFragment`. A spine root has no `+d.entry`, so the `RunCall` refuses at run and the
+spine aborts silently (observed: `emit` fired once, the post-call segment never ran, field stayed at
+its seed). Two routes close it, both architectural: (a) spine-level conditional steps — `decls`
+emits a guard scalar segment plus a `member:call` step `runSpine` skips when the guard is false
+(coordinated `decls.cpp` + `runSpine` change), or (b) a fragment-level spine-call verb — a
+`hostCall`-style op serviced by `VortexStdLib::call` that bridges back into the executor's
+`runSpine`, making spine defs scalar-callable from any expression position. Route (b) also unlocks
+spine defs as `RunCall` targets generally; route (a) is the narrower conditional-execution fix.
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
