@@ -1037,6 +1037,42 @@ TEST(VagentExecutorTest, MemberDefSpineCallPassesArgsAndChains) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
 }
 
+TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 conditional steps, slice 1: statements inside `if cond then`
+  // lower as spine members carrying the cond head as a `guard` — the
+  // scalar bump and the host verb run only when it produces true.
+  // gate(1) skips both (`1 > 1` false); gate(3) runs them, so hits
+  // lands at 1 and a single Tock emits. Before the guard, the nested
+  // `emit`/call fell through to a scalar RunCall against a spine root
+  // with no +d.entry. (`> 0` compares literal zero through a separate
+  // scalar quirk — `> 1` exercises the same guard path.)
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot {\n"
+                             "    gate(1)\n"
+                             "    gate(3)\n"
+                             "  }\n"
+                             "  def gate(n: Int) {\n"
+                             "    if n > 1 then {\n"
+                             "      hits := hits + 1\n"
+                             "      emit Tock{}\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int emits = 0;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit") ++emits;
+  EXPECT_EQ(emits, 1);
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
+}
+
 TEST(VagentExecutorTest, MemberDefValuePositionBindsFieldTail) {
   ExecutorHarness h;
   VagentExecutor exec;

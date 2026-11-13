@@ -1245,6 +1245,25 @@ struct Lowerer {
     return spineCallOf(*stmt.children[1]);
   }
 
+  // Recursive spine-content scan: a compound's statement branches may
+  // hold calls or verbs the flat top-level scan misses, so `if`/`while`/
+  // `for` bodies count. Condition slots (child 0) are scalar expressions
+  // and are skipped — they lower through emitHead, never the spine.
+  bool stmtHasSpineContent(const Expr &e) const {
+    if (spineCallOf(e) || valueSpineCallOf(e) || hostVerbOf(e)) return true;
+    if (e.kind == ExprKind::Block) {
+      for (const auto &c : e.children)
+        if (stmtHasSpineContent(*c)) return true;
+      return false;
+    }
+    if (e.kind == ExprKind::If || e.kind == ExprKind::While ||
+        e.kind == ExprKind::For || e.kind == ExprKind::ForBelieves) {
+      for (std::size_t i = 1; i < e.children.size(); ++i)
+        if (stmtHasSpineContent(*e.children[i])) return true;
+    }
+    return false;
+  }
+
   // Any top-level statement in the body that is a spine-method call —
   // the same scan bodyHasHostVerb does for verbs. A body needing a
   // spine is one holding a host verb OR calling a spine-bodied method:
@@ -1263,7 +1282,11 @@ struct Lowerer {
   }
 
   bool bodyNeedsSpine(const Expr &body) const {
-    return bodyHasHostVerb(body) || bodyCallsSpineMethod(body);
+    // stmtHasSpineContent subsumes the flat verb/call scans and reaches
+    // spine content nested in compound branches — a `def` whose only
+    // host verb sits inside `if` still needs a spine for emitSpine to
+    // lower it under a guard.
+    return stmtHasSpineContent(body);
   }
 
   // The `member:call` host step: +d.verb names the executor verb,
@@ -1351,6 +1374,35 @@ struct Lowerer {
     };
 
     std::vector<const Expr *> run;
+    // §5.2 conditional steps: a scalar run carries the guard set of the
+    // statements it holds, so a runGuards change seals the pending run
+    // before a differently-guarded statement joins it.
+    std::vector<CellRef> runGuards;
+    // A `guard` vars record on a spine member names a chain of head
+    // refs — one per enclosing `if` — each of which runSpine evaluates
+    // as a Bool and skips the member on any false. Heads ride as Int64
+    // cell refs, the same CellRef-as-int64 convention args and
+    // member:call targets already use.
+    const auto attachGuard = [&](CellRef cell, CellRef head) {
+      const auto rec = varsRecord(arena, core, cell, "guard", true);
+      if (!rec) return;
+      CellRef chain = noCell;
+      if (const auto linked = arena.linked(*rec, dims().values, DimVector::POS))
+        chain = *linked;
+      if (chain == noCell) {
+        chain = arena.makeCell();
+        zigzag::expectWritten(
+            arena.link(*rec, dims().values, DimVector::POS, chain));
+      }
+      const auto hv = arena.makeScalarCell(static_cast<std::int64_t>(head));
+      zigzag::expectWritten(
+          arena.link(zigzag::rankTail(arena, chain, dims().step), dims().step,
+                     DimVector::POS, hv));
+    };
+    const auto attachGuards = [&](CellRef cell,
+                                  const std::vector<CellRef> &guards) {
+      for (const CellRef g : guards) attachGuard(cell, g);
+    };
     // `segmentResult` is Unit for every segment but the spine's tail:
     // the trailing scalar run carries the body's return expression, so
     // it lowers with the decl's result type and its produced value is
@@ -1364,101 +1416,172 @@ struct Lowerer {
       segment.loc  = decl.loc;
       for (const auto *stmt : run) segment.children.push_back(cloneExpr(*stmt));
       run.clear();
+      const auto guards = runGuards;
+      runGuards.clear();
       auto head =
           emitDeclHead(decl, segment, params,
                        std::format("{}:seg{}", label(clauseName), member),
                        std::move(segmentResult), false);
       if (head) {
+        attachGuards(*head, guards);
         linkMember(*head);
       } else {
         errors.push_back(head.error());
       }
     };
 
-    for (const auto *stmt : statements) {
-      // §5.2: a bare call to a spine-bodied member def mints a
-      // member:call host step — the executor runSpine's the callee.
-      // Checked before hostVerbOf: a member call is a plain Call, never
-      // a host-verb kind, so the two never contest a statement.
-      if (const auto *call = spineCallOf(*stmt)) {
-        flushRun(Type{"()"});
-        auto step = mintMemberCallStep(*call, decl, params, clauseName);
-        if (step) {
-          linkMember(*step);
-          continue;
-        }
-        errors.push_back(step.error());
-        continue;
-      }
-      // Value-position: `x := helper(args)` binds the spine's scalar
-      // tail to agent field x — the same result/out channel the
-      // host-verb hoist below uses, minted as a member:call instead of
-      // a meta host step. valueSpineCallOf admits only agent Field
-      // targets in agent context; every other `:=` stays scalar and
-      // keeps the loud no-`+d.entry` refusal.
-      if (const auto *rhs = valueSpineCallOf(*stmt)) {
-        flushRun(Type{"()"});
-        auto step = mintMemberCallStep(*rhs, decl, params, clauseName);
-        if (step) {
-          const auto bound = stmt->children.front()->text;
-          if (const auto rec = varsRecord(arena, core, *step, "result", true))
-            zigzag::expectWritten(arena.link(
-                *rec, dims().values, DimVector::POS, arena.makeCell(bound)));
-          if (const auto rec = varsRecord(arena, core, *step, "out", true))
-            zigzag::expectWritten(arena.link(
-                *rec, dims().values, DimVector::POS, arena.makeCell(bound)));
-          linkMember(*step);
-          continue;
-        }
-        errors.push_back(step.error());
-        continue;
-      }
-      // Expression-position verbs hoist: `x := adopt G()` and
-      // `let x := ask ...` mint the verb's own host step plus a
-      // `result` field naming the bound var — the value lands on the
-      // agent's vars record at run time, durable like any other
-      // agent state.
-      const Expr *verbStmt = hostVerbOf(*stmt);
-      std::string bound;
-      if (verbStmt != stmt) {
-        bound = stmt->kind == ExprKind::Binary ? stmt->children[0]->text
-                                               : stmt->text;
-      }
-      if (verbStmt) {
-        flushRun(Type{"()"});
-        auto step = mintHostStep(*verbStmt, decl, params, clauseName);
-        if (step && !bound.empty()) {
-          if (const auto rec = varsRecord(arena, core, *step, "result", true))
-            zigzag::expectWritten(arena.link(
-                *rec, dims().values, DimVector::POS, arena.makeCell(bound)));
-          if (const auto rec = varsRecord(arena, core, *step, "out", true))
-            zigzag::expectWritten(arena.link(
-                *rec, dims().values, DimVector::POS, arena.makeCell(bound)));
-        }
-        if (step) {
-          linkMember(*step);
-          continue;
-        }
-        // A host verb whose args don't marshal (field-carrying emits,
-        // variable-bearing terms) degrades to a stub segment — M0's
-        // refused-body semantics at member granularity: the spine and
-        // its named head land, only the graph is empty.
-        Expr stub;
-        stub.kind = ExprKind::Unit;
-        stub.loc  = stmt->loc;
-        auto head =
-            emitDeclHead(decl, stub, params,
-                         std::format("{}:seg{}", label(clauseName), member),
-                         Type{"()"}, false);
-        if (head) {
-          linkMember(*head);
-        } else {
-          errors.push_back(step.error());
-        }
-      } else {
-        run.push_back(stmt);
-      }
-    }
+    const std::function<void(const Expr &, const std::vector<CellRef> &)>
+        emitOne = [&](const Expr &stmt, const std::vector<CellRef> &guards) {
+          // §5.2 conditional steps, slice 1: `if cond then {…}` and its
+          // `else` lower each branch's statements as ordinary spine
+          // members carrying the branch's condition head as a `guard`.
+          // Nested compounds recurse, appending their own head, so guards
+          // AND. while/match stay scalar — re-evaluating them per member
+          // is a later slice.
+          if (stmt.kind == ExprKind::If && stmt.children.size() >= 2 &&
+              (stmtHasSpineContent(*stmt.children[1]) ||
+               (stmt.children.size() > 2 &&
+                stmtHasSpineContent(*stmt.children[2])))) {
+            flushRun(Type{"()"});
+            auto condHead =
+                emitHead(decl, *stmt.children[0], params,
+                         std::format("{}:if{}", label(clauseName), member),
+                         Type{"Bool"}, true);
+            if (!condHead) {
+              errors.push_back(condHead.error());
+              return;
+            }
+            const auto emitBranch = [&](const Expr &branch, CellRef guardHead) {
+              auto nested = guards;
+              nested.push_back(guardHead);
+              if (branch.kind == ExprKind::Block) {
+                for (const auto &c : branch.children) emitOne(*c, nested);
+              } else {
+                emitOne(branch, nested);
+              }
+            };
+            emitBranch(*stmt.children[1], *condHead);
+            if (stmt.children.size() > 2) {
+              Expr negated;
+              negated.kind  = ExprKind::Unary;
+              negated.text  = "not";
+              negated.loc   = stmt.loc;
+              negated.stamp = stmt.stamp;
+              negated.children.push_back(cloneExpr(*stmt.children[0]));
+              auto elseHead =
+                  emitHead(decl, negated, params,
+                           std::format("{}:ifnot{}", label(clauseName), member),
+                           Type{"Bool"}, true);
+              if (elseHead) {
+                emitBranch(*stmt.children[2], *elseHead);
+              } else {
+                errors.push_back(elseHead.error());
+              }
+            }
+            // Seal the branches' scalar runs as intermediate segments so a
+            // trailing guarded run never masquerades as the body's return.
+            flushRun(Type{"()"});
+            return;
+          }
+          // §5.2: a bare call to a spine-bodied member def mints a
+          // member:call host step — the executor runSpine's the callee.
+          // Checked before hostVerbOf: a member call is a plain Call, never
+          // a host-verb kind, so the two never contest a statement.
+          if (const auto *call = spineCallOf(stmt)) {
+            flushRun(Type{"()"});
+            auto step = mintMemberCallStep(*call, decl, params, clauseName);
+            if (step) {
+              attachGuards(*step, guards);
+              linkMember(*step);
+              return;
+            }
+            errors.push_back(step.error());
+            return;
+          }
+          // Value-position: `x := helper(args)` binds the spine's scalar
+          // tail to agent field x — the same result/out channel the
+          // host-verb hoist below uses, minted as a member:call instead of
+          // a meta host step. valueSpineCallOf admits only agent Field
+          // targets in agent context; every other `:=` stays scalar and
+          // keeps the loud no-`+d.entry` refusal.
+          if (const auto *rhs = valueSpineCallOf(stmt)) {
+            flushRun(Type{"()"});
+            auto step = mintMemberCallStep(*rhs, decl, params, clauseName);
+            if (step) {
+              attachGuards(*step, guards);
+              const auto bound = stmt.children.front()->text;
+              if (const auto rec =
+                      varsRecord(arena, core, *step, "result", true))
+                zigzag::expectWritten(arena.link(*rec, dims().values,
+                                                 DimVector::POS,
+                                                 arena.makeCell(bound)));
+              if (const auto rec = varsRecord(arena, core, *step, "out", true))
+                zigzag::expectWritten(arena.link(*rec, dims().values,
+                                                 DimVector::POS,
+                                                 arena.makeCell(bound)));
+              linkMember(*step);
+              return;
+            }
+            errors.push_back(step.error());
+            return;
+          }
+          // Expression-position verbs hoist: `x := adopt G()` and
+          // `let x := ask ...` mint the verb's own host step plus a
+          // `result` field naming the bound var — the value lands on the
+          // agent's vars record at run time, durable like any other
+          // agent state.
+          const Expr *verbStmt = hostVerbOf(stmt);
+          std::string bound;
+          if (verbStmt != &stmt) {
+            bound = stmt.kind == ExprKind::Binary ? stmt.children[0]->text
+                                                  : stmt.text;
+          }
+          if (verbStmt) {
+            flushRun(Type{"()"});
+            auto step = mintHostStep(*verbStmt, decl, params, clauseName);
+            if (step && !bound.empty()) {
+              if (const auto rec =
+                      varsRecord(arena, core, *step, "result", true))
+                zigzag::expectWritten(arena.link(*rec, dims().values,
+                                                 DimVector::POS,
+                                                 arena.makeCell(bound)));
+              if (const auto rec = varsRecord(arena, core, *step, "out", true))
+                zigzag::expectWritten(arena.link(*rec, dims().values,
+                                                 DimVector::POS,
+                                                 arena.makeCell(bound)));
+            }
+            if (step) {
+              attachGuards(*step, guards);
+              linkMember(*step);
+              return;
+            }
+            // A host verb whose args don't marshal (field-carrying emits,
+            // variable-bearing terms) degrades to a stub segment — M0's
+            // refused-body semantics at member granularity: the spine and
+            // its named head land, only the graph is empty.
+            Expr stub;
+            stub.kind = ExprKind::Unit;
+            stub.loc  = stmt.loc;
+            auto head =
+                emitDeclHead(decl, stub, params,
+                             std::format("{}:seg{}", label(clauseName), member),
+                             Type{"()"}, false);
+            if (head) {
+              attachGuards(*head, guards);
+              linkMember(*head);
+            } else {
+              errors.push_back(step.error());
+            }
+            return;
+          }
+          if (runGuards != guards) {
+            flushRun(Type{"()"});
+            runGuards = guards;
+          }
+          run.push_back(&stmt);
+        };
+
+    for (const auto *stmt : statements) emitOne(*stmt, {});
     // The trailing scalar run is the body's return position: lower it
     // with the decl's result type so a value-position member:call reads
     // a real tail. Clauses and Unit defs declare no result and keep
@@ -1784,7 +1907,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // whatever order the declarations list them in.
     for (const auto &member : decl.members)
       if (member.kind == DeclKind::Method && member.body &&
-          bodyHasHostVerb(*member.body))
+          stmtHasSpineContent(*member.body))
         if (auto it = methods.find(member.name); it != methods.end())
           it->second.spine = true;
     for (bool changed = true; changed;) {
@@ -1793,7 +1916,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         if (member.kind != DeclKind::Method || !member.body) continue;
         auto it = methods.find(member.name);
         if (it == methods.end() || it->second.spine ||
-            !bodyCallsSpineMethod(*member.body))
+            !stmtHasSpineContent(*member.body))
           continue;
         it->second.spine = true;
         changed          = true;

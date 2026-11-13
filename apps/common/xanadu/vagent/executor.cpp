@@ -2212,6 +2212,40 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     CellRef tailHead = noCell;
     for (const CellRef member :
          zigzag::rankAfter(arena, clause, core.dims().step)) {
+      // §5.2 conditional steps: a member lowered under `if cond then`
+      // carries a `guard` vars record whose chain of Int64 head refs
+      // each evaluate as a Bool — any false skips the member, host
+      // step or scalar segment alike. A refusing guard faults the
+      // spine the way a refusing segment does.
+      if (const auto grec = varsRecord(arena, core, member, "guard", false)) {
+        if (const auto gchain =
+                arena.linked(*grec, core.dims().values, DimVector::POS)) {
+          bool skip = false;
+          for (const CellRef gv :
+               zigzag::rankAfter(arena, *gchain, core.dims().step)) {
+            const auto head = arena.asInt64(gv);
+            if (!head) continue;
+            const auto outcome = meta.runFragment(static_cast<CellRef>(*head),
+                                                  args, exec.cursor, maxCycles);
+            if (outcome.refusal != MetaRunOutcome::Refusal::None) return false;
+            bool truth = outcome.produced;
+            if (outcome.result) {
+              if (const auto b = std::get_if<bool>(&*outcome.result))
+                truth = *b;
+              else if (const auto n =
+                           std::get_if<std::int64_t>(&*outcome.result))
+                truth = *n != 0;
+              else if (const auto d = std::get_if<double>(&*outcome.result))
+                truth = *d != 0.0;
+            }
+            if (!truth) {
+              skip = true;
+              break;
+            }
+          }
+          if (skip) continue;
+        }
+      }
       if (arena.linked(member, dims.verb, DimVector::POS).has_value()) {
         if (!runHostStep(member, noCell, args)) return false;
       } else {
