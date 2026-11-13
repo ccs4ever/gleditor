@@ -383,9 +383,24 @@ clause shapes — not `def`-shaped bodies.
 programs that invoke every `std:meta` verb through `compileProgram` + `lowerDeclarations` +
 `VagentExecutor::executeTurn` and verifies identical outcomes to the kernel-level tests in
 `tests/xuzz/vagent_meta_test.cpp`. **Negative test (member-`def` limitation):** a `.vagent` fixture
-asserts that a `std:meta` verb called from a member `def`/`answer` body produces the documented
-silent stub (and, once the spine residual lands, that the same call from a clause body dispatches) —
-so the clause-body-only scope is pinned by test, not just prose.
+asserts that a `std:meta` verb called from a member `def`/`answer` body is refused loudly at
+lowering — `bodyHasHostVerb` now trips an `InvalidDeclaration` before `emitDeclHead`'s stub
+(`decls.cpp`, `MemberDefHostVerbBodyRefusesNotStubs`) — and, once the spine residual lands, that the
+same call from a clause body dispatches — so the clause-body-only scope is pinned by test, not just
+prose.
+
+**Why the member spine is not a `RunCall` tweak (verified this session):** a clause's `+d.step`
+spine is walked executor-side — `runSpine` (`executor.cpp:2092`) iterates the rank, dispatching
+host-step members through `runHostStep` (which needs the `VagentExecutor`/`MetaRuntime` context for
+`meta:*`/`std:*` verbs) and scalar segments through `meta.runFragment`. A member `def` call,
+however, lowers to the VM's `RunCall`/`RunResume` pair (`compiler.cpp:4015`, `vortex_vm.cpp:1013`),
+which jumps to the head's `+d.entry` op and reads a produced value — it has no `+d.step` walk and no
+path to `runHostStep`. So a host-verb member body cannot reuse `RunCall` verbatim: the spine design
+must either teach `RunCall` to descend a `+d.step` chain (pulling host-step dispatch into the VM,
+breaking the `VortexVM`/`vagent` layer isolation P13 protects) or route host-verb member calls
+through an executor-owned invocation channel — the same `runSpine` shape clauses already use, with
+the tail segment's produced value captured as the `RunResume` result. The second is the layer-clean
+option and is the residual's real shape.
 
 ______________________________________________________________________
 
