@@ -1299,6 +1299,12 @@ struct Lowerer {
   CellRef behaviorDesc_{noCell};
   CellRef usesTarget_{noCell};
   std::vector<CellRef> creationSteps_;
+  // The agent whose member walk is active — set per `agent` decl so a
+  // multi-agent program files each member's vars/clauses/holders under
+  // its own cell rather than the shared primary `image.agentCell`.
+  // noCell outside an agent walk; equals image.agentCell for the first
+  // (primary) agent, so single-agent lowering is unchanged.
+  CellRef currentAgent_{noCell};
   // The declaring owner's field set while a skill/behavior lowers its
   // members — emitHead stamps it onto each member head's info so the
   // emitter resolves the names on the runtime owner. Empty everywhere
@@ -2152,8 +2158,8 @@ struct Lowerer {
                     [&](const Parameter &p) { return p.name == bound; })) {
               if (const auto verb = metaVerbNameOf(*verbStmt)) {
                 if (const auto type = metaVerbResultType(*verb)) {
-                  if (const auto rec = varsRecord(arena, core, image.agentCell,
-                                                  bound, true)) {
+                  if (const auto rec =
+                          varsRecord(arena, core, memberAgent(), bound, true)) {
                     const auto holder = arena.makeCell();
                     zigzag::expectWritten(arena.link(*rec, dims().values,
                                                      DimVector::POS, holder));
@@ -2509,6 +2515,15 @@ struct Lowerer {
     return std::format("decl:{}:{}", program.module.value_or(""), name);
   }
 
+  // The agent cell member artifacts (vars, clauses, holders, let-bound
+  // meta results) file under: the agent whose member walk is active,
+  // or the primary agent for decls lowered outside any agent walk. For
+  // a single-agent program this is always image.agentCell, so existing
+  // lowering is unchanged.
+  CellRef memberAgent() const {
+    return currentAgent_ != noCell ? currentAgent_ : image.agentCell;
+  }
+
   // +d.holder marks a symbol's owning agent — but as *content*, not a
   // live edge: one link per cell per dimension is the pairing the
   // arena maintains, so N symbols pointing +d.holder at one agent
@@ -2520,7 +2535,7 @@ struct Lowerer {
     if (arena.linked(sym, holderDim(), Posward)) return;
     zigzag::expectWritten(arena.link(
         sym, holderDim(), DimVector::POS,
-        arena.makeScalarCell(static_cast<std::int64_t>(image.agentCell))));
+        arena.makeScalarCell(static_cast<std::int64_t>(memberAgent()))));
   }
   DimRef holderDim() {
     if (holderDim_ == zigzag::noCell)
@@ -2665,36 +2680,47 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
 
   switch (decl.kind) {
   case DeclKind::Agent: {
-    if (image.agentCell != noCell) {
-      refuse(decl, "a program lowers at most one agent declaration");
-      return;
+    // Multi-agent: every `agent` decl mints its own member cell on the
+    // program's shared directory. The first declared agent is primary —
+    // image.agentCell stays it for genesis/self and the external
+    // image.agentCell consumers; later agents file their member walk
+    // under their own cell via currentAgent_. The directory mints once:
+    // agentCellOf indexes members[spawnSequence-1] within a single
+    // directory, so a second directory would break spawn resolution.
+    if (image.directory == noCell) {
+      image.directory = arena.makeCell();
+      const auto dirs = core.findOrMintDimension("d.dirs");
+      // Mint the holder dim up front so it files even for an
+      // agent whose members declare no owned symbols.
+      (void)holderDim();
+      zigzag::expectWritten(
+          arena.link(zigzag::rankTail(arena, core.home(), dirs), dirs,
+                     DimVector::POS, image.directory));
     }
-    image.agentCell = arena.makeCell();
-    zigzag::expectWritten(arena.link(image.agentCell, dims().name,
-                                     DimVector::POS, arena.makeCell(name)));
-    // The purpose-minted directory cell: agents are reachable via
-    // cells"##/+d.dirs/+d.agents" without hanging the bidirectionally
-    // promoted agent off home (review r1's dead-cursor accretion).
-    image.directory   = arena.makeCell();
-    const auto dirs   = core.findOrMintDimension("d.dirs");
     const auto agents = core.findOrMintDimension("d.agents");
-    // Mint the holder dim up front so it files even for an
-    // agent whose members declare no owned symbols.
-    (void)holderDim();
-    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, core.home(), dirs),
-                                     dirs, DimVector::POS, image.directory));
+    CellRef agentCell = image.agentCell;
+    if (agentCell == noCell) {
+      image.agentCell = agentCell = arena.makeCell();
+    } else {
+      agentCell = arena.makeCell();
+    }
+    image.agents.push_back(agentCell);
+    zigzag::expectWritten(arena.link(agentCell, dims().name, DimVector::POS,
+                                     arena.makeCell(name)));
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, image.directory, agents), agents,
-                   DimVector::POS, image.agentCell));
+                   DimVector::POS, agentCell));
     // $-reserved seeds — the names the turn runtime binds
     // ($turn/$step/$stats) are claimed in the image so user minting
     // collides at reservedName instead of at runtime.
     for (const auto seed : {"$turn", "$step", "$stats"}) {
-      if (const auto rec = varsRecord(arena, core, image.agentCell, seed, true))
+      if (const auto rec = varsRecord(arena, core, agentCell, seed, true))
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS,
                        arena.makeScalarCell(std::int64_t{0})));
     }
+    const auto prevAgent = currentAgent_;
+    currentAgent_        = agentCell;
     // `def` symbols mint before any body emits — a member fragment's
     // `probe()` callsite names the module symbol, and the symbol's
     // `+d.values → head` edge lands only when the method's own walk
@@ -2708,9 +2734,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // clear it so a same-named or spine-bodied method from a previous
     // agent can't shadow or dispatch into this one's callsites. `fields`
     // scopes the same way: it names this agent's `:=`-assignable state
-    // for value-position member calls.
+    // for value-position member calls. `bindings` scopes the same way —
+    // it holds this agent's `var` holders, so a prior agent's fields
+    // must not leak into this walk or collide on a shared name.
     methods.clear();
     fields.clear();
+    bindings.clear();
     for (const auto &member : decl.members) {
       if (member.kind == DeclKind::Method)
         methods.emplace(member.name,
@@ -2763,11 +2792,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
             arena.link(zigzag::rankTail(arena, clause, dims().step),
                        dims().step, DimVector::POS, step));
       if (const auto rec =
-              varsRecord(arena, core, image.agentCell, "$create", true))
+              varsRecord(arena, core, currentAgent_, "$create", true))
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS, clause));
       creationSteps_.clear();
     }
+    currentAgent_ = prevAgent;
     return;
   }
   case DeclKind::Record: {
@@ -2789,7 +2819,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // bank while the image assembles. meta.believe hangs the clause
     // and its {peer, turn} source exactly as the runtime verb does;
     // peer=self and turn 0 mark "asserted at creation".
-    if (image.agentCell == noCell) {
+    if (memberAgent() == noCell) {
       refuse(decl, "initial beliefs lower inside an agent");
       return;
     }
@@ -2798,8 +2828,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, term.error().detail);
       return;
     }
-    MetaRuntime meta(core, vm, MetaBindSet{.agentCell = image.agentCell});
-    if (auto clause = meta.believe(name, *term, image.agentCell, 0); !clause)
+    MetaRuntime meta(core, vm, MetaBindSet{.agentCell = memberAgent()});
+    if (auto clause = meta.believe(name, *term, memberAgent(), 0); !clause)
       refuse(decl, clause.error());
     return;
   }
@@ -3097,7 +3127,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // on the agent for its own `uses`, on the descriptor while a
     // skill/behavior lowers. The checker did the resolution; the rank
     // is durable evidence of what the owner claimed to import.
-    const auto owner = usesTarget_ != noCell ? usesTarget_ : image.agentCell;
+    const auto owner = usesTarget_ != noCell ? usesTarget_ : memberAgent();
     if (owner == noCell) {
       refuse(decl, "'uses' lowers inside an agent only");
       return;
@@ -3116,7 +3146,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // on the first turn, before `on Initialize`. `believe` members
     // still land at image time, so a `believe` declared after one of
     // these runs marginally earlier than strict declaration order.
-    if (image.agentCell == noCell || !decl.initializer) {
+    if (memberAgent() == noCell || !decl.initializer) {
       refuse(decl, "creation members lower inside an agent");
       return;
     }
@@ -3476,7 +3506,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       const auto host =
           behaviorDesc_ != noCell
               ? clauseTableChild(behaviorDesc_, "beliefHandlers", key)
-              : clauseTableChild(image.agentCell, "beliefHandlers", key);
+              : clauseTableChild(memberAgent(), "beliefHandlers", key);
       // The `?` names are the handler's parameters in first-appearance
       // order — the stage walk's bindings append in the same walk, and
       // `?_` stays a wildcard, never a binding. Each parameter takes
@@ -3588,7 +3618,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // value; the holder stands empty (reads fault honestly) and the
     // name files under stubbed so the image's degraded surface stays
     // truthful.
-    const auto rec = varsRecord(arena, core, image.agentCell, name, true);
+    const auto rec = varsRecord(arena, core, memberAgent(), name, true);
     if (!rec) {
       refuse(decl, std::format("var '{}' record could not mint", name));
       return;

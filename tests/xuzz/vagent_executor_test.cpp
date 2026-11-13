@@ -8230,6 +8230,38 @@ TEST(VagentExecutorTest, LetBoundMetaCallsLowerAcrossDefSpine) {
   ASSERT_TRUE(image);
 }
 
+TEST(VagentExecutorTest, MultiAgentLowersSharedDirectoryAndPerAgentVars) {
+  // Two `agent` decls lower into one image: each mints its own member
+  // cell appended to the program's shared directory, the first stays
+  // the primary image.agentCell, and each agent's `var` files under its
+  // own owner cell — never the sibling's. coordinator.vagent's shape.
+  ExecutorHarness h;
+  const auto image = h.lower("module demo\n"
+                             "agent Worker {\n"
+                             "  var count: Int := 3\n"
+                             "}\n"
+                             "agent Boss {\n"
+                             "  var seen: Int := 9\n"
+                             "}\n");
+  ASSERT_TRUE(image);
+  ASSERT_EQ(image->agents.size(), 2u);
+  EXPECT_EQ(image->agentCell, image->agents[0]);
+  EXPECT_NE(image->agents[1], image->agentCell);
+  // Both members sit on the one shared directory's d.agents rank.
+  const auto agentsDim = h.ctx.core.findOrMintDimension("d.agents");
+  const auto members =
+      zigzag::rankAfter(h.ctx.arena, image->directory, agentsDim) |
+      std::ranges::to<std::vector>();
+  ASSERT_EQ(members.size(), 2u);
+  EXPECT_EQ(members[0], image->agents[0]);
+  EXPECT_EQ(members[1], image->agents[1]);
+  // Each var resolves through its own agent's vars record.
+  EXPECT_EQ(h.varInt(image->agents[0], "count"), 3);
+  EXPECT_EQ(h.varInt(image->agents[1], "seen"), 9);
+  EXPECT_FALSE(h.varInt(image->agents[0], "seen").has_value());
+  EXPECT_FALSE(h.varInt(image->agents[1], "count").has_value());
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation
@@ -8237,26 +8269,28 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // the cognitive suite only parses them to R1. This is the baseline
   // gate: a module that fails to lower can't be a pass agent.
   //
-  // Baseline (metacircular Stages 2-4 not yet landed): twelve modules
-  // lower cleanly. One is known-incomplete for an architectural, not
-  // incidental, reason — it pins the frontier rather than a bug:
-  //   * coordinator declares two `agent`s, and a program lowers at most
-  //     one agent declaration today (multi-agent image assembly is the
-  //     Stage 2-4 gap).
-  // fragment once sat here too, but its blocker was incidental: a
-  // `let x := <meta-call>` bound the agent-var result at run time yet
-  // registered no compile-time binding, so later guard heads read it
-  // unbound. That is fixed — the host-service verbs it calls
-  // (`build_fragment`, `validate`, `register`) already exist.
-  // When multi-agent lowering lands this test's failure set must
-  // shrink — update `knownIncomplete` deliberately, not silently.
+  // Baseline: all thirteen modules lower cleanly to spawnable images.
+  // Two former blockers landed:
+  //   * fragment's `let x := <meta-call>` bound the agent-var result at
+  //     run time yet registered no compile-time binding — fixed by
+  //     metaVerbResultType minting a state-side spineBindings slot.
+  //   * coordinator declares two `agent`s; multi-agent image assembly
+  //     landed — each `agent` decl mints its own member cell on the
+  //     shared directory and files its member walk under currentAgent_,
+  //     with image.agentCell staying the first (primary) agent.
+  // Lowering is the gate here, not execution fidelity: coordinator's
+  // worker→coordinator report channels (tell/emit payload marshal) and
+  // per-instance clause ownership (+d.holder is minted but unread) are
+  // documented residuals that don't block a module producing an image.
+  // If a module regresses out of this set the failure names it — keep
+  // knownIncomplete honest rather than deleting the assertion.
   ExecutorHarness h;
   const std::vector<std::string> modules = {
       "ast",         "lexer",    "parser",      "expand", "resolve",
       "checker",     "emitter",  "fragment",    "decls",  "mind",
       "arbitration", "compiler", "coordinator",
   };
-  const std::vector<std::string> knownIncomplete = {"coordinator"};
+  const std::vector<std::string> knownIncomplete = {};
   std::vector<std::string> failed;
   for (const auto &name : modules) {
     const std::string path =

@@ -346,7 +346,7 @@ clause shapes — not `def`-shaped bodies.
 > 1, statement-position calls) — see the "Member-`def` spine — LANDED" note below — and
 > `let x := <meta-call>` results now bind across guarded spine members, so
 > `stdlib/fragment.vagent`'s `build_and_register` lowers cleanly (the pass-module baseline at the
-> end of this document asserts `{coordinator}` only). Meta calls still reach host steps only in
+> end of this document now asserts every module lowers). Meta calls still reach host steps only in
 > statement or `let`-RHS position; a meta call nested inside a larger scalar expression has no
 > lowering and is the residual that remains.
 
@@ -1404,18 +1404,27 @@ batched join verb (`join_batch`) and R2 fragment builder (`build_fragment`), loc
 ______________________________________________________________________
 
 **Pass-module lowering baseline (measured):** `VagentExecutorTest.StdlibPassModulesLowerToImages`
-lowers every `stdlib/*.vagent` through `h.lower` — the cognitive suite only parses them to R1.
-Twelve of thirteen produce a spawnable image today (`ast`, `lexer`, `parser`, `expand`, `resolve`,
-`checker`, `emitter`, `fragment`, `decls`, `mind`, `arbitration`, `compiler`). One is pinned to
-Stage 2-4, not a bug: `coordinator` declares two `agent`s against the one-agent-per-program image
-model (`LoweredImage::agentCell` is a single cell). `fragment` once sat here too, but its blocker
-was incidental: `let x := <meta-call>` bound the agent-var result at run time yet registered no
-compile-time binding, so later guarded spine members read it unbound (`unbound scalar name 'head'`).
-`metaVerbResultType` now mirrors the checker's verb table so such a `let` mints a state-side
-`spineBindings` slot — the same vars-record holder a declared `var` gets — and the `spineLocal`
-discriminator keeps host-verb results on the `"ident"` name-channel when they appear as meta-verb
-arguments. The test asserts the failure set stays exactly `{coordinator}` so multi-agent lowering
-flips it deliberately.
+lowers every `stdlib/*.vagent` through `h.lower` — the cognitive suite only parses them to R1. **All
+thirteen produce a spawnable image today** (`ast`, `lexer`, `parser`, `expand`, `resolve`,
+`checker`, `emitter`, `fragment`, `decls`, `mind`, `arbitration`, `compiler`, `coordinator`). Two
+blockers landed to get here. `fragment`'s was incidental: `let x := <meta-call>` bound the agent-var
+result at run time yet registered no compile-time binding, so later guarded spine members read it
+unbound (`unbound scalar name 'head'`). `metaVerbResultType` now mirrors the checker's verb table so
+such a `let` mints a state-side `spineBindings` slot — the same vars-record holder a declared `var`
+gets — and the `spineLocal` discriminator keeps host-verb results on the `"ident"` name-channel when
+they appear as meta-verb arguments. `coordinator`'s was architectural: it declares two `agent`s
+against a one-agent image model. Multi-agent image assembly landed — each `agent` decl mints its own
+member cell appended to the program's shared `directory` rank (`image.agents`, declaration order),
+`image.agentCell` stays the first (primary) agent for genesis/`self`/the external consumers, and a
+`currentAgent_`/`memberAgent()` routes each member walk's vars, clauses, `+d.holder` marks, and
+let-bound results under the owning agent's cell (`bindings` clears per walk like
+`methods`/`fields`). **Lowering is the gate, not execution fidelity:** the residuals that keep
+`coordinator` from *running* its contract are the documented ones — worker→coordinator report
+channels (`tell`/`emit` payload marshal is literal-only), per-instance clause ownership (`+d.holder`
+is minted but `dispatchEvent`/`clausesOf` don't filter on it yet, so same-named-event clauses
+cross-run), primacy = declaration order (the worker, declared first, is `self`), and `spawn` still
+drops constructor args. The test asserts the failure set stays empty so a regression names the
+module that broke.
 
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
