@@ -1551,6 +1551,41 @@ TEST(VagentExecutorTest, MemberDefMatchRejectsReassignedSpineLetSubject) {
   EXPECT_EQ(saw, 0);
 }
 
+TEST(VagentExecutorTest, MemberDefMatchOnComputedSpineSubject) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 non-param match subject, computed form: `x + 1` is pure over a
+  // spine let no arm assigns, so every arm guard re-evaluates it to the
+  // same 5 — the `5` arm fires, not `4` or the wildcard.
+  const auto image = h.lower(
+      "module demo\nevent Boot\nevent SawFour\nevent SawFive\nevent SawOther\n"
+      "agent A {\n"
+      "  on Boot { go() }\n"
+      "  def go() {\n"
+      "    let x := 4\n"
+      "    match x + 1 with {\n"
+      "      4 => { emit SawFour{} }\n"
+      "      5 => { emit SawFive{} }\n"
+      "      _ => { emit SawOther{} }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int sawFour = 0, sawFive = 0, sawOther = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "SawFour") ++sawFour;
+    if (entry.payload == "SawFive") ++sawFive;
+    if (entry.payload == "SawOther") ++sawOther;
+  }
+  EXPECT_EQ(sawFour, 0);
+  EXPECT_EQ(sawFive, 1);
+  EXPECT_EQ(sawOther, 0);
+}
+
 TEST(VagentExecutorTest, MemberDefMatchDuplicateLiteralFirstMatchWins) {
   ExecutorHarness h;
   VagentExecutor exec;

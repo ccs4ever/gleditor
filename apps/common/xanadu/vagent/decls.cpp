@@ -1268,14 +1268,13 @@ struct Lowerer {
   // holds even for duplicate literals and a trailing `_` fires only
   // when nothing earlier did. Two restrictions keep that sound:
   //
-  // - The subject must be an Identifier bound once and never rewritten
-  //   between guard evals. A *parameter* qualifies outright; a spine
-  //   `let` qualifies through the activation frame (exported already,
-  //   or pending an unguarded flush) provided no arm body assigns it —
-  //   arm bodies run between one arm's guard eval and the next's, so a
-  //   `name := …` there would let a later arm's guard see a new value
-  //   and double-fire. A field/`var` subject is out: mutable agent state
-  //   an arm could rewrite the same way, and it is not a frame local.
+  // - The subject must evaluate to one value across every arm's guard
+  //   eval — arm bodies run between one arm's guard and the next's, so
+  //   the subject has to be pure and built only from names bound once:
+  //   a *parameter*, or a spine `let` the frame resolves that no arm
+  //   body assigns. `stableSubjectExpr` whitelists literals and
+  //   arithmetic/comparison/logic over those names; calls, field/index
+  //   reads, assignments and every other kind stay scalar.
   // - Every arm pattern must be a ground literal (Integer/Float/
   //   String/Boolean/None/MicroVersionLiteral) or a `_` wildcard in
   //   last position only. Variable and composite patterns need
@@ -1287,36 +1286,82 @@ struct Lowerer {
   // buffered ahead of this match: a `let name` among them exports to the
   // spine frame on the match's own flushRun, but only when the run is
   // unguarded — inside a branch its lets stay segment-private.
+
+  // A spine `let` the match's guard heads can resolve — exported to
+  // spineBindings already, or sitting in an unguarded pending run that
+  // the match's own flushRun will export — and that no arm body assigns.
+  // `let` is writable, so an arm's `name := …` would let a later arm's
+  // guard re-read a new value and double-fire; params skip this check
+  // because they are bound once and immutable.
+  bool stableFrameLet(std::string_view name,
+                      const std::vector<const Expr *> &pendingRun,
+                      bool pendingExports, const Expr &match) const {
+    const bool inFrame = spineBindings.find(name) != spineBindings.end();
+    bool pendingLet    = false;
+    if (pendingExports)
+      for (const Expr *s : pendingRun)
+        if (s->kind == ExprKind::Let && s->text == name) {
+          pendingLet = true;
+          break;
+        }
+    if (!(inFrame || pendingLet)) return false;
+    for (std::size_t i = 1; i < match.children.size(); ++i)
+      if (assignsName(*match.children[i], name)) return false;
+    return true;
+  }
+
+  // A match subject is sound only if every arm guard re-evaluates it to
+  // the same value — arm bodies run between one arm's guard eval and the
+  // next's. That holds for a pure expression (literals, params, stable
+  // spine lets, and arithmetic/comparison/logic over them) and nothing
+  // else: calls, field/index reads and assignments can observe or cause
+  // state an arm body rewrites. The op whitelist is deliberately narrow
+  // — an unrecognized operator declines to scalar rather than risk an
+  // impure read.
+  bool stableSubjectExpr(const Expr &e, const std::vector<Parameter> &params,
+                         const std::vector<const Expr *> &pendingRun,
+                         bool pendingExports, const Expr &match) const {
+    switch (e.kind) {
+    case ExprKind::Identifier: {
+      for (const auto &p : params)
+        if (p.name == e.text) return true;
+      return stableFrameLet(e.text, pendingRun, pendingExports, match);
+    }
+    case ExprKind::Integer:
+    case ExprKind::Float:
+    case ExprKind::String:
+    case ExprKind::Boolean:
+    case ExprKind::None:
+    case ExprKind::Unit:
+    case ExprKind::MicroVersionLiteral:
+      return true;
+    case ExprKind::Unary:
+      return e.children.size() == 1 &&
+             stableSubjectExpr(*e.children[0], params, pendingRun,
+                               pendingExports, match);
+    case ExprKind::Binary: {
+      static const std::unordered_set<std::string_view> kPure{
+          "+", "-", "*",  "/",  "%",   "==", "!=",
+          "<", ">", "<=", ">=", "and", "or"};
+      if (!kPure.contains(e.text)) return false;
+      for (const auto &c : e.children)
+        if (!c ||
+            !stableSubjectExpr(*c, params, pendingRun, pendingExports, match))
+          return false;
+      return true;
+    }
+    default:
+      return false;
+    }
+  }
+
   bool literalMatchArms(const Expr &match, const std::vector<Parameter> &params,
                         const std::vector<const Expr *> &pendingRun,
                         bool pendingExports) const {
     if (match.children.size() < 2) return false;
-    const auto &subject = *match.children.front();
-    if (subject.kind != ExprKind::Identifier) return false;
-    const auto isParam = [&](std::string_view name) {
-      for (const auto &p : params)
-        if (p.name == name) return true;
+    if (!stableSubjectExpr(*match.children.front(), params, pendingRun,
+                           pendingExports, match))
       return false;
-    };
-    if (!isParam(subject.text)) {
-      // A spine-let subject resolves through the frame like a param, but
-      // `let` is writable — an arm body could `name := …` between this
-      // arm's guard eval and a later arm's, letting both fire. Eligible
-      // only when no arm assigns it; the let must already be exported or
-      // sit in an unguarded pending run so a guard head can resolve it.
-      const bool inFrame =
-          spineBindings.find(subject.text) != spineBindings.end();
-      bool pendingLet = false;
-      if (pendingExports)
-        for (const Expr *s : pendingRun)
-          if (s->kind == ExprKind::Let && s->text == subject.text) {
-            pendingLet = true;
-            break;
-          }
-      if (!(inFrame || pendingLet)) return false;
-      for (std::size_t i = 1; i < match.children.size(); ++i)
-        if (assignsName(*match.children[i], subject.text)) return false;
-    }
     for (std::size_t i = 1; i < match.children.size(); ++i) {
       const auto &arm = *match.children[i];
       if (arm.kind != ExprKind::MatchArm || arm.children.size() < 2)
