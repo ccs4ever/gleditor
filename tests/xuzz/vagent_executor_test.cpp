@@ -1207,6 +1207,35 @@ TEST(VagentExecutorTest, MemberDefElseIfChainRunsCorrectArm) {
   EXPECT_EQ(toffs, 1);
 }
 
+TEST(VagentExecutorTest, MemberDefSpineRecursionThroughIfGuard) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // A spine-bodied def recursing through a statement-position member
+  // call inside an `if` guard: countdown(3) should emit three Tocks and
+  // land hits at 3 — each level re-enters runSpine with n-1.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot { countdown(3) }\n"
+                             "  def countdown(n: Int) {\n"
+                             "    if n > 0 then {\n"
+                             "      hits := hits + 1\n"
+                             "      emit Tock{}\n"
+                             "      countdown(n - 1)\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int emits = 0;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit") ++emits;
+  EXPECT_EQ(emits, 3);
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 3);
+}
+
 TEST(VagentExecutorTest, MemberDefValuePositionBindsFieldTail) {
   ExecutorHarness h;
   VagentExecutor exec;
