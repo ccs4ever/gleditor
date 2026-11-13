@@ -402,6 +402,40 @@ through an executor-owned invocation channel — the same `runSpine` shape claus
 the tail segment's produced value captured as the `RunResume` result. The second is the layer-clean
 option and is the residual's real shape.
 
+**Concrete build plan (traced end-to-end this session):** the pieces already exist; the work is
+wiring them, not inventing machinery.
+
+- `fragment.hpp` `MethodTarget` gains `bool spine` — set in the member pre-pass (`decls.cpp:1596`)
+  from `bodyHasHostVerb(*member.body)`, so `emitSpine` can recognize a spine-bodied callee
+  regardless of declaration order (the flag lands before any body lowers).
+- `decls.cpp` `DeclKind::Method`/`Answer` (`:1869`): when `spine`, replace the `emitDeclHead` +
+  refuse with `methodCell = arena.makeCell()` + `emitSpine(decl, methodCell, decl.parameters, name)`
+  and link `sym +d.values → methodCell`. `emitSpine` already gives every scalar segment head the
+  *same* `params`, and `runSpine` feeds one shared `args` vector to every member — so the method's
+  params bind uniformly across host steps and scalar segments for free. The symbol edge is the whole
+  runtime contract: `sym +d.values` now names a `+d.step` spine root instead of a `+d.entry`
+  fragment head.
+- `decls.cpp` `emitSpine` (`:1254` statement loop): before the `hostVerbOf` check, detect a
+  statement-position `Call` whose callee resolves in `context.methods` with `spine == true` (bare
+  `helper(args)` only for slice 1 — `x := helper()` stays scalar and fails loudly at `RunCall`,
+  which finds no `+d.entry`). Mint a `member:call` host step: `+d.verb → "member:call"`, a `target`
+  field naming the method symbol cell, and a `payload` cell whose `+d.step` children are one
+  `subfrag` head per argument — reuse the `emitHead(..., "subfrag")` pattern `mintHostStep` already
+  uses for dynamic `meta:*` args (`:649-675`), so each arg evaluates under the *caller's* param
+  bindings via `runFragment`.
+- `executor.cpp` `runHostStep` (`:803`): add a `member:call` arm. Read `target` → `sym +d.values` →
+  `methodCell`; `evalMetaArg` each `payload` child to a `CellValue`; append the owner cell when the
+  method's effective params end in `$owner` (skill/behavior members — `decls.cpp:213`); call
+  `runSpine(methodCell, argValues)`. Result is discarded — statement position only.
+- Value-position calls to spine methods (`x := helper()`) keep failing: `emitMemberCall` still emits
+  `RunCall`, which finds no `+d.entry` on the spine root and refuses at run. A later slice can route
+  those through an executor channel that captures the tail segment's produced value — that is the
+  full §5.2 residual; statement-position side-effect helpers are the bounded first landing.
+
+Slice-1 exit gate: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs with scalar
+segments lowers as a spine, an `on` clause calls it in statement position, and the verbs execute
+(observable via a following `emit`/belief the test reads back).
+
 ______________________________________________________________________
 
 ### Stage 2: Atomic `register`, `validate` Repair, Fuel Billing & Lineage (`P1`–`P6`, `P8`)
