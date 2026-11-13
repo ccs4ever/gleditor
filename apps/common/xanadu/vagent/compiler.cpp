@@ -3936,67 +3936,65 @@ private:
     return object->head;
   }
 
-  // §6.2's `run` callsite on the caller's own cursor: evaluate each
-  // argument left-to-right into a temp, #BIND each declared parameter
-  // name to its argument value, #CALL the fragment's entry op, and —
-  // the VM lands Return on the Call's +d.spin target — gate on the
-  // descriptor-published produced flag, then copy the published result
-  // out. Convention/name cells pair the callsite into +d.refs: the
-  // Call operand slot carries a "call"-role name record whose referent
-  // is the entry op; a head-valued convention cell carries the
-  // "run"-role record whose referent is the head.
+  // §6.2's `run` callsite on a statically-known code"…" literal: the
+  // head is compile-time, so the box is a head-valued convention cell
+  // rather than a runtime-produced Code value. It rides the same
+  // RunCall/RunResume pair the dynamic and member arms use — RunCall
+  // resolves head → entry, descriptor-checks the staged rank's arity,
+  // and binds each argument by the parameter's +d.name label *inside*
+  // its activation frame, which is the only point the callee's
+  // #RESOLVE prologue can read them: a separate #BIND opcode chain
+  // ahead of a plain #CALL would leave the bindings on the caller's
+  // vars rank, which #CALL's frame push then severs. RunResume is the
+  // produced/result gate — §6.2's post-Return half.
   CellRef emitRun(const Expr &expression, CellRef output,
                   CellRef continuation) {
     const auto &operandExpr = *expression.children[1];
     if (operandExpr.kind != ExprKind::Code)
       return emitRunDynamic(expression, operandExpr, output, continuation);
-    const auto *record = fragmentRecord(operandExpr);
-    const auto frame   = frameBindings(operandExpr);
-    auto object        = xanadu::vagent::compileFragment(
+    const auto frame = frameBindings(operandExpr);
+    auto object      = xanadu::vagent::compileFragment(
         operandExpr, *fragments_, *compiler_, &frame, ownerFields_);
     if (!object) refuse(expression, object.error().code, object.error().detail);
 
-    // The entry/result/produced cells live in the callee's own graph;
-    // from this emission's perspective they are external referents.
-    const auto producedCell = object->produced;
-    const auto resultCell   = object->result;
-    const auto entryOp      = object->entry;
-    const auto head         = object->head;
+    // Same §5.2 caller-save as emitRunDynamic — a `run` fragment can
+    // call back into this one, so spill the live working set onto the
+    // per-invocation vars chain around RunCall.
+    const auto site = saveSite_++;
+    const auto live = spillSet(output);
 
-    // Continuation the #CALL's frame lands on (the VM lands Return on
-    // the Call's +d.spin target): produced? copy the published result
-    // to this expression's output : fail.
-    const auto afterCall = gate(
-        producedCell, copy(output, resultCell, continuation), cells_->fail);
+    const auto runResume = mint(OpcodeKind::RunResume);
+    const auto box = namedRef(object->head, fragmentLabel(operandExpr), "run");
+    bindIn(runResume, box);
+    bindIn(runResume, reference(cells_->fail));
+    bindOut(runResume, output);
+    spin(runResume, spillRestores(live, site, jump(continuation)));
 
-    const auto callOp = mint(OpcodeKind::Call);
-    const auto label  = fragmentLabel(operandExpr);
-    // The Call operand decodes like Jump/Branch's: a slot naming a
-    // ref-box cell whose int64 content is the entry op's position —
-    // the VM renders the decoded cell and toInt()s it (vortex_vm.cpp:
-    // 854-856), so the op cell itself must never sit in the operand
-    // slot. The slot gets the "call"-role name record; the head-valued
-    // convention cell rides the Call op's +d.values edge and gets the
-    // "run"-role record. Together they are the §6.2 callsite pair.
-    bindInNamed(callOp, reference(entryOp), label, "call", entryOp);
-    const auto convention = namedRef(head, label, "run");
-    link(callOp, core_.dims().values, false, convention);
-    spin(callOp, afterCall);
+    const auto runCall = mint(OpcodeKind::RunCall);
+    bindIn(runCall, box);
+    bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall, reference(cells_->fail));
+    spin(runCall, runResume);
 
-    // #BIND pname argN in declaration order before the call — the
-    // callee's #RESOLVE prologue reads them off the cursor's +d.vars
-    // (the VM's one vars channel). Arguments evaluate left-to-right.
-    const std::size_t arity = record->body.parameters.size();
-    std::vector<CellRef> argTemps(arity);
-    for (auto &temp : argTemps) temp = temporary();
-    CellRef tail = callOp;
-    for (std::size_t i = arity; i-- > 0;)
-      tail = bindOp(record->body.parameters[i].name, argTemps[i], tail);
-    if (arity != 0) {
-      const auto &argsExpr = *expression.children[2];
-      for (std::size_t i = arity; i-- > 0;)
-        tail = emit(*argsExpr.children[i], argTemps[i], tail);
+    // Caller-staged arguments on +d.grab/+d.step — parameterCells'
+    // convention — evaluated left-to-right so RunCall walks the values
+    // beside the descriptor's parameter rank.
+    std::vector<CellRef> argTemps;
+    if (expression.children.size() == 3)
+      for (std::size_t i = 0; i < expression.children[2]->children.size(); ++i)
+        argTemps.push_back(temporary());
+    const auto argsRank = own(core_.arena().makeCell());
+    if (!argTemps.empty()) {
+      link(argsRank, core_.dims().grab, false, argTemps.front());
+      for (std::size_t i = 1; i < argTemps.size(); ++i)
+        link(argTemps[i - 1], core_.dims().step, false, argTemps[i]);
     }
+    bindIn(runCall, reference(argsRank));
+
+    CellRef tail = spillSaves(live, site, runCall);
+    if (expression.children.size() == 3)
+      for (std::size_t i = argTemps.size(); i-- > 0;)
+        tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
     return tail;
   }
 
@@ -4540,26 +4538,6 @@ private:
         keyOf(expression),
         record ? record->body.label : std::optional<std::string>{},
         fragments_ ? fragments_->module : std::optional<std::string>{});
-  }
-
-  // bindIn with a name-record on the slot: used for the `run` Call
-  // operand so genesis can re-resolve the callsite's entry referent.
-  // `operand` is the cell the slot names (the ref-box); `referent` is
-  // what the name-record's re-resolution stands for — the callee's
-  // entry op.
-  CellRef bindInNamed(CellRef op, CellRef operand, std::string name,
-                      std::string role, CellRef referent) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
-    wing(op, slot, false);
-    if (body_)
-      body_->refs.push_back({slot,
-                             std::move(name),
-                             std::move(role),
-                             classify(referent),
-                             static_cast<std::int64_t>(referent),
-                             {}});
-    return slot;
   }
 
   VortexCore &core_;

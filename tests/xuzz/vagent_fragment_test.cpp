@@ -377,8 +377,11 @@ agent MetaUser {
   EXPECT_EQ(h.arena.textOf(*innerLabel), "inner");
 
   // +d.refs: the outer body's run callsite carries the §6.2
-  // name-record pair — "call" (entry-op operand slot) and "run"
-  // (head-valued convention cell), both +d.name'd on the callee label.
+  // head-valued "run" name-record on the callee label. There is no
+  // "call" record: the callsite lowers to RunCall/RunResume, which
+  // resolves head → entry through +d.entry at run rather than taking
+  // an entry-op operand slot, so nothing holds an Int64(entryOp)
+  // referent for a "call" record to rebind.
   std::set<std::pair<std::string, std::string>> nameRecords;
   std::size_t refRecords = 0;
   for (const auto record : h.chain(outerHead, fdims.refs)) {
@@ -399,8 +402,8 @@ agent MetaUser {
       EXPECT_EQ(h.arena.textOf(*marker), "cell");
     }
   }
-  EXPECT_TRUE(nameRecords.contains({"inner", "call"}));
   EXPECT_TRUE(nameRecords.contains({"inner", "run"}));
+  EXPECT_FALSE(nameRecords.contains({"inner", "call"}));
   EXPECT_GT(refRecords, 0U);
 
   // +d.recipe: literal members, name-keyed dim anchors and

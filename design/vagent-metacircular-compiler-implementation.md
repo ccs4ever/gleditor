@@ -567,6 +567,30 @@ site) plus two residuals option (b) cannot reach: anonymous temps/intermediates 
 and durable ref persistence (the relocation mark is lost through `#BIND`). Those stay on option
 (a)'s per-call locals region.
 
+**`run(code"…", args)` positional binding — RESOLVED (`VagentFragmentTest.RunBindsPositionalArgsByParameterName`,
+a standing baseline failure now green):** `run` on a `code"…"` *literal* used to lower through
+`emitRun` as a `#BIND`-opcode chain (binding each param onto the caller cursor's `+d.vars`) followed
+by a plain `Call` opcode to the fragment entry. Tracing `Bind`/`Call`/`step` showed `#BIND` binds
+`w`/`v` correctly, but `Call`'s P18 frame push does `link(frame, +d.vars, callerVars)` — and because
+a link is one edge two cells share, pointing `frame.+d.vars` posward at the vars-chain head steals
+that head's negward slot, which the arena's `displacedIt` reciprocal-clear
+(`arena_manifold.cpp:1427`) then uses to sever `cursor.+d.vars → head`. `Call` does not re-bind, so
+the callee's `#RESOLVE` prologue read an empty chain and every param fell through to
+`value_or(CellValue{false})` — `w - v` produced `0`.
+
+That sever is *intentional* for `RunCall` (it is what gives the callee a fresh scope before the
+opcode re-binds params inline, atomically, at `vortex_vm.cpp:1144-1163`), but `emitRun`'s separate
+`#BIND` opcodes run *before* the call, so they were orphaned. The fix routes the literal arm through
+the same `RunCall`/`RunResume` pair `emitRunDynamic` and `emitMemberCall` already use: the head is
+compile-time, so the box is a `namedRef(head, …, "run")` convention cell rather than a
+runtime-produced Code value, arguments stage left-to-right on `+d.grab`/`+d.step`, and `RunCall`
+binds each by the descriptor parameter's `+d.name` label inside its own frame — exactly where
+`#RESOLVE` reads them. This also picks up the §5.2 caller-save spill the dynamic/member arms already
+wrap around `RunCall`, so a recursive `run` fragment is covered too. The callsite's `+d.refs`
+taxonomy loses the "call"-role record (it marked the `Call` operand's `Int64(entryOp)` slot, which
+`RunCall` does not have — entry resolves through `head.+d.entry`); `CallsiteNameRecordsAndRecipeTaxonomy`
+now asserts the head-valued "run" record alone.
+
 **Caller-save spill — LANDED (this session), a third shape that reaches temps:** rather than route
 named bindings through the channel per-read (option b's CPS cost) or mint a frame locals region
 (option a's VM change), each `RunCall` site now *spills the whole live working set* onto the
