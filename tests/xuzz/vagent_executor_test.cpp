@@ -598,6 +598,62 @@ TEST(VagentExecutorTest, ComputedEmitFieldsHoistIndependently) {
   EXPECT_EQ(arena.textOf(fields[2]), "hi");
 }
 
+TEST(VagentExecutorTest, GuardedComputedEmitFieldHoists) {
+  // §5.2: a computed field inside an `if` branch can't ride the shared
+  // run — its temp needs match's dedicated force-export segment. When
+  // every ident resolves through the spine frame (x is a top-level
+  // let), the guarded emit lowers and v reads x + 1 = 6.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "event Seen { v: Int }\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    if x > 0 then {\n"
+                           "      emit Seen{v: x + 1}\n"
+                           "    }\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena        = h.ctx.arena;
+  const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
+  const auto entries = zigzag::rankAfter(arena, img->agentCell, outbox) |
+                       std::ranges::to<std::vector>();
+  ASSERT_EQ(entries.size(), 1u);
+  const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
+  ASSERT_TRUE(rec);
+  const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(ps && arena.asInt64(*ps));
+  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+  const auto fields =
+      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
+      std::ranges::to<std::vector>();
+  ASSERT_FALSE(fields.empty());
+  EXPECT_EQ(arena.asInt64(fields[0]).value_or(-1), 6);
+}
+
+TEST(VagentExecutorTest, GuardedComputedEmitBranchPrivateLetStaysStubbed) {
+  // The dedicated temp segment can't see a branch-private `let`, so a
+  // computed field naming one isn't spine-frame resolvable — the emit
+  // keeps the refused-body stub and never reaches the outbox.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "event Seen { v: Int }\n"
+                           "agent A {\n  on Tick {\n"
+                           "    if 1 > 0 then {\n"
+                           "      let y := 7\n"
+                           "      emit Seen{v: y + 1}\n"
+                           "    }\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
+  const auto entries = zigzag::rankAfter(h.ctx.arena, img->agentCell, outbox) |
+                       std::ranges::to<std::vector>();
+  EXPECT_TRUE(entries.empty());
+}
+
 TEST(VagentExecutorTest, AskRunsASpineBodiedAnswerAndBindsTheTail) {
   ExecutorHarness h;
   VagentExecutor exec;

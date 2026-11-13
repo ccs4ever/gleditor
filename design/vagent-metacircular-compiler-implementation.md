@@ -789,12 +789,19 @@ spine-let `x`, exports `_emit<N>` to `spineBindings`, and `marshalTermExpr`'s `s
 resolves the field ident to that cell. Verified: `SpineLetFlowsIntoComputedEmitField` (`v: x + 1` →
 6\) and `ComputedEmitFieldsHoistIndependently` (mixed literal + two computed fields → 6/10/"hi").
 
-**Residuals:** guarded emits (`if`/`match` branches) still stub — their temp would need match's
-dedicated-segment + `forceExportLets` path *and* a `spineFrameResolvable` gate, since a computed
-field referencing a branch-private let can't be seen by the dedicated segment. Nested computed
-fields (a `Record`/`Term` child containing `x + 1` deeper) likewise stay stubbed — only *direct*
-field children hoist. Other host verbs' computed args (`goal`/`achieve`/`tell` term args) are the
-same pattern but unimplemented — emit is the first consumer.
+**Guarded emits landed too.** The same hoist now covers `emit` inside `if`/`match` branches: a
+guarded emit's temps can't ride the shared run (its unguarded flush wouldn't export them), so they
+get match's dedicated force-export segment — `flushRun` seals the pending run, `runGuards = guards`,
+temps push, `flushRun(forceExportLets=true)` — which executes under the branch guard yet publishes
+each `_emit<N>` for the equally-guarded emit head. Because that segment can't see branch-private
+lets, every computed field must be `spineFrameResolvable` (all idents in `params`/`fields`/
+`spineBindings`); a field naming a branch-private `let` stays stubbed
+(`GuardedComputedEmitBranchPrivateLetStaysStubbed`). Verified: `GuardedComputedEmitFieldHoists`
+(`if x > 0 then emit Seen{v: x + 1}` → 6).
+
+**Residuals:** nested computed fields (a `Record`/`Term` child containing `x + 1` deeper) stay
+stubbed — only *direct* field children hoist. Other host verbs' computed args (`goal`/`achieve`/
+`tell` term args) are the same pattern but unimplemented — emit is the first consumer.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the

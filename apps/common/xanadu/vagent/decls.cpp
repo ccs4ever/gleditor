@@ -2058,15 +2058,16 @@ struct Lowerer {
           if (verbStmt) {
             // §5.2 computed emit fields: a Record operand's direct field
             // child marshalTermExpr can't lower (anything but a literal,
-            // ident, or record/term) freezes into `let _emit<N>` on the
-            // scalar run — the match-scrutinee pattern — so the field
-            // marshals as that let's ident→cell once flushRun exports
-            // it. Top-level only: a guarded emit's temp would need
-            // match's dedicated force-export segment, left as residual.
+            // ident, or record/term) freezes into `let _emit<N>` — the
+            // match-scrutinee pattern — so the field marshals as that
+            // let's ident→cell once the temp exports. Top-level temps
+            // ride the shared scalar run; a guarded emit's temp gets
+            // match's dedicated force-export segment, which can't see
+            // branch-private lets — so every computed field must be
+            // spine-frame resolvable or the emit stays stubbed.
             ExprPtr emitRewrite;
             std::deque<Expr> emitTemps;
-            if (guards.empty() && runGuards.empty() &&
-                verbStmt->kind == ExprKind::Emit &&
+            if (verbStmt->kind == ExprKind::Emit &&
                 !verbStmt->children.empty()) {
               const Expr &operand    = *verbStmt->children.front();
               const auto marshalable = [](ExprKind k) {
@@ -2083,19 +2084,26 @@ struct Lowerer {
                   return false;
                 }
               };
-              bool anyComputed = false;
-              for (const auto &child : operand.children)
-                if (!marshalable(child->kind)) {
-                  anyComputed = true;
-                  break;
-                }
-              if (operand.kind == ExprKind::Record &&
-                  !operand.children.empty() && anyComputed) {
+              std::vector<std::size_t> computed;
+              if (operand.kind == ExprKind::Record)
+                for (std::size_t i = 0; i < operand.children.size(); ++i)
+                  if (!marshalable(operand.children[i]->kind))
+                    computed.push_back(i);
+              const bool emitTop = guards.empty() && runGuards.empty();
+              bool hoistable     = emitTop;
+              if (!emitTop) {
+                hoistable = true;
+                for (const auto i : computed)
+                  if (!spineFrameResolvable(*operand.children[i], params)) {
+                    hoistable = false;
+                    break;
+                  }
+              }
+              if (!computed.empty() && hoistable) {
                 emitRewrite = cloneExpr(*verbStmt);
                 Expr &rec   = *emitRewrite->children.front();
-                for (std::size_t i = 0; i < operand.children.size(); ++i) {
+                for (const auto i : computed) {
                   const Expr &field = *operand.children[i];
-                  if (marshalable(field.kind)) continue;
                   std::string tmp;
                   for (;;) {
                     tmp = std::format("_emit{}", emitSeq++);
@@ -2121,12 +2129,24 @@ struct Lowerer {
                   let.loc  = field.loc;
                   let.children.push_back(cloneExpr(field));
                   emitTemps.push_back(std::move(let));
-                  run.push_back(&emitTemps.back());
                   auto ident      = std::make_unique<Expr>();
                   ident->kind     = ExprKind::Identifier;
                   ident->text     = tmp;
                   ident->loc      = field.loc;
                   rec.children[i] = std::move(ident);
+                }
+                if (emitTop) {
+                  for (auto &t : emitTemps) run.push_back(&t);
+                } else {
+                  // Seal the pending run under its own guards so a
+                  // branch-local `let` stays private, then emit the
+                  // temps alone under the branch guards with export
+                  // forced — runGuards is what flushRun reads as the
+                  // segment's guard set (the match-scrutinee path).
+                  flushRun(Type{"()"});
+                  runGuards = guards;
+                  for (auto &t : emitTemps) run.push_back(&t);
+                  flushRun(Type{"()"}, /*forceExportLets=*/true);
                 }
                 verbStmt = emitRewrite.get();
               }
