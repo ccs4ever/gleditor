@@ -727,9 +727,17 @@ residual option (b) could not. Costs and residuals: the spill set is *conservati
 minted so far, not a liveness-minimal subset — a liveness pass or per-callsite live-range tracking
 is the optimization), spill `#BIND`/`#RESOLVE` traffic grows with temps×callsites, a spilled
 ref-holding local loses its relocation mark through `#BIND` (transient reads fine; a later durable
-store re-marks via `storeVarRef`), and statement-position *spine* member calls (`member:call` →
-`runSpine`) are a separate executor path this does not yet spill — scalar/expression-position
-recursion is the covered case.
+store re-marks via `storeVarRef`). Statement-position *spine* member calls (`member:call` →
+`runSpine`) are a separate executor path this does not spill, but the gap is narrower than feared:
+a `member:call` host step runs *between* `+d.step` segments, so no scalar name-channel temp is ever
+live across it, and a caller's exported spine-let lives in a per-binding arena cell the callee
+cannot reach — `MemberDefSpineLetSurvivesSpineCall` proves `outer`'s `x` survives `inner`'s whole
+spine (`hits` reads 31). What remains genuinely open is *spine-bodied recursion*: a self-calling
+spine def shares one `CompilerBindings` map across activations, so its spine-let cells would clobber
+unless `runSpine`/`member:call` mints per-activation bindings — and that case is still inexpressible
+because conditional spine calls are the gap below. Scalar/expression-position recursion (the
+`RunCall`+spill path, including `let`-bound locals per `MemberDefLetLocalSurvivesScalarRecursion`)
+is the covered case today.
 
 **Nested/conditional spine calls — verified gap (this session):** `spineCallOf`/`valueSpineCallOf`
 match only *bare top-level* `Call`/`:=` statements (`decls.cpp:1221`,`:1239`). A spine-bodied callee
