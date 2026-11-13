@@ -627,18 +627,21 @@ detector fixes were required for the feature to engage at all: `stmtHasSpineCont
 finds spine content inside compound branches (skipping `if`/`while`/`for` condition slots), and
 both `bodyNeedsSpine` and the spine-flag fixpoint now use it — a `def` whose only host verb sits
 inside `if` finally gets a spine. Verified by `MemberDefIfGuardRunsSpineStepsOnlyWhenTrue`
-(`gate(0)` skips on `0 >= 1` false, `gate(2)` runs on `2 >= 1` true → `hits=1`, one `Tock`); Vagent
+(`gate(0)` skips on `0 > 0` false, `gate(2)` runs on `2 > 0` true → `hits=1`, one `Tock`); Vagent
 537/540, the 3 failures the known pre-existing baseline.
+
+One correctness subtlety the slice surfaced and fixed: a scalar comparison is *guard-style* —
+`n > 0` yields its right operand `0` on success and fails on false, never a Bool — while a bare
+Bool test gates on truthiness (`boolGate`). Reading the guard head's result for truthiness
+therefore skipped `n > 0` (it produced `0`). Each guard head now lowers the test wrapped as
+`if cond then true else false` (`boolify`), letting scalar `if` apply its own split and always
+yield a canonical Bool; the `else` arm wraps the same test with swapped literals. This also makes
+Bool `==`/`!=` tests and degenerate non-Bool tests behave exactly as scalar `if` does.
 
 Residuals this slice leaves: `while`/`match`/`for` still lower as opaque scalar segments (their
 bodies can't carry guarded members — per-iteration re-evaluation is the next slice, and needs the
-guard re-run per member *visit*, not once per member); value-position spine calls into
-clause-local `let`/`var` bindings and skill/behavior member fields remain scalar-only; and a
-scalar-layer quirk surfaced — `param > literal-0` (`if n > 0`) yields false where `local > 0`,
-`param > literal-nonzero`, `param >= literal`, and `param == literal` all work (verified
-`n == 5` correctly skips on `2 == 5` false, so the comparison does evaluate — only `>` against a
-literal-zero rhs misreads). A pre-existing operand-position literal-zero issue orthogonal to the
-guard path; the test uses `n >= 1` (≡ `n > 0` for ints) to sidestep it.
+guard re-run per member *visit*, not once per member); and value-position spine calls into
+clause-local `let`/`var` bindings and skill/behavior member fields remain scalar-only.
 
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs

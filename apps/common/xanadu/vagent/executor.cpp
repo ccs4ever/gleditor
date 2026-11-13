@@ -2228,17 +2228,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             const auto outcome = meta.runFragment(static_cast<CellRef>(*head),
                                                   args, exec.cursor, maxCycles);
             if (outcome.refusal != MetaRunOutcome::Refusal::None) return false;
-            bool truth = outcome.produced;
-            if (outcome.result) {
-              if (const auto b = std::get_if<bool>(&*outcome.result))
-                truth = *b;
-              else if (const auto n =
-                           std::get_if<std::int64_t>(&*outcome.result))
-                truth = *n != 0;
-              else if (const auto d = std::get_if<double>(&*outcome.result))
-                truth = *d != 0.0;
-            }
-            if (!truth) {
+            // The guard head lowers `if cond then true else false`, so
+            // it always produces a Bool — the result's truth is the
+            // whole verdict (a produced `false` is a real answer, not a
+            // missing one the way a bare comparison's operand-yield is).
+            const bool pass = outcome.produced && outcome.result &&
+                              std::holds_alternative<bool>(*outcome.result) &&
+                              std::get<bool>(*outcome.result);
+            if (!pass) {
               skip = true;
               break;
             }

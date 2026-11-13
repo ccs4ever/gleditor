@@ -1430,6 +1430,30 @@ struct Lowerer {
       }
     };
 
+    // A spine `if` test lowered bare yields the comparison's right
+    // operand (guard-style), not a Bool — `n > 0` produces `0`, which a
+    // truthiness read would take as false. Wrapping the test as
+    // `if cond then <t> else <f>` lets scalar `if` apply its own
+    // Bool-truthiness vs produce-or-fail split (boolGate) and always
+    // yield a canonical Bool, which is what runSpine's guard check
+    // reads. `thenValue=false` is the else branch's negation.
+    const auto boolify = [&](const Expr &cond, bool thenValue) {
+      Expr out;
+      out.kind  = ExprKind::If;
+      out.loc   = cond.loc;
+      out.stamp = cond.stamp;
+      out.children.push_back(cloneExpr(cond));
+      for (const bool v : {thenValue, !thenValue}) {
+        auto lit   = std::make_unique<Expr>();
+        lit->kind  = ExprKind::Boolean;
+        lit->text  = v ? "true" : "false";
+        lit->loc   = cond.loc;
+        lit->stamp = cond.stamp;
+        out.children.push_back(std::move(lit));
+      }
+      return out;
+    };
+
     const std::function<void(const Expr &, const std::vector<CellRef> &)>
         emitOne = [&](const Expr &stmt, const std::vector<CellRef> &guards) {
           // §5.2 conditional steps, slice 1: `if cond then {…}` and its
@@ -1443,8 +1467,9 @@ struct Lowerer {
                (stmt.children.size() > 2 &&
                 stmtHasSpineContent(*stmt.children[2])))) {
             flushRun(Type{"()"});
+            auto thenBody = boolify(*stmt.children[0], true);
             auto condHead =
-                emitHead(decl, *stmt.children[0], params,
+                emitHead(decl, thenBody, params,
                          std::format("{}:if{}", label(clauseName), member),
                          Type{"Bool"}, true);
             if (!condHead) {
@@ -1462,14 +1487,9 @@ struct Lowerer {
             };
             emitBranch(*stmt.children[1], *condHead);
             if (stmt.children.size() > 2) {
-              Expr negated;
-              negated.kind  = ExprKind::Unary;
-              negated.text  = "not";
-              negated.loc   = stmt.loc;
-              negated.stamp = stmt.stamp;
-              negated.children.push_back(cloneExpr(*stmt.children[0]));
+              auto elseBody = boolify(*stmt.children[0], false);
               auto elseHead =
-                  emitHead(decl, negated, params,
+                  emitHead(decl, elseBody, params,
                            std::format("{}:ifnot{}", label(clauseName), member),
                            Type{"Bool"}, true);
               if (elseHead) {

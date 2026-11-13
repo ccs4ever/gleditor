@@ -1043,12 +1043,13 @@ TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
   // §5.2 conditional steps, slice 1: statements inside `if cond then`
   // lower as spine members carrying the cond head as a `guard` — the
   // scalar bump and the host verb run only when it produces true.
-  // gate(0) skips both (`0 >= 1` false); gate(2) runs them, so hits
-  // lands at 1 and a single Tock emits. Before the guard, the nested
-  // `emit`/call fell through to a scalar RunCall against a spine root
-  // with no +d.entry. (`> 0` compares literal zero through a separate
-  // scalar quirk — `>= 1` exercises the same guard path.)
-  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+  // gate(0) skips both (`0 > 0` false); gate(2) runs them (`2 > 0`
+  // true), so hits lands at 1 and a single Tock emits. Before the
+  // guard, the nested `emit`/call fell through to a scalar RunCall
+  // against a spine root with no +d.entry. The guard head wraps the
+  // test as `if n > 0 then true else false` so a comparison's
+  // operand-yield still reads as a Bool verdict.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\nevent Toff\n"
                              "agent A {\n"
                              "  var hits: Int := 0\n"
                              "  on Boot {\n"
@@ -1056,9 +1057,11 @@ TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
                              "    gate(2)\n"
                              "  }\n"
                              "  def gate(n: Int) {\n"
-                             "    if n >= 1 then {\n"
+                             "    if n > 0 then {\n"
                              "      hits := hits + 1\n"
                              "      emit Tock{}\n"
+                             "    } else {\n"
+                             "      emit Toff{}\n"
                              "    }\n"
                              "  }\n"
                              "}");
@@ -1066,10 +1069,14 @@ TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
   ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
   const auto outbox =
       VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
-  int emits = 0;
-  for (const auto &entry : outbox)
-    if (entry.kind == "emit") ++emits;
-  EXPECT_EQ(emits, 1);
+  int tocks = 0, toffs = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "Tock") ++tocks;
+    if (entry.payload == "Toff") ++toffs;
+  }
+  EXPECT_EQ(tocks, 1);
+  EXPECT_EQ(toffs, 1);
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
 }
 
