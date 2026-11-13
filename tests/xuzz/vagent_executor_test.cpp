@@ -5222,6 +5222,54 @@ TEST(VagentExecutorTest, InstallMintsTheFrameAndRunsLifecycleAndCapcall) {
   EXPECT_EQ(outbox[1].payload, "Done");
 }
 
+TEST(VagentExecutorTest, InstallComputedTermArgHoists) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent Installed\n"
+              "capacity Navigation { def goto(x: Int): Int }\n"
+              "skill Walker(level: Int) implements Navigation {\n"
+              "  var speed: Int := level\n"
+              "  on install { emit Installed{} }\n"
+              "  def goto(x: Int): Int { x * 2 }\n"
+              "}\n"
+              "agent A {\n"
+              "  uses Navigation\n"
+              "  on Tick { let x := 5; install Walker(x + 1) }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+
+  // `x + 1` is not a marshalArg literal — the hoist freezes it into a
+  // `_emit<N>` spine-let the payload arg resolves to 6; each spine
+  // member takes its own settle.
+  for (int turn = 0; turn < 4; ++turn)
+    ASSERT_TRUE(exec(turn == 0 ? h.execution("Tick") : h.execution(), h.ctx));
+
+  const auto skillDim  = h.ctx.core.findOrMintDimension("d.skill");
+  const auto capDim    = h.ctx.core.findOrMintDimension("d.capacity");
+  const auto instances = zigzag::rankAfter(arena, image->agentCell, skillDim) |
+                         std::ranges::to<std::vector>();
+  ASSERT_EQ(instances.size(), 1u);
+  const auto capName = arena.linked(instances.front(), capDim, DimVector::POS);
+  ASSERT_TRUE(capName);
+  EXPECT_EQ(arena.textOf(*capName), "Navigation");
+  const auto frame =
+      arena.cloneMaster(instances.front(), h.ctx.core.dims().clone);
+  ASSERT_TRUE(frame);
+  const auto speed = varsRecord(arena, h.ctx.core, *frame, "speed", false);
+  ASSERT_TRUE(speed);
+  const auto speedValue =
+      arena.linked(*speed, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(speedValue);
+  EXPECT_EQ(arena.asInt64(*speedValue), 6);
+
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "Installed");
+}
+
 TEST(VagentExecutorTest, InstallEvictsASkillSharingTheCapacityWhole) {
   ExecutorHarness h;
   VagentExecutor exec;
@@ -5531,6 +5579,35 @@ TEST(VagentExecutorTest, MountedBehaviorInstancesKeepSeparateFields) {
     ASSERT_TRUE(value);
     EXPECT_EQ(arena.asInt64(*value).value_or(-1), want);
   }
+}
+
+TEST(VagentExecutorTest, MountComputedTermArgHoists) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "behavior Counter(start: Int) {\n"
+                             "  var count: Int := start\n"
+                             "}\n"
+                             "agent Host {\n"
+                             "  on Tick { let x := 5; mount Counter(x + 1) }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  auto &core  = h.ctx.core;
+
+  // Same `_emit<N>` hoist as install — the mount payload arg resolves
+  // the spine-let to 6, which seeds the instance's `count` field.
+  for (int turn = 0; turn < 4; ++turn)
+    ASSERT_TRUE(exec(turn == 0 ? h.execution("Tick") : h.execution(), h.ctx));
+
+  const auto inst = arena.linked(
+      image->agentCell, core.findOrMintDimension("d.behavior"), DimVector::POS);
+  ASSERT_TRUE(inst);
+  const auto count = varsRecord(arena, core, *inst, "count", false);
+  ASSERT_TRUE(count);
+  const auto value = arena.linked(*count, core.dims().values, DimVector::POS);
+  ASSERT_TRUE(value);
+  EXPECT_EQ(arena.asInt64(*value).value_or(-1), 6);
 }
 
 TEST(VagentExecutorTest, SkillMethodReadsAndWritesFrameFields) {

@@ -591,7 +591,9 @@ struct Lowerer {
   // A named call `F(a1, a2)` → a term cell named F whose +d.step
   // children are the marshaled args — the payload shape the
   // install/mount verbs and creation members all marshal to.
-  std::expected<CellRef, Diagnostic> marshalCallPayload(const Expr &call) {
+  std::expected<CellRef, Diagnostic>
+  marshalCallPayload(const Expr &call,
+                     const TermIdentResolver &resolveIdent = {}) {
     if (call.children.empty() ||
         call.children.front()->kind != ExprKind::Identifier)
       return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
@@ -599,7 +601,7 @@ struct Lowerer {
                                         call.loc});
     auto payload = arena.makeCell(call.children.front()->text);
     for (std::size_t i = 1; i < call.children.size(); ++i) {
-      auto arg = marshalArg(*call.children[i]);
+      auto arg = marshalArg(*call.children[i], resolveIdent);
       if (!arg) return std::unexpected(arg.error());
       zigzag::expectWritten(
           arena.link(zigzag::rankTail(arena, payload, dims().step), dims().step,
@@ -990,7 +992,13 @@ struct Lowerer {
     // binds to the declared parameters when it seeds the frame or
     // instance.
     if (expr.kind == ExprKind::Install || expr.kind == ExprKind::Mount) {
-      const auto payload = marshalCallPayload(*expr.children.front());
+      // Statement-position install/mount run inside a spine body, so
+      // payload args resolve spine-frame idents (incl. `_emit<N>`
+      // temps) the same way goal calls do. The member-decl form lowers
+      // outside emitSpine where spineBindings may be stale — it keeps
+      // the empty resolver.
+      const auto payload =
+          marshalCallPayload(*expr.children.front(), spineIdentResolver());
       if (!payload) return std::unexpected(payload.error());
       const auto step = arena.makeCell();
       zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
@@ -2126,7 +2134,8 @@ struct Lowerer {
               return k == ExprKind::Emit || k == ExprKind::Tell ||
                      k == ExprKind::Believe || k == ExprKind::Revise ||
                      k == ExprKind::Ask || k == ExprKind::AwaitTerm ||
-                     k == ExprKind::Adopt || k == ExprKind::Achieve;
+                     k == ExprKind::Adopt || k == ExprKind::Achieve ||
+                     k == ExprKind::Install || k == ExprKind::Mount;
             };
             if (hoistsTerms(verbStmt->kind) && !verbStmt->children.empty()) {
               emitRewrite = cloneExpr(*verbStmt);
@@ -2160,12 +2169,15 @@ struct Lowerer {
               case ExprKind::Ask:
               case ExprKind::Adopt:
               case ExprKind::Achieve:
-                // ask's payload is `peer.question(args)` and adopt /
-                // achieve's operand is the goal call `G(args)` — in
-                // each the operand Call's [0] is the callee (a Field
-                // for ask, the goal-name Identifier for adopt/achieve)
-                // and must survive; [1..] are the marshaled args. Goal
-                // args bind positionally as scalar values, so a
+              case ExprKind::Install:
+              case ExprKind::Mount:
+                // ask's payload is `peer.question(args)`, adopt /
+                // achieve's operand is the goal call `G(args)`, and
+                // install/mount's operand is the skill/behavior call
+                // `S(args)` — in each the operand Call's [0] is the
+                // callee (a Field for ask, the name Identifier for the
+                // rest) and must survive; [1..] are the marshaled args.
+                // These args bind positionally as scalar values, so a
                 // computed or call arg freezes to a `_emit<N>` let the
                 // same way a term arg does.
                 if (!clone.children.empty() &&

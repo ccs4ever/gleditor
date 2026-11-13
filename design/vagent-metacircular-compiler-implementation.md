@@ -818,11 +818,11 @@ ground-term like `believe` (the checker's `term(…, kind == Forget)` pattern fl
 so it shares the same tail and needed no pattern exclusion.
 
 **Residuals:** the leaf-walk is defensive for emit (scalar field values can't hold `Record`/ `Term`)
-but live for `tell`/`believe`/`revise`/`ask`/`await`/`adopt`/`achieve`. Remaining verbs'
-computed/nested args — `install`/`mount`'s `marshalCallPayload` and `forget`'s generic tail — still
-carry no hoist; `forget`/`untell` need pattern-aware handling (`LogicVariable` captures must not
-become `let` RHS), and `await ?x` stays gated on the same pattern marshaler. Each is the same
-pattern at a new arg-root site.
+but live for `tell`/`believe`/`revise`/`ask`/`await`/`adopt`/`achieve`/`install`/`mount`. The only
+verbs' computed/nested args still without a hoist are `forget`'s/`untell`'s generic tail — and those
+need pattern-aware handling (`LogicVariable` captures must not become `let` RHS), as does
+`await ?x`, all gated on the same pattern marshaler. Each is the same pattern at a new arg-root
+site.
 
 **Extended to `ask` (landed).** `ask`'s `peer.question(args)` payload marshals each arg via
 `marshalTerm` at `decls.cpp:905` — now with `spineIdentResolver()` — and the hoist walks the Call's
@@ -874,6 +874,20 @@ carry a field-spliced term). Verified: `AdoptComputedTermArgHoists`
 `x`→resolver, no hoist), and `AchieveComputedTermArgHoistsAcrossPlanSegments` — the plan body's
 `let`/`_emit<N>`/achieve members each take their own execution turn, and the computed arg still
 binds across the segment boundary.
+
+**Extended to `install`/`mount` (landed).** The call payload marshals through `marshalCallPayload`,
+which gained the same optional `TermIdentResolver` and forwards it to `marshalArg`. The
+statement-position `install S(args)`/`mount B(args)` host step passes `spineIdentResolver()` — it
+runs inside a spine body, so payload args resolve `_emit<N>` temps and spine-lets exactly like goal
+calls. The member-declaration creation form (`install Walker(7)` directly in an agent/skill body,
+`decls.cpp:3049`) deliberately keeps the empty resolver: it lowers outside `emitSpine`, where
+`spineBindings` could hold stale frame cells. The hoist merges `install`/`mount` into the shared
+operand-`Call` arm — `children[0]` is the skill/behavior name `Identifier` (survives),
+`children[1..]` are the args — and the unchanged `marshalable`/walk applies because `argValuesOf`
+binds them positionally as scalar values, same as goal args. Verified:
+`InstallComputedTermArgHoists` (`let x:=5; install Walker(x+1)` seeds `speed=6` on the instance
+frame) and `MountComputedTermArgHoists` (`mount Counter(x+1)` seeds `count=6` on the `d.behavior`
+instance). `InstallMemberRunsBeforeInitialize` confirms the creation-member path is untouched.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the
