@@ -827,6 +827,37 @@ TEST(VagentExecutorTest, MemberDefRecursionRestoresOperandTemps) {
   EXPECT_EQ(h.varInt(image->agentCell, "r"), 120);
 }
 
+TEST(VagentExecutorTest, MemberDefMutualRecursionRestoresTemps) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Mutual recursion across two fragments: each def spills its own temps
+  // around its call, and P18 scopes each invocation's spill — so the
+  // nested is_even re-entry can't corrupt the outer is_even frame.
+  // is_even(n)=n*is_odd(n-1), is_odd(n)=is_even(n-1) → is_even(4)=8,
+  // is_odd(4)=is_even(3)=0.
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "agent A {\n"
+                             "  var ev: Int := 0\n"
+                             "  var od: Int := 0\n"
+                             "  def is_even(n: Int): Int {\n"
+                             "    if n == 0 then 1 else n * is_odd(n - 1)\n"
+                             "  }\n"
+                             "  def is_odd(n: Int): Int {\n"
+                             "    if n == 0 then 0 else is_even(n - 1)\n"
+                             "  }\n"
+                             "  on Tick {\n"
+                             "    ev := is_even(4)\n"
+                             "    od := is_odd(4)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  // is_even(4): n*is_odd(3) — the operand temp caches n=4 across the
+  // nested is_odd→is_even chain; spill must restore it for the multiply.
+  EXPECT_EQ(h.varInt(image->agentCell, "ev"), 8);
+  EXPECT_EQ(h.varInt(image->agentCell, "od"), 0);
+}
+
 TEST(VagentExecutorTest, MemberDefCallEdgeCasesRefuseCleanly) {
   ExecutorHarness h;
   // §5.2 member-def dispatch robustness: a call that violates the def's
