@@ -306,13 +306,12 @@ private:
 
   static bool isBuiltinCall(std::string_view name) {
     static const std::unordered_set<std::string_view> kBuiltins{
-        "str_len",    "byte_at",     "str_slice",   "int_to_str", "str_to_int",
-        "abs",        "min",         "max",         "clamp",      "trim",
-        "bool_not",
-        "to_lower",   "to_upper",    "head_of",     "make_cell",  "program",
-        "agent_cell", "boot_writer", "boot_linker", "tab",        "move",
-        "match",      "many",        "upto",        "any",        "find",
-        "pos",        "subject",
+        "str_len",  "byte_at",    "str_slice",   "int_to_str",  "str_to_int",
+        "abs",      "min",        "max",         "clamp",       "trim",
+        "bool_not", "to_lower",   "to_upper",    "head_of",     "make_cell",
+        "program",  "agent_cell", "boot_writer", "boot_linker", "tab",
+        "move",     "match",      "many",        "upto",        "any",
+        "find",     "pos",        "subject",
     };
     return kBuiltins.contains(name);
   }
@@ -348,8 +347,7 @@ private:
         {"std:zigzag/promote", {"#ZZ_PROMOTE", Type{"Cell", {}}, 1}},
         {"std:zigzag/follow",
          {"#ZZ_FOLLOW", Type{"Opt", {Type{"Cell", {}}}}, 2}},
-        {"std:zigzag/set_link",
-         {"#ZZ_SET_LINK", Type{"Bool", {}}, 3}},
+        {"std:zigzag/set_link", {"#ZZ_SET_LINK", Type{"Bool", {}}, 3}},
         {"std:zigzag/int_of",
          {"#ZZ_INT_OF", Type{"Opt", {Type{"Int", {}}}}, 1}},
         {"std:zigzag/step", {"#ZZ_STEP", Type{"Cell", {}}, 2}},
@@ -713,8 +711,7 @@ private:
       // Any marks a position whose type the compiler cannot see (a
       // record field, an unknown Opt payload) — the literal's check
       // defers to run time rather than refusing statically.
-      if (subject != Scalar::Any)
-        requireSame(pattern, subject, patternType);
+      if (subject != Scalar::Any) requireSame(pattern, subject, patternType);
       return;
     }
     case ExprKind::None:
@@ -1763,8 +1760,8 @@ private:
         const auto receiverType = preflight(receiver, false, depth + 1, pure);
         const auto receiverRich = resultTypes_.find(&receiver);
         const bool isMap        = receiverType == Scalar::Map ||
-                                  (receiverRich != resultTypes_.end() &&
-                                   receiverRich->second.name == "Map");
+                           (receiverRich != resultTypes_.end() &&
+                            receiverRich->second.name == "Map");
         if (isMap) {
           if (pure)
             refuse(expression, DiagnosticCode::InvalidPosition,
@@ -2169,9 +2166,9 @@ private:
         type                      = Scalar::Unit;
         break;
       }
-      const auto collScalar  = preflight(collection, false, depth + 1, pure);
-      const auto rich        = resultTypes_.find(&collection);
-      const bool richMap     = rich != resultTypes_.end() &&
+      const auto collScalar = preflight(collection, false, depth + 1, pure);
+      const auto rich       = resultTypes_.find(&collection);
+      const bool richMap    = rich != resultTypes_.end() &&
                            rich->second.name == "Map" &&
                            rich->second.arguments.size() == 2;
       const bool isMap = collScalar == Scalar::Map || richMap;
@@ -2748,8 +2745,8 @@ private:
   // `entry` runs when the whole pattern matches with its bindings
   // filled; `next` is the fallthrough when it fails — the same contract
   // the scalar arm chain used, so no #Choice is minted for tests.
-  CellRef emitPatternTest(const Expr &pattern, CellRef subject,
-                          CellRef entry, CellRef next) {
+  CellRef emitPatternTest(const Expr &pattern, CellRef subject, CellRef entry,
+                          CellRef next) {
     switch (pattern.kind) {
     case ExprKind::WildcardPattern:
       return entry;
@@ -3005,9 +3002,9 @@ private:
         CellRef rightEntry;
         if (boolGate(right)) {
           const auto rightVal = temporary();
-          rightEntry = emit(right, rightVal,
-                            gate(rightVal, copy(output, rightVal, continuation),
-                                 cells_->fail));
+          rightEntry          = emit(right, rightVal,
+                                     gate(rightVal, copy(output, rightVal, continuation),
+                                          cells_->fail));
         } else {
           rightEntry = emit(right, output, continuation);
         }
@@ -3060,9 +3057,9 @@ private:
         CellRef rightEntry;
         if (boolGate(right)) {
           const auto rightVal = temporary();
-          rightEntry = emit(right, rightVal,
-                            gate(rightVal, copy(output, rightVal, continuation),
-                                 cells_->fail));
+          rightEntry          = emit(right, rightVal,
+                                     gate(rightVal, copy(output, rightVal, continuation),
+                                          cells_->fail));
         } else {
           rightEntry = emit(right, output, continuation);
         }
@@ -3090,9 +3087,9 @@ private:
           // expression's type exactly like #MAP_SET's value bit. The
           // member's payload slot is runtime-resolved, so the mark
           // must ride the opcode, not a follow-up op.
-          bindIn(set, scalar(std::int64_t{
-                    payloadMayBeCellRef(&right) ? xanadu::fieldSetMarkValue
-                                                 : 0}));
+          bindIn(set, scalar(std::int64_t{payloadMayBeCellRef(&right)
+                                              ? xanadu::fieldSetMarkValue
+                                              : 0}));
           bindOut(set, wrote);
           spin(set, jump(gate(wrote, copy(output, cells_->unit, continuation),
                               cells_->fail)));
@@ -3103,11 +3100,11 @@ private:
           // returns the root; the statement discards it (Unit). The
           // marks operand is the P39 channel bitmask over the emitted
           // operand payloads: bit0 key-may-carry-cell, bit1 value ditto.
-          const auto &mapExpr = *left.children[0];
-          const auto &keyExpr = *left.children[1];
-          const auto mapCell  = temporary();
-          const auto keyCell  = temporary();
-          const auto valCell  = temporary();
+          const auto &mapExpr  = *left.children[0];
+          const auto &keyExpr  = *left.children[1];
+          const auto mapCell   = temporary();
+          const auto keyCell   = temporary();
+          const auto valCell   = temporary();
           const auto marksCell = scalar(std::int64_t{
               (payloadMayBeCellRef(&keyExpr) ? xanadu::mapSetMarkKey : 0) |
               (payloadMayBeCellRef(&right) ? xanadu::mapSetMarkValue : 0)});
@@ -3368,19 +3365,19 @@ private:
             hasStep ? emit(*stepExpr, stepCell, initCur) : initCur;
         return emit(loExpr, loCell, emit(hiExpr, hiCell, afterHi));
       }
-      const auto iterCell    = temporary();
-      const auto mapCell     = slots.overMap ? temporary() : iterCell;
-      const auto keyCell     = temporary();
-      const auto valCell     = destructure ? temporary() : keyCell;
-      const auto lenCell     = temporary();
-      const auto iCell       = temporary();
-      const auto iNext       = temporary();
-      const auto condVal     = temporary();
-      const auto oneCell     = scalar(std::int64_t{1});
-      const auto depth       = scalar(std::int64_t{0});
-      const auto readDepth   = mint(OpcodeKind::ChoiceDepth);
-      const auto choice      = mint(OpcodeKind::Choice);
-      const auto onExit      = copy(output, cells_->unit, continuation);
+      const auto iterCell  = temporary();
+      const auto mapCell   = slots.overMap ? temporary() : iterCell;
+      const auto keyCell   = temporary();
+      const auto valCell   = destructure ? temporary() : keyCell;
+      const auto lenCell   = temporary();
+      const auto iCell     = temporary();
+      const auto iNext     = temporary();
+      const auto condVal   = temporary();
+      const auto oneCell   = scalar(std::int64_t{1});
+      const auto depth     = scalar(std::int64_t{0});
+      const auto readDepth = mint(OpcodeKind::ChoiceDepth);
+      const auto choice    = mint(OpcodeKind::Choice);
+      const auto onExit    = copy(output, cells_->unit, continuation);
       bindIn(choice, reference(onExit));
       const auto incTail = copy(iCell, iNext, readDepth);
       const auto incEntry =
@@ -3426,10 +3423,10 @@ private:
           const auto left   = temporary();
           const auto right  = temporary();
           const auto holds  = temporary();
-          entry = emit(*guard.children[0], left,
-                       emit(*guard.children[1], right,
-                            arithmetic(operation(guard.text), left, right,
-                                       holds, gate(holds, entry, next))));
+          entry             = emit(*guard.children[0], left,
+                                   emit(*guard.children[1], right,
+                                        arithmetic(operation(guard.text), left, right,
+                                                   holds, gate(holds, entry, next))));
         }
         entry = emitPatternTest(pattern, subject, entry, next);
         next  = entry;
@@ -3488,8 +3485,8 @@ private:
           const auto receiverType = types_.at(&receiver);
           const auto receiverRich = resultTypes_.find(&receiver);
           const bool isMap        = receiverType == Scalar::Map ||
-                                    (receiverRich != resultTypes_.end() &&
-                                     receiverRich->second.name == "Map");
+                             (receiverRich != resultTypes_.end() &&
+                              receiverRich->second.name == "Map");
           if (isMap) {
             std::vector<const Expr *> operands{&receiver};
             for (std::size_t i = 1; i < expression.children.size(); ++i)
@@ -3803,9 +3800,9 @@ private:
       // truthiness (plan §10.1): falsy fails into the Choice's
       // produced=false arm — identical to a `body == true` guard.
       const auto testVal = temporary();
-      bodyEntry = emit(expression, testVal,
-                       gate(testVal, copy(output, testVal, onSuccess),
-                            cells_->fail));
+      bodyEntry =
+          emit(expression, testVal,
+               gate(testVal, copy(output, testVal, onSuccess), cells_->fail));
     } else {
       bodyEntry = emit(expression, output, onSuccess);
     }
@@ -4161,13 +4158,12 @@ private:
       const auto idxCell = temporary();
       const auto floor   = temporary();
       const auto adjCell = temporary();
-      const auto op      = arithmetic(OpcodeKind::ByteAt, strCell, adjCell,
-                                      output, continuation);
+      const auto op  = arithmetic(OpcodeKind::ByteAt, strCell, adjCell, output,
+                                  continuation);
       const auto inc = arithmetic(OpcodeKind::Add, floor,
                                   scalar(std::int64_t{1}), adjCell, op);
-      const auto clamped =
-          arithmetic(OpcodeKind::Max, idxCell, scalar(std::int64_t{-1}),
-                     floor, inc);
+      const auto clamped = arithmetic(OpcodeKind::Max, idxCell,
+                                      scalar(std::int64_t{-1}), floor, inc);
       return emit(*expression.children[1], strCell,
                   emit(*expression.children[2], idxCell, clamped));
     }
@@ -4199,10 +4195,10 @@ private:
       const auto startCell = temporary();
       const auto endCell   = temporary();
       const auto adjStart  = temporary();
-      const auto op        = ternaryOp(OpcodeKind::StrSlice, strCell,
-                                       adjStart, endCell, output, continuation);
-      const auto inc = arithmetic(OpcodeKind::Add, startCell,
-                                  scalar(std::int64_t{1}), adjStart, op);
+      const auto op        = ternaryOp(OpcodeKind::StrSlice, strCell, adjStart,
+                                       endCell, output, continuation);
+      const auto inc       = arithmetic(OpcodeKind::Add, startCell,
+                                        scalar(std::int64_t{1}), adjStart, op);
       return emit(*expression.children[1], strCell,
                   emit(*expression.children[2], startCell,
                        emit(*expression.children[3], endCell, inc)));
@@ -4213,8 +4209,8 @@ private:
       const auto arg0 = temporary();
       const auto arg1 = temporary();
       const auto arg2 = temporary();
-      const auto op   = ternaryOp(OpcodeKind::Clamp, arg0, arg1, arg2, output,
-                                  continuation);
+      const auto op =
+          ternaryOp(OpcodeKind::Clamp, arg0, arg1, arg2, output, continuation);
       return emit(*expression.children[1], arg0,
                   emit(*expression.children[2], arg1,
                        emit(*expression.children[3], arg2, op)));
