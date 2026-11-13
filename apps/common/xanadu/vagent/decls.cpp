@@ -1260,10 +1260,11 @@ struct Lowerer {
   //   bound once and immutable, so every arm guard sees one value.
   // - Every arm pattern must be a ground literal (Integer/Float/
   //   String/Boolean/None/MicroVersionLiteral) or a `_` wildcard in
-  //   last position only, with no `where` guard. Variable and
-  //   composite patterns need bindings the frame can't carry yet;
-  //   `where` would have to AND into the guard head. Anything else
-  //   stays scalar, where emitPatternTest already lowers it.
+  //   last position only. Variable and composite patterns need
+  //   bindings the frame can't carry yet. A `where` guard is fine —
+  //   literal/wildcard patterns bind nothing, so the guard sees only
+  //   params and fields and lowers as one more Bool head ANDed in.
+  //   Anything else stays scalar, where emitPatternTest lowers it.
   bool literalMatchArms(const Expr &match,
                         const std::vector<Parameter> &params) const {
     if (match.children.size() < 2) return false;
@@ -1277,8 +1278,7 @@ struct Lowerer {
     if (!isParam(subject.text)) return false;
     for (std::size_t i = 1; i < match.children.size(); ++i) {
       const auto &arm = *match.children[i];
-      if (arm.kind != ExprKind::MatchArm || arm.children.size() < 2 ||
-          arm.guard)
+      if (arm.kind != ExprKind::MatchArm || arm.children.size() < 2)
         return false;
       const auto &pattern = *arm.children.front();
       if (pattern.kind == ExprKind::WildcardPattern) {
@@ -1596,32 +1596,74 @@ struct Lowerer {
               test.children.push_back(cloneExpr(pattern));
               return test;
             };
-            // pos[i]/neg[i] are the Bool heads for arm i's literal
-            // test — `subject == lit` and its negation. A wildcard
-            // arm keeps noCell in both slots and is guarded by the
-            // earlier negations alone.
+            // pos[i]/neg[i] are the Bool heads for arm i's *whole*
+            // match condition and its negation. The condition is the
+            // literal test ANDed with the arm's `where` guard — an
+            // earlier arm only excludes a later one when its entire
+            // condition held, so `5 where c` falling through still
+            // lets a plain `5` arm fire. A wildcard arm keeps noCell
+            // in neg and is guarded by the earlier negations alone.
             std::vector<CellRef> pos(stmt.children.size(), noCell);
             std::vector<CellRef> neg(stmt.children.size(), noCell);
+            // matchExprOf builds arm i's Bool match condition: the
+            // `subject == literal` test ANDed with `where` when the
+            // arm carries one. Literal/wildcard patterns bind nothing,
+            // so the guard sees only params and fields.
+            const auto matchExprOf = [&](const Expr &pattern,
+                                         const Expr *where) {
+              auto litBool = boolify(testOf(pattern), true);
+              if (!where) return litBool;
+              Expr out;
+              out.kind = ExprKind::Binary;
+              out.text = "and";
+              out.loc  = pattern.loc;
+              out.children.push_back(
+                  std::make_unique<Expr>(std::move(litBool)));
+              out.children.push_back(
+                  std::make_unique<Expr>(boolify(*where, true)));
+              return out;
+            };
             bool headFailed = false;
             for (std::size_t i = 1; i < stmt.children.size() && !headFailed;
                  ++i) {
-              const auto &pattern = *stmt.children[i]->children.front();
-              if (pattern.kind == ExprKind::WildcardPattern) continue;
-              const auto posBody = boolify(testOf(pattern), true);
-              const auto negBody = boolify(testOf(pattern), false);
-              auto posHead       = emitHead(
-                  decl, posBody, params,
+              const auto &arm     = *stmt.children[i];
+              const auto &pattern = *arm.children.front();
+              if (pattern.kind == ExprKind::WildcardPattern) {
+                // A wildcard matches every subject, so its only
+                // condition is the `where` guard — no literal test,
+                // and being last it needs no negation of its own.
+                if (arm.guard) {
+                  const auto whereBody = boolify(*arm.guard, true);
+                  auto whereHead =
+                      emitHead(decl, whereBody, params,
+                               std::format("{}:match{}:w{}", label(clauseName),
+                                           member, i),
+                               Type{"Bool"}, true);
+                  if (!whereHead) {
+                    errors.push_back(whereHead.error());
+                    headFailed = true;
+                    break;
+                  }
+                  pos[i] = *whereHead;
+                }
+                continue;
+              }
+              const auto matchExpr =
+                  matchExprOf(pattern, arm.guard ? arm.guard.get() : nullptr);
+              auto posHead = emitHead(
+                  decl, matchExpr, params,
                   std::format("{}:match{}:p{}", label(clauseName), member, i),
-                  Type{"Bool"}, true);
-              auto negHead = emitHead(
-                  decl, negBody, params,
-                  std::format("{}:match{}:n{}", label(clauseName), member, i),
                   Type{"Bool"}, true);
               if (!posHead) {
                 errors.push_back(posHead.error());
                 headFailed = true;
                 break;
               }
+              const auto negBody = boolify(matchExpr, false);
+              auto negHead       = emitHead(
+                  decl, negBody, params,
+                  std::format("{}:match{}:n{}", label(clauseName), member, i),
+                  Type{"Bool"}, true);
               if (!negHead) {
                 errors.push_back(negHead.error());
                 headFailed = true;
@@ -1634,9 +1676,9 @@ struct Lowerer {
             for (std::size_t i = 1; i < stmt.children.size(); ++i) {
               const auto &arm = *stmt.children[i];
               auto nested     = guards;
-              // The arm runs only when its own literal matched and no
-              // earlier literal did — the accumulated negations are
-              // the first-match-wins exclusion.
+              // The arm runs only when its own match condition held
+              // and no earlier arm's did — the accumulated negations
+              // are the first-match-wins exclusion.
               if (pos[i] != noCell) nested.push_back(pos[i]);
               for (std::size_t j = 1; j < i; ++j)
                 if (neg[j] != noCell) nested.push_back(neg[j]);

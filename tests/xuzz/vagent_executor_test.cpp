@@ -1194,6 +1194,49 @@ TEST(VagentExecutorTest, MemberDefMatchDuplicateLiteralFirstMatchWins) {
   EXPECT_EQ(wild, 1);
 }
 
+TEST(VagentExecutorTest, MemberDefMatchWhereGuardFiltersArm) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // A `where` guard on a literal arm is one more Bool head ANDed in.
+  // It sees only params and fields — literal patterns bind nothing —
+  // so `n > threshold` resolves the agent field through the same
+  // guard-head scope an `if` condition uses. route(5) with
+  // threshold 3 takes the guarded arm; after `threshold := 10` the
+  // same call falls to the plain `5` arm; route(9) hits the wildcard.
+  const auto image = h.lower(
+      "module demo\nevent Boot\nevent BigFive\nevent Five\nevent Other\n"
+      "agent A {\n"
+      "  var threshold: Int := 3\n"
+      "  on Boot {\n"
+      "    route(5)\n"
+      "    threshold := 10\n"
+      "    route(5)\n"
+      "    route(9)\n"
+      "  }\n"
+      "  def route(n: Int) {\n"
+      "    match n with {\n"
+      "      5 where n > threshold => { emit BigFive{} }\n"
+      "      5 => { emit Five{} }\n"
+      "      _ => { emit Other{} }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int bigFive = 0, five = 0, other = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "BigFive") ++bigFive;
+    if (entry.payload == "Five") ++five;
+    if (entry.payload == "Other") ++other;
+  }
+  EXPECT_EQ(bigFive, 1);
+  EXPECT_EQ(five, 1);
+  EXPECT_EQ(other, 1);
+}
+
 TEST(VagentExecutorTest, OnClauseIfGuardRunsSpineSteps) {
   ExecutorHarness h;
   VagentExecutor exec;
