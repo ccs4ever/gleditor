@@ -433,18 +433,29 @@ the statement loop, and the `runHostStep` `member:call` arm. The pre-pass also c
 - Value-position calls to spine methods (`x := helper()`) keep failing: `emitMemberCall` still emits
   `RunCall`, which finds no `+d.entry` on the spine root and refuses at run.
 
-**Slice-2 scoping finding (verified this session): value-position calls and member-def reentrancy
-are blocked on the *same* root cause — activation-local value storage.** Spine segments each
-`runFragment` with isolated `+d.vars`, and host-step results bind only to durable agent vars via
-`varsRecord`/ `storeVar` (`executor.cpp` `field("result")`/`field("out")` arm) — there is no
-per-invocation frame a spine tail value could write into that a subsequent scalar segment or the
-`RunResume` continuation could read back. Capturing `helper()`'s tail value for `x := helper()`
-therefore needs the same per-invocation temporary/frame-relative storage the reentrancy residual
-needs (`db7647bc`): one activation-frame design unblocks both. A narrow subset — `x` an agent-level
-`var`, result bound via `result`/`out` like a meta verb — could land sooner, but only helps
-agent-var targets, not the clause-local temporaries value-position calls overwhelmingly use.
-Statement-position side-effect helpers are the landed bounded slice; the frame work is the real §5.2
-residual.
+**Slice-2 scoping finding (verified this session): value-position calls, member-def reentrancy, and
+clause-local→host-step value flow are blocked on the *same* root cause — activation-local value
+storage.** Three symptoms, one gap:
+
+- **Reentrancy** — `temporary()` (`compiler.cpp:2368`) mints ~132 compile-time arena cells per
+  fragment; every invocation shares them, so a nested call that needs an outer temp after return
+  sees the deepest value (`db7647bc`).
+- **Value-position spine calls** — a spine's tail segment produces a value via `runFragment`, but
+  there is no per-invocation frame it could write into that a `RunResume` continuation reads back.
+- **Clause-local→host-step flow** — spine segments `runFragment` with isolated `+d.vars`; a
+  `let x := 5` in one scalar segment is invisible to a following `emit X{x}` host step, whose
+  `evalMetaArg` "ident" arm resolves only intention-frame → intention-vars → agent-vars and falls
+  back to the literal `"x"` string.
+
+The design hook already exists: `evalMetaArg` resolves locals through an intention's `"frame"`
+record (`executor.cpp` `field("frame")` → `varsRecord`). Intentions already carry an activation
+frame host steps consult. The frame work is to make that frame *universal* — minted per clause/
+method/`RunCall` invocation, written by scalar segments' `let`/`:=` bindings and read by host steps
+and the `RunResume` continuation — rather than intention-only. That one mechanism unblocks all three
+symptoms. A narrow subset — `x` an agent-level `var`, result bound via `result`/`out` like a meta
+verb — could land sooner for value-position calls, but only helps agent-var targets, not the
+clause-local temporaries the language overwhelmingly uses. Statement-position side-effect helpers
+are the landed bounded slice; the universal activation frame is the real §5.2 residual.
 
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
