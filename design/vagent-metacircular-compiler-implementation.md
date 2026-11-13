@@ -568,9 +568,15 @@ yet force-exports the temp (`flushRun`'s new `forceExportLets`, decoupling expor
 `guards.empty()`) so the arm heads resolve it — safe because `_match<N>` is unique and only that
 match's equally-guarded heads read it. `spineFrameResolvable` gates the branch path so a subject
 naming a branch-local or pending-run let (invisible to the dedicated segment) stays scalar where
-those lets are in scope. Still open: `meta:` verb args keep
-the `ident` name-channel (a spine-let there resolves by name, not cell — `evalMetaArg` has no frame
-consult), computed args (`v: x + 1`), and variable/composite patterns.
+those lets are in scope. `meta:` verb args then landed (`f20b3e83`): `mintHostStep`'s
+positional and list-element identifier args now consult `spineBindings` first, so a spine-let
+marshals as its shared value cell — `evalMetaArg`'s plain path reads the runtime value exactly as
+`marshalTermExpr`'s `spineIdentResolver` already does for emit field args — instead of falling
+through the `ident` name-channel to the bare name string. `MemberDefSpineLetFeedsMetaVerbArg`
+proves it white-box (`make_cell(x)` on a spine-let 5 mints a cell holding 5, not "x"). Still open:
+computed args (`v: x + 1` — needs a subfrag compiled with the caller's spine bindings plus a
+runtime reader), variable/composite patterns (need pattern bindings in arm scope), spine
+`while`/`for` back-edges, and `member:call`→`runSpine` caller-temp spill.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
