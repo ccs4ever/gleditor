@@ -453,6 +453,17 @@ the statement loop, and the `runHostStep` `member:call` arm. The pre-pass also c
   `d.mesh.relocation` mark intact (`relocationTarget(out) == relocationTarget(src)`), where
   `storeVar` would have left a bare int64.
 
+**Spine-bodied `answer`s — LANDED:** the `DeclKind::Answer` lowering refuse is gone — an answer whose
+body needs a spine (reachable only when it clears the read-only/purity gate, e.g. a `std:meta`
+introspection call) now lowers `sym +d.values` to a `+d.step` root like a `def`. Ask-dispatch
+(`executor.cpp` "ask") branches on the `+d.entry` head discriminator: a fragment answer keeps
+`meta.runFragment`; a spine root runs `runSpine`, and the scalar tail's `SpineTail{value, head}` is
+marshaled through the same `refTypedResult`/`refCell`/scalar path a fragment `outcome.result` takes —
+the producing segment's head carries the declared result type. Refusal, no produced tail, or an
+oversized string still stage `remote_fault`. `AskRunsASpineBodiedAnswerAndBindsTheTail` drives the
+full ask→answer→bind round trip (`r` reads the tail's `42`); the impure-call case still refuses at
+the checker's transitive-purity gate (`MemberAnswerHostVerbBodyRefusesNotSpines`).
+
 **Slice-2 scoping finding (verified this session): value-position calls, member-def reentrancy, and
 clause-local→host-step value flow are blocked on the *same* root cause — activation-local value
 storage.** Three symptoms, one gap:

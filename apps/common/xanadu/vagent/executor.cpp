@@ -2751,10 +2751,39 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                       "unanswered");
           continue;
         }
-        const auto outcome = meta.runFragment(answerHead, argValuesOf(term),
-                                              exec.cursor, maxCycles);
-        if (outcome.refusal != MetaRunOutcome::Refusal::None ||
-            !outcome.produced || !outcome.result) {
+        // §5.2: an answer whose body needed a host-step spine lowers
+        // `sym +d.values` to a +d.step root — no +d.entry — where a
+        // fragment-bodied answer's is a +d.entry head. The +d.entry edge
+        // is the head discriminator: present → runFragment, absent →
+        // runSpine, whose scalar tail is the answer's return value —
+        // marshaled exactly as member:call binds a value-position `def`
+        // result (the producing segment's head carries the declared
+        // result type refTypedResult reads).
+        std::optional<CellValue> answerValue;
+        CellRef answerResultHead = noCell;
+        bool answerRan           = false;
+        if (arena
+                .linked(answerHead, core.findOrMintDimension("d.entry"),
+                        DimVector::POS)
+                .has_value()) {
+          const auto outcome = meta.runFragment(answerHead, argValuesOf(term),
+                                                exec.cursor, maxCycles);
+          answerRan = outcome.refusal == MetaRunOutcome::Refusal::None &&
+                      outcome.produced && outcome.result;
+          if (answerRan) {
+            answerValue      = *outcome.result;
+            answerResultHead = answerHead;
+          }
+        } else {
+          std::optional<SpineTail> tail;
+          answerRan = runSpine(answerHead, argValuesOf(term), &tail) &&
+                      tail.has_value();
+          if (answerRan) {
+            answerValue      = tail->value;
+            answerResultHead = tail->head;
+          }
+        }
+        if (!answerRan) {
           stageOutbox("answer", term, senderName, {}, noCell, requestId, pred,
                       "remote_fault");
           continue;
@@ -2763,7 +2792,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // A structured answer already crosses as a ref handle, so the
         // bound only bites on an inline string body; over it the
         // reply is the same `remote_fault` a refusal earns.
-        if (const auto *text = std::get_if<std::string>(&*outcome.result);
+        if (const auto *text = std::get_if<std::string>(&*answerValue);
             text && text->size() > 32 * 1024) {
           stageOutbox("answer", term, senderName, {}, noCell, requestId, pred,
                       "remote_fault");
@@ -2775,10 +2804,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // through #FIND. A ref-typed Int64 answer mints refCell —
         // unmarked it dead-reads through the next fold.
         const auto value =
-            refTypedResult(answerHead, *outcome.result)
+            refTypedResult(answerResultHead, *answerValue)
                 ? refCell(arena, core,
                           static_cast<CellRef>(
-                              std::get<std::int64_t>(*outcome.result)))
+                              std::get<std::int64_t>(*answerValue)))
                 : std::visit(
                       [&](const auto &x) -> CellRef {
                         using T = std::decay_t<decltype(x)>;
@@ -2787,7 +2816,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                         else
                           return arena.makeScalarCell(x);
                       },
-                      *outcome.result);
+                      *answerValue);
         stageOutbox("answer", value, senderName, {}, noCell, requestId, pred);
         continue;
       }

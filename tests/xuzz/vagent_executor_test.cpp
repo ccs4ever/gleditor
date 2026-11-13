@@ -528,6 +528,68 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
   EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: x}"), "<no-emit>");
 }
 
+TEST(VagentExecutorTest, AskRunsASpineBodiedAnswerAndBindsTheTail) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2: an `answer` whose body needs a host-step spine — here a
+  // `std:meta` introspection call, which clears the read-only/purity
+  // gate — lowers `sym +d.values` to a +d.step root instead of a
+  // +d.entry fragment. Ask-dispatch branches on that discriminator and
+  // runs the spine; the scalar tail is the answer's return value,
+  // marshaled like a value-position `def` result. `head_of` is the
+  // host step, `42` the producing tail segment.
+  const auto image =
+      h.lower("module demo\nimport std:meta\nevent Tick\nevent Done\n"
+              "question stock(item: Str): Int\n"
+              "goal Outer() perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Outer() }\n"
+              "  answer stock(item: Str): Int { let h := head_of(code\"77\");"
+              " 42 }\n"
+              "  plan o for Outer { let r := ask self.stock(\"oil\") "
+              "within 9s else -1;\n"
+              "                     emit Done{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena     = h.ctx.arena;
+  const auto iDim = h.ctx.core.findOrMintDimension("d.intention");
+
+  // Turn 1 — the ask stages and parks on the request id.
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].kind, "ask");
+
+  // Deliver the request; the receiver's turn runs the spine answer —
+  // the head_of host step then the `42` tail — and stages the reply.
+  const auto requests =
+      VagentExecutor::route(arena, h.ctx.core, h.ctx.core.home(), outbox[0]);
+  ASSERT_EQ(requests.size(), 1u);
+  exec.deliver(arena, h.ctx.core, requests.front());
+  ASSERT_TRUE(exec(h.execution(), h.ctx));
+  outbox = VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 2u);
+  EXPECT_EQ(outbox[1].kind, "answer");
+  EXPECT_EQ(outbox[1].percept, "stock");
+  EXPECT_TRUE(outbox[1].fault.empty()) << "spine answer faulted";
+
+  const auto replies =
+      VagentExecutor::route(arena, h.ctx.core, h.ctx.core.home(), outbox[1]);
+  ASSERT_EQ(replies.size(), 1u);
+  exec.deliver(arena, h.ctx.core, replies.front());
+
+  // Turn 3 — the wake binds the spine tail's value: `r` reads 42.
+  ASSERT_TRUE(exec(h.execution(), h.ctx));
+  const auto r = varsRecord(arena, h.ctx.core, image->agentCell, "r", false);
+  ASSERT_TRUE(r.has_value());
+  const auto rv = arena.linked(*r, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(rv.has_value());
+  EXPECT_EQ(arena.asInt64(*rv).value_or(0), 42);
+  EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell, iDim).empty());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, SpineWhileFieldLoopDegradesAudited) {
   ExecutorHarness h;
   VagentExecutor exec;
@@ -1668,21 +1730,15 @@ TEST(VagentExecutorTest, MemberDefValuePositionBindsRefTailWithRelocationMark) {
 
 TEST(VagentExecutorTest, MemberAnswerHostVerbBodyRefusesNotSpines) {
   ExecutorHarness h;
-  // §5.2 slice-1 boundary: `def` spines dispatch through member:call →
-  // runSpine, but `answer` bodies are invoked by ask-dispatch through
-  // `meta.runFragment` on `sym +d.values` — a +d.entry path that cannot
-  // walk a +d.step spine — and an answer must return its result value,
-  // which is value-position capture the activation-frame residual has
-  // not landed. A host-verb `answer` must therefore refuse at lowering
-  // rather than lower a spine no dispatch path can run (which would
-  // stage a `remote_fault` at ask time instead of a loud diagnostic).
-  // The frontend's read-only/purity gate currently refuses these first
-  // (direct verbs: "action is not allowed in a … read-only answer";
-  // transitive: "called method is not transitively pure"), so the
-  // lowering refuse is the backstop for any spine-needing answer body
-  // that clears it — e.g. a `std:meta` call the purity analysis treats
-  // as transparent. The invariant either way: such an answer must not
-  // lower a spine ask-dispatch cannot run.
+  // A spine-bodied `answer` now lowers and runs — ask-dispatch branches
+  // on the `+d.entry` discriminator and runSpine's the +d.step root,
+  // binding the scalar tail as the reply (AskRunsASpineBodiedAnswer…).
+  // What still refuses is an answer whose spine need is *impure*: this
+  // body's `poke()` call reaches a `def` carrying `emit`, so the
+  // frontend's transitive-purity gate rejects the answer before
+  // lowering — "called method is not transitively pure". The gate is
+  // the whole story now; there is no lowering backstop left because
+  // ask-dispatch can run every spine that clears it.
   const auto image = h.lower("module demo\nevent Tick\nagent A {\n"
                              "  answer q(): Int { poke(); 42 }\n"
                              "  def poke() { emit Tock{} }\n"
