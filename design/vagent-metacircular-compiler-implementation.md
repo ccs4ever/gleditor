@@ -487,6 +487,30 @@ a VM calling-convention change (`vortex_vm.cpp` `RunCall`/`RunResume` + `meta.ru
 push) rather than an executor-only patch. The intention `"frame"` record is the executor-side
 precedent for the same idea in varsRecord clothing.
 
+**The scoped storage already exists — P18 (verified this session):** the cursor's `+d.vars` is a
+linked scope-chain, and the VM already nests it per call — `RunCall` records the caller's vars head
+on the `#Call` frame (`vortex_vm.cpp:1775-1781`) and `Return`/`RunResume` restores it
+(`:1798-1802`). `#BIND` pushes name→cell bindings onto that chain and `#RESOLVE` walks it. So the
+per-invocation channel the frame needs is *already implemented* for named bindings — the residual is
+purely that `emitFragmentBody` copies params/lets *out* of it into shared
+`localCells_`/`temporary()` at the prologue and the body then uses those shared cells. Two
+consequences:
+
+- **Named bindings** (params, `let`/`var`) can become per-invocation by *staying on the vars chain*
+  and `#RESOLVE`-ing per read/write — option (b), a compiler-codegen change needing **no new VM
+  opcodes** (the P18 save/restore already scopes the chain). Cost: chain-walk per access vs the
+  current copy-once-into-cell fast path.
+- **Anonymous temps/intermediates** are *not* on the name-channel, so option (b) alone cannot fix
+  them — `n * fact(n-1)` still clobbers shared temps. Full reentrancy therefore also needs per-call
+  temp storage (option (a)'s frame locals region, or temps minted into a per-call arena block the
+  frame owns). Named-binding scoping and temp scoping are *separable* slices: (b) alone fixes
+  param/local clobbering (the more common observable corruption); temps remain the residual.
+
+This makes the frame work a sequence of bounded slices rather than one atomic change: (1) route
+named bindings through the P18 vars chain (compiler-only, reuses existing VM scoping), (2) per-call
+temp/intermediate storage (the deeper VM change), (3) host-step/spine-tail frame consultation. Slice
+(1) is the natural first landing and unblocks correct recursive *named*-binding behavior.
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
