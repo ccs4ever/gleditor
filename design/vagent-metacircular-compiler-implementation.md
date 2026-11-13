@@ -510,6 +510,28 @@ is the concrete next slice; it unblocks clause-local→host-step flow, non-param
 `where`/guard conditions over locals without reviving the reentrancy problem the spill already
 solved.
 
+**Correction + concrete recipe (traced this session): the vars chain does *not* persist across
+`runSpine` segments as written above.** `meta.runFragment` is an *observation*: it snapshots
+`priorVars = linked(cur, +d.vars)` before binding args (`meta.cpp:902-903`), `#BIND`s the args, runs,
+then `restore()` repoints `+d.vars` back to `priorVars` (`meta.cpp:951-967`) — popping the args *and*
+any `#BIND` the body emitted mid-run. So a `#BIND` one segment makes is **not** `#RESOLVE`-visible to
+the next; the vars-chain route first needs a restore-exemption (a spine-scoped vars floor `runSpine`
+restores to once at spine end, not per segment). The cheaper route avoids the name-channel entirely —
+**shared-cell export-forward**: a spine `let`'s cell is `localCells_[index]`, already a `temporary()`
+(spill-covered within its own segment), and the *declaring* segment needs no emit change — `let`
+already writes `emit(init, resolved(letExpr)=localCells_[index])`. "Sharing" is purely: (a) the
+Emitter exports each *top-level* spine `let` as `{name → {localCells_[index], Type}}` to an
+out-param (detect via the body-Block's `scopes_` depth so nested/branch lets stay private); (b) later
+segments get `name → CompilerBinding{cell,type}` merged into `request.bindings` — the existing
+`bindings_ → externalReferences_` path resolves reads for free — *and* the cell registered into that
+segment's `temps_` so `spillSet` still covers it across `RunCall`. Touch-points: `FragmentBodyRequest`
+fields, `Emitter` spine-let export at `emitFragmentBody`, `compileFragment` threading,
+`emitSpine`/`flushRun`/`emitHead` frame accumulation in `decls.cpp`. The `env`/`frameLocals` overlay
+(`fragment.cpp:176-199`) is the same name→cell shape but is gated on `env`-nonempty (cap$N captures) —
+decl bodies carry empty `env`, so it does not apply without relaxing that gate. This unblocks
+scalar-segment→scalar-segment `let` flow first; host-step `evalMetaArg` and guard-head reads are the
+follow-on slice.
+
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
 per-invocation frame."
