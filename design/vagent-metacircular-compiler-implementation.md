@@ -518,6 +518,35 @@ named bindings through the P18 vars chain (compiler-only, reuses existing VM sco
 temp/intermediate storage (the deeper VM change), (3) host-step/spine-tail frame consultation. Slice
 (1) is the natural first landing and unblocks correct recursive *named*-binding behavior.
 
+**Option-(b) refinement (verified this session — narrows slice 1's scope):** reading the `Bind`/
+`Resolve` VM arms (`vortex_vm.cpp:1811-1860`) surfaces three facts that qualify the "compiler-only"
+framing above:
+
+- **`#BIND`/`#RESOLVE` are per-invocation *value snapshots*, not cell refs.** `Bind` mints a fresh
+  `varCell`+`valCell` per execution, `writeValue`s the rendered `CellValue` (`inputs[1]`), and
+  pushes onto the cursor's `+d.vars`; `Resolve` walks the chain and `render`s the bound value back
+  to a `CellValue`. The chain is genuinely per-call (P18 pops it), so named bindings *would* be
+  reentrant-safe — **but `CellValue` is `variant<string,double,int64_t,bool>` with no cell-ref
+  arm**, so a local holding an agent/term/fragment/list *reference* cannot round-trip the channel
+  without losing the reference. Option (b) therefore fixes **scalar** named bindings only (the
+  `n * fact(n-1)` numeric case); reference-typed locals still need option (a)'s cell storage.
+- **Lexical scoping needs no scope-pop after all.** There is no vars-chain scope-exit op, but giving
+  each binding *site* a unique name (`let x` at node N → `x@N`) removes sibling-scope collisions
+  outright; `#BIND`'s push-front shadowing already gives correct innermost-wins reassignment, and
+  `localReferences_`'s `Expr*`→index map can carry the per-site name. The earlier "no scope exit"
+  objection dissolves under unique names.
+- **The real cost is the CPS emitter, not the VM.** `resolved()` returns a `CellRef` synchronously
+  for ~30 read sites, but `#RESOLVE` must be *threaded into the op chain* before its consumer (the
+  emitter is continuation-passing — `resolveOp(name,out,next)` writes `out` then jumps `next`). An
+  `Identifier` read happens to map cleanly (`resolveOp(name, output, continuation)` replaces
+  `copyValue(output, resolved(expr), …)`), but `let`/`var`/`:=`/pattern/`for` writes and every
+  non-`Identifier` local access need the same threading — a broad, regression-prone refactor of
+  `emitValue`, not a small patch.
+
+Net: slice (1) is still the right first landing and is compiler-only, but it is a **scalar-named-
+bindings** slice with a real CPS refactor cost — not the cheap win the P18 discovery suggested.
+Reference locals, anonymous temps, and host-step frame consultation all remain on option (a).
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
