@@ -616,6 +616,30 @@ either a `not` head or a polarity flag on the guard record; nested compounds AND
 case. The remaining hard part is the `decls` compound-walker (push each contained statement's
 members under the guard while keeping `flushRun` segment boundaries correct), not the executor.
 
+**Route (a) slice 1 — LANDED (`110ed02c`):** `if cond then {…}` *and* `else` now lower inside
+spine-bodied member defs. `emitSpine`'s flat loop became a recursive `emitOne(stmt, guards)`;
+each branch's condition lowers once via `emitHead` to a Bool head (the `else` gets a `not`-negated
+head) and attaches to every produced member — host step, `member:call`, or scalar segment — as a
+`guard` varsRecord whose `+d.step` chain holds one Int64 head ref per enclosing compound, so
+nested `if`s AND. `runSpine` reads the chain per member and `runFragment`s each head with the
+spine's args, skipping on any false Bool; a refusing guard faults like a refusing segment. Two
+detector fixes were required for the feature to engage at all: `stmtHasSpineContent` recursively
+finds spine content inside compound branches (skipping `if`/`while`/`for` condition slots), and
+both `bodyNeedsSpine` and the spine-flag fixpoint now use it — a `def` whose only host verb sits
+inside `if` finally gets a spine. Verified by `MemberDefIfGuardRunsSpineStepsOnlyWhenTrue`
+(`gate(0)` skips on `0 >= 1` false, `gate(2)` runs on `2 >= 1` true → `hits=1`, one `Tock`); Vagent
+537/540, the 3 failures the known pre-existing baseline.
+
+Residuals this slice leaves: `while`/`match`/`for` still lower as opaque scalar segments (their
+bodies can't carry guarded members — per-iteration re-evaluation is the next slice, and needs the
+guard re-run per member *visit*, not once per member); value-position spine calls into
+clause-local `let`/`var` bindings and skill/behavior member fields remain scalar-only; and a
+scalar-layer quirk surfaced — `param > literal-0` (`if n > 0`) yields false where `local > 0`,
+`param > literal-nonzero`, `param >= literal`, and `param == literal` all work (verified
+`n == 5` correctly skips on `2 == 5` false, so the comparison does evaluate — only `>` against a
+literal-zero rhs misreads). A pre-existing operand-position literal-zero issue orthogonal to the
+guard path; the test uses `n >= 1` (≡ `n > 0` for ints) to sidestep it.
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
