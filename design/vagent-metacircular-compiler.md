@@ -197,23 +197,17 @@ Cell content and VM registration are different things:
 - `RunCall`'s head resolution requires `opcodeMap_.find` on the `+d.entry` chain — **map membership,
   not content**. So `run(box)` inside program code can never invoke a runtime-minted fragment, even
   one whose ops are all ≤ `FieldSet`.
-- `MetaRuntime::isOpCell` is content-based against `linkedCeiling`, minted as
-  `OpcodeKind::RunResume` (`meta.cpp:98-99`; `isOpCell` at `meta.cpp:333-341`). **`RunResume` is not
-  the enum's last ordinal** — the scan extension appended `ScanPush`…`ScanSubject` after it, and
-  `kLastOpcodeKind = OpcodeKind::ScanSubject` (`vortex_vm.hpp:146`). So `runFragment` *recognizes* a
-  runtime-minted graph only up to `RunResume` and executes it — provided the body's nested ops stay
-  ≤ `FieldSet`. **Known substrate gap:** because `linkedCeiling` still mints `RunResume`, every
-  `Scan*`-kind cell fails `isOpCell`'s `0 <= ordinal <= ceiling` test — `validate` refuses graphs
-  containing them (the root check at `meta.cpp:533-535` and the ordinal ceiling check inside the
-  walk), and `collectCoveredOps`/`registerCode` never enqueue them (`meta.cpp:3112-3138`), so their
-  opcodes never reach `opcodeMap_` and `VortexVM::step` decodes them as `Nop` — the
-  silent-wrong-answer position of the degradation lattice below, not a fault. The D1 ambient scan
-  idiom *requires* these ops — `src ? (tab(many(SET)) | "")` lowers to
-  `ScanPush`/`ScanTab`/`ScanPop` cells — so raising `linkedCeiling` to `kLastOpcodeKind` and adding
-  `Scan*` rows to the `kArity`/`kImpure` tables and the `validate` switch is a **required work
-  item** before any scan-bearing fragment can register (tracked with the impl doc's Stage-0/P9
-  rewrite; the `stdlib/*.vagent` scan-fragment idiom it must emit is owned by
-  `vagent-stdlib-refactoring-plan.md`).
+- `MetaRuntime::isOpCell` is content-based against `linkedCeiling`, minted at `kLastOpcodeKind` =
+  `ScanSubject` (`meta.cpp:98-99`; `isOpCell` at `meta.cpp:352-360`). `RunResume` is not the enum's
+  last ordinal — the scan extension appended `ScanPush`…`ScanSubject` after it
+  (`vortex_vm.hpp:132-146`). **Resolved:** the ceiling now covers all eleven `Scan*` kinds —
+  `kArity` carries their emission shapes (incl. `ScanPos`'s two arities), `kImpure` marks the four
+  mutating kinds (`ScanPush`/`ScanPop`/`ScanTab`/ `ScanMove`; the query kinds stay pure), and both
+  `validate` and `collectCoveredOps` enqueue their fail-target slots — so a scan-bearing fragment
+  registers and its ops reach `opcodeMap_` rather than decoding as `Nop`. Pinned by
+  `VagentMetaTest.ValidateAdmitsScanOps`. The D1 ambient scan idiom — `src ? (tab(many(SET)) | "")`
+  lowering to `ScanPush`/`ScanTab`/`ScanPop` cells — is what `stdlib/*.vagent` ships and what this
+  coverage exists for (idiom owned by `vagent-stdlib-refactoring-plan.md`).
 - Registration is effectively C++-only (`registerProgramImage` → `registerProgramOps`, genesis-(b)
   re-registration over the image `ops` enumeration). The one runtime exception *was* a defect:
   `runFragment`'s landing pad registered a `Halt` under whatever mark state capcalls run in — fixed
@@ -283,7 +277,7 @@ remains true:
 
 - Op minting via `cells"…"` works but is capped at `FieldSet` decode, and `run()` callsites
   additionally need `opcodeMap_` membership on `+d.entry` — the `register` verb below is the
-  graduation path (and, per the `Scan*` ceiling gap in §2 here, it cannot yet carry scan-op cells).
+  graduation path (scan-op cells are covered since the `linkedCeiling` raise in §2 here).
 - `reify`/`graft_*`/`learn_*`/`validate`/`register`/`compile_fragment` are reachable in-language —
   **in clause bodies only**. The member-`def` constraint (D5, landed shape): `emitSpine` runs only
   on clause-shaped bodies (`on`-handlers via `lowerClauseBody`, lifecycle members); member
@@ -586,12 +580,12 @@ residual, and stages 5–7. Line cites drifted again — re-verify at implementa
 - **P1 — `validate` repaired to the emission convention** (`meta.cpp`): kind-gated two-hop operand
   resolution (op-ref slots per kind, referent `isOpCell` check), `RunCall`/`RunResume` fail-target
   coverage, bound-output `New` admitted under `runReachable`, filtered-`Linked` 6-in arity in
-  `kArity`, and an in-memory seen-set instead of per-op tag mints — *largely landed*. **Still
-  required:** the `Scan*`-kind coverage of §2's gap — raise `binds.validate.linkedCeiling` (minted
-  at `RunResume`, `meta.cpp:98-99`) to `kLastOpcodeKind`, add `Scan*` rows to `kArity`/`kImpure`,
-  and give the `validate` walk `Scan*` arms, before any scan-bearing fragment can `register`. Cannot
-  live in the caller — `graft_*` and `register` both gate on it. Fallback: none; the oracle is wrong
-  without it (empirically pinned by `ValidateReadsEmissionShapeControlTargets`).
+  `kArity`, and an in-memory seen-set instead of per-op tag mints — *landed*, **including** the
+  `Scan*`-kind coverage of §2's gap: `binds.validate.linkedCeiling` is minted at `kLastOpcodeKind`,
+  `kArity`/`kImpure` carry the scan rows, and the `validate`/`collectCoveredOps` walks have `Scan*`
+  arms — scan-bearing fragments `register` (pinned by `ValidateAdmitsScanOps`). Cannot live in the
+  caller — `graft_*` and `register` both gate on it. Fallback: none; the oracle is wrong without it
+  (empirically pinned by `ValidateReadsEmissionShapeControlTargets`).
 - **P2 — `descriptorField`-vs-`RunResume` ordering contract** (`vortex_vm.cpp` or `checker.cpp`):
   reserve the five channel keys as param names (`reservedName`) or make `RunResume` first-match.
   Cheap either way; the divergence is a latent silent-produced defect.

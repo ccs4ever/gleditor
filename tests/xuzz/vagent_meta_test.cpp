@@ -566,7 +566,7 @@ TEST(VagentMetaTest, ValidateRejectsBrokenControlTargets) {
 
 TEST(VagentMetaTest, ValidateReadsEmissionShapeControlTargets) {
   MetaHarness h;
-  // Pad the arena so the referent's position exceeds the RunResume ceiling —
+  // Pad the arena so the referent's position exceeds the op-kind ceiling —
   // `isOpCell` on the ref-box then reads a large position, not an opcode.
   for (int i = 0; i < 64; ++i) (void)h.arena.makeCell();
   // The emission convention is two hops: the wing slot holds int64(refBox),
@@ -578,6 +578,49 @@ TEST(VagentMetaTest, ValidateReadsEmissionShapeControlTargets) {
   h.core.bindInput(jump,
                    h.arena.makeScalarCell(static_cast<std::int64_t>(refBox)));
   EXPECT_TRUE(h.rt().validate(jump, {.runReachable = false}).ok);
+}
+
+TEST(VagentMetaTest, ValidateAdmitsScanOps) {
+  MetaHarness h;
+  const auto fail = h.vm.mintOpcode(OpcodeKind::Fail);
+  const auto fin  = h.vm.mintOpcode(OpcodeKind::Return);
+
+  // The `?`/scan-builtin emission shapes: (arg, fail-ref) → out, spin on.
+  // ScanAny is a pure query — it validates under expectPure.
+  const auto any = h.vm.mintOpcode(OpcodeKind::ScanAny);
+  h.core.bindInput(any, h.arena.makeCell("0123456789"));
+  h.core.bindInput(any, fail);
+  h.core.bindOutput(any, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(any, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(any).ok);
+  EXPECT_TRUE(h.rt().validate(any, {.expectPure = true}).ok);
+
+  // ScanTab mutates the cursor — impure, refused under expectPure.
+  const auto tab = h.vm.mintOpcode(OpcodeKind::ScanTab);
+  h.core.bindInput(tab, h.arena.makeScalarCell(std::int64_t{2}));
+  h.core.bindInput(tab, fail);
+  h.core.bindOutput(tab, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(tab, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(tab).ok);
+  EXPECT_FALSE(h.rt().validate(tab, {.expectPure = true}).ok);
+
+  // ScanPos validates on both arities: pos() binds only the fail ref.
+  const auto pos = h.vm.mintOpcode(OpcodeKind::ScanPos);
+  h.core.bindInput(pos, fail);
+  h.core.bindOutput(pos, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(pos, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(pos).ok);
+
+  // ScanPush/ScanPop bracket a frame with no failure target.
+  const auto push = h.vm.mintOpcode(OpcodeKind::ScanPush);
+  h.core.bindInput(push, h.arena.makeCell("subject"));
+  h.core.bindOutput(push, h.arena.makeCell());
+  const auto pop = h.vm.mintOpcode(OpcodeKind::ScanPop);
+  h.core.bindInput(pop, h.arena.makeCell());
+  zigzag::expectWritten(h.arena.link(push, h.core.dims().spin, Posward, pop));
+  zigzag::expectWritten(h.arena.link(pop, h.core.dims().spin, Posward, fin));
+  EXPECT_TRUE(h.rt().validate(push).ok);
+  EXPECT_FALSE(h.rt().validate(push, {.expectPure = true}).ok);
 }
 
 TEST(VagentMetaTest, WeightValueLabelAndNextRand) {

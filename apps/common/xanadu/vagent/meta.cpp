@@ -96,7 +96,7 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
     return arena.makeScalarCell(value);
   };
   binds.validate.linkedCeiling =
-      mintInt(static_cast<std::int64_t>(OpcodeKind::RunResume));
+      mintInt(static_cast<std::int64_t>(kLastOpcodeKind));
   binds.validate.arityTable  = arena.makeCell();
   binds.validate.impureKinds = arena.makeCell();
 
@@ -174,6 +174,22 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::StrSlice), 3, 1},
       {static_cast<std::int64_t>(OpcodeKind::IntToStr), 1, 1},
       {static_cast<std::int64_t>(OpcodeKind::StrToInt), 1, 1},
+      // Goal-directed scan kinds (§6.1/§6.2) — appended after RunResume;
+      // shapes are the wings compiler.cpp's `?`/scan-builtin emission
+      // binds. ScanPos is variable-arity: `pos()` binds only the fail
+      // ref (1,1), `pos(n)` binds target+fail (2,1).
+      {static_cast<std::int64_t>(OpcodeKind::ScanPush), 1, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanPop), 1, 0},
+      {static_cast<std::int64_t>(OpcodeKind::ScanTab), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanMove), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanMatch), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanMany), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanUpto), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanAny), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanFind), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanPos), 1, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanPos), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ScanSubject), 1, 1},
   };
   const auto stepDim = core.dims().step;
   CellRef tableTail  = binds.validate.arityTable;
@@ -186,10 +202,13 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
 
   // The impure set: the structural write ops. `Linked` stays pure (it
   // is a query); `Clone` stays out — §11 refuses it as a reify palette
-  // op, not as an impurity.
+  // op, not as an impurity. ScanPush/ScanPop link and unlink the
+  // ambient scan rank; ScanTab/ScanMove writeValue the cursor cell —
+  // the query scan kinds only read the rank and stay pure.
   static constexpr OpcodeKind kImpure[] = {
-      OpcodeKind::Link,  OpcodeKind::Break,  OpcodeKind::New,
-      OpcodeKind::Value, OpcodeKind::Splice,
+      OpcodeKind::Link,    OpcodeKind::Break,   OpcodeKind::New,
+      OpcodeKind::Value,   OpcodeKind::Splice,  OpcodeKind::ScanPush,
+      OpcodeKind::ScanPop, OpcodeKind::ScanTab, OpcodeKind::ScanMove,
   };
   CellRef impureTail = binds.validate.impureKinds;
   for (const auto kind : kImpure) {
@@ -336,7 +355,7 @@ bool MetaRuntime::isOpCell(CellRef cell) const {
   const auto ceiling =
       arena()
           .asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::Linked));
+          .value_or(static_cast<std::int64_t>(kLastOpcodeKind));
   return *ordinal >= 0 && *ordinal <= ceiling;
 }
 
@@ -531,7 +550,7 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
 
   const auto ceiling =
       arena.asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::Linked));
+          .value_or(static_cast<std::int64_t>(kLastOpcodeKind));
   if (!isOpCell(root)) return bad("validate: root is not an op cell");
 
   // Decode the bound arity table: `(op, in, out)` triples on `+d.step`.
@@ -691,6 +710,36 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
         if (const auto fail = enqueue(*t)) return *fail;
       } else {
         return bad("validate: RunResume is missing its failure target");
+      }
+      break;
+    // The two-input scan ops bind (arg, fail-ref); ScanPos's fail ref is
+    // its last input on both arities; ScanSubject binds only the fail
+    // ref. ScanPush/ScanPop carry no failure target.
+    case OpcodeKind::ScanTab:
+    case OpcodeKind::ScanMove:
+    case OpcodeKind::ScanMatch:
+    case OpcodeKind::ScanMany:
+    case OpcodeKind::ScanUpto:
+    case OpcodeKind::ScanAny:
+    case OpcodeKind::ScanFind:
+      if (const auto t = target(1)) {
+        if (const auto fail = enqueue(*t)) return *fail;
+      } else {
+        return bad("validate: scan op is missing its failure target");
+      }
+      break;
+    case OpcodeKind::ScanPos:
+      if (const auto t = target(inCells.size() - 1)) {
+        if (const auto fail = enqueue(*t)) return *fail;
+      } else {
+        return bad("validate: ScanPos is missing its failure target");
+      }
+      break;
+    case OpcodeKind::ScanSubject:
+      if (const auto t = target(0)) {
+        if (const auto fail = enqueue(*t)) return *fail;
+      } else {
+        return bad("validate: ScanSubject is missing its failure target");
       }
       break;
     default:
@@ -3204,6 +3253,21 @@ MetaRuntime::collectCoveredOps(CellRef head) const {
       break;
     case OpcodeKind::RunResume:
       if (const auto t = target(1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanTab:
+    case OpcodeKind::ScanMove:
+    case OpcodeKind::ScanMatch:
+    case OpcodeKind::ScanMany:
+    case OpcodeKind::ScanUpto:
+    case OpcodeKind::ScanAny:
+    case OpcodeKind::ScanFind:
+      if (const auto t = target(1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanPos:
+      if (const auto t = target(inCells.size() - 1)) enqueue(*t);
+      break;
+    case OpcodeKind::ScanSubject:
+      if (const auto t = target(0)) enqueue(*t);
       break;
     default:
       break;

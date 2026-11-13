@@ -56,6 +56,7 @@ using zigzag::Negward;
 using zigzag::noCell;
 using zigzag::Posward;
 using zigzag::vortex::CellValue;
+using zigzag::vortex::kLastOpcodeKind;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::VortexCore;
 using zigzag::vortex::VortexVM;
