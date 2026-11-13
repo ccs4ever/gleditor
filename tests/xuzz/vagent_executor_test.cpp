@@ -1047,6 +1047,27 @@ TEST(VagentExecutorTest, MemberDefValuePositionNestedTailIsolated) {
   EXPECT_EQ(h.varInt(image->agentCell, "leaf_val"), 7);
 }
 
+TEST(VagentExecutorTest, MemberDefValuePositionMarshalsArgs) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Value-position with arguments: `doubled := scale(21)` marshals the
+  // arg through the member:call payload exactly like a statement-position
+  // call, binds param n, and returns the spine tail computed from it —
+  // 21 * 2 = 42 lands on the Field.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var doubled: Int := 0\n"
+                             "  on Boot { doubled := scale(21) }\n"
+                             "  def scale(n: Int): Int {\n"
+                             "    emit Tock{}\n"
+                             "    n * 2\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "doubled"), 42);
+}
+
 TEST(VagentExecutorTest, MemberAnswerHostVerbBodyRefusesNotSpines) {
   ExecutorHarness h;
   // §5.2 slice-1 boundary: `def` spines dispatch through member:call →
