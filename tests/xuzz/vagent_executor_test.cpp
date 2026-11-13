@@ -1330,6 +1330,45 @@ TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
 }
 
+TEST(VagentExecutorTest, MemberDefSpineLetFeedsIfGuard) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 guard-head visibility: an `if` condition is its own fragment,
+  // so `pos`/`small` must resolve through the spine frame the same way
+  // segment reads do. pos > 0 holds (5 > 0) and runs the bump+emit;
+  // small > 5 fails (2 > 5) and skips — hits lands at 1, one Tock.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\nevent Toff\n"
+                             "agent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot { go() }\n"
+                             "  def go() {\n"
+                             "    let pos := 5\n"
+                             "    let small := 2\n"
+                             "    if pos > 0 then {\n"
+                             "      hits := hits + 1\n"
+                             "      emit Tock{}\n"
+                             "    }\n"
+                             "    if small > 5 then {\n"
+                             "      hits := hits + 10\n"
+                             "      emit Toff{}\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int tocks = 0, toffs = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "Tock") ++tocks;
+    if (entry.payload == "Toff") ++toffs;
+  }
+  EXPECT_EQ(tocks, 1);
+  EXPECT_EQ(toffs, 0);
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
+}
+
 TEST(VagentExecutorTest, MemberDefNestedIfGuardsAnd) {
   ExecutorHarness h;
   VagentExecutor exec;

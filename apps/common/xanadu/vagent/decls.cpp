@@ -1554,6 +1554,20 @@ struct Lowerer {
       return out;
     };
 
+    // §5.2: a guard/condition head is a fragment too — give it the same
+    // spine-frame read access a segment head gets so `if x > 0` or a
+    // match `where` over a spine-let resolves x to its shared cell.
+    // exportLets stays false: a guard reads the frame, it binds nothing.
+    const auto emitGuardHead =
+        [&](const Expr &body,
+            std::string label) -> std::expected<CellRef, Diagnostic> {
+      SpineFrame frame{.bindings = &spineBindings, .exportLets = false};
+      context.spineFrame = &frame;
+      auto head = emitHead(decl, body, params, label, Type{"Bool"}, true);
+      context.spineFrame = nullptr;
+      return head;
+    };
+
     const std::function<void(const Expr &, const std::vector<CellRef> &)>
         emitOne = [&](const Expr &stmt, const std::vector<CellRef> &guards) {
           // §5.2 conditional steps, slice 1: `if cond then {…}` and its
@@ -1568,10 +1582,8 @@ struct Lowerer {
                 stmtHasSpineContent(*stmt.children[2])))) {
             flushRun(Type{"()"});
             auto thenBody = boolify(*stmt.children[0], true);
-            auto condHead =
-                emitHead(decl, thenBody, params,
-                         std::format("{}:if{}", label(clauseName), member),
-                         Type{"Bool"}, true);
+            auto condHead = emitGuardHead(
+                thenBody, std::format("{}:if{}", label(clauseName), member));
             if (!condHead) {
               errors.push_back(condHead.error());
               return;
@@ -1588,10 +1600,9 @@ struct Lowerer {
             emitBranch(*stmt.children[1], *condHead);
             if (stmt.children.size() > 2) {
               auto elseBody = boolify(*stmt.children[0], false);
-              auto elseHead =
-                  emitHead(decl, elseBody, params,
-                           std::format("{}:ifnot{}", label(clauseName), member),
-                           Type{"Bool"}, true);
+              auto elseHead = emitGuardHead(
+                  elseBody,
+                  std::format("{}:ifnot{}", label(clauseName), member));
               if (elseHead) {
                 emitBranch(*stmt.children[2], *elseHead);
               } else {
@@ -1662,11 +1673,9 @@ struct Lowerer {
                 // and being last it needs no negation of its own.
                 if (arm.guard) {
                   const auto whereBody = boolify(*arm.guard, true);
-                  auto whereHead =
-                      emitHead(decl, whereBody, params,
-                               std::format("{}:match{}:w{}", label(clauseName),
-                                           member, i),
-                               Type{"Bool"}, true);
+                  auto whereHead       = emitGuardHead(
+                      whereBody, std::format("{}:match{}:w{}",
+                                                   label(clauseName), member, i));
                   if (!whereHead) {
                     errors.push_back(whereHead.error());
                     headFailed = true;
@@ -1678,20 +1687,18 @@ struct Lowerer {
               }
               const auto matchExpr =
                   matchExprOf(pattern, arm.guard ? arm.guard.get() : nullptr);
-              auto posHead = emitHead(
-                  decl, matchExpr, params,
-                  std::format("{}:match{}:p{}", label(clauseName), member, i),
-                  Type{"Bool"}, true);
+              auto posHead = emitGuardHead(
+                  matchExpr,
+                  std::format("{}:match{}:p{}", label(clauseName), member, i));
               if (!posHead) {
                 errors.push_back(posHead.error());
                 headFailed = true;
                 break;
               }
               const auto negBody = boolify(matchExpr, false);
-              auto negHead       = emitHead(
-                  decl, negBody, params,
-                  std::format("{}:match{}:n{}", label(clauseName), member, i),
-                  Type{"Bool"}, true);
+              auto negHead       = emitGuardHead(
+                  negBody,
+                  std::format("{}:match{}:n{}", label(clauseName), member, i));
               if (!negHead) {
                 errors.push_back(negHead.error());
                 headFailed = true;
