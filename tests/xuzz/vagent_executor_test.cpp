@@ -1237,6 +1237,46 @@ TEST(VagentExecutorTest, MemberDefMatchWhereGuardFiltersArm) {
   EXPECT_EQ(other, 1);
 }
 
+TEST(VagentExecutorTest, MemberDefMatchNestsInsideIfBranch) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Composition: a match inside an `if` branch ANDs the branch guard
+  // with each arm's heads, and statements after the match still run.
+  // pick(3) enters the branch and hits arm `3`; pick(9) enters but
+  // matches only the empty wildcard; pick(-1) fails `n >= 0` and skips
+  // the branch entirely. Every call still emits the trailing Done.
+  const auto image =
+      h.lower("module demo\nevent Boot\nevent ArmThree\nevent Done\n"
+              "agent A {\n"
+              "  on Boot {\n"
+              "    pick(3)\n"
+              "    pick(9)\n"
+              "    pick(-1)\n"
+              "  }\n"
+              "  def pick(n: Int) {\n"
+              "    if n >= 0 then {\n"
+              "      match n with {\n"
+              "        3 => { emit ArmThree{} }\n"
+              "        _ => { }\n"
+              "      }\n"
+              "    }\n"
+              "    emit Done{}\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int armThree = 0, done = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "ArmThree") ++armThree;
+    if (entry.payload == "Done") ++done;
+  }
+  EXPECT_EQ(armThree, 1);
+  EXPECT_EQ(done, 3);
+}
+
 TEST(VagentExecutorTest, OnClauseIfGuardRunsSpineSteps) {
   ExecutorHarness h;
   VagentExecutor exec;
