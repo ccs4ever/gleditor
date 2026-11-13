@@ -473,12 +473,16 @@ query lowering. **Decision rule:** prefer §7.2's list+`Opt`+event-reply for rea
 queries; reserve the clause bank for write/mutate (`believe`/`revise`/`forget`) once 5.2 dispatch
 and agent-cell binding land.
 
-**Residual — latent bug, flag for its own fix:** belief host verbs inside a member `def` emit a
-silent `()` (Unit) stub — `emitDeclHead` is always invoked `stubIsBoolean=false` on this path — with
-the `image.stubbed` audit suppressed (`decls.cpp:1869–1904,243`) — member-def `emitSpine` is never
-invoked and member-def fragments lack agent-cell binding (`$owner` only for skill/behavior walks;
-`MetaRuntime::believe` fails without `binds_.agentCell`, `meta.cpp:1078–1081`). Any WS4b work must
-first fix or route around this.
+**Residual — latent bug, now a loud refuse:** belief host verbs inside a member `def` used to emit
+a silent `()` (Unit) stub — `emitDeclHead` is always invoked `stubIsBoolean=false` on this path —
+with the `image.stubbed` audit suppressed (`decls.cpp:1869–1904,243`) — member-def `emitSpine` is
+never invoked and member-def fragments lack agent-cell binding (`$owner` only for skill/behavior
+walks; `MetaRuntime::believe` fails without `binds_.agentCell`, `meta.cpp:1078–1081`). **Fixed
+(correctness half):** the `Method`/`Answer` lowering path now refuses any body
+`bodyHasHostVerb` flags before `emitDeclHead`, so the gap surfaces as an `InvalidDeclaration`
+diagnostic instead of a silent wrong-typed stub (`MemberDefHostVerbBodyRefusesNotStubs`). The
+member-def *spine* itself — running those verbs, not just refusing them — remains the §5.2
+residual and still gates WS4b.
 
 This is **Phase-5**, sequenced after 5.2 dispatch + agent-cell binding — the gap is integration, not
 substrate (`meta.cpp:967–1149,1364–1419`).
@@ -579,7 +583,9 @@ ______________________________________________________________________
    a `()` (Unit) stub — `emitDeclHead` is always invoked `stubIsBoolean=false` on this path — with
    `image.stubbed` suppressed (`decls.cpp:1869–1904,243`). This is a `decls.cpp`/`emitSpine` gap,
    not a `.vagent` change — it needs its own `P<k>` proposal in the metacircular plan, not this
-   register. Recorded here so WS4b doesn't build on it blindly.
+   register. **Correctness half landed:** the `Method`/`Answer` path now refuses `bodyHasHostVerb`
+   bodies loudly (`InvalidDeclaration`) rather than stubbing silently; the member-def *spine* that
+   would actually run the verbs is still the open §5.2 residual this register tracks.
 
 ______________________________________________________________________
 

@@ -856,6 +856,27 @@ TEST(VagentExecutorTest, MemberDefCallsComposeInIfConditions) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, MemberDefHostVerbBodyRefusesNotStubs) {
+  ExecutorHarness h;
+  // §5.2 residual: a member `def`/`answer` body lowers scalar-only — it
+  // mints no +d.step spine the way a clause body does, so a top-level
+  // host verb used to fall into emitDeclHead's stub and run nothing
+  // while still claiming the declared result type. Lowering now refuses
+  // loudly instead of shipping the silent stub.
+  const auto image = h.lower("module demo\nevent Tock\nagent A {\n"
+                             "  def poke(): Int {\n"
+                             "    emit Tock{};\n"
+                             "    42\n"
+                             "  }\n"
+                             "}");
+  ASSERT_FALSE(image);
+  bool sawHostVerbRefusal = false;
+  for (const auto &d : image.error())
+    if (d.detail.find("host verb") != std::string::npos)
+      sawHostVerbRefusal = true;
+  EXPECT_TRUE(sawHostVerbRefusal);
+}
+
 TEST(VagentExecutorTest, LexerScanFragmentShapesRunInMemberDefs) {
   ExecutorHarness h;
   VagentExecutor exec;

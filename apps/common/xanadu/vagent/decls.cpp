@@ -1872,6 +1872,18 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, std::format("'{}' declares no body", name));
       return;
     }
+    // A member `def`/`answer` lowers on the scalar path only — unlike a
+    // clause body it mints no +d.step spine, so a top-level host verb
+    // would drop into emitDeclHead's stub and run nothing while still
+    // claiming the declared result type. Refuse loudly until §5.2's
+    // member spine lands rather than ship the silent stub.
+    if (bodyHasHostVerb(*decl.body)) {
+      refuse(decl, std::format("'{}' body holds a host verb — member bodies "
+                               "lower scalar-only; host-step spines are the "
+                               "§5.2 residual",
+                               name));
+      return;
+    }
     // A method inside `skill S` or `behavior B` claims the qualified
     // `S.m`/`B.m` symbol — §5.3's dispatch resolves skill methods by
     // that name; an answer (never a skill member) keeps its flat name.
