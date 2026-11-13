@@ -985,6 +985,31 @@ TEST(VagentExecutorTest, MemberDefSpineCallPassesArgsAndChains) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
 }
 
+TEST(VagentExecutorTest, MemberAnswerHostVerbBodyRefusesNotSpines) {
+  ExecutorHarness h;
+  // §5.2 slice-1 boundary: `def` spines dispatch through member:call →
+  // runSpine, but `answer` bodies are invoked by ask-dispatch through
+  // `meta.runFragment` on `sym +d.values` — a +d.entry path that cannot
+  // walk a +d.step spine — and an answer must return its result value,
+  // which is value-position capture the activation-frame residual has
+  // not landed. A host-verb `answer` must therefore refuse at lowering
+  // rather than lower a spine no dispatch path can run (which would
+  // stage a `remote_fault` at ask time instead of a loud diagnostic).
+  // The frontend's read-only/purity gate currently refuses these first
+  // (direct verbs: "action is not allowed in a … read-only answer";
+  // transitive: "called method is not transitively pure"), so the
+  // lowering refuse is the backstop for any spine-needing answer body
+  // that clears it — e.g. a `std:meta` call the purity analysis treats
+  // as transparent. The invariant either way: such an answer must not
+  // lower a spine ask-dispatch cannot run.
+  const auto image = h.lower("module demo\nevent Tick\nagent A {\n"
+                             "  answer q(): Int { poke(); 42 }\n"
+                             "  def poke() { emit Tock{} }\n"
+                             "  on Tick { }\n"
+                             "}");
+  EXPECT_FALSE(image);
+}
+
 TEST(VagentExecutorTest, LexerScanFragmentShapesRunInMemberDefs) {
   ExecutorHarness h;
   VagentExecutor exec;

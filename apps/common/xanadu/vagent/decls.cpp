@@ -2028,7 +2028,23 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // the runtime contract: statement-position calls dispatch through
     // runSpine via a `member:call` host step; a value-position `RunCall`
     // finds no `+d.entry` and refuses.
+    //
+    // `answer` is excluded: ask-dispatch (`executor.cpp` "ask") resolves
+    // `sym +d.values` and runs it through `meta.runFragment` — a
+    // `+d.entry` path that cannot walk a `+d.step` spine — and an answer
+    // must return its result value, which is value-position capture the
+    // activation-frame residual hasn't landed. Refuse loudly rather than
+    // lower a spine no dispatch path can run.
     if (bodyNeedsSpine(*decl.body)) {
+      if (decl.kind == DeclKind::Answer) {
+        refuse(decl,
+               std::format("'{}' answer body needs a host-step spine — "
+                           "answer dispatch runs +d.entry fragments only; "
+                           "spine answers need value capture (the §5.2 "
+                           "activation-frame residual)",
+                           symName));
+        return;
+      }
       const auto methodCell = arena.makeCell();
       emitSpine(decl, methodCell, decl.parameters, symName);
       if (!memberPrefix_.empty())
