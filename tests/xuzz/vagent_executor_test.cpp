@@ -1080,6 +1080,39 @@ TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
 }
 
+TEST(VagentExecutorTest, MemberDefNestedIfGuardsAnd) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Nested `if`s AND: gate's emit member carries both cond heads, so it
+  // runs only when n > 0 AND n > 1 — gate(1) passes the outer but fails
+  // the inner, gate(2) passes both.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot {\n"
+                             "    gate(1)\n"
+                             "    gate(2)\n"
+                             "  }\n"
+                             "  def gate(n: Int) {\n"
+                             "    if n > 0 then {\n"
+                             "      if n > 1 then {\n"
+                             "        hits := hits + 1\n"
+                             "        emit Tock{}\n"
+                             "      }\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int emits = 0;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit") ++emits;
+  EXPECT_EQ(emits, 1);
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
+}
+
 TEST(VagentExecutorTest, MemberDefValuePositionBindsFieldTail) {
   ExecutorHarness h;
   VagentExecutor exec;
