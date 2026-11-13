@@ -11,6 +11,16 @@ agent AstParser {
   var parsed_stmt_count: Int := 0
   var parsed_expr_count: Int := 0
 
+  // Canonical charsets, held once per §3 rule 3 and named to match
+  // lexer.vagent's DIGITS/IDENT_PART_CHARS. WHITESPACE_CHARS includes
+  // `\n` — the lexer excludes it because newline is its own token for
+  // line tracking, but the parser's skip set consumes it. Agent fields
+  // can't cross modules, so the shared sets are defined per-agent at
+  // the canonical values; is_alpha/scan_identifier stay inline
+  // (single-use).
+  var WHITESPACE_CHARS: Str := " \t\n\u{0d}"
+  var DIGITS: Str := "0123456789"
+
   // -------------------------------------------------------------------------
   // Lexical & Character Scanners (using std:goal VIcon Scanning)
   // -------------------------------------------------------------------------
@@ -22,11 +32,11 @@ agent AstParser {
   // wrapper was dead — `res` can only be > 0 when the scan succeeded,
   // so `c ? is_space()` in condition position already gates correctly.
   def is_space(): Int {
-    any(" \t\n\u{0d}")
+    any(WHITESPACE_CHARS)
   }
 
   def is_digit(): Int {
-    any("0123456789")
+    any(DIGITS)
   }
 
   def is_alpha(): Int {
@@ -34,7 +44,7 @@ agent AstParser {
   }
 
   def scan_whitespace(src: Str): Str {
-    src ? (tab(many(" \t\n\u{0d}")) | "")
+    src ? (tab(many(WHITESPACE_CHARS)) | "")
   }
 
   def scan_identifier(src: Str): Str {
@@ -42,13 +52,13 @@ agent AstParser {
   }
 
   def scan_digits(src: Str): Str {
-    src ? (tab(many("0123456789")) | "")
+    src ? (tab(many(DIGITS)) | "")
   }
 
   def skip_whitespace(src: Str, pos: Int, len: Int): Int {
     if pos >= len then pos else {
       let rest := str_slice(src, pos, len)
-      let sp := rest ? (tab(many(" \t\n\u{0d}")) | "")
+      let sp := rest ? (tab(many(WHITESPACE_CHARS)) | "")
       pos + str_len(sp)
     }
   }
@@ -74,14 +84,18 @@ agent AstParser {
       "import" => true
       "behavior" => true
       "skill" => true
+      "var" => true
       _ => false
     }
   }
 
+  // `var` declares an agent field (parser.cpp:868-871 -> DeclKind::Field
+  // -> "decl.field"), so it belongs to the declaration classifier, not
+  // the statement one. These keyword sets remain documented subsets of
+  // the 69-word oracle — full context partitioning is Appendix A's.
   def is_stmt_keyword(kw: Str): Bool {
     match kw with {
       "let" => true
-      "var" => true
       "emit" => true
       "tell" => true
       "untell" => true
@@ -148,26 +162,31 @@ agent AstParser {
   // Grammar Classification Helpers
   // -------------------------------------------------------------------------
 
-  // Tag spellings here are the parser's working vocabulary — the
-  // stmt.*/decl.* prefixes and fallbacks have no kR1AstKinds counterpart;
-  // P4's Appendix A pass canonically reconciles them. decl.fn/decl.belief
-  // and the bare "program"/"import" structural tags are already oracle.
+  // Statements lower to bare kR1AstKinds expression tags (there is no
+  // stmt.* namespace — `let` produces ExprKind::Let -> "let"). `await`
+  // has two canonical tags; await.term is the general form and
+  // await.event needs operand context this classifier doesn't see.
+  // "" means the keyword starts no recognized statement.
   def classify_statement_kind(kw: Str): Str {
     match kw with {
-      "let" => "stmt.let"
-      "var" => "stmt.var"
-      "emit" => "stmt.emit"
-      "tell" => "stmt.tell"
-      "untell" => "stmt.untell"
-      "adopt" => "stmt.adopt"
-      "spawn" => "stmt.spawn"
-      "await" => "stmt.await"
-      "return" => "stmt.return"
-      "fail" => "stmt.fail"
-      _ => "stmt.expr"
+      "let" => "let"
+      "emit" => "emit"
+      "tell" => "tell"
+      "untell" => "untell"
+      "adopt" => "adopt"
+      "spawn" => "spawn"
+      "await" => "await.term"
+      "return" => "return"
+      "fail" => "fail"
+      _ => ""
     }
   }
 
+  // decl.* tags are canonical kR1AstKinds; "" means unrecognized. The
+  // classifier covers only the decl keywords is_decl_keyword admits —
+  // the other canonical decl.* kinds (decl.field via `var`, decl.record,
+  // decl.predicate, …) arrive through productions this keyword-level
+  // helper can't see.
   def classify_decl_kind(kw: Str): Str {
     match kw with {
       "agent" => "decl.agent"
@@ -181,7 +200,8 @@ agent AstParser {
       "import" => "import"
       "behavior" => "decl.behavior"
       "skill" => "decl.skill"
-      _ => "decl.unknown"
+      "var" => "decl.field"
+      _ => ""
     }
   }
 
