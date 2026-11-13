@@ -6,6 +6,9 @@
 - `design/vagent-language-harmonization.md` (Proposals P31–P35)
 - `design/vagent-metacircular-compiler-implementation.md` (Metacircular Pipeline Foundation)
 - `design/vagent-metaprogramming.md` (V10 Substrate Architecture)
+- `design/vagent-stdlib-refactoring-plan.md` — converged stdlib decisions; its **Appendix A is the
+  canonical vocabulary contract** for builtin/operator names (and §9.1 rules the `?` sigils retained
+  — any `?`-removal proposal is SUPERSEDED)
 
 ______________________________________________________________________
 
@@ -615,15 +618,23 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
    `binaryOperator` treats as the infix scan operator (`parser.cpp:50–52`); postfix `expr?` is
    guarded by `!startsOperand(peek(1))` (`parser.cpp:1165`). Structured `scan subject with { }` is
    parsed (`parser.cpp:1401–1413`); `allowScan_` is deleted; scanning state is read via
-   `subject()`/`pos()`/`tab_end()` builtins. **LANDED — trap documented**: `opt? - 1`, `opt? * 2`,
-   `opt? (e)`, `opt? !e` and `a?[1]` all parse as *scans* (`opt ? (-1)` etc.), not
-   unwrap-then-operate; `opt? + 1` parses as `(opt?) + 1` only because `+` cannot start an operand;
-   unwrap-then-index needs `(opt?)[1]`; `??`/`?.` lex as single tokens first. Written up in
-   `vagent-agent-language.md` (post-Option-operations bullet) and `vagent-user-guide.md`
-   (scan-vs-unwrap trap + scanning-section cross-ref).
-1. **LANDED**: four-tier evaluation hierarchy (Tier 1 procedural sequencing with `#CutChoiceDepth`
-   via `bounded()`; Tier 2 pure boolean `not`/`and`/`or`; Tier 3 goal-directed `&`/`|`/`!`; Tier 4
-   `believes` over `d.clause`); `;` banished as a disjunction operator.
+   `subject()`/`pos()` builtins (`tab_end()`/`bal` are checker-admitted but compiler-refused
+   phantoms — `tab(0)` remains the working end-position idiom; see item 8). **LANDED — trap
+   documented**: `opt? - 1`, `opt? * 2`, `opt? (e)`, `opt? !e` and `a?[1]` all parse as *scans*
+   (`opt ? (-1)` etc.), not unwrap-then-operate; `opt? + 1` parses as `(opt?) + 1` only because `+`
+   cannot start an operand; unwrap-then-index needs `(opt?)[1]`; `??`/`?.` lex as single tokens
+   first. Written up in `vagent-agent-language.md` (post-Option-operations bullet) and
+   `vagent-user-guide.md` (scan-vs-unwrap trap + scanning-section cross-ref). The converged
+   call-site idiom for character-class tests — `def is_x(): Int { any(SET) }` with charset `var`s in
+   `SCREAMING_CASE`, invoked as `c ? is_x()` — is owned by `vagent-stdlib-refactoring-plan.md` §3/§9
+   (its P-R register); `scan_*`/`in_class`/`scan_class` helper spellings are removed there.
+1. **LANDED (with phantom caveats)**: four-tier evaluation hierarchy — Tier 1 procedural sequencing
+   with `#CutChoiceDepth` via `bounded()`; Tier 2 pure boolean `and`/`or` (Bool-valued negation is
+   the `bool_not` builtin, *not* `not` — `not` is Tier-3 goal-directed negation yielding `Unit`, per
+   item 6); Tier 3 goal-directed `&`/`|`/`not` (`!`-cut descoped); Tier 4 `believes` over `d.clause`
+   — **landed only as `holds believes … from self` in goal `maintain` clauses**; the general
+   `believes (…)`/`findall`/`for believes`/scalar `believes` forms are checker-admitted but
+   compiler-refused phantoms (Track 4C). `;` banished as a disjunction operator.
 1. **LANDED (r1) — operator precedence table**: `binaryOperator` now implements spec §8.4 verbatim
    (`parser.cpp:60–99`): `:=`/`<-` (1, right-assoc); scan `?` (2); `|` (3); `&` (4); `??` (5); `or`
    (6); `and` (7); comparisons (8, non-assoc); `..`/`to…by` (9, non-assoc); `+`/`-`/`++` (10);
@@ -647,9 +658,13 @@ delimiters, algebraic pattern matching, multi-arm plans, first-class map literal
    (`checker.cpp:2321–2331`), postfix `x!` is hard unwrap, and automatic `#CutChoiceDepth` already
    cuts at statement boundaries — three candidate meanings with no disambiguation rule. Either
    declare cut withdrawn or specify position/target semantics.
-1. **RESIDUAL — builtins**: `subject()`, `pos()`, and `tab_end()` (replacing legacy `tab(0)`)
-   registered in the checker builtin table (`checker.cpp:1034`); `tab_end()` is a Phase-2
-   lexer/parser concern and belongs here, not in Track 3A.
+1. **RESIDUAL — builtins**: `subject()` and `pos()` are real builtins (exported by `std:goal`,
+   lowered by the compiler). `tab_end()` (and `bal`) are **checker-admitted but compiler-refused
+   phantoms** — the checker builtin table admits them (`checker.cpp:~1117`), but the compiler's
+   builtin table has no emit path and `std:goal` exports only `scan`, `subject`, and `pos`.
+   `tab_end()` does *not* replace `tab(0)`: `ScanTab` maps non-positive targets to
+   `len + 1 + target` (`vortex_vm.cpp:1292`), so `tab(0)`/`tab(-1)` remain the working end/remainder
+   idioms.
 
 ### 3.2 Track 2B: AST Definitions & Pipeline Infrastructure (P30, P35–P38) — LANDED
 
@@ -810,8 +825,13 @@ two structured sub-phases.
    specify `end < start - 1` → `#Fail` (goal-directed) and negative slice bounds resolve via
    `N + 1 + k` before the closed-interval check (`text[2..-1]` yields "from character 2 to the end",
    `vagent-agent-language.md:1341–1343`).
-1. **LANDED**: `tab_end()` builtin registered (`checker.cpp:1034`); scanning builtins
-   `subject()`/`pos()`/`tab_end()` (Track 2A item 8 owns the Phase-2 registration).
+1. **PARTIAL — phantom correction**: `subject()`/`pos()` are the landed scanning builtins.
+   `tab_end()` (and `bal`) are **checker-admitted but compiler-refused phantoms** — the checker
+   builtin table admits them (`checker.cpp:~1117`) but the compiler builtin table has no emit path
+   and `std:goal` exports only `scan`/`subject`/`pos`. `tab_end()` does *not* replace `tab(0)`:
+   `ScanTab` maps non-positive targets to `len + 1 + target` (`vortex_vm.cpp:1292`), so
+   `tab(0)`/`tab(-1)` remain the working end/remainder idioms (Track 2A item 8 owns the registration
+   note).
 
 #### Track 3B: Canonical Option, Safe Navigation & Lookup (P32, P33, P37) — LANDED + RESIDUAL
 
@@ -881,10 +901,13 @@ two structured sub-phases.
 1. **LANDED**: bidirectional inference for `Map {}` from expected context type; a no-context
    `Map {}` is a named type error requiring an annotation/expected `Map<K,V>`
    (`checker.cpp:2635–2641`) — `any` propagation cannot defeat key validation silently.
-1. **LANDED**: method typing — `map.get(k) : Opt<V>`, `map.keys() : [K]`, `map.len() : Int`;
-   canonical name is `has`, not `contains` (`std:map:has`, `vagent-agent-language.md` §10.5,
-   `buildMapModule`) — `map.contains(k)` and `map.has(k)` both check to the same Bool result
-   (`checker.cpp:1561`).
+1. **LANDED**: method typing — `map.get(k) : Opt<V>`, `map.has(k) : Bool`, `map.keys() : [K]`,
+   `map.len() : Int`. The checker also admits `map.contains(k)` as a `has` alias
+   (`checker.cpp:~1577`), but the compiler's map-method table (`compiler.cpp` `mapMethod`) lowers
+   only `get`/`set`/`has`/`keys`/`len` — `contains` has no emit path, so `has` is the canonical,
+   actually-lowered name (`std:map:has`, `vagent-agent-language.md` §10.5, `buildMapModule`). There
+   is no `values()` method — the `#MAP_VALUES` host op is not exposed through the method or
+   `std:map` export tables.
 1. **LANDED**: `map[key] := val` place validation (mutable map, `key : K`, `val : V`).
 1. **LANDED**: `for (k, v) in map do` 2-tuple inference `k : K`, `v : V` — the Track 2C
    `for (Ident, Ident)` parser production landed (`parser.cpp:1585–1594` binds exactly two names;
@@ -1178,19 +1201,20 @@ subscripting, dynamic image spawning from `MicroVersion`, and hypertime bindings
 1. **LANDED invariant**: `#CutChoiceDepth` (compiled via `bounded()` = `ChoiceDepth` + `Cut`) cuts
    choice points at statement boundaries, preventing procedural side effects from backtracking.
 
-### 5.3 Track 4C: Logarithmic Map Subscript & Pending Expression Lowering (P31, P37, P39) — PARTIALLY LANDED
+### 5.3 Track 4C: Map Subscript & Pending Expression Lowering (P31, P37, P39) — PARTIAL
 
 The scalar `Compiler` (`compiler.hpp:158–169`) is a scalar-subset compiler that refuses unsupported
 syntax: `preflight` default-refuses at `compiler.cpp:2019–2021` and `emitValue` default-refuses at
 `:3124` (r3: cites re-corrected — the r1 anchors pointed at unrelated arms). **LANDED cases already
 present**: `Index`, `Map`, `SafeNav`, `Coalesce`, `Tuple`, `MicroVersionLiteral`. Genuinely pending:
-`Range`, `For`, `ForBelieves` (`SoftUnwrap`/`HardUnwrap` landed r3 — `opt?`→gate+`#Fail`,
-`opt!`→`#OPT_UNWRAP_HARD`+`#OPT_IS_SOME` `-d.contract` precondition; `While` landed — bounded
-`ChoiceDepth`-head loop per the design below; `For` landed for `List`/`CellList` single-binding and
-`Map` key iteration + `(k,v)` destructuring — collection-eval-once +
-`#RANK_SIZE`/`#RANK_AT`/`#MAP_KEYS`/`#MAP_GET` host ops + `scopes_` element bind over the same
-bounded loop, `Range` iterables still refused) — real cases must be added at the default arms (or in
-the successor emitter).
+`Range`, `For`, `ForBelieves` — the last a **checker-admitted but compiler-refused phantom**
+(substrate-blocked; its `default:` refusal is the correct current behavior — see deliverable 1)
+(`SoftUnwrap`/`HardUnwrap` landed r3 — `opt?`→gate+`#Fail`, `opt!`→`#OPT_UNWRAP_HARD`+`#OPT_IS_SOME`
+`-d.contract` precondition; `While` landed — bounded `ChoiceDepth`-head loop per the design below;
+`For` landed for `List`/`CellList` single-binding and `Map` key iteration + `(k,v)` destructuring —
+collection-eval-once + `#RANK_SIZE`/`#RANK_AT`/`#MAP_KEYS`/`#MAP_GET` host ops + `scopes_` element
+bind over the same bounded loop, `Range` iterables still refused) — real cases must be added at the
+default arms (or in the successor emitter).
 
 #### Target Files (Track 4C)
 
@@ -1204,8 +1228,9 @@ the successor emitter).
 
 #### Deliverables (Track 4C)
 
-1. Add real `case` arms for `ExprKind::Range`, `While`, `For`, `ForBelieves`
-   (`HardUnwrap`/`SoftUnwrap` LANDED r3; `Index`/`Map`/`SafeNav`/
+1. Add real `case` arms for `ExprKind::Range`, `While`, `For` (`ForBelieves` stays refused —
+   checker-admitted/compiler-refused phantom pending the Phase-5 query substrate, deliverable note
+   below) (`HardUnwrap`/`SoftUnwrap` LANDED r3; `Index`/`Map`/`SafeNav`/
    `Coalesce`/`Tuple`/`MicroVersionLiteral` already have cases) to `preflight()` and `emitValue()` —
    replacing the `default:` refusals. **`While` LANDED** — preflight types it `Unit` (cond pure,
    body `ResultUse::Discard` in the enclosing bounded/pure context) and `emitValue` lowers it per
@@ -1273,17 +1298,19 @@ the successor emitter).
    `hostCall("#RANK_SLICE")` like `list[i]`→`#RANK_AT`. Pinned by
    `StringSliceLowersToInclusiveStrSlice` (`"hello"[2..4]`→"ell", `[1 to 2]`→"he", `[3..2]`→"",
    dynamic bound, Map refuses) and `ListSliceLowersToRankSlice` (`[10,20,30,40][2..3]`→s[1]+s[2]=50,
-   `[-2..-1]`→70, Tuple refuses). Map/tuple slicing still refuses. **`ForBelieves` is
-   substrate-blocked, not an `emitValue` increment** — audited: `Term`/`Believes`/`FindAll` marshal
-   to goal cells only inside `decls.cpp`'s declaration/turn path (`marshalTermExpr`, `#FIND`/`#SET`
-   hops, `holdsBeliefs`), and solution enumeration runs through the `#GOAL_*` backtracking engine +
-   `zigzag::Vlog`/`mesh_evaluator`'s Prolog path — none of which exposes a solve→solutions-list
-   result an expression emitter can iterate. Lowering `for believes T do B` needs a new
-   expression-context query driver (term→goal lowering + per-solution variable capture into
-   `localCells_`), i.e. the belief/term substrate itself — Phase-5-scale, correctly deferred. With
-   `While`/`For`(list,map,range) landed, Track 4C's scalar-expression lowering scope is otherwise
-   complete; the residual `default:` refusals are agent/action/belief forms (`Emit`, `Tell`,
-   `Spawn`, `AwaitTerm`, …) that belong to later phases, not this track.
+   `[-2..-1]`→70, Tuple refuses). Map/tuple slicing still refuses. **`ForBelieves` is a
+   checker-admitted but compiler-refused phantom, substrate-blocked rather than an `emitValue`
+   increment** — audited: the parser and checker accept `for believes T do B`, but
+   `Term`/`Believes`/`FindAll` marshal to goal cells only inside `decls.cpp`'s declaration/turn path
+   (`marshalTermExpr`, `#FIND`/`#SET` hops, `holdsBeliefs`), and solution enumeration runs through
+   the `#GOAL_*` backtracking engine + `zigzag::Vlog`/`mesh_evaluator`'s Prolog path — none of which
+   exposes a solve→solutions-list result an expression emitter can iterate. Lowering
+   `for believes T do B` needs a new expression-context query driver (term→goal lowering +
+   per-solution variable capture into `localCells_`), i.e. the belief/term substrate itself —
+   Phase-5-scale, correctly deferred. With `While`/`For`(list,map,range) landed, Track 4C's
+   scalar-expression lowering scope is otherwise complete; the residual `default:` refusals are
+   agent/action/belief forms (`Emit`, `Tell`, `Spawn`, `AwaitTerm`, …) that belong to later phases,
+   not this track.
 
 1. **LANDED (r2 correction)**: 1-based indexing is end-to-end — the surface index is already 1-based
    and lowering is identity: `emitIndex` passes the index verbatim into the `#MAP_GET`/`#RANK_AT`
@@ -1618,7 +1645,7 @@ rank-based belief/intention stores on `d.*` dims replacing the slot tables — u
    - **Dynamic emit payloads.** `CompilationComplete{path, version}` can't echo worker results for
      the same marshal reason; the event is declared, not emitted.
 
-### 6.5 Round-1 Critique Residuals (accepted findings, `design/projects/vagent-harmonization-review/r1-disposition.md`)
+### 6.5 Round-1 Critique Residuals (accepted findings — `…-review/r1-disposition.md`)
 
 Engine-level issues the six-critic round surfaced — recorded, not yet scheduled:
 
@@ -1627,29 +1654,36 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   (`g(f(a),b)` ≡ `g(f,a,b)`); `beliefTermEquals`/`termUnifies`/`#FIND` never consult the marks.
   Needs an arity-faithful encoding before term-identity-dependent features (P39 map-`V`, wire codec)
   can be trusted.
+
 - **Canonical-cell `int64` payloads store unmarked** (`compiler.cpp:3783–3801`,
   `executor.cpp:625–715`): `none`/`[]` literals name ephemeral cells through the scalar channel with
   no relocation mark → stale refs across `promote` → `#OPT_*` misreads. Needs a marked-ref channel
   or persistent canonical cells + a promote-boundary test.
+
 - **`d.marshal` is minted lazily but filed in no dimension vocabulary** (`marshal.hpp:89` vs
   `lineage.hpp:46–82`): unfiled session mints fork fold resolution across seal/regenesis — file it
   beside the other vagent dims. **LANDED**: `d.marshal` added to `kMetaDimensionNames`
   (`lineage.hpp`) — verified it was the only unfiled lazily-minted `d.*` dim (cross-checked every
   `findOrMintDimension("d.*")` call site against the three filed arrays);
   `FilingFilesTheWholeVocabularyOnce` now sweeps and resolves it on the filed fold.
+
 - **Spawn-grant attenuation gap**: only the `spawnImage` path attenuates against parent budget
   (`mesh_actor.cpp:183–249`); ordinary `spawn` passes `parentBudget=nullptr`
   (`mesh_actor.cpp:150–155`) — recursive spawn multiplies quota. Also: `units > 2`-style fixed
   ceilings violate the no-arbitrary-ceilings rule; bounds must derive from grants.
+
 - **Pass-module vocabulary divergence**: `.vagent` modules re-encode engine tables (ast kind tags vs
   `kR1AstKinds`, 57-opcode table vs 68-op enum, keyword subsets, precedence tables, a fourth
   meta-verb list) — migration must source these from the canonical cell-resident vocabularies, not
   parallel stringly copies.
+
 - **`emitSpine` does not recurse** (`decls.cpp:1157–1242`): nested host verbs inside `if`/`match`
   arms need recursive segment splitting, not just reuse for `def` bodies.
+
 - **Residual→milestone tags**: the quine path needs qualified-def dispatch + nested-verb lowering +
   pass-module reshape; the swarm path additionally needs multi-agent lowering, dynamic marshal
   channels, and the `tell`/`Opt<Agent>` target fix. The two are not the same blocker set.
+
 - **Bool-valued negation function (user-directed, r1-followup) — LANDED**: `not flag` yields `Unit`
   (goal-negation); Bool→Bool negation is the `bool_not(b: Bool): Bool` builtin, not an operator.
   `#BOOL_NOT` is a Vortex-stdlib host op in `vortex_stdlib.cpp` — strict domain (int64{0,1} or
@@ -1664,6 +1698,7 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `--out` requires an empty/nonexistent dir, so the checked-in asset cannot be regenerated in
   place), `VAgentCompilerTest.BoolNotExecutesThroughTheVm`,
   `VagentCheckerTest.BoolNotTypesBoolToBool`.
+
 - **`stage_*` defs in `compiler.vagent` are dead code** — the walk hardcodes the table; wire the
   clauses through the defs or delete them. **RESOLVED — deleted**: member `def`s are unreachable
   outside agent scope (`MemberDefCallRefusesOutsideAgentScope`) and emit payloads marshal
@@ -1671,6 +1706,7 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   accessors were unreachable dead parallel copies of the walk's inline table. Removed; a comment
   records why the table lives only in the literals. `StagedCompiler*` +
   `StdlibCompilerModulesCheckClean` + `ParseAllStdlibModulesToR1Ast` pass.
+
 - **`#MAP_SET` marks operand under-marks cell-index payloads** (r2 vortex+codebase, verified
   `compiler.cpp:2368–2372`/`:2801–2805`/`:3889–3893`) — **PARTIALLY LANDED**: `payloadMayBeCellRef`
   (`compiler.cpp`) now computes the bitmask per payload kind at all three `#MAP_SET` sites
@@ -1688,8 +1724,8 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   the resolved master slot after `writeValue` with the same mint-gate/stale-clear discipline
   (`vortex_vm.cpp` ~:972), and `meta.cpp` registers both the legacy 3-input and new 4-input shapes.
   Pinned by
-  `VagentMarksTest.FieldSet{MarksLicensedCellPayload, LicenseAndClearDiscipline,MarkedPayloadPromotesAndRestates}`
-  (real `promote`→`restateMarkedSlots` boundary) and
+  `FieldSet{MarksLicensedCellPayload, LicenseAndClearDiscipline,MarkedPayloadPromotesAndRestates}`
+  (VagentMarksTest; real `promote`→`restateMarkedSlots` boundary) and
   `VagentExecutorTest.BehaviorCellFieldWriteCarriesRelocationMark` (end-to-end `c := ev.h` on a
   mounted behavior). Promote-boundary coverage now exists for both real channels —
   `VagentMarksTest.MapSetMarkedPayloadPromotesAndRestates` drives
@@ -1715,6 +1751,7 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   (marking adds `Some(scalar)` alias risk without healing the none arm). Also queued: a
   promote-boundary test for the map channel (ledger-required, currently only synthetic fixtures) and
   the `types_.at`→find-or-mark fallback (applied).
+
 - **`byte_at`/`str_to_int` three-way type inconsistency** (discovered, decision-blocked): the
   checker types both `Opt<Int>` (`checker.cpp:1082,1087`, since `0a9369ff`), §10.1 documents
   `Opt<Int>` (none on failure), but the compiler scalar-types them `Scalar::Int` +
@@ -1726,6 +1763,7 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   compiler scalar→`Scalar::Opt`/`resultTypes_→Opt<Int>` **and** VM ops emit `noneCell` not fail; or
   (b) ops fail-on-bad-input → checker `Int` not `Opt<Int>` (the `let b: Opt<Int>` assignment still
   works via `Int`→`Opt` promotion). Picking either unilaterally would break the other two layers.
+
 - **Phase-5.1 parity oracle prerequisites — both resolved.** (b) the C++ marshal is
   kind-and-field-faithful — `kR1AstKinds` carries every emitted tag, all 19 `DeclKind`s have
   distinct `decl.*` tags, `marshalAstToR1` is total over all 71 `ExprKind`s, and `Expr`+`Decl`
@@ -1816,52 +1854,57 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   `xs := xs ++ [10]` ×3 then `n := xs[2]` left `n` at its `0` init — `++` list concat does not
   materialize a rank list `#RANK_AT` can index (the scalar `++` path refuses non-`Str`, so list
   concat either faults or lowers to a non-rank shape). Iterative stack via `List` is blocked on a
-  working concat/list-literal→rank producer. **Traversal UNBLOCKED — `zz.set_link` + the
-  ZigZag cell-chain stack (this session):** added `#ZZ_SET_LINK`/`zz.set_link(cell, dimname,
-  target) -> Bool` (`vortex_stdlib.cpp` dispatch, `compiler.cpp` `kCalls`, `checker.cpp` signature)
-  — the name-keyed Posward link-write counterpart of `zz.follow`, resolving the dim via
-  `zzResolveDim` and returning `Bool` success. With `zz.make_cell` + `zz.set_link` + `zz.follow`,
-  `.vagent` builds an explicit **cell-chain stack**: each frame is a fresh `make_cell("stk")` whose
-  `d.step` links to the previous top and whose `d.values` holds the payload `Cell`, with a sentinel
-  `bottom` cell marking empty. Iterative DFS in a single `on`-clause frame (mutable agent `var`s —
-  no recursion, no `List`) pops by `top := follow(top,"d.step")!` *before* pushing children so they
-  stack on the remaining chain. `VagentExecutorTest.ZigzagCellChainStackWalksTree` builds a
-  `root.grab→A, A.step→B, A.grab→a1` tree entirely through `zz.set_link`, walks it, and collects
-  `root,B,A,a1,` — proving read *and* write composition in `while` loops. **The first real
-  `.vagent` R1 AST reader is BUILT and verified (this session):**
-  `VagentExecutorTest.R1ReaderDumpsExprPreOrder` marshals a parsed `1 + 2 * 3` via
-  `marshalAstToR1` into the harness arena, links the root onto the agent cell
-  (`agentCell.d.r1ast`), and runs a `.vagent` agent that DFS-walks the grab→step child chain via
-  the cell-chain stack — emitting `kind[:name]` pre-order into a var. A C++ reference walker over
-  the same cells produces the identical string
-  (`binary:+,binary:*,lit.int:3,lit.int:2,lit.int:1,` — children pop last-sibling-first because
-  they push forward onto the stack). **This establishes the pass-migration parity harness:**
-  marshal an AST/decl/program into the arena → inject the root cell onto the agent → `.vagent`
-  reads it with `zz.follow`/`zz.set_link`/`zz.text_of` → compare against a C++ reference walker.
-  The reader currently covers the structural child spine (`d.grab`/`d.step`), `d.name`, **and the
-  `+d.vars` keyed-record walk** — `VagentExecutorTest.R1ReaderDumpsVarsRecords` marshals
-  `for i in xs do i` and reads the for-node's vars rank via `follow(node,"d.vars")`→first record,
-  `follow(rec,"d.vars")`→next (same rank dim), `text_of(rec)`=key, `follow(rec,"d.values")`=value,
-  emitting `line=,col=,binding=i,` in marshal rank order — no new op needed. **`int64` scalar
-  payloads now read too:** added `#ZZ_INT_OF`/`zz.int_of(cell) -> Opt<Int>` (`vortex_stdlib.cpp`
-  dispatch reading `arena.asInt64`, `compiler.cpp` `kCalls`, `checker.cpp` signature) — engaged→
-  the int64 payload, non-scalar/absent→`noneCell`, matching the `#OPT_*` contract. The vars test now
-  classifies each record's value (`zz.int_of`→`int:N`, else `zz.text_of`→`text:val`) and matches a
-  C++ reference walker exactly (`line=int:1,col=int:1,binding=text:i,`). **The `.vagent` R1 read
-  surface is now field-complete AND proven end-to-end on a whole program:**
+  working concat/list-literal→rank producer. **Traversal UNBLOCKED — `zz.set_link` + the ZigZag
+  cell-chain stack (this session):** added
+  `#ZZ_SET_LINK`/`zz.set_link(cell, dimname, target) -> Bool` (`vortex_stdlib.cpp` dispatch,
+  `compiler.cpp` `kCalls`, `checker.cpp` signature) — the name-keyed Posward link-write counterpart
+  of `zz.follow`, resolving the dim via `zzResolveDim` and returning `Bool` success. With
+  `zz.make_cell` + `zz.set_link` + `zz.follow`, `.vagent` builds an explicit **cell-chain stack**:
+  each frame is a fresh `make_cell("stk")` whose `d.step` links to the previous top and whose
+  `d.values` holds the payload `Cell`, with a sentinel `bottom` cell marking empty. Iterative DFS in
+  a single `on`-clause frame (mutable agent `var`s — no recursion, no `List`) pops by
+  `top := follow(top,"d.step")!` *before* pushing children so they stack on the remaining chain.
+  `VagentExecutorTest.ZigzagCellChainStackWalksTree` builds a `root.grab→A, A.step→B, A.grab→a1`
+  tree entirely through `zz.set_link`, walks it, and collects `root,B,A,a1,` — proving read *and*
+  write composition in `while` loops. **The first real `.vagent` R1 AST reader is BUILT and verified
+  (this session):** `VagentExecutorTest.R1ReaderDumpsExprPreOrder` marshals a parsed `1 + 2 * 3` via
+  `marshalAstToR1` into the harness arena, links the root onto the agent cell (`agentCell.d.r1ast`),
+  and runs a `.vagent` agent that DFS-walks the grab→step child chain via the cell-chain stack —
+  emitting `kind[:name]` pre-order into a var. A C++ reference walker over the same cells produces
+  the identical string (`binary:+,binary:*,lit.int:3,lit.int:2,lit.int:1,` — children pop
+  last-sibling-first because they push forward onto the stack). **This establishes the
+  pass-migration parity harness:** marshal an AST/decl/program into the arena → inject the root cell
+  onto the agent → `.vagent` reads it with `zz.follow`/`zz.set_link`/`zz.text_of` → compare against
+  a C++ reference walker. The reader currently covers the structural child spine
+  (`d.grab`/`d.step`), `d.name`, **and the `+d.vars` keyed-record walk** —
+  `VagentExecutorTest.R1ReaderDumpsVarsRecords` marshals `for i in xs do i` and reads the for-node's
+  vars rank via `follow(node,"d.vars")`→first record, `follow(rec,"d.vars")`→next (same rank dim),
+  `text_of(rec)`=key, `follow(rec,"d.values")`=value, emitting `line=,col=,binding=i,` in marshal
+  rank order — no new op needed. **`int64` scalar payloads now read too:** added
+  `#ZZ_INT_OF`/`zz.int_of(cell) -> Opt<Int>` (`vortex_stdlib.cpp` dispatch reading `arena.asInt64`,
+  `compiler.cpp` `kCalls`, `checker.cpp` signature) — engaged→ the int64 payload,
+  non-scalar/absent→`noneCell`, matching the `#OPT_*` contract. The vars test now classifies each
+  record's value (`zz.int_of`→`int:N`, else `zz.text_of`→`text:val`) and matches a C++ reference
+  walker exactly (`line=int:1,col=int:1,binding=text:i,`). **The `.vagent` R1 read surface is now
+  field-complete AND proven end-to-end on a whole program:**
   `VagentExecutorTest.R1ReaderDumpsProgramFieldFaithful` marshals a real
   `module/event/predicate/agent{on}` program via `marshalProgramToR1`, injects the root, and runs
   one `on`-clause DFS that emits `kind[:name][|type][vars],` per node — vars values classified as
-  `i<int>` (`zz.int_of`), `a<kind>` (sub-AST cells detected by their `+d.name` link, which every
-  AST node carries and bare text cells lack), or `t<text>` — matching a C++ reference dump
-  byte-for-byte (`program:demo→decl.agent:A→decl.handler:Tick[trigger=aident]→block→
-  decl.predicate:weather→param:s|Str→decl.event:Tick`, 208 chars). **Sub-AST vars values are now
-  recursed into iteratively** — the vars scan pushes any value carrying `+d.name` (guard, recovery,
-  trigger, initializer, scope…) back onto the same cell-chain stack (`make_cell`→`d.step`→top,
-  `d.values`→node, `top := if vnm != none then sn else top`), so they pop after the spine children
-  in reverse vars-rank order and their own `d.grab`/`d.step` spines recurse the same way — no def
-  reentrancy needed. The fixture's `on Tick where 1 < 2` handler now produces a `guard` (binary,
-  with lit.int children) and a `trigger` (ident) sub-AST, both expanded as full node lines; pinned by
+  `i<int>` (`zz.int_of`), `a<kind>` (sub-AST cells detected by their `+d.name` link, which every AST
+  node carries and bare text cells lack), or `t<text>` — matching a C++ reference dump
+  byte-for-byte:
+
+  ```text
+  program:demo→decl.agent:A→decl.handler:Tick[trigger=aident]→block→ decl.predicate:weather→param:s|Str→decl.event:Tick
+  ```
+
+  (208 chars). **Sub-AST vars values are now recursed into iteratively** — the vars scan pushes any
+  value carrying `+d.name` (guard, recovery, trigger, initializer, scope…) back onto the same
+  cell-chain stack (`make_cell`→`d.step`→top, `d.values`→node,
+  `top := if vnm != none then sn else top`), so they pop after the spine children in reverse
+  vars-rank order and their own `d.grab`/`d.step` spines recurse the same way — no def reentrancy
+  needed. The fixture's `on Tick where 1 < 2` handler now produces a `guard` (binary, with lit.int
+  children) and a `trigger` (ident) sub-AST, both expanded as full node lines; pinned by
   `guard=abinary`/`trigger=aident` markers plus the `binary:<`/`ident:Tick` expansions. **The write
   surface is now proven too:** `VagentExecutorTest.VagentWritesVarsRecordsOntoAstNode` has `.vagent`
   mint vars records (`zz.make_cell(key)` → record text, `zz.set_link(rec,"d.values",val)` → value
@@ -1874,66 +1917,77 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   bare `Int` literal). Remaining `#ZZ_*` dim ops
   (`step`/`insert`/`unlink`/`link`/`delete`/`clone_chain`/`duplicate`) are lowered in `kCalls` but
   lack checker signatures — expose individually once each return type is pinned.
+
 - **First real `.vagent` pass landed — `AstVocabularyValidationPass`** (this session): a
-  `behavior`-shaped `on Probe` clause walks a C++-marshaled program AST via the cell-chain stack and,
-  for each node, membership-tests its kind tag against the canonical `+d.ast.kinds` rank that
-  `ensureR1AstVocabulary` files (~92 `kR1AstKinds` entries). It emits `kind:ok`/`kind:MISS` and
+  `behavior`-shaped `on Probe` clause walks a C++-marshaled program AST via the cell-chain stack
+  and, for each node, membership-tests its kind tag against the canonical `+d.ast.kinds` rank that
+  `ensureR1AstVocabulary` files (91 `kR1AstKinds` entries). It emits `kind:ok`/`kind:MISS` and
   matches a C++ `std::find(kR1AstKinds)` reference byte-for-byte — a spliced `zzz.bogus` leaf is
   correctly reported `MISS` while every real decl/param/block tag is `ok`. This is the first
-  end-to-end pass migration: read surface + rank-walk + string membership + verdict emission, all
-  in `.vagent`. Two `.vagent` lowering constraints surfaced and are now pinned for pass authors:
-  - **Host-verb calls cannot nest inside compound expressions.** `inc := if zz.text_of(vc2) == kind
-    then 1 else 0` silently produced empty `out` — the `zz.text_of` call as a `==` operand inside an
-    if-condition faults mid-clause, and a faulted clause discards its pending `out` var writes
-    (outcome still reports `"ok"`). Hoisting to `t2 := zz.text_of(vc2)` then `t2 == kind` works.
-    Rule: bind every `zz.*`/host-verb result to a `let`/`var` before using it in `==`, `+`, `++` or
-    an if-condition.
-  - **`and`/`or` are NOT the boolean combinators — `&`/`|` are.** `a == b or c == d` fails the
-    frontend (`'and'/'or' require Bool operands`); stdlib `.vagent` (`arbitration.vagent`) combines
-    comparisons with `(x == y) & (p == q)` and `a == "" | b == c`. Explicit `== true`/`== false`
-    is the Bool convention. Keep loop guards to a single comparison and prefer nested if-else over
-    boolean chains for classification.
+  end-to-end pass migration: read surface + rank-walk + string membership + verdict emission, all in
+  `.vagent`. Two `.vagent` lowering constraints surfaced and are now pinned for pass authors:
+
+  - **Host-verb calls cannot nest inside compound expressions.**
+    `inc := if zz.text_of(vc2) == kind then 1 else 0` silently produced empty `out` — the
+    `zz.text_of` call as a `==` operand inside an if-condition faults mid-clause, and a faulted
+    clause discards its pending `out` var writes (outcome still reports `"ok"`). Hoisting to
+    `t2 := zz.text_of(vc2)` then `t2 == kind` works. Rule: bind every `zz.*`/host-verb result to a
+    `let`/`var` before using it in `==`, `+`, `++` or an if-condition.
+  - **Comparisons are not `Bool`-valued — combine them with goal `&`/`|`, not `and`/`or`.**
+    `and`/`or` are the Tier-2 `Bool` operators (both operands must already be `Bool`); every generic
+    comparison yields its *right operand's* type (`Str==Str` types `Str`), so `a == b or c == d`
+    fails the frontend (`'and'/'or' require Bool operands`) while `(x == y) & (p == q)` and
+    `a == "" | b == c` work — `&`/`|` are the goal-directed combinators that consume comparison
+    success/failure. With the Bool-truthiness gate (§10.1) a bare `Bool` works in condition
+    positions, so `== true` wrappers are redundant there — and `== false`, `!= true`, `!= false`
+    remain goal traps: they compare-then-gate rather than express Bool negation. Keep loop guards to
+    a single comparison and prefer nested if-else over boolean chains for classification.
+
 - **Second real `.vagent` pass landed — `DeclCatalogPass`** (this session): a spine-only DFS (decls
   never hide in `+d.vars` sub-ASTs) emits `kind:name` for every `decl.*` node, filtered by a
   `is_decl` **member `def`** — a 19-branch nested-if classifier over the canonical `kR1AstKinds`
   `decl.*` tags, i.e. the correct version of the classifier role `ast.vagent`'s stale invented tags
-  (`lit.cell`, `dot`, `decl.method`, `decl.param`) diverge from. Member-def dispatch works: `isd :=
-  is_decl(kind)` is called per-node inside the `while` walk. The emission computes `piece` (kind +
-  `:name` + `,`) *before* the `if isd == true` block so the block holds only a pure-`Str` append —
-  no host-verb inside the nested statement-`if`. Matches a C++ `decl.*`-prefix reference
+  (`lit.cell`, `dot`, `decl.method`, `decl.param`) diverge from. Member-def dispatch works:
+  `isd := is_decl(kind)` is called per-node inside the `while` walk. The emission computes `piece`
+  (kind + `:name` + `,`) *before* the `if isd == true` block so the block holds only a pure-`Str`
+  append — no host-verb inside the nested statement-`if`. Matches a C++ `decl.*`-prefix reference
   byte-for-byte over a real `module/event/predicate/agent{on where}` program (`decl.agent:A`,
   `decl.handler:Tick`, `decl.event:Tick`, `decl.predicate:weather`, …). This is the declaration
   index — the env-construction artifact resolve's scope walk consumes. Note `#MAP_GET` returns
-  `Opt<any>` (not `Opt<Str>`), so `Map`-valued symbol tables fault on `!`-unwrap in this harness;
-  a cell-rank symbol table (proven `make_cell`/`set_link`/`follow`/`text_of`) is the reliable
+  `Opt<any>` (not `Opt<Str>`), so `Map`-valued symbol tables fault on `!`-unwrap in this harness; a
+  cell-rank symbol table (proven `make_cell`/`set_link`/`follow`/`text_of`) is the reliable
   substrate for resolve.
+
 - **Third real `.vagent` pass landed — `ResolveIdentsPass`** (this session): the first resolve
   slice. Walk1 spine-DFS collects every `decl.*` node's `name→kind` into a **cell-rank symbol
   table** — entries are `zz.make_cell(name)` cells chained `+d.step`, kind text under `+d.values`,
   prepended so the newest binding is found first (last-visited-wins, matching C++ `resolve`'s
   innermost-scope shadowing). Walk2 re-walks the **full field-faithful tree** (spine children
   last-sibling-first, then `+d.vars` sub-ASTs in reverse vars-rank order) and, for each `ident`
-  node, rank-walks the table comparing `text_of(entry) == iname`, keeping the first match —
-  emitting `name=boundKind` or `name=MISS`. Over a real
+  node, rank-walks the table comparing `text_of(entry) == iname`, keeping the first match — emitting
+  `name=boundKind` or `name=MISS`. Over a real
   `module/event/predicate/goal/agent{on where; plan…believe}` program it resolves the `on`-trigger
   `ident:Tick` (a `+d.vars` sub-AST) through the member-decl collision to `decl.event` — the
-  top-level event visited after the agent's `decl.handler:Tick` — and the `adopt Work()` call
-  callee `ident:Work` to `decl.goal`, byte-for-byte against a C++ `std::map` last-wins reference.
+  top-level event visited after the agent's `decl.handler:Tick` — and the `adopt Work()` call callee
+  `ident:Work` to `decl.goal`, byte-for-byte against a C++ `std::map` last-wins reference.
   `believe weather("fog")` and `plan … for Work` produce no `ident` nodes (goal-patterns and
   believe-clauses carry their refs as names/patterns, not `Identifier` exprs) — call-callee idents
-  are covered because `namedCall` marshals the callee as an `ident` child. Two more
-  pass-authoring constraints pinned: **`==`/`!=` return the operand type, not `Bool`** (`Str==Str`
-  types `Str`), so a `Bool` binding must wrap the comparison in `if … then true else false` —
-  conditions themselves are lenient (`condition()` only gates decl-level `where`/`when`), but
-  `var b: Bool := x == y` is a `TypeMismatch`; and the first-match guard uses nested
-  statement-`if` (`if matchf == true then { if found == "" then { … } }`) since `&` did not
-  typecheck as a Bool combinator in that position.
+  are covered because `namedCall` marshals the callee as an `ident` child. Two more pass-authoring
+  constraints pinned: **every generic comparison (`<`, `<=`, `>`, `>=`, `==`, `!=`) yields its right
+  operand's type, not `Bool`** (`Str==Str` types `Str`; only `MicroVersion` comparisons yield
+  `Bool`), so a `Bool` binding must wrap the comparison in `if … then true else false` — conditions
+  themselves are lenient (`condition()` only gates decl-level `where`/`when`), but
+  `var b: Bool := x == y` is a `TypeMismatch`; and the first-match guard uses nested statement-`if`
+  (`if matchf == true then { if found == "" then { … } }`) since `&` is goal-directed — it sequences
+  successes but produces no `Bool` value a `var` binding can consume.
+
 - **`@…` MicroVersion literal cannot round-trip through `std:hypertime`** — **RESOLVED `6cf3919b`**
   (decision option b): `tryParseMv` now strips the `@` sigil before `MicroversionId::parse`, and a
   new `resolveMvArg` member resolves the `@HEAD`/`@head` sentinel via
   `boundStore_->primaryCurrentVersion()`; all `#HYPER_*` version-arg ops route through it, so
   `parent(@2a4)`/`to_str(@HEAD)` decode correctly (previously every version-arg op returned `none`
   on literal cells). `#HYPER_CMP` comparison lowering landed in the same commit.
+
 - **Prefix-`!` generation has no lowering owner** (r2 ergo, verified `compiler.cpp:963–971` vs
   `checker.cpp:2326–2328`): checker types `!s: Str→Str`, `!xs: List<T>→T`, `!opt: Opt<T>→T`, but the
   compiler's `Unary "!"` preflight arm requires `Scalar::Opt` and refuses everything else — a
@@ -1942,6 +1996,7 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   live). **Residual**: add a Track-4C item owning generation lowering (vicon `std:goal/bang`
   walk-along-first-axis is the model) including the non-Opt arm and a non-misleading diagnostic — or
   descope generation alongside `!`-cut and narrow the checker's Str/List arms to match.
+
 - **Spec/guide doc-sync for the decided operator surface** (r2 ergo) — **PARTIALLY LANDED**:
   `agent-language.md` Tier-2 row still lists `not` as pure-Boolean (landed: goal-negation →`Unit`),
   §8.4 level-12 still says "`not` boolean", Tier-3 still lists `!` as cut (descoped); `and`/`or`
@@ -1993,7 +2048,7 @@ hypertime, and metacircular quine test suites.
 | **Ingestion & Invariants** | `tests/xuzz/vagent_ingestion_test.cpp`          | P26, P27          | File reads capped at 64 MiB; disk writes prohibited; `make_cell`/`text_of`/`promote` work without sentinels; `std:env:args` and CLI argument forwarding verified; fuel deducted via `consumeWork()`; suite passes under `StdlibMode::Image`, `ImageThenCpp`, and `Cpp` (Track 1E).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | **Stdlib Image Parity**    | `tests/xuzz/vagent_stdlib_image_test.cpp`       | Track 1E          | Identical suite behavior under `StdlibMode::Image`, `ImageThenCpp`, and `Cpp`; image graft installs the complete dimension manifest (incl. `d.params`); a `stdlib.image` record never reports present while rebind cannot succeed; zero disk writes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | **Tree-Backed Map BST**    | `tests/xuzz/vagent_map_test.cpp`                | P37, P39          | $O(\\log N)$ AVL descent on `d.left`/`d.right`/`d.height` — sorted insertion stays logarithmic; `mapRoot` stable across rotations; `+d.step` rotation-invariant; fuel deducted via `consumeWork()`; type-aware scalar comparisons prevent `"10" < "2"` inversion; `K ∈ {Str,Int,Bool,Cell}` — `Cell` keys carry `refCell` marks via the `std:map:set` marks bitmask (keys session-scoped across `promote` — rebuild per Track 1C item 5); full-range `V` — scalar payloads plain, cell-backed values (incl. nested `Map`, `Record`, `CellList`) stored as marked cell indices that self-heal via restatement; store/read contract — `m[k] := v; v[i] := x` reflects through `m[k]` (reference semantics), `==` is root-index identity, copied-out handles go stale across `promote`; `MicroVersion` keys rejected. |
-| **Harmonization & Syntax** | `tests/xuzz/vagent_harmonization_test.cpp`      | P31–P35           | 1-based indexing ($[1, N]$); `E101` on literal 0; closed intervals $[start, end]$; `tab_end()`; `Opt<T>` soft/hard unwraps; `?.` and `??`; `scan subject with { ... }`; 4-tier evaluation operators; delimiter orthogonality `(...)` vs `[...]`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| **Harmonization & Syntax** | `tests/xuzz/vagent_harmonization_test.cpp`      | P31–P35           | 1-based indexing ($[1, N]$); `E101` on literal 0; closed intervals $[start, end]$; `tab(0)`/`tab(-1)` end-position idiom (`ScanTab` non-positive wrap; `tab_end()`/`bal` are checker-admitted/compiler-refused phantoms, not delivered features); `Opt<T>` soft/hard unwraps; `?.` and `??`; `scan subject with { ... }`; 4-tier evaluation operators; delimiter orthogonality `(...)` vs `[...]`.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | **Pattern Matching**       | `tests/xuzz/vagent_pattern_match_test.cpp`      | P30               | Deterministic decision trees; `OpcodeKind::Eq`/`Branch` only (`Find`/`Linked` are member-access ops, not match ops); zero choice points; static exhaustiveness `E310`; refutable let `else` requirement `E313`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **Multi-Arm Plans & BDI**  | `tests/xuzz/vagent_multi_arm_plan_test.cpp`     | P36               | Multi-arm EBNF incl. `GoalPattern` `?v` headers; nullary goal diagnostic `E315`; arm attempts run on fresh cursors with `m_arm` + `cp_arm` — `vm.cut(cp_arm)` on every exit, `arena.discard`/`release` — un-staging outbox; BDI scheduler untried-arm ladder on `#Fail` with consistent `bodyName`, `owner`, `plan`; `GoalPattern` positional `TermPattern` binding.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | **Dynamic Spawning**       | `tests/xuzz/vagent_image_spawn_test.cpp`        | P29, P38          | `spawn image` accepts `Cell` and `MicroVersion` (no caller grant — authorizer issues an attenuated sub-grant bounded by parent remaining budget); P16 restatement runs between promote and spawn; bounded image cache with `shared_ptr` manifold ownership; `ActorLineage` base=cached manifold, reader=bound `SpanReader`; arbitrary `Str` rejected.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -2025,7 +2080,7 @@ The complete register of substrate and surface proposals governed by this implem
 | **P30** | Algebraic Pattern Matching (`parser.cpp`, `compiler.cpp`, `checker.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `match ... with` (scalar subset landed), `let Pattern := Expr else Block`, deterministic `Eq`/`Branch` trees (`Find`/`Linked` are member-access ops, not match ops); full ctor (named `S{f:p}` + positional `S(p1,…,pn)` via `FragmentContext::ctorParams`)/tuple/list (`#RANK_AT`/`#RANK_SIZE`/`#RANK_TAIL`, `...rest` spread)/record coverage landed. `TypeMismatch` exhaustiveness/refutable-let.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 0 runtime bytes; eliminates choice points and trail destruction.                                                          |
 | **P31** | 1-Based Indexing Everywhere (`checker.cpp`, `compiler.cpp`, `vortex_vm.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | $[1, N]$ indexing, $N+1$ append, `InvalidPosition` on literal 0 (E101 alias), dynamic OOB → `#Fail`/`ContractViolation`; `ByteAt`/`StrSlice` landed. Residual: `..` slices, `end < start-1` → `#Fail`, `N+1+k` negative bounds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | 0 runtime overhead; index offset adjusted by $-1$ at emit time.                                                           |
 | **P32** | Canonical Option (`checker.cpp`, `compiler.cpp`, `vortex_stdlib.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `Opt<T>` canonical encoding is **erased payload-or-`noneCell`** (r1: the functor-term spec is SUPERSEDED — Track 3B item 3); soft `opt?`/`?.`/`??` landed via `#OPT_*` ops; residual: `#MAP_GET` miss contract + `#OPT_UNWRAP_HARD` no-fault degradation + bare `map[k]`→`V` narrowing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 0 overhead; soft unwrap lowers to branch on term discriminator.                                                           |
-| **P33** | Sigil Disambiguation & Scanning (`token.hpp`, `lexer.cpp`, `parser.cpp`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.hpp`, `r1_ast.cpp`, `resolve.cpp`, `checker.cpp`, `compiler.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                             | `?ident` pattern vars, `expr?` soft unwrap, `expr!` hard unwrap (`HardUnwrap`/`SoftUnwrap` `ExprKind`s + clone/unmarshal/resolve coverage; supersedes landed `Unary`-spelling unwrap typing for the *postfix* forms — prefix `!` retains its `Unary "!"` node and Tier-3 generation typing (`checker.cpp:2321–2331`, Track 2C item 7)), `subject()`/`pos()`/`tab_end()`; `scan subject with { ... }`; `allowScan_` deleted; `?`-trap documented.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | 0 runtime bytes; simplifies lexer lookahead.                                                                              |
+| **P33** | Sigil Disambiguation & Scanning (`token.hpp`, `lexer.cpp`, `parser.cpp`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.hpp`, `r1_ast.cpp`, `resolve.cpp`, `checker.cpp`, `compiler.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                             | `?ident` pattern vars, `expr?` soft unwrap, `expr!` hard unwrap (`HardUnwrap`/`SoftUnwrap` `ExprKind`s + clone/unmarshal/resolve coverage; supersedes landed `Unary`-spelling unwrap typing for the *postfix* forms — prefix `!` retains its `Unary "!"` node and Tier-3 generation typing (`checker.cpp:2321–2331`, Track 2C item 7)), `subject()`/`pos()` (`tab_end()`/`bal` are checker-admitted but compiler-refused phantoms — Track 2A item 8/Track 3A); `scan subject with { ... }`; `allowScan_` deleted; `?`-trap documented.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 0 runtime bytes; simplifies lexer lookahead.                                                                              |
 | **P34** | Banishment of `;` & 4-Tier Operators (`token.hpp`, `token.cpp`, `lexer.cpp`, `parser.cpp`, `compiler.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `binaryOperator` implements §8.4 verbatim (r1: `:=`/`<-` loosest, `&` at 4, `..`/`to` at 9, `++` merged with `+-`); `TokenKind::DotDot` + reserved `and`/`or` landed; `and`/`or` typed Bool→Bool (eddc4f92) AND lowered via `#BOOL_AND`/`#BOOL_OR` + `std:logic/bool_and`/`bool_or` exports; `not` deliberately goal-negation (`Unit`); Bool-valued negation is the `bool_not` builtin (§6.5, 878fe6e4). Residuals: `to`/`..`/`by` range lowering, `l[1..3]` slice typing, `!`-cut disambiguation (descoped pending decision). `;` restricted to sequencing — `PlanArmList` separator ban stands, statement-separator role stays legal.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 0 runtime overhead; cleaner AST precedence.                                                                               |
 | **P35** | Delimiter Orthogonality (`parser.cpp`, `ast.hpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `(...)` tuples, `[...]` lists with `...` spread, `{...}` records, `on Event { pat } where Guard Block`, `MatchArm` `Block`+bare-`Expr` bodies **LANDED** (`parser.cpp:1504–1509`) — guard-context rule specified.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 0 runtime overhead; eliminates bracket overloading.                                                                       |
 | **P36** | Multi-Arm Plan Guards (`decls.cpp`, `executor.cpp`, `meta.cpp`, `parser.cpp`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.hpp`, `r1_ast.cpp`, `checker.cpp`, `resolve.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                        | `where`/`case`/`default` arms (lowering landed); `GoalPattern` positional `TermPattern` binding — **grammar + AST landed** (`pattern()` accepts `?v`, `decl.goalPattern` lowered at `decls.cpp:2114`); residual: complex-pattern lowering in `decls.cpp` clause synthesis (`:2149–2158` variable/wildcard/literal only — r1 ergo M5, mechanism unowned) + nested `?v` binding rule; fresh-cursor arm attempts + `vm.cut(cp_arm)` every exit + `discard`/`release`; scheduler deliberation at failure site with full `selectClause` args.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 0 runtime bytes; lowers directly to `d.clause` ranks.                                                                     |
@@ -2038,6 +2093,12 @@ numbered proposal: it touches `stdlib_image.hpp`, `stdlib_image.cpp`, `vortex_st
 (graft/rebind/`d.params` manifest), vagent arena construction, and
 `tests/xuzz/vagent_stdlib_image_test.cpp`. The `mayPromote` capability bit is assigned to P29 (home
 `mesh_actor.hpp`); bound-store threading to actor `WorkerContext`s likewise lands under P29.
+
+**Status note on `?`**: the `?` sigils — logic variables (`?x`), safe navigation (`?.`),
+null-coalescing (`??`), soft unwrap (`opt?`), and the binary scan operator (`subject ? expr`) — are
+all **retained**; any proposal to remove or simplify them is SUPERSEDED by the owner ruling in
+`vagent-stdlib-refactoring-plan.md` §9.1. P33's `?` items implement these forms; they do not remove
+them.
 
 ______________________________________________________________________
 
@@ -2113,7 +2174,7 @@ ______________________________________________________________________
 
 ## 10. Follow-Up Design Notes
 
-### 10.1 Bool Truthiness Gate — retiring mandatory `== true` (LANDED: expression + covered decl positions; match guards and contracts remain strict)
+### 10.1 Bool Truthiness Gate — retiring `== true` (LANDED; match guards/contracts stay strict)
 
 **Problem.** Every goal/condition position rejects a `Bool`-typed expression whose outermost
 operator is not a comparison: `if flag then`, `flag & x`, `flag | y`, `not flag`, `where flag`,

@@ -4,9 +4,18 @@
 `design/vagent-metaprogramming.md` (the V10 specification),
 `design/vagent-metaprogramming-implementation.md` (Phases 0–7 baseline on `HEAD`), and
 `design/vagent-implementation.md` (P15–P21 runtime & epistemic arbitration roadmap).
+`design/vagent-stdlib-refactoring-plan.md` owns the overlapping `stdlib/*.vagent` scaffold edits and
+the canonical stdlib vocabulary (its Appendix A) — coordinate before diverging.
 
 **Baseline commit:** `9d91bfdc`
 (`design: metacircular compiler critique r4-r6 — atomic register surface`).
+
+**Status note:** written against `9d91bfdc`; the tree has since advanced ~140 commits under
+`apps/common/xanadu/vagent/` through `68a0a1ef` — the band predicates, `Scan*` opcodes, the
+`std:meta` clause-body emit/dispatch surface, `register`/`register_all`/carrier/drain machinery, the
+91-tag `kR1AstKinds`, and the `bootstrap.cpp`/`r1_ast.cpp`/`host_compile.cpp` TUs have all landed.
+Sections below mark landed items inline; line cites drifted again — re-verify at implementation
+time.
 
 ______________________________________________________________________
 
@@ -28,7 +37,8 @@ worktrees:
 1. **`main` (`9d91bfdc`)** — carries the complete V10 metaprogramming engine directly in
    `apps/common/xanadu/vagent/` (`compiler.cpp`, `decls.cpp`, `fragment.cpp`, `meta.cpp`,
    `executor.cpp`, `adapter.cpp`, `genesis.cpp`, `lineage.cpp`, `p16.cpp`), P15 opcode registration
-   (`OpcodeKind::Linked..RunResume`), and `ShadowCommit::Clears`.
+   (`OpcodeKind::Linked..RunResume`, now followed by eleven `Scan*` kinds through
+   `kLastOpcodeKind = ScanSubject`), and `ShadowCommit::Clears`.
 1. **`origin/worktree-bridge-cse_01JyeD4AMjEywzundTw7BvJ7` (`46402f26` / `c8844ee3`)** — carries an
    alternate `apps/common/xanadu/vagent/` tree (`agent_executor.cpp`, `program.cpp`,
    `host_bindings.cpp`, `prelude.cpp`, `runtime_abi.hpp`, `wire.cpp`, `reconciler.cpp`), P16
@@ -62,53 +72,58 @@ ______________________________________________________________________
 
 ### 1.1 Hazard 1: `OpcodeKind` Enum Ordering & Content-Decode Ceiling (`P9`)
 
-On `main` (`apps/common/xanadu/vortex/vortex_vm.hpp:22-72`), `OpcodeKind` ends with:
+**Status: largely landed since baseline `9d91bfdc`.** On today's
+`apps/common/xanadu/vortex/vortex_vm.hpp`, `OpcodeKind` ends with `RunResume` followed by the eleven
+`Scan*` kinds (`ScanPush`…`ScanSubject`), and the band machinery this section prescribes already
+exists:
 
 ```cpp
-ChoiceDepth, // #CHOICE-DEPTH
-Linked,      // #LINKED
-Find,        // #FIND
-FieldSet,    // >SET
-RunCall,     // #RUN
-RunResume    // #RESUME
+kLastContentDecodableOpcode = OpcodeKind::FieldSet   // vortex_vm.hpp:145
+kLastOpcodeKind             = OpcodeKind::ScanSubject // vortex_vm.hpp:146
+isContentDecodableOpcode / isRegistrableOpcode       // vortex_vm.hpp:149-159
 ```
 
-Three hardcoded range checks depend on those tail enumerators:
-
-- `VortexVM::getOpcodeKind` (`apps/common/xanadu/vortex/vortex_vm.cpp:190-202`) content-decodes raw
-  cell integers only when `val <= static_cast<int64_t>(OpcodeKind::FieldSet)`. `RunCall` and
-  `RunResume` are excluded from content-decoding (`vortex_vm.cpp:181-189`) because an unregistered
-  content integer forging `#RUN`/`#RESUME` would bypass `validate` and hijack `d.stack`.
-- `VortexVM::registerProgramOps` (`vortex_vm.cpp:109-118`) and `MetaRuntime::validate`
-  (`apps/common/xanadu/vagent/meta.cpp:94`,
-  `linkedCeiling = static_cast<int64_t>(OpcodeKind::RunResume)`) bound valid registered opcodes at
-  `OpcodeKind::RunResume`.
+- `VortexVM::getOpcodeKind` (`vortex_vm.cpp:177-187`) content-decodes raw cell integers only when
+  `isContentDecodableOpcode(*val)` holds (≤ `FieldSet`). `RunCall`, `RunResume`, and every `Scan*`
+  kind are excluded from content-decoding because an unregistered content integer forging `#RUN`/
+  `#RESUME`/a scan op would bypass `validate` — `RunCall`'s head resolution additionally requires
+  `opcodeMap_` membership.
+- `VortexVM::registerProgramOps` (`vortex_vm.cpp`) bounds recorded cells with `isRegistrableOpcode`
+  (≤ `kLastOpcodeKind` = `ScanSubject`). **But** `MetaRuntime`'s `linkedCeiling` is still minted as
+  the `OpcodeKind::RunResume` *literal* (`meta.cpp:98-99`) — it does **not** use the band
+  predicates, and `RunResume` is no longer the enum's last ordinal. `isOpCell` (`meta.cpp:333-341`),
+  `validate`'s root check and in-walk ceiling (`meta.cpp:533-535`, `:595`), and
+  `collectCoveredOps`/`registerCode`'s enqueue gates (`meta.cpp:3112-3138`) therefore all exclude
+  the eleven `Scan*` kinds: `kArity`/`kImpure` (`meta.cpp:108-195`) carry no scan rows and the
+  `validate` switch has no `Scan*` arms.
+- P12's five string/int opcodes (`StrLen`, `ByteAt`, `StrSlice`, `IntToStr`, `StrToInt`) already sit
+  inside Band A ahead of `FieldSet` — enum, `kArity` rows, VM arms (`vortex_vm.cpp:1964-2068`),
+  checker signatures, and compiler lowering are all landed. `VortexVM::scopedDepth()` exists
+  (`vortex_vm.hpp:256`, returns `0` until `epistemic-arbitration` merges).
 - Meanwhile, `bridge-cse` appends `Point` after `ChoiceDepth`; `epistemic-arbitration` appends
   `Point`, `Exp`, `Ln`, `Sqrt`, `ScopedEvaluate`; and `feature/vql-completion` appends 29 VQL
   opcodes (`MatchContract..VqlMaskLinks`).
 
-**Resolution (`P9`):**
+**Resolution (`P9`) — corrected:**
 
-1. Partition `OpcodeKind` into two explicit, contiguous bands terminated by `static constexpr`
-   markers in `vortex_vm.hpp`:
-   - **Band A (Content-Decodable Scalar / Data / Read-Only Query Opcodes,
-     `<= kLastContentDecodableOpcode`):** `Nop` through `FieldSet`, plus `Point`, `Exp`, `Ln`,
-     `Sqrt`, `P12`'s five pure string/int opcodes (`StrLen`, `ByteAt`, `StrSlice`, `IntToStr`,
-     `StrToInt`), and the pure/trailed VQL data and query opcodes from `feature/vql-completion`
-     (`MatchContract`, `Navigate`, `Project`, `Filter`, `Join`, `Group`, `Order`, `Limit`,
-     `Aggregate`, `Distinct`, `Union`, `Intersect`, `Except`, `Window`, `Coalesce`, `Case`, `Cast`,
-     `VqlString`, `VqlConcat`, `VqlRegex`, `VqlMaskLinks`), bounded by
-     `kLastContentDecodableOpcode`.
-   - **Band B (Registration-Only Control / Frame / Mutation-Boundary Opcodes,
-     `> kLastContentDecodableOpcode && <= kLastOpcodeKind`):** `RunCall`, `RunResume`,
-     `ScopedEvaluate` (`epistemic-arbitration`), and the VQL control/frame/mutation-group opcodes
-     from `feature/vql-completion` (`InvokeFrame`, `ReturnFrame`, `ScopedChoice`, `PushGuard`,
-     `PopGuard`, `BeginMutationGroup`, `EndMutationGroup`), bounded by `kLastOpcodeKind`.
-1. Replace `val <= static_cast<int64_t>(OpcodeKind::FieldSet)` in `vortex_vm.cpp:192` with a named
-   constexpr predicate `isContentDecodableOpcode(std::int64_t raw)` and replace
-   `OpcodeKind::RunResume` bounds in `vortex_vm.cpp:110` and `meta.cpp:94` with `kLastOpcodeKind`
-   (while keeping `validate`'s `kArity` table in `meta.cpp:102-158` limited to the
-   fragment-admissible subset).
+1. ~~Partition `OpcodeKind` into two explicit, contiguous bands~~ — **done**: Band A is
+   `<= kLastContentDecodableOpcode` (`FieldSet`), Band B is
+   `> kLastContentDecodableOpcode && <= kLastOpcodeKind` (`ScanSubject`), with
+   `isContentDecodableOpcode`/`isRegistrableOpcode` as the named predicates. **Keep
+   `kLastOpcodeKind = ScanSubject`** — writing the baseline literal
+   `kLastOpcodeKind = OpcodeKind::RunResume` would regress the bound below the scan kinds and make
+   every scan opcode unregistrable (`isRegistrableOpcode` would return false for all eleven).
+   Incoming branch opcodes slot into the bands by predicate membership, not by re-anchoring the
+   markers: pure/trailed data and query ops → Band A; control/frame/mutation-boundary ops → Band B
+   (bounded by `kLastOpcodeKind`).
+1. `vortex_vm.cpp` already uses `isContentDecodableOpcode`/`isRegistrableOpcode`; the remaining
+   literal bound is `meta.cpp:98-99`'s `linkedCeiling = RunResume`.
+1. **New required work item (the scan-kind ceiling gap):** raise `binds.validate.linkedCeiling` to
+   `kLastOpcodeKind` (or `ScanSubject`), add `Scan*` rows to the `kArity`/`kImpure` tables, and add
+   `validate`-walk arms for the `Scan*` kinds — then re-run the `register`/`validate` gates on a
+   scan-bearing fixture (`src ? (tab(many(SET)) | "")`, the D1 idiom `stdlib/*.vagent` already
+   ships) **before Stage 5**, since the in-language emitter must emit scan ops and cannot register
+   them today.
 1. **Price:** 0 bytes per cell, 0 links, 1 integer comparison in `getOpcodeKind` (unchanged cycle
    cost). Eliminates silent security-boundary drift across all four branches.
 
@@ -247,58 +262,58 @@ ______________________________________________________________________
 `meta.hpp`, `genesis.hpp`) and `OpcodeKind` band partition so Wave 1 tracks can branch cleanly and
 `bridge-cse` / `epistemic-arbitration` / `vql-completion` have a deterministic merge target.
 
-1. **`vortex_vm.hpp` & `vortex_vm.cpp` (`P9`, `P12`):**
-   - Introduce Band A (`StrLen`, `ByteAt`, `StrSlice`, `IntToStr`, `StrToInt` placed before
-     `kLastContentDecodableOpcode = OpcodeKind::FieldSet`) and Band B (`RunCall`, `RunResume`,
-     bounded by `kLastOpcodeKind = OpcodeKind::RunResume`).
-   - Add `constexpr bool isContentDecodableOpcode(std::int64_t raw) noexcept` and
-     `constexpr bool isRegistrableOpcode(std::int64_t raw) noexcept`.
-   - Expose `std::size_t VortexVM::scopedDepth() const noexcept` (returns `0` on `main`,
-     `scopedFrames_.size()` when `epistemic-arbitration` merges) so `MetaRuntime::registerCode` can
-     gate immediate registration on `arena.outstandingMarks() == 0 && vm.scopedDepth() == 0`.
-1. **`vortex_core.hpp` & `vortex_core.cpp` (`P11`):**
-   - Port `std::vector<CellRef> VortexCore::rawWingSlotsOf(CellRef op, bool rightWing) const` from
-     `origin/design/vagent-epistemic-arbitration` (`vortex_core.hpp:257`) so `MetaRuntime::validate`
-     can inspect raw wing slot cells directly without `ScopedRefusal`.
-1. **`lineage.hpp` (`P4`, `P5`, `P7`):**
-   - Extend `kMetaDimensionNames` (`apps/common/xanadu/vagent/lineage.hpp:58-62`) from its existing
-     **12** apparatus dimensions to **16** entries by preserving all 12 existing names verbatim and
-     appending `"d.lineage"`, `"d.kind-registered"`, `"d.pending-reg"`, and `"d.ast.kinds"`:
+1. **`vortex_vm.hpp` & `vortex_vm.cpp` (`P9`, `P12`) — mostly landed; residual is the
+   `linkedCeiling` gap:**
+   - Band A/B partition, `kLastContentDecodableOpcode = FieldSet`, `kLastOpcodeKind = ScanSubject`,
+     `isContentDecodableOpcode`, `isRegistrableOpcode`, and `VortexVM::scopedDepth()`
+     (`vortex_vm.hpp:256`, returns `0` on `main`) all exist. P12's five opcodes are fully landed
+     (enum, `kArity`, VM arms, checker, compiler). **Do not** write
+     `kLastOpcodeKind = OpcodeKind::RunResume` — that regresses the bound below the eleven `Scan*`
+     kinds; keep `ScanSubject`.
+   - **Residual work item:** raise `binds.validate.linkedCeiling` (`meta.cpp:98-99`, still the
+     `RunResume` literal) to `kLastOpcodeKind`, add `Scan*` rows to `kArity`/`kImpure`, and add
+     `Scan*` arms to `MetaRuntime::validate` — without this, `isOpCell`/`validate`/`registerCode`
+     cannot see scan-op cells and no D1 scan fragment can register (see §1.1).
+1. **`vortex_core.hpp` & `vortex_core.cpp` (`P11`) — landed:**
+   - `std::vector<CellRef> VortexCore::rawWingSlotsOf(CellRef opcode, bool rightWing) const` exists
+     (`vortex_core.hpp:308`) — `MetaRuntime::validate` can inspect raw wing slot cells directly
+     without `ScopedRefusal`.
+1. **`lineage.hpp` (`P4`, `P5`, `P7`) — landed; keep the live 17-entry array:**
+   - `kMetaDimensionNames` (`apps/common/xanadu/vagent/lineage.hpp`) already carries **17** entries
+     — the 12 originals plus `"d.lineage"`, `"d.kind-registered"`, `"d.pending-reg"`,
+     `"d.ast.kinds"`, **and `"d.marshal"`**. Do not write the 16-entry literal this plan originally
+     specified: `d.marshal` is filed because `marshalTermExpr` mints it lazily at runtime, and an
+     unfiled name forks the fold into a promoted twin the fold cannot resolve (`lineage.hpp`'s own
+     comment). The live array:
 
      ```cpp
      inline constexpr std::string_view kMetaDimensionNames[] = {
-         "d.code",        "d.patch",           "d.weight",          "d.synapse",
-         "d.entry",       "d.patch-head",      "d.validate",        "d.refs",
-         "d.ref",         "d.recipe",          "d.refFor",          "d.mesh.relocation",
-         "d.lineage",     "d.kind-registered", "d.pending-reg",     "d.ast.kinds",
+         "d.code",    "d.patch",           "d.weight",      "d.synapse",
+         "d.entry",   "d.patch-head",      "d.validate",    "d.refs",
+         "d.ref",     "d.recipe",          "d.refFor",      "d.mesh.relocation",
+         "d.lineage", "d.kind-registered", "d.pending-reg", "d.ast.kinds",
+         "d.marshal",
      };
      ```
 
    - Note: `"d.validate"` remains filed in `kMetaDimensionNames` to preserve store vocabulary
      harmony across existing folds even after `validate()` stops minting per-op tag cells (`P1`).
 
-   - Price: 4 additional dimension cells on `d.dims` per manifold (256 bytes total in the ops
-     spool), swept automatically by `sweepDimensionVocabulary` (`genesis.cpp:524-525`).
-1. **`meta.hpp` (`P1`–`P5`, `P8`, `P13`):**
-   - Add `DimRef lineage{noCell};`, `DimRef kindRegistered{noCell};`, `DimRef pendingReg{noCell};`,
-     and `DimRef astKinds{noCell};` to `MetaDimensions`
-     (`apps/common/xanadu/vagent/meta.hpp:72-85`).
-   - Add `MetaRuntimeLimits` struct (`maxRegisterOps = 512`, `maxPendingRegisters = 64`,
-     `maxRegisteredHeads = 256`, `maxReplayFailures = 1`) passed from `VagentExecutor`'s `setting()`
-     reader (`executor.cpp:212-222`).
-   - Preserve `[[nodiscard]] MetaMutation registerHead(CellRef head) const;` (`meta.hpp:684`) for
-     `d.code` rank membership, and declare the new Stage 2 / Stage 4 methods on `MetaRuntime`:
-     - `[[nodiscard]] bool kindRegistered(CellRef head) const;`
-     - `[[nodiscard]] std::expected<CellRef, std::string> registerCode(CellRef head);`
-     - `[[nodiscard]] std::expected<std::vector<CellRef>, std::string>`
-       `registerAll(std::span<const CellRef> heads);`
-     - `[[nodiscard]] std::string_view registration(CellRef head) const;` (`"absent"` | `"pending"`
-       | `"committed"`)
-     - `[[nodiscard]] std::optional<CellRef> dimNamed(std::string_view name) const;`
-     - `[[nodiscard]] std::optional<CellRef> asBody(CellRef head) const;`
-     - `[[nodiscard]] std::optional<CellRef> varOf(CellRef owner, std::string_view key) const;`
-     - `[[nodiscard]] std::size_t drainPendingRegisters();`
-     - `[[nodiscard]] bool runMetaHostStep(std::string_view verb, CellRef step, CellRef intention);`
+   - Price: already paid — 17 dimension cells on `d.dims` per manifold, swept automatically by
+     `sweepDimensionVocabulary`.
+1. **`meta.hpp` (`P1`–`P5`, `P8`, `P13`) — header members landed:**
+   - `DimRef lineage`, `kindRegistered`, `pendingReg`, `astKinds` are already on `MetaDimensions`
+     (`meta.hpp:86` ff.); `MetaRuntimeLimits` (`meta.hpp:92-96`, wired at `:137`, `:217-220`),
+     `registerHead` (`:688`), `kindRegistered`/`dimNamed`/`asBody`/`varOf` (`:624-637`),
+     `registerCode`/`registerAll` (`:650-654`), and `drainPendingRegisters` (`:657`) all exist.
+     Note: there is no `MetaRuntime::runMetaHostStep` — `meta:*` dispatch lives in
+     `VagentExecutor`'s `runHostStep` lambda (`executor.cpp:803` ff., `meta:` arm at `:841`), which
+     calls `meta.*` methods directly; any residual header work is whatever new verbs still need.
+   - *(The originally prescribed declarations — `MetaRuntimeLimits` with the four caps,
+     `registerHead` preservation, and the Stage 2/4 method set `kindRegistered`, `registerCode`,
+     `registerAll`, `registration`, `dimNamed`, `asBody`, `varOf`, `drainPendingRegisters` — are all
+     present in `meta.hpp` today; the `runMetaHostStep` sketch was superseded by the executor's
+     `runHostStep` lambda dispatch.)*
 
 **Exit Gate:** `make -j$(nproc) xuzz_test` builds and passes with zero regressions.
 
@@ -312,6 +327,21 @@ typed in `apps/common/xanadu/vagent/checker.cpp:966-1025` lowers in `compiler.cp
 dispatches in `executor.cpp` to `MetaRuntime` without introducing any reverse dependency from
 `vortex` to `vagent`.
 
+**Scope caveat — clause bodies only, by construction:** host-step lowering is a *clause-body*
+mechanism. `emitSpine` runs for clause-shaped bodies — `on` handlers, lifecycle clauses, and clause
+declarations — and it is what mints the host-step cells `VagentExecutor::runHostStep` dispatches.
+Ordinary member `def`s/`answer`s lower through `emitDeclHead` (`decls.cpp:1869-1904` for
+`Method`/`Answer`) with no spine: `isHostVerb`/`hostVerbOf`/`mintHostStep` exist but are only
+reached where a spine is emitted, so a `register(...)`/`compile_fragment(...)` call inside a member
+`def` body is refused by scalar emission and silently stubs to `()`/`true` — `image.stubbed` is
+suppressed because the stub is treated as intentional host-verb fallback. `stdlib/fragment.vagent`'s
+`build_and_register` already demonstrates the trap: it calls `build_fragment`, `validate`, and
+`register` inside a member `def`, so those calls currently stub. Until the member-`def` spine
+residual lands (tracked in `design/vagent-metacircular-compiler.md` §3.2 and
+`design/vagent-stdlib-refactoring-plan.md`), every prescription below that calls a `std:meta` verb
+must use clause-body call sites — `on` handlers, lifecycle members, or the `compile_fragment`-style
+clause shapes — not `def`-shaped bodies.
+
 1. **In-Fragment Expression Lowering (`apps/common/xanadu/vagent/compiler.cpp`):**
    - `VortexVM` remains strictly layer-isolated from `vagent`. Inside a pure scalar fragment,
      `compiler.cpp` lowers the `std:meta` operations that map directly to existing manifold cells or
@@ -322,11 +352,14 @@ dispatches in `executor.cpp` to `MetaRuntime` without introducing any reverse de
      - `make_cell(v: <any>): Cell` → `OpcodeKind::New` + `OpcodeKind::Value` (`[cell, 0, -1, v]`),
        solving the Value-Cell Paradox so VAgent code can box dynamic `Int`, `Float`, `Bool`, or
        `Str` values into fresh arena cells.
-1. **Spine Host-Step Lowering & Dispatch (`decls.cpp`, `executor.cpp`, `prelude/meta.vagent`):**
-   - Extend `Lowerer::isHostVerb` / `hostVerbOf` / `mintHostStep`
-     (`apps/common/xanadu/vagent/decls.cpp:218-276`, `:422-905`) to recognize calls to the
-     `std:meta` reflection, validation, mutation, and synthesis verbs in statement or hoisted
-     (`let x := <verb>(...)` / `x := <verb>(...)`) position when `std:meta` is imported:
+1. **Spine Host-Step Lowering & Dispatch (`decls.cpp`, `executor.cpp`, `prelude/meta.vagent`) —
+   landed for clause bodies:**
+   - `Lowerer::isHostVerb` (`decls.cpp:283`), `hostVerbOf` (`:415`), `mintHostStep` (`:575`), and
+     `emitSpine` (`:1217`) are landed; `emitSpine` is invoked wherever `bodyHasHostVerb` sees a host
+     verb in a clause-shaped body (`lowerClauseBody` `:1466-1467` — handlers, plan/goal clauses —
+     and lifecycle members `:2056-2057`). Recognize calls to the `std:meta` reflection, validation,
+     mutation, and synthesis verbs in statement or hoisted (`let x := <verb>(...)` /
+     `x := <verb>(...)`) position when `std:meta` is imported:
      - **Reflection & validation verbs:** `module_named`, `symbol_named`, `clauses_of`, `test_of`,
        `body_of`, `plan_named`, `code_named`, `label_of`, `weight_of`, `value_of`, `var_of`,
        `validate`, `registration`, `dim_named`, `as_body`, `head_of`, `make_cell`.
@@ -349,7 +382,10 @@ dispatches in `executor.cpp` to `MetaRuntime` without introducing any reverse de
 **Exit Gate (Adapter-Level):** `tests/xuzz/vagent_meta_surface_test.cpp` compiles `.vagent` source
 programs that invoke every `std:meta` verb through `compileProgram` + `lowerDeclarations` +
 `VagentExecutor::executeTurn` and verifies identical outcomes to the kernel-level tests in
-`tests/xuzz/vagent_meta_test.cpp`.
+`tests/xuzz/vagent_meta_test.cpp`. **Negative test (member-`def` limitation):** a `.vagent` fixture
+asserts that a `std:meta` verb called from a member `def`/`answer` body produces the documented
+silent stub (and, once the spine residual lands, that the same call from a clause body dispatches) —
+so the clause-body-only scope is pinned by test, not just prose.
 
 ______________________________________________________________________
 
@@ -365,12 +401,10 @@ Stage 2 runs in parallel across **Track A**, **Track B**, and **Track D** (with 
      `"result"`, `"produced"`, `"pure"`, `"closed"`, or `"arity"` with a diagnostic citing `P2`
      (preventing a parameter's `d.vars` record on the descriptor from colliding with
      `descriptorField` at `meta.cpp:654-663`).
-1. **Make `RunResume` First-Match (`apps/common/xanadu/vortex/vortex_vm.cpp:1119-1134`):**
-   - In `OpcodeKind::RunResume` (`vortex_vm.cpp:1121-1133`), stop overwriting `resultVal` and
-     `producedCell` after their first match on the `d.vars` rank and `break` once both are found,
-     matching `descriptorField`'s first-match semantics (`meta.cpp:658-661`).
-   - **Price:** 0 bytes; reduces `d.vars` walk in `#RESUME` from $O(5 + \text{arity})$ to $O(1)$ (2
-     hops).
+1. **Make `RunResume` First-Match (`apps/common/xanadu/vortex/vortex_vm.cpp`) — landed:**
+   - `OpcodeKind::RunResume` now stops at the first `d.vars` match (`!resultVal`/`!producedCell`
+     guards + early `break`, `vortex_vm.cpp:1194-1208`), matching `descriptorField`'s first-match
+     semantics.
 1. **Type Stage 2 & Ergonomic `std:meta` Additions (`checker.cpp:966-1025`, `:1138-1264`):**
    - Add reserved-name checks (gated behind `import std:meta`) and type signatures in
      `checker.cpp:966-1025`:
@@ -588,17 +622,26 @@ implement, following the VProlog `consult`/`assert` precedent (never `eval(strin
 
    - **Using `compile_fragment` with `learn_body` / `graft_body` (`D7`):** Because
      `compile_fragment` returns `Opt<Code<Cell>>` and `learn_body`/`graft_body` require `Code<()>`,
-     callers narrow via `as_body`:
+     callers narrow via `!= none` presence checks and `!` unwraps — the landed idiom
+     (`stdlib/fragment.vagent:66-67`). Binding an `Opt` does **not** unwrap it, and `if x?` is *not*
+     a presence branch: `?` on `none` emits failure and fails the enclosing clause, so it cannot
+     guard the `Opt::none` path `compile_fragment` returns on diagnostics. The calls must also live
+     in a **clause body** (Stage 1's scope caveat — member `def`s silently stub):
 
      ```vagent
      let raw := compile_fragment("custom:plan1", params_cell, "()", src_cell)
-     if raw? {
-       let body := as_body(raw)
-       if body? {
-         learn_body(clause_cell, body)
+     if raw != none then {
+       let body := as_body(raw!)
+       if body != none then {
+         learn_body(clause_cell, body!)
        }
      }
      ```
+
+     `raw!` unwraps `Opt<Code<Cell>>` → `Code<Cell>` for `as_body`; `as_body` returns
+     `Opt<Code<()>>`, and `body!` unwraps to the `Code<()>` `learn_body` requires. (A `!` unwrap on
+     `none` fails the clause — acceptable when absence is a hard error, but it cannot express the
+     "skip on none" path, which is why the `!= none` guards come first.)
 
 **Exit Gate:** A `.vagent` agent synthesizes a new plan body at runtime from a source cell via
 `compile_fragment`, commits the turn (draining `d.pending-reg` to `d.kind-registered` and `d.code`),
@@ -656,12 +699,28 @@ batched join verb (`join_batch`) and R2 fragment builder (`build_fragment`), loc
    - Because every arg cell is freshly owned by its tuple, a single target cell `X` can appear in
      100 tuples in one `join_batch` call with **zero** fan-in link eviction on `X`.
 1. **2-Degree-Safe R1 Cells-Encoded AST Schema (`apps/common/xanadu/vagent/r1_ast.hpp` & `.cpp` —
-   `ZIGZAG-3`, `ZIGZAG-4`, `ZIGZAG-8`, `ERGO-6`, `VORTEX-5`):**
-   - The canonical kind vocabulary is filed as data on `programRoot +d.ast.kinds` (chained on
-     `+d.ast.kinds`): `"lit.int"`, `"lit.float"`, `"lit.bool"`, `"lit.str"`, `"lit.unit"`,
-     `"ident"`, `"unary"`, `"binary"`, `"call"`, `"field"`, `"let"`, `"assign"`, `"if"`, `"block"`,
-     `"list"`, `"cells"`, `"believes"`, `"code"`. (Note: `while` and `clause_count` are omitted per
-     `VORTEX-5` as neither exists in VAgent's AST).
+   `ZIGZAG-3`, `ZIGZAG-4`, `ZIGZAG-8`, `ERGO-6`, `VORTEX-5`) — landed, with the full vocabulary:**
+   - The canonical kind vocabulary is `kR1AstKinds` (`r1_ast.hpp:13-115`) — **91 tags**, not the
+     18-tag subset this plan originally sketched. It groups literals (`lit.int`…`lit.duration`),
+     atoms (`ident`), operators (`unary`, `binary`, `assign`, `call`, `field`, `safenav`,
+     `coalesce`), compound expressions (`let`…`match.arm`, including `record`, `term`, `map`,
+     `tuple`, `range`, `index`, `match`, `match.arm`), loops (`while`, `for`, `for.believes` —
+     `while` *does* exist in the parser, checker, and R1 schema), statements/verbs
+     (`return`…`static`, including `consume`, `emit`, `tell`/`untell`, `believe`/`forget`/`revise`,
+     `spawn`/`adopt`/`achieve`/`ask`, `await.term`/`await.event`, `drop`, `install`/`uninstall`,
+     `mount`/`unmount`, `stop`/`terminate`, `splice`), belief/code literals (`believes`, `findall`,
+     `code`), patterns (`pattern.tuple`…`pattern.ctor`), postfix unwraps
+     (`unwrap.soft`/`unwrap.hard`), one `decl.*` tag per `DeclKind` (19 tags, keeping
+     `marshalDeclToR1` lossless), and structural nodes (`program`, `import`, `param`, `plan.arm`,
+     `contract`, `goalclause`). `ensureR1AstVocabulary` files the tags on
+     `programRoot +d.ast.kinds`; `marshalAstToR1`/`marshalDeclToR1`/`marshalProgramToR1` and the
+     `unmarshalR1To*` readers are implemented in `r1_ast.cpp`.
+   - **Emitter/checker consequence:** Stage 5/6 consume the *landed* 91-tag vocabulary — the
+     narrower 18-tag list this plan sketched is only a subset and must not be treated as canonical.
+     If a stage intentionally narrows what it handles, it defines that as a subset of `kR1AstKinds`,
+     not a competing vocabulary. The vocabulary overlaps the stdlib vocabulary work owned by
+     `design/vagent-stdlib-refactoring-plan.md` (its Appendix A) — coordinate edits there before
+     diverging.
    - **Per-Node Layout (Zero Shared-Target Fan-In):**
      - **Kind tag:** Stored as the AST node cell's own string content (e.g.,
        `arena.makeCell("binary")`), never as a `+d.verb` link to the shared vocabulary rank
@@ -726,6 +785,14 @@ ______________________________________________________________________
 cells and emitting a fragment graph via `join_batch` + `build_fragment` + `register_all` that
 satisfies every invariant of `compiler.cpp` and `fragment.cpp`
 (`design/vagent-metacircular-compiler.md` §3.3, §4 D1 Stage 5, D5).
+
+`emitter.vagent` lives under `apps/common/xanadu/vagent/stdlib/` — edits there overlap
+`design/vagent-stdlib-refactoring-plan.md`'s scaffold work (its Appendix A owns the canonical stdlib
+vocabulary); coordinate before diverging. **Member-`def` constraint (Stage 1 scope caveat):** the
+`build_fragment`/`register_all`/`join_batch` calls this stage prescribes are `std:meta` host verbs,
+reachable only from clause bodies until member-`def` spines land (`decls.cpp:1869-1904`). The emit
+entry point must therefore be a clause-shaped body (`on`/`lifecycle`/clause decl), not a `def` — the
+same trap `stdlib/fragment.vagent`'s `build_and_register` already demonstrates.
 
 1. **Exact Emission Contract Reproduced in VAgent (via Recursive AST Walk):**
    - **Wrapper & Prologue (`compiler.cpp:1880-1902`):** Wrap the body in a `Choice` mark (with
@@ -839,9 +906,11 @@ without breaking any branch's test suite:
    - Place the 21 pure/data VQL opcodes into Band A (before `kLastContentDecodableOpcode`) and the 8
      control/frame/mutation-group VQL opcodes (`InvokeFrame`, `ReturnFrame`, `ScopedChoice`,
      `PushGuard`, `PopGuard`, `BeginMutationGroup`, `EndMutationGroup`) into Band B (`ARCHITECT-4`).
-     Because `vortex_vm.cpp:192` and `meta.cpp:94` use the band predicates instead of hardcoded
-     `OpcodeKind::FieldSet` / `OpcodeKind::RunResume`, all VQL tests and all VAgent metaprogramming
-     tests pass together immediately.
+     `vortex_vm.cpp` already gates on `isContentDecodableOpcode`/`isRegistrableOpcode`, but
+     `meta.cpp`'s `linkedCeiling` is still the `RunResume` literal — it must be raised to
+     `kLastOpcodeKind` (covering `ScanSubject`) as part of this step, or scan- and VQL-band-B op
+     cells stay invisible to `isOpCell`/`validate`/`registerCode`. With that raised, all VQL tests
+     and all VAgent metaprogramming tests pass together immediately.
 1. **Step M3 — Converge `bridge-cse` & `epistemic-arbitration` onto `main` + Stage 2:**
    - Place `OpcodeKind::Point`, `Exp`, `Ln`, `Sqrt` in Band A and `OpcodeKind::ScopedEvaluate` in
      Band B.
@@ -864,19 +933,19 @@ ______________________________________________________________________
 
 Every change to existing C++23 code is registered and priced below:
 
-| ID      | Target Files (`file:line`)                                                                                                   | Summary of Change                                                                                                                                                                                                                                                                                         | Cost (Bytes / Links / Cycles) & Refused Alternative                                                                                                        |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **P1**  | `apps/common/xanadu/vagent/meta.cpp:94, 102-158, 490-623`; `design/vagent-metaprogramming.md:535-557`                        | Two-hop target resolution in `validate` (`Jump`/`Call`/`Choice` slot 0, `Branch` slot 1, `RunCall` slot 2 `failOp`, `RunResume` slot 1 `failOp`); admit bound-output `New` under `runReachable`; 3/4/6-in `Linked` in `kArity`; refuse contract/param-pipeline op graphs; delete `d.validate` cell mints. | **Saves** $O(N_{\text{ops}})$ cell + link mints per `validate` call (now 0 mints, read-only). Refused: 1-hop `inputsOf` (misreads emitted code).           |
-| **P2**  | `apps/common/xanadu/vortex/vortex_vm.cpp:1119-1134`; `apps/common/xanadu/vagent/checker.cpp`                                 | Reserve `"result"`, `"produced"`, `"pure"`, `"closed"`, `"arity"` as parameter names in `checker.cpp`; make `RunResume` stop at first match on `d.vars`.                                                                                                                                                  | 0 bytes, fewer rank hops in `RunResume`. Refused: separate dimension per descriptor channel (adds 5 dims).                                                 |
-| **P3**  | `apps/common/xanadu/vagent/meta.cpp:490-623, 1428-1715, 2156-2175, 2700-2823`                                                | Bill `core_.arena().consumeWork()` per visited cell in `validate`, `verifyClosed`, `programCells` (cached per incarnation), and `reify`; plumb `MetaRuntimeLimits`.                                                                                                                                       | 1 integer add/cmp per visited cell; `programCells` drops from $O(E_{\text{image}})$ per call to $O(1)$ amortized.                                          |
-| **P4**  | `apps/common/xanadu/vagent/meta.hpp:72-85, 684`, `meta.cpp`, `checker.cpp:966-1025, 1138-1264`                               | Add `register` (`registerCode`), `register_all` (`registerAll`), `registration`, `dim_named`, `as_body`, `head_of`, `var_of`, `make_cell`; trailed `d.pending-reg` rank; non-reentrant two-pass drain at `marks == 0`; `d.kind-registered` + `d.code` commit; `fault:<label>` tombstones.                 | 1 link on `d.kind-registered` + 1 link on `d.code` per committed head; 0 untrailed mutations under live marks. Refused: mutating `opcodeMap_` under marks. |
-| **P5**  | `apps/common/xanadu/vagent/lineage.hpp:58-62`, `meta.cpp:1709-1715`                                                          | Extend 12-entry `kMetaDimensionNames` to 16 entries (`"d.lineage"`, `"d.kind-registered"`, `"d.pending-reg"`, `"d.ast.kinds"`); splice `newHead` negward of `sourceHead` on `d.lineage` in `reify`.                                                                                                       | 4 dim cells per manifold; 1 native 2-degree link per `reify` (0 carrier cells, 0 P16 overhead). Refused: fan-in link or `Int64` carrier cell.              |
-| **P6**  | `apps/common/xanadu/vagent/genesis.cpp:257-261, 590-610`, `p16.cpp:155-184`, `vortex/or_parallel.cpp:351-359`                | Replay `d.kind-registered` and `installedCopies` in `runGenesis` `(e)` with union seen-set and `$replay_failures` eviction cap; include `d.kind-registered` in `p16.cpp`; memoize persistent op vector for `bindProgramOpcodes`.                                                                          | $O(N_{\text{registered}})$ once at genesis/checkpoint; $O(N_{\text{ops}})$ flat vector bind per OR-parallel worker spark.                                  |
-| **P7**  | `apps/common/xanadu/vagent/bootstrap.hpp/.cpp`, `r1_ast.hpp/.cpp`, `meta.cpp`                                                | Image-side `boot:writer` (4-in `Value` + `Return`) and `boot:linker` (4-in `Link` + `Return`) pair + 2-degree-safe `join_batch` + R2 `build_fragment` + R1 AST marshaler.                                                                                                                                 | 2 small fragments (~14 cells each) per image; `join_batch` + `build_fragment` cut $K$-op fragment assembly to 2 host steps.                                |
-| **P8**  | `apps/common/xanadu/vagent/meta.cpp:1887-1900, 2189-2204`                                                                    | Add `validate(head)` to `learnGate` alongside `verifyClosed(head)`; route `learnCopies`'s `reify` twin through `registerCode`.                                                                                                                                                                            | 1 `validate` pass per `learn_*` call (read-only after `P1`). Closes unvalidated `learn_*` gap.                                                             |
-| **P9**  | `apps/common/xanadu/vortex/vortex_vm.hpp:22-72`, `vortex_vm.cpp:109-118, 190-202`, `meta.cpp:94`                             | Partition `OpcodeKind` into Band A (`isContentDecodableOpcode`) and Band B (`kLastOpcodeKind`); expose `VortexVM::scopedDepth()`.                                                                                                                                                                         | 0 bytes, 0 extra cycles. Prevents silent content-decode privilege escalation when merging `bridge-cse`, `epistemic-arbitration`, and `vql-completion`.     |
-| **P10** | `apps/common/xanadu/vagent/meta.cpp:2129-2143`, `p16.cpp:108`                                                                | Unify `MetaRuntime::imageRef` across per-agent `LineageStore` (`cell <= imageExtent`) and P17 `SharedProgramManifold` (`arena().base() != nullptr && !isEphemeral(cell)`); retire `ast_bridge`.                                                                                                           | 1 pointer + bit check in `imageRef`. Enables clean merge of P17 shared base manifold with V10 `MetaRuntime`.                                               |
-| **P11** | `apps/common/xanadu/vortex/vortex_core.hpp/.cpp`                                                                             | Port `VortexCore::rawWingSlotsOf(CellRef op, bool rightWing) const -> std::vector<CellRef>` from `origin/design/vagent-epistemic-arbitration` (`vortex_core.hpp:257`).                                                                                                                                    | ~25 LoC helper in `vortex_core.cpp`, 0 bytes overhead. Eliminates duplicate wing-slot walkers between `validate` and `ScopedEvaluate`.                     |
-| **P12** | `apps/common/xanadu/vortex/vortex_vm.hpp/.cpp`, `vortex_stdlib.cpp`, `vagent/checker.cpp`, `vagent/compiler.cpp`             | Add five Band A scalar opcodes (`StrLen`, `ByteAt` returning `Opt<Int>`, `StrSlice`, `IntToStr`, `StrToInt` returning `Opt<Int>`) in Wave 2 before Stage 5.                                                                                                                                               | 5 Band A enum values, ~75 LoC in `vortex_vm.cpp`. Refused: `-1` sentinel in `byte_at` or exploding strings into 1 cell per char ($64\times$ memory cost).  |
-| **P13** | `apps/common/xanadu/vagent/compiler.cpp`, `decls.cpp:218-276, 422-905`, `executor.cpp:808-1642, 3029`, `prelude/meta.vagent` | Stage 1 lowering and `VagentExecutor::runHostStep` → `MetaRuntime::runMetaHostStep` dispatch for all `std:meta` verbs + post-commit `drainPendingRegisters()` call at `:3029`.                                                                                                                            | 1 host-step dispatch table on `MetaRuntime`; keeps `VortexVM` 100% independent of `vagent` and isolates `executor.cpp` to Track C.                         |
-| **P14** | `apps/common/xanadu/vagent/host_compile.hpp/.cpp`, `adapter.cpp`                                                             | Stage 3 host-service compilation boundary (`compile_fragment`) driving C++ frontend into the live arena and registering via `MetaRuntime::registerCode`.                                                                                                                                                  | ~120 LoC in `host_compile.cpp`; bills `consumeWork()` per source byte and emitted cell; drop-in compatible with Stages 5–7.                                |
+| ID      | Target Files (`file:line`)                                                                                                                                                                          | Summary of Change                                                                                                                                                                                                                                                                                                                                                                                                        | Cost (Bytes / Links / Cycles) & Refused Alternative                                                                                                                                                                                                     |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **P1**  | `apps/common/xanadu/vagent/meta.cpp:94, 102-158, 490-623`; `design/vagent-metaprogramming.md:535-557`                                                                                               | Two-hop target resolution in `validate` (`Jump`/`Call`/`Choice` slot 0, `Branch` slot 1, `RunCall` slot 2 `failOp`, `RunResume` slot 1 `failOp`); admit bound-output `New` under `runReachable`; 3/4/6-in `Linked` in `kArity`; refuse contract/param-pipeline op graphs; delete `d.validate` cell mints.                                                                                                                | **Saves** $O(N_{\text{ops}})$ cell + link mints per `validate` call (now 0 mints, read-only). Refused: 1-hop `inputsOf` (misreads emitted code).                                                                                                        |
+| **P2**  | `apps/common/xanadu/vortex/vortex_vm.cpp:1119-1134`; `apps/common/xanadu/vagent/checker.cpp`                                                                                                        | Reserve `"result"`, `"produced"`, `"pure"`, `"closed"`, `"arity"` as parameter names in `checker.cpp`; make `RunResume` stop at first match on `d.vars`.                                                                                                                                                                                                                                                                 | 0 bytes, fewer rank hops in `RunResume`. Refused: separate dimension per descriptor channel (adds 5 dims).                                                                                                                                              |
+| **P3**  | `apps/common/xanadu/vagent/meta.cpp:490-623, 1428-1715, 2156-2175, 2700-2823`                                                                                                                       | Bill `core_.arena().consumeWork()` per visited cell in `validate`, `verifyClosed`, `programCells` (cached per incarnation), and `reify`; plumb `MetaRuntimeLimits`.                                                                                                                                                                                                                                                      | 1 integer add/cmp per visited cell; `programCells` drops from $O(E_{\text{image}})$ per call to $O(1)$ amortized.                                                                                                                                       |
+| **P4**  | `apps/common/xanadu/vagent/meta.hpp:72-85, 684`, `meta.cpp`, `checker.cpp:966-1025, 1138-1264`                                                                                                      | Add `register` (`registerCode`), `register_all` (`registerAll`), `registration`, `dim_named`, `as_body`, `head_of`, `var_of`, `make_cell`; trailed `d.pending-reg` rank; non-reentrant two-pass drain at `marks == 0`; `d.kind-registered` + `d.code` commit; `fault:<label>` tombstones.                                                                                                                                | 1 link on `d.kind-registered` + 1 link on `d.code` per committed head; 0 untrailed mutations under live marks. Refused: mutating `opcodeMap_` under marks.                                                                                              |
+| **P5**  | `apps/common/xanadu/vagent/lineage.hpp` (`kMetaDimensionNames`), `meta.cpp` (`reify`)                                                                                                               | Extend `kMetaDimensionNames` — **landed at 17 entries** (12 originals + `"d.lineage"`, `"d.kind-registered"`, `"d.pending-reg"`, `"d.ast.kinds"`, `"d.marshal"`); splice `newHead` negward of `sourceHead` on `d.lineage` in `reify`. Do not regress to the 16-entry literal — `d.marshal` is filed because `marshalTermExpr` mints it lazily.                                                                           | 4→5 dim cells per manifold beyond the original 12 (already paid); 1 native 2-degree link per `reify` (0 carrier cells, 0 P16 overhead). Refused: fan-in link or `Int64` carrier cell.                                                                   |
+| **P6**  | `apps/common/xanadu/vagent/genesis.cpp:257-261, 590-610`, `p16.cpp:155-184`, `vortex/or_parallel.cpp:351-359`                                                                                       | Replay `d.kind-registered` and `installedCopies` in `runGenesis` `(e)` with union seen-set and `$replay_failures` eviction cap; include `d.kind-registered` in `p16.cpp`; memoize persistent op vector for `bindProgramOpcodes`.                                                                                                                                                                                         | $O(N_{\text{registered}})$ once at genesis/checkpoint; $O(N_{\text{ops}})$ flat vector bind per OR-parallel worker spark.                                                                                                                               |
+| **P7**  | `apps/common/xanadu/vagent/bootstrap.hpp/.cpp`, `r1_ast.hpp/.cpp`, `meta.cpp`                                                                                                                       | Image-side `boot:writer` (4-in `Value` + `Return`) and `boot:linker` (4-in `Link` + `Return`) pair + 2-degree-safe `join_batch` + R2 `build_fragment` + R1 AST marshaler.                                                                                                                                                                                                                                                | 2 small fragments (~14 cells each) per image; `join_batch` + `build_fragment` cut $K$-op fragment assembly to 2 host steps.                                                                                                                             |
+| **P8**  | `apps/common/xanadu/vagent/meta.cpp` (`learnGate` ~`:1998-2011`)                                                                                                                                    | Add `validate(head)` to `learnGate` alongside `verifyClosed(head)`; route `learnCopies`'s `reify` twin through `registerCode`. **Still pending** — `learnGate` today has no `validate` arm.                                                                                                                                                                                                                              | 1 `validate` pass per `learn_*` call (read-only after `P1`). Closes unvalidated `learn_*` gap.                                                                                                                                                          |
+| **P9**  | `apps/common/xanadu/vortex/vortex_vm.hpp` (band markers), `vortex_vm.cpp` (`getOpcodeKind`, `registerProgramOps`), `meta.cpp` (`linkedCeiling`, `kArity`, `validate`)                               | Partition `OpcodeKind` into Band A (`isContentDecodableOpcode` ≤ `FieldSet`) and Band B (`isRegistrableOpcode` ≤ `kLastOpcodeKind = ScanSubject`) — **landed**; `VortexVM::scopedDepth()` — **landed** (returns `0` on `main`). **Residual:** raise `meta.cpp`'s `linkedCeiling` from the `RunResume` literal to `kLastOpcodeKind` and add `Scan*` rows/arms to `kArity`/`kImpure`/`validate` so scan-op cells register. | 0 bytes, 0 extra cycles for the predicates; the ceiling raise is one literal. Prevents silent content-decode privilege escalation when merging `bridge-cse`, `epistemic-arbitration`, and `vql-completion`; without it, `Scan*` ops stay unregistrable. |
+| **P10** | `apps/common/xanadu/vagent/meta.cpp:2129-2143`, `p16.cpp:108`                                                                                                                                       | Unify `MetaRuntime::imageRef` across per-agent `LineageStore` (`cell <= imageExtent`) and P17 `SharedProgramManifold` (`arena().base() != nullptr && !isEphemeral(cell)`); retire `ast_bridge`.                                                                                                                                                                                                                          | 1 pointer + bit check in `imageRef`. Enables clean merge of P17 shared base manifold with V10 `MetaRuntime`.                                                                                                                                            |
+| **P11** | `apps/common/xanadu/vortex/vortex_core.hpp/.cpp`                                                                                                                                                    | **Landed:** `VortexCore::rawWingSlotsOf(CellRef opcode, bool rightWing) const` (`vortex_core.hpp:308`) — ported from `origin/design/vagent-epistemic-arbitration`.                                                                                                                                                                                                                                                       | ~25 LoC helper in `vortex_core.cpp`, 0 bytes overhead. Eliminates duplicate wing-slot walkers between `validate` and `ScopedEvaluate`.                                                                                                                  |
+| **P12** | `apps/common/xanadu/vortex/vortex_vm.hpp/.cpp`, `vortex_stdlib.cpp`, `vagent/checker.cpp`, `vagent/compiler.cpp`                                                                                    | **Landed:** five Band A scalar opcodes (`StrLen`, `ByteAt` returning `Opt<Int>`, `StrSlice`, `IntToStr`, `StrToInt` returning `Opt<Int>`) — enum, `kArity`, VM arms (`vortex_vm.cpp:1964-2068`), checker signatures, compiler lowering all exist. Remaining: none beyond merge hygiene.                                                                                                                                  | 5 Band A enum values, ~75 LoC in `vortex_vm.cpp` (paid). Refused: `-1` sentinel in `byte_at` or exploding strings into 1 cell per char ($64\times$ memory cost).                                                                                        |
+| **P13** | `apps/common/xanadu/vagent/compiler.cpp`, `decls.cpp` (`isHostVerb` `:283`, `hostVerbOf` `:415`, `mintHostStep` `:575`, `emitSpine` `:1217`), `executor.cpp` (`runHostStep`), `prelude/meta.vagent` | Stage 1 lowering and `VagentExecutor::runHostStep`'s `meta:*` dispatch (`executor.cpp:841` ff.) for all `std:meta` verbs + post-commit `drainPendingRegisters()` — **landed for clause bodies**; residual is member-`def`/`answer` spine support (`decls.cpp:1869-1904` scalar path).                                                                                                                                    | 1 host-step dispatch table on `MetaRuntime`; keeps `VortexVM` 100% independent of `vagent` and isolates `executor.cpp` to Track C.                                                                                                                      |
+| **P14** | `apps/common/xanadu/vagent/host_compile.hpp/.cpp`, `adapter.cpp`                                                                                                                                    | **Landed:** `host_compile.{hpp,cpp}` exists and `compile_fragment` dispatches through `hostCompileFragment` (`executor.cpp:1202-1207`), registering via `MetaRuntime::registerCode`.                                                                                                                                                                                                                                     | ~120 LoC in `host_compile.cpp`; bills `consumeWork()` per source byte and emitted cell; drop-in compatible with Stages 5–7.                                                                                                                             |

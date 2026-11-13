@@ -5,7 +5,8 @@
 | status    | implementation plan (revised post-review Round 1)                              |
 | companion | `design/vagent-metacircular-compiler-implementation.md`,                       |
 |           | `design/vagent-metacircular-compiler.md`, `design/vagent-metaprogramming.md`,  |
-|           | `design/vagent-agent-language.md`, `design/store-slice-convergence.md`         |
+|           | `design/vagent-agent-language.md`, `design/vagent-stdlib-refactoring-plan.md`, |
+|           | `design/store-slice-convergence.md`                                            |
 | baseline  | commit with Stages 0–7 metacircular compiler + VIcon scanning completed        |
 | scope     | migrating ~15,000 lines of C++ VAgent pipeline into sovereign `.vagent` stdlib |
 
@@ -33,15 +34,16 @@ Per the project rules in `GEMINI.md`:
 > *"New C++ code must justify why it isn't being written in Vortex. New Vortex standard library code
 > in Vortex must leverage existing Vortex standard library functions unless absolutely necessary."*
 
-Currently, `apps/common/xanadu/vagent/` carries **29,070 lines of C++23 code** across 54 files (25
-`.cpp` files with 24,983 lines, and 29 `.hpp` files with 4,087 lines). This document defines the
+Currently, `apps/common/xanadu/vagent/` carries **~34,600 lines of C++23 code** across 56 files (26
+`.cpp` files with ~30,100 lines, and 30 `.hpp` files with ~4,400 lines — a snapshot that keeps
+growing as the C++ side lands features; recount before quoting). This document defines the
 comprehensive, phased implementation plan to migrate all frontend, semantic analysis, lowering, and
 cognitive arbitration logic into sovereign `.vagent` code, slashing the C++ footprint down to an
 immutable, hardened execution substrate.
 
 ```mermaid
 flowchart TD
-    subgraph Current Architecture [Current Dual-Stack Architecture ~29,000 LoC C++]
+    subgraph Current Architecture [Current Dual-Stack Architecture ~34,600 LoC C++]
         C_Lex[C++ lexer.cpp / token.cpp] --> C_Parse[C++ parser.cpp / ast_clone.cpp]
         C_Parse --> C_Expand[C++ expand.cpp / cell_path.cpp]
         C_Expand --> C_Resolve[C++ resolve.cpp]
@@ -78,22 +80,22 @@ ______________________________________________________________________
 
 ## 2. Subsystem Feasibility & Boundary Matrix
 
-The 54 files in `apps/common/xanadu/vagent/` are categorized into three migration tiers:
+The 56 files in `apps/common/xanadu/vagent/` are categorized into three migration tiers:
 
-| Component / Subsystem              | Current Files (.cpp / .hpp)                                                | C++ LoC | Target Tier                     | Target Destination in `.vagent`                         |
-| :--------------------------------- | :------------------------------------------------------------------------- | :------ | :------------------------------ | :------------------------------------------------------ |
-| **Lexical Analysis**               | `lexer.cpp`, `token.cpp`, `lexer.hpp`, `token.hpp`                         | 785     | **Tier 1 (100% In-Lang)**       | `stdlib/lexer.vagent` (`std:compiler:lexer`)            |
-| **Parser & Concrete Syntax**       | `parser.cpp`, `ast_clone.cpp`, `frontend.cpp`, headers                     | 2,130   | **Tier 1 (100% In-Lang)**       | `stdlib/parser.vagent` (`std:compiler:parser`)          |
-| **Macro Expansion & Paths**        | `expand.cpp`, `cell_path.cpp`, `code_path.cpp`, headers                    | 2,420   | **Tier 1 (100% In-Lang)**       | `stdlib/expand.vagent` (`std:compiler:expand`)          |
-| **Name Resolution & Scopes**       | `resolve.cpp`, `resolve.hpp`                                               | 1,040   | **Tier 1 (100% In-Lang)**       | `stdlib/resolve.vagent` (`std:compiler:resolve`)        |
-| **Type Checker & Semantics**       | `checker.cpp`, `checker.hpp`                                               | 3,365   | **Tier 1 (100% In-Lang)**       | `stdlib/checker.vagent` (`std:compiler:checker`)        |
-| **Scalar & Control Emitter**       | `compiler.cpp`, `fragment.cpp`, headers                                    | 3,592   | **Tier 1 (100% In-Lang)**       | `stdlib/emitter.vagent`, `stdlib/fragment.vagent`       |
-| **Declaration Lowering**           | `decls.cpp`, `decls.hpp`                                                   | 2,410   | **Tier 1 (100% In-Lang)**       | `stdlib/decls.vagent` (`std:compiler:decls`)            |
-| **Metaprogramming & Reflection**   | `meta.cpp` (high-level parts), `meta.hpp`                                  | ~2,500  | **Tier 2 (Hybrid Core)**        | `stdlib/mind.vagent`, `stdlib/plasticity.vagent`        |
-| **Plan Selection & Arbitration**   | `executor.cpp` (cognitive loop), `executor.hpp`                            | ~2,200  | **Tier 2 (Hybrid Core)**        | `stdlib/arbitration.vagent`, `stdlib/intentions.vagent` |
-| **Compiler Bridge & AST Shims**    | `bootstrap.cpp`, `host_compile.cpp`, `r1_ast.cpp`, `inlang_*.cpp`, headers | 2,050   | **Tier 3 (Hardened Substrate)** | Retained as thin C++ wrapper shims (`P23`)              |
-| **Deployment & Relocation**        | `adapter.cpp`, `lineage.cpp`, `genesis.cpp`, `p16.cpp`, headers            | 2,750   | **Tier 3 (Hardened Substrate)** | Retained for Store tables and P16 fixups                |
-| **Execution Loop & Host Dispatch** | `executor.cpp` (turn loop), `meta.cpp` (validate), `marshal.cpp`, headers  | ~4,728  | **Tier 3 (Hardened Substrate)** | Retained for memory-safe VM execution dispatch          |
+| Component / Subsystem              | Current Files (.cpp / .hpp)                                                | C++ LoC | Target Tier                     | Target Destination in `.vagent`                                            |
+| :--------------------------------- | :------------------------------------------------------------------------- | :------ | :------------------------------ | :------------------------------------------------------------------------- |
+| **Lexical Analysis**               | `lexer.cpp`, `token.cpp`, `lexer.hpp`, `token.hpp`                         | 785     | **Tier 1 (100% In-Lang)**       | `stdlib/lexer.vagent` (`std:compiler:lexer`)                               |
+| **Parser & Concrete Syntax**       | `parser.cpp`, `ast_clone.cpp`, `frontend.cpp`, headers                     | 2,130   | **Tier 1 (100% In-Lang)**       | `stdlib/parser.vagent` (`std:compiler:parser`)                             |
+| **Macro Expansion & Paths**        | `expand.cpp`, `cell_path.cpp`, `code_path.cpp`, headers                    | 2,420   | **Tier 1 (100% In-Lang)**       | `stdlib/expand.vagent` (`std:compiler:expand`)                             |
+| **Name Resolution & Scopes**       | `resolve.cpp`, `resolve.hpp`                                               | 1,040   | **Tier 1 (100% In-Lang)**       | `stdlib/resolve.vagent` (`std:compiler:resolve`)                           |
+| **Type Checker & Semantics**       | `checker.cpp`, `checker.hpp`                                               | 3,365   | **Tier 1 (100% In-Lang)**       | `stdlib/checker.vagent` (`std:compiler:checker`)                           |
+| **Scalar & Control Emitter**       | `compiler.cpp`, `fragment.cpp`, headers                                    | 3,592   | **Tier 1 (100% In-Lang)**       | `stdlib/emitter.vagent`, `stdlib/fragment.vagent`                          |
+| **Declaration Lowering**           | `decls.cpp`, `decls.hpp`                                                   | 2,410   | **Tier 1 (100% In-Lang)**       | `stdlib/decls.vagent` (`std:compiler:decls`)                               |
+| **Metaprogramming & Reflection**   | `meta.cpp` (high-level parts), `meta.hpp`                                  | ~2,500  | **Tier 2 (Hybrid Core)**        | `stdlib/compiler.vagent`, `prelude/meta.vagent` (scaffolds: `mind.vagent`) |
+| **Plan Selection & Arbitration**   | `executor.cpp` (cognitive loop), `executor.hpp`                            | ~2,200  | **Tier 2 (Hybrid Core)**        | `stdlib/arbitration.vagent`, `stdlib/coordinator.vagent`                   |
+| **Compiler Bridge & AST Shims**    | `bootstrap.cpp`, `host_compile.cpp`, `r1_ast.cpp`, `inlang_*.cpp`, headers | 2,050   | **Tier 3 (Hardened Substrate)** | Retained as thin C++ wrapper shims (`P23`)                                 |
+| **Deployment & Relocation**        | `adapter.cpp`, `lineage.cpp`, `genesis.cpp`, `p16.cpp`, headers            | 2,750   | **Tier 3 (Hardened Substrate)** | Retained for Store tables and P16 fixups                                   |
+| **Execution Loop & Host Dispatch** | `executor.cpp` (turn loop), `meta.cpp` (validate), `marshal.cpp`, headers  | ~4,728  | **Tier 3 (Hardened Substrate)** | Retained for memory-safe VM execution dispatch                             |
 
 ### Justification for Retained C++ Substrate (Rule `GEMINI.md`)
 
@@ -130,10 +132,16 @@ apps/common/xanadu/vagent/
     ├── emitter.vagent           # std:compiler:emitter (Opcode graph generator, Cut wrapping)
     ├── fragment.vagent          # std:compiler:fragment (Fragment object assembly, descriptors)
     ├── decls.vagent             # std:compiler:decls (Agent, event, plan, belief lowering)
+    ├── compiler.vagent          # std:compiler:compiler (StagedCompiler pass pipeline — landed)
+    ├── coordinator.vagent       # std:compiler:coordinator (CompilerCoordinator swarm — landed)
     ├── mind.vagent              # std:agent:mind (Belief indexing, candidate plan filtering)
-    ├── arbitration.vagent       # std:agent:arbitration (Utility weighting, intention queue)
-    └── plasticity.vagent        # std:agent:plasticity (Synapse dynamic weights, unlearning)
+    └── arbitration.vagent       # std:agent:arbitration (Utility weighting, intention queue)
 ```
+
+The tree above is synced to the actual 13-file `stdlib/` layout (plus `prelude/meta.vagent`); the
+earlier draft named `plasticity.vagent`/`intentions.vagent`, which do not exist — synapse plasticity
+and intention-queue concerns currently live in `mind.vagent`/`arbitration.vagent` scaffolds pending
+the converged stdlib plan's workspace sequencing (`design/vagent-stdlib-refactoring-plan.md`).
 
 ### Canonical R1 AST Manifold Topology
 
@@ -172,8 +180,17 @@ flowchart LR
 - **Track 1.1: `stdlib/lexer.vagent`**:
   - Implements streaming goal-directed scanning over source subject strings without intermediate
     substring slice allocations ($O(N)$ single-pass scanning):
-    - Keywords (`agent`, `on`, `plan`, `var`, `let`, `if`, `then`, `else`, `match`, `to`, `by`,
-      `cells`, `code`, `static`, etc.).
+    - Reserved keywords per `token.cpp`'s `isReservedWord` (69 words): `achieve`, `adopt`, `agent`,
+      `and`, `answer`, `ask`, `await`, `behavior`, `believe`, `believes`, `by`, `capacity`, `case`,
+      `consume`, `default`, `def`, `do`, `drop`, `effect`, `else`, `emit`, `event`, `extends`,
+      `fail`, `findall`, `for`, `forget`, `goal`, `if`, `implements`, `import`, `in`, `install`,
+      `key`, `let`, `Map`, `match`, `mount`, `native`, `none`, `not`, `on`, `or`, `plan`,
+      `predicate`, `question`, `record`, `return`, `revise`, `self`, `skill`, `spawn`, `stop`,
+      `tell`, `terminate`, `then`, `to`, `uninstall`, `unmount`, `untell`, `uses`, `var`, `where`,
+      `while`, `with`, `within`, `yield`, `true`, `false`.
+    - Contextual forms — recognized positionally, *not* reserved words: `module`, `as`, `handler`,
+      `scan` (operand keyword), `static` / `splice` (operand forms), the string-literal prefixes
+      `cells"..."` / `code"..."`, and the goal-composition words `|` / `&`.
     - Operators and delimiters (`:=`, `<-`, `|`, `&`, `++`, `==`, `!=`, `<=`, `>=`, `->`, `::`).
     - Literals: integers (decimal, hex `0x`), floats, string literals with escape sequences (`\n`,
       `\t`, `\xHH`, `\u{...}`), multi-line text blocks.
@@ -184,11 +201,21 @@ flowchart LR
   - Implements recursive descent parsing over token streams:
     - Precedence climbing for binary expressions (`binaryOperator`).
     - Unary operators (`-`, `not`).
-    - Control structures: `if/then/else`, `while`, `until`, `every`, alternation `|`, sequence `&`.
-    - Object construction: records `T{f: v}`, lists `[a, b]`, cells paths `cells"..."`, code
-      literals `code"..."`.
-    - Statement forms: declarations `let`, assignment `:=`, reversible `<-`, return, fail.
-    - Top-level items: `import`, `event`, `agent`, `var`, `def`, `plan`, `on`.
+    - Control structures: `if/then/else`, `while`, `for ... do`, `for believes ... do`,
+      `match ... with`, the `scan ... with` / attached-`subject ?` scan forms, goal alternation `|`,
+      sequence `&`. (`until` and `every` are *not* VAgent constructs — they must not be implemented
+      or documented as such.)
+    - Object construction: records `T{f: v}`, lists `[a, b]`, map literals `Map{k: v, ...}`
+      (comma-separated), cell-path literals `cells"..."`, code literals `code"..."` — the two
+      `"..."` forms are string-literal prefixes, not separate keyword-led constructs.
+    - Statement forms: declarations `let` (including pattern-led `let P := E`), assignment `:=`,
+      reversible assignment `<-`, `return`, `fail`, `effect`, `answer`.
+    - Top-level items (`parser.cpp` `parseProgram`): `module`, `import ... (aliases)`, `event`,
+      `record`, `predicate`, `question`, `capacity`, `(native) skill`, `behavior`, `agent`, `goal`,
+      and multi-arm `plan ... for ... where/case/default =>` declarations.
+    - Member items inside `agent { ... }` / `behavior { ... }` bodies: `uses`, `var`, `install` /
+      behavior-`use`, `believe`, `on <Event> [as b] { ... }`, `def`, `effect`, `answer`. (`var`,
+      `def`, and `on` are member-only — they are not top-level forms.)
   - Builds R1 AST cells connected via `+d.grab` (first child) and `+d.step` (siblings) in an
     isolated scratch compilation arena (`P21`).
 - **Validation Gate 1**:
@@ -205,12 +232,17 @@ flowchart LR
   - Resolves symbol bindings using clone views on `+d.clone` or `+d.refs` chains.
   - Replaces `splice` AST nodes with macro arguments.
 - **Track 2.2: `stdlib/checker.vagent`**:
-  - Port full type checking logic from `checker.cpp`:
-    - Primitive types: `Int`, `Float`, `Str`, `Bool`, `Cell`, `Unit`, `Bottom`.
-    - Compound types: `List<T>`, `Opt<T>`, `Record<...>`, `Code<T>`.
+  - Port full type checking logic from `checker.cpp` (`validateType`, `checker.cpp:805–829`):
+    - Scalar types admitted by the checker: `Int`, `Float`, `Str`, `Bool`, `()`, `Duration`, `Time`,
+      `Agent`, `Space`, `Intention`, `Timer`, `Event`, `Cell`, `Code`, `MicroVersion`, `CellValue`,
+      `ZigzagError`.
+    - Generic/compound types: `List<T>`, `Opt<T>`, `Map<K,V>` (tree-backed per P37), `Code<T>`,
+      tuples, `Result<T,E>` (return-type position only), and user-declared `record`/`event` types.
     - Subtyping rules: `compatible(actual, expected)`.
     - Bounded statement legality checks (disallowing uncaptured generators outside conditions).
-    - Arity and type validation of builtin and member function calls.
+    - Arity and type validation of builtin and member function calls — noting the checker and the
+      C++ compiler module-call tables currently disagree on some `std:hypertime` arities (see the
+      metacircular doc's §9.5 footnote); the in-language checker must pick one contract.
     - Diagnostic emission with structured `Diagnostic{code, message, line, col, length}` records.
 - **Validation Gate 2**:
   - Runs in-language checker against all standard library modules and tests. Asserts that valid code
@@ -228,6 +260,11 @@ flowchart LR
       `Jump`), calls (`RunCall`, `RunResume`).
     - Opcode minting: emits integer scalar cells using `asInt64(op)`.
     - Epilogue: `Cut(depth)` (`P19`), `produced = true`, tail `Halt`/`Return`.
+  - **Opcode inventory note**: `OpcodeKind` (`vortex_vm.hpp`) has **68** enumerators — the 57
+    legacy/content opcodes plus 11 `Scan*` kinds (`ScanPush`…`ScanSubject`, values 57–67).
+    `stdlib/emitter.vagent`'s `opcode_kind` ladder only maps kinds 0–56 and ends `else 0`, so the 11
+    scan opcodes currently misclassify to opcode 0 there — the in-language emitter must extend the
+    ladder (or the C++ path must remain authoritative) before scan-heavy code can be self-emitted.
   - Packages fragment objects: creates `head`, descriptor with parameter list, `produced` flag cell,
     `result` cell, and `+d.refs` records with `+d.mesh.relocation` markers.
 - **Track 3.2: `stdlib/decls.vagent`**:
@@ -349,7 +386,12 @@ ______________________________________________________________________
 
 ## 6. The Numbered Proposal Register (`P18`–`P25`)
 
-Every change to existing C++ code or engine boundaries is tracked below:
+Every change to existing C++ code or engine boundaries is tracked below. This register is the *plan
+of record* — it does not carry per-item landed markers; for current status see
+`design/vagent-harmonization-and-missing-features-implementation-plan.md` (pass-level tracking) and
+the `P27`–`P39` register in `design/vagent-metacircular-missing-features.md` (language-feature
+tracking). Individual items below may already be landed in the C++ engine — treat each `P18`–`P25`
+entry as a proposal unless the trackers say otherwise.
 
 ### `P18`: Scope Restoration on `#Return` and `#RunResume` in `VortexVM`
 

@@ -6,21 +6,24 @@
 | companion | `design/vagent-self-hosting-migration.md`, `design/vagent-agent-language.md`,       |
 |           | `design/vagent-metacircular-compiler-implementation.md`,                            |
 |           | `design/vortex-hyperstructural-runtime.md`, `design/store-slice-convergence.md`     |
-| baseline  | commit with Stage 0–7 metacircular compiler, VIcon scanner, and 11 stdlib modules   |
+| baseline  | commit with Stage 0–7 metacircular compiler, VIcon scanner, and 13 stdlib modules   |
 | scope     | engine and language primitives required for 100% self-hosted standalone compilation |
 
 ______________________________________________________________________
 
 ## 1. Executive Summary & Architectural Mandate
 
-The VAgent self-hosting migration has established sovereign `.vagent` implementations for all eleven
-foundational stdlib modules across lexical analysis, recursive descent parsing into R1 AST
+The VAgent self-hosting migration has established sovereign `.vagent` implementations for all
+thirteen foundational stdlib modules across lexical analysis, recursive descent parsing into R1 AST
 manifolds, macro expansion, symbol resolution, static type checking, Vortex opcode emission,
-fragment assembly, declaration lowering, relational mind belief management, and BDI intention
-arbitration (`apps/common/xanadu/vagent/stdlib/*.vagent`, totaling 2,016 lines verified).
+fragment assembly, declaration lowering, relational mind belief management, BDI intention
+arbitration, the staged compiler pipeline, and swarm coordination
+(`apps/common/xanadu/vagent/stdlib/*.vagent`, ~2,250 lines, plus `prelude/meta.vagent`; count and
+inventory verified against the tree — `compiler.vagent` and `coordinator.vagent` are the only
+live/tested units per `design/vagent-stdlib-refactoring-plan.md`).
 
 However, executing an end-to-end compilation lifecycle from the CLI
-(`vagent run compiler.vagent --input target.vagent`) entirely within VAgent requires closing five
+(`vagent run compiler.vagent --input target.vagent`) entirely within VAgent requires closing seven
 distinct capability gaps between the high-level language and the underlying engine:
 
 1. **Epistemic Ingestion & Host Environment Substrate (`std:io`, `std:env`, §2)**: Reading external
@@ -44,8 +47,8 @@ distinct capability gaps between the high-level language and the underlying engi
    cache, and launching a live actor on `MeshActorRuntime` with an authorized `ActorGrant`.
 1. **Algebraic Pattern Matching & Destructuring Surface Syntax (`match ... with`, §6, P30)**:
    Providing ergonomic, declarative tree-rewriting syntax compiling down to deterministic decision
-   trees (`#Equal`, `#Branch`, `#ExtractField`), completely avoiding `#Choice`/`#Fail` choice stack
-   leaks and trail destruction.
+   trees (`#Eq`, `#Branch`, `#Find` rank-walk field projection), completely avoiding
+   `#Choice`/`#Fail` choice stack leaks and trail destruction.
 1. **Chained Plan Guards & Multi-Arm BDI Deliberation (§7, P36)**: Eliminating verbose goal
    signature duplication by bundling multiple guarded arms under a single plan declaration, lowering
    to contiguous clause cells along the goal's `d.clause` rank with untried-arm reconsideration on
@@ -131,7 +134,21 @@ into an OSMIC store microversion.
 
 ### 2.2 Epistemic Ingestion Specification (`std:io` & `std:env`)
 
-The runtime exposes read-only host ingestion and interactive standard diagnostic output streams:
+**Landed status — substrate yes, source surface no.** The runtime half of P26 landed:
+`VortexStdLib::buildIoModule`/`buildEnvModule` export `read_file`, `read_stdin`, `print`, `eprint`,
+`args` and `get_var` host ops (`vortex_stdlib.cpp:8062-8164`), with `setArgs` forwarding CLI
+arguments. The VAgent *source-callable* surface did not: `import std:io`/`std:env` is refused by the
+checker allowlist (`checker.cpp:3686-3696` admits only `std:agent`/`std:goal`/`std:meta`/
+`std:zigzag`/`std:hypertime`/`std:compiler:*`), there are no `std:io`/`std:env` signature rows in
+`Checker::function`, and no `std:io`/`std:env` rows exist in the compiler's `moduleCall` table
+(`compiler.cpp:329-394`). The signatures below are therefore the *proposed* source contract, not
+callable code — and they need one open decision: `IoError` is not an admitted scalar
+(`checker.cpp:807-810`), while the runtime signals failure by empty result/`none`, so either admit
+an error type or reuse the `ZigzagError`-style scalar pattern. Until the residual lands, VAgent
+source cannot call these functions; only the host CLI/runtime can.
+
+The runtime exposes read-only host ingestion and interactive standard diagnostic output streams
+(proposed source signatures — see the status note above):
 
 ```vagent
 module std:io
@@ -182,27 +199,27 @@ ______________________________________________________________________
 
 ### 3.1 Codebase Audit of Existing Vortex Stdlib Primitives
 
-A rigorous audit of `apps/common/xanadu/vortex/vortex_stdlib.cpp` (`buildZigzagModule`, lines
-4634–4760) confirms that `VortexStdLib` **already implements and exports** the following ZigZag
-primitives under the `std:zigzag` module:
+A rigorous audit of `apps/common/xanadu/vortex/vortex_stdlib.cpp` (`buildZigzagModule`, ~line 6564)
+confirms that `VortexStdLib` **already implements and exports** the following ZigZag primitives
+under the `std:zigzag` module:
 
 | Exported Symbol  | Opcode Handler    | C++ Implementation Signature                                     | Purpose                                     |
 | :--------------- | :---------------- | :--------------------------------------------------------------- | :------------------------------------------ |
-| `step`           | `#ZZ_STEP`        | `zzStep(cursor, dim, dir) -> Opt<CellRef>` (`L5036`)             | Reads neighbor cell along dimension/dir     |
-| `insert`         | `#ZZ_INSERT`      | `zzInsert(cursor, dim, dir, text) -> Opt<CellRef>` (`L5045`)     | Mints new cell and links it to cursor       |
-| `unlink`         | `#ZZ_UNLINK`      | `zzUnlink(cursor, dim, dir) -> Opt<CellRef>` (`L5054`)           | Breaks link along dimension/dir             |
-| `link`           | `#ZZ_LINK`        | `zzLink(cellA, cellB, dim, dir) -> Opt<CellRef>` (`L5062`)       | Establishes link between two existing cells |
-| `delete`         | `#ZZ_DELETE`      | `zzDelete(cell) -> Opt<CellRef>` (`L5071`)                       | Severs all links connected to a cell        |
-| `clone_to_chain` | `#ZZ_CLONE_CHAIN` | `zzCloneToChain(symbolOp, targetCell) -> Opt<CellRef>` (`L5087`) | Mints clone view cell on `d.clone` rank     |
-| `duplicate`      | `#ZZ_DUPLICATE`   | `zzDuplicate(cell) -> Opt<CellRef>` (`L5103`)                    | Copies cell text and scalar value bits      |
+| `step`           | `#ZZ_STEP`        | `zzStep(cursor, dim, dir) -> Opt<CellRef>` (`:7039`)             | Reads neighbor cell along dimension/dir     |
+| `insert`         | `#ZZ_INSERT`      | `zzInsert(cursor, dim, dir, text) -> Opt<CellRef>` (`:7048`)     | Mints new cell and links it to cursor       |
+| `unlink`         | `#ZZ_UNLINK`      | `zzUnlink(cursor, dim, dir) -> Opt<CellRef>` (`:7057`)           | Breaks link along dimension/dir             |
+| `link`           | `#ZZ_LINK`        | `zzLink(cellA, cellB, dim, dir) -> Opt<CellRef>` (`:7065`)       | Establishes link between two existing cells |
+| `delete`         | `#ZZ_DELETE`      | `zzDelete(cell) -> Opt<CellRef>` (`:7074`)                       | Severs all links connected to a cell        |
+| `clone_to_chain` | `#ZZ_CLONE_CHAIN` | `zzCloneToChain(symbolOp, targetCell) -> Opt<CellRef>` (`:7090`) | Mints clone view cell on `d.clone` rank     |
+| `duplicate`      | `#ZZ_DUPLICATE`   | `zzDuplicate(cell) -> Opt<CellRef>` (`:7110`)                    | Copies cell text and scalar value bits      |
 
-#### Audit Finding: Fix for `zzCloneToChain` 2-Degree Invariant
+#### Audit Finding: `zzCloneToChain` 2-Degree Invariant — RESOLVED
 
-In `vortex_stdlib.cpp:5087–5099`, `zzCloneToChain` currently links `symbolOp` directly along
-`+d.clone` to `clone`. When a second clone is minted for the same symbol, the second link evicts the
-first link, severing the first clone from the master! Under Proposal P27, `zzCloneToChain` is
-corrected to append posward to the tail of the master's clone rank:
-`rankEnd(symbolOp, core_.dims().clone, DimVector::POS)`.
+The pre-P27 implementation linked `symbolOp` directly along `+d.clone` to `clone`, so a second clone
+minted for the same symbol evicted the first link and severed it from the master. The landed
+`zzCloneToChain` (`vortex_stdlib.cpp:7090-7106`) applies the P27 correction described below: it
+appends posward to the tail of the master's clone rank via
+`zigzag::rankTail(arena, symbolOp, dims().clone)` before linking the new clone.
 
 ### 3.2 Missing Primitives Required for Metacircular Manifolds
 
@@ -210,7 +227,29 @@ While `link` and `insert` are present, `zzInsert` requires an existing `cursor` 
 An in-language compiler constructing a fresh AST or program manifold from scratch cannot mint an
 unattached root cell or mutate cell scalar values directly.
 
-The following six primitives are added to `std:zigzag`:
+**Status — landed with API deltas.** All six primitives below have since landed in `std:zigzag` —
+`zzMakeCell`/`zzTextOf`/`zzSetText`/`zzSetValue`/`zzResolveDim`/`zzPromote` at
+`vortex_stdlib.cpp:7949-8038` with `moduleCall` rows at `compiler.cpp:343-361` — plus three the spec
+did not anticipate: `follow`, `set_link` and `int_of`. The landed checker-visible signatures differ
+from the `Result`-typed spec throughout; the deltas are tabulated below, and the spec signatures
+that follow are retained as the design record:
+
+| Primitive     | Spec signature (this section) | Landed signature (`checker.cpp:1182-1203`)                                                        |
+| :------------ | :---------------------------- | :------------------------------------------------------------------------------------------------ |
+| `make_cell`   | `Result<Cell, ZigzagError>`   | `{Str} → Cell` (bare, impure)                                                                     |
+| `text_of`     | `Result<Str, ZigzagError>`    | `{Cell} → Str`                                                                                    |
+| `set_text`    | `Result<Cell, ZigzagError>`   | `{Cell, Str} → ()`                                                                                |
+| `set_value`   | `Result<Cell, ZigzagError>`   | `{Cell, CellValue} → ()`                                                                          |
+| `resolve_dim` | `Result<DimRef, ZigzagError>` | `{Str} → Cell`                                                                                    |
+| `promote`     | `Result<Str, ZigzagError>`    | `{Cell, Opt<Int>} → Result<MicroVersion, ZigzagError>`                                            |
+| — (unlisted)  | —                             | `follow {Cell, Str} → Opt<Cell>`; `set_link {Cell, Str, Cell} → Bool`; `int_of {Cell} → Opt<Int>` |
+
+Failure signaling also diverged: where the spec returned `Err(ZigzagError:…)`, most landed rows
+return bare values or `()` and refuse at the host boundary, and only `promote` keeps a typed
+`Result`. Note the qualifier-only binding contract (`checker.cpp:1171-1203`): these names resolve
+only through the `std:zigzag` qualifier or alias — never unqualified.
+
+The following six primitives were added to `std:zigzag`:
 
 ```mermaid
 classDiagram
@@ -223,7 +262,7 @@ classDiagram
         +delete(cell) Opt~Cell~
         +clone_to_chain(sym, target) Opt~Cell~
         +duplicate(cell) Opt~Cell~
-        <<Proposed P27 Extensions>>
+        <<P27 Extensions — landed; spec signatures above>>
         +make_cell(text) Result~Cell, ZigzagError~
         +text_of(cell) Result~Str, ZigzagError~
         +set_text(cell, text) Result~Cell, ZigzagError~
@@ -285,7 +324,10 @@ ______________________________________________________________________
 ## 4. Metacircular Pipeline & Swarm Coordination Architecture
 
 The eleven stdlib modules implemented in `apps/common/xanadu/vagent/stdlib/*.vagent` represent the
-discrete phases of compilation:
+discrete phases of compilation (the tree now also carries `compiler.vagent` and `coordinator.vagent`
+— see §4.1/§4.2 status notes). Pass-level landing status — including the
+`ResolveIdentsPass`/`DeclCatalogPass` work that postdates this document's pipeline description — is
+tracked in `design/vagent-harmonization-and-missing-features-implementation-plan.md`:
 
 ```
 lexer.vagent     --> Streaming VIcon character-class scanner
@@ -294,19 +336,43 @@ ast.vagent       --> R1 AST node taxonomy and classification predicates
 expand.vagent    --> Path desugaring and quasi-quote splice peeling
 resolve.vagent   --> Lexical scoping stack and symbol resolution
 checker.vagent   --> Type lattice inference and purity/descriptor contracts
-emitter.vagent   --> 57 Vortex opcodes, slot allocation, Cut insertion
+emitter.vagent   --> 68 Vortex opcodes mapped (kinds 0-56 only; Scan* 57-67 residual, see below),
+                     slot allocation, Cut insertion
 fragment.vagent  --> Fragment descriptor assembly and link validation
-decls.vagent     --> 20-kind declaration matrix, synapse weighting
+decls.vagent     --> 19-kind declaration matrix, synapse weighting
 mind.vagent      --> Relational 5-tuple belief base and percept inbox
 arbitration.vagent-> Utility scoring, intention state machine, deadline queue
 ```
+
+**Opcode-table residual**: `OpcodeKind` now runs 0–67 — 68 enumerators (`vortex_vm.hpp:28-146`,
+`kLastOpcodeKind = ScanSubject`) — of which kinds 57–67 are the eleven `Scan*` opcodes the VIcon
+scanner lowering emits. `stdlib/emitter.vagent:14-76` still maps only kinds 0–56 under its "57
+Vortex Opcodes" header and ends `else 0`, so any unmapped opcode name — including every `Scan*` kind
+— silently classifies as `#ADD`. Since `lexer.vagent` is a VIcon scanner built on `?`-scan
+expressions, the self-hosted emitter currently cannot compile scan-containing sources: the table
+needs kinds 57–67 plus a refuse-on-unknown arm instead of `else 0`.
+
+**Declaration-tag residual**: `DeclKind` has 19 enumerators (`ast.hpp:210-230`), matching the
+matrix's 19 rows — `stdlib/decls.vagent`'s own "All 20" comment overcounts. The `decl.*`/`stmt.*`/
+`lit.*` string tags the stdlib sources emit are doc-local labels, not the 91 canonical R1 AST tags
+(`design/vagent-stdlib-refactoring-plan.md` appendix); the canonical-tag mapping remains a residual.
 
 ### 4.1 Pattern A: In-Turn Staged Pipeline (`behavior StagedCompiler`)
 
 For compiling a source unit, inter-agent message serialization introduces unnecessary queueing
 overhead, and passing ephemeral `Cell`s across actors violates Ruling V1. The `StagedCompiler`
 behavior mounts the deterministic compiler passes into a single agent, executing synchronously
-within a single turn inside one `ArenaManifold`:
+within a single turn inside one `ArenaManifold`.
+
+**Status — scaffold landed**: `stdlib/compiler.vagent` implements `behavior StagedCompiler` as a
+`StageRequest{stage, module, agent}` dispatch contract walked over eight pass stages
+(`lex`/`parse`/`resolve`/`expand`/`check`/`emit`/`lower`/`assemble`) by guarded
+`on CompileRequested` clauses, with `CompileRefused`/`CompileCompleted` bookkeeping events. The
+sketch below is the original single-helper design, superseded in shape: member `def`s are
+unreachable outside agent scope and host-verb `emit` payloads marshal literals only, so the landed
+walk is spelled as flat clause bodies rather than a `def` pipeline. True cross-module member-def
+calls remain the metacircular plan's §5.2 residual — sibling `std:compiler:*` imports are capability
+gates, not callable exports (`design/vagent-stdlib-refactoring-plan.md`).
 
 ```vagent
 behavior StagedCompiler {
@@ -345,6 +411,20 @@ For collaborative build systems across `MeshActorRuntime`, the compilation pipel
 within their private arenas, promote the resulting image locally to the store, and transmit the
 sealed, immutable `MicroversionId` string across the mesh. **No naked in-arena `Cell`s cross actor
 boundaries.**
+
+**Status — scaffold landed, contract diverged**: `stdlib/coordinator.vagent` implements
+`agent CompilerCoordinator` + `agent CompileWorker(path: Str)` with events `CompileAll{units}`,
+`CompileUnit`, `UnitCompiled{path, version}`, `CompilationComplete{path, version}` and
+`CompileFailed{path, message}`. The landed design is a tally-clause contract: `CompileAll`'s unit
+count picks one of several guarded clauses that spawn literal-named workers and emit `CompileUnit`;
+it does **not** yet read source files, pass payloads, or deliver reports — the worker→coordinator
+report channel is inexpressible today (`tell` demands an `Agent` target while `parent` types
+`Opt<Agent>`, and tell/emit payloads marshal literals only), so `UnitCompiled`/
+`CompilationComplete` are declared contracts, not yet delivered. The sketch below
+(`CompileRequest{path}`, `CoordinateCompilationPlan`, `std:io` reads) is the original design,
+superseded by the landed event names — and it additionally depends on the §2.2 residual: no
+source-callable `std:io`/`std:env` surface exists, so `std:io:read_file`/`eprint`/`print` cannot
+compile as written.
 
 ```mermaid
 sequenceDiagram
@@ -400,10 +480,20 @@ Rather than placing high-level actor dispatch inside `vortex_stdlib.cpp` (which 
 dynamic actor spawning is exposed in VAgent as an actor performative:
 
 ```vagent
-let child_pid := spawn image(image_root) as "worker" with grant
+let child_pid := spawn image(image_root, grant)!
 ```
 
 This compiles down to a host step handled by `VagentAdapter` and `executor.cpp`.
+
+**Status — surface residual**: no parser/checker/compiler path produces an image spawn today.
+`spawn image(root, grant)` parses as an ordinary `spawn` of a call named `image` and checks as an
+agent construction (`checker.cpp:3017-3022` resolves the callee as `DeclKind::Agent`), which fails
+unless an agent `image` is declared. The landed substrate is `ImageSpawner::spawnCell`/
+`spawnVersion` (`image_spawn.cpp:103,191`) plus the adapter `"image"` outbox arm
+(`adapter.cpp:813-837`, gated on the parent's `mayPromote` grant) — a host-injected spawn path, not
+a source-callable one. The `(root, grant)!` spelling is kept consistently with §9.4; the
+`as "worker" with grant` suffix from the original sketch is dropped (no such spawn syntax exists).
+Closing this residual is P29.
 
 ### 5.2 Operational Lifecycle of Dynamic Image Spawning
 
@@ -418,8 +508,8 @@ flowchart TD
     MeshSpawn --> P4Wake["7. runtime.wake(childPid): queue cooperative Initialize turn"]
 ```
 
-1. **Static Opcode Validation (`apps/common/xanadu/vagent/meta.cpp:506–712`)**:
-   `MetaRuntime::validate` audits the emitted opcode graph:
+1. **Static Opcode Validation (`MetaRuntime::validate`, `meta.cpp:510`)**: `MetaRuntime::validate`
+   audits the emitted opcode graph:
    - Verifies that all opcodes belong to valid bands (Band A content-decodable, Band B runtime).
    - Verifies that wing slots adhere to input/output arities (`kArity`).
    - Ensures no unbound forward jumps or dangling relative offsets exist.
@@ -451,7 +541,7 @@ We introduce `match ... with` expressions and structured pattern destructuring t
 grammar:
 
 ```ebnf
-MatchExpr        ::= "match" Expr "with" "{" (MatchArm ("," | "\n")*)* "}"
+MatchExpr        ::= "match" Expr "with" "{" (MatchArm (";" | "\n")*)* "}"
 MatchArm         ::= Pattern ("where" Expr)? "=>" (Expr | Block)
 
 Pattern          ::= LiteralPattern
@@ -463,6 +553,7 @@ Pattern          ::= LiteralPattern
                    | RecordPattern
 
 LiteralPattern   ::= IntLiteral | FloatLiteral | StringLiteral | BoolLiteral | "none"
+                   | MicroVersionLiteral
 WildcardPattern  ::= "_"
 VariablePattern  ::= "?" Ident
 CtorPattern      ::= Ident ("(" (Pattern ("," Pattern)*)? ")")?
@@ -485,7 +576,9 @@ DestructureLet   ::= "let" Pattern ":=" Expr ("else" Block)?
 - Variable binding: Patterns explicitly use `?var` for binding new variables (consistent with VAgent
   belief pattern syntax `TermArg ::= '?' Ident | Expr`), while bare identifiers represent nullary
   tags or constructors.
-- Arm separators: Arms are separated by commas `,` or newlines.
+- Arm separators: Arms are separated by newlines or semicolons `;` — never commas (a literal `,`
+  between match arms is a parse error; this deliberately differs from multi-arm *plans*, whose arms
+  take commas/newlines and reject `;`, §7.2).
 - Refutable patterns: A `let Pattern := Expr` statement requires an irrefutable pattern or an
   explicit `else { ... }` diverging block (e.g. `else { return Err(...) }`). Binding a refutable
   pattern without an `else` block produces diagnostic
@@ -499,13 +592,13 @@ DestructureLet   ::= "let" Pattern ":=" Expr ("else" Block)?
 def stringify_ast(node: Cell) : Str {
   match get_ast_descriptor(node) with {
     AgentDecl(?name, ?behaviors, ?members) =>
-      "agent " ++ name ++ " with " ++ str(members),
+      "agent " ++ name ++ " with " ++ str(members);
     PlanDecl(?goal, ?guard, ?body) where guard != none =>
-      "plan for " ++ goal ++ " with guard",
+      "plan for " ++ goal ++ " with guard";
     PlanDecl(?goal, _, _) =>
-      "plan for " ++ goal ++ " (unconditional)",
+      "plan for " ++ goal ++ " (unconditional)";
     VarDecl(?name, ?type_spec, ?init) =>
-      "var " ++ name ++ ": " ++ type_spec,
+      "var " ++ name ++ ": " ++ type_spec;
     _ => "unknown_ast_node"
   }
 }
@@ -535,10 +628,12 @@ def lookup_scope(stack: [ScopeItem], sym: Str) : Opt<SymbolBinding> {
     (`r1_ast.hpp:27–32`).
   - Record patterns `Point { x: ?x, y: ?y }` map to member lookup along `+d.step` and `+d.name`.
 - **Deterministic Lowering**:
-  - Pattern matching compiles down to deterministic decision trees using `#Equal`, `#Branch`, and
-    `#ExtractField` opcodes.
+  - Pattern matching compiles down to deterministic decision trees using the `Eq`, `Branch` and
+    `Find` opcodes (`OpcodeKind` names; there is no `Equal` or `ExtractField` kind). Record-pattern
+    field projection lowers through `#Find` rank walks over `+d.step`/`+d.name`
+    (`compiler.cpp:774-796`); nested record patterns are refused today — "nested record patterns
+    await cell-ref field extraction" — a documented residual, not silent misbehavior.
   - **No `#Choice`/`#Fail` opcodes are used**. This guarantees zero choice points leak onto
-    `choiceStack_` across returns and prevents any trail rollback destruction of arm side effects.
     `choiceStack_` across returns and prevents any trail rollback destruction of arm side effects.
   - Exhaustiveness is verified statically by `checker.vagent`; non-exhaustive matches emit
     compile-time diagnostic `E310: Non-exhaustive match`.
@@ -655,10 +750,10 @@ plan ProcessTokenPlan for ProcessToken(?tok) {
      sequence of `OpcodeKind::ChoiceDepth` and `OpcodeKind::Cut`).
 1. **Untried Arm Reconsideration in Intention Scheduler**:
    - When an arm body fails during execution, the failure does not fault the actor.
-   - The executor (`executor.cpp:3030–3090`) appends the failed clause cell to the intention's
+   - The executor (`executor.cpp:~3344-3355`) appends the failed clause cell to the intention's
      `tried` rank along `+d.step`.
-   - The scheduler calls `MetaRuntime::selectClause` (`meta.cpp:1270–1360`) passing the updated
-     `tried` set.
+   - The scheduler calls `MetaRuntime::selectClause` (`meta.cpp:1283`) passing the updated `tried`
+     set.
    - If an untried arm matches, the intention's `plan` field is updated, `step` is reset to 0,
      `faulted` is cleared, and `ready` is set to 1.
    - If `selectClause` returns `nullopt` (no untried plans remain), execution escalates to the
@@ -666,8 +761,9 @@ plan ProcessTokenPlan for ProcessToken(?tok) {
 
 ### 7.4 Substrate Lowering onto `d.clause` Ranks
 
-In the VAgent AST pipeline and ZigZag manifold (`apps/common/xanadu/vagent/ast.hpp`,
-`decls.cpp:1268–1301, 1979–2000`, `resolve.cpp:763–782`, `checker.cpp:2747–2782`):
+In the VAgent AST pipeline and ZigZag manifold (`apps/common/xanadu/vagent/ast.hpp` —
+`PlanArm`/`planArms` now landed at `:203,254` — plus `decls.cpp`'s `buildPlanArm`/`planArms`
+lowering, `resolve.cpp`'s goal-condition scoping, and `checker.cpp`'s arm checking):
 
 - **AST Node Representation**:
 
@@ -786,29 +882,38 @@ Left Child ["closed"]     Right Child ["result"]     ...
 ```ebnf
 MapType             ::= "Map" "<" Type "," Type ">"
 MapLiteral          ::= "Map" "{" MapEntryList? "}"
-MapEntryList        ::= (MapEntry ("," | "\n")*)+
+MapEntryList        ::= MapEntry ("," MapEntry)* [","]
 MapEntry            ::= Expr ":" Expr
 SubscriptAssignStmt ::= Expr "[" Expr "]" ":=" Expr
 ```
 
+- **Entry separators**: `Map {…}` entries require literal commas — layout newlines and semicolons
+  may appear *around* the commas but never replace them (a newline-separated entry list fails to
+  parse). A trailing comma before `}` is accepted.
+
 - **Reserved Keyword**: `Map` is a reserved keyword (`TokenKind::KwMap`), guaranteeing zero
   lookahead ambiguity between map literals (`Map { ... }`) and record literals (`Record { ... }`).
   Empty map literals `Map {}` are valid and type-inferred from context.
+
 - **Key/value domain**: `K` is restricted to `Str`, `Int`, `Bool`, or `Cell` — enforced at both
   `Map<K,V>` literal formation and `Map` type admission (`checker.cpp` `mapKeyType`). `V` admits
   every type `validateType` accepts (full-range), but a value whose lowering has not landed yet
   refuses at store time — type admission is not immediate storability. A cell-backed `V` is stored
   by root index (reference semantics); scalar `K`/`V` take the `CellValue` path.
+
 - **Tripartite Lookup Semantics**:
+
   1. **Goal-Directed Failure (`map[key]?`)**: Evaluates key lookup; if absent, emits `#Fail` and
      backtracks to the nearest choice point.
   1. **Assertive Subscript (`map[key]`, `map[key]!`)**: Evaluates key lookup; if absent, raises
      `ActorError::ContractViolation` (or `KeyNotFound`), halting execution.
   1. **Safe Option Lookup (`map.get(key)`)**: Returns `Opt<V>` (`Some(val)` if present, `none` if
      absent).
+
 - **Subscript Lowering**: Subscript access lowers to `std:map:get(map, key)`
   (`VortexStdLib::mapGet`), which executes the logarithmic descent along `d.left`/`d.right`. It does
   NOT use `#Find` (which performs an $O(N)$ linear scan over records).
+
 - **Destructuring Iteration**: `for (k, v) in map do { ... }` walks `+d.step`, unpacking the key
   text and `+d.values` into a 2-tuple per iteration.
 
@@ -829,7 +934,7 @@ let handler := route_table[path]?
 
 // Safe Option pattern match
 match route_table.get(path) with {
-  Some(?handler) => achieve Dispatch(handler, req),
+  Some(?handler) => achieve Dispatch(handler, req);
   none           => emit RouteNotFound(path)
 }
 
@@ -912,8 +1017,8 @@ TypeAnnotation      ::= ... | "MicroVersion"
 
 ```vagent
 match v with {
-  @0         => emit GenesisReached(),
-  @2a4       => emit StableMilestone(),
+  @0         => emit GenesisReached();
+  @2a4       => emit StableMilestone();
   ?divergent => emit DivergentBranch(divergent)
 }
 ```
@@ -934,63 +1039,97 @@ let pid3 := spawn image(workerVersion, grant)!
 
 Passing an arbitrary string (`"foo"`) is statically rejected at compile time.
 
+**Status — proposed surface, unwired**: these spellings are the §5.1 contract, not landed frontend
+behavior — `spawn image(…)` has no checker/compiler lowering today (see §5.1's status note); only
+the `ImageSpawner` substrate and the adapter `"image"` arm exist.
+
 ### 9.5 The Hypertime Substrate API (`std:hypertime`)
 
 The standard library module `std:hypertime` bridges VAgent directly to `xanadu::Store`,
 `xanadu::MicroversionId`, and `xanadu::enfilade::Chronofilade`:
 
-| Function Signature                                           | Underlying Substrate Method            | Computational Complexity | Description                                                                                                |
-| :----------------------------------------------------------- | :------------------------------------- | :----------------------- | :--------------------------------------------------------------------------------------------------------- |
-| `path(v: MicroVersion) -> [MicroVersion]`                    | `MicroversionId::path()`               | $O(\text{depth})$        | Ordered list of all states from `@0` to `@v` required to replay state `v`.                                 |
-| `lca(a: MicroVersion, b: MicroVersion) -> MicroVersion`      | `Chronofilade::lowestCommonAncestor()` | $O(\log N)$              | Lowest Common Ancestor state using binary lifting table (`up_`).                                           |
-| `is_ancestor_of(a: MicroVersion, d: MicroVersion) -> Bool`   | `MicroversionId::isAncestorOf()`       | $O(\text{segments})$     | True if state `a` lies along the replay path of state `d`.                                                 |
-| `parent(v: MicroVersion) -> MicroVersion`                    | `MicroversionId::parent()`             | $O(1)$                   | Immediate ancestral predecessor along the chain (`@2a4` $\to$ `@2a3`, `@2a1` $\to$ `@2`, `@0` $\to$ `@0`). |
-| `next(v: MicroVersion) -> MicroVersion`                      | `MicroversionId::next()`               | $O(1)$                   | Immediate successor state along the same branch chain (`@2a4` $\to$ `@2a5`).                               |
-| `jump_ancestor(v: MicroVersion, steps: Int) -> MicroVersion` | `Chronofilade::jumpAncestor()`         | $O(\log \text{steps})$   | Jumps up `steps` ancestral generations via binary lifting.                                                 |
-| `depth(v: MicroVersion) -> Int`                              | `Chronofilade::depth()`                | $O(1)$                   | Ancestral distance from genesis `@0`.                                                                      |
-| `children(v: MicroVersion) -> [MicroVersion]`                | `Store::children()`                    | $O(\text{branches})$     | All immediate child states that have branched or stepped from `v` in the store.                            |
-| `branch(v: MicroVersion, ordinal: Int) -> MicroVersion`      | `MicroversionId::branch()`             | $O(1)$                   | First state of a new branch off `v` (e.g. `@2.branch(1)` $\to$ `@2a1`).                                    |
-| `branch_letters(ordinal: Int) -> Str`                        | `MicroversionId::branchLetters()`      | $O(1)$                   | Converts ordinal to bijective base-26 string (1 $\to$ `"a"`, 26 $\to$ `"z"`, 27 $\to$ `"aa"`).             |
-| `latest() -> MicroVersion`                                   | `Store::latest()`                      | $O(1)$                   | Most recently appended state in the bound store spool.                                                     |
-| `head() -> MicroVersion`                                     | `Store::primaryCurrentVersion()`       | $O(1)$                   | Active working head version of the current store branch.                                                   |
-| `heads() -> [MicroVersion]`                                  | `Store::currentVersions()`             | $O(1)$                   | All active concurrent working heads.                                                                       |
-| `repoint_head(v: MicroVersion) -> ()`                        | `Store::repointCurrentVersion()`       | $O(1)$                   | Advances the store working head to `v`.                                                                    |
-| `to_str(v: MicroVersion) -> Str`                             | `MicroversionId::str()`                | $O(\text{segments})$     | Formats microversion into canonical text string (`@2a4` $\to$ `"2a4"`, `@0` $\to$ `"0"`).                  |
-| `parse(s: Str) -> Result<MicroVersion, HypertimeError>`      | `MicroversionId::parse()`              | $O(\text{length})$       | Parses and validates an external string into a `MicroVersion`.                                             |
+| Function Signature                                           | Underlying Substrate Method            | Computational Complexity | Description                                                                                                                                                                                                   |
+| :----------------------------------------------------------- | :------------------------------------- | :----------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `path(v: MicroVersion) -> [MicroVersion]`                    | `MicroversionId::path()`               | $O(\text{depth})$        | Ordered list of all states from `@0` to `@v` required to replay state `v`.                                                                                                                                    |
+| `lca(a: MicroVersion, b: MicroVersion) -> MicroVersion`      | `Chronofilade::lowestCommonAncestor()` | $O(\log N)$              | Lowest Common Ancestor state using binary lifting table (`up_`).                                                                                                                                              |
+| `is_ancestor_of(a: MicroVersion, d: MicroVersion) -> Bool`   | `MicroversionId::isAncestorOf()`       | $O(\text{segments})$     | True if state `a` lies along the replay path of state `d`.                                                                                                                                                    |
+| `parent(v: MicroVersion) -> MicroVersion`                    | `MicroversionId::parent()`             | $O(1)$                   | Immediate ancestral predecessor along the chain (`@2a4` $\to$ `@2a3`, `@2a1` $\to$ `@2`, `@0` $\to$ `@0`).                                                                                                    |
+| `next(v: MicroVersion) -> MicroVersion`                      | `MicroversionId::next()`               | $O(1)$                   | Immediate successor state along the same branch chain (`@2a4` $\to$ `@2a5`).                                                                                                                                  |
+| `jump_ancestor(v: MicroVersion, steps: Int) -> MicroVersion` | `Chronofilade::jumpAncestor()`         | $O(\log \text{steps})$   | Jumps up `steps` ancestral generations via binary lifting.                                                                                                                                                    |
+| `depth(v: MicroVersion) -> Int`                              | `Chronofilade::depth()`                | $O(1)$                   | Ancestral distance from genesis `@0`.                                                                                                                                                                         |
+| `children(v: MicroVersion) -> [MicroVersion]`                | `Store::children()`                    | $O(\text{branches})$     | All immediate child states that have branched or stepped from `v` in the store.                                                                                                                               |
+| `branch(v: MicroVersion, ordinal: Int) -> MicroVersion`      | `MicroversionId::branch()`             | $O(1)$                   | First state of a new branch off `v` (e.g. `@2.branch(1)` $\to$ `@2a1`).                                                                                                                                       |
+| `branch_letters(ordinal: Int) -> Str`                        | `MicroversionId::branchLetters()`      | $O(1)$                   | Converts ordinal to bijective base-26 string (1 $\to$ `"a"`, 26 $\to$ `"z"`, 27 $\to$ `"aa"`).                                                                                                                |
+| `latest() -> MicroVersion`                                   | `Store::latest()`                      | $O(1)$                   | Most recently appended state in the bound store spool.                                                                                                                                                        |
+| `head() -> MicroVersion`                                     | `Store::primaryCurrentVersion()`       | $O(1)$                   | Active working head version of the current store branch.                                                                                                                                                      |
+| `heads() -> [MicroVersion]`                                  | `Store::currentVersions()`             | $O(1)$                   | All active concurrent working heads.                                                                                                                                                                          |
+| `repoint_head(v: MicroVersion) -> ()`                        | `Store::repointCurrentVersion()`       | $O(1)$                   | Advances the store working head to `v`.                                                                                                                                                                       |
+| `to_str(v: MicroVersion) -> Str`                             | `MicroversionId::str()`                | $O(\text{segments})$     | Formats microversion into canonical text string (`@2a4` $\to$ `"2a4"`, `@0` $\to$ `"0"`).                                                                                                                     |
+| `parse(s: Str) -> Opt<MicroVersion>`                         | `MicroversionId::parse()`              | $O(\text{length})$       | Parses and validates an external string into a `MicroVersion` (`none` on malformed input — the landed row is `Opt`, not `Result`; `HypertimeError` is not an admitted type, `checker.cpp:807-810,1163-1164`). |
+
+*Compile-verified caveat*: this table records the checker's signatures. The compiler's `moduleCall`
+arities run systematically +1 against them (e.g. `std:hypertime/path` arity 2 vs the checker's
+1-parameter row; `latest`/`head` arity 1 vs 0 — `compiler.cpp:363-389`), so the table must not be
+read as compile-verified until that discrepancy is reconciled.
 
 #### Worked Example: Swarm Branch Consolidation & LCA Analysis
 
+*Illustrative — partially residual*. The import and handler syntax below is current (`import`, not
+`use`; handler destructuring binds `?var` patterns or `as name`, with no `do` keyword), but two
+lines remain unwired: `spawn image` has no frontend path (§5.1/§9.4) and the original sketch's
+`std:io` prints have no source-callable surface (§2.2) — reports here go through `emit` to declared
+events instead. `import std:hypertime` exposes its selected names unqualified, matching the checker
+rows above.
+
 ```vagent
-module compiler:coordinator
+module std:compiler:coordinator
 
-use std:io { print, eprint }
-use std:hypertime { lca, path, depth, is_ancestor_of }
+import std:hypertime (lca, path, depth, is_ancestor_of)
 
-agent BranchMerger {
-  on ReconcileUnits { base: MicroVersion, feature: MicroVersion } do {
+event ReconcileUnits { base: MicroVersion, feature: MicroVersion }
+event DivergenceFound { point: MicroVersion, depth: Int }
+event FastForwardMerge { feature: MicroVersion }
+event MergeRefused { ancestor: MicroVersion }
+event MergeTarget { base: MicroVersion }
+
+goal ReconcileOutcome(common: MicroVersion, base: MicroVersion,
+                      feature: MicroVersion) achieve
+goal ThreeWayMerge(ancestor: MicroVersion, base: MicroVersion,
+                   feature: MicroVersion) achieve
+
+agent BranchMerger(spawn_grant: Cell) {
+  on ReconcileUnits as r {
     // Calculate lowest common ancestor in O(log N) via Chronofilade
-    let common_base := lca(base, feature)
-    print("Branch divergence point: @" ++ str(common_base))
-    print("Ancestral depth: " ++ str(depth(common_base)))
+    let common_base := lca(r.base, r.feature)
+    emit DivergenceFound{point: common_base, depth: depth(common_base)}
+    adopt ReconcileOutcome(common_base, r.base, r.feature)
+  }
 
-    if common_base == base then {
-      print("Fast-forward merge possible: feature directly extends base")
-    } else {
-      print("Three-way reconciliation required:")
-      let base_divergence := path(base)
-      let feature_divergence := path(feature)
-      achieve ThreeWayMerge(common_base, base, feature)
+  // Host verbs (emit/adopt/tell) lower only as top-level clause
+  // statements — nesting them in `if` stubs silently — so the branch
+  // decision rides a multi-arm plan (§7.2) instead of an inline if.
+  plan ReconcileOutcomePlan for ReconcileOutcome(?c, ?b, ?f) {
+    where c == b => {
+      emit FastForwardMerge{feature: f}
+    },
+    default => {
+      // Three-way reconciliation required:
+      let base_divergence := path(b)
+      let feature_divergence := path(f)
+      adopt ThreeWayMerge(c, b, f)
     }
   }
 
   plan ReconcilePlan for ThreeWayMerge(?anc, ?b, ?f) {
     where is_ancestor_of(anc, b) and is_ancestor_of(anc, f) => {
-      // Spawn clean worker from base image
-      let worker := spawn image(f, defaultGrant())!
+      // Spawn clean worker from base image — RESIDUAL (§5.1): `spawn image`
+      // has no checker/compiler lowering yet; `tell` payload channels are
+      // likewise literal-only today.
+      let worker := spawn image(f, spawn_grant)!
       tell worker MergeTarget(b)
     }
     default => {
-      eprint("Fatal: ancestor @" ++ str(anc) ++ " is not an ancestor of both branches")
+      emit MergeRefused{ancestor: anc}
       fail
     }
   }
@@ -1006,14 +1145,14 @@ P31–P35 are reserved for the VAgent Language Harmonization register:
 
 | ID      | Files Touched & Line Anchors                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Specification & Mechanism                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Cost & Mechanical Sympathy                                                                                                | Fallback if Refused                                                                            |
 | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------- |
-| **P26** | `apps/common/xanadu/vortex/vortex_stdlib.hpp`, `vortex_stdlib.cpp`, `apps/vagent/main.cpp:56–76, 337–426`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Expose `std:io:read_file`, `std:io:read_stdin`, `std:env:args`, `std:io:print`, and `std:io:eprint`. Add `setArgs` to `VortexStdLib`. Enforce scratch buffer allocation caps and `ActorError::ResourceLimit`. Prohibit disk writes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | $O(\text{filesize})$ scratch allocation; cycle fuel checked via `consumeWork`.                                            | Host CLI must pass all sources through `--send` percept strings.                               |
-| **P27** | `apps/common/xanadu/vortex/vortex_stdlib.cpp:4634–4760`, `vortex_stdlib.hpp:317–330, 505`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Add `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, and `promote` to `std:zigzag` returning typed `Result`. Make `boundStore_` mutable `Store*`. Fix `zzCloneToChain` 2-degree rank end append. Include `d.dims`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 0 bytes extra overhead; leverages existing `VortexCore::arena().makeCell` and `zigzag::promote`.                          | Manifold manipulation remains locked in C++ `lowerProgram`.                                    |
-| **P28** | `apps/common/xanadu/vagent/stdlib/compiler.vagent`, `apps/common/xanadu/vagent/stdlib/*.vagent`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Implement `behavior StagedCompiler` for single-turn intra-file compilation and `agent CompilerCoordinator` for module-level distributed mesh compilation exchanging `MicroversionId` strings.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | 0 C++ lines; 100% sovereign VAgent code. Zero cross-arena `Cell` leaks.                                                   | Compiler passes remain fragmented modules without an orchestrator.                             |
-| **P29** | `apps/vagent/main.cpp:275–296`, `apps/common/xanadu/vagent/adapter.cpp:144`, `adapter.hpp`, `executor.cpp`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Expose `spawn image(...)` performative in `VagentAdapter` dispatching through `MeshActorRuntime::spawn` with cached `ActorLineage{fold, store}` and cooperative P4 wake.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | 1 `ActorPid` allocation; capability authorization verified against caller grant. Rebuilt `Manifold` anchored in cache.    | Standalone execution must exit to host C++ `main.cpp` runner to spawn actors.                  |
-| **P30** | `apps/common/xanadu/vagent/token.hpp:15–53`, `token.cpp`, `lexer.cpp`, `stdlib/lexer.vagent`, `parser.cpp`, `stdlib/parser.vagent`, `ast.hpp`, `r1_ast.hpp/.cpp`, `stdlib/ast.vagent`, `checker.cpp`, `stdlib/checker.vagent`, `compiler.cpp`, `stdlib/emitter.vagent`                                                                                                                                                                                                                                                                                                                            | Implement `match ... with` and `let Pattern := Expr` syntax, grammar rules, R1 AST kinds, exhaustiveness checking, and lowering to deterministic `#Equal`/`#Branch` decision trees.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 0 runtime bytes; eliminates choice points and trail destruction. Prevents indexing bugs in tree rewrites.                 | Continue using nested `if/then/else` and positional numeric list indexing `node[0]`.           |
-| **P36** | `apps/common/xanadu/vagent/parser.cpp:560–615`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.cpp`, `resolve.cpp:763–782`, `checker.cpp:2747–2782`, `decls.cpp:1268–1301, 1979–2000`, `executor.cpp:3030–3090`, `meta.cpp:1270–1360`, `stdlib/checker.vagent`                                                                                                                                                                                                                                                                                                                                               | Implement multi-arm `where =>`, `case =>`, and `default =>` plan declarations. Compile to sequential `d.clause` ranks (`PlanName`, `PlanName$2`..`$M`) in `decls.cpp`. Implement intra-turn arm rollback with `m_arm` and BDI untried-arm reconsideration loop.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | 0 runtime bytes; lowers directly to native `d.clause` cells while eliminating ~70% of plan AST boilerplate.               | Developers must continue duplicating full `plan P for G` signatures for every guard.           |
-| **P37** | `apps/common/xanadu/vortex/vortex_core.hpp:45–65`, `vortex_core.cpp:52–72`, `vortex_stdlib.hpp:170–190`, `vortex_stdlib.cpp:2650–2695, 2785–2791`, `apps/common/xanadu/vagent/token.hpp`, `parser.cpp:880–915, 1080–1088`, `ast.hpp`, `checker.cpp:1380–1400, 2060–2085`                                                                                                                                                                                                                                                                                                                          | Add orthogonal dimensions `d.left` and `d.right` (`DimRef`), implement 2-degree BST in `VortexStdLib` with stable `mapRoot` container cell, rotation-invariant `+d.step` rank, fuel tracking (`consumeWork()`), reserved keyword `Map`, and subscripting.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | 2 dimension allocations (`d.left`, `d.right`); $O(\log N)$ traversal replaces $O(N)$ linear scans.                        | Continue using $O(N)$ association lists `[(K, V)]` or 25-line `if/else if` cascades.           |
-| **P38** | `apps/common/xanadu/vagent/token.hpp`, `token.cpp`, `lexer.cpp:267–339`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.hpp/.cpp`, `checker.cpp`, `vortex_stdlib.hpp/.cpp`, `store.hpp`, `enfilade/chronofilade.hpp`                                                                                                                                                                                                                                                                                                                                                                                         | Add `TokenKind::At`, `TokenKind::MicroVersionLiteral` (`@<id>`), `ExprKind::MicroVersionLiteral`, primitive type `MicroVersion`, `spawn image` overloading, and `std:hypertime` module hooking into `Chronofilade` ($O(\log N)$ LCA, depth, jump) and `Store`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 0 runtime bytes; wraps `MicroversionId` and `Chronofilade` directly. Eliminates stringly-typed hypertime errors.          | Versions remain plain unvalidated strings `Str` without static validation or LCA.              |
+| **P26** | `apps/common/xanadu/vortex/vortex_stdlib.hpp`, `vortex_stdlib.cpp`, `apps/vagent/main.cpp:56–76, 337–426`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Expose `std:io:read_file`, `std:io:read_stdin`, `std:env:args`, `std:io:print`, and `std:io:eprint`. Add `setArgs` to `VortexStdLib`. Enforce scratch buffer allocation caps and `ActorError::ResourceLimit`. Prohibit disk writes. **Status: runtime substrate landed** (`buildEnvModule`/`buildIoModule`, `vortex_stdlib.cpp:8062-8164`) — the VAgent source surface (import-gate entry, checker signatures, compiler `moduleCall` rows) is the §2.2 residual.                                                                                                                                                                                                                                                                                                                                                                                                                                                      | $O(\text{filesize})$ scratch allocation; cycle fuel checked via `consumeWork`.                                            | Host CLI must pass all sources through `--send` percept strings.                               |
+| **P27** | `apps/common/xanadu/vortex/vortex_stdlib.cpp:4634–4760`, `vortex_stdlib.hpp:317–330, 505`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Add `make_cell`, `text_of`, `set_text`, `set_value`, `resolve_dim`, and `promote` to `std:zigzag` returning typed `Result`. Make `boundStore_` mutable `Store*`. Fix `zzCloneToChain` 2-degree rank end append. Include `d.dims`. **Status: landed with API deltas** — all six plus `follow`/`set_link`/`int_of` exist (`vortex_stdlib.cpp:7039-8038`; `buildZigzagModule` now ~`:6564`); landed checker-visible signatures differ from the `Result`-typed spec — see §3.2's delta table.                                                                                                                                                                                                                                                                                                                                                                                                                             | 0 bytes extra overhead; leverages existing `VortexCore::arena().makeCell` and `zigzag::promote`.                          | Manifold manipulation remains locked in C++ `lowerProgram`.                                    |
+| **P28** | `apps/common/xanadu/vagent/stdlib/compiler.vagent`, `apps/common/xanadu/vagent/stdlib/*.vagent`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Implement `behavior StagedCompiler` for single-turn intra-file compilation and `agent CompilerCoordinator` for module-level distributed mesh compilation exchanging `MicroversionId` strings. **Status: scaffold landed** — both units exist (`stdlib/compiler.vagent`, `stdlib/coordinator.vagent`) as the only live/tested stdlib units; residuals are cross-module member-def dispatch (metacircular plan §5.2), literal-only event payloads, and the §2.2 `std:io` source surface.                                                                                                                                                                                                                                                                                                                                                                                                                                | 0 C++ lines; 100% sovereign VAgent code. Zero cross-arena `Cell` leaks.                                                   | Compiler passes remain fragmented modules without an orchestrator.                             |
+| **P29** | `apps/vagent/main.cpp:275–296`, `apps/common/xanadu/vagent/adapter.cpp:144`, `adapter.hpp`, `executor.cpp`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Expose `spawn image(...)` performative in `VagentAdapter` dispatching through `MeshActorRuntime::spawn` with cached `ActorLineage{fold, store}` and cooperative P4 wake. **Status: substrate landed, surface residual** — `ImageSpawner::spawnCell`/`spawnVersion` and the adapter `"image"` outbox arm (`adapter.cpp:813-837`) exist; no parser/checker/compiler path produces an image spawn (§5.1).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | 1 `ActorPid` allocation; capability authorization verified against caller grant. Rebuilt `Manifold` anchored in cache.    | Standalone execution must exit to host C++ `main.cpp` runner to spawn actors.                  |
+| **P30** | `apps/common/xanadu/vagent/token.hpp:15–53`, `token.cpp`, `lexer.cpp`, `stdlib/lexer.vagent`, `parser.cpp`, `stdlib/parser.vagent`, `ast.hpp`, `r1_ast.hpp/.cpp`, `stdlib/ast.vagent`, `checker.cpp`, `stdlib/checker.vagent`, `compiler.cpp`, `stdlib/emitter.vagent`                                                                                                                                                                                                                                                                                                                            | Implement `match ... with` and `let Pattern := Expr` syntax, grammar rules, R1 AST kinds, exhaustiveness checking, and lowering to deterministic `#Eq`/`#Branch`/`#Find` decision trees. **Status: landed** — `match … with` and pattern-led `let` parse (`parser.cpp:1474-1522, 1136-1157`), check (`checker.cpp` `checkPattern`) and lower (`compiler.cpp:3413`); arm separators are `;`/newline per §6.1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 0 runtime bytes; eliminates choice points and trail destruction. Prevents indexing bugs in tree rewrites.                 | Continue using nested `if/then/else` and positional numeric list indexing `node[0]`.           |
+| **P36** | `apps/common/xanadu/vagent/parser.cpp:560–615`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.cpp`, `resolve.cpp:763–782`, `checker.cpp:2747–2782`, `decls.cpp:1268–1301, 1979–2000`, `executor.cpp:3030–3090`, `meta.cpp:1270–1360`, `stdlib/checker.vagent`                                                                                                                                                                                                                                                                                                                                               | Implement multi-arm `where =>`, `case =>`, and `default =>` plan declarations. Compile to sequential `d.clause` ranks (`PlanName`, `PlanName$2`..`$M`) in `decls.cpp`. Implement intra-turn arm rollback with `m_arm` and BDI untried-arm reconsideration loop. **Status: landed** — `PlanArm`/`planArms` in `ast.hpp:203,254`, arm parsing `parser.cpp:782-828`, lowering `decls.cpp` `buildPlanArm`/`planArms`, tried-rank reconsideration `executor.cpp:~3344`, `selectClause` `meta.cpp:1283`.                                                                                                                                                                                                                                                                                                                                                                                                                    | 0 runtime bytes; lowers directly to native `d.clause` cells while eliminating ~70% of plan AST boilerplate.               | Developers must continue duplicating full `plan P for G` signatures for every guard.           |
+| **P37** | `apps/common/xanadu/vortex/vortex_core.hpp:45–65`, `vortex_core.cpp:52–72`, `vortex_stdlib.hpp:170–190`, `vortex_stdlib.cpp:2650–2695, 2785–2791`, `apps/common/xanadu/vagent/token.hpp`, `parser.cpp:880–915, 1080–1088`, `ast.hpp`, `checker.cpp:1380–1400, 2060–2085`                                                                                                                                                                                                                                                                                                                          | Add orthogonal dimensions `d.left` and `d.right` (`DimRef`), implement 2-degree BST in `VortexStdLib` with stable `mapRoot` container cell, rotation-invariant `+d.step` rank, fuel tracking (`consumeWork()`), reserved keyword `Map`, and subscripting. **Status: landed** — `d.left`/`d.right` dims, `buildMapModule` (`vortex_stdlib.cpp:8167+`), `Map{…}` literal (`parser.cpp:1524-1548`), `map.get/set/has/keys/len` + `Map<K,V>` admission (`checker.cpp:1567-1597`, `mapKeyType`); `import std:map` itself remains checker-refused (module-checking plan).                                                                                                                                                                                                                                                                                                                                                   | 2 dimension allocations (`d.left`, `d.right`); $O(\log N)$ traversal replaces $O(N)$ linear scans.                        | Continue using $O(N)$ association lists `[(K, V)]` or 25-line `if/else if` cascades.           |
+| **P38** | `apps/common/xanadu/vagent/token.hpp`, `token.cpp`, `lexer.cpp:267–339`, `ast.hpp`, `ast_clone.cpp`, `r1_ast.hpp/.cpp`, `checker.cpp`, `vortex_stdlib.hpp/.cpp`, `store.hpp`, `enfilade/chronofilade.hpp`                                                                                                                                                                                                                                                                                                                                                                                         | Add `TokenKind::At`, `TokenKind::MicroVersionLiteral` (`@<id>`), `ExprKind::MicroVersionLiteral`, primitive type `MicroVersion`, `spawn image` overloading, and `std:hypertime` module hooking into `Chronofilade` ($O(\log N)$ LCA, depth, jump) and `Store`. **Status: landed except `spawn image` overload** — `MicroVersion` scalar + `@` literals + all `std:hypertime` rows exist (`checker.cpp:807-810,1125-1165`; `compiler.cpp:363-389`; `parser.cpp:1439-1441`); the `spawn image` surface remains the P29 residual (§9.4).                                                                                                                                                                                                                                                                                                                                                                                 | 0 runtime bytes; wraps `MicroversionId` and `Chronofilade` directly. Eliminates stringly-typed hypertime errors.          | Versions remain plain unvalidated strings `Str` without static validation or LCA.              |
 | **P39** | `apps/common/xanadu/vagent/checker.cpp`, `compiler.cpp`, `marshal.hpp`, `decls.cpp`, `apps/common/xanadu/vortex/vortex_stdlib.cpp`, `vortex_stdlib.hpp`, `vortex_vm.cpp`, `mesh_value.cpp` (publish *and* `importValue`/`mergeValues` receive side), `p16.cpp`, `publication.cpp`, `lineage.cpp`, `relocation_marks.hpp`, `foreign_op_handle.hpp` (marks-bitmask `constexpr` home); `executor.cpp`/`fragment.cpp`/`meta.cpp`/`bootstrap.cpp` only if the eight hand-rolled mint sites consolidate; conditionally `ast.hpp`/`parser.cpp`/`resolve.cpp` if Cell-valued leaves need a new `ExprKind` | Full-range `Map<K,V>` values: `V` admits every `validateType` type plus inferred-only `Tuple`/`Bottom`, minus deferred agent-handle/`Result` categories; store/read contract — cell-backed `V` stores by root index (reference semantics; V11 exception-list amendment); value slot stores scalar `CellValue` or marked cell index per the emit channel (not the type name); deep-marks discipline — every payload write of cell-backed data carries the `+d.mesh.relocation` mark, with mark-clearing on scalar overwrite; nested structures self-heal via dimension-agnostic promote BFS + `markedRelocationSlots`; session-scope recursive per map instance; checkpoint publish gains the same harvest+restate (`publishValueImpl` harvest+restate *and* P16 inventory widened to the dims-agnostic scan) plus the `importValue`/`mergeValues` receive-side marked-referent discovery + Int64 payload translation. | 0 extra dims; marks are per-slot bits on existing payload cells; storability gated by value-expression lowering coverage. | `V` restricted to scalar `CellValue` + `Cell`; compound values require external serialization. |
 
 ______________________________________________________________________
@@ -1044,7 +1183,8 @@ ______________________________________________________________________
 - **Reason for Refusal**: `#Choice` captures an arena mark on `choiceStack_`. If `#Cut` is not
   executed, choice points leak across returns; subsequent `#Fail` backtracks into the match and
   calls `arena.release(mark)`, destroying all cells minted in the arm body and subsequent
-  computation. Deterministic decision trees using `#Equal` and `#Branch` guarantee trail safety.
+  computation. Deterministic decision trees using `#Eq`, `#Branch` and `#Find` guarantee trail
+  safety.
 
 ### 11.4 Refused: Sentinel Integer Values in Surface APIs
 

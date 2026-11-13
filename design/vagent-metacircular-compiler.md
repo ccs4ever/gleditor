@@ -46,19 +46,23 @@ installed — is this document's to decide.
 
 The pipeline today, with the stages a runtime compiler must reproduce or replace:
 
-| stage          | where                            | runtime-reachable? |
-| -------------- | -------------------------------- | ------------------ |
-| lex/parse      | `lexer.cpp`, `parser.cpp`        | no — C++ only      |
-| resolve/expand | `resolve.cpp`, `expand.cpp`      | no — C++ only      |
-| check          | `checker.cpp` (~2.8k lines)      | no — C++ only      |
-| scalar emit    | `compiler.cpp` `Emitter`         | no — C++ only      |
-| fragment emit  | `fragment.cpp` `compileFragment` | no — C++ only      |
-| decl lowering  | `decls.cpp` `lowerProgram`       | no — C++ only      |
-| **execution**  | `RunCall`/`RunResume` ops        | **yes (in-lang.)** |
-| (engine-level) | `meta.cpp` `runFragment`         | engine-only        |
+| stage          | where                            | runtime-reachable?        |
+| -------------- | -------------------------------- | ------------------------- |
+| lex/parse      | `lexer.cpp`, `parser.cpp`        | no — C++ only             |
+| resolve/expand | `resolve.cpp`, `expand.cpp`      | no — C++ only             |
+| check          | `checker.cpp` (~2.8k lines)      | no — C++ only             |
+| scalar emit    | `compiler.cpp` `Emitter`         | no — C++ only             |
+| fragment emit  | `fragment.cpp` `compileFragment` | host-verb (clause bodies) |
+| decl lowering  | `decls.cpp` `lowerProgram`       | no — C++ only             |
+| **execution**  | `RunCall`/`RunResume` ops        | **yes (in-lang.)**        |
+| (engine-level) | `meta.cpp` `runFragment`         | engine-only               |
 
-Neither `compileFragment` nor `compileStatement` is reachable from running code: no opcode, host
-verb, capacity, or reflection path reaches them.
+`compileStatement`/`lowerProgram` remain C++-only, and `compileFragment` reaches running code only
+through the host-verb channel — `compile_fragment` lowers to a `meta:*` host step that
+`VagentExecutor::runHostStep` dispatches (`executor.cpp`, `host_compile.cpp`), **in clause bodies
+only**: member `def`s get no `emitSpine` and silently stub (the D5 constraint, §3.2 here). The
+remaining engine-only surfaces are the C++ `MetaRuntime` API itself (`runFragment`, genesis passes)
+— no *program* path reaches those.
 
 What *is* reachable or reusable:
 
@@ -77,16 +81,21 @@ What *is* reachable or reusable:
   emitter's mint-order discipline plus that bootstrap, every byte of the emission contract is
   reachable (§3.2 here, Q7 — resolved to option (c)).
 - **`run(c, args)`** — the invocation half: `RunCall` binds name-keyed args on the cursor's
-  `+d.vars`, `RunResume` reads `produced`/`result` records (`vortex_vm.cpp:947-1152`). The contract
+  `+d.vars`, `RunResume` reads `produced`/`result` records (`vortex_vm.cpp:1013-1230`). The contract
   runtime-compiled output must satisfy.
 - **Engine-level, reusable** — `reify` (deep copier driven by the source head's `+d.recipe`,
-  `meta.cpp:1427+`), `validate` (§7.2's bounded per-op walk; the `kArity`/`kImpure` bind-set tables
+  `meta.cpp:1528+`), `validate` (§7.2's bounded per-op walk; the `kArity`/`kImpure` bind-set tables
   mint the emission contract *as data*, `meta.cpp:102-180`, content-driven, no registration needed —
   the natural oracle), `graft_*`/`learn_*`/`d.patch` (clause installation and durable identity,
-  `meta.cpp:1961+, 2184-2303`; genesis replay `genesis.cpp:247-344`). Checker signature rows exist
-  for all of `std:meta` (`checker.cpp:970-1020`), but **no emit arm and no `runHostStep` dispatch
-  reaches any of them** — the `Meta` capacity has no installed provider, so all are engine-only
-  today. That emit-arm gap is the smallest shippable increment and everything later depends on it.
+  `meta.cpp`; genesis replay `genesis.cpp`). Checker signature rows exist for all of `std:meta`, and
+  the emit-arm gap this section originally flagged has since **largely closed**: `emitSpine` mints
+  the segment spine for clause bodies (`decls.cpp`), `isHostVerb`/`isMetaCall` recognize the verbs,
+  and `VagentExecutor::runHostStep` dispatches every `meta:*` verb — including `register`,
+  `register_all`, `compile_fragment`, `join_batch`, `build_fragment`, and the `boot_*` pair — with
+  `drainPendingRegisters()` running post-commit. The scope limit that remains is the member-`def`
+  silent stub (§3.2 here, D5): host verbs work only in clause bodies (`on`-handlers, lifecycle
+  members), so "reachable in-language" means *reachable from clause bodies* — member `def`s still
+  get no spine. Genuinely engine-only today: `runFragment`'s C++ API and the genesis passes.
 - **Hand-assembly precedent** — `vortex_stdlib.cpp`'s ~190 `mintOpcode` sites: every `std:*` routine
   is already "compiled" by cell construction in C++. U-M1 generalizes that to a language-driven
   assembler.
@@ -181,47 +190,62 @@ tool the compiler runs routinely should have it documented.
 
 Cell content and VM registration are different things:
 
-- `VortexVM::getOpcodeKind` (`vortex_vm.cpp:190-202`) checks `opcodeMap_` first, then falls back to
-  int64 content decode **bounded at `OpcodeKind::FieldSet`**. Runtime-minted ops execute
-  unregistered only for kinds ≤ `FieldSet`; `RunCall`/`RunResume` (the newest ordinals) never
-  content-decode.
+- `VortexVM::getOpcodeKind` (`vortex_vm.cpp:177-187`) checks `opcodeMap_` first, then falls back to
+  int64 content decode **bounded at `OpcodeKind::FieldSet`** (`isContentDecodableOpcode`,
+  `vortex_vm.hpp:149-153`). Runtime-minted ops execute unregistered only for kinds ≤ `FieldSet`;
+  `RunCall`/`RunResume` — and the eleven `Scan*` kinds appended after them — never content-decode.
 - `RunCall`'s head resolution requires `opcodeMap_.find` on the `+d.entry` chain — **map membership,
-  not content** (`vortex_vm.cpp:984,988`). So `run(box)` inside program code can never invoke a
-  runtime-minted fragment, even one whose ops are all ≤ `FieldSet`.
+  not content**. So `run(box)` inside program code can never invoke a runtime-minted fragment, even
+  one whose ops are all ≤ `FieldSet`.
 - `MetaRuntime::isOpCell` is content-based against `linkedCeiling`, minted as
-  `OpcodeKind::RunResume` — the enum's last ordinal (`meta.cpp:93-94,313-321`). So `runFragment`
-  *recognizes* a runtime-minted graph across the whole enum and executes it — provided the body's
-  nested ops stay ≤ `FieldSet`.
+  `OpcodeKind::RunResume` (`meta.cpp:98-99`; `isOpCell` at `meta.cpp:333-341`). **`RunResume` is not
+  the enum's last ordinal** — the scan extension appended `ScanPush`…`ScanSubject` after it, and
+  `kLastOpcodeKind = OpcodeKind::ScanSubject` (`vortex_vm.hpp:146`). So `runFragment` *recognizes* a
+  runtime-minted graph only up to `RunResume` and executes it — provided the body's nested ops stay
+  ≤ `FieldSet`. **Known substrate gap:** because `linkedCeiling` still mints `RunResume`, every
+  `Scan*`-kind cell fails `isOpCell`'s `0 <= ordinal <= ceiling` test — `validate` refuses graphs
+  containing them (the root check at `meta.cpp:533-535` and the ordinal ceiling check inside the
+  walk), and `collectCoveredOps`/`registerCode` never enqueue them (`meta.cpp:3112-3138`), so their
+  opcodes never reach `opcodeMap_` and `VortexVM::step` decodes them as `Nop` — the
+  silent-wrong-answer position of the degradation lattice below, not a fault. The D1 ambient scan
+  idiom *requires* these ops — `src ? (tab(many(SET)) | "")` lowers to
+  `ScanPush`/`ScanTab`/`ScanPop` cells — so raising `linkedCeiling` to `kLastOpcodeKind` and adding
+  `Scan*` rows to the `kArity`/`kImpure` tables and the `validate` switch is a **required work
+  item** before any scan-bearing fragment can register (tracked with the impl doc's Stage-0/P9
+  rewrite; the `stdlib/*.vagent` scan-fragment idiom it must emit is owned by
+  `vagent-stdlib-refactoring-plan.md`).
 - Registration is effectively C++-only (`registerProgramImage` → `registerProgramOps`, genesis-(b)
   re-registration over the image `ops` enumeration). The one runtime exception *was* a defect:
   `runFragment`'s landing pad registered a `Halt` under whatever mark state capcalls run in — fixed
-  by minting it unregistered (`meta.cpp:757`), since `Halt` ≤ `FieldSet` decodes identically by
+  by minting it unregistered (`meta.cpp:857-865`), since `Halt` ≤ `FieldSet` decodes identically by
   content. The `register` verb below must be the **only** post-genesis map-writing surface for
   *program-produced* cells — deliberate pre-mark host mints (the executor's `fail_step`,
-  `executor.cpp:252`; mesh artifact `setOpcodeKind`, `mesh_evaluator.cpp:667`) are the carved-out
+  `executor.cpp:260`; mesh artifact `setOpcodeKind`, `mesh_evaluator.cpp:688`) are the carved-out
   exceptions.
 - Unregistered mints get no P15 write-protection and no post-fold re-registration — and an
   unregistered `>FieldSet` op doesn't refuse, it decodes as `Nop` and the cursor advances `+d.spin`
-  (`vortex_vm.cpp:1659-1660`): **silent wrong answers, not faults**. The degradation is
+  (`vortex_vm.cpp:2265`): **silent wrong answers, not faults**. The degradation is
   position-dependent: Nop in the spine, `invalidChoice` fault in a `Choice` alt, vacuous `true` in a
   contract clause (`evaluateCondition`), silent no-op in `runPipeline` — so pre-registration
   execution has no single honest contract; `register`-then-`validate`-then-run is the ordering
   discipline. That hole is live today — reified copies mint their op twins with
-  `makeCell`+`writeValue`, never `setOpcodeKind` (`meta.cpp:1470-1537`), so a `learn_*` of a
+  `makeCell`+`writeValue`, never `setOpcodeKind` (`meta.cpp:1528-1730`), so a `learn_*` of a
   `run`-containing fragment installs a copy whose `RunCall` Nops.
-- `opcodeMap_` is per-`WorkerContext` (`vortex_vm.hpp:269`) — a session insert dies at genesis fold
+- `opcodeMap_` is per-`WorkerContext` (`vortex_vm.hpp:324`) — a session insert dies at genesis fold
   and never reaches `or_parallel` workers. Durable registration therefore can't be a map insert
   alone (see D3).
 
 **Doc/code drift to correct as part of this work**: `vagent-metaprogramming.md:543-546` claims the
 fallback "is how deserialized and runtime-minted op cells execute without registration" — true for
-the `MetaRuntime` walk (ceiling `RunResume`) but not at `VortexVM::step` (ceiling `FieldSet`, plus
-the `RunCall` map-membership requirement). The spec also cites a stale fallback location
-(`vortex_vm.cpp:107-112`, now `:190-202`) and a stale ceiling (`[0, Linked]`, now `FieldSet`) — and
-`meta.cpp:557`'s refusal text still reads `"op int64 outside [0, Linked]"` though the ceiling has
-been `RunResume` since `linkedCeiling` was raised. Sibling spec cites
-(`vagent-metaprogramming.md:535,537-538,540,551,555,557`) and the `#BIND` comment at `meta.cpp:765`
-(`vortex_vm.cpp:896-943`, now `:1337-1362`) are stale in the same sweep.
+the `MetaRuntime` walk (ceiling `RunResume` — and note `RunResume` is *not* the enum's last ordinal;
+`ScanSubject` is, per the gap above) but not at `VortexVM::step` (ceiling `FieldSet`, plus the
+`RunCall` map-membership requirement). The spec also cites a stale fallback location
+(`vortex_vm.cpp:107-112`, now `:177-187`) and a stale ceiling (`[0, Linked]`, now `FieldSet`) — and
+`meta.cpp`'s refusal text has since been parameterized to `"validate: op int64 outside [0, {}]"`
+(`meta.cpp:595`), though the minted ceiling itself is still `RunResume`. Sibling spec cites
+(`vagent-metaprogramming.md:535,537-538,540,551,555,557`), the `#BIND` comment pairing
+(`meta.cpp:~870`, `vortex_vm.cpp:1812`), and the `meta.cpp:757` landing-pad cite (now `:857-865`)
+are stale in the same sweep — cites drifted again since; re-verify each at implementation time.
 
 ## 3 The three separable blockers
 
@@ -251,17 +275,30 @@ R3 as the host ceremony (stage 3) — the full staging is D1.
 
 ### 3.2 Emission and installation surface
 
-Even with a frontend, output today has nowhere to go:
+Even with a frontend, output needs somewhere to go. The surface has moved since this section was
+drafted — the emit-arm gap is closed **for clause bodies**: `emitSpine` mints the segment spine,
+`isHostVerb`/`isMetaCall` recognize the `std:meta` verbs, and `VagentExecutor::runHostStep`
+dispatches every `meta:*` verb (`executor.cpp`), with `drainPendingRegisters()` at post-commit. What
+remains true:
 
 - Op minting via `cells"…"` works but is capped at `FieldSet` decode, and `run()` callsites
-  additionally need `opcodeMap_` membership on `+d.entry`.
-- `reify`/`graft_*`/`learn_*`/`validate` are checker-accepted but have no emit arm — no in-language
-  way to install a head into an agent, a clause onto a spine, a patch into the durable EDL, or to
-  *verify* output from the language.
-- `learnGate` verifies declared closedness (`verifyClosed` walks `+d.refs`/`+d.recipe` records,
-  `meta.cpp:2700-2823`) but **never runs `validate`** — a malformed minted graph with clean records
-  passes `learn_*` and replays every genesis (`meta.cpp:1887-1900`). Install of runtime-produced
-  input needs the `validate` walk as a hard gate.
+  additionally need `opcodeMap_` membership on `+d.entry` — the `register` verb below is the
+  graduation path (and, per the `Scan*` ceiling gap in §2 here, it cannot yet carry scan-op cells).
+- `reify`/`graft_*`/`learn_*`/`validate`/`register`/`compile_fragment` are reachable in-language —
+  **in clause bodies only**. The member-`def` constraint (D5, landed shape): `emitSpine` runs only
+  on clause-shaped bodies (`on`-handlers via `lowerClauseBody`, lifecycle members); member
+  `def`s/`answer`s lower through `emitDeclHead` alone (`decls.cpp`), so host verbs inside a member
+  `def` hit the scalar emitter, are refused, and silently become `()`/`true` stub heads — suppressed
+  from the `image.stubbed` audit because `bodyHasHostVerb` marks them stub-by-design. The shipped
+  `stdlib/fragment.vagent` `build_and_register` already exhibits this: its
+  `build_fragment`/`validate`/`register` calls inside a member `def` are silent stubs today. Every
+  install-path prescription below — and every in-language compiler stage D1 sequences — must either
+  fix member-def spines first, prescribe `on`-handler/clause-body call sites, or gate on that
+  residual; `design/vagent-stdlib-refactoring-plan.md` WS4b tracks the same prerequisite.
+- `learnGate` verifies declared closedness (`verifyClosed` walks `+d.refs`/`+d.recipe` records) but
+  **never runs `validate`** — a malformed minted graph with clean records passes `learn_*` and
+  replays every genesis. Install of runtime-produced input needs the `validate` walk as a hard gate
+  (`registerCode` already runs `validate`+`verifyClosed`; the `learnGate` arm is the pending half).
 - Output has no `pure`/`closed` provenance: the descriptor records are data- mintable, so
   self-certification vs engine re-verification (`verifyClosed`, `learnable`,
   `meta.cpp:2177-2186, 2700+`) is an open policy question.
@@ -319,7 +356,10 @@ Options for the registration gap:
   verb's return and `Code<()>` is the only invariant param v1's install surface declares (`bodyCode`
   at `checker.cpp:1002,1006,1011`; `test`/`guard`, `graft_where`, `graft_method`/`learn_method` are
   all bare-`Code` wildcards). Same bound-read rule as `register` — `graft_body(c, as_body(h))`
-  type-refuses on the `Opt` operand; bind first.
+  type-refuses on the `Opt` operand, and binding alone does not fix it: `as_body` returns
+  `Opt<Code<()>>`, so the working idiom unwraps — `let b := as_body(h)!` (or a `match`/`!= none`
+  narrow) precedes `graft_body(c, b)`. A `?`-unwrap inside an `if` test is *not* the narrowing idiom
+  — on `none` it emits `#Fail` and fails the enclosing clause rather than branching.
 
   Contract: (i) `!isOpCell(head)` — an int64-content head is misclassified as an op cell
   (`graphRoot` returns the head itself as its own root, so the `+d.entry` chain is never walked;
@@ -452,17 +492,17 @@ the reviewers surfaced:
   worth the one sentence it gets here.
 
 **Fuel and bounds.** Every verb-side walk bills `consumeWork` per visited cell (the `RunCall`
-arg-loop precedent): today `meta.cpp` has *zero* `consumeWork` calls — `validate`,
-`verifyClosed`/`programCells` (an O(program-vocabulary) BFS per gate), `reify`'s replay are
-unbilled, and `traversalBound` is the whole arena, a refuse-runaway bound not a budget. Pins:
-`consumeWork` per visited cell in the enumeration/`validate`/ `verifyClosed`/`reify` walks; a
-per-call enumeration cap (`vagent.max_register_ops`); a pending-registration queue cap
-(`vagent.max_pending_registers`) with drain work charged to the next turn's grant (post-commit is
-consumeWork-free, `executor.cpp:3031-3032`); `vagent.max_registered_heads` bounding the O(K)
-dup-label/carrier scans; fused enumeration+`validate` in **one** traversal with an in-memory
-seen-set (not `validate`'s per-op tag mints — the walk doesn't mutate the graph); `programCells`
-cached per incarnation (bind-set-stable). Genesis fold and spark binds are never fuel-billed — they
-are spawn/resume/spark latency, stated honestly.
+arg-loop precedent). Billing has since landed — `meta.cpp` now calls `consumeWork()` in `validate`,
+`reify`, `programCells`, and the register paths — and `traversalBound` remains the whole arena, a
+refuse-runaway bound not a budget. Pins: `consumeWork` per visited cell in the
+enumeration/`validate`/ `verifyClosed`/`reify` walks (verify coverage per walk — `verifyClosed`'s
+BFS is the one to re-check); a per-call enumeration cap (`vagent.max_register_ops`); a
+pending-registration queue cap (`vagent.max_pending_registers`) with drain work charged to the next
+turn's grant (post-commit is consumeWork-free, `executor.cpp`); `vagent.max_registered_heads`
+bounding the O(K) dup-label/carrier scans; fused enumeration+`validate` in **one** traversal with an
+in-memory seen-set (not `validate`'s per-op tag mints — the walk doesn't mutate the graph);
+`programCells` cached per incarnation (bind-set-stable). Genesis fold and spark binds are never
+fuel-billed — they are spawn/resume/spark latency, stated honestly.
 
 **The bootstrap pair's surface and cost.** `writer(target, intSource)` and
 `linker(from, dim, dir, to)` are image-side-minted at genesis carrying full head+descriptor
@@ -518,29 +558,40 @@ records equal modulo the serial suffixes minted labels embed (`reify:<src>:<n>`,
 `validate` checks shape only, so the corpus comparator is its own small walk. Staging (earlier
 stages are independently shippable and unconditionally useful): (1) emit arms + `runHostStep`
 dispatch for the `std:meta` surface — `graft_*`/`learn_*`/`validate`/`reify` become reachable
-in-language, an owed surface independent of this design; (2) the atomic `register` verb of §3.2 here
-with its durable carrier, pending-drain machinery, and `registration`/`dim_named`/`as_body` verbs;
-(3) host-service compile — the C++ frontend driven through a *host-side* ceremony (the VProlog
-`assert`/`consult` precedent: source compiles at the boundary, the program never evals — resolving
-§5's refusal), whose interface is pinned identical to the in-language pipeline's (source cells →
-head + descriptor + recipe) so the C++ service is a drop-in, not a substrate; (4) the bootstrap
-`writer`/`linker` fragment pair plus a builder surface — the pair is image-side-minted at genesis
-(both ops ≤ `FieldSet`, so they run unregistered via `runFragment` or content-decode), carries full
-head+descriptor apparatus for `runFragment`'s contract, labels reserved against `code_named` vending
-(surface spec in §3.2 here); it lands before the builder because descriptor minting needs int64
-writes (`arity`/serial fields — `typeName` records are text cells), not only stage 5's op ordinals —
-the builder then does head/descriptor minting from structured input, shared with U-M9 `specialize`
-and U-M2's receive side; (5) emitter-in-language; (6) checker-in-language; (7) lexer/parser last.
-The R1 cells-AST is stage 5's input; R2 is stage 4's builder.
+in-language, an owed surface independent of this design — **landed** for clause bodies (the
+member-`def` spine residual of §3.2 here is the remaining gap); (2) the atomic `register` verb of
+§3.2 here with its durable carrier, pending-drain machinery, and
+`registration`/`dim_named`/`as_body` verbs; (3) host-service compile — the C++ frontend driven
+through a *host-side* ceremony (the VProlog `assert`/`consult` precedent: source compiles at the
+boundary, the program never evals — resolving §5's refusal), whose interface is pinned identical to
+the in-language pipeline's (source cells → head + descriptor + recipe) so the C++ service is a
+drop-in, not a substrate; (4) the bootstrap `writer`/`linker` fragment pair plus a builder surface —
+the pair is image-side-minted at genesis (both ops ≤ `FieldSet`, so they run unregistered via
+`runFragment` or content-decode), carries full head+descriptor apparatus for `runFragment`'s
+contract, labels reserved against `code_named` vending (surface spec in §3.2 here); it lands before
+the builder because descriptor minting needs int64 writes (`arity`/serial fields — `typeName`
+records are text cells), not only stage 5's op ordinals — the builder then does head/descriptor
+minting from structured input, shared with U-M9 `specialize` and U-M2's receive side; (5)
+emitter-in-language; (6) checker-in-language; (7) lexer/parser last. The R1 cells-AST is stage 5's
+input; R2 is stage 4's builder.
 
-**Proposal register** — existing-code changes this design requires:
+**Proposal register** — existing-code changes this design requires. *Status note:* written against
+baseline `9d91bfdc`; much has since landed — P2's first-match `RunResume`, P3's `consumeWork`
+billing, P4's `register`/`register_all`/carrier/drain machinery, P5's `+d.lineage`, P6's genesis
+carrier sweep, and P7's `bootstrap.cpp`/`r1_ast.cpp`/`host_compile.cpp` TUs all exist in-tree, and
+P1's two-hop/`Linked`-arity/seen-set repairs are largely in `validate`. Still genuinely pending:
+P1's `Scan*`-kind coverage (below), P8's `learnGate` `validate` arm, the member-`def` spine
+residual, and stages 5–7. Line cites drifted again — re-verify at implementation time.
 
 - **P1 — `validate` repaired to the emission convention** (`meta.cpp`): kind-gated two-hop operand
   resolution (op-ref slots per kind, referent `isOpCell` check), `RunCall`/`RunResume` fail-target
   coverage, bound-output `New` admitted under `runReachable`, filtered-`Linked` 6-in arity in
-  `kArity` (`meta.cpp:121`), and an in-memory seen-set instead of per-op tag mints. Cannot live in
-  the caller — `graft_*` and `register` both gate on it. Fallback: none; the oracle is wrong without
-  it (empirically pinned by `ValidateReadsEmissionShapeControlTargets`).
+  `kArity`, and an in-memory seen-set instead of per-op tag mints — *largely landed*. **Still
+  required:** the `Scan*`-kind coverage of §2's gap — raise `binds.validate.linkedCeiling` (minted
+  at `RunResume`, `meta.cpp:98-99`) to `kLastOpcodeKind`, add `Scan*` rows to `kArity`/`kImpure`,
+  and give the `validate` walk `Scan*` arms, before any scan-bearing fragment can `register`. Cannot
+  live in the caller — `graft_*` and `register` both gate on it. Fallback: none; the oracle is wrong
+  without it (empirically pinned by `ValidateReadsEmissionShapeControlTargets`).
 - **P2 — `descriptorField`-vs-`RunResume` ordering contract** (`vortex_vm.cpp` or `checker.cpp`):
   reserve the five channel keys as param names (`reservedName`) or make `RunResume` first-match.
   Cheap either way; the divergence is a latent silent-produced defect.
@@ -581,30 +632,32 @@ untrailed-state rule covers `opcodeMap_`, `cursorPC_`, `memoizedOps_` — the la
 the one pre-existing violation, now unregistered). Unregistered mints stay legal as data (≤
 `FieldSet` content decode) — same distinction as lowering-time code — but executing them
 pre-registration inherits the position-dependent degradation lattice of §2 here, so `register`
-precedes any in-language invocation. Naming: "kind-registration" (`opcodeMap_`) vs
+precedes any in-language invocation — and "in-language invocation" means *from a clause body*: the
+host-step verbs that carry `register`/`run` dispatch only where `emitSpine` ran, so member `def`s
+silently stub until that residual lands (§3.2 here). Naming: "kind-registration" (`opcodeMap_`) vs
 "code-registration" (`d.code` rank); both are needed for the `run()` milestone (D1). One instance
 subtlety: kind-registration is *per cell, not per fragment* — `learnCopies` installs a reified twin
-re-minted at every genesis replay (`meta.cpp:2188-2204`), so the (b½) carrier must record *installed
-head instances* (or replay must re-invoke `register` per copy); registering the source head does not
-cover the installed twin's op cells.
+re-minted at every genesis replay, so the (b½) carrier must record *installed head instances* (or
+replay must re-invoke `register` per copy); registering the source head does not cover the installed
+twin's op cells.
 
 **D4 — Provenance.** No self-certification: a runtime-produced head's descriptor `pure`/`closed`
 records are *claims*. Graft is already honest — `graftable` runs
 `validate(runReachable, expectPure)` over the actual ops, so a lying `pure` flag fails
-(`meta.cpp:1874-1881, 570-571`). The gap is `learn_*`: `learnGate` runs `headShape` + `verifyClosed`
-(declared refs/recipe only) and never `validate` (`meta.cpp:1887-1900`) — so install of
-runtime-produced input must add the `validate` walk as a hard gate (inside `register` per D3, and a
-`learnGate` arm for non-`register`-mediated input); and since the installed artifact is a re-minted
-twin, the gate isn't only `validate` — the install path must also route the copy through `register`
-per D3's instance rule. `run()` doesn't consult the records — consistent with today's descriptor
-semantics. Provenance rides links, not name-strings: `reify` mints fully independent twins and the
-one back-pointing edge (`newHead +d.entry → head`) is overwritten by recipe replay —
-`reify:<src>:<serial>` is provenance by *name*, so nothing lets a walker ask a source head what
-twins exist. A `+d.lineage`/`d.reified-from` edge at reify (`twin → source`, `d.lineage` filed on
-`d.dims` per R12; `-d.lineage` enumerates *all-time* twins — dead copies keep edges until
-reclamation, so aliveness is the reader's filter) is P5 in the register. Twins re-mint their own
-`+d.recipe` per copy — required, since recipes encode position-keyed tuples that the twin's
-positions remap.
+(`meta.cpp:1984-1995`). The gap is `learn_*`: `learnGate` runs `headShape` + `verifyClosed`
+(declared refs/recipe only) and never `validate` (`meta.cpp:1998-2011` — the "No validate arm"
+comment is still there) — so install of runtime-produced input must add the `validate` walk as a
+hard gate (inside `register` per D3, and a `learnGate` arm for non-`register`-mediated input); and
+since the installed artifact is a re-minted twin, the gate isn't only `validate` — the install path
+must also route the copy through `register` per D3's instance rule. `run()` doesn't consult the
+records — consistent with today's descriptor semantics. Provenance rides links, not name-strings:
+`reify` mints fully independent twins and the one back-pointing edge (`newHead +d.entry → head`) is
+overwritten by recipe replay — `reify:<src>:<serial>` is provenance by *name*, so nothing lets a
+walker ask a source head what twins exist. A `+d.lineage`/`d.reified-from` edge at reify
+(`twin → source`, `d.lineage` filed on `d.dims` per R12; `-d.lineage` enumerates *all-time* twins —
+dead copies keep edges until reclamation, so aliveness is the reader's filter) is P5 in the
+register. Twins re-mint their own `+d.recipe` per copy — required, since recipes encode
+position-keyed tuples that the twin's positions remap.
 
 **D5 — Output scope.** v1 emits fragment objects (head + descriptor + body + recipe) of scalar
 bodies only — the existing `Emitter` subset minus `Code`, `static`, member `def`, and `run`.
@@ -669,8 +722,11 @@ under live marks) — they remain listed for the record.
   (least machinery — signature match + `validate` + consumption), `learn_*` (adds recipe →
   `verifyClosed` → `d.code` → `mintPatch` → genesis replay), or a `spawn`-able carrier (needs P16
   mobility)? Review consensus: `graft_*` first, `learn_*` second, spawn last — with the `as_body`
-  hop for the body-position verbs: `graft_body` takes `Code<()>`, so `let b := as_body(h)` precedes
-  `graft_body(c, b)`; `graft_where`/`graft_method` take the `Code<Cell>` handle directly.
+  hop for the body-position verbs: `graft_body` takes `Code<()>`, and since `as_body` returns
+  `Opt<Code<()>>` the caller unwraps — `let b := as_body(h)!` (or `match`) precedes
+  `graft_body(c, b)`; `graft_where`/`graft_method` take the `Code<Cell>` handle directly. The same
+  member-`def` caveat as §3.2 applies: these calls only dispatch from clause bodies until member-def
+  spines land.
 - **Q4 — Nested `run` in output — resolved.** Registration is per-op over the full op-reachable set
   (spin chain, wing-operand-reachable ops, `+d.entry` termini); "the head's own registration" is a
   category error — heads are never in `opcodeMap_`. A body `RunCall` needs its own membership plus
@@ -706,9 +762,10 @@ xanadoc-transclusion of fragments become a consequence, not an accident. U-M9 (`
 the same builder surface D1 stages fourth. U-M5 is informed (AST-as-cells as intermediate only — the
 view it wants is a byproduct). U-M6/U-M3/U-M4 remain unaddressed — orthogonal, not enabled. The
 staging order in §4 D1 here deliberately lands the `std:meta` emit-arm surface first: it is the
-missing dispatch for `reify`, `validate`, `graft_*`, and `learn_*` — machinery already implemented
-engine-side and accepted by the checker but unreachable from the language. One substrate note the
-doc owes: `std:meta`'s body today is C++ `MetaRuntime` methods, not the Vortex-routine prelude M7
-promised — the same "language is its own substrate" rule this design invokes for the frontend
-eventually applies to the verbs it installs through (`validate` — a `Linked`-walk + arity predicates
-— and `reify` are the natural first re-expressions once the string surface exists).
+dispatch for `reify`, `validate`, `graft_*`, and `learn_*` — machinery implemented engine-side,
+accepted by the checker, and now reachable from the language **in clause bodies** (the member-`def`
+spine residual of §3.2 here is the remaining gap). One substrate note the doc owes: `std:meta`'s
+body today is C++ `MetaRuntime` methods, not the Vortex-routine prelude M7 promised — the same
+"language is its own substrate" rule this design invokes for the frontend eventually applies to the
+verbs it installs through (`validate` — a `Linked`-walk + arity predicates — and `reify` are the
+natural first re-expressions once the string surface exists).

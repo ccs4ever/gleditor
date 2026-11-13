@@ -162,7 +162,9 @@ identity through each supported frontend; ambiguous or duplicate imports fail ex
 
 **Retain §6.6's restricted suspension positions.** Improve diagnostics with the permitted rewrite:
 extract an effect or ask into its own plan statement, then use the resulting local. For
-`for believes`, collect a snapshot into a list or adopt one goal per item before waiting.
+`for believes`, collect a snapshot into a list or adopt one goal per item before waiting — moot
+while `for believes` stays phantom (checker-admitted, compiler-refused); the live cases are
+`for`-in/`while` bodies, which do suspend.
 
 A later extension should reify explicit continuation data, not persist VM choice points or marks. It
 must define saved generator alternatives, bindings, logical-update snapshots, cancellation and
@@ -293,12 +295,16 @@ A future pure, fuel-bounded selector can rank applicable untried plan names. Eva
 normally and retain its captured bindings; accept only a permutation of that eligible set. The
 selector cannot make a tried or inapplicable plan eligible, modify state, or start effects.
 
-On fault or invalid output, use declaration order and report a bounded condition fault. Stable names
-and deterministic tie handling preserve checkpoint behavior. Event or intention scheduling hooks
-would additionally have to prove fairness; defer them.
+On fault or invalid output, fall back to the §6.3-amended selection order — weight-descending with
+rank-position tie-break, the order fixed selection already uses (`MetaRuntime::selectClause`) — and
+report a bounded condition fault. A declaration-order fallback would bypass the owner-ratified
+weight-order semantics. Stable names and deterministic tie handling preserve checkpoint behavior.
+Event or intention scheduling hooks would additionally have to prove fairness; defer them.
 
-Update §6.3, §6.5 and §17 only when this extension is adopted. **Gate:** faulty or adversarial
-selectors fall back deterministically, cannot repeat tried plans, and preserve §6.4 isolation.
+Update §6.3, §6.5 and §17 only when this extension is adopted — noting the §6.3 weight-order
+amendment is already owner-ratified and implemented but not yet written into the spec text.
+**Gate:** faulty or adversarial selectors fall back deterministically, cannot repeat tried plans,
+and preserve §6.4 isolation.
 
 ## U-A13. Protocol declarations
 
@@ -440,7 +446,7 @@ specification themselves.
 | 9   | V9, §§16, 18: StoreWriter is unimplemented; R8 interpretation is pending.                                                                | Standalone API, authority, provenance, commit/retry/revocation contract; §§7, 8, 11 and convergence R8. |
 | 10  | §§11.1, 18: specify deterministic harness and separate integration coverage.                                                             | Implement adapter/runtime test seams; add DSL only if useful.                                           |
 | 11  | §18: remove adapter-only priority premise; §§4.2, 11.1: require baseline P4 arbitration; preserve §§6.5, 13 defaults.                    | Only urgency/priority is deferred; it separately changes §§6.5, 10, 11.                                 |
-| 12  | §§6.3, 6.5, 17, 18: retain all fixed selectors.                                                                                          | Pure bounded plan-ranking API and fallback semantics; §§8, 9, 11.1.                                     |
+| 12  | §§6.3, 6.5, 17, 18: retain all fixed selectors.                                                                                          | Pure bounded plan-ranking API and §6.3-amended weight-order fallback semantics; §§8, 9, 11.1.           |
 | 13  | §§12, 17, 18: propose worked same-owner library; dedicated syntax deferred.                                                              | Full source and Correlation contract, harness traces; grammar only after demonstrated need.             |
 | 14  | §§4.4, 15, 18: retain private-program baseline.                                                                                          | ABI/base ownership/registration design, measurements and any core proposal; §§1, 11.                    |
 

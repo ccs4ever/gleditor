@@ -8,17 +8,17 @@ features or prerequisites for declaring the initial release complete.
 
 ## Iteration sequence
 
-| Iteration                           | Deliverable                                                                                                                                                 | Required evidence                                                                                                                                        | State                                                                                 |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| 1. Source frontend                  | Owned tokens, complete surface parser, static checker, `vagent check`, source diagnostics, sample corpus.                                                   | Positive and negative lexer/parser/checker tests; all 23 isolated specification units checked; CLI exit codes and stdin/file diagnostics.                | 108 tests pass; module and template checks remain open.                               |
-| 2. Runtime prerequisites            | Approved P1, P12, P13; Vlog clause database and registered scanning functions required by vagent.                                                           | Dynamic cut barriers, caller-preserving cuts, nested mark undo, trail/Dewey lifecycle and scanning/logic regressions.                                    | P1/P12/P13 verified; numeric regressions pass. Other prerequisites open.              |
-| 3. Compilation and artifacts        | Typed lowering to Vortex, activation frames and spills, bounded statements, modules, verified artifact loading, linked `std:agent` prelude.                 | Compile/load round trips, malformed artifact refusal, recursion, search/undo, contracts and opcode allowlist tests; no AST interpreter replacing Vortex. | Scalar kernel: 39 VM tests pass; remaining compilation open.                          |
-| 4. Actor turns                      | One arena/cursor per actor, genesis/dimensions, initialize-once, budgets, recovery, staged outbox, deterministic harness.                                   | Whole-turn and per-statement rollback tests; no external effect before successful commit; same-frame restoration and fuel/cycle/settle failures.         | Open.                                                                                 |
-| 5. Beliefs and BDI                  | Typed keyed/source-aware facts, queries/logical update view, goal kinds, plans, subgoals, conditions, waits and captured bindings.                          | Complete adoption/selection/reconsideration/maintain/back-off/failure and await race coverage through turns.                                             | Open.                                                                                 |
-| 6. Effects and composition          | Capacities/skills/behaviors, native asynchronous effects, deadlines/cancel/preemption, scheduling, questions and typed performatives.                       | Multi-turn effects and late completion, swaps, handler merge/consume, question typing/fallback and scope/sender tests.                                   | Open.                                                                                 |
-| 7. Long-lived mesh                  | Approved P2–P8 and P14, single-owner spaces/holons, issuer budgets, renewal/stopping, fair finite-service P4 arbitration, identities/checkpoints/migration. | Queue/retry/floor/lease/slot regressions, bounded service under load, checkpoint/resume and migration including pending-state restrictions.              | Open.                                                                                 |
-| 8. Product integration              | `run`, `check`, REPL, launcher, settings/schema/notes P9, logging P10, build/tests/fuzz P11.                                                                | Real command-line/REPL journeys, failure exit codes, settings and binding diagnostics, fuzz inputs and normal Makefile targets.                          | `check` and single-node `run` verified (FILE plus `--send 'EVENT{f: v}'` percepts); REPL, launcher, `module/Agent(args)` selector form, settings and logging open. |
-| 9. Guide and end-to-end conformance | Complete beginner-to-operation guide, checked examples and executable sample project.                                                                       | Guide examples pass appropriate syntax/static/runtime checks; final worked examples exercise actual actors; limitations match current capabilities.      | Complete teaching draft; 25 source units statically checked, runtime validation open. |
+| Iteration                           | Deliverable                                                                                                                                                 | Required evidence                                                                                                                                        | State                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Source frontend                  | Owned tokens, complete surface parser, static checker, `vagent check`, source diagnostics, sample corpus.                                                   | Positive and negative lexer/parser/checker tests; all 23 isolated specification units checked; CLI exit codes and stdin/file diagnostics.                | Landed and extended: the frontend suite is now 231 tests (22 lexer, 72 parser, 99 checker, 1 guide, 8 code-path, 29 expand); template expansion (`expand.cpp`) and the `std:*` import surface landed; general cross-file module loading remains open.                                                     |
+| 2. Runtime prerequisites            | Approved P1, P12, P13; Vlog clause database and registered scanning functions required by vagent.                                                           | Dynamic cut barriers, caller-preserving cuts, nested mark undo, trail/Dewey lifecycle and scanning/logic regressions.                                    | P1/P12/P13 verified; P4 local wake + deficit-counter arbitration and P8 scan rotation landed in `mesh_actor.cpp` (`wake`/`pendingWakes`, optional `ActorExecution.message`); numeric regressions pass. P2/P3/P5–P7/P14 remain open.                                                                       |
+| 3. Compilation and artifacts        | Typed lowering to Vortex, activation frames and spills, bounded statements, modules, verified artifact loading, linked `std:agent` prelude.                 | Compile/load round trips, malformed artifact refusal, recursion, search/undo, contracts and opcode allowlist tests; no AST interpreter replacing Vortex. | Landed: `decls.cpp`, `compiler.cpp`, `fragment.cpp`, `resolve.cpp`, `expand.cpp`, `host_compile.cpp`, `image_spawn.cpp`; `vagent_compiler_test` (89 TESTs) plus the executor/adapter/decls/genesis/lineage/fragment/meta suites; artifact admission covered by `mesh_vortex_artifact_test`.               |
+| 4. Actor turns                      | One arena/cursor per actor, genesis/dimensions, initialize-once, budgets, recovery, staged outbox, deterministic harness.                                   | Whole-turn and per-statement rollback tests; no external effect before successful commit; same-frame restoration and fuel/cycle/settle failures.         | Landed: `executor.cpp` turn executor + `adapter.cpp` mesh adapter — `vagent_executor_test` (122 TESTs), `vagent_adapter_test` (44 TESTs); `vagent run` drives single-node turns end-to-end. See `vagent-actor-executor.md`.                                                                               |
+| 5. Beliefs and BDI                  | Typed keyed/source-aware facts, queries/logical update view, goal kinds, plans, subgoals, conditions, waits and captured bindings.                          | Complete adoption/selection/reconsideration/maintain/back-off/failure and await race coverage through turns.                                             | Core landed: `d.belief` clause bank, `believe`/`forget`/`revise` host verbs, `holds believes` monitor conditions, await-on-belief, adopt/select/maintain/back-off through `executor.cpp`/`meta.cpp`; `believes`/`findall`/`for believes` query forms remain phantom (checker-admitted, compiler-refused). |
+| 6. Effects and composition          | Capacities/skills/behaviors, native asynchronous effects, deadlines/cancel/preemption, scheduling, questions and typed performatives.                       | Multi-turn effects and late completion, swaps, handler merge/consume, question typing/fallback and scope/sender tests.                                   | Partially landed: outbox effects (`emit`/`tell`/`spawn`/`stop`/`ask`/`drop`/`consume`), deadlines, cancel, capacity instances, skills/behaviors (`decls.cpp`, `executor.cpp`, `adapter.cpp`); scheduling/timers and native-binding breadth remain open.                                                   |
+| 7. Long-lived mesh                  | Approved P2–P8 and P14, single-owner spaces/holons, issuer budgets, renewal/stopping, fair finite-service P4 arbitration, identities/checkpoints/migration. | Queue/retry/floor/lease/slot regressions, bounded service under load, checkpoint/resume and migration including pending-state restrictions.              | Partially landed: P4 wake + deficit arbitration, P8 rotation, genesis/checkpoint hooks, adapter spawn/send/stop (`mesh_actor.cpp`, `adapter.cpp`, `p16.cpp`); P2/P3/P5–P7/P14, spaces/holons, issuer budgets and migration remain open.                                                                   |
+| 8. Product integration              | `run`, `check`, REPL, launcher, settings/schema/notes P9, logging P10, build/tests/fuzz P11.                                                                | Real command-line/REPL journeys, failure exit codes, settings and binding diagnostics, fuzz inputs and normal Makefile targets.                          | Partially landed: `check` and `run` verified (FILE plus `--send 'EVENT{f: v}'` percepts; `run` pumps real turns on a single-node mesh); all `vagent.*` tunables registered in `system_docs.cpp`'s `defaultSettingSpecs`; REPL, launcher and logging breadth remain open.                                  |
+| 9. Guide and end-to-end conformance | Complete beginner-to-operation guide, checked examples and executable sample project.                                                                       | Guide examples pass appropriate syntax/static/runtime checks; final worked examples exercise actual actors; limitations match current capabilities.      | Partially landed: the guide now carries 44 checked `vagent` examples (was 25) and `ActorExecutorRunsTheWorkedExamples` runs the spec's worked examples through real turns un-skipped; the executable sample project remains open.                                                                         |
 
 These tracks may overlap. Each iteration must update evidence rather than relabel an incomplete
 feature as implemented. The final completion audit covers every initial feature in §§1–17, P1–P14,
@@ -37,9 +37,10 @@ lowering. Unavailable module loading is a refusal, not permission to trust unkno
 
 Vortex remains the backend. Source checking does not execute agents. The first frontend target has
 no graphics/device dependencies and can be tested independently, while the same frontend test
-sources are included once in `xuzz_test`. Runtime tests stay beside the engine. The initial CLI
-checks standalone units; cross-file module resolution, lowering, running and the REPL remain
-separate tracked work until verified.
+sources are included once in `xuzz_test`. Runtime tests stay beside the engine. Since this
+checkpoint was written, the `std:*` import surface, declaration lowering, fragment compilation and
+single-node `run` have landed and are verified; the REPL and general cross-file module loading
+remain tracked work until verified.
 
 `ChoiceDepth` is appended after `Cut` and `Linked` after it; the pure-job artifact allowlist gained
 `Linked` alongside them, and the serialized-kind range check follows the new last member. Existing
@@ -75,25 +76,35 @@ build/vagent run tests/samples/vagent/mini_01.vagent \
 executed. The extracted samples are exact separate source units from design §12.6; dedicated
 negative and structural tests provide independent evidence beyond accepting the examples.
 
-The current verification checkpoint is:
+The verification checkpoint, restated 2026-11-12 after the actor-executor M0–M4 milestones landed
+(see [vagent-actor-executor.md](vagent-actor-executor.md)):
 
-- The combined frontend suite passes 108 tests: 15 lexer, 33 parser, 59 checker, and one guide test
-  that parses and checks all 25 complete source units in the guide. The 23 separate specification
-  examples are also covered. These checks establish source acceptance, not agent execution.
+- The combined frontend suite comprises 231 tests: 22 lexer, 72 parser, 99 checker, one guide test
+  that parses and checks every complete source example in the guide (now 44 `vagent` blocks, was
+  25), 8 code-path and 29 expand tests. The 23 separate specification examples are also covered.
+  These checks establish source acceptance; `vagent run` now also executes agents.
 - CLI checks cover all 23 sample files, stdin, help/version, malformed source, unknown names, type
   errors, missing files and usage exit codes.
-- The shared runtime suite passes 91 tests covering arena undo, logic choices, numeric operations,
-  OR-parallel path lifecycle and artifact admission. The independent codebase review found no
-  actionable issue in these shared-runtime changes; see
+- The shared runtime suite comprises 135 tests covering arena undo, logic choices, numeric
+  operations, OR-parallel path lifecycle and artifact admission. The independent codebase review
+  found no actionable issue in these shared-runtime changes; see
   [runtime review](projects/vagent-implementation-reviews/runtime-r1.md).
-- The first scalar compiler kernel passes 39 integration tests executing actual Vortex graphs. It
-  lowers literals, typed scalar bindings, arithmetic, string concatenation, comparisons,
-  conjunction, alternatives, negation, assignments, failure, blocks, lexical locals and
+- The scalar compiler kernel grew into the declaration pipeline: `decls.cpp` (declaration lowering,
+  the `+d.step` host-step spine, `holds believes` conditions), `compiler.cpp` (scalar statements,
+  `Scan*` builtins, module calls), `fragment.cpp`, `resolve.cpp` and `expand.cpp` (templates,
+  `std:*` imports). `vagent_compiler_test` alone carries 89 TESTs; the wider battery —
+  `vagent_*_test.cpp` fixtures covering executor, adapter, genesis, lineage, fragment, meta,
+  plasticity, marks, map, pattern-match, codegen, emitter, cognitive, harmonization, ingestion,
+  stdlib-image, vicon-scan, bootstrap, host-compile, image-spawn, inlang, metacircular-quine, P16,
+  mutation and P15 — exercises turns, wake/dispatch/settle, beliefs, BDI, effects and the worked
+  examples. It lowers literals, typed scalar bindings, arithmetic, string concatenation,
+  comparisons, conjunction, alternatives, negation, assignments, failure, blocks, lexical locals and
   conditionals, with separate value-producing and discarded-result contexts. It preserves caller
   choices and distinguishes a successful `false` value from failure. Unsupported forms are refused
-  before graph allocation. This internal API is not yet exposed as an executable language runner.
-  The [review checkpoint](projects/vagent-implementation-reviews/README.md) links the converged
-  writer, language, Vortex and codebase reviews and states their scopes. The separate
+  before graph allocation. The kernel API remains internal; the executable surface is
+  `compileArtifacts` + the actor executor behind `vagent run`. The
+  [review checkpoint](projects/vagent-implementation-reviews/README.md) links the converged writer,
+  language, Vortex and codebase reviews and states their scopes. The separate
   [user-guide review](projects/vagent-guide-review/README.md) records three rounds with those four
   Luna roles and a learner, all converged on the revised 24-unit guide. The later
   [educational review](projects/vagent-guide-education-review/README.md) adds a record lesson and
@@ -101,8 +112,9 @@ The current verification checkpoint is:
   two rounds.
 - The final full project build passes. The broader headless engine run passes 1,996 tests with no
   failures; 17 network tests are skipped without their dedicated swarm harnesses, and one test is
-  disabled. That run preceded the last checker API/purity guard changes; the final focused frontend
-  suite verifies those additions.
+  disabled. *(That count is the original checkpoint's; `xuzz_test --gtest_list_tests` now lists
+  3,185 tests including the whole `vagent_*` battery.)* That run preceded the last checker
+  API/purity guard changes; the final focused frontend suite verifies those additions.
 - Iterative inheritance checking accepts the formerly crashing 8,001-capacity reverse chain under a
   512 KiB process stack. Public-AST depth/node limits and separate purity-analysis and
   symbol-resolution work budgets return named diagnostics before recursive checking or repeated
@@ -113,11 +125,16 @@ The current verification checkpoint is:
   UndefinedBehaviorSanitizer; the final run includes the checker safety guards.
 
 Static module aliases/selectors and adopting-agent scope checks still need work. Cross-file module
-loading, the graph call ABI and linked prelude, complete lowering, actor turns, BDI, effects,
-scheduling, persistence and the REPL remain open. The guide explains the specified language; its
-execution traces have not yet been validated against an agent runtime. The
-[runtime grounding audit](vagent-runtime-grounding.md) records why existing `Call` and stdlib entry
-points cannot simply be treated as the required language call ABI.
+loading, the general graph call ABI, scheduling/timers, persistence, the REPL, the phantom query
+forms (`believes`, `findall`, `for believes` — checker-admitted, compiler-refused; the full phantom
+set is tabulated in [vagent-stdlib-refactoring-plan.md](vagent-stdlib-refactoring-plan.md) Appendix
+A), the mesh lifecycle items P2/P3/P5–P7/P14 and the member-`def` host-verb spine hookup remain
+open. Actor turns, core BDI, outbox effects, declaration lowering and the bootstrap/stdlib-image
+path have landed — see the iteration table and [vagent-actor-executor.md](vagent-actor-executor.md).
+The guide's worked examples are now exercised against the real executor by
+`VagentPlasticityTest.ActorExecutorRunsTheWorkedExamples`; broader guide-trace validation remains
+open. The [runtime grounding audit](vagent-runtime-grounding.md) records why existing `Call` and
+stdlib entry points cannot simply be treated as the required language call ABI.
 
 Repository-wide formatting and lint gates were attempted. Formatting reports 106 existing files
 outside this change; lint stops on existing typography literals in `acme_presenter.hpp:28` and
