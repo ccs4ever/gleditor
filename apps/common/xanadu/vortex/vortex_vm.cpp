@@ -1084,10 +1084,14 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       // binding on the shared vars rank. Arity and positional binding
       // count the caller-supplied params only.
       std::vector<CellRef> boundParams;
+      bool wantsOwner = false;
       for (const auto param : params) {
         const auto label =
             core_.arena().linked(param, dims.name, zigzag::Posward);
-        if (label && core_.arena().textOf(*label) == "$owner") continue;
+        if (label && core_.arena().textOf(*label) == "$owner") {
+          wantsOwner = true;
+          continue;
+        }
         boundParams.push_back(param);
       }
 
@@ -1132,6 +1136,29 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       // Return and RunResume can restore the caller's variable scope.
       const auto callerVars =
           core_.arena().linked(*cursor, dims.vars, zigzag::Posward);
+
+      // §5.8's member convention, continued: `$owner` is not an argument
+      // either — it is the caller's *own* owner binding, captured here
+      // before the frame severs this rank and re-bound below so a `run`
+      // or member callee that captures owner-relative fields resolves the
+      // same instance the caller sees. runFragment binds params name-keyed
+      // on this rank, so a member/clause caller already carries `$owner`;
+      // a caller without one forwards nothing and the callee's #RESOLVE
+      // falls back exactly as before.
+      std::optional<CellValue> ownerArg;
+      if (wantsOwner) {
+        const auto &arena     = core_.arena();
+        const auto namedOwner = [&](const CellRef var) {
+          return arena.textOf(var) == "$owner" &&
+                 zigzag::step(arena, var, dims.values).has_value();
+        };
+        if (const auto value =
+                zigzag::firstOf(zigzag::rankAfter(arena, *cursor, dims.vars) |
+                                std::views::filter(namedOwner))
+                    .and_then(zigzag::hop(arena, dims.values)))
+          ownerArg = core_.render(*value);
+      }
+
       if (callerVars) {
         zigzag::expectWritten(
             core_.arena().link(frame, dims.vars, zigzag::Posward, *callerVars));
@@ -1141,17 +1168,12 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       // name-keyed +d.vars/+d.values channel so the callee's #RESOLVE
       // prologue reads them verbatim; labelOf's argN fallback stands
       // for an unlabelled parameter.
-      for (std::size_t i = 0; i < boundParams.size(); ++i) {
-        core_.arena().consumeWork();
-        const auto label =
-            core_.arena().linked(boundParams[i], dims.name, zigzag::Posward);
-        const auto name =
-            label ? core_.arena().textOf(*label) : "arg" + std::to_string(i);
+      const auto pushVar = [&](std::string_view name, const CellValue &value) {
         CellRef varCell  = core_.arena().makeCell(name);
         CellRef valCell  = core_.arena().makeCell();
         WriteFault fault = WriteFault::None;
-        core_.writeValue(valCell, 0, std::nullopt, argValues[i], &fault);
-        if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
+        core_.writeValue(valCell, 0, std::nullopt, value, &fault);
+        if (fault == WriteFault::OpcodeKind) return false;
         zigzag::expectWritten(
             core_.arena().link(varCell, dims.values, zigzag::Posward, valCell));
         if (const auto varsHead =
@@ -1160,7 +1182,20 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                                                    zigzag::Posward, *varsHead));
         zigzag::expectWritten(
             core_.arena().link(*cursor, dims.vars, zigzag::Posward, varCell));
+        return true;
+      };
+      for (std::size_t i = 0; i < boundParams.size(); ++i) {
+        core_.arena().consumeWork();
+        const auto label =
+            core_.arena().linked(boundParams[i], dims.name, zigzag::Posward);
+        const auto name =
+            label ? core_.arena().textOf(*label) : "arg" + std::to_string(i);
+        if (!pushVar(name, argValues[i])) return kindImmutabilityFault();
       }
+      // …and the caller's forwarded `$owner`, innermost like the params —
+      // only when the callee declares it and the caller carried one.
+      if (wantsOwner && ownerArg && !pushVar("$owner", *ownerArg))
+        return kindImmutabilityFault();
 
       setCursorOpcode(*cursor, *resolved);
       jumped = true;

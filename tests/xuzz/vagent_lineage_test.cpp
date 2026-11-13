@@ -1045,10 +1045,11 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
   // but no frame local or state binding knows `v`: it lives on the
   // installed instance's fields rank and resolves through $owner.
   // compileFragment gives the literal the member convention's trailing
-  // $owner Cell parameter (RunCall skips it — the callee's #RESOLVE
-  // finds the caller's own binding on the shared vars rank) and the
-  // env join marks cap$0 owner-relative: its operand lowers to the
-  // same #FIND hop a bare `v` would, keyed on the field's own name.
+  // $owner Cell parameter, and RunCall forwards the caller's own $owner
+  // binding onto the callee's fresh vars rank — the callee's #RESOLVE
+  // finds it there — while the env join marks cap$0 owner-relative: its
+  // operand lowers to the same #FIND hop a bare `v` would, keyed on the
+  // field's own name.
   auto artifacts = compileArtifacts(
       "module demo\nimport std:meta\nevent Tick\nevent Done\n"
       "capacity Nav { def probe(): Int }\n"
