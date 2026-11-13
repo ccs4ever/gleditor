@@ -1842,14 +1842,24 @@ Engine-level issues the six-critic round surfaced — recorded, not yet schedule
   key→shape table. **Two `.vagent` execution constraints now characterized:** (1) `var` is
   member-level only — `def`/`on` bodies take immutable `let` locals plus `:=` assigns to agent
   `var`s, so mutable loop cursors/accumulators must be agent `var`s; (2) recursive `def`s are
-  **non-reentrant** — param/local slots are shared across calls, so a def that reads a param both
-  before and after a nested call sees the deepest value (self-recursion consuming the param before
-  recursing, e.g. a chain `count`, works; mutual `Int` recursion works; the grab→`step` tree walk
-  returned `a1[a1[a1[],],]` because `walk`'s `node` was clobbered). Iterative algorithms or a
-  reentrancy fix are required. A `List<Cell>` explicit-stack probe compiled but produced empty
-  output. Correction to an earlier read: `#RANK_AT`/`#RANK_SLICE`/`#RANK_TAIL`/`#RANK_SIZE` **are**
-  implemented (`vortex_stdlib.cpp:3345+`) and already serve tuple destructuring and `for x in list`
-  — they read *rank-shaped* lists via `rankElements` (self-headed `e0 -step→ e1…` or container-head
+  **non-reentrant** — a def that reads a param both before and after a nested call sees the deepest
+  value (self-recursion consuming the param before recursing, e.g. a chain `count`, works; mutual
+  `Int` recursion works; the grab→`step` tree walk returned `a1[a1[a1[],],]` because `walk`'s `node`
+  was clobbered). **Mechanism, verified this session
+  (`MemberDefDispatchHandlesForwardRefsAndSafeRecursion` + factorial/order probes):** it is *not*
+  the parameter binding that is shared — `RunCall` mints a fresh `+d.vars` varCell per param per
+  call and `Return` restores the caller's vars head (`vortex_vm.cpp:1144-1163,1799-1802`). What is
+  shared is the **compile-time temporary cell**: `temporary()` (`compiler.cpp:2368`) mints a fixed
+  arena cell baked into the fragment's opcode graph, so every invocation of the same `def` —
+  recursive or not — reads and writes the same temp. A value staged in a temp before a nested call
+  (e.g. `n` resolved for `n * fact(n-1)`) is overwritten by the inner call's use of that same temp,
+  and the combining op reads the clobbered cell after `Return`. The reentrancy fix is therefore
+  per-invocation temp storage (spill live temps to the activation frame, or address them
+  frame-relatively), *not* param isolation. Iterative algorithms or that fix are required. A
+  `List<Cell>` explicit-stack probe compiled but produced empty output. Correction to an earlier
+  read: `#RANK_AT`/`#RANK_SLICE`/`#RANK_TAIL`/`#RANK_SIZE` **are** implemented
+  (`vortex_stdlib.cpp:3345+`) and already serve tuple destructuring and `for x in list` — they read
+  *rank-shaped* lists via `rankElements` (self-headed `e0 -step→ e1…` or container-head
   `-grab→ e0`). The gap is the *producer* side, now confirmed by a `List<Int>` probe:
   `xs := xs ++ [10]` ×3 then `n := xs[2]` left `n` at its `0` init — `++` list concat does not
   materialize a rank list `#RANK_AT` can index (the scalar `++` path refuses non-`Str`, so list
