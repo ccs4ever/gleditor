@@ -743,6 +743,26 @@ vars and params need none (vars are shared state by design, params bind per call
 position recursion (the `RunCall`+spill path, including `let`-bound locals per
 `MemberDefLetLocalSurvivesScalarRecursion`) is the covered case today.
 
+**Spine-let caller-save — implementation-ready (scoped this session):** the cheaper of the two
+fixes is save/restore of the clause's let cells around each `member:call`, mirroring the `RunCall`
+spill. Two coordinated pieces. (1) *Registry* — `emitSpine` already accumulates every exported
+`let` into `spineBindings` (`CompilerBinding{cell,type,stateSide=false,spineLocal=true}`); after the
+statement loop, walk it and write each `spineLocal` cell's arena index as an `Int64` into a `lets`
+varsRecord on the clause — a `+d.values` chain exactly like the `guard` record's head list, so
+`runSpine` enumerates it with the same `varsRecord`/`rankAfter` walk. Cells-as-`Int64` matches the
+guard-head encoding (`arena.asInt64(gv)` → `CellRef`). (2) *Save/restore* — in `runSpine`'s member
+loop (`executor.cpp:~2246`), the `member:call` arm is the only dispatch that re-enters `runSpine`;
+other host steps and scalar segments never touch spine-let cells. Read the clause's `lets` chain
+once per `runSpine`, and around `runHostStep(member,…)` snapshot each cell via `core.render(cell)`
+(`optional<CellValue>`) and restore via `core.writeValue(cell, 0, std::nullopt, value)` — symmetric
+with how segments write lets. LIFO nesting makes self- and mutually-recursive calls correct: each
+frame protects its own level's cells. Edge cases: snapshot *all* exported lets conservatively (the
+spill's whole-working-set precedent — liveness is the optimization, not the fix); a `CellValue`
+that is itself a cell ref restores by identity, so ref-typed lets survive; non-`member:call` host
+steps (`emit`, meta verbs) need no snapshot since they can't re-enter `runSpine`. The per-activation
+frame remains the cleaner long-term shape but needs segment reads routed through indirection —
+save/restore works with the baked cell refs as-is.
+
 **Nested/conditional spine calls — verified gap (this session):** `spineCallOf`/`valueSpineCallOf`
 match only *bare top-level* `Call`/`:=` statements (`decls.cpp:1221`,`:1239`). A spine-bodied callee
 invoked inside a compound statement — `if n>0 then recur(n-1)`, a `while` body, a nested block —
