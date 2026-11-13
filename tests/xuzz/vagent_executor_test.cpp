@@ -806,6 +806,33 @@ TEST(VagentExecutorTest, MemberDefDispatchHandlesForwardRefsAndSafeRecursion) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, MemberDefCallEdgeCasesRefuseCleanly) {
+  ExecutorHarness h;
+  // §5.2 member-def dispatch robustness: a call that violates the def's
+  // signature — wrong arity, an undefined callee, a result-type mismatch —
+  // must surface a diagnostic (frontend check or lowering), never a
+  // silent stub or a runtime mis-bind.
+  const auto wrongArity = h.lower("module demo\nevent Tick\nagent A {\n"
+                                  "  var r: Int := 0\n"
+                                  "  def add(a: Int, b: Int): Int { a + b }\n"
+                                  "  on Tick { r := add(1) }\n"
+                                  "}");
+  EXPECT_FALSE(wrongArity);
+
+  const auto unknownCallee = h.lower("module demo\nevent Tick\nagent A {\n"
+                                     "  var r: Int := 0\n"
+                                     "  on Tick { r := nosuch() }\n"
+                                     "}");
+  EXPECT_FALSE(unknownCallee);
+
+  const auto badReturn = h.lower("module demo\nevent Tick\nagent A {\n"
+                                 "  var out: Int := 0\n"
+                                 "  def give(): Str { \"text\" }\n"
+                                 "  on Tick { out := give() }\n"
+                                 "}");
+  EXPECT_FALSE(badReturn);
+}
+
 TEST(VagentExecutorTest, AmbientScanFragmentSurvivesMemberCallBoundary) {
   ExecutorHarness h;
   VagentExecutor exec;
