@@ -10,79 +10,113 @@ agent AstChecker {
   var capture_count: Int := 0
 
   def is_reserved_param(name: Str): Bool {
-    if name == "result" then true
-    else if name == "produced" then true
-    else if name == "pure" then true
-    else if name == "closed" then true
-    else if name == "arity" then true
-    else false
+    match name with {
+      "result" => true
+      "produced" => true
+      "pure" => true
+      "closed" => true
+      "arity" => true
+      _ => false
+    }
   }
 
+  // The 24-name isStdMetaReservedName oracle (checker.cpp:158–168).
+  // "reify"/"validate" were extra arms — not in the oracle (validate is a
+  // builtin signature, reify a kVerbs member; neither is shadow-refused).
   def is_meta_reserved(name: Str): Bool {
-    if name == "reify" then true
-    else if name == "validate" then true
-    else if name == "register" then true
-    else if name == "register_all" then true
-    else if name == "registration" then true
-    else if name == "dim_named" then true
-    else if name == "as_body" then true
-    else if name == "head_of" then true
-    else if name == "var_of" then true
-    else if name == "make_cell" then true
-    else if name == "boot_writer" then true
-    else if name == "boot_linker" then true
-    else if name == "join_batch" then true
-    else if name == "build_fragment" then true
-    else if name == "compile_fragment" then true
-    else false
+    match name with {
+      "run" => true
+      "value_of" => true
+      "register" => true
+      "register_all" => true
+      "registration" => true
+      "dim_named" => true
+      "as_body" => true
+      "head_of" => true
+      "var_of" => true
+      "make_cell" => true
+      "boot_writer" => true
+      "boot_linker" => true
+      "join_batch" => true
+      "build_fragment" => true
+      "compile_fragment" => true
+      "grab_of" => true
+      "step_of" => true
+      "values_of" => true
+      "set_values" => true
+      "set_var" => true
+      "link_of" => true
+      "links_of" => true
+      "set_link" => true
+      "append_link" => true
+      _ => false
+    }
   }
 
   def is_numeric(t: Str): Bool {
-    if t == "Int" then true
-    else if t == "Float" then true
-    else false
+    match t with {
+      "Int" => true
+      "Float" => true
+      _ => false
+    }
   }
 
   def is_comparison_op(op: Str): Bool {
-    if op == "<" then true
-    else if op == "<=" then true
-    else if op == ">" then true
-    else if op == ">=" then true
-    else if op == "==" then true
-    else if op == "!=" then true
-    else false
+    match op with {
+      "<" => true
+      "<=" => true
+      ">" => true
+      ">=" => true
+      "==" => true
+      "!=" => true
+      _ => false
+    }
   }
 
   def is_arithmetic_op(op: Str): Bool {
-    if op == "+" then true
-    else if op == "-" then true
-    else if op == "*" then true
-    else if op == "/" then true
-    else if op == "%" then true
-    else false
+    match op with {
+      "+" => true
+      "-" => true
+      "*" => true
+      "/" => true
+      "%" => true
+      _ => false
+    }
   }
 
-  def is_bitwise_op(op: Str): Bool {
-    if op == "&" then true
-    else if op == "|" then true
-    else if op == "^" then true
-    else if op == "<<" then true
-    else if op == ">>" then true
-    else false
-  }
-
+  // Impure std:meta builtins — the builtin(…, false) purity flag in
+  // checker.cpp:1257–1320. The §6.1 graft/learn/prune/set_weight/
+  // sprout_synapse family was missing entirely. Qualifier-scoped impure
+  // builtins from other modules (Schedules/Logging/zigzag/hypertime)
+  // need a qualifier channel this classifier doesn't have.
   def is_impure_call(name: Str): Bool {
-    if name == "make_cell" then true
-    else if name == "register" then true
-    else if name == "register_all" then true
-    else if name == "join_batch" then true
-    else if name == "build_fragment" then true
-    else if name == "compile_fragment" then true
-    else if name == "set_values" then true
-    else if name == "set_var" then true
-    else if name == "set_link" then true
-    else if name == "append_link" then true
-    else false
+    match name with {
+      "make_cell" => true
+      "register" => true
+      "register_all" => true
+      "join_batch" => true
+      "build_fragment" => true
+      "compile_fragment" => true
+      "set_values" => true
+      "set_var" => true
+      "set_link" => true
+      "append_link" => true
+      "graft_plan" => true
+      "learn_plan" => true
+      "graft_handler" => true
+      "learn_handler" => true
+      "graft_where" => true
+      "learn_where" => true
+      "graft_body" => true
+      "learn_body" => true
+      "graft_method" => true
+      "learn_method" => true
+      "prune" => true
+      "unlearn" => true
+      "set_weight" => true
+      "sprout_synapse" => true
+      _ => false
+    }
   }
 
   def validate_param_name(name: Str, meta_imported: Bool): Str {
@@ -100,6 +134,12 @@ agent AstChecker {
     else false
   }
 
+  // Mirrors compiler.cpp's preflight typing: goal combinators & and |
+  // yield operand types (right and left respectively — NOT bitwise Int,
+  // there are no bitwise operators in the grammar); comparisons yield
+  // the right operand's value; and/or are the Bool operators; ++ is Str;
+  // ? is the scan's right type. MicroVersion comparisons type Bool in
+  // the real checker — invisible to this simplified tag set.
   def infer_binary_type(op: Str, left: Str, right: Str): Str {
     if is_arithmetic_op(op) == true then {
       if is_numeric(left) == true then {
@@ -109,24 +149,44 @@ agent AstChecker {
           else "Int"
         } else "type_error"
       } else "type_error"
-    } else if is_comparison_op(op) == true then {
-      if left == right | left == "Cell" | right == "Cell" then "Bool"
-      else "type_error"
-    } else if is_bitwise_op(op) == true then {
-      if left == "Int" then {
-        if right == "Int" then "Int"
-        else "type_error"
-      } else "type_error"
-    } else "unknown_operator"
+    } else {
+      match op with {
+        "&" => right
+        "|" => left
+        "?" => if left == "Str" then right else "type_error"
+        "and" => if left == "Bool" & right == "Bool" then "Bool" else "type_error"
+        "or" => if left == "Bool" & right == "Bool" then "Bool" else "type_error"
+        "++" => if left == "Str" & right == "Str" then "Str" else "type_error"
+        "==" => if left == right | left == "Cell" | right == "Cell" then right else "type_error"
+        "!=" => if left == right | left == "Cell" | right == "Cell" then right else "type_error"
+        "<" => infer_ordered_type(left, right)
+        "<=" => infer_ordered_type(left, right)
+        ">" => infer_ordered_type(left, right)
+        ">=" => infer_ordered_type(left, right)
+        _ => "unknown_operator"
+      }
+    }
+  }
+
+  // Ordered comparisons need same-typed numeric-or-Str operands and yield
+  // the right operand's value. `==` can't appear in a `|` with Bool goals
+  // (it yields the operand, not Bool), so the operand-kind test is a match.
+  def infer_ordered_type(left: Str, right: Str): Str {
+    if left == right then {
+      match left with {
+        "Int" => right
+        "Float" => right
+        "Str" => right
+        _ => "type_error"
+      }
+    } else "type_error"
   }
 
   def infer_unary_type(op: Str, arg: Str): Str {
-    if op == "-" then {
-      if is_numeric(arg) == true then arg
-      else "type_error"
-    } else if op == "not" then {
-      if arg == "Bool" then "Bool"
-      else "type_error"
-    } else "unknown_operator"
+    match op with {
+      "-" => if is_numeric(arg) == true then arg else "type_error"
+      "not" => if arg == "Bool" then "Unit" else "type_error"
+      _ => "unknown_operator"
+    }
   }
 }

@@ -53,14 +53,14 @@ agent CompilerCoordinator {
   var completed: Int := 0
   var failed: Int := 0
 
-  on CompileAll as a [a.units == 1] {
+  on CompileAll as a where a.units == 1 {
     completed := 0
     failed := 0
     let w := spawn CompileWorker("main.vagent")
     emit CompileUnit{} for w
   }
 
-  on CompileAll as a [a.units == 2] {
+  on CompileAll as a where a.units == 2 {
     completed := 0
     failed := 0
     let w0 := spawn CompileWorker("main.vagent")
@@ -69,13 +69,13 @@ agent CompilerCoordinator {
     emit CompileUnit{} for w1
   }
 
-  on CompileAll as a [a.units > 2] {
+  on CompileAll as a where a.units > 2 {
     failed := failed + 1
     emit CompileFailed{path: "coordinator",
                        message: "unsupported unit count"}
   }
 
-  on CompileAll as a [a.units <= 0] {
+  on CompileAll as a where a.units <= 0 {
     completed := 0
     failed := 0
   }

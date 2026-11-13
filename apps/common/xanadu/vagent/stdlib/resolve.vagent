@@ -131,9 +131,11 @@ agent ScopeResolver {
 
   def is_local_variable(name: Str): Bool {
     let k := lookup_kind(name)
-    if k == "local" then true
-    else if k == "param" then true
-    else false
+    match k with {
+      "local" => true
+      "param" => true
+      _ => false
+    }
   }
 
   def is_agent_field(name: Str): Bool {

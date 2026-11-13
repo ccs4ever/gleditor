@@ -59,7 +59,7 @@ behavior StagedCompiler {
   // can decide itself: an empty unit has no tokens to hand downstream.
   // `as a` binds the delivered term and `a.text` reads the payload's
   // named field — the same #FIND path record-field access uses.
-  on CompileRequested as a [a.text == ""] {
+  on CompileRequested as a where a.text == "" {
     stage_index := -1
     current_stage := "idle"
     failed := true
@@ -74,7 +74,7 @@ behavior StagedCompiler {
   // the pass agent the StageRequest named; until inter-module dispatch
   // lands the walk records the full dispatch contract in-turn and
   // completes with the assembled image descriptor cell.
-  on CompileRequested as a [a.text != ""] {
+  on CompileRequested as a where a.text != "" {
     stage_index := 0
     current_stage := "lex"
     failed := false

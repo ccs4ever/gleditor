@@ -31,16 +31,82 @@ agent Lexer {
     src ? (tab(many(HEX_DIGITS)) | "")
   }
 
+  // The 69-word isReservedWord oracle (token.cpp:9–79) — the stale
+  // 30-disjunct table omitted goal/predicate/believe/for/in/with and
+  // the decl keywords; match keeps the dispatch deterministic.
   def is_keyword(w: Str): Bool {
-    if w == "agent" | w == "on" | w == "plan" | w == "var" | w == "let" |
-       w == "def" | w == "if" | w == "then" | w == "else" | w == "while" |
-       w == "import" | w == "return" | w == "fail" | w == "code" | w == "cells" |
-       w == "static" | w == "splice" | w == "true" | w == "false" | w == "none" |
-       w == "not" | w == "match" | w == "believes" | w == "event" | w == "record" |
-       w == "where" | w == "to" | w == "by" | w == "yield" | w == "consume" then
-      true
-    else
-      false
+    match w with {
+      "achieve" => true
+      "adopt" => true
+      "agent" => true
+      "and" => true
+      "answer" => true
+      "ask" => true
+      "await" => true
+      "behavior" => true
+      "believe" => true
+      "believes" => true
+      "by" => true
+      "capacity" => true
+      "case" => true
+      "consume" => true
+      "default" => true
+      "def" => true
+      "do" => true
+      "drop" => true
+      "effect" => true
+      "else" => true
+      "emit" => true
+      "event" => true
+      "extends" => true
+      "fail" => true
+      "findall" => true
+      "for" => true
+      "forget" => true
+      "goal" => true
+      "if" => true
+      "implements" => true
+      "import" => true
+      "in" => true
+      "install" => true
+      "key" => true
+      "let" => true
+      "Map" => true
+      "match" => true
+      "mount" => true
+      "native" => true
+      "none" => true
+      "not" => true
+      "on" => true
+      "or" => true
+      "plan" => true
+      "predicate" => true
+      "question" => true
+      "record" => true
+      "return" => true
+      "revise" => true
+      "self" => true
+      "skill" => true
+      "spawn" => true
+      "stop" => true
+      "tell" => true
+      "terminate" => true
+      "then" => true
+      "to" => true
+      "uninstall" => true
+      "unmount" => true
+      "untell" => true
+      "uses" => true
+      "var" => true
+      "where" => true
+      "while" => true
+      "with" => true
+      "within" => true
+      "yield" => true
+      "true" => true
+      "false" => true
+      _ => false
+    }
   }
 
   def next_token_kind(src: Str, p: Int, len: Int): Str {
@@ -56,61 +122,37 @@ agent Lexer {
         if is_keyword(id) == true then "Keyword" else "Identifier"
       } else if c ? is_digit() then {
         "Integer"
-      } else if c == "\"" then {
-        "String"
-      } else if c == "(" then {
-        "OpenParen"
-      } else if c == ")" then {
-        "CloseParen"
-      } else if c == "[" then {
-        "OpenBracket"
-      } else if c == "]" then {
-        "CloseBracket"
-      } else if c == "{" then {
-        "OpenBrace"
-      } else if c == "}" then {
-        "CloseBrace"
-      } else if c == "," then {
-        "Comma"
-      } else if c == ":" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == ":=" then "Assign" else "Colon"
-      } else if c == ";" then {
-        "Semicolon"
-      } else if c == "." then {
-        "Dot"
-      } else if c == "+" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "++" then "Concat" else "Plus"
-      } else if c == "-" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "->" then "Arrow" else "Minus"
-      } else if c == "*" then {
-        "Star"
-      } else if c == "/" then {
-        "Slash"
-      } else if c == "%" then {
-        "Percent"
-      } else if c == "=" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "==" then "Equal" else "Assign"
-      } else if c == "!" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "!=" then "NotEqual" else "Bang"
-      } else if c == "<" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "<=" then "LessEqual" else if next2 == "<-" then "RevAssign" else "Less"
-      } else if c == ">" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == ">=" then "GreaterEqual" else "Greater"
-      } else if c == "&" then {
-        "Ampersand"
-      } else if c == "|" then {
-        "Alternation"
-      } else if c == "?" then {
-        "Scan"
       } else {
-        "Unknown"
+        // Literal-char dispatch is a match; goal membership tests above
+        // can't be patterns, so they lead the chain. Two-char lookahead
+        // nests inside the arm that needs it.
+        let next2 := str_slice(rest, 0, 2)
+        match c with {
+          "\"" => "String"
+          "(" => "OpenParen"
+          ")" => "CloseParen"
+          "[" => "OpenBracket"
+          "]" => "CloseBracket"
+          "{" => "OpenBrace"
+          "}" => "CloseBrace"
+          "," => "Comma"
+          ":" => if next2 == ":=" then "Assign" else "Colon"
+          ";" => "Semicolon"
+          "." => "Dot"
+          "+" => if next2 == "++" then "Concat" else "Plus"
+          "-" => if next2 == "->" then "Arrow" else "Minus"
+          "*" => "Star"
+          "/" => "Slash"
+          "%" => "Percent"
+          "=" => if next2 == "==" then "Equal" else "Assign"
+          "!" => if next2 == "!=" then "NotEqual" else "Bang"
+          "<" => if next2 == "<=" then "LessEqual" else if next2 == "<-" then "RevAssign" else "Less"
+          ">" => if next2 == ">=" then "GreaterEqual" else "Greater"
+          "&" => "Ampersand"
+          "|" => "Alternation"
+          "?" => "Scan"
+          _ => "Unknown"
+        }
       }
     }
   }
@@ -127,29 +169,20 @@ agent Lexer {
         rest ? (tab(many(IDENT_PART_CHARS)) | "")
       } else if c ? is_digit() then {
         rest ? (tab(many(DIGITS)) | "")
-      } else if c == ":" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == ":=" then ":=" else ":"
-      } else if c == "+" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "++" then "++" else "+"
-      } else if c == "-" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "->" then "->" else "-"
-      } else if c == "=" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "==" then "==" else "="
-      } else if c == "!" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "!=" then "!=" else "!"
-      } else if c == "<" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == "<=" then "<=" else if next2 == "<-" then "<-" else "<"
-      } else if c == ">" then {
-        let next2 := str_slice(rest, 0, 2)
-        if next2 == ">=" then ">=" else ">"
       } else {
-        c
+        // Same split as next_token_kind: goal tests lead, the literal
+        // multi-char operators dispatch by match on the first char.
+        let next2 := str_slice(rest, 0, 2)
+        match c with {
+          ":" => if next2 == ":=" then ":=" else ":"
+          "+" => if next2 == "++" then "++" else "+"
+          "-" => if next2 == "->" then "->" else "-"
+          "=" => if next2 == "==" then "==" else "="
+          "!" => if next2 == "!=" then "!=" else "!"
+          "<" => if next2 == "<=" then "<=" else if next2 == "<-" then "<-" else "<"
+          ">" => if next2 == ">=" then ">=" else ">"
+          _ => c
+        }
       }
     }
   }

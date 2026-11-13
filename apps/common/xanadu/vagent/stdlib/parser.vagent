@@ -2,7 +2,7 @@ module std:compiler:parser
 
 import std:meta
 import std:compiler:ast
-import std:goal (tab, move, many, match, upto, any, pos)
+import std:goal (tab, many, any)
 
 agent AstParser {
   var error_msg: Str := ""
@@ -54,56 +54,78 @@ agent AstParser {
   // Keyword & Token Recognition
   // -------------------------------------------------------------------------
 
+  // `believe` is the real belief-declaration keyword (parser.cpp:889,
+  // DeclKind::Belief) — the old "belief" spelling was invented. Deeper
+  // reconciliation against the declaration() keyword set is P4's
+  // Appendix A pass.
   def is_decl_keyword(kw: Str): Bool {
-    if kw == "agent" then true
-    else if kw == "event" then true
-    else if kw == "goal" then true
-    else if kw == "plan" then true
-    else if kw == "belief" then true
-    else if kw == "def" then true
-    else if kw == "on" then true
-    else if kw == "module" then true
-    else if kw == "import" then true
-    else if kw == "behavior" then true
-    else if kw == "skill" then true
-    else false
+    match kw with {
+      "agent" => true
+      "event" => true
+      "goal" => true
+      "plan" => true
+      "believe" => true
+      "def" => true
+      "on" => true
+      "module" => true
+      "import" => true
+      "behavior" => true
+      "skill" => true
+      _ => false
+    }
   }
 
   def is_stmt_keyword(kw: Str): Bool {
-    if kw == "let" then true
-    else if kw == "var" then true
-    else if kw == "emit" then true
-    else if kw == "tell" then true
-    else if kw == "untell" then true
-    else if kw == "adopt" then true
-    else if kw == "spawn" then true
-    else if kw == "await" then true
-    else if kw == "return" then true
-    else if kw == "fail" then true
-    else false
+    match kw with {
+      "let" => true
+      "var" => true
+      "emit" => true
+      "tell" => true
+      "untell" => true
+      "adopt" => true
+      "spawn" => true
+      "await" => true
+      "return" => true
+      "fail" => true
+      _ => false
+    }
   }
 
   // -------------------------------------------------------------------------
   // Precedence Levels for Precedence Climbing
   // -------------------------------------------------------------------------
 
+  // Canonical 13-level hierarchy (parser.cpp:43–99, spec §8.4): lower
+  // binds looser. `?` scan sits at 2 — the old table had it at 8, above
+  // `|`/`&`, which inverted `s ? a & b`. `by` is not a binary operator
+  // (consumed inside the Range production); unknown ops return 0 so
+  // is_binary_operator's `> 0` test stays meaningful.
   def operator_precedence(op: Str): Int {
-    if op == ":=" then 1
-    else if op == "|" then 2
-    else if op == "&" then 3
-    else if op == "==" then 4
-    else if op == "!=" then 4
-    else if op == "<" then 5
-    else if op == "<=" then 5
-    else if op == ">" then 5
-    else if op == ">=" then 5
-    else if op == "+" then 6
-    else if op == "-" then 6
-    else if op == "*" then 7
-    else if op == "/" then 7
-    else if op == "%" then 7
-    else if op == "?" then 8
-    else 0
+    match op with {
+      ":=" => 1
+      "<-" => 1
+      "?" => 2
+      "|" => 3
+      "&" => 4
+      "??" => 5
+      "or" => 6
+      "and" => 7
+      "==" => 8
+      "!=" => 8
+      "<" => 8
+      "<=" => 8
+      ">" => 8
+      ">=" => 8
+      ".." => 9
+      "to" => 9
+      "+" => 10
+      "-" => 10
+      "++" => 10
+      "*" => 11
+      "/" => 11
+      "%" => 11
+      _ => 0
+    }
   }
 
   def is_binary_operator(op: Str): Bool {
@@ -111,43 +133,53 @@ agent AstParser {
   }
 
   def is_unary_operator(op: Str): Bool {
-    if op == "-" then true
-    else if op == "!" then true
-    else if op == "not" then true
-    else false
+    match op with {
+      "-" => true
+      "!" => true
+      "not" => true
+      _ => false
+    }
   }
 
   // -------------------------------------------------------------------------
   // Grammar Classification Helpers
   // -------------------------------------------------------------------------
 
+  // Tag spellings here are the parser's working vocabulary — the
+  // stmt.*/decl.* prefixes and fallbacks have no kR1AstKinds counterpart;
+  // P4's Appendix A pass canonically reconciles them. decl.fn/decl.belief
+  // and the bare "program"/"import" structural tags are already oracle.
   def classify_statement_kind(kw: Str): Str {
-    if kw == "let" then "stmt.let"
-    else if kw == "var" then "stmt.var"
-    else if kw == "emit" then "stmt.emit"
-    else if kw == "tell" then "stmt.tell"
-    else if kw == "untell" then "stmt.untell"
-    else if kw == "adopt" then "stmt.adopt"
-    else if kw == "spawn" then "stmt.spawn"
-    else if kw == "await" then "stmt.await"
-    else if kw == "return" then "stmt.return"
-    else if kw == "fail" then "stmt.fail"
-    else "stmt.expr"
+    match kw with {
+      "let" => "stmt.let"
+      "var" => "stmt.var"
+      "emit" => "stmt.emit"
+      "tell" => "stmt.tell"
+      "untell" => "stmt.untell"
+      "adopt" => "stmt.adopt"
+      "spawn" => "stmt.spawn"
+      "await" => "stmt.await"
+      "return" => "stmt.return"
+      "fail" => "stmt.fail"
+      _ => "stmt.expr"
+    }
   }
 
   def classify_decl_kind(kw: Str): Str {
-    if kw == "agent" then "decl.agent"
-    else if kw == "event" then "decl.event"
-    else if kw == "goal" then "decl.goal"
-    else if kw == "plan" then "decl.plan"
-    else if kw == "belief" then "decl.belief"
-    else if kw == "def" then "decl.method"
-    else if kw == "on" then "decl.handler"
-    else if kw == "module" then "decl.module"
-    else if kw == "import" then "decl.import"
-    else if kw == "behavior" then "decl.behavior"
-    else if kw == "skill" then "decl.skill"
-    else "decl.unknown"
+    match kw with {
+      "agent" => "decl.agent"
+      "event" => "decl.event"
+      "goal" => "decl.goal"
+      "plan" => "decl.plan"
+      "believe" => "decl.belief"
+      "def" => "decl.fn"
+      "on" => "decl.handler"
+      "module" => "program"
+      "import" => "import"
+      "behavior" => "decl.behavior"
+      "skill" => "decl.skill"
+      _ => "decl.unknown"
+    }
   }
 
   def record_parsed_decl(): Int {

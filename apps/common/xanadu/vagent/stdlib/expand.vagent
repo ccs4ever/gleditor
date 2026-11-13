@@ -28,14 +28,19 @@ agent AstExpander {
   // Path Desugaring (cells"path" -> ZigZag dimension traversal steps)
   // -------------------------------------------------------------------------
 
+  // Known dimension heads document themselves; anything else passes
+  // through unchanged (the full d.* vocabulary is wider — d.dirs,
+  // d.entry, d.name, … — and needs no arm since it round-trips anyway).
   def parse_path_head(path: Str): Str {
-    if path == "" then ""
-    else if path == "d.values" then "d.values"
-    else if path == "d.step" then "d.step"
-    else if path == "d.grab" then "d.grab"
-    else if path == "d.vars" then "d.vars"
-    else if path == "d.spin" then "d.spin"
-    else path
+    match path with {
+      "" => ""
+      "d.values" => "d.values"
+      "d.step" => "d.step"
+      "d.grab" => "d.grab"
+      "d.vars" => "d.vars"
+      "d.spin" => "d.spin"
+      _ => path
+    }
   }
 
   def desugar_cells_path(path_str: Str): Str {
@@ -49,10 +54,13 @@ agent AstExpander {
   // Splice & Static Peeling
   // -------------------------------------------------------------------------
 
+  // "paren" is not an R1 kind — parenthesized expressions are transparent
+  // in the AST, so the arm could never match; only "call" peels today.
   def can_peel_splice(operand_kind: Str): Bool {
-    if operand_kind == "call" then true
-    else if operand_kind == "paren" then true
-    else false
+    match operand_kind with {
+      "call" => true
+      _ => false
+    }
   }
 
   def record_static_eval(): Int {

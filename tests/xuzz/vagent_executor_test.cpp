@@ -936,6 +936,38 @@ TEST(VagentExecutorTest, LexerScanFragmentShapesRunInMemberDefs) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, BoolNegationUsesNeqTrueNoteEqFalse) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Stdlib-plan P2 repair idiom: `x == false` can never hold — it yields
+  // false on match and the Bool condition gate then fails — so "is
+  // false" tests spell `x != true` (yields true on differ, fails on
+  // equal). Assert-fact slot allocation in mind.vagent depends on it.
+  const auto image =
+      h.lower("module demo\nevent Tick\n"
+              "agent A {\n"
+              "  var hit_a: Int := 0\n"
+              "  var hit_b: Int := 0\n"
+              "  var hit_c: Int := 0\n"
+              "  def is_free(flag: Bool): Bool { flag != true }\n"
+              "  def negate(flag: Bool): Bool {\n"
+              "    if flag then false else true\n"
+              "  }\n"
+              "  on Tick {\n"
+              "    if is_free(false) then hit_a := 1\n"
+              "    if is_free(true) then hit_b := 1\n"
+              "    if negate(false) then hit_c := 7\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "hit_a"), 1);
+  EXPECT_EQ(h.varInt(image->agentCell, "hit_b"), 0);
+  EXPECT_EQ(h.varInt(image->agentCell, "hit_c"), 7);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, EmitInAndForMarshalOntoSeparateFields) {
   ExecutorHarness h;
   VagentExecutor exec;

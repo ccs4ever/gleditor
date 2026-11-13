@@ -18,27 +18,33 @@ agent DeclLowerer {
   // Disposition Matrix (All 20 VAgent Declaration Forms)
   // -------------------------------------------------------------------------
 
+  // Disposition matrix over the 19 canonical decl.* kinds
+  // (kR1AstKinds, r1_ast.hpp:89–107). The old spellings "decl.method" and
+  // "decl.behavior_use" were invented — the oracle names are decl.fn and
+  // decl.behavioruse.
   def decl_disposition(kind: Str): Str {
-    if kind == "decl.agent" then "lower"
-    else if kind == "decl.event" then "lower"
-    else if kind == "decl.goal" then "lower"
-    else if kind == "decl.predicate" then "lower"
-    else if kind == "decl.plan" then "lower"
-    else if kind == "decl.method" then "lower"
-    else if kind == "decl.answer" then "lower"
-    else if kind == "decl.handler" then "lower"
-    else if kind == "decl.field" then "lower"
-    else if kind == "decl.record" then "lower"
-    else if kind == "decl.belief" then "lower"
-    else if kind == "decl.question" then "lower"
-    else if kind == "decl.skill" then "lower"
-    else if kind == "decl.capacity" then "lower"
-    else if kind == "decl.behavior" then "lower"
-    else if kind == "decl.lifecycle" then "stub"
-    else if kind == "decl.uses" then "lower"
-    else if kind == "decl.install" then "lower"
-    else if kind == "decl.behavior_use" then "lower"
-    else "refuse"
+    match kind with {
+      "decl.agent" => "lower"
+      "decl.event" => "lower"
+      "decl.goal" => "lower"
+      "decl.predicate" => "lower"
+      "decl.plan" => "lower"
+      "decl.fn" => "lower"
+      "decl.answer" => "lower"
+      "decl.handler" => "lower"
+      "decl.field" => "lower"
+      "decl.record" => "lower"
+      "decl.belief" => "lower"
+      "decl.question" => "lower"
+      "decl.skill" => "lower"
+      "decl.capacity" => "lower"
+      "decl.behavior" => "lower"
+      "decl.lifecycle" => "stub"
+      "decl.uses" => "lower"
+      "decl.install" => "lower"
+      "decl.behavioruse" => "lower"
+      _ => "refuse"
+    }
   }
 
   def should_lower(kind: Str): Bool {
@@ -58,41 +64,51 @@ agent DeclLowerer {
   // -------------------------------------------------------------------------
 
   def is_callable_decl(kind: Str): Bool {
-    if kind == "decl.plan" then true
-    else if kind == "decl.method" then true
-    else if kind == "decl.handler" then true
-    else false
+    match kind with {
+      "decl.plan" => true
+      "decl.fn" => true
+      "decl.handler" => true
+      _ => false
+    }
   }
 
   def is_structural_decl(kind: Str): Bool {
-    if kind == "decl.agent" then true
-    else if kind == "decl.field" then true
-    else if kind == "decl.record" then true
-    else if kind == "decl.belief" then true
-    else false
+    match kind with {
+      "decl.agent" => true
+      "decl.field" => true
+      "decl.record" => true
+      "decl.belief" => true
+      _ => false
+    }
   }
 
   def is_event_decl(kind: Str): Bool {
-    if kind == "decl.event" then true
-    else if kind == "decl.question" then true
-    else if kind == "decl.answer" then true
-    else false
+    match kind with {
+      "decl.event" => true
+      "decl.question" => true
+      "decl.answer" => true
+      _ => false
+    }
   }
 
   def is_modular_decl(kind: Str): Bool {
-    if kind == "decl.behavior" then true
-    else if kind == "decl.skill" then true
-    else if kind == "decl.uses" then true
-    else if kind == "decl.install" then true
-    else if kind == "decl.behavior_use" then true
-    else false
+    match kind with {
+      "decl.behavior" => true
+      "decl.skill" => true
+      "decl.uses" => true
+      "decl.install" => true
+      "decl.behavioruse" => true
+      _ => false
+    }
   }
 
   def is_state_decl(kind: Str): Bool {
-    if kind == "decl.field" then true
-    else if kind == "decl.belief" then true
-    else if kind == "decl.record" then true
-    else false
+    match kind with {
+      "decl.field" => true
+      "decl.belief" => true
+      "decl.record" => true
+      _ => false
+    }
   }
 
   // -------------------------------------------------------------------------

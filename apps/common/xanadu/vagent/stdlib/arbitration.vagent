@@ -83,32 +83,38 @@ agent PlanArbitrator {
   }
 
   def is_plan_tried(tried_mask: Int, plan_id: Int): Bool {
-    if plan_id == 1 then int_to_bool(tried_mask % 2)
-    else if plan_id == 2 then int_to_bool((tried_mask / 2) % 2)
-    else if plan_id == 3 then int_to_bool((tried_mask / 4) % 2)
-    else if plan_id == 4 then int_to_bool((tried_mask / 8) % 2)
-    else if plan_id == 5 then int_to_bool((tried_mask / 16) % 2)
-    else if plan_id == 6 then int_to_bool((tried_mask / 32) % 2)
-    else if plan_id == 7 then int_to_bool((tried_mask / 64) % 2)
-    else if plan_id == 8 then int_to_bool((tried_mask / 128) % 2)
-    else false
+    match plan_id with {
+      1 => int_to_bool(tried_mask % 2)
+      2 => int_to_bool((tried_mask / 2) % 2)
+      3 => int_to_bool((tried_mask / 4) % 2)
+      4 => int_to_bool((tried_mask / 8) % 2)
+      5 => int_to_bool((tried_mask / 16) % 2)
+      6 => int_to_bool((tried_mask / 32) % 2)
+      7 => int_to_bool((tried_mask / 64) % 2)
+      8 => int_to_bool((tried_mask / 128) % 2)
+      _ => false
+    }
   }
 
   def mark_plan_tried(tried_mask: Int, plan_id: Int): Int {
-    if is_plan_tried(tried_mask, plan_id) == true then tried_mask
-    else if plan_id == 1 then tried_mask + 1
-    else if plan_id == 2 then tried_mask + 2
-    else if plan_id == 3 then tried_mask + 4
-    else if plan_id == 4 then tried_mask + 8
-    else if plan_id == 5 then tried_mask + 16
-    else if plan_id == 6 then tried_mask + 32
-    else if plan_id == 7 then tried_mask + 64
-    else if plan_id == 8 then tried_mask + 128
-    else tried_mask
+    if is_plan_tried(tried_mask, plan_id) then tried_mask
+    else {
+      match plan_id with {
+        1 => tried_mask + 1
+        2 => tried_mask + 2
+        3 => tried_mask + 4
+        4 => tried_mask + 8
+        5 => tried_mask + 16
+        6 => tried_mask + 32
+        7 => tried_mask + 64
+        8 => tried_mask + 128
+        _ => tried_mask
+      }
+    }
   }
 
   def arbitrate_candidate(plan_id: Int, priority: Int, weight: Int, ready: Bool): Bool {
-    if ready == true then {
+    if ready then {
       let u := calculate_utility(priority, weight)
       if u > highest_utility then {
         highest_utility := u
@@ -118,8 +124,13 @@ agent PlanArbitrator {
     } else false
   }
 
+  // The old guard was `((guard_pass == true) & (is_plan_tried(...) ==
+  // false)) == true` — doubly broken: `== false` yields false, which &
+  // propagates as its right-operand value, so the outer `== true` could
+  // never hold. `!= true` yields true on "not tried" and fails on tried;
+  // the Bool condition's own truthiness gate replaces the outer == true.
   def arbitrate_scored_candidate(plan_id: Int, base_prio: Int, synapse_wt: Int, belief_bonus: Int, cost: Int, guard_pass: Bool, tried_mask: Int): Bool {
-    if ((guard_pass == true) & (is_plan_tried(tried_mask, plan_id) == false)) == true then {
+    if (guard_pass == true) & (is_plan_tried(tried_mask, plan_id) != true) then {
       let u := calculate_comprehensive_utility(base_prio, synapse_wt, belief_bonus, cost)
       if u > highest_utility then {
         highest_utility := u
