@@ -1503,6 +1503,14 @@ struct Lowerer {
             flushRun(Type{"()"});
             return;
           }
+          // A bare `{ … }` block is transparent grouping — it adds no
+          // condition, so its statements recurse under the same guard
+          // set. Without this they would fall to the scalar run and any
+          // verb/call inside would stub against a spine root.
+          if (stmt.kind == ExprKind::Block) {
+            for (const auto &c : stmt.children) emitOne(*c, guards);
+            return;
+          }
           // §5.2: a bare call to a spine-bodied member def mints a
           // member:call host step — the executor runSpine's the callee.
           // Checked before hostVerbOf: a member call is a plain Call, never

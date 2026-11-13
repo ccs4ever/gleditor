@@ -1147,6 +1147,31 @@ TEST(VagentExecutorTest, OnClauseIfGuardRunsSpineSteps) {
   EXPECT_EQ(toffs, 0);
 }
 
+TEST(VagentExecutorTest, MemberDefBareBlockRunsSpineSteps) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // A bare `{ … }` grouping block is transparent to the spine: the emit
+  // inside lowers as an ordinary host-step member rather than collapsing
+  // into a scalar segment that would stub it against a spine root.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  on Boot { gate() }\n"
+                             "  def gate() {\n"
+                             "    {\n"
+                             "      emit Tock{}\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int emits = 0;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit") ++emits;
+  EXPECT_EQ(emits, 1);
+}
+
 TEST(VagentExecutorTest, MemberDefValuePositionBindsFieldTail) {
   ExecutorHarness h;
   VagentExecutor exec;
