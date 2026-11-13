@@ -772,24 +772,36 @@ save/restore works with the baked cell refs as-is.
 `Binary`/non-literal expr) makes `marshalTermExpr` return its "does not lower" diagnostic; in
 `emitOne`'s host-verb path that error falls to the stub fallback (`decls.cpp` ~2078), which mints a
 no-op `Unit` head — the emit lowers "successfully" yet never reaches the outbox
-(`DISABLED_SpineLetFlowsIntoComputedEmitField`, `entries.empty()`). Two coordinated pieces, both
-mirroring machinery that already exists. (1) *Lowering* — `marshalTermExpr` (`marshal.hpp:61`) is a
-free function with no `emitHead`/bindings context, so it cannot lower a computed expr itself; give
-it (or a `marshalTerm`-level wrapper the emit path calls) a computed-expr resolver: on the `default`
-arm, hand the expr to a callback the `Lowerer` supplies that runs
-`emitHead(decl, expr, params+spineBindings-aware bindings, …)` and wraps the result head as a
-`subfrag`-marked scalar cell — exactly `mintMemberCallStep`'s arg loop (`decls.cpp:1586-1600`).
-Spine-lets resolve because `emitHead`'s bindings include `spineBindings`, baking each let's shared
-cell ref into the fragment so `runFragment` reads the live value. (2) *Runtime* — the emit host step
-stages `payload` wholesale (`executor.cpp:1450`); before `stageOutbox`, walk the payload's `+d.step`
-field children, and for each `kind=="subfrag"` cell run `meta.runFragment(head, spineArgs…)` (the
-`evalMemberArg` pattern at `executor.cpp:1340`) and write the produced `CellValue` into the field
-cell via `core.writeValue` — eager evaluation is correct because the emit runs while the lets hold
-their values, and it keeps the payload a plain marshaled term for downstream consumers. Edge cases:
-nested computed fields recurse through `marshalTermExpr`'s Record/Term arm so the resolver must be
-threaded, not just top-level; fields already literal/ident/term keep today's path untouched; a
-subfrag that refuses faults the emit the way a refusing member:call arg does. The same resolver
-generalizes to `goal`/`achieve` term args and `tell`/`untell` payloads — emit is the first consumer.
+(`DISABLED_SpineLetFlowsIntoComputedEmitField`, `entries.empty()`).
+
+**Preferred fix — hoist to a spine-let temp (lowering-only, no executor change).** The match
+scrutinee already proves the pattern (`decls.cpp:1810-1885`): an unstable expr freezes into
+`let _match<N> := <expr>` pushed onto the scalar `run`, force-exported, then referenced by ident. Do
+the same per computed emit field: in `emitOne`'s host-verb branch, when
+`verbStmt->kind == ExprKind::Emit` and its `children.front()` operand is a `Record` with field
+children, scan each direct field child — a kind outside
+`{Identifier, Record, Term, String, Integer, Float, Boolean}` is computed (what `marshalTermExpr`
+would refuse). For each, mint a unique `_emit<N>` temp (same clash check as `_match<N>`:
+`spineBindings`/`fields`/`params`/pending `run` lets), build a `Let` expr binding it to a
+`cloneExpr` of the field, push it onto `run`, and rewrite the field child to an
+`Identifier(_emit<N>)`. Then the existing `flushRun`+`mintHostStep` runs unchanged — the scalar
+segment computes `x + 1` reading spine-let `x`, exports `_emit<N>` to `spineBindings`, and
+`marshalTermExpr`'s `spineIdentResolver` resolves the field ident to that cell, so `v` binds 6.
+Top-level (unguarded) emits are the clean slice: `run`'s unguarded `flushRun` exports the temp ahead
+of `mintHostStep`. Guarded emits (`if`/`match` branches) need match's dedicated-segment +
+`forceExportLets` path *and* a `spineFrameResolvable` gate — a computed field referencing a
+branch-private let can't be seen by the dedicated segment, so those stay stubbed as a documented
+residual. Nested computed fields (a `Record`/`Term` child containing `x + 1` deeper) likewise stay
+stubbed — slice 1 covers only direct field children.
+
+**Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
+computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the
+`mintMemberCallStep` arg loop, `decls.cpp:1586-1600`, with `spineBindings`-aware bindings so
+spine-lets bake their cell refs), then have `runHostStep`'s emit arm (`executor.cpp:1450`) walk the
+payload's `+d.step` field children, `runFragment` each `kind=="subfrag"` cell, and `writeValue` the
+result before `stageOutbox`. Needed only if temp-hoisting proves insufficient (e.g. a field whose
+expr can't be a spine-let temp). The same machinery generalizes to `goal`/`achieve`/`tell` term args
+— emit is the first consumer either way.
 
 **Nested/conditional spine calls — verified gap (this session):** `spineCallOf`/`valueSpineCallOf`
 match only *bare top-level* `Call`/`:=` statements (`decls.cpp:1221`,`:1239`). A spine-bodied callee
