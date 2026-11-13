@@ -762,6 +762,50 @@ TEST(VagentExecutorTest, SiblingHelperCallRunsThroughMemberDispatch) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, MemberDefDispatchHandlesForwardRefsAndSafeRecursion) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 member-def dispatch: the member pre-pass mints every def's
+  // symbol before bodies lower, and RunCall resolves sym +d.values →
+  // head at run — so a def may call a sibling declared *later* in the
+  // agent, and may recurse while it only consumes the parameter before
+  // the nested call (the accumulator is a constant). Both bind through
+  // the same RunCall/RunResume pair the on-handler uses.
+  //
+  // Known boundary (harmonization plan, traversal notes): recursive
+  // member `def`s are non-reentrant — param/local slots are shared
+  // across calls, so a def that reads a param *after* a nested call
+  // returns sees the deepest value (`n * fact(n-1)` mis-evaluates).
+  // That shape is asserted nowhere here; iterative algorithms or a
+  // reentrancy fix are the tracked remedy.
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "agent A {\n"
+                             "  var fwd_r: Int := 0\n"
+                             "  var cd_r: Int := 0\n"
+                             "  var chain_r: Int := 0\n"
+                             "  def calls_later(): Int { later() + 1 }\n"
+                             "  def later(): Int { 10 }\n"
+                             "  def countdown(n: Int): Int {\n"
+                             "    if n < 1 then 0 else countdown(n - 1) + 1\n"
+                             "  }\n"
+                             "  def chain(n: Int): Int {\n"
+                             "    if n < 1 then 0 else 1 + chain(n - 1)\n"
+                             "  }\n"
+                             "  on Tick {\n"
+                             "    fwd_r := calls_later()\n"
+                             "    cd_r := countdown(4)\n"
+                             "    chain_r := chain(4)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "fwd_r"), 11);
+  EXPECT_EQ(h.varInt(image->agentCell, "cd_r"), 4);
+  EXPECT_EQ(h.varInt(image->agentCell, "chain_r"), 4);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, AmbientScanFragmentSurvivesMemberCallBoundary) {
   ExecutorHarness h;
   VagentExecutor exec;
