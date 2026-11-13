@@ -985,6 +985,68 @@ TEST(VagentExecutorTest, MemberDefSpineCallPassesArgsAndChains) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
 }
 
+TEST(VagentExecutorTest, MemberDefValuePositionBindsFieldTail) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 slice 2: `x := helper()` where helper is spine-bodied and x
+  // is an agent Field lowers as a member:call whose result/out binds
+  // runSpine's scalar tail onto the agent's vars record — the same
+  // channel host-verb hoists use. The trailing scalar segment lowers
+  // with the def's result type so the tail carries the declared value
+  // (40), not Unit.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var total: Int := 0\n"
+                             "  on Boot { total := compute() }\n"
+                             "  def compute(): Int {\n"
+                             "    emit Tock{}\n"
+                             "    40\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  bool sawEmit = false;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit") sawEmit = true;
+  EXPECT_TRUE(sawEmit);
+  EXPECT_EQ(h.varInt(image->agentCell, "total"), 40);
+}
+
+TEST(VagentExecutorTest, MemberDefValuePositionNestedTailIsolated) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // The tail slot is per-invocation: `outer`'s own value-position call
+  // to `mid` must not clobber when `mid` internally calls `leaf`. Each
+  // member:call hands runSpine its own tailOut, so nested spines keep
+  // independent returns — outer still lands mid's 20, not leaf's 7.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var a: Int := 0\n"
+                             "  var b: Int := 0\n"
+                             "  on Boot {\n"
+                             "    a := mid()\n"
+                             "    b := leaf()\n"
+                             "  }\n"
+                             "  def leaf(): Int {\n"
+                             "    emit Tock{}\n"
+                             "    7\n"
+                             "  }\n"
+                             "  def mid(): Int {\n"
+                             "    emit Tock{}\n"
+                             "    leaf_val := leaf()\n"
+                             "    20\n"
+                             "  }\n"
+                             "  var leaf_val: Int := 0\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "a"), 20);
+  EXPECT_EQ(h.varInt(image->agentCell, "b"), 7);
+  EXPECT_EQ(h.varInt(image->agentCell, "leaf_val"), 7);
+}
+
 TEST(VagentExecutorTest, MemberAnswerHostVerbBodyRefusesNotSpines) {
   ExecutorHarness h;
   // §5.2 slice-1 boundary: `def` spines dispatch through member:call →

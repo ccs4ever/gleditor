@@ -105,6 +105,11 @@ struct Lowerer {
   // destructure a declaration that appears later in program order.
   std::map<std::string, std::vector<Parameter>, std::less<>> ctorParams;
   std::map<std::string, MethodTarget, std::less<>> methods;
+  // The agent's `Field` member names — the only `:=` targets a
+  // value-position spine call may bind through `member:call`'s
+  // result/out channel. Scoped and cleared with `methods` per agent
+  // walk so a same-named field on another agent can't admit a callsite.
+  std::set<std::string, std::less<>> fields;
   std::map<CellRef, std::size_t> clauseCounts;
 
   Lowerer(zigzag::vortex::VortexCore &core_, zigzag::vortex::VortexVM &vm_,
@@ -1210,9 +1215,9 @@ struct Lowerer {
 
   // §5.2 slice 1: a bare statement-position `Call` to a spine-bodied
   // member def — `helper(args)` discarding its result — lowers as a
-  // `member:call` host step the executor runSpine's. Hoisted forms
-  // (`x := helper()`) stay scalar: a spine produces side effects, not a
-  // RunCall-readable value, so they keep the loud no-`+d.entry` refusal.
+  // `member:call` host step the executor runSpine's. Value-position
+  // `x := helper()` is handled separately by valueSpineCallOf; other
+  // hoisted forms stay scalar and keep the loud no-`+d.entry` refusal.
   const Expr *spineCallOf(const Expr &stmt) const {
     if (stmt.kind != ExprKind::Call || stmt.children.empty() ||
         stmt.children.front()->kind != ExprKind::Identifier)
@@ -1222,18 +1227,39 @@ struct Lowerer {
     return &stmt;
   }
 
+  // Value-position spine call: `x := helper(args)` where `helper` is
+  // spine-bodied and `x` names one of this agent's Field members — the
+  // only `:=` target `member:call`'s result/out channel can reach,
+  // since a host step binds agent vars, never a clause-local cell.
+  // Agent context only (`memberPrefix_` empty): a skill/behavior
+  // member's fields live on its own frame record, a binding member:call
+  // doesn't carry yet. The field guard keeps a clause-local `let x`
+  // from being silently rebound onto agent state the local shadows —
+  // without it the call would compile but the write would be dead.
+  const Expr *valueSpineCallOf(const Expr &stmt) const {
+    if (!memberPrefix_.empty() || stmt.kind != ExprKind::Binary ||
+        stmt.text != ":=" || stmt.children.size() != 2 ||
+        stmt.children.front()->kind != ExprKind::Identifier ||
+        !fields.contains(stmt.children.front()->text))
+      return nullptr;
+    return spineCallOf(*stmt.children[1]);
+  }
+
   // Any top-level statement in the body that is a spine-method call —
   // the same scan bodyHasHostVerb does for verbs. A body needing a
   // spine is one holding a host verb OR calling a spine-bodied method:
   // `def a() { b() }` must lower as a spine too, or its member:call
   // would ride a scalar RunCall into a spine root with no +d.entry.
   bool bodyCallsSpineMethod(const Expr &body) const {
+    const auto needsSpine = [&](const Expr &stmt) {
+      return spineCallOf(stmt) != nullptr || valueSpineCallOf(stmt) != nullptr;
+    };
     if (body.kind == ExprKind::Block) {
       for (const auto &child : body.children)
-        if (spineCallOf(*child)) return true;
+        if (needsSpine(*child)) return true;
       return false;
     }
-    return spineCallOf(body) != nullptr;
+    return needsSpine(body);
   }
 
   bool bodyNeedsSpine(const Expr &body) const {
@@ -1265,7 +1291,13 @@ struct Lowerer {
         zigzag::expectWritten(
             arena.link(*rec, dims().values, DimVector::POS, value));
     };
-    field("target", it->second.sym);
+    // The symbol's cell ref rides as scalar payload, not a +d.values link:
+    // link() keeps a single -d.values neighbor per cell, so two member:call
+    // steps targeting the same method would displace and clear each other's
+    // forward edge. The argument heads below marshal CellRefs the same way.
+    const auto symRef =
+        arena.makeScalarCell(static_cast<std::int64_t>(it->second.sym));
+    field("target", symRef);
     const auto payload = arena.makeCell(callee.text);
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       const auto &arg = *call.children[i];
@@ -1319,7 +1351,13 @@ struct Lowerer {
     };
 
     std::vector<const Expr *> run;
-    const auto flushRun = [&]() {
+    // `segmentResult` is Unit for every segment but the spine's tail:
+    // the trailing scalar run carries the body's return expression, so
+    // it lowers with the decl's result type and its produced value is
+    // what runSpine's tailOut hands a value-position member:call. An
+    // intermediate segment producing a non-Unit value would leak a
+    // result no caller reads.
+    const auto flushRun = [&](Type segmentResult) {
       if (run.empty()) return;
       Expr segment;
       segment.kind = ExprKind::Block;
@@ -1329,7 +1367,7 @@ struct Lowerer {
       auto head =
           emitDeclHead(decl, segment, params,
                        std::format("{}:seg{}", label(clauseName), member),
-                       Type{"()"}, false);
+                       std::move(segmentResult), false);
       if (head) {
         linkMember(*head);
       } else {
@@ -1343,9 +1381,32 @@ struct Lowerer {
       // Checked before hostVerbOf: a member call is a plain Call, never
       // a host-verb kind, so the two never contest a statement.
       if (const auto *call = spineCallOf(*stmt)) {
-        flushRun();
+        flushRun(Type{"()"});
         auto step = mintMemberCallStep(*call, decl, params, clauseName);
         if (step) {
+          linkMember(*step);
+          continue;
+        }
+        errors.push_back(step.error());
+        continue;
+      }
+      // Value-position: `x := helper(args)` binds the spine's scalar
+      // tail to agent field x — the same result/out channel the
+      // host-verb hoist below uses, minted as a member:call instead of
+      // a meta host step. valueSpineCallOf admits only agent Field
+      // targets in agent context; every other `:=` stays scalar and
+      // keeps the loud no-`+d.entry` refusal.
+      if (const auto *rhs = valueSpineCallOf(*stmt)) {
+        flushRun(Type{"()"});
+        auto step = mintMemberCallStep(*rhs, decl, params, clauseName);
+        if (step) {
+          const auto bound = stmt->children.front()->text;
+          if (const auto rec = varsRecord(arena, core, *step, "result", true))
+            zigzag::expectWritten(arena.link(
+                *rec, dims().values, DimVector::POS, arena.makeCell(bound)));
+          if (const auto rec = varsRecord(arena, core, *step, "out", true))
+            zigzag::expectWritten(arena.link(
+                *rec, dims().values, DimVector::POS, arena.makeCell(bound)));
           linkMember(*step);
           continue;
         }
@@ -1364,7 +1425,7 @@ struct Lowerer {
                                                : stmt->text;
       }
       if (verbStmt) {
-        flushRun();
+        flushRun(Type{"()"});
         auto step = mintHostStep(*verbStmt, decl, params, clauseName);
         if (step && !bound.empty()) {
           if (const auto rec = varsRecord(arena, core, *step, "result", true))
@@ -1398,7 +1459,11 @@ struct Lowerer {
         run.push_back(stmt);
       }
     }
-    flushRun();
+    // The trailing scalar run is the body's return position: lower it
+    // with the decl's result type so a value-position member:call reads
+    // a real tail. Clauses and Unit defs declare no result and keep
+    // the Unit shape they always had.
+    flushRun(decl.result.value_or(Type{"()"}));
   }
 
   // Rewrites one plan arm into a plain guard/body pair on @p out. The
@@ -1696,9 +1761,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     context.methods               = &methods;
     // The flat-name table is scoped to this agent's own member walk —
     // clear it so a same-named or spine-bodied method from a previous
-    // agent can't shadow or dispatch into this one's callsites.
+    // agent can't shadow or dispatch into this one's callsites. `fields`
+    // scopes the same way: it names this agent's `:=`-assignable state
+    // for value-position member calls.
     methods.clear();
-    for (const auto &member : decl.members)
+    fields.clear();
+    for (const auto &member : decl.members) {
       if (member.kind == DeclKind::Method)
         methods.emplace(member.name,
                         MethodTarget{symbols.contains(member.name)
@@ -1706,6 +1774,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
                                          : mintSymbol(member.name),
                                      member.result.value_or(Type{"()"}),
                                      false});
+      else if (member.kind == DeclKind::Field)
+        fields.insert(member.name);
+    }
     // §5.2 spine flags: a method is spine-bodied when its body holds a
     // host verb or calls a spine-bodied method. Seed the direct
     // host-verb bodies, then propagate through member calls to a

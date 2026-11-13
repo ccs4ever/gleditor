@@ -796,7 +796,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // `on install`, which is itself a clause spine) can reach it —
   // lambdas can't forward-reference, and the indirection also lets a
   // lifecycle body's own host verbs recurse through runHostStep.
-  std::function<bool(CellRef, const std::vector<CellValue> &)> runSpine;
+  // `tailOut`, when non-null, receives the last scalar segment's produced
+  // value — the spine's return for a value-position member call. It stays
+  // disengaged when no scalar segment produced one. Per-invocation (each
+  // member:call passes its own slot) so nested spine calls don't clobber
+  // an outer tail.
+  std::function<bool(CellRef, const std::vector<CellValue> &,
+                     std::optional<CellValue> *)>
+      runSpine;
   // §3.8 host step: +d.verb names the MetaRuntime entry, +d.vars holds
   // the marshaled args. Peer and turn are implicit — a belief an agent
   // asserts is asserted by that agent on that turn.
@@ -1303,11 +1310,18 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // of a +d.entry fragment head. member:call resolves the symbol to
     // that root and runSpine's it with the marshalled argument values:
     // the executor-owned invocation channel RunCall can't provide,
-    // since host steps need runHostStep's context. `target` links the
-    // symbol cell directly so forward references resolve at run.
+    // since host steps need runHostStep's context. `target` carries the
+    // symbol cell ref so forward references resolve at run.
     if (verb == "member:call") {
-      const auto symCell = field("target");
-      if (symCell == noCell) return false;
+      // `target` carries the callee symbol's cell ref as scalar payload —
+      // the same marshaling the argument heads use below — so two
+      // member:call steps can name the same method without contending for
+      // the symbol's single -d.values reciprocal slot.
+      const auto targetCell = field("target");
+      const auto symNum     = targetCell != noCell ? arena.asInt64(targetCell)
+                                                   : std::optional<std::int64_t>{};
+      if (!symNum) return false;
+      const auto symCell = static_cast<CellRef>(*symNum);
       const auto methodCell =
           arena.linked(symCell, core.dims().values, DimVector::POS);
       if (!methodCell || !arena.contains(*methodCell)) return false;
@@ -1351,7 +1365,38 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 arena.linked(*rec, core.dims().values, DimVector::POS))
           if (const auto owner = arena.asBool(*v); owner && *owner)
             callArgs.push_back(CellValue{static_cast<std::int64_t>(agent)});
-      return runSpine(*methodCell, callArgs);
+      // Value-position member call: `x := helper()` mints this step with
+      // `result`/`out` naming the bound var. The spine's scalar tail is
+      // the return value; bind it like a meta-verb result so it lands on
+      // the agent's vars record (and the intention/frame when present).
+      std::optional<CellValue> tail;
+      const bool spineOk = runSpine(*methodCell, callArgs, &tail);
+      if (!spineOk) return false;
+      CellRef boundVarCell = field("out");
+      if (boundVarCell == noCell) boundVarCell = field("result");
+      if (boundVarCell == noCell || !tail) return true;
+      const auto varName = arena.textOf(boundVarCell);
+      const auto bindVal = [&](CellRef target, const CellValue &val) {
+        if (target == noCell) return;
+        if (const auto rec = varsRecord(arena, core, target, varName, true))
+          storeVar(*rec, val);
+      };
+      if (intention != noCell) {
+        bindVal(intention, *tail);
+        if (const auto rec =
+                varsRecord(arena, core, intention, "frame", false)) {
+          if (const auto v =
+                  arena.linked(*rec, core.dims().values, DimVector::POS)) {
+            if (const auto f = arena.asInt64(*v)) {
+              if (*f != 0 && arena.contains(static_cast<CellRef>(*f))) {
+                bindVal(static_cast<CellRef>(*f), *tail);
+              }
+            }
+          }
+        }
+      }
+      bindVal(agent, *tail);
+      return true;
     }
     if (verb == "consume") {
       eventConsumed = true;
@@ -1906,7 +1951,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                                     CellRef owner) {
         args.push_back(CellValue{static_cast<std::int64_t>(owner)});
         if (!zigzag::rankAfter(arena, clause, core.dims().step).empty()) {
-          (void)runSpine(clause, args);
+          (void)runSpine(clause, args, nullptr);
           return;
         }
         if (const auto spin =
@@ -2144,7 +2189,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // fragment members through runFragment, host-step cells through the
   // verb table — in order, inside m0. `args` are the host call's
   // bound values — empty for `on` dispatch, the intention's for plans.
-  runSpine = [&](CellRef clause, const std::vector<CellValue> &args) -> bool {
+  runSpine = [&](CellRef clause, const std::vector<CellValue> &args,
+                 std::optional<CellValue> *tailOut) -> bool {
+    std::optional<CellValue> tail;
     for (const CellRef member :
          zigzag::rankAfter(arena, clause, core.dims().step)) {
       if (arena.linked(member, dims.verb, DimVector::POS).has_value()) {
@@ -2153,8 +2200,13 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         const auto outcome =
             meta.runFragment(member, args, exec.cursor, maxCycles);
         if (outcome.refusal != MetaRunOutcome::Refusal::None) return false;
+        // The last scalar segment's produced value is the spine's tail —
+        // a `def`'s return for a value-position member call. Host steps
+        // produce no fragment value, so they never overwrite it.
+        if (outcome.produced && outcome.result) tail = *outcome.result;
       }
     }
+    if (tailOut) *tailOut = tail;
     return true;
   };
 
@@ -2301,7 +2353,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (!pass) continue;
       }
       if (!zigzag::rankAfter(arena, clause, core.dims().step).empty()) {
-        if (!runSpine(clause, args)) return false;
+        if (!runSpine(clause, args, nullptr)) return false;
       } else {
         const auto spin =
             arena.linked(clause, core.dims().spin, DimVector::POS);
@@ -2354,7 +2406,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto create = varsRecord(arena, core, agent, "$create", false))
         if (const auto clause =
                 arena.linked(*create, core.dims().values, DimVector::POS))
-          if (!runSpine(*clause, {})) return failTurn();
+          if (!runSpine(*clause, {}, nullptr)) return failTurn();
       const auto init = arena.makeCell("Initialize");
       journalAppend(
           arena, agent, init, dims.seen,
@@ -2418,7 +2470,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
       bool fired = true;
       if (!zigzag::rankAfter(arena, beliefClause, core.dims().step).empty()) {
-        fired = runSpine(beliefClause, args);
+        fired = runSpine(beliefClause, args, nullptr);
       } else if (const auto spin = arena.linked(beliefClause, core.dims().spin,
                                                 DimVector::POS)) {
         const auto outcome =
