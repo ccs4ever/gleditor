@@ -4493,6 +4493,40 @@ TEST(VagentExecutorTest, AskStagesTheQuestionAndWakesOnTheAnswer) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, AskComputedTermArgHoists) {
+  // §5.2: ask's `peer.question(args)` payload marshals each arg via
+  // marshalTerm — `stock(x + 1)` freezes `x + 1` into `_emit<N>` so the
+  // staged request's payload cell carries 6 on its +d.step rank. Plan
+  // bodies run one spine member per intention per execution, so the
+  // temp-let segment and the ask step land on separate turns.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\n"
+              "question stock(v: Int): Int\n"
+              "goal Outer() perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Outer() }\n"
+              "  plan o for Outer { let x := 5\n"
+              "                     ask parent.stock(x + 1) within 2s }\n"
+              "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  ASSERT_TRUE(exec(h.execution(), h.ctx));
+  auto &arena = h.ctx.arena;
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].kind, "ask");
+  EXPECT_EQ(outbox[0].payload, "stock");
+  ASSERT_NE(outbox[0].payloadCell, zigzag::noCell);
+  const auto args =
+      zigzag::rankAfter(arena, outbox[0].payloadCell, h.ctx.core.dims().step) |
+      std::ranges::to<std::vector>();
+  ASSERT_EQ(args.size(), 1u);
+  EXPECT_EQ(arena.asInt64(args[0]).value_or(-1), 6);
+}
+
 TEST(VagentExecutorTest, AskRunsTheReceiversAnswerAndBindsTheReply) {
   ExecutorHarness h;
   VagentExecutor exec;

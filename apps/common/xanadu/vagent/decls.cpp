@@ -902,7 +902,9 @@ struct Lowerer {
                                           expr.loc});
       auto payload = arena.makeCell(callee.text);
       for (std::size_t i = 1; i < call.children.size(); ++i) {
-        auto arg = marshalTerm(*call.children[i]);
+        // Question args are ground values — spine-frame idents (incl.
+        // `_emit<N>` temps the hoist minted) resolve to their cells.
+        auto arg = marshalTerm(*call.children[i], spineIdentResolver());
         if (!arg) return std::unexpected(arg.error());
         zigzag::expectWritten(
             arena.link(zigzag::rankTail(arena, payload, dims().step),
@@ -2102,7 +2104,8 @@ struct Lowerer {
             };
             const auto hoistsTerms = [](ExprKind k) {
               return k == ExprKind::Emit || k == ExprKind::Tell ||
-                     k == ExprKind::Believe || k == ExprKind::Revise;
+                     k == ExprKind::Believe || k == ExprKind::Revise ||
+                     k == ExprKind::Ask;
             };
             if (hoistsTerms(verbStmt->kind) && !verbStmt->children.empty()) {
               emitRewrite = cloneExpr(*verbStmt);
@@ -2128,6 +2131,16 @@ struct Lowerer {
               case ExprKind::Believe:
               case ExprKind::Revise:
                 addRoot(0);
+                break;
+              case ExprKind::Ask:
+                // ask's payload is `peer.question(args)` — children[0]
+                // is the Call whose [0] is the callee Field and [1..]
+                // the marshaled args.
+                if (!clone.children.empty() &&
+                    clone.children.front()->kind == ExprKind::Call)
+                  for (std::size_t i = 1;
+                       i < clone.children.front()->children.size(); ++i)
+                    roots.push_back(&clone.children.front()->children[i]);
                 break;
               default:
                 break;

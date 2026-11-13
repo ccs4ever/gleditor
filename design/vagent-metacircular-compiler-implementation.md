@@ -825,16 +825,17 @@ tail — still carry no hoist; `forget`/`await`/`untell` additionally need patte
 (`LogicVariable` captures must not become `let` RHS). Each is the same pattern at a new arg-root
 site.
 
-**`ask` is blocked by a deeper plan-suspension bug (found this session, repro'd):** extending the
-hoist to `ask` is lowering-correct — `mintHostStep` marshals `peer.question(args)` fine once the arg
-is a temp ident — but the request never stages. Root cause is *not* the arg: a scalar `let` segment
-before a plan suspension prevents the suspension from running at all.
-`plan o for Outer { let x := 5; ask parent.stock("oil") within 2s }` yields an empty outbox, while
-the same plan with `ask` first (`{ ask parent.stock("oil") within 2s; emit Done{} }`) stages
-normally — even a *literal* arg fails once a `let` precedes it. Since a computed ask arg always
-needs its `_emit<N>` temp-let segment ahead of the ask step, ask computed args cannot land until the
-plan-body "scalar segment before a suspension" path is fixed. `await` shares the suspension
-machinery and likely the same blocker; `achieve`/`adopt` are handler-side and unaffected.
+**Extended to `ask` (landed).** `ask`'s `peer.question(args)` payload marshals each arg via
+`marshalTerm` at `decls.cpp:905` — now with `spineIdentResolver()` — and the hoist walks the Call's
+`children[1..]` arg slots (children[0] is the callee `Field`). Verified: `AskComputedTermArgHoists`
+— `stock(x + 1)` stages a request whose payload cell carries `6` on `+d.step`. One execution-model
+fact the test had to respect: **plan bodies run one spine member per intention per execution** — the
+temp-let segment and the ask step land on separate turns, so the repro needs a second `execution()`
+before the outbox drains. (An earlier single-turn read looked like a
+"scalar-segment-before-suspension" bug; instrumenting the plan runner showed `spine=2`, step 0 the
+`let` segment `ok`, step 1 the ask — purely incremental scheduling, not a defect.) `await` shares
+the same suspension machinery and arg-root shape, so it is the natural next verb once its pattern
+flag (`term(…, true)`, checker.cpp:3141) is respected.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the
