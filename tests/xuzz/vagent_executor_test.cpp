@@ -858,6 +858,33 @@ TEST(VagentExecutorTest, MemberDefMutualRecursionRestoresTemps) {
   EXPECT_EQ(h.varInt(image->agentCell, "od"), 0);
 }
 
+TEST(VagentExecutorTest, MemberDefRecursionRestoresClauseLocals) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // The spill's live set is every temporary() cell — and clause-local
+  // `let` mint through temporary() into localCells_, so they ride the
+  // same caller-save channel as params and operand temps. A local bound
+  // before the recursive call and read after it returns must see *this*
+  // frame's value, not the deepest re-entry's.
+  // countdown(2): mark=20 → countdown(1)+20; countdown(1): mark=10 →
+  // countdown(0)+10; countdown(0): mark=0 → 0. Total 30.
+  const auto image =
+      h.lower("module demo\nevent Tick\n"
+              "agent A {\n"
+              "  var r: Int := 0\n"
+              "  def countdown(n: Int): Int {\n"
+              "    let mark := n * 10\n"
+              "    if n <= 0 then mark else countdown(n - 1) + mark\n"
+              "  }\n"
+              "  on Tick {\n"
+              "    r := countdown(2)\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "r"), 30);
+}
+
 TEST(VagentExecutorTest, MemberDefCallEdgeCasesRefuseCleanly) {
   ExecutorHarness h;
   // §5.2 member-def dispatch robustness: a call that violates the def's
