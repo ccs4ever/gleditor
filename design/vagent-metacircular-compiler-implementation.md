@@ -522,14 +522,17 @@ temp/intermediate storage (the deeper VM change), (3) host-step/spine-tail frame
 `Resolve` VM arms (`vortex_vm.cpp:1811-1860`) surfaces three facts that qualify the "compiler-only"
 framing above:
 
-- **`#BIND`/`#RESOLVE` are per-invocation *value snapshots*, not cell refs.** `Bind` mints a fresh
+- **`#BIND`/`#RESOLVE` are per-invocation *value snapshots*.** `Bind` mints a fresh
   `varCell`+`valCell` per execution, `writeValue`s the rendered `CellValue` (`inputs[1]`), and
   pushes onto the cursor's `+d.vars`; `Resolve` walks the chain and `render`s the bound value back
   to a `CellValue`. The chain is genuinely per-call (P18 pops it), so named bindings *would* be
-  reentrant-safe — **but `CellValue` is `variant<string,double,int64_t,bool>` with no cell-ref
-  arm**, so a local holding an agent/term/fragment/list *reference* cannot round-trip the channel
-  without losing the reference. Option (b) therefore fixes **scalar** named bindings only (the
-  `n * fact(n-1)` numeric case); reference-typed locals still need option (a)'s cell storage.
+  reentrant-safe. `CellValue` has no dedicated ref arm, but a cell reference already crosses values
+  as `CellValue{int64_t(cellRef)}` (`relocation_marks.hpp` `refCell`) — so refs *can* ride the
+  channel as int64 payloads for transient local reads, reconstructed via `static_cast<CellRef>` at
+  the declared type. Two qualifications: the **relocation mark is lost** through `#BIND` (the bound
+  `valCell` is a fresh unmarked int64), which only bites if the bound ref is later persisted without
+  re-marking — `storeVarRef` re-marks on durable store, so transient reads are unaffected; and an
+  `int64` local vs a ref local is disambiguated by the checker's declared type, not the payload.
 - **Lexical scoping needs no scope-pop after all.** There is no vars-chain scope-exit op, but giving
   each binding *site* a unique name (`let x` at node N → `x@N`) removes sibling-scope collisions
   outright; `#BIND`'s push-front shadowing already gives correct innermost-wins reassignment, and
@@ -543,9 +546,12 @@ framing above:
   non-`Identifier` local access need the same threading — a broad, regression-prone refactor of
   `emitValue`, not a small patch.
 
-Net: slice (1) is still the right first landing and is compiler-only, but it is a **scalar-named-
-bindings** slice with a real CPS refactor cost — not the cheap win the P18 discovery suggested.
-Reference locals, anonymous temps, and host-step frame consultation all remain on option (a).
+Net: slice (1) is still the right first landing and is compiler-only, and it is **not** scalar-only
+— refs ride the channel as int64 for transient reads. What remains genuinely hard is the CPS
+refactor cost (threading `#RESOLVE`/`#BIND` through `emitValue`'s ~30 read sites and every write
+site) plus two residuals option (b) cannot reach: anonymous temps/intermediates (not name-channel)
+and durable ref persistence (the relocation mark is lost through `#BIND`). Those stay on option
+(a)'s per-call locals region.
 
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
