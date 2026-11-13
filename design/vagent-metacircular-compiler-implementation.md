@@ -478,6 +478,27 @@ above): it helps agent-var targets only, not the clause-local temporaries the la
 overwhelmingly uses. Statement-position side-effect helpers plus agent-field value-position are the
 landed bounded slices; the universal activation frame is the real §5.2 residual.
 
+**Reentrancy landed via caller-save spill (verified this session — narrows the residual above):**
+the `RunCall` spill (`spillSet`/`spillSaves`/`spillRestores`, `compiler.cpp`) saves *every*
+`temporary()` cell minted so far — params, `let`/`var` locals (all mint through `temporary()` into
+`localCells_`/`temps_`), and anonymous intermediates — onto the per-invocation `+d.vars` chain under
+`#f<site>.<index>` names, then `#RESOLVE`s them back on `RunResume`.
+`MemberDefRecursionRestoresOperandTemps` (`fact(5)=120`), `MemberDefMutualRecursionRestoresTemps`,
+and `MemberDefRecursionRestoresClauseLocals` (`countdown(2)=30`, a `let` bound before the recursive
+call and read after) prove named-binding *and* temp reentrancy hold on the `RunCall` path. Every
+call that can clobber a live local routes through `RunCall`+spill: a value-position call is
+`RunCall`, and a statement-position `member:call`→`runSpine` cannot hold a clause-local across the
+call anyway (locals do not flow across spine segments — symptom 3). So **reentrancy is no longer the
+residual**; what remains of the "universal frame" is *scope visibility* — a `let` bound in one
+scalar segment is invisible to sibling segments, `emit`/verb host steps (`evalMetaArg` "ident" arm),
+and guard heads. That visibility channel already has a per-invocation, spine-shared home: the cursor
+`+d.vars` chain — `runSpine` passes the same `exec.cursor` to each `runFragment`, so a `#BIND` one
+segment makes is `#RESOLVE`-visible to the next, and P18 still scopes it per invocation. Routing
+spine-segment clause-locals onto that chain (unique `name@site` keys per the earlier scoping note)
+is the concrete next slice; it unblocks clause-local→host-step flow, non-param `match` subjects, and
+`where`/guard conditions over locals without reviving the reentrancy problem the spill already
+solved.
+
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
 per-invocation frame."
