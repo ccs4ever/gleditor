@@ -1231,6 +1231,59 @@ TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
 }
 
+TEST(VagentExecutorTest, MemberDefSpineLetChainsAcrossSegments) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // The frame accumulates, not just forwards: seg2 reads seg1's `x`
+  // (inherited) and exports its own `y`, so seg3 resolves both —
+  // hits = y + x = (3 + 1) + 3 = 7.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\nagent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot { go() }\n"
+                             "  def go() {\n"
+                             "    let x := 3\n"
+                             "    emit Tock{}\n"
+                             "    let y := x + 1\n"
+                             "    emit Tock{}\n"
+                             "    hits := y + x\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 7);
+}
+
+TEST(VagentExecutorTest, MemberDefSpineLetFlowsStringAcrossSegments) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // A non-Int spine let exercises the spineLocal binding flag: the
+  // shared cell is compile-time-unvalued, so the render-contract check
+  // ordinary bindings get is skipped — `s` reaches the trailing
+  // segment as a Str and assigns into the `label` field verbatim.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\nagent A {\n"
+                             "  var label: Str := \"\"\n"
+                             "  on Boot { go() }\n"
+                             "  def go() {\n"
+                             "    let s := \"ab\"\n"
+                             "    emit Tock{}\n"
+                             "    label := s\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto rec =
+      varsRecord(h.ctx.arena, h.ctx.core, image->agentCell, "label", false);
+  ASSERT_TRUE(rec);
+  const auto holder =
+      h.ctx.arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(holder);
+  const auto rendered = h.ctx.core.render(*holder);
+  ASSERT_TRUE(rendered);
+  const auto *s = std::get_if<std::string>(&*rendered);
+  ASSERT_TRUE(s);
+  EXPECT_EQ(*s, "ab");
+}
+
 TEST(VagentExecutorTest, MemberDefIfGuardRunsSpineStepsOnlyWhenTrue) {
   ExecutorHarness h;
   VagentExecutor exec;
