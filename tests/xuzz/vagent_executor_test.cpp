@@ -1443,6 +1443,114 @@ TEST(VagentExecutorTest, MemberDefMatchLiteralArmsDispatchOnParam) {
   EXPECT_EQ(sawOther, 1);
 }
 
+TEST(VagentExecutorTest, MemberDefMatchOnPendingSpineLetSubject) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 non-param match subject: `let x` sits in the scalar run ahead of
+  // the match, so it exports to the spine frame on the match's own
+  // flushRun and every arm guard reads the shared cell — x == 2 fires
+  // the second arm only.
+  const auto image = h.lower(
+      "module demo\nevent Boot\nevent SawOne\nevent SawTwo\nevent SawOther\n"
+      "agent A {\n"
+      "  on Boot { go() }\n"
+      "  def go() {\n"
+      "    let x := 2\n"
+      "    match x with {\n"
+      "      1 => { emit SawOne{} }\n"
+      "      2 => { emit SawTwo{} }\n"
+      "      _ => { emit SawOther{} }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int sawOne = 0, sawTwo = 0, sawOther = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "SawOne") ++sawOne;
+    if (entry.payload == "SawTwo") ++sawTwo;
+    if (entry.payload == "SawOther") ++sawOther;
+  }
+  EXPECT_EQ(sawOne, 0);
+  EXPECT_EQ(sawTwo, 1);
+  EXPECT_EQ(sawOther, 0);
+}
+
+TEST(VagentExecutorTest, MemberDefMatchOnExportedSpineLetSubject) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Same subject, but a host step seals `let x` into its own segment
+  // first — the match reads it back through spineBindings rather than
+  // the pending run. The emit Marker proves the segment boundary.
+  const auto image = h.lower(
+      "module demo\nevent Boot\nevent Marker\nevent SawOne\nevent SawTwo\n"
+      "event SawOther\n"
+      "agent A {\n"
+      "  on Boot { go() }\n"
+      "  def go() {\n"
+      "    let x := 2\n"
+      "    emit Marker{}\n"
+      "    match x with {\n"
+      "      1 => { emit SawOne{} }\n"
+      "      2 => { emit SawTwo{} }\n"
+      "      _ => { emit SawOther{} }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int marker = 0, sawOne = 0, sawTwo = 0, sawOther = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "Marker") ++marker;
+    if (entry.payload == "SawOne") ++sawOne;
+    if (entry.payload == "SawTwo") ++sawTwo;
+    if (entry.payload == "SawOther") ++sawOther;
+  }
+  EXPECT_EQ(marker, 1);
+  EXPECT_EQ(sawOne, 0);
+  EXPECT_EQ(sawTwo, 1);
+  EXPECT_EQ(sawOther, 0);
+}
+
+TEST(VagentExecutorTest, MemberDefMatchRejectsReassignedSpineLetSubject) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Safety gate: `let` is writable, and the first arm's body reassigns
+  // x — a spine-lowered guard would re-read the new value for the later
+  // arms and could double-fire. literalMatchArms declines, the match
+  // stays scalar and stubs, so no arm emits.
+  const auto image = h.lower(
+      "module demo\nevent Boot\nevent SawOne\nevent SawTwo\nevent SawOther\n"
+      "agent A {\n"
+      "  on Boot { go() }\n"
+      "  def go() {\n"
+      "    let x := 1\n"
+      "    match x with {\n"
+      "      1 => { x := 9; emit SawOne{} }\n"
+      "      2 => { emit SawTwo{} }\n"
+      "      _ => { emit SawOther{} }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int saw = 0;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit" &&
+        (entry.payload == "SawOne" || entry.payload == "SawTwo" ||
+         entry.payload == "SawOther"))
+      ++saw;
+  EXPECT_EQ(saw, 0);
+}
+
 TEST(VagentExecutorTest, MemberDefMatchDuplicateLiteralFirstMatchWins) {
   ExecutorHarness h;
   VagentExecutor exec;
