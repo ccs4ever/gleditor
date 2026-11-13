@@ -561,14 +561,16 @@ when the subject isn't stable but the match is top-level, has only ground-litera
 carries no spine content, the lowerer pushes `let _match<N> := <subject>` into the pending scalar
 run so the shared-cell frame freezes the match-entry value and arm bodies rewriting the source can't
 reach it — this also upgrades the reassigned-spine-let case from a stub to correct first-match-wins.
-The temp is gated on *both* `guards` (emitOne's branch context) and `runGuards` being empty
-(`ff02d5a9`): runGuards alone is the pending scalar-run accumulator and is empty for a branch-first
-match, so gating on it would mint an unguarded `let _match<N>` and evaluate an effectful subject
-even when the branch never runs — branch-nested impure subjects therefore stay scalar under their
-branch guard. Still open: `meta:` verb args keep the `ident` name-channel (a spine-let there
-resolves by name, not cell — `evalMetaArg` has no frame consult), computed args (`v: x + 1`),
-branch-nested impure subjects (need a dedicated guarded export segment so the temp is branch-local,
-not unconditional), and variable/composite patterns.
+Branch-nested impure subjects then landed too (`593ce890`): the scrutinee splits into two paths —
+top-level still rides the pending unguarded run, while a branch match seals the run, then emits
+`let _match<N>` as a dedicated segment that executes under the branch guards (`runGuards = guards`)
+yet force-exports the temp (`flushRun`'s new `forceExportLets`, decoupling export from
+`guards.empty()`) so the arm heads resolve it — safe because `_match<N>` is unique and only that
+match's equally-guarded heads read it. `spineFrameResolvable` gates the branch path so a subject
+naming a branch-local or pending-run let (invisible to the dedicated segment) stays scalar where
+those lets are in scope. Still open: `meta:` verb args keep
+the `ident` name-channel (a spine-let there resolves by name, not cell — `evalMetaArg` has no frame
+consult), computed args (`v: x + 1`), and variable/composite patterns.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
