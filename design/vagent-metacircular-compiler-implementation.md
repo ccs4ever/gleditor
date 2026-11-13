@@ -430,8 +430,14 @@ the statement loop, and the `runHostStep` `member:call` arm. The pre-pass also c
   `methodCell`; `evalMetaArg` each `payload` child to a `CellValue`; append the owner cell when the
   method's effective params end in `$owner` (skill/behavior members — `decls.cpp:213`); call
   `runSpine(methodCell, argValues)`. Result is discarded — statement position only.
-- Value-position calls to spine methods (`x := helper()`) keep failing: `emitMemberCall` still emits
-  `RunCall`, which finds no `+d.entry` on the spine root and refuses at run.
+- Value-position calls to spine methods (`x := helper()`) — **bounded slice LANDED (`8127e887`)**:
+  `x` an agent `Field` lowers as a `member:call` whose `result`/`out` binds `runSpine`'s scalar tail
+  onto the agent's vars record; `runSpine` takes a per-invocation `tailOut` so nested calls keep
+  independent returns, and the trailing scalar segment lowers with the decl's result type.
+  `member:call`'s `target` marshals the symbol cell ref as scalar payload (the arg-head pattern)
+  because `link()` keeps one `-d.values` neighbor per cell — two calls naming the same method would
+  otherwise displace each other's edge. Every other `:=` target (clause-local `let`, skill/behavior
+  member fields) stays scalar and keeps the loud no-`+d.entry` refusal pending activation frames.
 
 **Slice-2 scoping finding (verified this session): value-position calls, member-def reentrancy, and
 clause-local→host-step value flow are blocked on the *same* root cause — activation-local value
@@ -452,10 +458,11 @@ record (`executor.cpp` `field("frame")` → `varsRecord`). Intentions already ca
 frame host steps consult. The frame work is to make that frame *universal* — minted per clause/
 method/`RunCall` invocation, written by scalar segments' `let`/`:=` bindings and read by host steps
 and the `RunResume` continuation — rather than intention-only. That one mechanism unblocks all three
-symptoms. A narrow subset — `x` an agent-level `var`, result bound via `result`/`out` like a meta
-verb — could land sooner for value-position calls, but only helps agent-var targets, not the
-clause-local temporaries the language overwhelmingly uses. Statement-position side-effect helpers
-are the landed bounded slice; the universal activation frame is the real §5.2 residual.
+symptoms. The narrow subset that prediction named — `x` an agent-level `var`/`Field`, result bound
+via `result`/`out` like a meta verb — **landed as `8127e887`** (see the value-position bullet
+above): it helps agent-var targets only, not the clause-local temporaries the language
+overwhelmingly uses. Statement-position side-effect helpers plus agent-field value-position are the
+landed bounded slices; the universal activation frame is the real §5.2 residual.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
@@ -515,6 +522,12 @@ Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `beli
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
 `MemberDefHostVerbBodyRunsThroughSpine`, `MemberDefSpineCallPassesArgsAndChains`).
+
+Slice-2 (agent-field value-position) exit gate — **PASSED (`8127e887`)**: `x := helper()` binds the
+spine's scalar tail to agent `Field` `x` (`MemberDefValuePositionBindsFieldTail`), and nested
+value-position calls keep independent tails (`MemberDefValuePositionNestedTailIsolated` — `a` gets
+`mid`'s 20, `b` and `leaf_val` get `leaf`'s 7). The remaining value-position surface — clause-local
+`let`/`var` targets and skill/behavior member fields — still needs the universal activation frame.
 
 ______________________________________________________________________
 
