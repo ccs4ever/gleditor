@@ -818,12 +818,11 @@ ground-term like `believe` (the checker's `term(…, kind == Forget)` pattern fl
 so it shares the same tail and needed no pattern exclusion.
 
 **Residuals:** the leaf-walk is defensive for emit (scalar field values can't hold `Record`/ `Term`)
-but live for `tell`/`believe`/`revise`. Remaining verbs' computed/nested term args — `ask`'s call
-args (`decls.cpp:905`), `achieve`'s/`adopt`'s goal call (`marshalArg` refuses identifiers outright),
-`await`'s term (`decls.cpp:1101`), `install`/`mount`'s `marshalCallPayload`, and `forget`'s generic
-tail — still carry no hoist; `forget`/`await`/`untell` additionally need pattern-aware handling
-(`LogicVariable` captures must not become `let` RHS). Each is the same pattern at a new arg-root
-site.
+but live for `tell`/`believe`/`revise`/`ask`/`await`. Remaining verbs' computed/nested term args —
+`achieve`'s/`adopt`'s goal call (`marshalArg` refuses identifiers outright), `install`/`mount`'s
+`marshalCallPayload`, and `forget`'s generic tail — still carry no hoist; `forget`/`untell` need
+pattern-aware handling (`LogicVariable` captures must not become `let` RHS). Each is the same
+pattern at a new arg-root site.
 
 **Extended to `ask` (landed).** `ask`'s `peer.question(args)` payload marshals each arg via
 `marshalTerm` at `decls.cpp:905` — now with `spineIdentResolver()` — and the hoist walks the Call's
@@ -833,9 +832,29 @@ fact the test had to respect: **plan bodies run one spine member per intention p
 temp-let segment and the ask step land on separate turns, so the repro needs a second `execution()`
 before the outbox drains. (An earlier single-turn read looked like a
 "scalar-segment-before-suspension" bug; instrumenting the plan runner showed `spine=2`, step 0 the
-`let` segment `ok`, step 1 the ask — purely incremental scheduling, not a defect.) `await` shares
-the same suspension machinery and arg-root shape, so it is the natural next verb once its pattern
-flag (`term(…, true)`, checker.cpp:3141) is respected.
+`let` segment `ok`, step 1 the ask — purely incremental scheduling, not a defect.)
+
+**Extended to `await` (landed) — and the scalar-read gap it exposed is fixed.** `AwaitTerm`'s
+awaited term (`children[0]`, `decls.cpp:1107`) gets `spineIdentResolver()` and the hoist walks the
+same single root as `believe`/`revise`; `AwaitEvent` carries no term so it is absent. The checker's
+pattern flag (`term(…, true)`, checker.cpp:3141) means `?x` `LogicVariable`s are legal here, so the
+leaf-walk's `marshalable` predicate now treats `LogicVariable` as pass-through — a pattern atom is
+never a `let` RHS; the ground `marshalTerm` still refuses it downstream, so `await seen(?x)` remains
+the pre-existing pattern gap, not a regression. Verified end-to-end:
+`BeliefAwaitComputedTermArgHoists` — `await price("oil", x + 1)` parks, ignores `price("oil", 5)`,
+wakes on `price("oil", 4)`.
+
+Landing it surfaced a deeper runtime gap worth its own note: a computed/spine-let scalar marshals as
+a **bits-only** cell (§5.5 — `writeValue`/`makeScalarCell` clear content, so `textOf` is `""`), but
+`beliefTermEquals` and `unifyCollect` compared args by `textOf` alone — so `seen(_emit0 → 4)` never
+matched `seen(4)`. Both now share a `cellFactValue` read (typed bits first, then the literal text
+parse `factValue` already did) and fall back to it when `textOf` differs *and* a typed scalar kind
+(`Int64`/`Double`/`Bool`) is present — `ValueKind::None` pairs (compound heads, plain text) keep
+strict text identity, so functor-vs-scalar comparisons can't false-positive.
+`ComputedFactUnifies AndEqualsLiteralPattern` proves `level(6)` unifies+equals a computed
+`believe level(x + 1)` fact while `level(5)` refuses. This retroactively completes the earlier
+verbs: `tell`/`believe`/`revise`/ `ask` facts asserted with computed args are now matchable, not
+just inspectable.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the

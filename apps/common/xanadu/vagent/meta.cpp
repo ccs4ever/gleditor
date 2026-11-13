@@ -993,13 +993,59 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 
 namespace {
 
+/// cell → CellValue: typed bits first, then the text parse factValue
+/// already applies to marshaled literals. Shared by term equality and
+/// pattern unification so a bits-only scalar arg — a spine-let or
+/// computed temp, §5.5 — reads the same value its literal spelling
+/// would.
+CellValue cellFactValue(zigzag::ArenaManifold &arena, CellRef cell) {
+  if (const auto n = arena.asInt64(cell)) return CellValue{*n};
+  if (const auto d = arena.asDouble(cell)) return CellValue{*d};
+  if (const auto b = arena.asBool(cell)) return CellValue{*b};
+  const std::string text{arena.textOf(cell)};
+  if (!text.empty()) {
+    char *end    = nullptr;
+    errno        = 0;
+    const auto n = std::strtoll(text.c_str(), &end, 10);
+    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{n};
+    const auto f = std::strtod(text.c_str(), &end);
+    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{f};
+  }
+  if (text == "true" || text == "false") return CellValue{text == "true"};
+  return CellValue{text};
+}
+
+/// A cell carrying a typed scalar — the bits-only arm §5.5 gives
+/// computed/spine-let values. Compound heads and plain text stay
+/// ValueKind::None, so this is also the guard that keeps the value
+/// fallback below off functor-vs-scalar comparisons.
+bool isScalarKind(zigzag::ArenaManifold &arena, CellRef cell) {
+  switch (arena.valueKindOf(cell)) {
+  case xanadu::ValueKind::Int64:
+  case xanadu::ValueKind::Double:
+  case xanadu::ValueKind::Bool:
+    return true;
+  default:
+    return false;
+  }
+}
+
 /// `d.grab`-term equality: identical content plus pairwise `+d.step`
 /// children — atoms and functor trees alike. Unification over
 /// variable-bearing patterns is the inlined clause-walk's job (§3.8);
 /// the host verb stays on the decidable fragment.
 bool beliefTermEquals(zigzag::ArenaManifold &arena, DimRef step, CellRef a,
                       CellRef b) {
-  if (arena.textOf(a) != arena.textOf(b)) return false;
+  if (arena.textOf(a) != arena.textOf(b)) {
+    // A typed scalar arg marshals bits with no text (§5.5), so a
+    // spine-let or computed temp's cell has empty textOf where the
+    // matching literal carries "4". When a real scalar kind is present
+    // the pair is equal iff their factValue reads agree — `seen(_emit0
+    // → 4)` then equals `seen(4)`. Two ValueKind::None cells (compound
+    // heads, plain text) keep strict text identity.
+    if (!(isScalarKind(arena, a) || isScalarKind(arena, b))) return false;
+    return cellFactValue(arena, a) == cellFactValue(arena, b);
+  }
   const auto aChildren =
       std::ranges::to<std::vector>(zigzag::rankAfter(arena, a, step));
   const auto bChildren =
@@ -1070,26 +1116,12 @@ bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
 }
 
 CellValue MetaRuntime::factValue(CellRef cell) const {
-  auto &arena = core_.arena();
-  if (const auto n = arena.asInt64(cell)) return CellValue{*n};
-  if (const auto d = arena.asDouble(cell)) return CellValue{*d};
-  if (const auto b = arena.asBool(cell)) return CellValue{*b};
   // Term args marshal flat on the +d.step chain — a leaf's own +d.step
   // edge is its *next sibling*, not a child, so "has step links" cannot
   // mark a cell compound. What a `?name` captures at an argument slot is
   // always the leaf value; a whole-term capture is the unification
   // caller's business (it holds the CellRef, not a CellValue).
-  const std::string text{arena.textOf(cell)};
-  if (!text.empty()) {
-    char *end    = nullptr;
-    errno        = 0;
-    const auto n = std::strtoll(text.c_str(), &end, 10);
-    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{n};
-    const auto f = std::strtod(text.c_str(), &end);
-    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{f};
-  }
-  if (text == "true" || text == "false") return CellValue{text == "true"};
-  return CellValue{text};
+  return cellFactValue(core_.arena(), cell);
 }
 
 bool MetaRuntime::unifyCollect(
@@ -1109,7 +1141,16 @@ bool MetaRuntime::unifyCollect(
     // an earlier conjunct's capture decides what the fact must be.
     return bound->second == factValue(fact);
   }
-  if (text != arena.textOf(fact)) return false;
+  if (text != arena.textOf(fact)) {
+    // Same bits-only scalar gap as beliefTermEquals: a computed or
+    // spine-let fact arg marshals with no text (§5.5), so a literal
+    // pattern arg's "6" never textOf-matches it. Compare by value when
+    // a typed scalar is present; ValueKind::None pairs keep strict
+    // text identity.
+    if (!(isScalarKind(arena, pattern) || isScalarKind(arena, fact)))
+      return false;
+    return cellFactValue(arena, pattern) == cellFactValue(arena, fact);
+  }
   const auto pChildren = std::ranges::to<std::vector>(
       zigzag::rankAfter(arena, pattern, core_.dims().step));
   const auto fChildren = std::ranges::to<std::vector>(

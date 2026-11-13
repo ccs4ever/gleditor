@@ -1100,7 +1100,11 @@ struct Lowerer {
         field("event", arena.makeCell(expr.text));
         if (expr.binding) field("binding", arena.makeCell(*expr.binding));
       } else {
-        auto term = marshalTerm(*expr.children.front());
+        // The awaited term is ground — spine-frame idents (incl. the
+        // `_emit<N>` temps the hoist minted) resolve to their cells.
+        // `?x` LogicVariables are a different kind and stay literal for
+        // the pattern marshaler the ground form refuses downstream.
+        auto term = marshalTerm(*expr.children.front(), spineIdentResolver());
         if (!term) return std::unexpected(term.error());
         field("event", *term);
       }
@@ -2097,6 +2101,11 @@ struct Lowerer {
               case ExprKind::Integer:
               case ExprKind::Float:
               case ExprKind::Boolean:
+                // LogicVariable is a pattern atom (`?x`), not a computed
+                // expr — it must stay literal for the pattern marshaler
+                // and is refused downstream by the ground one, never a
+                // `let` RHS.
+              case ExprKind::LogicVariable:
                 return true;
               default:
                 return false;
@@ -2105,7 +2114,7 @@ struct Lowerer {
             const auto hoistsTerms = [](ExprKind k) {
               return k == ExprKind::Emit || k == ExprKind::Tell ||
                      k == ExprKind::Believe || k == ExprKind::Revise ||
-                     k == ExprKind::Ask;
+                     k == ExprKind::Ask || k == ExprKind::AwaitTerm;
             };
             if (hoistsTerms(verbStmt->kind) && !verbStmt->children.empty()) {
               emitRewrite = cloneExpr(*verbStmt);
@@ -2130,6 +2139,10 @@ struct Lowerer {
                 break;
               case ExprKind::Believe:
               case ExprKind::Revise:
+              case ExprKind::AwaitTerm:
+                // await's awaited term is children[0]; AwaitEvent has no
+                // children (name/binding ride `text`/`binding`) so it is
+                // deliberately absent — there is no term to hoist.
                 addRoot(0);
                 break;
               case ExprKind::Ask:

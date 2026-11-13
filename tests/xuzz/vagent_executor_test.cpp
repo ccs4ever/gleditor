@@ -2988,6 +2988,50 @@ TEST(VagentExecutorTest, ReviseComputedTermArgHoists) {
   EXPECT_EQ(arena.asInt64(args[0]).value_or(-1), 6);
 }
 
+TEST(VagentExecutorTest, ComputedFactUnifiesAndEqualsLiteralPattern) {
+  // §5.5/§3.8: `believe level(x + 1)` banks level(6) with a bits-only
+  // arg cell — empty textOf. Term matching must read the scalar value,
+  // not the text: a literal level(6) pattern unifies (unifyCollect)
+  // and equals (beliefTermEquals) the computed fact, while level(5)
+  // still refuses.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "predicate level(v: Int)\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    believe level(x + 1)\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena = h.ctx.arena;
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), img->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto facts = meta.beliefsOf("level");
+  ASSERT_EQ(facts.size(), 1u);
+  const auto factHead =
+      arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
+  ASSERT_TRUE(factHead.has_value());
+
+  // A ground level(N) pattern — the shape marshalPattern gives a
+  // literal arg (text cell; the fact side's scalar kind drives the
+  // value fallback either way).
+  const auto pattern = [&](std::string_view v) {
+    const auto head = arena.makeCell("level");
+    zigzag::expectWritten(
+        arena.link(zigzag::rankTail(arena, head, h.ctx.core.dims().step),
+                   h.ctx.core.dims().step, DimVector::POS, arena.makeCell(v)));
+    return head;
+  };
+  std::map<std::string, CellValue, std::less<>> env;
+  EXPECT_TRUE(meta.unifyCollect(pattern("6"), *factHead, env));
+  EXPECT_TRUE(meta.termEquals(pattern("6"), *factHead));
+  EXPECT_FALSE(meta.unifyCollect(pattern("5"), *factHead, env));
+  EXPECT_FALSE(meta.termEquals(pattern("5"), *factHead));
+}
+
 TEST(VagentExecutorTest, ToldFactAssertsInTheReceiversOwnTurn) {
   ExecutorHarness h;
   VagentExecutor exec;
@@ -3327,6 +3371,70 @@ TEST(VagentExecutorTest, BeliefAwaitTestsTheBankAndWakesOnTheFact) {
 
   // The matching fact wakes the park into the emit — receiver-side
   // belief assertion and the belief-form scan run in the same settle.
+  tell("4");
+  ASSERT_TRUE(exec(h.execution(std::nullopt), h.ctx));
+  const auto out =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(out.front().payload, "Done");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, BeliefAwaitComputedTermArgHoists) {
+  // §5.2: await's term arg marshals via marshalTerm — `price("oil",
+  // x + 1)` freezes `x + 1` into `_emit<N>` so the parked wait matches
+  // the fact carrying 4, not the literal 5. Plan bodies run one spine
+  // member per intention per execution, so the let segment and the
+  // await step land on separate turns.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent Done\n"
+              "predicate price(item: Str, qty: Int)\n"
+              "goal Work() perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Work() }\n"
+              "  plan w for Work { let x := 3\n"
+              "                    await price(\"oil\", x + 1) within 9s;\n"
+              "                    emit Done{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+
+  // Turn 1 — Tick adopts; the shared scalar segment runs both lets
+  // (x=3, _emit0=4). Turn 2 — the await step marshals
+  // price("oil", _emit0→4) and parks on the empty bank.
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  ASSERT_TRUE(exec(h.execution(std::nullopt), h.ctx));
+  const auto intentionDim = h.ctx.core.findOrMintDimension("d.intention");
+  const auto parked = zigzag::rankAfter(arena, image->agentCell, intentionDim) |
+                      std::ranges::to<std::vector>();
+  ASSERT_EQ(parked.size(), 1u);
+
+  const auto tell = [&](std::string_view qty) {
+    const auto term = arena.makeCell("price");
+    zigzag::expectWritten(arena.link(
+        zigzag::rankTail(arena, term, h.ctx.core.dims().step),
+        h.ctx.core.dims().step, DimVector::POS, arena.makeCell("oil")));
+    zigzag::expectWritten(
+        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
+                   h.ctx.core.dims().step, DimVector::POS,
+                   arena.makeCell(std::string{qty})));
+    exec.deliver(arena, h.ctx.core,
+                 Delivery{.agent       = image->agentCell,
+                          .kind        = "tell",
+                          .payloadCell = term,
+                          .sender      = image->agentCell});
+  };
+
+  // price("oil", 5) doesn't satisfy the computed match (x + 1 = 4).
+  tell("5");
+  ASSERT_TRUE(exec(h.execution(std::nullopt), h.ctx));
+  EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell,
+                                h.ctx.core.findOrMintDimension("d.outbox"))
+                  .empty());
+
+  // The fact carrying the computed value wakes the park into the emit.
   tell("4");
   ASSERT_TRUE(exec(h.execution(std::nullopt), h.ctx));
   const auto out =
