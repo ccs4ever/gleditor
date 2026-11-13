@@ -424,6 +424,42 @@ struct Lowerer {
     return metaVerbNameOf(expr).has_value();
   }
 
+  // The value a std:meta verb produces, mirrored from the checker's
+  // metaCallable table so a `let x := <meta-call>` can bind x at
+  // lowering. nullopt for Unit returns and bare `Code` results —
+  // neither can back a scalar binding, so the name stays unbound
+  // exactly as before rather than gaining a misleading type.
+  static std::optional<Type> metaVerbResultType(std::string_view name) {
+    const auto cell = [] { return Type{"Cell", {}}; };
+    const auto opt  = [](Type t) { return Type{"Opt", {std::move(t)}}; };
+    const auto code = [](Type t) { return Type{"Code", {std::move(t)}}; };
+    const auto list = [](Type t) { return Type{"List", {std::move(t)}}; };
+    const Type unit{"()", {}};
+    if (name == "program" || name == "agent_cell" || name == "sprout_synapse" ||
+        name == "head_of" || name == "make_cell")
+      return cell();
+    if (name == "validate" || name == "join_batch" || name == "set_values" ||
+        name == "set_var" || name == "set_link" || name == "append_link")
+      return Type{"Bool", {}};
+    if (name == "next_rand") return Type{"Int", {}};
+    if (name == "registration") return Type{"Str", {}};
+    if (name == "module_named" || name == "symbol_named" ||
+        name == "plan_named" || name == "dim_named" || name == "var_of" ||
+        name == "build_fragment" || name == "link_of" || name == "grab_of" ||
+        name == "step_of" || name == "values_of")
+      return opt(cell());
+    if (name == "label_of") return opt(Type{"Str", {}});
+    if (name == "weight_of") return opt(Type{"Float", {}});
+    if (name == "value_of") return Type{"<any>", {}};
+    if (name == "clauses_of" || name == "links_of") return list(cell());
+    if (name == "register" || name == "test_of" || name == "body_of" ||
+        name == "code_named" || name == "compile_fragment")
+      return opt(code(cell()));
+    if (name == "register_all") return opt(list(code(cell())));
+    if (name == "as_body") return opt(code(unit));
+    return std::nullopt;
+  }
+
   // The host verb a statement lowers to — the statement itself, or
   // the verb hoisted out of `x := <verb>` / `let x := <verb>`. The
   // two callers (the spine gate and the emitter) must agree on this
@@ -473,7 +509,13 @@ struct Lowerer {
   TermIdentResolver spineIdentResolver() const {
     return [this](std::string_view name) -> CellRef {
       const auto it = spineBindings.find(name);
-      return it == spineBindings.end() ? noCell : it->second.cell;
+      // Only a real spine-let (spineLocal) marshals as its shared frame
+      // cell. A `let x := <meta-call>` result rides the same map but is
+      // durable agent state (stateSide, not spineLocal) — term args keep
+      // the "ident" name-channel that resolves it through the vars record.
+      return it == spineBindings.end() || !it->second.spineLocal
+                 ? noCell
+                 : it->second.cell;
     };
   }
 
@@ -636,7 +678,7 @@ struct Lowerer {
           // plain path reads the runtime value, the same resolution
           // marshalTermExpr's spineIdentResolver gives term arguments.
           const auto spineLet = spineBindings.find(child.text);
-          if (spineLet != spineBindings.end()) {
+          if (spineLet != spineBindings.end() && spineLet->second.spineLocal) {
             zigzag::expectWritten(
                 arena.link(zigzag::rankTail(arena, payload, dims().step),
                            dims().step, DimVector::POS, spineLet->second.cell));
@@ -668,7 +710,8 @@ struct Lowerer {
               // Same spine-let resolution as the positional args above:
               // the shared value cell, not the "ident" name-channel.
               const auto spineLet = spineBindings.find(elem->text);
-              if (spineLet != spineBindings.end()) {
+              if (spineLet != spineBindings.end() &&
+                  spineLet->second.spineLocal) {
                 zigzag::expectWritten(arena.link(
                     zigzag::rankTail(arena, listCell, dims().step), dims().step,
                     DimVector::POS, spineLet->second.cell));
@@ -2094,6 +2137,37 @@ struct Lowerer {
                                                   : stmt.text;
           }
           if (verbStmt) {
+            // `let x := <meta-call>` declares a local, but the host
+            // step's result/out writes the agent vars record — so x
+            // needs a compile-time binding for later segments and
+            // guard heads to resolve, the same state-side slot a
+            // declared `var` mints. `x := <verb>` assigns an
+            // already-declared field and needs none; a name already
+            // bound (field, param, earlier let) keeps its binding.
+            if (stmt.kind == ExprKind::Let && !bound.empty() &&
+                !spineBindings.contains(bound) && !fields.contains(bound) &&
+                !bindings.contains(bound) &&
+                std::none_of(
+                    params.begin(), params.end(),
+                    [&](const Parameter &p) { return p.name == bound; })) {
+              if (const auto verb = metaVerbNameOf(*verbStmt)) {
+                if (const auto type = metaVerbResultType(*verb)) {
+                  if (const auto rec = varsRecord(arena, core, image.agentCell,
+                                                  bound, true)) {
+                    const auto holder = arena.makeCell();
+                    zigzag::expectWritten(arena.link(*rec, dims().values,
+                                                     DimVector::POS, holder));
+                    zigzag::expectWritten(
+                        arena.link(holder, dims().name, DimVector::POS,
+                                   arena.makeCell("var.slot")));
+                    spineBindings[bound] =
+                        CompilerBinding{holder, *type,
+                                        /*stateSide=*/true,
+                                        /*spineLocal=*/false};
+                  }
+                }
+              }
+            }
             // §5.2 computed term args: a host verb's marshalTerm-bound
             // child that marshalTermExpr can't lower (anything but a
             // literal, ident, or record/term) freezes into `let _emit<N>`

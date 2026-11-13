@@ -8182,6 +8182,54 @@ TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {
   EXPECT_EQ(content, 5);
 }
 
+TEST(VagentExecutorTest, LetBoundMetaCallResolvesInGuardHead) {
+  // `let d := dim_named(...)` binds d as an Opt<Cell> agent-var result.
+  // A spine `if` lowers its condition to a guard head — a separate
+  // fragment that must resolve d through the spine frame. Before the
+  // let-bound meta result registered a state-side binding, d was
+  // unbound there even though the host step wrote it at run time.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\nimport std:meta\nevent Tick\n"
+                             "agent A {\n  var hits: Int := 0\n"
+                             "  on Tick {\n"
+                             "    let d := dim_named(\"d.step\")\n"
+                             "    if d != none then {\n"
+                             "      hits := hits + 1\n"
+                             "    }\n  }\n}\n");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "hits").value_or(-1), 1);
+}
+
+TEST(VagentExecutorTest, LetBoundMetaCallsLowerAcrossDefSpine) {
+  // fragment.vagent's build_and_register shape: two `let x := <meta>`
+  // locals — Opt<Cell> then Bool — each referenced by a later guarded
+  // spine member. Both must register a binding or the guard heads that
+  // read them come out unbound.
+  ExecutorHarness h;
+  const auto image =
+      h.lower("module demo\nimport std:meta\n"
+              "agent A {\n"
+              "  def build_and_register(spec: Cell): Opt<Cell> {\n"
+              "    let head := build_fragment(spec)\n"
+              "    if head != none then {\n"
+              "      let h := head!\n"
+              "      let val := validate(h)\n"
+              "      if val == true then {\n"
+              "        register(h)\n"
+              "        head\n"
+              "      } else {\n"
+              "        none\n"
+              "      }\n"
+              "    } else {\n"
+              "      none\n"
+              "    }\n"
+              "  }\n"
+              "}\n");
+  ASSERT_TRUE(image);
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation
@@ -8189,24 +8237,26 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // the cognitive suite only parses them to R1. This is the baseline
   // gate: a module that fails to lower can't be a pass agent.
   //
-  // Baseline (metacircular Stages 2-4 not yet landed): eleven modules
-  // lower cleanly. Two are known-incomplete for architectural, not
-  // incidental, reasons — they pin the frontier rather than a bug:
-  //   * fragment calls host-service verbs (`build_fragment`, `validate`,
-  //     `register`, `registration`) that exist nowhere yet — they are
-  //     the Stage 2-4 runtime capabilities the pass is written against;
+  // Baseline (metacircular Stages 2-4 not yet landed): twelve modules
+  // lower cleanly. One is known-incomplete for an architectural, not
+  // incidental, reason — it pins the frontier rather than a bug:
   //   * coordinator declares two `agent`s, and a program lowers at most
   //     one agent declaration today (multi-agent image assembly is the
-  //     same Stage 2-4 gap).
-  // When those capabilities land this test's failure set must shrink —
-  // update `knownIncomplete` deliberately, not silently.
+  //     Stage 2-4 gap).
+  // fragment once sat here too, but its blocker was incidental: a
+  // `let x := <meta-call>` bound the agent-var result at run time yet
+  // registered no compile-time binding, so later guard heads read it
+  // unbound. That is fixed — the host-service verbs it calls
+  // (`build_fragment`, `validate`, `register`) already exist.
+  // When multi-agent lowering lands this test's failure set must
+  // shrink — update `knownIncomplete` deliberately, not silently.
   ExecutorHarness h;
   const std::vector<std::string> modules = {
       "ast",         "lexer",    "parser",      "expand", "resolve",
       "checker",     "emitter",  "fragment",    "decls",  "mind",
       "arbitration", "compiler", "coordinator",
   };
-  const std::vector<std::string> knownIncomplete = {"coordinator", "fragment"};
+  const std::vector<std::string> knownIncomplete = {"coordinator"};
   std::vector<std::string> failed;
   for (const auto &name : modules) {
     const std::string path =

@@ -342,6 +342,14 @@ residual lands (tracked in `design/vagent-metacircular-compiler.md` §3.2 and
 must use clause-body call sites — `on` handlers, lifecycle members, or the `compile_fragment`-style
 clause shapes — not `def`-shaped bodies.
 
+> **Superseded:** the member-`def` spine residual this caveat waits on landed as `f893a967` (slice
+> 1, statement-position calls) — see the "Member-`def` spine — LANDED" note below — and
+> `let x := <meta-call>` results now bind across guarded spine members, so
+> `stdlib/fragment.vagent`'s `build_and_register` lowers cleanly (the pass-module baseline at the
+> end of this document asserts `{coordinator}` only). Meta calls still reach host steps only in
+> statement or `let`-RHS position; a meta call nested inside a larger scalar expression has no
+> lowering and is the residual that remains.
+
 1. **In-Fragment Expression Lowering (`apps/common/xanadu/vagent/compiler.cpp`):**
    - `VortexVM` remains strictly layer-isolated from `vagent`. Inside a pure scalar fragment,
      `compiler.cpp` lowers the `std:meta` operations that map directly to existing manifold cells or
@@ -1397,13 +1405,17 @@ ______________________________________________________________________
 
 **Pass-module lowering baseline (measured):** `VagentExecutorTest.StdlibPassModulesLowerToImages`
 lowers every `stdlib/*.vagent` through `h.lower` — the cognitive suite only parses them to R1.
-Eleven of thirteen produce a spawnable image today (`ast`, `lexer`, `parser`, `expand`, `resolve`,
-`checker`, `emitter`, `decls`, `mind`, `arbitration`, `compiler`). Two are pinned to Stage 2-4, not
-bugs: `fragment` calls host-service verbs (`build_fragment`, `validate`, `register`, `registration`)
-that exist nowhere yet — the same clause-body-only trap noted above — and `coordinator` declares two
-`agent`s against the one-agent-per-program image model (`LoweredImage::agentCell` is a single cell).
-The test asserts the failure set stays exactly `{coordinator, fragment}` so Stage 2-4 landing flips
-it deliberately.
+Twelve of thirteen produce a spawnable image today (`ast`, `lexer`, `parser`, `expand`, `resolve`,
+`checker`, `emitter`, `fragment`, `decls`, `mind`, `arbitration`, `compiler`). One is pinned to
+Stage 2-4, not a bug: `coordinator` declares two `agent`s against the one-agent-per-program image
+model (`LoweredImage::agentCell` is a single cell). `fragment` once sat here too, but its blocker
+was incidental: `let x := <meta-call>` bound the agent-var result at run time yet registered no
+compile-time binding, so later guarded spine members read it unbound (`unbound scalar name 'head'`).
+`metaVerbResultType` now mirrors the checker's verb table so such a `let` mints a state-side
+`spineBindings` slot — the same vars-record holder a declared `var` gets — and the `spineLocal`
+discriminator keeps host-verb results on the `"ident"` name-channel when they appear as meta-verb
+arguments. The test asserts the failure set stays exactly `{coordinator}` so multi-agent lowering
+flips it deliberately.
 
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
@@ -1414,11 +1426,12 @@ satisfies every invariant of `compiler.cpp` and `fragment.cpp`
 
 `emitter.vagent` lives under `apps/common/xanadu/vagent/stdlib/` — edits there overlap
 `design/vagent-stdlib-refactoring-plan.md`'s scaffold work (its Appendix A owns the canonical stdlib
-vocabulary); coordinate before diverging. **Member-`def` constraint (Stage 1 scope caveat):** the
-`build_fragment`/`register_all`/`join_batch` calls this stage prescribes are `std:meta` host verbs,
-reachable only from clause bodies until member-`def` spines land (`decls.cpp:1869-1904`). The emit
-entry point must therefore be a clause-shaped body (`on`/`lifecycle`/clause decl), not a `def` — the
-same trap `stdlib/fragment.vagent`'s `build_and_register` already demonstrates.
+vocabulary); coordinate before diverging. **Member-`def` constraint (Stage 1 scope caveat —
+superseded):** the `build_fragment`/`register_all`/`join_batch` calls this stage prescribes are
+`std:meta` host verbs; member-`def` spines landed (`f893a967`) and `let x := <meta-call>` results
+now bind across guarded spine members, so a `def` body can hold them in statement/`let`-RHS
+position. A meta call nested inside a larger scalar expression still has no lowering — hoist it to
+its own `let` first.
 
 1. **Exact Emission Contract Reproduced in VAgent (via Recursive AST Walk):**
    - **Wrapper & Prologue (`compiler.cpp:1880-1902`):** Wrap the body in a `Choice` mark (with
