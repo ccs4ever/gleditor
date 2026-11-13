@@ -772,12 +772,9 @@ TEST(VagentExecutorTest, AmbientScanFragmentSurvivesMemberCallBoundary) {
   // no open frame must fail closed (rankTail == home → no subject).
   // Each hop crosses a member-def RunCall boundary — the property P1's
   // lexer rewrite depends on. Probed through on-handler guards, the
-  // plan's dominant goal position. NOTE: the same `?`+member-call shape
-  // inside an `if` *condition* currently fails — a member call nested in
-  // If's Choice+cut condition does not return (value position and
-  // guards are unaffected); tracked as a compiler work item, so the
-  // §6a Bool-materialization `if c ? is_x() then true else false`
-  // cannot yet wrap a member-def fragment.
+  // plan's dominant goal position. Condition position (`if c ? is_x()`
+  // — the §6a Bool-materialization shape) is covered by the next test:
+  // member calls there were compiler-refused until the preflight fix.
   const auto image =
       h.lower("module demo\nimport std:goal (any, tab)\nevent Tick\n"
               "agent A {\n"
@@ -800,6 +797,62 @@ TEST(VagentExecutorTest, AmbientScanFragmentSurvivesMemberCallBoundary) {
   EXPECT_EQ(h.varInt(image->agentCell, "hit_block"), 1);
   EXPECT_EQ(h.varInt(image->agentCell, "miss_subject"), 0);
   EXPECT_EQ(h.varInt(image->agentCell, "miss_bare"), 0);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, MemberDefCallsComposeInIfConditions) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // P0 follow-up: pure member `def` calls are admitted in `if`
+  // conditions — the checker's ImpureCondition is the semantic purity
+  // gate, and RunCall/RunResume compose under the condition's
+  // Choice+cut. This is the §6a Bool-materialization shape:
+  // `if c ? is_x() then … else …` lowers through a member-def fragment,
+  // hit and miss alike, plus the direct-call and `scan … with` forms.
+  const auto image =
+      h.lower("module demo\nimport std:goal (any, tab)\nevent Tick\n"
+              "agent A {\n"
+              "  var direct: Int := 0\n"
+              "  var direct_else: Int := 0\n"
+              "  var q_hit: Int := 0\n"
+              "  var q_miss: Int := 0\n"
+              "  var scan_hit: Int := 0\n"
+              "  var bare: Int := 0\n"
+              "  def is_digit(): Int { any(\"0123456789\") }\n"
+              "  def truthy(): Bool { true }\n"
+              "  def falsy(): Bool { false }\n"
+              "  def probe_direct(): Int { if truthy() then 10 else 20 }\n"
+              "  def probe_direct_else(): Int {\n"
+              "    if falsy() then 10 else 20\n"
+              "  }\n"
+              "  def probe_q_hit(): Int {\n"
+              "    if \"7x\" ? is_digit() then 1 else 0\n"
+              "  }\n"
+              "  def probe_q_miss(): Int {\n"
+              "    if \"x7\" ? is_digit() then 1 else 0\n"
+              "  }\n"
+              "  def probe_scan(): Int {\n"
+              "    if scan \"9z\" with { is_digit() & tab(1) } then 1 else 0\n"
+              "  }\n"
+              "  def probe_bare(): Int { if is_digit() then 1 else 0 }\n"
+              "  on Tick {\n"
+              "    direct := probe_direct()\n"
+              "    direct_else := probe_direct_else()\n"
+              "    q_hit := probe_q_hit()\n"
+              "    q_miss := probe_q_miss()\n"
+              "    scan_hit := probe_scan()\n"
+              "    bare := probe_bare()\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "direct"), 10);
+  EXPECT_EQ(h.varInt(image->agentCell, "direct_else"), 20);
+  EXPECT_EQ(h.varInt(image->agentCell, "q_hit"), 1);
+  EXPECT_EQ(h.varInt(image->agentCell, "q_miss"), 0);
+  EXPECT_EQ(h.varInt(image->agentCell, "scan_hit"), 1);
+  EXPECT_EQ(h.varInt(image->agentCell, "bare"), 0);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

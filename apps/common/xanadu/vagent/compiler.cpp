@@ -1698,11 +1698,13 @@ private:
                  "`def`s and stdlib imports — '" +
                      std::string(callee.text) + "'");
         }
-        if (pure)
-          refuse(expression, DiagnosticCode::InvalidPosition,
-                 "'" + std::string(callee.text) +
-                     "()' is opaque-impure — it cannot appear in a "
-                     "condition");
+        // Member `def` calls are admitted in condition position: the
+        // checker is the semantic purity gate (ImpureCondition refuses
+        // an impure callee before lowering ever runs), and RunCall /
+        // RunResume compose under If/While's Choice+cut exactly as they
+        // do in goal positions — guards and `?` operands never carried
+        // this refuse. Host ops and `run` stay refused: they are opaque
+        // to the arena's choice-point rollback.
         for (std::size_t i = 1; i < expression.children.size(); ++i)
           preflight(*expression.children[i], false, depth + 1, pure);
         resultTypes_[&expression] = target->result;
