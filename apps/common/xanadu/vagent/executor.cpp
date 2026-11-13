@@ -1298,6 +1298,61 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
       return true;
     }
+    // §5.2: a member `def`/`answer` whose body holds a host verb lowers
+    // as a +d.step spine — `sym +d.values` names the spine root instead
+    // of a +d.entry fragment head. member:call resolves the symbol to
+    // that root and runSpine's it with the marshalled argument values:
+    // the executor-owned invocation channel RunCall can't provide,
+    // since host steps need runHostStep's context. `target` links the
+    // symbol cell directly so forward references resolve at run.
+    if (verb == "member:call") {
+      const auto symCell = field("target");
+      if (symCell == noCell) return false;
+      const auto methodCell =
+          arena.linked(symCell, core.dims().values, DimVector::POS);
+      if (!methodCell || !arena.contains(*methodCell)) return false;
+      const auto evalMemberArg = [&](CellRef argCell) -> CellValue {
+        if (argCell == noCell) return CellValue{std::int64_t{0}};
+        if (const auto rec = varsRecord(arena, core, argCell, "kind", false)) {
+          if (const auto v =
+                  arena.linked(*rec, core.dims().values, DimVector::POS)) {
+            if (arena.textOf(*v) == "subfrag") {
+              if (const auto headRef = arena.asInt64(argCell)) {
+                const auto outcome = meta.runFragment(
+                    static_cast<CellRef>(*headRef),
+                    intention != noCell
+                        ? withOwner(intentionArgs(intention), intention)
+                        : spineArgs,
+                    exec.cursor, maxCycles);
+                if (outcome.refusal == MetaRunOutcome::Refusal::None &&
+                    outcome.produced && outcome.result) {
+                  return *outcome.result;
+                }
+              }
+            }
+          }
+        }
+        if (const auto n = arena.asInt64(argCell)) return CellValue{*n};
+        if (const auto d = arena.asDouble(argCell)) return CellValue{*d};
+        if (const auto b = arena.asBool(argCell)) return CellValue{*b};
+        return CellValue{std::string{arena.textOf(argCell)}};
+      };
+      std::vector<CellValue> callArgs;
+      if (const auto payload = field("payload"); payload != noCell)
+        for (const CellRef argCell :
+             zigzag::rankAfter(arena, payload, core.dims().step))
+          callArgs.push_back(evalMemberArg(argCell));
+      // A skill/behavior member's spine declares a trailing `$owner`
+      // Cell param — the spine root's needsOwner record marks it, and
+      // the running agent stands in for the owner cell.
+      if (const auto rec =
+              varsRecord(arena, core, *methodCell, "needsOwner", false))
+        if (const auto v =
+                arena.linked(*rec, core.dims().values, DimVector::POS))
+          if (const auto owner = arena.asBool(*v); owner && *owner)
+            callArgs.push_back(CellValue{static_cast<std::int64_t>(agent)});
+      return runSpine(*methodCell, callArgs);
+    }
     if (verb == "consume") {
       eventConsumed = true;
       return true;

@@ -1208,6 +1208,92 @@ struct Lowerer {
   }
   DimRef usesDim_{zigzag::noCell};
 
+  // §5.2 slice 1: a bare statement-position `Call` to a spine-bodied
+  // member def — `helper(args)` discarding its result — lowers as a
+  // `member:call` host step the executor runSpine's. Hoisted forms
+  // (`x := helper()`) stay scalar: a spine produces side effects, not a
+  // RunCall-readable value, so they keep the loud no-`+d.entry` refusal.
+  const Expr *spineCallOf(const Expr &stmt) const {
+    if (stmt.kind != ExprKind::Call || stmt.children.empty() ||
+        stmt.children.front()->kind != ExprKind::Identifier)
+      return nullptr;
+    const auto it = methods.find(stmt.children.front()->text);
+    if (it == methods.end() || !it->second.spine) return nullptr;
+    return &stmt;
+  }
+
+  // Any top-level statement in the body that is a spine-method call —
+  // the same scan bodyHasHostVerb does for verbs. A body needing a
+  // spine is one holding a host verb OR calling a spine-bodied method:
+  // `def a() { b() }` must lower as a spine too, or its member:call
+  // would ride a scalar RunCall into a spine root with no +d.entry.
+  bool bodyCallsSpineMethod(const Expr &body) const {
+    if (body.kind == ExprKind::Block) {
+      for (const auto &child : body.children)
+        if (spineCallOf(*child)) return true;
+      return false;
+    }
+    return spineCallOf(body) != nullptr;
+  }
+
+  bool bodyNeedsSpine(const Expr &body) const {
+    return bodyHasHostVerb(body) || bodyCallsSpineMethod(body);
+  }
+
+  // The `member:call` host step: +d.verb names the executor verb,
+  // `target` is the callee's symbol cell — resolved to its +d.step
+  // spine root at run, so forward references work — and `payload`'s
+  // +d.step children are one subfrag head per argument, each evaluated
+  // under the caller's params via runFragment like mintHostStep's
+  // meta:* args.
+  std::expected<CellRef, Diagnostic>
+  mintMemberCallStep(const Expr &call, const Decl &decl,
+                     const std::vector<Parameter> &params,
+                     std::string_view clauseName) {
+    const auto &callee = *call.children.front();
+    const auto it      = methods.find(callee.text);
+    if (it == methods.end())
+      return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
+                                        "member call target is not a "
+                                        "spine method",
+                                        call.loc});
+    const auto step = arena.makeCell();
+    zigzag::expectWritten(arena.link(step, verbDim(), DimVector::POS,
+                                     arena.makeCell("member:call")));
+    const auto field = [&](std::string_view name, CellRef value) {
+      if (const auto rec = varsRecord(arena, core, step, name, true))
+        zigzag::expectWritten(
+            arena.link(*rec, dims().values, DimVector::POS, value));
+    };
+    field("target", it->second.sym);
+    const auto payload = arena.makeCell(callee.text);
+    for (std::size_t i = 1; i < call.children.size(); ++i) {
+      const auto &arg = *call.children[i];
+      auto head       = emitHead(decl, arg, params,
+                                 std::format("{}:mcall_arg:{}:{}", label(clauseName),
+                                             metaArgSeq_++, i),
+                                 Type{"<any>"});
+      if (head) {
+        const auto headCell =
+            arena.makeScalarCell(static_cast<std::int64_t>(*head));
+        if (const auto rec = varsRecord(arena, core, headCell, "kind", true))
+          zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
+                                           arena.makeCell("subfrag")));
+        zigzag::expectWritten(
+            arena.link(zigzag::rankTail(arena, payload, dims().step),
+                       dims().step, DimVector::POS, headCell));
+      } else {
+        auto marshaled = marshalArg(arg);
+        if (!marshaled) return std::unexpected(head.error());
+        zigzag::expectWritten(
+            arena.link(zigzag::rankTail(arena, payload, dims().step),
+                       dims().step, DimVector::POS, *marshaled));
+      }
+    }
+    field("payload", payload);
+    return step;
+  }
+
   // Split the body at host-verb statements: each run of ordinary
   // statements lowers to one fragment segment, each verb to a host
   // step, and the sequence lands on clause +d.step — the spine the
@@ -1252,6 +1338,20 @@ struct Lowerer {
     };
 
     for (const auto *stmt : statements) {
+      // §5.2: a bare call to a spine-bodied member def mints a
+      // member:call host step — the executor runSpine's the callee.
+      // Checked before hostVerbOf: a member call is a plain Call, never
+      // a host-verb kind, so the two never contest a statement.
+      if (const auto *call = spineCallOf(*stmt)) {
+        flushRun();
+        auto step = mintMemberCallStep(*call, decl, params, clauseName);
+        if (step) {
+          linkMember(*step);
+          continue;
+        }
+        errors.push_back(step.error());
+        continue;
+      }
       // Expression-position verbs hoist: `x := adopt G()` and
       // `let x := ask ...` mint the verb's own host step plus a
       // `result` field naming the bound var — the value lands on the
@@ -1460,10 +1560,11 @@ CellRef Lowerer::lowerClauseBody(const Decl &decl, CellRef host,
     return noCell;
   }
   const auto clause = mintClause(host, clauseName, *test, *body, decl.priority);
-  // A body with statement-position verbs gets the segment spine
-  // alongside its spin head — the executor prefers +d.step when the
-  // rank is non-empty (§3.8).
-  if (decl.body && bodyHasHostVerb(*decl.body))
+  // A body with statement-position verbs — or a call to a
+  // spine-bodied member def — gets the segment spine alongside its
+  // spin head; the executor prefers +d.step when the rank is non-empty
+  // (§3.8, §5.2).
+  if (decl.body && bodyNeedsSpine(*decl.body))
     emitSpine(decl, clause, params, clauseName);
   return clause;
 }
@@ -1593,13 +1694,40 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // anywhere else resolves to nothing.
     const auto *const prevMethods = context.methods;
     context.methods               = &methods;
+    // The flat-name table is scoped to this agent's own member walk —
+    // clear it so a same-named or spine-bodied method from a previous
+    // agent can't shadow or dispatch into this one's callsites.
+    methods.clear();
     for (const auto &member : decl.members)
       if (member.kind == DeclKind::Method)
         methods.emplace(member.name,
                         MethodTarget{symbols.contains(member.name)
                                          ? symbols[member.name]
                                          : mintSymbol(member.name),
-                                     member.result.value_or(Type{"()"})});
+                                     member.result.value_or(Type{"()"}),
+                                     false});
+    // §5.2 spine flags: a method is spine-bodied when its body holds a
+    // host verb or calls a spine-bodied method. Seed the direct
+    // host-verb bodies, then propagate through member calls to a
+    // fixpoint — `def a() { b() }` / `def b() { believe … }` marks both,
+    // whatever order the declarations list them in.
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method && member.body &&
+          bodyHasHostVerb(*member.body))
+        if (auto it = methods.find(member.name); it != methods.end())
+          it->second.spine = true;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &member : decl.members) {
+        if (member.kind != DeclKind::Method || !member.body) continue;
+        auto it = methods.find(member.name);
+        if (it == methods.end() || it->second.spine ||
+            !bodyCallsSpineMethod(*member.body))
+          continue;
+        it->second.spine = true;
+        changed          = true;
+      }
+    }
     // Var records mint before any body emits — a member fragment
     // binds `var` names through the bindings table at compile time,
     // whatever order the declarations list them in.
@@ -1872,18 +2000,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, std::format("'{}' declares no body", name));
       return;
     }
-    // A member `def`/`answer` lowers on the scalar path only — unlike a
-    // clause body it mints no +d.step spine, so a top-level host verb
-    // would drop into emitDeclHead's stub and run nothing while still
-    // claiming the declared result type. Refuse loudly until §5.2's
-    // member spine lands rather than ship the silent stub.
-    if (bodyHasHostVerb(*decl.body)) {
-      refuse(decl, std::format("'{}' body holds a host verb — member bodies "
-                               "lower scalar-only; host-step spines are the "
-                               "§5.2 residual",
-                               name));
-      return;
-    }
     // A method inside `skill S` or `behavior B` claims the qualified
     // `S.m`/`B.m` symbol — §5.3's dispatch resolves skill methods by
     // that name; an answer (never a skill member) keeps its flat name.
@@ -1902,6 +2018,28 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, std::format("duplicate symbol '{}'", symName));
       return;
     }
+    const auto sym =
+        symbols.contains(symName) ? symbols[symName] : mintSymbol(symName);
+    // §5.2: a member body needing a spine — a host verb or a call to a
+    // spine-bodied method — lowers as a `+d.step` chain, not a
+    // `+d.entry` fragment. emitSpine gives every scalar segment the
+    // same params and runSpine feeds one shared args vector, so the
+    // method's parameters bind uniformly for free. The symbol edge is
+    // the runtime contract: statement-position calls dispatch through
+    // runSpine via a `member:call` host step; a value-position `RunCall`
+    // finds no `+d.entry` and refuses.
+    if (bodyNeedsSpine(*decl.body)) {
+      const auto methodCell = arena.makeCell();
+      emitSpine(decl, methodCell, decl.parameters, symName);
+      if (!memberPrefix_.empty())
+        if (const auto rec =
+                varsRecord(arena, core, methodCell, "needsOwner", true))
+          zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
+                                           arena.makeScalarCell(true)));
+      zigzag::expectWritten(
+          arena.link(sym, dims().values, DimVector::POS, methodCell));
+      return;
+    }
     const auto head =
         emitDeclHead(decl, *decl.body, decl.parameters, label(symName),
                      decl.result.value_or(Type{"()"}), false);
@@ -1909,8 +2047,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       errors.push_back(head.error());
       return;
     }
-    const auto sym =
-        symbols.contains(symName) ? symbols[symName] : mintSymbol(symName);
     zigzag::expectWritten(
         arena.link(sym, dims().values, DimVector::POS, *head));
     return;
@@ -2065,7 +2201,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
             arena.link(clause, dims().grab, DimVector::POS, *test));
         zigzag::expectWritten(
             arena.link(clause, dims().spin, DimVector::POS, *body));
-        if (bodyHasHostVerb(*member.body))
+        if (bodyNeedsSpine(*member.body))
           emitSpine(member, clause, decl.parameters, member.name);
         if (const auto r = varsRecord(arena, core, rec, member.name, true))
           zigzag::expectWritten(

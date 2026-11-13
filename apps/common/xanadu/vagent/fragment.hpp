@@ -59,6 +59,10 @@ struct FragmentObject {
 struct MethodTarget {
   zigzag::CellRef sym{};
   Type result{};
+  // §5.2: the body holds a host verb, so the method lowers as a `+d.step`
+  // spine (sym +d.values → spine root) rather than a `+d.entry` fragment —
+  // statement-position calls dispatch through runSpine, not RunCall.
+  bool spine{};
 };
 
 // A closed `let` carried into a deferred `static` eval: the name bound
@@ -245,7 +249,7 @@ fragmentLabelOf(const FragmentKey &key,
 compileFragment(const Expr &literal, const FragmentContext &context,
                 Compiler &compiler,
                 const CompilerBindings *frameLocals = nullptr,
-                const OwnerFields *memberFields = nullptr);
+                const OwnerFields *memberFields     = nullptr);
 
 // File the phase-3 apparatus dims the emission needs (idempotent —
 // findOrMintDimension's find arm resolves a sibling-filed name).

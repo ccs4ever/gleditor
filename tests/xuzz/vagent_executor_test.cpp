@@ -927,25 +927,62 @@ TEST(VagentExecutorTest, MemberDefCallsComposeInIfConditions) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
-TEST(VagentExecutorTest, MemberDefHostVerbBodyRefusesNotStubs) {
+TEST(VagentExecutorTest, MemberDefHostVerbBodyRunsThroughSpine) {
   ExecutorHarness h;
-  // §5.2 residual: a member `def`/`answer` body lowers scalar-only — it
-  // mints no +d.step spine the way a clause body does, so a top-level
-  // host verb used to fall into emitDeclHead's stub and run nothing
-  // while still claiming the declared result type. Lowering now refuses
-  // loudly instead of shipping the silent stub.
-  const auto image = h.lower("module demo\nevent Tock\nagent A {\n"
-                             "  def poke(): Int {\n"
-                             "    emit Tock{};\n"
-                             "    42\n"
+  VagentExecutor exec;
+  // §5.2 slice 1: a member `def`/`answer` body holding a host verb now
+  // lowers as a +d.step spine (emitSpine reuse — every scalar segment
+  // declares the same params and runSpine feeds one shared args
+  // vector), and a statement-position call dispatches through
+  // runSpine via a member:call host step. The verbs execute instead of
+  // stubbing or refusing.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\nagent A {\n"
+                             "  on Boot { poke() }\n"
+                             "  def poke() {\n"
+                             "    emit Tock{}\n"
                              "  }\n"
                              "}");
-  ASSERT_FALSE(image);
-  bool sawHostVerbRefusal = false;
-  for (const auto &d : image.error())
-    if (d.detail.find("host verb") != std::string::npos)
-      sawHostVerbRefusal = true;
-  EXPECT_TRUE(sawHostVerbRefusal);
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  bool sawEmit = false;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit") sawEmit = true;
+  EXPECT_TRUE(sawEmit);
+}
+
+TEST(VagentExecutorTest, MemberDefSpineCallPassesArgsAndChains) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Slice 1 also covers argument marshalling (each call arg is a subfrag
+  // head evaluated under the caller's params) and transitive spine calls
+  // — `outer()` calls `inner()` which holds the host verb, so `outer`
+  // is spine-bodied too via the pre-pass fixpoint.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot { outer(3) }\n"
+                             "  def outer(n: Int) {\n"
+                             "    inner(n)\n"
+                             "  }\n"
+                             "  def inner(n: Int) {\n"
+                             "    emit Tock{}\n"
+                             "    hits := n + 1\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  bool sawEmit = false;
+  for (const auto &entry : outbox)
+    if (entry.kind == "emit") sawEmit = true;
+  EXPECT_TRUE(sawEmit);
+  // `hits := n + 1` is a scalar segment after the host step — it runs
+  // with n bound to the call's arg (3), proving params reach spine
+  // members.
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
 }
 
 TEST(VagentExecutorTest, LexerScanFragmentShapesRunInMemberDefs) {
