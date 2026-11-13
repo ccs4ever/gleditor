@@ -567,6 +567,27 @@ site) plus two residuals option (b) cannot reach: anonymous temps/intermediates 
 and durable ref persistence (the relocation mark is lost through `#BIND`). Those stay on option
 (a)'s per-call locals region.
 
+**Caller-save spill — LANDED (this session), a third shape that reaches temps:** rather than route
+named bindings through the channel per-read (option b's CPS cost) or mint a frame locals region
+(option a's VM change), each `RunCall` site now *spills the whole live working set* onto the
+per-invocation vars chain for the call's duration. `temporary()` records every minted cell in
+`temps_` (`localCells_` entries mint through it too, so the vector is locals + operand temps +
+discard sinks); `spillSet(output)` snapshots it minus the result cell; `spillSaves` `#BIND`s each
+under a `#f<site>.<index>` name (characters no identifier admits, so no aliasing) chained to fall
+into `RunCall`; `spillRestores` `#RESOLVE`s them back in `RunResume`'s continuation. P18's per-call
+vars scoping makes each invocation's spill private, so self- and mutually-recursive callees can't
+clobber the caller's operand/local cells — `n * fact(n-1)` now evaluates correctly
+(`MemberDefRecursionRestoresOperandTemps`: `fact(5)` was 16, now 120). Wired at both `RunCall` sites
+— `emitMemberCall` and `emitRunDynamic`; the `Call`-opcode `code"…"` path needs none (each compile
+mints a fresh fragment's temps). This is compiler-only, no new opcodes, and covers temps — the
+residual option (b) could not. Costs and residuals: the spill set is *conservative* (every temp
+minted so far, not a liveness-minimal subset — a liveness pass or per-callsite live-range tracking
+is the optimization), spill `#BIND`/`#RESOLVE` traffic grows with temps×callsites, a spilled
+ref-holding local loses its relocation mark through `#BIND` (transient reads fine; a later durable
+store re-marks via `storeVarRef`), and statement-position *spine* member calls (`member:call` →
+`runSpine`) are a separate executor path this does not yet spill — scalar/expression-position
+recursion is the covered case.
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —

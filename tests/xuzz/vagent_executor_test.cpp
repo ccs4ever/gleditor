@@ -806,6 +806,27 @@ TEST(VagentExecutorTest, MemberDefDispatchHandlesForwardRefsAndSafeRecursion) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, MemberDefRecursionRestoresOperandTemps) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // The unsafe recursion shape the dispatch test documents: `n *
+  // fact(n-1)` caches `n` into a shared operand temp *before* the nested
+  // call runs, and the recursive invocation reuses that same compile-time
+  // temp — so without caller-save the outer multiply reads the deepest
+  // frame's operand. fact(5) must be 120.
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "agent A {\n"
+                             "  var r: Int := 0\n"
+                             "  def fact(n: Int): Int {\n"
+                             "    if n <= 1 then 1 else n * fact(n - 1)\n"
+                             "  }\n"
+                             "  on Tick { r := fact(5) }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "r"), 120);
+}
+
 TEST(VagentExecutorTest, MemberDefCallEdgeCasesRefuseCleanly) {
   ExecutorHarness h;
   // §5.2 member-def dispatch robustness: a call that violates the def's

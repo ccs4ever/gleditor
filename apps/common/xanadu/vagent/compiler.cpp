@@ -2371,6 +2371,7 @@ private:
     // the recipe or a ref-capture so reify twins it; a slot would
     // otherwise rebind to the *original* temp.
     if (body_) body_->literals.push_back({cell, std::nullopt});
+    temps_.push_back(cell);
     return cell;
   }
   CellRef scalar(std::int64_t value) {
@@ -2513,6 +2514,42 @@ private:
     bindOut(op, output);
     spin(op, jump(continuation));
     return op;
+  }
+  // §5.2 caller-save spill names — `#f<site>.<index>` carries characters
+  // no surface identifier admits, so a spill can never alias a declared
+  // local or an earlier callsite's spill on the same vars chain.
+  static std::string spillName(std::size_t site, std::size_t index) {
+    return "#f" + std::to_string(site) + "." + std::to_string(index);
+  }
+  // The live working set a RunCall must preserve: every temporary() cell
+  // minted so far (locals mint through temporary() too), minus `output`
+  // — the cell the call's result lands in, which a restore must not
+  // overwrite. Snapshotted at the callsite's entry so the call's own
+  // arg/result temps, minted afterward, stay out of the spill.
+  std::vector<CellRef> spillSet(CellRef output) const {
+    std::vector<CellRef> live;
+    live.reserve(temps_.size());
+    for (const auto cell : temps_)
+      if (cell != output) live.push_back(cell);
+    return live;
+  }
+  // #BIND each live cell's current value under its spill name, chained
+  // to fall into `tail` (the RunCall). Built in reverse so execution
+  // walks the cells in mint order.
+  CellRef spillSaves(const std::vector<CellRef> &live, std::size_t site,
+                     CellRef tail) {
+    for (std::size_t i = live.size(); i-- > 0;)
+      tail = bindOp(spillName(site, i), live[i], tail);
+    return tail;
+  }
+  // #RESOLVE each spill name back into its cell — RunResume's
+  // continuation. Restores the caller's operand/local values the nested
+  // invocation overwrote on the shared compile-time cells.
+  CellRef spillRestores(const std::vector<CellRef> &live, std::size_t site,
+                        CellRef tail) {
+    for (std::size_t i = live.size(); i-- > 0;)
+      tail = resolveOp(spillName(site, i), live[i], tail);
+    return tail;
   }
   // #FIND subject name → member's rendered value — the name-keyed
   // child hop `term.field` lowers to.
@@ -3971,12 +4008,18 @@ private:
   // RunResume is the produced/result gate — §6.2's post-Return half.
   CellRef emitRunDynamic(const Expr &expression, const Expr &operandExpr,
                          CellRef output, CellRef continuation) {
+    // Same §5.2 caller-save as emitMemberCall — a `run` operand can name
+    // a fragment that calls back into this one, so the live working set
+    // spills onto the per-invocation vars chain around RunCall.
+    const auto site = saveSite_++;
+    const auto live = spillSet(output);
+
     const auto runResume = mint(OpcodeKind::RunResume);
     const auto box       = temporary();
     bindIn(runResume, box);
     bindIn(runResume, reference(cells_->fail));
     bindOut(runResume, output);
-    spin(runResume, jump(continuation));
+    spin(runResume, spillRestores(live, site, jump(continuation)));
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindIn(runCall, box);
@@ -3999,7 +4042,7 @@ private:
     }
     bindIn(runCall, reference(argsRank));
 
-    CellRef tail = runCall;
+    CellRef tail = spillSaves(live, site, runCall);
     if (expression.children.size() == 3)
       for (std::size_t i = argTemps.size(); i-- > 0;)
         tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
@@ -4017,12 +4060,20 @@ private:
     const auto &callee = *expression.children.front();
     const auto &target = fragments_->methods->at(callee.text);
 
+    // §5.2 caller-save: snapshot the live working set before this
+    // callsite mints its arg/result temps, then spill it onto the
+    // per-invocation vars chain around the RunCall/RunResume pair so a
+    // recursive (or mutually recursive) callee can't clobber the
+    // caller's operand and local cells.
+    const auto site = saveSite_++;
+    const auto live = spillSet(output);
+
     const auto runResume = mint(OpcodeKind::RunResume);
     const auto box       = reference(target.sym);
     bindIn(runResume, box);
     bindIn(runResume, reference(cells_->fail));
     bindOut(runResume, output);
-    spin(runResume, jump(continuation));
+    spin(runResume, spillRestores(live, site, jump(continuation)));
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindIn(runCall, box);
@@ -4041,7 +4092,7 @@ private:
     }
     bindIn(runCall, reference(argsRank));
 
-    CellRef tail = runCall;
+    CellRef tail = spillSaves(live, site, runCall);
     for (std::size_t i = argTemps.size(); i-- > 0;)
       tail = emit(*expression.children[i + 1], argTemps[i], tail);
     return tail;
@@ -4576,6 +4627,14 @@ private:
   // Every cell this Emitter minted — the internal/external referent
   // discriminator (map membership) the recipe replay keys on.
   std::unordered_set<CellRef> own_;
+  // Every temporary() cell this fragment emission has minted so far, in
+  // mint order. localCells_ entries mint through temporary() too, so the
+  // vector is the fragment's whole mutable working set — the caller-save
+  // set §5.2's RunCall sites spill onto the per-invocation vars chain.
+  std::vector<CellRef> temps_;
+  // Monotonic callsite id for caller-save binding names — keeps sibling
+  // and nested calls' spills from aliasing on the vars chain.
+  std::size_t saveSite_{0};
   // The live bookkeeping accumulator while a fragment body emits; null
   // on a statement image — statements record no recipe.
   FragmentBody *body_{nullptr};
