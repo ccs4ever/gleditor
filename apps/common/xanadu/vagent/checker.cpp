@@ -298,6 +298,14 @@ private:
   bool subtype(std::string_view actual, std::string_view expected) const;
   bool compatible(const Type &actual, const Type &expected) const;
   void expectType(const Type &actual, const Type &expected, SourceLocation loc);
+  // A delivery target names a member that may be absent — `spawn`/`adopt`
+  // yield Opt<Agent>/Opt<Intention>, and `for <opt>` delivers when the opt
+  // carries its payload, nowhere when it's none. The runtime stores the
+  // bare member ref for Some and the none term for none, so resolvePeer
+  // already routes correctly once the checker admits the shape.
+  bool deliveryTarget(const Type &type, std::string_view base) const;
+  void expectDelivery(const Type &actual, std::string_view base,
+                      SourceLocation loc);
   void validateType(const Type &type, SourceLocation loc,
                     bool signatureResult = false);
   // P39's deferred map-value categories, shared by validateType's Map arm
@@ -781,6 +789,31 @@ void Checker::expectType(const Type &actual, const Type &expected,
   if (!compatible(actual, expected)) {
     report(DiagnosticCode::TypeMismatch,
            "expected " + typeName(expected) + ", got " + typeName(actual), loc);
+  }
+}
+bool Checker::deliveryTarget(const Type &type, std::string_view base) const {
+  // Peel Opt wrappers — `Opt<Agent>`, `Opt<list<Agent>>`, `Opt<Opt<Agent>>` —
+  // then defer to compatible() so bottom/unknown/any and subtype admission
+  // still apply to the bare member and its list form.
+  Type t = type;
+  while (isOptType(t.name) && t.arguments.size() == 1) t = t.arguments.front();
+  const Type bare{std::string{base}, {}};
+  if (compatible(t, bare) || compatible(t, list(bare))) return true;
+  // A list may itself hold optionals — `list<Opt<Agent>>` delivers to each
+  // member the opt carries.
+  if (t.name == "List" && t.arguments.size() == 1) {
+    Type inner = t.arguments.front();
+    while (isOptType(inner.name) && inner.arguments.size() == 1)
+      inner = inner.arguments.front();
+    return compatible(inner, bare);
+  }
+  return false;
+}
+void Checker::expectDelivery(const Type &actual, std::string_view base,
+                             SourceLocation loc) {
+  if (!deliveryTarget(actual, base)) {
+    report(DiagnosticCode::TypeMismatch,
+           "expected " + std::string{base} + ", got " + typeName(actual), loc);
   }
 }
 bool Checker::qualifiedCallBase(std::string_view name) const {
@@ -3013,9 +3046,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
                  named("Space"), expression.scope->loc);
     if (expression.recipients) {
       auto target = infer(*expression.recipients, env, operand(context));
-      require(compatible(target, named("Agent")) ||
-                  compatible(target, list(named("Agent"))),
-              DiagnosticCode::TypeMismatch,
+      require(deliveryTarget(target, "Agent"), DiagnosticCode::TypeMismatch,
               "recipients must be an Agent or list of Agents",
               expression.recipients->loc);
     }
@@ -3024,7 +3055,7 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Tell:
   case ExprKind::Untell:
     actionAllowed(expression, context);
-    expectType(child(0, operand(context)), named("Agent"), expression.loc);
+    expectDelivery(child(0, operand(context)), "Agent", expression.loc);
     if (expression.children.size() > 1)
       term(*expression.children[1], env, context, false);
     return unit;
@@ -3053,8 +3084,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
             DiagnosticCode::InvalidPosition,
             "achieve is a plan suspension statement", expression.loc);
     if (expression.recipients)
-      expectType(infer(*expression.recipients, env, operand(context)),
-                 named("Agent"), expression.recipients->loc);
+      expectDelivery(infer(*expression.recipients, env, operand(context)),
+                     "Agent", expression.recipients->loc);
     deadline(expression.deadline.get(), env, context,
              expression.recipients != nullptr);
     return recover(expression,
@@ -3081,8 +3112,8 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
              "ask requires a peer.question(args) call", expression.loc);
       return unknown;
     }
-    expectType(infer(*callee.children[0], env, operand(context)),
-               named("Agent"), callee.loc);
+    expectDelivery(infer(*callee.children[0], env, operand(context)), "Agent",
+                   callee.loc);
     const auto *question = global(callee.text);
     if (!question || question->kind != DeclKind::Question) {
       report(DiagnosticCode::UnknownName,
@@ -3125,9 +3156,9 @@ Type Checker::infer(const Expr &expression, Environment &env, Context context) {
   case ExprKind::Drop:
   case ExprKind::Stop:
     actionAllowed(expression, context);
-    expectType(child(0, operand(context)),
-               named(expression.kind == ExprKind::Drop ? "Intention" : "Agent"),
-               expression.loc);
+    expectDelivery(child(0, operand(context)),
+                   expression.kind == ExprKind::Drop ? "Intention" : "Agent",
+                   expression.loc);
     return unit;
   case ExprKind::Install:
   case ExprKind::Mount:
