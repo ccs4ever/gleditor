@@ -864,7 +864,12 @@ struct Lowerer {
       };
       field("peer", arena.makeCell(expr.children[0]->text));
       if (!stops) {
-        auto term = marshalTerm(*expr.children[1]);
+        // tell's payload resolves spine-frame idents (incl. `_emit<N>`
+        // temps); untell's args are retraction patterns — names, not
+        // value lookups — so it keeps the literal-term resolver.
+        const auto resolve = expr.kind == ExprKind::Tell ? spineIdentResolver()
+                                                         : TermIdentResolver{};
+        auto term          = marshalTerm(*expr.children[1], resolve);
         if (!term) return std::unexpected(term.error());
         field("payload", *term);
       }
@@ -1192,7 +1197,12 @@ struct Lowerer {
       return step;
     }
 
-    auto term = marshalTerm(*expr.children.front());
+    // believe's ground term resolves spine-frame idents (incl. `_emit<N>`
+    // temps the hoist minted); the pattern-carrying verbs sharing this
+    // tail — forget's `?x`, adopt's goal name — keep literal names.
+    const auto resolve = expr.kind == ExprKind::Believe ? spineIdentResolver()
+                                                        : TermIdentResolver{};
+    auto term          = marshalTerm(*expr.children.front(), resolve);
     if (!term) return term;
     if (const auto rec = varsRecord(arena, core, step, "term", true))
       zigzag::expectWritten(
@@ -2056,109 +2066,134 @@ struct Lowerer {
                                                   : stmt.text;
           }
           if (verbStmt) {
-            // §5.2 computed emit fields: a Record operand's direct field
-            // child marshalTermExpr can't lower (anything but a literal,
-            // ident, or record/term) freezes into `let _emit<N>` — the
-            // match-scrutinee pattern — so the field marshals as that
-            // let's ident→cell once the temp exports. Top-level temps
-            // ride the shared scalar run; a guarded emit's temp gets
-            // match's dedicated force-export segment, which can't see
-            // branch-private lets — so every computed field must be
-            // spine-frame resolvable or the emit stays stubbed.
+            // §5.2 computed term args: a host verb's marshalTerm-bound
+            // child that marshalTermExpr can't lower (anything but a
+            // literal, ident, or record/term) freezes into `let _emit<N>`
+            // — the match-scrutinee pattern — so the arg marshals as that
+            // let's ident→cell once the temp exports. Which children carry
+            // terms differs per verb: emit's event Record walks its field
+            // values (the operand node is the event name and must
+            // survive), tell's payload is children[1] (children[0] is the
+            // peer name), and the believe-family generic tail marshals
+            // children[0]. Record/Term arg nodes recurse so a computed
+            // leaf nested inside one freezes too. Top-level temps ride
+            // the shared scalar run; a guarded verb's temp gets match's
+            // dedicated force-export segment, which can't see
+            // branch-private lets — so every computed leaf must be
+            // spine-frame resolvable or the verb stays stubbed.
             ExprPtr emitRewrite;
             std::deque<Expr> emitTemps;
-            if (verbStmt->kind == ExprKind::Emit &&
-                !verbStmt->children.empty()) {
-              const Expr &operand    = *verbStmt->children.front();
-              const auto marshalable = [](ExprKind k) {
-                switch (k) {
-                case ExprKind::Identifier:
-                case ExprKind::Record:
-                case ExprKind::Term:
-                case ExprKind::String:
-                case ExprKind::Integer:
-                case ExprKind::Float:
-                case ExprKind::Boolean:
-                  return true;
-                default:
-                  return false;
+            const auto marshalable = [](ExprKind k) {
+              switch (k) {
+              case ExprKind::Identifier:
+              case ExprKind::Record:
+              case ExprKind::Term:
+              case ExprKind::String:
+              case ExprKind::Integer:
+              case ExprKind::Float:
+              case ExprKind::Boolean:
+                return true;
+              default:
+                return false;
+              }
+            };
+            const auto hoistsTerms = [](ExprKind k) {
+              return k == ExprKind::Emit || k == ExprKind::Tell ||
+                     k == ExprKind::Believe;
+            };
+            if (hoistsTerms(verbStmt->kind) && !verbStmt->children.empty()) {
+              emitRewrite = cloneExpr(*verbStmt);
+              Expr &clone = *emitRewrite;
+              // The marshalTerm-bound arg slots, as pointers into the
+              // clone — emit contributes its Record operand's field
+              // values, tell its payload child, believe its term child.
+              std::vector<ExprPtr *> roots;
+              const auto addRoot = [&](std::size_t i) {
+                if (i < clone.children.size())
+                  roots.push_back(&clone.children[i]);
+              };
+              switch (clone.kind) {
+              case ExprKind::Emit:
+                if (!clone.children.empty() &&
+                    clone.children.front()->kind == ExprKind::Record)
+                  for (auto &f : clone.children.front()->children)
+                    roots.push_back(&f);
+                break;
+              case ExprKind::Tell:
+                addRoot(1);
+                break;
+              case ExprKind::Believe:
+                addRoot(0);
+                break;
+              default:
+                break;
+              }
+              std::vector<ExprPtr *> leaves;
+              const std::function<void(ExprPtr &)> walk = [&](ExprPtr &s) {
+                Expr &n = *s;
+                if (n.kind == ExprKind::Record || n.kind == ExprKind::Term) {
+                  for (auto &c : n.children) walk(c);
+                } else if (!marshalable(n.kind)) {
+                  leaves.push_back(&s);
                 }
               };
-              if (operand.kind == ExprKind::Record &&
-                  !operand.children.empty()) {
-                emitRewrite = cloneExpr(*verbStmt);
-                Expr &rec   = *emitRewrite->children.front();
-                // Every non-marshalable leaf — a direct computed field or
-                // one nested inside a Record/Term value — freezes into its
-                // own `let _emit<N>`; Record/Term nodes recurse so their
-                // marshalable shape survives for marshalTermExpr.
-                std::vector<ExprPtr *> leaves;
-                const std::function<void(ExprPtr &)> walk = [&](ExprPtr &s) {
-                  Expr &n = *s;
-                  if (n.kind == ExprKind::Record || n.kind == ExprKind::Term) {
-                    for (auto &c : n.children) walk(c);
-                  } else if (!marshalable(n.kind)) {
-                    leaves.push_back(&s);
+              for (auto *r : roots) walk(*r);
+              const bool emitTop = guards.empty() && runGuards.empty();
+              bool hoistable     = !leaves.empty();
+              if (hoistable && !emitTop)
+                for (auto *s : leaves)
+                  if (!spineFrameResolvable(**s, params)) {
+                    hoistable = false;
+                    break;
                   }
-                };
-                for (auto &f : rec.children) walk(f);
-                const bool emitTop = guards.empty() && runGuards.empty();
-                bool hoistable     = !leaves.empty();
-                if (hoistable && !emitTop)
-                  for (auto *s : leaves)
-                    if (!spineFrameResolvable(**s, params)) {
-                      hoistable = false;
-                      break;
-                    }
-                if (hoistable) {
-                  for (auto *s : leaves) {
-                    const Expr &field = **s;
-                    std::string tmp;
-                    for (;;) {
-                      tmp = std::format("_emit{}", emitSeq++);
-                      bool clash =
-                          spineBindings.contains(tmp) || fields.contains(tmp);
-                      if (!clash)
-                        for (const Parameter &p : params)
-                          if (p.name == tmp) {
-                            clash = true;
-                            break;
-                          }
-                      if (!clash)
-                        for (const Expr *st : run)
-                          if (st->kind == ExprKind::Let && st->text == tmp) {
-                            clash = true;
-                            break;
-                          }
-                      if (!clash) break;
-                    }
-                    Expr let;
-                    let.kind = ExprKind::Let;
-                    let.text = tmp;
-                    let.loc  = field.loc;
-                    let.children.push_back(cloneExpr(field));
-                    emitTemps.push_back(std::move(let));
-                    auto ident  = std::make_unique<Expr>();
-                    ident->kind = ExprKind::Identifier;
-                    ident->text = tmp;
-                    ident->loc  = field.loc;
-                    *s          = std::move(ident);
+              if (hoistable) {
+                for (auto *s : leaves) {
+                  const Expr &field = **s;
+                  std::string tmp;
+                  for (;;) {
+                    tmp = std::format("_emit{}", emitSeq++);
+                    bool clash =
+                        spineBindings.contains(tmp) || fields.contains(tmp);
+                    if (!clash)
+                      for (const Parameter &p : params)
+                        if (p.name == tmp) {
+                          clash = true;
+                          break;
+                        }
+                    if (!clash)
+                      for (const Expr *st : run)
+                        if (st->kind == ExprKind::Let && st->text == tmp) {
+                          clash = true;
+                          break;
+                        }
+                    if (!clash) break;
                   }
-                  if (emitTop) {
-                    for (auto &t : emitTemps) run.push_back(&t);
-                  } else {
-                    // Seal the pending run under its own guards so a
-                    // branch-local `let` stays private, then emit the
-                    // temps alone under the branch guards with export
-                    // forced — runGuards is what flushRun reads as the
-                    // segment's guard set (the match-scrutinee path).
-                    flushRun(Type{"()"});
-                    runGuards = guards;
-                    for (auto &t : emitTemps) run.push_back(&t);
-                    flushRun(Type{"()"}, /*forceExportLets=*/true);
-                  }
-                  verbStmt = emitRewrite.get();
+                  Expr let;
+                  let.kind = ExprKind::Let;
+                  let.text = tmp;
+                  let.loc  = field.loc;
+                  let.children.push_back(cloneExpr(field));
+                  emitTemps.push_back(std::move(let));
+                  auto ident  = std::make_unique<Expr>();
+                  ident->kind = ExprKind::Identifier;
+                  ident->text = tmp;
+                  ident->loc  = field.loc;
+                  *s          = std::move(ident);
                 }
+                if (emitTop) {
+                  for (auto &t : emitTemps) run.push_back(&t);
+                } else {
+                  // Seal the pending run under its own guards so a
+                  // branch-local `let` stays private, then emit the
+                  // temps alone under the branch guards with export
+                  // forced — runGuards is what flushRun reads as the
+                  // segment's guard set (the match-scrutinee path).
+                  flushRun(Type{"()"});
+                  runGuards = guards;
+                  for (auto &t : emitTemps) run.push_back(&t);
+                  flushRun(Type{"()"}, /*forceExportLets=*/true);
+                }
+                verbStmt = emitRewrite.get();
               }
             }
             flushRun(Type{"()"});

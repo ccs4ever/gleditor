@@ -2836,6 +2836,127 @@ TEST(VagentExecutorTest, TellStagesACrossAgentAssertionInTheOutbox) {
   EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, TellComputedTermArgHoists) {
+  // §5.2: a computed arg inside a tell's term payload freezes into
+  // `let _emit<N>` like an emit field — `reading("left", x + 1)` keeps
+  // its term shape while `x + 1` becomes a spine-let temp; x=5 → 6.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "predicate reading(s: Str, v: Int)\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    tell parent reading(\"left\", x + 1)\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena        = h.ctx.arena;
+  const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
+  const auto entries = zigzag::rankAfter(arena, img->agentCell, outbox) |
+                       std::ranges::to<std::vector>();
+  ASSERT_EQ(entries.size(), 1u);
+  const auto rec = varsRecord(arena, h.ctx.core, entries[0], "payload", false);
+  ASSERT_TRUE(rec);
+  const auto ps = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(ps && arena.asInt64(*ps));
+  const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+  const auto args = zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
+                    std::ranges::to<std::vector>();
+  ASSERT_EQ(args.size(), 2u);
+  EXPECT_EQ(arena.textOf(args[0]), "left");
+  EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
+}
+
+TEST(VagentExecutorTest, GuardedTellComputedTermArgHoists) {
+  // The guarded path is verb-agnostic — a computed tell arg inside an
+  // `if` branch gets the same force-export segment as a guarded emit,
+  // gated by spineFrameResolvable on the top-level `x`.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "predicate reading(s: Str, v: Int)\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    if x > 0 then {\n"
+                           "      tell parent reading(\"left\", x + 1)\n"
+                           "    }\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena        = h.ctx.arena;
+  const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
+  const auto entries = zigzag::rankAfter(arena, img->agentCell, outbox) |
+                       std::ranges::to<std::vector>();
+  ASSERT_EQ(entries.size(), 1u);
+}
+
+TEST(VagentExecutorTest, BelieveComputedTermArgHoists) {
+  // §5.2: believe's ground term arg gets the same `_emit<N>` hoist —
+  // `reading("left", x + 1)` keeps its term shape while `x + 1` freezes
+  // to a spine-let temp; x=5 so the fact reads ("left", 6).
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "predicate reading(s: Str, v: Int)\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    believe reading(\"left\", x + 1)\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena = h.ctx.arena;
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), img->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto facts = meta.beliefsOf("reading");
+  ASSERT_EQ(facts.size(), 1u);
+  const auto grab =
+      arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
+  ASSERT_TRUE(grab.has_value());
+  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
+                    std::ranges::to<std::vector>();
+  ASSERT_EQ(args.size(), 2u);
+  EXPECT_EQ(arena.textOf(args[0]), "left");
+  EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
+}
+
+TEST(VagentExecutorTest, BelieveNestedComputedTermArgHoists) {
+  // §5.2: the leaf-walk recurses Record/Term — `seen(Point{x: x + 1})`
+  // keeps the Point record's marshalable shape while `x + 1` one level
+  // down freezes to `_emit<N>`; x=5 so Point.x reads 6.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto img = h.lower("module demo\nevent Tick\n"
+                           "record Point { x: Int }\n"
+                           "predicate seen(p: Point)\n"
+                           "agent A {\n  on Tick {\n"
+                           "    let x := 5\n"
+                           "    believe seen(Point{x: x + 1})\n"
+                           "  }\n}\n");
+  ASSERT_TRUE(img);
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  auto &arena = h.ctx.arena;
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), img->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto facts = meta.beliefsOf("seen");
+  ASSERT_EQ(facts.size(), 1u);
+  const auto grab =
+      arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
+  ASSERT_TRUE(grab.has_value());
+  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
+                    std::ranges::to<std::vector>();
+  // +d.step is one dimension, so the nested Point record can't keep its
+  // own arg rank — its head cell and field values splice into seen's
+  // rank as apparent siblings: [Point, x=6]. The head carries the
+  // +d.marshal "record" marker; the value is the computed 6.
+  ASSERT_EQ(args.size(), 2u);
+  EXPECT_EQ(arena.textOf(args[0]), "Point");
+  EXPECT_EQ(arena.asInt64(args[1]).value_or(-1), 6);
+}
+
 TEST(VagentExecutorTest, ToldFactAssertsInTheReceiversOwnTurn) {
   ExecutorHarness h;
   VagentExecutor exec;
