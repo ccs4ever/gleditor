@@ -454,8 +454,20 @@ struct Lowerer {
   // +d.step. V1 marshals ground terms only — LogicVariable patterns
   // (forget's `?x`) need unification, which is the fragment-position
   // clause-walk's job, not the host step's.
-  std::expected<CellRef, Diagnostic> marshalTerm(const Expr &expr) {
-    return marshalTermExpr(arena, core, expr);
+  std::expected<CellRef, Diagnostic>
+  marshalTerm(const Expr &expr, const TermIdentResolver &resolveIdent = {}) {
+    return marshalTermExpr(arena, core, expr, resolveIdent);
+  }
+
+  // §5.2: a bare identifier in a host-step term that names a spine-let
+  // resolves to the shared cell the declaring segment wrote — factValue
+  // and evalMetaArg read its runtime value like any marshaled literal.
+  // Empty outside a spine body, so non-frame names keep refusing.
+  TermIdentResolver spineIdentResolver() const {
+    return [this](std::string_view name) -> CellRef {
+      const auto it = spineBindings.find(name);
+      return it == spineBindings.end() ? noCell : it->second.cell;
+    };
   }
 
   // marshalTerm's pattern form: LogicVariable arguments marshal as
@@ -1132,7 +1144,7 @@ struct Lowerer {
       // name for drain and await matching.
       CellRef payload = noCell;
       if (record) {
-        auto marshaled = marshalTerm(*record);
+        auto marshaled = marshalTerm(*record, spineIdentResolver());
         if (!marshaled) return std::unexpected(marshaled.error());
         payload = *marshaled;
       } else {

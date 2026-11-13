@@ -514,18 +514,21 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
     const auto fn =
         arena.linked(fields[0], h.ctx.core.dims().name, DimVector::POS);
     if (fn && arena.textOf(*fn) != "v") return {"<wrong-field>"};
+    // factValue's read order — typed bits before the text channel — so a
+    // spine-let cell (Int bits, no text) reports its value like a literal.
+    if (const auto n = arena.asInt64(fields[0])) return std::to_string(*n);
+    if (const auto d = arena.asDouble(fields[0])) return std::to_string(*d);
+    if (const auto b = arena.asBool(fields[0])) return *b ? "true" : "false";
     return arena.textOf(fields[0]);
   };
   EXPECT_EQ(fieldV("emit Seen{v: 5}"), "5");
   // A `let` in a scalar segment does not disturb a following host-step
   // member whose args are literals — the segment runs, then emit fires.
   EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: 5}"), "5");
-  // §5.2 residual boundary: a clause-local used *as* a host-step arg is
-  // invisible — the let's binding lives in its segment's localCells_,
-  // popped before the emit member runs, so evalMetaArg falls back and
-  // the Int field can't marshal the literal name. Emits nothing today;
-  // flip this to "5" when the vars-chain frame lands.
-  EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: x}"), "<no-emit>");
+  // §5.2: a clause-local used *as* a host-step arg now resolves — the
+  // frame exports `let x`'s cell and emit marshals `x` as that cell, so
+  // the field binds the value the declaring segment wrote.
+  EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: x}"), "5");
 }
 
 TEST(VagentExecutorTest, AskRunsASpineBodiedAnswerAndBindsTheTail) {
