@@ -1518,13 +1518,14 @@ TEST(VagentExecutorTest, MemberDefMatchOnExportedSpineLetSubject) {
   EXPECT_EQ(sawOther, 0);
 }
 
-TEST(VagentExecutorTest, MemberDefMatchRejectsReassignedSpineLetSubject) {
+TEST(VagentExecutorTest, MemberDefMatchOnReassignedSpineLetFreezesScrutinee) {
   ExecutorHarness h;
   VagentExecutor exec;
-  // Safety gate: `let` is writable, and the first arm's body reassigns
-  // x — a spine-lowered guard would re-read the new value for the later
-  // arms and could double-fire. literalMatchArms declines, the match
-  // stays scalar and stubs, so no arm emits.
+  // `let` is writable and arm 1 reassigns x, so the stable-subject path
+  // declines — but the scrutinee temporary freezes x = 1 at match entry,
+  // so only the `1` arm fires even though its body leaves x = 9. The
+  // freeze is what keeps the later `2`/`_` guards from re-reading the
+  // rewritten x and double-firing.
   const auto image = h.lower(
       "module demo\nevent Boot\nevent SawOne\nevent SawTwo\nevent SawOther\n"
       "agent A {\n"
@@ -1542,13 +1543,16 @@ TEST(VagentExecutorTest, MemberDefMatchRejectsReassignedSpineLetSubject) {
   ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
   const auto outbox =
       VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
-  int saw = 0;
-  for (const auto &entry : outbox)
-    if (entry.kind == "emit" &&
-        (entry.payload == "SawOne" || entry.payload == "SawTwo" ||
-         entry.payload == "SawOther"))
-      ++saw;
-  EXPECT_EQ(saw, 0);
+  int sawOne = 0, sawTwo = 0, sawOther = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "SawOne") ++sawOne;
+    if (entry.payload == "SawTwo") ++sawTwo;
+    if (entry.payload == "SawOther") ++sawOther;
+  }
+  EXPECT_EQ(sawOne, 1);
+  EXPECT_EQ(sawTwo, 0);
+  EXPECT_EQ(sawOther, 0);
 }
 
 TEST(VagentExecutorTest, MemberDefMatchOnComputedSpineSubject) {
@@ -1584,6 +1588,48 @@ TEST(VagentExecutorTest, MemberDefMatchOnComputedSpineSubject) {
   EXPECT_EQ(sawFour, 0);
   EXPECT_EQ(sawFive, 1);
   EXPECT_EQ(sawOther, 0);
+}
+
+TEST(VagentExecutorTest, MemberDefMatchOnFieldSubjectFreezesScrutinee) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 scrutinee temporary: `n` is a mutable agent field, so it can't
+  // ride the stable-subject path — but freezing it into `let _match0`
+  // before the match means every arm guard reads the value n held at
+  // match entry (2), not the 5 arm 1's body leaves behind. Without the
+  // freeze, arm 2's `n == 5` guard and arm 1's `not (n == 2)` negation
+  // would both re-read n = 5 and SawFive would double-fire. hits := n
+  // afterwards confirms arm 1 did run and reassign the field.
+  const auto image = h.lower(
+      "module demo\nevent Boot\nevent SawTwo\nevent SawFive\nevent SawOther\n"
+      "agent A {\n"
+      "  var n: Int := 2\n"
+      "  var hits: Int := 0\n"
+      "  on Boot { go() }\n"
+      "  def go() {\n"
+      "    match n with {\n"
+      "      2 => { emit SawTwo{}; n := 5 }\n"
+      "      5 => { emit SawFive{} }\n"
+      "      _ => { emit SawOther{} }\n"
+      "    }\n"
+      "    hits := n\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int sawTwo = 0, sawFive = 0, sawOther = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "SawTwo") ++sawTwo;
+    if (entry.payload == "SawFive") ++sawFive;
+    if (entry.payload == "SawOther") ++sawOther;
+  }
+  EXPECT_EQ(sawTwo, 1);
+  EXPECT_EQ(sawFive, 0);
+  EXPECT_EQ(sawOther, 0);
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 5);
 }
 
 TEST(VagentExecutorTest, MemberDefMatchDuplicateLiteralFirstMatchWins) {

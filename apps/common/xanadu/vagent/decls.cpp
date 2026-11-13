@@ -84,6 +84,10 @@ struct Lowerer {
   // top-level `let` bindings (name → {cell,type}), cleared per emitSpine
   // and threaded through context.spineFrame into each scalar segment.
   CompilerBindings spineBindings;
+  // Counter for the scrutinee-temporary names (`_match<N>`) the
+  // unstable-subject match path mints — keeps two matches in one body
+  // distinct; the collision loop still verifies against live bindings.
+  std::size_t matchSeq{0};
   FragmentContext context;
   // §5.5's deferred-eval sink — `static` operands (and `var`
   // initializers that are `static`) record here and evaluate once
@@ -1362,6 +1366,15 @@ struct Lowerer {
     if (!stableSubjectExpr(*match.children.front(), params, pendingRun,
                            pendingExports, match))
       return false;
+    return literalPatternsValid(match);
+  }
+
+  // The arm-pattern half of literalMatchArms, split out so the
+  // scrutinee-temporary path can admit a match whose *subject* is
+  // unstable (a field read, a scalar call) while its patterns are still
+  // ground literals — the temp freezes the subject, so stability is no
+  // longer the subject's burden.
+  bool literalPatternsValid(const Expr &match) const {
     for (std::size_t i = 1; i < match.children.size(); ++i) {
       const auto &arm = *match.children[i];
       if (arm.kind != ExprKind::MatchArm || arm.children.size() < 2)
@@ -1706,14 +1719,64 @@ struct Lowerer {
           // positive `subject == literal` test plus the negation of
           // every earlier literal test, all ANDed through the guards
           // vector so first-match-wins holds even for duplicate
-          // literals. The subject is bound once — a param, or a spine
-          // `let` no arm rewrites — so every guard head reads one value.
-          // A match outside that subset falls through to the scalar run
-          // and stubs as before.
-          if (stmt.kind == ExprKind::Match &&
-              literalMatchArms(stmt, params, run, runGuards.empty())) {
+          // literals. The subject is bound once so every guard head
+          // reads one value — either stable (a param, or a pure expr
+          // over spine lets no arm rewrites) or frozen into a scrutinee
+          // `let _match<N>` first, for an unstable-but-scalar subject
+          // (a field read, a scalar call) an arm body could rewrite.
+          // A match outside that subset falls through to the scalar
+          // run and stubs as before.
+          const Expr *matchSubject = nullptr;
+          Expr scrutineeLet;
+          Expr scrutineeIdent;
+          bool spineMatch = false;
+          if (stmt.kind == ExprKind::Match) {
+            matchSubject =
+                stmt.children.empty() ? nullptr : stmt.children.front().get();
+            spineMatch = literalMatchArms(stmt, params, run, runGuards.empty());
+            if (!spineMatch && runGuards.empty() && stmt.children.size() >= 2 &&
+                literalPatternsValid(stmt) &&
+                !stmtHasSpineContent(*stmt.children.front())) {
+              // The temp must be a snake_case scalar local — `$` names
+              // are the expand stage's and fail the let's validName —
+              // yet still unique: a same-segment `let` would be a
+              // duplicate local, a param/field/spine-let clash would
+              // shadow or be clobbered by the export.
+              std::string tmp;
+              for (;;) {
+                tmp = std::format("_match{}", matchSeq++);
+                if (spineBindings.contains(tmp) || fields.contains(tmp))
+                  continue;
+                bool clash = false;
+                for (const auto &p : params)
+                  if (p.name == tmp) {
+                    clash = true;
+                    break;
+                  }
+                if (!clash)
+                  for (const Expr *s : run)
+                    if (s->kind == ExprKind::Let && s->text == tmp) {
+                      clash = true;
+                      break;
+                    }
+                if (!clash) break;
+              }
+              scrutineeLet.kind = ExprKind::Let;
+              scrutineeLet.text = tmp;
+              scrutineeLet.loc  = stmt.children.front()->loc;
+              scrutineeLet.children.push_back(
+                  cloneExpr(*stmt.children.front()));
+              run.push_back(&scrutineeLet);
+              scrutineeIdent.kind = ExprKind::Identifier;
+              scrutineeIdent.text = tmp;
+              scrutineeIdent.loc  = stmt.children.front()->loc;
+              matchSubject        = &scrutineeIdent;
+              spineMatch          = true;
+            }
+          }
+          if (stmt.kind == ExprKind::Match && spineMatch) {
             flushRun(Type{"()"});
-            const auto &subject = *stmt.children.front();
+            const auto &subject = *matchSubject;
             const auto testOf   = [&](const Expr &pattern) {
               Expr test;
               test.kind = ExprKind::Binary;
