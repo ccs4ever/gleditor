@@ -1402,6 +1402,59 @@ struct Lowerer {
     return true;
   }
 
+  // Every name a spine segment resolves without a `let` of its own:
+  // parameters, agent fields, and lets already exported to the spine
+  // frame — plus call callees, which name defs resolved through the
+  // method/stdlib tables rather than the let frame. A branch-nested
+  // scrutinee emits its temp as a dedicated segment *after* the pending
+  // run and any enclosing branch lets have been sealed into guarded,
+  // non-exporting segments, so a subject naming one of those private
+  // bindings would not resolve there and must stay scalar instead.
+  bool spineFrameResolvable(const Expr &e,
+                            const std::vector<Parameter> &params) const {
+    const auto nameOk = [&](std::string_view n) {
+      for (const auto &p : params)
+        if (p.name == n) return true;
+      return fields.contains(n) || spineBindings.contains(n);
+    };
+    const auto childrenOk = [&](std::size_t first) {
+      for (std::size_t i = first; i < e.children.size(); ++i)
+        if (e.children[i] && !spineFrameResolvable(*e.children[i], params))
+          return false;
+      return true;
+    };
+    switch (e.kind) {
+    case ExprKind::Identifier:
+      return nameOk(e.text);
+    case ExprKind::Integer:
+    case ExprKind::Float:
+    case ExprKind::String:
+    case ExprKind::Boolean:
+    case ExprKind::None:
+    case ExprKind::Unit:
+    case ExprKind::MicroVersionLiteral:
+      return true;
+    case ExprKind::Unary:
+      return e.children.size() == 1 &&
+             spineFrameResolvable(*e.children[0], params);
+    case ExprKind::Binary:
+      return childrenOk(0);
+    case ExprKind::Index:
+      return childrenOk(0);
+    case ExprKind::Call:
+      // children[0] is the callee: a bare Identifier names a def and is
+      // resolved by the call tables, not the let frame; a computed
+      // callee is itself a value expression. Arguments are values.
+      if (e.children.empty()) return false;
+      if (e.children.front()->kind != ExprKind::Identifier &&
+          !spineFrameResolvable(*e.children.front(), params))
+        return false;
+      return childrenOk(1);
+    default:
+      return false;
+    }
+  }
+
   // Recursive spine-content scan: a compound's statement branches may
   // hold calls or verbs the flat top-level scan misses, so `if`/`while`/
   // `for` bodies count. Condition slots (child 0) are scalar expressions
@@ -1600,7 +1653,8 @@ struct Lowerer {
     // what runSpine's tailOut hands a value-position member:call. An
     // intermediate segment producing a non-Unit value would leak a
     // result no caller reads.
-    const auto flushRun = [&](Type segmentResult) {
+    const auto flushRun = [&](Type segmentResult,
+                              bool forceExportLets = false) {
       if (run.empty()) return;
       Expr segment;
       segment.kind = ExprKind::Block;
@@ -1613,8 +1667,13 @@ struct Lowerer {
       // and — only when unguarded, so its own lets bind unconditionally —
       // publishes them for later segments. The frame is a synchronous
       // local: compileFragment consumes it within this call.
+      // forceExportLets is the branch-scrutinee exception: a `let _match<N>`
+      // segment still executes under its branch guards but must publish its
+      // temp so the match's guard heads can read it — safe because the name
+      // is unique to that match and only its (equally guarded) heads resolve
+      // it, so the export can never be observed outside the branch.
       SpineFrame frame{.bindings   = &spineBindings,
-                       .exportLets = guards.empty()};
+                       .exportLets = guards.empty() || forceExportLets};
       context.spineFrame = &frame;
       auto head =
           emitDeclHead(decl, segment, params,
@@ -1734,15 +1793,28 @@ struct Lowerer {
             matchSubject =
                 stmt.children.empty() ? nullptr : stmt.children.front().get();
             spineMatch = literalMatchArms(stmt, params, run, runGuards.empty());
-            // The scrutinee rides the pending scalar run, so it needs the
-            // match unguarded (guards — emitOne's branch context, not the
-            // scalar-run accumulator) AND the run itself unguarded
-            // (runGuards) for the temp's segment to export it. Gating on
-            // runGuards alone would fire inside a branch-first match and
-            // evaluate an effectful subject unconditionally.
-            if (!spineMatch && guards.empty() && runGuards.empty() &&
-                stmt.children.size() >= 2 && literalPatternsValid(stmt) &&
-                !stmtHasSpineContent(*stmt.children.front())) {
+            // An unstable-but-scalar subject freezes into `let _match<N>`
+            // so arm bodies rewriting the source can't reach the value
+            // every guard head reads. Two emission paths, picked by
+            // whether the match runs unconditionally:
+            //  - top-level (guards and runGuards both empty): the temp
+            //    rides the pending scalar run, whose unguarded flush
+            //    exports it — and may reference the run's own lets,
+            //    which land in the same segment ahead of it.
+            //  - branch-nested: the temp gets a dedicated segment that
+            //    executes under the branch guards yet force-exports the
+            //    temp for the arm heads (safe: `_match<N>` is unique and
+            //    only this match's equally-guarded heads resolve it).
+            //    That segment can't see the pending run's or a branch's
+            //    private lets, so the subject must be spine-frame
+            //    resolvable — anything else stays scalar, where those
+            //    lets are in scope.
+            const bool topLevel = guards.empty() && runGuards.empty();
+            if (!spineMatch && stmt.children.size() >= 2 &&
+                literalPatternsValid(stmt) &&
+                !stmtHasSpineContent(*stmt.children.front()) &&
+                (topLevel ||
+                 spineFrameResolvable(*stmt.children.front(), params))) {
               // The temp must be a snake_case scalar local — `$` names
               // are the expand stage's and fail the let's validName —
               // yet still unique: a same-segment `let` would be a
@@ -1772,12 +1844,24 @@ struct Lowerer {
               scrutineeLet.loc  = stmt.children.front()->loc;
               scrutineeLet.children.push_back(
                   cloneExpr(*stmt.children.front()));
-              run.push_back(&scrutineeLet);
               scrutineeIdent.kind = ExprKind::Identifier;
               scrutineeIdent.text = tmp;
               scrutineeIdent.loc  = stmt.children.front()->loc;
-              matchSubject        = &scrutineeIdent;
-              spineMatch          = true;
+              if (topLevel) {
+                run.push_back(&scrutineeLet);
+              } else {
+                // Seal the pending run under its own guards first so a
+                // branch-local `let` stays private, then emit the
+                // scrutinee alone under the branch guards with export
+                // forced — runGuards is what flushRun reads as the
+                // segment's guard set.
+                flushRun(Type{"()"});
+                runGuards = guards;
+                run.push_back(&scrutineeLet);
+                flushRun(Type{"()"}, /*forceExportLets=*/true);
+              }
+              matchSubject = &scrutineeIdent;
+              spineMatch   = true;
             }
           }
           if (stmt.kind == ExprKind::Match && spineMatch) {

@@ -1670,6 +1670,48 @@ TEST(VagentExecutorTest, MemberDefMatchInBranchSkipsScrutineeSideEffect) {
   for (const auto &entry : outbox) EXPECT_NE(entry.payload, "SawTwo");
 }
 
+TEST(VagentExecutorTest, MemberDefMatchInBranchFreezesScrutineeWhenActive) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // The branch-nested scrutinee: `match pick()` inside `if gate > 0`
+  // freezes pick()'s result into `_match0` under the branch guard, so
+  // the effectful subject runs exactly once — not once per arm guard —
+  // and only when the branch is taken. gate = 1 takes the branch:
+  // pick() is called once (calls == 1), the `2` arm fires SawTwo, and
+  // the wildcard stays silent because _match0 == 2.
+  const auto image =
+      h.lower("module demo\nevent Boot\nevent SawTwo\nevent SawOther\n"
+              "agent A {\n"
+              "  var calls: Int := 0\n"
+              "  var gate: Int := 1\n"
+              "  on Boot { go() }\n"
+              "  def pick(): Int {\n"
+              "    calls := calls + 1\n"
+              "    2\n"
+              "  }\n"
+              "  def go() {\n"
+              "    if gate > 0 then {\n"
+              "      match pick() with {\n"
+              "        2 => { emit SawTwo{} }\n"
+              "        _ => { emit SawOther{} }\n"
+              "      }\n"
+              "    }\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "calls"), 1);
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int sawTwo = 0, sawOther = 0;
+  for (const auto &entry : outbox) {
+    if (entry.payload == "SawTwo") ++sawTwo;
+    if (entry.payload == "SawOther") ++sawOther;
+  }
+  EXPECT_EQ(sawTwo, 1);
+  EXPECT_EQ(sawOther, 0);
+}
+
 TEST(VagentExecutorTest, MemberDefMatchDuplicateLiteralFirstMatchWins) {
   ExecutorHarness h;
   VagentExecutor exec;
