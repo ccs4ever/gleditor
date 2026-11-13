@@ -1213,6 +1213,63 @@ TEST(VagentExecutorTest, MemberDefSpineCallPassesArgsAndChains) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 4);
 }
 
+TEST(VagentExecutorTest, MemberDefSpineLetSurvivesSpineCall) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // A `member:call` host step runs *between* spine segments, so the
+  // caller's exported spine-let cell must survive the callee's whole
+  // spine — inner's own lets live in different cells and its scalar
+  // segments' name-channel temps never span a host-step boundary.
+  // outer: x=30, inner() runs, then hits := x + 1 must still read 30.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var hits: Int := 0\n"
+                             "  on Boot { outer(3) }\n"
+                             "  def outer(n: Int) {\n"
+                             "    let x := n * 10\n"
+                             "    inner(n)\n"
+                             "    hits := x + 1\n"
+                             "  }\n"
+                             "  def inner(n: Int) {\n"
+                             "    let y := n + 100\n"
+                             "    emit Tock{}\n"
+                             "    hits := y\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  // inner sets hits := y = 103 mid-call; outer then overwrites with
+  // x + 1 = 31 — proving x survived inner's spine intact.
+  EXPECT_EQ(h.varInt(image->agentCell, "hits"), 31);
+}
+
+TEST(VagentExecutorTest, MemberDefLetLocalSurvivesScalarRecursion) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // `go` is scalar-bodied — its only call sits inside `if`, which
+  // spineCallOf does not lift to a member:call, so it lowers via
+  // RunCall+spill (the covered path). This pins that a `let`-bound
+  // local, not just an operand temp, is per-activation: go(n) binds
+  // x := n*10, recurses while n>0, then accumulates x. Per-activation
+  // gives total = 30+20+10+0 = 60; a clobbered local would collapse
+  // every level to the deepest write (0) → total = 0. Spine-bodied
+  // recursion is a separate, still-gated case (conditional spine
+  // calls) — this covers the scalar RunCall spill it does exercise.
+  const auto image = h.lower("module demo\nevent Boot\n"
+                             "agent A {\n"
+                             "  var total: Int := 0\n"
+                             "  on Boot { go(3) }\n"
+                             "  def go(n: Int) {\n"
+                             "    let x := n * 10\n"
+                             "    if n > 0 then { go(n - 1) }\n"
+                             "    total := total + x\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "total"), 60);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
