@@ -797,12 +797,19 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // lambdas can't forward-reference, and the indirection also lets a
   // lifecycle body's own host verbs recurse through runHostStep.
   // `tailOut`, when non-null, receives the last scalar segment's produced
-  // value — the spine's return for a value-position member call. It stays
-  // disengaged when no scalar segment produced one. Per-invocation (each
-  // member:call passes its own slot) so nested spine calls don't clobber
-  // an outer tail.
+  // value and the fragment head that produced it — the spine's return for
+  // a value-position member call. The head's descriptor result type is
+  // what `refTypedResult` reads to tell an int64 *cell position* from an
+  // int64 literal, so a ref-typed `def` result binds through `storeVarRef`
+  // and keeps its relocation mark. It stays disengaged when no scalar
+  // segment produced one. Per-invocation (each member:call passes its own
+  // slot) so nested spine calls don't clobber an outer tail.
+  struct SpineTail {
+    CellValue value;
+    CellRef head;
+  };
   std::function<bool(CellRef, const std::vector<CellValue> &,
-                     std::optional<CellValue> *)>
+                     std::optional<SpineTail> *)>
       runSpine;
   // §3.8 host step: +d.verb names the MetaRuntime entry, +d.vars holds
   // the marshaled args. Peer and turn are implicit — a belief an agent
@@ -1369,33 +1376,43 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // `result`/`out` naming the bound var. The spine's scalar tail is
       // the return value; bind it like a meta-verb result so it lands on
       // the agent's vars record (and the intention/frame when present).
-      std::optional<CellValue> tail;
+      std::optional<SpineTail> tail;
       const bool spineOk = runSpine(*methodCell, callArgs, &tail);
       if (!spineOk) return false;
       CellRef boundVarCell = field("out");
       if (boundVarCell == noCell) boundVarCell = field("result");
       if (boundVarCell == noCell || !tail) return true;
       const auto varName = arena.textOf(boundVarCell);
-      const auto bindVal = [&](CellRef target, const CellValue &val) {
+      // An int64 tail under a ref-carrying result type is a cell position,
+      // not a literal — route it through storeVarRef so the relocation
+      // mark survives, exactly as a meta-verb result does. The tail's
+      // producing head carries the declared result type resultTypeOf reads.
+      const auto refResult = refTypedResult(tail->head, tail->value);
+      const auto bindVal   = [&](CellRef target, const CellValue &val) {
         if (target == noCell) return;
-        if (const auto rec = varsRecord(arena, core, target, varName, true))
-          storeVar(*rec, val);
+        if (const auto rec = varsRecord(arena, core, target, varName, true)) {
+          if (refResult)
+            storeVarRef(*rec,
+                          static_cast<CellRef>(std::get<std::int64_t>(val)));
+          else
+            storeVar(*rec, val);
+        }
       };
       if (intention != noCell) {
-        bindVal(intention, *tail);
+        bindVal(intention, tail->value);
         if (const auto rec =
                 varsRecord(arena, core, intention, "frame", false)) {
           if (const auto v =
                   arena.linked(*rec, core.dims().values, DimVector::POS)) {
             if (const auto f = arena.asInt64(*v)) {
               if (*f != 0 && arena.contains(static_cast<CellRef>(*f))) {
-                bindVal(static_cast<CellRef>(*f), *tail);
+                bindVal(static_cast<CellRef>(*f), tail->value);
               }
             }
           }
         }
       }
-      bindVal(agent, *tail);
+      bindVal(agent, tail->value);
       return true;
     }
     if (verb == "consume") {
@@ -2190,8 +2207,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // verb table — in order, inside m0. `args` are the host call's
   // bound values — empty for `on` dispatch, the intention's for plans.
   runSpine = [&](CellRef clause, const std::vector<CellValue> &args,
-                 std::optional<CellValue> *tailOut) -> bool {
+                 std::optional<SpineTail> *tailOut) -> bool {
     std::optional<CellValue> tail;
+    CellRef tailHead = noCell;
     for (const CellRef member :
          zigzag::rankAfter(arena, clause, core.dims().step)) {
       if (arena.linked(member, dims.verb, DimVector::POS).has_value()) {
@@ -2202,11 +2220,15 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (outcome.refusal != MetaRunOutcome::Refusal::None) return false;
         // The last scalar segment's produced value is the spine's tail —
         // a `def`'s return for a value-position member call. Host steps
-        // produce no fragment value, so they never overwrite it.
-        if (outcome.produced && outcome.result) tail = *outcome.result;
+        // produce no fragment value, so they never overwrite it. The
+        // member head rides along so the caller can read its result type.
+        if (outcome.produced && outcome.result) {
+          tail     = *outcome.result;
+          tailHead = member;
+        }
       }
     }
-    if (tailOut) *tailOut = tail;
+    if (tailOut && tail) *tailOut = SpineTail{*tail, tailHead};
     return true;
   };
 
