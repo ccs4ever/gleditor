@@ -1222,6 +1222,16 @@ batched join verb (`join_batch`) and R2 fragment builder (`build_fragment`), loc
 
 ______________________________________________________________________
 
+**Pass-module lowering baseline (measured):** `VagentExecutorTest.StdlibPassModulesLowerToImages`
+lowers every `stdlib/*.vagent` through `h.lower` — the cognitive suite only parses them to R1.
+Eleven of thirteen produce a spawnable image today (`ast`, `lexer`, `parser`, `expand`, `resolve`,
+`checker`, `emitter`, `decls`, `mind`, `arbitration`, `compiler`). Two are pinned to Stage 2-4, not
+bugs: `fragment` calls host-service verbs (`build_fragment`, `validate`, `register`,
+`registration`) that exist nowhere yet — the same clause-body-only trap noted above — and
+`coordinator` declares two `agent`s against the one-agent-per-program image model
+(`LoweredImage::agentCell` is a single cell). The test asserts the failure set stays exactly
+`{coordinator, fragment}` so Stage 2-4 landing flips it deliberately.
+
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
 **Goal:** Write the fragment emitter in VAgent (`emitter.vagent`), consuming R1 type-annotated AST

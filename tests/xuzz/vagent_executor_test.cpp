@@ -7473,4 +7473,51 @@ TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
+  // The metacircular passes are `agent` def-libraries the orchestrator
+  // will dispatch StageRequests to. Before any cross-module invocation
+  // can work each module must at least *lower* to a spawnable image —
+  // the cognitive suite only parses them to R1. This is the baseline
+  // gate: a module that fails to lower can't be a pass agent.
+  //
+  // Baseline (metacircular Stages 2-4 not yet landed): eleven modules
+  // lower cleanly. Two are known-incomplete for architectural, not
+  // incidental, reasons — they pin the frontier rather than a bug:
+  //   * fragment calls host-service verbs (`build_fragment`, `validate`,
+  //     `register`, `registration`) that exist nowhere yet — they are
+  //     the Stage 2-4 runtime capabilities the pass is written against;
+  //   * coordinator declares two `agent`s, and a program lowers at most
+  //     one agent declaration today (multi-agent image assembly is the
+  //     same Stage 2-4 gap).
+  // When those capabilities land this test's failure set must shrink —
+  // update `knownIncomplete` deliberately, not silently.
+  ExecutorHarness h;
+  const std::vector<std::string> modules = {
+      "ast",         "lexer",    "parser",      "expand", "resolve",
+      "checker",     "emitter",  "fragment",    "decls",  "mind",
+      "arbitration", "compiler", "coordinator",
+  };
+  const std::vector<std::string> knownIncomplete = {"coordinator", "fragment"};
+  std::vector<std::string> failed;
+  for (const auto &name : modules) {
+    const std::string path =
+        "apps/common/xanadu/vagent/stdlib/" + name + ".vagent";
+    std::ifstream input(path);
+    ASSERT_TRUE(input.is_open()) << path;
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    auto image = h.lower(buffer.str());
+    if (!image) {
+      failed.push_back(name);
+      for (const auto &d : image.error())
+        fprintf(stderr, "lower %s: %s\n", name.c_str(), d.detail.c_str());
+    }
+  }
+  std::sort(failed.begin(), failed.end());
+  EXPECT_EQ(failed, knownIncomplete)
+      << "stdlib lowering baseline changed — a module newly failing is a "
+         "regression; one newly passing means Stage 2-4 landed, so move "
+         "it out of knownIncomplete";
+}
+
 } // namespace
