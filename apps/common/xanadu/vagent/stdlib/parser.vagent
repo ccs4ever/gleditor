@@ -15,19 +15,22 @@ agent AstParser {
   // Lexical & Character Scanners (using std:goal VIcon Scanning)
   // -------------------------------------------------------------------------
 
-  def is_space(c: Str): Bool {
-    let res := c ? any(" \t\n\u{0d}")
-    if res > 0 then true else false
+  // Ambient scan fragments (P1/P3 idiom): no subject parameter — the
+  // caller binds it with `c ? is_space()`. Returning Int (chars
+  // consumed) keeps them usable both as `?` goals and inside `&`/`|`;
+  // the old `(c: Str): Bool` + `let res := c ? any(SET); if res > 0`
+  // wrapper was dead — `res` can only be > 0 when the scan succeeded,
+  // so `c ? is_space()` in condition position already gates correctly.
+  def is_space(): Int {
+    any(" \t\n\u{0d}")
   }
 
-  def is_digit(c: Str): Bool {
-    let res := c ? any("0123456789")
-    if res > 0 then true else false
+  def is_digit(): Int {
+    any("0123456789")
   }
 
-  def is_alpha(c: Str): Bool {
-    let res := c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
-    if res > 0 then true else false
+  def is_alpha(): Int {
+    any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
   }
 
   def scan_whitespace(src: Str): Str {
