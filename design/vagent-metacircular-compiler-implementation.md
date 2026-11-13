@@ -556,10 +556,15 @@ field/`var` subjects stay out. Computed subjects then generalized it (`28bd1c44`
 `stableSubjectExpr`, which accepts any pure expression — literals, params, never-arm-assigned spine
 lets, and whitelisted arithmetic/comparison/logic — since every arm guard re-evaluates the subject
 and only a stable one can't change between evals; calls, field/index reads and assignments stay
-scalar. Still open: `meta:` verb args keep
+scalar. Unstable subjects then landed via a scrutinee temporary (`709a7ae5`): when the subject
+isn't stable but the match is top-level, has only ground-literal/wildcard arms, and carries no
+spine content, the lowerer pushes `let _match<N> := <subject>` into the pending scalar run so the
+shared-cell frame freezes the match-entry value and arm bodies rewriting the source can't reach
+it — this also upgrades the reassigned-spine-let case from a stub to correct first-match-wins.
+Still open: `meta:` verb args keep
 the `ident` name-channel (a spine-let there resolves by name, not cell — `evalMetaArg` has no frame
-consult), computed args (`v: x + 1`), impure match subjects (calls/field reads need a scrutinee
-temp), and variable/composite patterns.
+consult), computed args (`v: x + 1`), branch-nested impure subjects (runGuards would keep the temp
+segment-private), and variable/composite patterns.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
