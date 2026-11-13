@@ -1574,6 +1574,17 @@ Type Checker::call(const Expr &expression, Environment &env, Context context) {
         }
         return optional(baseType.arguments[1]);
       }
+      if (calleeExpr->text == "set") {
+        require(expression.children.size() == 3, DiagnosticCode::TypeMismatch,
+                "map.set requires 2 arguments", expression.loc);
+        if (expression.children.size() >= 3) {
+          expectType(infer(*expression.children[1], env, operand(context)),
+                     baseType.arguments[0], expression.children[1]->loc);
+          expectType(infer(*expression.children[2], env, operand(context)),
+                     baseType.arguments[1], expression.children[2]->loc);
+        }
+        return baseType;
+      }
       if (calleeExpr->text == "contains" || calleeExpr->text == "has") {
         require(expression.children.size() == 2, DiagnosticCode::TypeMismatch,
                 "map." + calleeExpr->text + " requires 1 argument",
