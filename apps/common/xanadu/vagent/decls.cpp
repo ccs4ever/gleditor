@@ -2084,71 +2084,81 @@ struct Lowerer {
                   return false;
                 }
               };
-              std::vector<std::size_t> computed;
-              if (operand.kind == ExprKind::Record)
-                for (std::size_t i = 0; i < operand.children.size(); ++i)
-                  if (!marshalable(operand.children[i]->kind))
-                    computed.push_back(i);
-              const bool emitTop = guards.empty() && runGuards.empty();
-              bool hoistable     = emitTop;
-              if (!emitTop) {
-                hoistable = true;
-                for (const auto i : computed)
-                  if (!spineFrameResolvable(*operand.children[i], params)) {
-                    hoistable = false;
-                    break;
-                  }
-              }
-              if (!computed.empty() && hoistable) {
+              if (operand.kind == ExprKind::Record &&
+                  !operand.children.empty()) {
                 emitRewrite = cloneExpr(*verbStmt);
                 Expr &rec   = *emitRewrite->children.front();
-                for (const auto i : computed) {
-                  const Expr &field = *operand.children[i];
-                  std::string tmp;
-                  for (;;) {
-                    tmp = std::format("_emit{}", emitSeq++);
-                    bool clash =
-                        spineBindings.contains(tmp) || fields.contains(tmp);
-                    if (!clash)
-                      for (const Parameter &p : params)
-                        if (p.name == tmp) {
-                          clash = true;
-                          break;
-                        }
-                    if (!clash)
-                      for (const Expr *s : run)
-                        if (s->kind == ExprKind::Let && s->text == tmp) {
-                          clash = true;
-                          break;
-                        }
-                    if (!clash) break;
+                // Every non-marshalable leaf — a direct computed field or
+                // one nested inside a Record/Term value — freezes into its
+                // own `let _emit<N>`; Record/Term nodes recurse so their
+                // marshalable shape survives for marshalTermExpr.
+                std::vector<ExprPtr *> leaves;
+                const std::function<void(ExprPtr &)> walk = [&](ExprPtr &s) {
+                  Expr &n = *s;
+                  if (n.kind == ExprKind::Record || n.kind == ExprKind::Term) {
+                    for (auto &c : n.children) walk(c);
+                  } else if (!marshalable(n.kind)) {
+                    leaves.push_back(&s);
                   }
-                  Expr let;
-                  let.kind = ExprKind::Let;
-                  let.text = tmp;
-                  let.loc  = field.loc;
-                  let.children.push_back(cloneExpr(field));
-                  emitTemps.push_back(std::move(let));
-                  auto ident      = std::make_unique<Expr>();
-                  ident->kind     = ExprKind::Identifier;
-                  ident->text     = tmp;
-                  ident->loc      = field.loc;
-                  rec.children[i] = std::move(ident);
+                };
+                for (auto &f : rec.children) walk(f);
+                const bool emitTop = guards.empty() && runGuards.empty();
+                bool hoistable     = !leaves.empty();
+                if (hoistable && !emitTop)
+                  for (auto *s : leaves)
+                    if (!spineFrameResolvable(**s, params)) {
+                      hoistable = false;
+                      break;
+                    }
+                if (hoistable) {
+                  for (auto *s : leaves) {
+                    const Expr &field = **s;
+                    std::string tmp;
+                    for (;;) {
+                      tmp = std::format("_emit{}", emitSeq++);
+                      bool clash =
+                          spineBindings.contains(tmp) || fields.contains(tmp);
+                      if (!clash)
+                        for (const Parameter &p : params)
+                          if (p.name == tmp) {
+                            clash = true;
+                            break;
+                          }
+                      if (!clash)
+                        for (const Expr *st : run)
+                          if (st->kind == ExprKind::Let && st->text == tmp) {
+                            clash = true;
+                            break;
+                          }
+                      if (!clash) break;
+                    }
+                    Expr let;
+                    let.kind = ExprKind::Let;
+                    let.text = tmp;
+                    let.loc  = field.loc;
+                    let.children.push_back(cloneExpr(field));
+                    emitTemps.push_back(std::move(let));
+                    auto ident  = std::make_unique<Expr>();
+                    ident->kind = ExprKind::Identifier;
+                    ident->text = tmp;
+                    ident->loc  = field.loc;
+                    *s          = std::move(ident);
+                  }
+                  if (emitTop) {
+                    for (auto &t : emitTemps) run.push_back(&t);
+                  } else {
+                    // Seal the pending run under its own guards so a
+                    // branch-local `let` stays private, then emit the
+                    // temps alone under the branch guards with export
+                    // forced — runGuards is what flushRun reads as the
+                    // segment's guard set (the match-scrutinee path).
+                    flushRun(Type{"()"});
+                    runGuards = guards;
+                    for (auto &t : emitTemps) run.push_back(&t);
+                    flushRun(Type{"()"}, /*forceExportLets=*/true);
+                  }
+                  verbStmt = emitRewrite.get();
                 }
-                if (emitTop) {
-                  for (auto &t : emitTemps) run.push_back(&t);
-                } else {
-                  // Seal the pending run under its own guards so a
-                  // branch-local `let` stays private, then emit the
-                  // temps alone under the branch guards with export
-                  // forced — runGuards is what flushRun reads as the
-                  // segment's guard set (the match-scrutinee path).
-                  flushRun(Type{"()"});
-                  runGuards = guards;
-                  for (auto &t : emitTemps) run.push_back(&t);
-                  flushRun(Type{"()"}, /*forceExportLets=*/true);
-                }
-                verbStmt = emitRewrite.get();
               }
             }
             flushRun(Type{"()"});

@@ -799,9 +799,16 @@ lets, every computed field must be `spineFrameResolvable` (all idents in `params
 (`GuardedComputedEmitBranchPrivateLetStaysStubbed`). Verified: `GuardedComputedEmitFieldHoists`
 (`if x > 0 then emit Seen{v: x + 1}` → 6).
 
-**Residuals:** nested computed fields (a `Record`/`Term` child containing `x + 1` deeper) stay
-stubbed — only *direct* field children hoist. Other host verbs' computed args (`goal`/`achieve`/
-`tell` term args) are the same pattern but unimplemented — emit is the first consumer.
+**Residuals:** the hoist's leaf-collection now recurses through `Record`/`Term` nodes (mirroring
+`marshalTermExpr`'s own descent) so a computed expr nested inside a compound field value would
+freeze too — but emit field values are scalar-typed (`Str`/`Int`/`Bool`/`Cell` only), so a
+`Record`/`Term` can't legally sit in one; that recursion is defensive, not yet reachable through
+`emit`. The *reachable* nested/computed-arg residual is the other host verbs: `tell`/`ask`/`goal`/
+`achieve`/`believe`/`forget` marshal term args via `marshalTerm` (`decls.cpp:867`, `:900`, `:1096`,
+`:1175`, `:1195`, `:2627`) with no hoist, and those args *do* accept `Record`/`Term` shapes — e.g.
+`believe at(Point{x: y + 1})` or `tell peer at(Point{x: y + 1})` would hit the same "does not lower"
+refusal one level down. Emit is the first consumer; generalizing the hoist to those sites is the
+follow-on.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the
