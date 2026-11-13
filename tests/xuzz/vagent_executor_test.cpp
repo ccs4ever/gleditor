@@ -22,6 +22,7 @@
 #include "../../apps/common/xanadu/vagent/parser.hpp"
 #include "../../apps/common/xanadu/vagent/r1_ast.hpp"
 #include "../../apps/common/xanadu/vagent/records.hpp"
+#include "../../apps/common/xanadu/vagent/staged_driver.hpp"
 
 namespace {
 
@@ -8260,6 +8261,109 @@ TEST(VagentExecutorTest, MultiAgentLowersSharedDirectoryAndPerAgentVars) {
   EXPECT_EQ(h.varInt(image->agents[1], "seen"), 9);
   EXPECT_FALSE(h.varInt(image->agents[0], "seen").has_value());
   EXPECT_FALSE(h.varInt(image->agents[1], "count").has_value());
+}
+
+// -- Pattern A host driver (missing-features §4.1) ----------------------
+// The StagedDriver holds one WorkerContext into which pass modules lower;
+// each ownModule files on home+stdlib, so symbolNamed/moduleNamed resolve
+// every loaded module for a single MetaRuntime. This is the C++ dispatch
+// seam the in-.vagent StagedCompiler contract names but can't reach yet —
+// sibling std:compiler:* imports are capability gates, not callable
+// exports. Scalar (+d.entry) defs run through runFragment; spine-bodied
+// (+d.step) defs report SpineBody until runSpine is exposed.
+
+TEST(VagentExecutorTest, StagedDriverLowersModulesIntoSharedArena) {
+  StagedDriver driver;
+  const auto lexerPath = driver.addModule([&] {
+    std::ifstream input("apps/common/xanadu/vagent/stdlib/lexer.vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  }());
+  ASSERT_TRUE(lexerPath) << "lexer: "
+                         << (lexerPath ? "" : lexerPath.error().front().detail);
+  EXPECT_EQ(*lexerPath, "std:compiler:lexer");
+  const auto astPath = driver.addModule([&] {
+    std::ifstream input("apps/common/xanadu/vagent/stdlib/ast.vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  }());
+  ASSERT_TRUE(astPath);
+  EXPECT_EQ(*astPath, "std:compiler:ast");
+  ASSERT_EQ(driver.modules().size(), 2u);
+  // Both modules share the one program root and register distinct modules
+  // on its +d.stdlib rank.
+  EXPECT_EQ(driver.modules()[0].image.programRoot,
+            driver.modules()[1].image.programRoot);
+  EXPECT_NE(driver.modules()[0].image.ownModule,
+            driver.modules()[1].image.ownModule);
+}
+
+TEST(VagentExecutorTest, StagedDriverInvokesScalarDefsAcrossModules) {
+  StagedDriver driver;
+  for (const char *name : {"lexer", "ast"}) {
+    const std::string path =
+        "apps/common/xanadu/vagent/stdlib/" + std::string{name} + ".vagent";
+    std::ifstream input(path);
+    ASSERT_TRUE(input.is_open()) << path;
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    ASSERT_TRUE(driver.addModule(buffer.str()));
+  }
+
+  const auto keyword = driver.invoke("std:compiler:lexer", "is_keyword",
+                                     {CellValue(std::string{"achieve"})});
+  ASSERT_EQ(keyword.refusal, StageInvoke::Refusal::None) << keyword.detail;
+  ASSERT_TRUE(keyword.result.has_value());
+  EXPECT_EQ(*keyword.result, CellValue(true));
+
+  const auto notKeyword = driver.invoke("std:compiler:lexer", "is_keyword",
+                                        {CellValue(std::string{"zzz"})});
+  ASSERT_EQ(notKeyword.refusal, StageInvoke::Refusal::None);
+  EXPECT_EQ(*notKeyword.result, CellValue(false));
+
+  // A pure classifier in the sibling module resolves and runs through the
+  // same shared-arena dispatch — the cross-module half Pattern A needs.
+  const auto isExpr = driver.invoke("std:compiler:ast", "is_expr",
+                                    {CellValue(std::string{"lit.int"})});
+  ASSERT_EQ(isExpr.refusal, StageInvoke::Refusal::None) << isExpr.detail;
+  EXPECT_EQ(*isExpr.result, CellValue(true));
+
+  // A var-reading scanner def: DIGITS/IDENT_PART_CHARS are literal-initialized
+  // `var`s baked at lowering, so no turn is needed to see them.
+  const auto tokenKind =
+      driver.invoke("std:compiler:lexer", "next_token_kind",
+                    {CellValue(std::string{"42 + x"}),
+                     CellValue(std::int64_t{0}), CellValue(std::int64_t{6})});
+  ASSERT_EQ(tokenKind.refusal, StageInvoke::Refusal::None) << tokenKind.detail;
+  EXPECT_EQ(*tokenKind.result, CellValue(std::string{"Integer"}));
+}
+
+TEST(VagentExecutorTest, StagedDriverReportsDispatchRefusals) {
+  StagedDriver driver;
+  for (const char *name : {"ast", "fragment"}) {
+    const std::string path =
+        "apps/common/xanadu/vagent/stdlib/" + std::string{name} + ".vagent";
+    std::ifstream input(path);
+    ASSERT_TRUE(input.is_open()) << path;
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    ASSERT_TRUE(driver.addModule(buffer.str()));
+  }
+
+  // An unregistered module path.
+  EXPECT_EQ(driver.invoke("std:compiler:missing", "is_expr", {}).refusal,
+            StageInvoke::Refusal::ModuleNotFound);
+  // A real module, a def it doesn't declare.
+  EXPECT_EQ(driver.invoke("std:compiler:ast", "no_such_def", {}).refusal,
+            StageInvoke::Refusal::SymbolNotFound);
+  // A spine-bodied def reports its class rather than a VM fault —
+  // build_and_register carries build_fragment/validate/register host
+  // verbs, so its symbol lowers to a +d.step root runFragment can't run.
+  const auto spine =
+      driver.invoke("std:compiler:fragment", "build_and_register", {});
+  EXPECT_EQ(spine.refusal, StageInvoke::Refusal::SpineBody) << spine.detail;
 }
 
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {

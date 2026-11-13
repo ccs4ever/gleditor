@@ -1426,6 +1426,25 @@ cross-run), primacy = declaration order (the worker, declared first, is `self`),
 drops constructor args. The test asserts the failure set stays empty so a regression names the
 module that broke.
 
+**Host-side Pattern A driver (landed):** `staged_driver.{hpp,cpp}` is the C++ orchestration seam the
+in-.vagent `StagedCompiler` contract (`stdlib/compiler.vagent`) names but cannot yet reach — sibling
+`std:compiler:*` imports are capability gates, not callable exports, so the host driver is what
+actually invokes a pass def today. `StagedDriver` holds one `WorkerContext`/`ArenaManifold` into
+which every pass module lowers via `addModule`; each `ownModule` files on the shared
+`home +d.stdlib` rank, so a single lazily-minted `MetaRuntime` resolves every loaded module —
+`invoke(module, def, args)` walks `symbolNamed` → the symbol's `+d.values` head → `runFragment`.
+Scalar (`+d.entry`) defs run; spine-bodied (`+d.step`) defs report `SpineBody` because they need the
+executor's `runSpine`, which the public surface does not yet expose (§5.2). Pass helpers that read
+`var` state need no turn: literal `var` initializers bake their holder cells at lowering
+(`core.writeValue` in the `Field` arm). Verified cross-module in `VagentExecutorTest.StagedDriver*`
+— `is_keyword`/`is_expr`/`next_token_kind` return correct results from `lexer` and `ast` through one
+shared arena. The residuals that keep this from being the real pipeline: pass modules declare helper
+`def`s but no entry-point `on`/`def` that accepts a stage input, so the eight `StageRequest`s still
+have nothing concrete to call; `self`/ `agent_cell` and name-keyed runtime lookups bind to the
+*first* loaded module's primary agent, not the def's own; and non-primary agents in later modules
+sit in their own `directory` — `agentCellOf` only addresses the first directory's members, so
+per-module agent instantiation via turns is its own gap.
+
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
 **Goal:** Write the fragment emitter in VAgent (`emitter.vagent`), consuming R1 type-annotated AST

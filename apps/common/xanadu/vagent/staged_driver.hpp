@@ -1,0 +1,114 @@
+#pragma once
+
+// The host half of Pattern A (design/vagent-metacircular-missing-features.md
+// §4.1): a driver holding one WorkerContext/ArenaManifold into which every
+// pass module lowers, then dispatching StageRequest-named `module:def`
+// invocations through symbolNamed → `+d.values` head → runFragment.
+//
+// This is the C++ orchestration seam the in-.vagent StagedCompiler contract
+// (stdlib/compiler.vagent) names but cannot yet reach: sibling
+// `std:compiler:*` imports are capability gates, not callable exports, so the
+// host driver is what actually invokes a pass def today. Lowering every
+// module into the shared context files each `ownModule` on `home +d.stdlib`,
+// which is exactly the rank `moduleNamed`/`symbolNamed` walk — the module
+// registry the dispatch needs is a side effect of lowering, not a separate
+// index.
+//
+// Scope of this slice: scalar (`+d.entry`) defs only. Agent `var`s with
+// literal initializers bake their holder cells at lowering
+// (`core.writeValue` in the Field arm), so pass helpers that read charset /
+// counter state need no turn to see it. Two documented residuals bound what
+// `invoke` can reach:
+//   * spine-bodied defs (`+d.step` roots — host verbs or member:call
+//     statements) report SpineBody; they need the executor's runSpine, which
+//     the public surface does not yet expose (§5.2).
+//   * `self`/`agent_cell` builtins and non-literal `var` seeds resolve
+//     against the *first* loaded module's primary agent, not the def's own —
+//     per-module agent binding is a later refinement.
+
+#include <expected>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "common/xanadu/vagent/decls.hpp"
+#include "common/xanadu/vagent/frontend.hpp"
+#include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vortex/worker_context.hpp"
+
+namespace xanadu::vagent {
+
+/// The outcome of one `module:def(args)` dispatch.
+struct StageInvoke {
+  enum class Refusal : std::uint8_t {
+    None,
+    ModuleNotFound, ///< no module cell on home+stdlib carries the path
+    SymbolNotFound, ///< the module's +d.vars has no such def symbol
+    SpineBody,      ///< +d.step root — runFragment can't run it (§5.2)
+    NotAHead,       ///< symbol's +d.values names no +d.entry/+d.values head
+    NoDescriptor,   ///< head lacks the result/produced records
+    ArityMismatch,  ///< args.size() != the head's declared arity
+    VmFault,        ///< the VM run itself did not succeed
+    SoftFail,       ///< produced=false — a choice-structure soft failure
+    Unavailable,    ///< the MetaRuntime bind set could not mint
+  };
+  Refusal refusal{Refusal::None};
+  std::optional<zigzag::vortex::CellValue> result;
+  std::string detail;
+};
+
+/// One lowered pass module registered on the shared arena.
+struct StagedModule {
+  std::string path;
+  LoweredImage image;
+};
+
+class StagedDriver {
+public:
+  StagedDriver();
+  ~StagedDriver();
+
+  StagedDriver(const StagedDriver &)            = delete;
+  StagedDriver &operator=(const StagedDriver &) = delete;
+  StagedDriver(StagedDriver &&)                 = delete;
+  StagedDriver &operator=(StagedDriver &&)      = delete;
+
+  /// Compile + lower @p source into the shared arena. The module files on
+  /// `home +d.stdlib`, so every image's MetaRuntime resolves it by path.
+  /// Returns the module's declared path (`module …`) on success.
+  [[nodiscard]] std::expected<std::string, std::vector<Diagnostic>>
+  addModule(std::string_view source);
+
+  /// The lowered modules in load order.
+  [[nodiscard]] const std::vector<StagedModule> &modules() const noexcept {
+    return modules_;
+  }
+
+  /// The shared execution context — one arena/core/vm/stdlib manifold every
+  /// module image lives in.
+  [[nodiscard]] zigzag::vortex::WorkerContext &context() noexcept {
+    return *ctx_;
+  }
+
+  /// Dispatch `module:def(args)`: resolve the symbol on the named module's
+  /// +d.vars, follow its +d.values to the head, and runFragment it. Scalar
+  /// (`+d.entry`) defs run; spine-bodied (`+d.step`) defs report SpineBody.
+  [[nodiscard]] StageInvoke
+  invoke(std::string_view module, std::string_view def,
+         std::vector<zigzag::vortex::CellValue> args = {});
+
+private:
+  /// Lazily mint the MetaRuntime bind set — home as programRoot, the first
+  /// loaded module's primary agent as agentCell. Refused while the arena
+  /// holds outstanding marks.
+  [[nodiscard]] std::optional<MetaRuntime> &meta();
+
+  std::unique_ptr<zigzag::vortex::WorkerContext> ctx_;
+  std::vector<StagedModule> modules_;
+  std::optional<MetaRuntime> meta_;
+  bool metaFailed_{false};
+};
+
+} // namespace xanadu::vagent
