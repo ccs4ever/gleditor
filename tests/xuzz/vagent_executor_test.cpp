@@ -1113,6 +1113,40 @@ TEST(VagentExecutorTest, MemberDefNestedIfGuardsAnd) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
 }
 
+TEST(VagentExecutorTest, OnClauseIfGuardRunsSpineSteps) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // The same per-member guard path serves `on` clause bodies: Poke's
+  // `if n > 0` reads the agent field n (Boot seeds it to 5), so the
+  // guarded emit fires — an on-clause spine if, not just a member def's.
+  const auto image =
+      h.lower("module demo\nevent Boot\nevent Poke\nevent Tock\nevent Toff\n"
+              "agent A {\n"
+              "  var n: Int := 0\n"
+              "  on Boot { n := 5 }\n"
+              "  on Poke {\n"
+              "    if n > 0 then {\n"
+              "      emit Tock{}\n"
+              "    } else {\n"
+              "      emit Toff{}\n"
+              "    }\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  ASSERT_TRUE(exec(h.execution("Poke"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int tocks = 0, toffs = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "Tock") ++tocks;
+    if (entry.payload == "Toff") ++toffs;
+  }
+  EXPECT_EQ(tocks, 1);
+  EXPECT_EQ(toffs, 0);
+}
+
 TEST(VagentExecutorTest, MemberDefValuePositionBindsFieldTail) {
   ExecutorHarness h;
   VagentExecutor exec;
