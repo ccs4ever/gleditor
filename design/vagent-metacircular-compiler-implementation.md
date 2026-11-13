@@ -448,9 +448,10 @@ the statement loop, and the `runHostStep` `member:call` arm. The pre-pass also c
   exactly the meta-verb path's check (`executor.cpp:2041`, `:2859`). Every fragment head's
   descriptor `result` record stores `typeName(result)` (`fragment.cpp:292-295`) and `resultTypeOf`
   reads that same spelling back, so the classification cannot diverge from the lowering's own type
-  name. Dedicated ref-typed test coverage is still pending — producing a ref-carrying spine tail
-  needs an `adopt`/`spawn`-class host verb feeding an `Intention`/`Opt<Agent>` field, which the
-  def-body checker does not yet admit.
+  name. Covered by `MemberDefValuePositionBindsRefTailWithRelocationMark`: a `Cell`-typed spine
+  `def` tail bound via `out := fetch_cell()` lands on the field's `var.slot` holder *with* its
+  `d.mesh.relocation` mark intact (`relocationTarget(out) == relocationTarget(src)`), where
+  `storeVar` would have left a bare int64.
 
 **Slice-2 scoping finding (verified this session): value-position calls, member-def reentrancy, and
 clause-local→host-step value flow are blocked on the *same* root cause — activation-local value

@@ -1068,6 +1068,78 @@ TEST(VagentExecutorTest, MemberDefValuePositionMarshalsArgs) {
   EXPECT_EQ(h.varInt(image->agentCell, "doubled"), 42);
 }
 
+TEST(VagentExecutorTest, MemberDefValuePositionBindsRefTailWithRelocationMark) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // A spine `def` returning a ref-carrying type (Cell) bound via
+  // value-position must run storeVarRef: the int64 tail is a cell
+  // position, and the scalar storeVar path would drop its relocation
+  // mark, dead-reading the field on the next arena fold. The tail's
+  // producing head carries the declared result type refTypedResult reads.
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Tick\n"
+                             "event Tock\n"
+                             "agent A {\n"
+                             "  var src: Cell := agent_cell()\n"
+                             "  var out: Cell := agent_cell()\n"
+                             "  var outtext: Str := \"\"\n"
+                             "  def ping(): Int {\n"
+                             "    emit Tock{}\n"
+                             "    7\n"
+                             "  }\n"
+                             "  def fetch_cell(): Cell {\n"
+                             "    ping()\n"
+                             "    src\n"
+                             "  }\n"
+                             "  on Tick {\n"
+                             "    src := make_cell(\"srcval\")\n"
+                             "    out := fetch_cell()\n"
+                             "    outtext := zz.text_of(out)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  auto &core  = h.ctx.core;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+
+  // `out` holds `src`'s cell — a make_cell("srcval") payload, not the
+  // agent_cell() it was initialised with — read back through text_of.
+  const auto outtext =
+      varsRecord(arena, core, image->agentCell, "outtext", false);
+  ASSERT_TRUE(outtext);
+  const auto outtextVal =
+      arena.linked(*outtext, core.dims().values, DimVector::POS);
+  ASSERT_TRUE(outtextVal);
+  EXPECT_EQ(arena.textOf(*outtextVal), "srcval");
+
+  // The value-position bind ran storeVarRef: `out`'s var.slot holder
+  // carries the d.mesh.relocation mark naming the referent — storeVar
+  // would have left a bare int64 that dead-reads on the next fold. `src`
+  // took the same ref path through the make_cell host-verb hoist, so both
+  // holders mark the same make_cell("srcval") cell — distinct from the
+  // agent_cell() `out` was initialised with.
+  const auto slotOf = [&](std::string_view name) -> CellRef {
+    const auto rec = varsRecord(arena, core, image->agentCell, name, false);
+    if (!rec) return zigzag::noCell;
+    return arena.linked(*rec, core.dims().values, DimVector::POS)
+        .value_or(zigzag::noCell);
+  };
+  const auto srcHolder = slotOf("src");
+  const auto outHolder = slotOf("out");
+  ASSERT_NE(srcHolder, zigzag::noCell);
+  ASSERT_NE(outHolder, zigzag::noCell);
+  const auto relocDim = xanadu::findDimensionByName(
+      arena, xanadu::cellRelocationDimension, &core);
+  ASSERT_TRUE(relocDim);
+  EXPECT_TRUE(arena.linked(outHolder, *relocDim, DimVector::POS).has_value())
+      << "the ref-typed value-position bind dropped its relocation mark";
+  EXPECT_EQ(
+      xanadu::relocationTarget(arena, outHolder).value_or(zigzag::noCell),
+      xanadu::relocationTarget(arena, srcHolder).value_or(zigzag::noCell));
+}
+
 TEST(VagentExecutorTest, MemberAnswerHostVerbBodyRefusesNotSpines) {
   ExecutorHarness h;
   // §5.2 slice-1 boundary: `def` spines dispatch through member:call →
