@@ -1245,6 +1245,64 @@ struct Lowerer {
     return spineCallOf(*stmt.children[1]);
   }
 
+  // §5.2 conditional steps, slice 2 — the spine-lowerable `match`
+  // subset. Each arm's members carry guard heads exactly like an
+  // `if` branch's: the arm's positive `subject == literal` test plus
+  // the negation of every earlier literal test, so first-match-wins
+  // holds even for duplicate literals and a trailing `_` fires only
+  // when nothing earlier did. Two restrictions keep that sound:
+  //
+  // - The subject must be a *parameter* Identifier. Guard heads
+  //   compile in the spine's `params` scope, so a param resolves;
+  //   a `let` local does not (the activation-frame gap), and a
+  //   field/`var` subject is mutable — an earlier arm's body could
+  //   rewrite it before a later arm's guard re-reads it. Params are
+  //   bound once and immutable, so every arm guard sees one value.
+  // - Every arm pattern must be a ground literal (Integer/Float/
+  //   String/Boolean/None/MicroVersionLiteral) or a `_` wildcard in
+  //   last position only, with no `where` guard. Variable and
+  //   composite patterns need bindings the frame can't carry yet;
+  //   `where` would have to AND into the guard head. Anything else
+  //   stays scalar, where emitPatternTest already lowers it.
+  bool literalMatchArms(const Expr &match,
+                        const std::vector<Parameter> &params) const {
+    if (match.children.size() < 2) return false;
+    const auto &subject = *match.children.front();
+    if (subject.kind != ExprKind::Identifier) return false;
+    const auto isParam = [&](std::string_view name) {
+      for (const auto &p : params)
+        if (p.name == name) return true;
+      return false;
+    };
+    if (!isParam(subject.text)) return false;
+    for (std::size_t i = 1; i < match.children.size(); ++i) {
+      const auto &arm = *match.children[i];
+      if (arm.kind != ExprKind::MatchArm || arm.children.size() < 2 ||
+          arm.guard)
+        return false;
+      const auto &pattern = *arm.children.front();
+      if (pattern.kind == ExprKind::WildcardPattern) {
+        // A wildcard matches everything, so it can only be the last
+        // arm — anything after it is unreachable and its guards
+        // would wrongly omit the wildcard's match.
+        if (i + 1 != match.children.size()) return false;
+        continue;
+      }
+      switch (pattern.kind) {
+      case ExprKind::Integer:
+      case ExprKind::Float:
+      case ExprKind::String:
+      case ExprKind::Boolean:
+      case ExprKind::None:
+      case ExprKind::MicroVersionLiteral:
+        break;
+      default:
+        return false;
+      }
+    }
+    return true;
+  }
+
   // Recursive spine-content scan: a compound's statement branches may
   // hold calls or verbs the flat top-level scan misses, so `if`/`while`/
   // `for` bodies count. Condition slots (child 0) are scalar expressions
@@ -1260,6 +1318,20 @@ struct Lowerer {
         e.kind == ExprKind::For || e.kind == ExprKind::ForBelieves) {
       for (std::size_t i = 1; i < e.children.size(); ++i)
         if (stmtHasSpineContent(*e.children[i])) return true;
+    }
+    // A match's spine content lives in its arm *bodies* — child 1 of
+    // each MatchArm (child 0 is the pattern, `guard` the where-clause;
+    // both lower through emitHead/emitPatternTest, never the spine).
+    // Without this a `def` whose only verb sits inside `match … =>`
+    // would lower scalar and stub the whole body instead of degrading
+    // just the match segment.
+    if (e.kind == ExprKind::Match) {
+      for (std::size_t i = 1; i < e.children.size(); ++i) {
+        const auto &arm = *e.children[i];
+        if (arm.kind == ExprKind::MatchArm && arm.children.size() >= 2 &&
+            stmtHasSpineContent(*arm.children[1]))
+          return true;
+      }
     }
     return false;
   }
@@ -1500,6 +1572,83 @@ struct Lowerer {
             }
             // Seal the branches' scalar runs as intermediate segments so a
             // trailing guarded run never masquerades as the body's return.
+            flushRun(Type{"()"});
+            return;
+          }
+          // §5.2 conditional steps, slice 2: a spine-lowerable `match`
+          // (literalMatchArms) gives each arm's statements the same
+          // guard-head treatment an `if` branch gets — the arm's
+          // positive `subject == literal` test plus the negation of
+          // every earlier literal test, all ANDed through the guards
+          // vector so first-match-wins holds even for duplicate
+          // literals. The subject is a param, so every guard head
+          // reads one immutable value. A match outside that subset
+          // falls through to the scalar run and stubs as before.
+          if (stmt.kind == ExprKind::Match && literalMatchArms(stmt, params)) {
+            flushRun(Type{"()"});
+            const auto &subject = *stmt.children.front();
+            const auto testOf   = [&](const Expr &pattern) {
+              Expr test;
+              test.kind = ExprKind::Binary;
+              test.text = "==";
+              test.loc  = pattern.loc;
+              test.children.push_back(cloneExpr(subject));
+              test.children.push_back(cloneExpr(pattern));
+              return test;
+            };
+            // pos[i]/neg[i] are the Bool heads for arm i's literal
+            // test — `subject == lit` and its negation. A wildcard
+            // arm keeps noCell in both slots and is guarded by the
+            // earlier negations alone.
+            std::vector<CellRef> pos(stmt.children.size(), noCell);
+            std::vector<CellRef> neg(stmt.children.size(), noCell);
+            bool headFailed = false;
+            for (std::size_t i = 1; i < stmt.children.size() && !headFailed;
+                 ++i) {
+              const auto &pattern = *stmt.children[i]->children.front();
+              if (pattern.kind == ExprKind::WildcardPattern) continue;
+              const auto posBody = boolify(testOf(pattern), true);
+              const auto negBody = boolify(testOf(pattern), false);
+              auto posHead       = emitHead(
+                  decl, posBody, params,
+                  std::format("{}:match{}:p{}", label(clauseName), member, i),
+                  Type{"Bool"}, true);
+              auto negHead = emitHead(
+                  decl, negBody, params,
+                  std::format("{}:match{}:n{}", label(clauseName), member, i),
+                  Type{"Bool"}, true);
+              if (!posHead) {
+                errors.push_back(posHead.error());
+                headFailed = true;
+                break;
+              }
+              if (!negHead) {
+                errors.push_back(negHead.error());
+                headFailed = true;
+                break;
+              }
+              pos[i] = *posHead;
+              neg[i] = *negHead;
+            }
+            if (headFailed) return;
+            for (std::size_t i = 1; i < stmt.children.size(); ++i) {
+              const auto &arm = *stmt.children[i];
+              auto nested     = guards;
+              // The arm runs only when its own literal matched and no
+              // earlier literal did — the accumulated negations are
+              // the first-match-wins exclusion.
+              if (pos[i] != noCell) nested.push_back(pos[i]);
+              for (std::size_t j = 1; j < i; ++j)
+                if (neg[j] != noCell) nested.push_back(neg[j]);
+              const auto &body = *arm.children[1];
+              if (body.kind == ExprKind::Block) {
+                for (const auto &c : body.children) emitOne(*c, nested);
+              } else {
+                emitOne(body, nested);
+              }
+            }
+            // Seal the last arm's scalar run as an intermediate segment,
+            // same as the if-branches above.
             flushRun(Type{"()"});
             return;
           }

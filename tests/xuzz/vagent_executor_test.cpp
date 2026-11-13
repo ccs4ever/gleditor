@@ -1113,6 +1113,87 @@ TEST(VagentExecutorTest, MemberDefNestedIfGuardsAnd) {
   EXPECT_EQ(h.varInt(image->agentCell, "hits"), 1);
 }
 
+TEST(VagentExecutorTest, MemberDefMatchLiteralArmsDispatchOnParam) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // §5.2 conditional steps, slice 2: a `match` over a param subject
+  // with literal patterns lowers each arm's body under guard heads —
+  // the arm's `cmd == lit` test plus the negation of every earlier
+  // literal, ANDed through the guards vector for first-match-wins.
+  // "a"/"b"/"z" hit the first/second/wildcard arms; the wildcard's
+  // negation-only guard fires only when no literal matched.
+  const auto image = h.lower(
+      "module demo\nevent Boot\nevent SawA\nevent SawB\nevent SawOther\n"
+      "agent A {\n"
+      "  on Boot {\n"
+      "    dispatch(\"a\")\n"
+      "    dispatch(\"b\")\n"
+      "    dispatch(\"z\")\n"
+      "  }\n"
+      "  def dispatch(cmd: Str) {\n"
+      "    match cmd with {\n"
+      "      \"a\" => { emit SawA{} }\n"
+      "      \"b\" => { emit SawB{} }\n"
+      "      _ => { emit SawOther{} }\n"
+      "    }\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int sawA = 0, sawB = 0, sawOther = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "SawA") ++sawA;
+    if (entry.payload == "SawB") ++sawB;
+    if (entry.payload == "SawOther") ++sawOther;
+  }
+  EXPECT_EQ(sawA, 1);
+  EXPECT_EQ(sawB, 1);
+  EXPECT_EQ(sawOther, 1);
+}
+
+TEST(VagentExecutorTest, MemberDefMatchDuplicateLiteralFirstMatchWins) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // The negation guards are what make first-match-wins hold when two
+  // arms' literals coincide: dup(1) matches both `1` patterns, but the
+  // second arm's guard ANDs `not (n == 1)` from the first, so only
+  // First emits. dup(7) matches nothing literal and takes the
+  // wildcard. Without the accumulated negations both `1` arms would
+  // fire.
+  const auto image =
+      h.lower("module demo\nevent Boot\nevent First\nevent Second\nevent Wild\n"
+              "agent A {\n"
+              "  on Boot {\n"
+              "    dup(1)\n"
+              "    dup(7)\n"
+              "  }\n"
+              "  def dup(n: Int) {\n"
+              "    match n with {\n"
+              "      1 => { emit First{} }\n"
+              "      1 => { emit Second{} }\n"
+              "      _ => { emit Wild{} }\n"
+              "    }\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int first = 0, second = 0, wild = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "First") ++first;
+    if (entry.payload == "Second") ++second;
+    if (entry.payload == "Wild") ++wild;
+  }
+  EXPECT_EQ(first, 1);
+  EXPECT_EQ(second, 0);
+  EXPECT_EQ(wild, 1);
+}
+
 TEST(VagentExecutorTest, OnClauseIfGuardRunsSpineSteps) {
   ExecutorHarness h;
   VagentExecutor exec;

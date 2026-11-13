@@ -699,6 +699,23 @@ The `if` mechanism (guard varsRecord + `boolify`'d cond head + `runSpine` skip) 
 `match`'s literal-pattern subset is the nearest tractable extension once arm-exclusion guards are
 designed.
 
+**Match slice — LANDED (this session):** the literal-pattern subset now lowers as spine steps.
+`literalMatchArms` admits a `match` only when its subject is a *parameter* `Identifier` (guard
+heads compile in the spine's `params` scope, so a param resolves and — bound once, immutable —
+every arm guard reads one value; a `let` local doesn't resolve there and a field/`var` subject is
+mutable across arm bodies) and every arm pattern is a ground literal
+(`Integer`/`Float`/`String`/`Boolean`/`None`/`MicroVersionLiteral`) or a trailing `_` wildcard,
+with no `where` guard. Each literal arm mints two Bool heads — `boolify(subject == lit)` and its
+negation — and arm *k*'s members carry the positive head plus every earlier arm's negated head,
+so the guards vector's AND gives first-match-wins even for duplicate literals and the wildcard
+fires only when nothing earlier did. `stmtHasSpineContent` now recurses into `MatchArm` bodies so
+a `def` whose only verb sits inside `match … =>` gets a spine and degrades only the non-literal
+match segment rather than stubbing whole. Verified by
+`MemberDefMatchLiteralArmsDispatchOnParam` (`"a"`/`"b"`/`"z"` → first/second/wildcard arms) and
+`MemberDefMatchDuplicateLiteralFirstMatchWins` (two `1` arms: only the first fires; `7` →
+wildcard). Still scalar: variable/composite patterns, `where` guards, non-param subjects —
+`emitPatternTest`'s job, unchanged.
+
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
 execute (observable via a following `emit` the test reads back —
