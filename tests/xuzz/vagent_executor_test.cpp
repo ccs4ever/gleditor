@@ -1172,6 +1172,41 @@ TEST(VagentExecutorTest, MemberDefBareBlockRunsSpineSteps) {
   EXPECT_EQ(emits, 1);
 }
 
+TEST(VagentExecutorTest, MemberDefElseIfChainRunsCorrectArm) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // `else if` is an else-block holding another `if`: gate(1) fails the
+  // first test but passes the second, so only the middle arm's emit
+  // fires — the chain lowers as nested guards that AND correctly.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\nevent Toff\n"
+                             "agent A {\n"
+                             "  on Boot {\n"
+                             "    gate(0)\n"
+                             "    gate(1)\n"
+                             "    gate(2)\n"
+                             "  }\n"
+                             "  def gate(n: Int) {\n"
+                             "    if n > 1 then {\n"
+                             "      emit Tock{}\n"
+                             "    } else if n > 0 then {\n"
+                             "      emit Toff{}\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Boot"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int tocks = 0, toffs = 0;
+  for (const auto &entry : outbox) {
+    if (entry.kind != "emit") continue;
+    if (entry.payload == "Tock") ++tocks;
+    if (entry.payload == "Toff") ++toffs;
+  }
+  EXPECT_EQ(tocks, 1);
+  EXPECT_EQ(toffs, 1);
+}
+
 TEST(VagentExecutorTest, MemberDefValuePositionBindsFieldTail) {
   ExecutorHarness h;
   VagentExecutor exec;
