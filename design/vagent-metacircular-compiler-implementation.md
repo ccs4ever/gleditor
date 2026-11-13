@@ -532,6 +532,20 @@ decl bodies carry empty `env`, so it does not apply without relaxing that gate. 
 scalar-segment→scalar-segment `let` flow first; host-step `evalMetaArg` and guard-head reads are the
 follow-on slice.
 
+**Shared-cell frame landed in two slices (`252b5d53`, `89404f34`, `0b078ccb`).** The recipe above is
+implemented: `SpineFrame` rides `FragmentContext`, each unguarded scalar segment exports its
+top-level `let`s as `name → {localCells_ slot, Type}` (`CompilerBinding::spineLocal` marks the
+compile-time-unvalued cell so the render-contract check is skipped), later segments resolve them
+through `request.bindings` with the cells registered into `temps_` for spill coverage, and
+`emitSpine`/`flushRun` accumulate `spineBindings` per body. `MemberDefSpineLetFlows/Chains/
+FlowsStringAcrossSegments` prove `let x := 3` reaches `hits := x + 1`, chains `x → y → hits = 7`,
+and carries a `Str` let. The host-step half then landed for emit field args: `marshalTermExpr`
+grew a `TermIdentResolver`, and the emit record path passes `spineIdentResolver()` so a bare
+identifier naming a frame local marshals as the shared cell — `emit Seen{v: x}` binds `v = 5`
+(`SpineLetFlowsIntoEmitField` flipped its boundary expectation). Still open: `meta:` verb args keep
+the `ident` name-channel (a spine-let there resolves by name, not cell — `evalMetaArg` has no frame
+consult), computed args (`v: x + 1`) and guard/`where`/non-param-`match` reads over spine lets.
+
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
 per-invocation frame."
