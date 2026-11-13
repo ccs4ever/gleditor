@@ -481,6 +481,53 @@ TEST(VagentExecutorTest, EmitMarshalsRecordFieldsOntoThePayload) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
+  // `let x := 5` is a scalar segment; `emit Seen{v: x}` is a host-step
+  // member. The let's binding must reach the emit's arg marshaling —
+  // evalMetaArg resolves idents only through intention/agent vars today.
+  // Probe the three shapes to isolate where the value is lost.
+  auto fieldV = [&](std::string_view onBody) -> std::string {
+    ExecutorHarness h;
+    VagentExecutor exec;
+    const auto img = h.lower(std::string{"module demo\nevent Tick\n"
+                                         "event Seen { v: Int }\n"
+                                         "agent A {\n  on Tick {\n"} +
+                             std::string{onBody} + "\n  }\n}\n");
+    if (!img) return {"<lower-fail>"};
+    if (!exec(h.execution("Tick"), h.ctx)) return {"<exec-fail>"};
+    auto &arena        = h.ctx.arena;
+    const auto outbox  = h.ctx.core.findOrMintDimension("d.outbox");
+    const auto entries = zigzag::rankAfter(arena, img->agentCell, outbox) |
+                         std::ranges::to<std::vector>();
+    if (entries.empty()) return {"<no-emit>"};
+    const auto rec =
+        varsRecord(arena, h.ctx.core, entries[0], "payload", false);
+    if (!rec) return {"<no-payload>"};
+    const auto ps =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!ps || !arena.asInt64(*ps)) return {"<no-payload-ref>"};
+    const auto payload = static_cast<CellRef>(*arena.asInt64(*ps));
+    const auto fields =
+        zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
+        std::ranges::to<std::vector>();
+    if (fields.empty()) return {"<no-fields>"};
+    const auto fn =
+        arena.linked(fields[0], h.ctx.core.dims().name, DimVector::POS);
+    if (fn && arena.textOf(*fn) != "v") return {"<wrong-field>"};
+    return arena.textOf(fields[0]);
+  };
+  EXPECT_EQ(fieldV("emit Seen{v: 5}"), "5");
+  // A `let` in a scalar segment does not disturb a following host-step
+  // member whose args are literals — the segment runs, then emit fires.
+  EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: 5}"), "5");
+  // §5.2 residual boundary: a clause-local used *as* a host-step arg is
+  // invisible — the let's binding lives in its segment's localCells_,
+  // popped before the emit member runs, so evalMetaArg falls back and
+  // the Int field can't marshal the literal name. Emits nothing today;
+  // flip this to "5" when the vars-chain frame lands.
+  EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: x}"), "<no-emit>");
+}
+
 TEST(VagentExecutorTest, OnHandlerGuardEvaluatesBeforeTheBody) {
   ExecutorHarness h;
   VagentExecutor exec;
