@@ -591,6 +591,24 @@ taxonomy loses the "call"-role record (it marked the `Call` operand's `Int64(ent
 `RunCall` does not have — entry resolves through `head.+d.entry`); `CallsiteNameRecordsAndRecipeTaxonomy`
 now asserts the head-valued "run" record alone.
 
+**`run()` + owner-field captures still cannot see `$owner` — a second, separate vars-channel gap
+(`VagentLineageTest.RunSeesOwnerFieldCaptures`, still a baseline failure):** a `code"…"` literal that
+captures an owner field gets the member convention's trailing `$owner` param
+(`fragment.cpp:202-223`), and `RunCall` deliberately skips binding it (`vortex_vm.cpp:1090`) on the
+assumption the callee's `#RESOLVE` finds the caller's `$owner` "on the shared vars rank." But
+`RunCall`'s frame push severs `cursor.+d.vars` exactly as `Call`'s did, and — unlike `#BIND`ed params
+— `$owner` is never re-bound inside the opcode, so the callee reads `false` and every `cap$N`
+owner-relative `#FIND` (`compiler.cpp:2947`, keyed on `ownerCell()`) walks a `false` subject,
+yielding `0` (`v + 1` → `1`, not `8`). The deeper problem: `$owner` is bound by the *executor's*
+clause/member dispatch (`executor.cpp` `eventArgs` pushes the mounted instance; member heads bind it
+through `runFragment`/`runSpine`/`runHostStep`), never as a `cursor.+d.vars` `#BIND` — so there is no
+name-channel binding for `RunCall` to forward even if it wanted to. Propagating `$owner` across a
+`RunCall`/`Call` activation boundary means either re-binding it inside the opcode from the saved
+caller-vars chain (which only helps when an ancestor actually `#BIND`s it) or carrying it as an
+explicit frame slot distinct from the params rank — a P18/activation-frame design decision, not a
+patch. Note the same gap now applies to *both* `run` arms: `emitRunDynamic` always used `RunCall`,
+and the literal arm does too after the fix above.
+
 **Caller-save spill — LANDED (this session), a third shape that reaches temps:** rather than route
 named bindings through the channel per-read (option b's CPS cost) or mint a frame locals region
 (option a's VM change), each `RunCall` site now *spills the whole live working set* onto the
