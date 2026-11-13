@@ -382,12 +382,12 @@ clause shapes — not `def`-shaped bodies.
 **Exit Gate (Adapter-Level):** `tests/xuzz/vagent_meta_surface_test.cpp` compiles `.vagent` source
 programs that invoke every `std:meta` verb through `compileProgram` + `lowerDeclarations` +
 `VagentExecutor::executeTurn` and verifies identical outcomes to the kernel-level tests in
-`tests/xuzz/vagent_meta_test.cpp`. **Negative test (member-`def` limitation):** a `.vagent` fixture
-asserts that a `std:meta` verb called from a member `def`/`answer` body is refused loudly at
-lowering — `bodyHasHostVerb` now trips an `InvalidDeclaration` before `emitDeclHead`'s stub
-(`decls.cpp`, `MemberDefHostVerbBodyRefusesNotStubs`) — and, once the spine residual lands, that the
-same call from a clause body dispatches — so the clause-body-only scope is pinned by test, not just
-prose.
+`tests/xuzz/vagent_meta_test.cpp`. **Member-`def` spine — LANDED (slice 1, `f893a967`):** the
+negative test was replaced by positive spine tests — `MemberDefHostVerbBodyRunsThroughSpine` and
+`MemberDefSpineCallPassesArgsAndChains` prove a member `def` whose body mixes host verbs with scalar
+segments lowers as a `+d.step` spine and executes when an `on` clause calls it in statement
+position. Value-position calls (`x := helper()`) still fail loudly at `RunCall` (no `+d.entry` on a
+spine root) — see the activation-frame note below.
 
 **Why the member spine is not a `RunCall` tweak (verified this session):** a clause's `+d.step`
 spine is walked executor-side — `runSpine` (`executor.cpp:2092`) iterates the rank, dispatching
@@ -402,8 +402,11 @@ through an executor-owned invocation channel — the same `runSpine` shape claus
 the tail segment's produced value captured as the `RunResume` result. The second is the layer-clean
 option and is the residual's real shape.
 
-**Concrete build plan (traced end-to-end this session):** the pieces already exist; the work is
-wiring them, not inventing machinery.
+**Concrete build plan (traced end-to-end; slice 1 LANDED as `f893a967`):** the pieces already
+existed; the work was wiring them, not inventing machinery. All four bullets below are implemented —
+`MethodTarget.spine` + pre-pass fixpoint, `emitSpine` into `methodCell`, `member:call` minting in
+the statement loop, and the `runHostStep` `member:call` arm. The pre-pass also clears the flat-name
+`methods` table per agent walk so a prior agent's spine method can't shadow this one's callsites.
 
 - `fragment.hpp` `MethodTarget` gains `bool spine` — set in the member pre-pass (`decls.cpp:1596`)
   from `bodyHasHostVerb(*member.body)`, so `emitSpine` can recognize a spine-bodied callee
@@ -428,13 +431,25 @@ wiring them, not inventing machinery.
   method's effective params end in `$owner` (skill/behavior members — `decls.cpp:213`); call
   `runSpine(methodCell, argValues)`. Result is discarded — statement position only.
 - Value-position calls to spine methods (`x := helper()`) keep failing: `emitMemberCall` still emits
-  `RunCall`, which finds no `+d.entry` on the spine root and refuses at run. A later slice can route
-  those through an executor channel that captures the tail segment's produced value — that is the
-  full §5.2 residual; statement-position side-effect helpers are the bounded first landing.
+  `RunCall`, which finds no `+d.entry` on the spine root and refuses at run.
 
-Slice-1 exit gate: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs with scalar
-segments lowers as a spine, an `on` clause calls it in statement position, and the verbs execute
-(observable via a following `emit`/belief the test reads back).
+**Slice-2 scoping finding (verified this session): value-position calls and member-def reentrancy
+are blocked on the *same* root cause — activation-local value storage.** Spine segments each
+`runFragment` with isolated `+d.vars`, and host-step results bind only to durable agent vars via
+`varsRecord`/ `storeVar` (`executor.cpp` `field("result")`/`field("out")` arm) — there is no
+per-invocation frame a spine tail value could write into that a subsequent scalar segment or the
+`RunResume` continuation could read back. Capturing `helper()`'s tail value for `x := helper()`
+therefore needs the same per-invocation temporary/frame-relative storage the reentrancy residual
+needs (`db7647bc`): one activation-frame design unblocks both. A narrow subset — `x` an agent-level
+`var`, result bound via `result`/`out` like a meta verb — could land sooner, but only helps
+agent-var targets, not the clause-local temporaries value-position calls overwhelmingly use.
+Statement-position side-effect helpers are the landed bounded slice; the frame work is the real §5.2
+residual.
+
+Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
+with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
+execute (observable via a following `emit` the test reads back —
+`MemberDefHostVerbBodyRunsThroughSpine`, `MemberDefSpineCallPassesArgsAndChains`).
 
 ______________________________________________________________________
 
