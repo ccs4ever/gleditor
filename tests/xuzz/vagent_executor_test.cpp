@@ -6657,8 +6657,8 @@ TEST(VagentExecutorTest, StdMetaGraftAndLearnWhereExecuteInTurn) {
                              "    let b := as_body(code\"()\")\n"
                              "    let ac := agent_cell()\n"
                              "    let v := var_of(ac, \"$turn\")\n"
-                             "    graft_where(p, code\"true\")\n"
-                             "    learn_where(p, code\"true\")\n"
+                             "    graft_where(p!, code\"true\")\n"
+                             "    learn_where(p!, code\"true\")\n"
                              "  }\n"
                              "}");
   ASSERT_TRUE(image);
