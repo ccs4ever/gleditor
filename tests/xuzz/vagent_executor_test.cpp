@@ -856,6 +856,86 @@ TEST(VagentExecutorTest, MemberDefCallsComposeInIfConditions) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, LexerScanFragmentShapesRunInMemberDefs) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // Stdlib-plan P1 behaviour spot-check: the lexer.vagent rewrite's
+  // shapes — `c ? is_x()` in an else-if dispatch chain, the inlined
+  // `rest ? (tab(many(SET)) | "")` scan form in let/tail positions, and
+  // the recursive `c ? is_whitespace()` guard — all fire through member
+  // defs. Charset vars are SCREAMING_CASE per the canonical-set rule.
+  const auto image =
+      h.lower("module demo\nimport std:goal (tab, move, many, match, upto,"
+              " any, pos)\nevent Tick\n"
+              "agent A {\n"
+              "  var kind_a: Str := \"\"\n"
+              "  var kind_b: Str := \"\"\n"
+              "  var kind_c: Str := \"\"\n"
+              "  var text: Str := \"\"\n"
+              "  var skipped: Int := 0\n"
+              "  var IDENT_PART_CHARS: Str := \"abc_019\"\n"
+              "  var DIGITS: Str := \"0123456789\"\n"
+              "  def is_ident_start(): Int { any(\"abc_\") }\n"
+              "  def is_digit(): Int { any(DIGITS) }\n"
+              "  def is_whitespace(): Int { any(\" \\t\") }\n"
+              "  def classify(src: Str): Str {\n"
+              "    let rest := src\n"
+              "    let c := str_slice(rest, 0, 1)\n"
+              "    if c ? is_ident_start() then {\n"
+              "      \"Identifier\"\n"
+              "    } else if c ? is_digit() then {\n"
+              "      \"Integer\"\n"
+              "    } else {\n"
+              "      \"Other\"\n"
+              "    }\n"
+              "  }\n"
+              "  def scan_ident(src: Str): Str {\n"
+              "    src ? (tab(many(IDENT_PART_CHARS)) | \"\")\n"
+              "  }\n"
+              "  def skip_ws(src: Str, p: Int, len: Int): Int {\n"
+              "    if p >= len then {\n"
+              "      p\n"
+              "    } else {\n"
+              "      let rest := str_slice(src, p, len)\n"
+              "      let c := str_slice(rest, 0, 1)\n"
+              "      if c ? is_whitespace() then {\n"
+              "        skip_ws(src, p + 1, len)\n"
+              "      } else {\n"
+              "        p\n"
+              "      }\n"
+              "    }\n"
+              "  }\n"
+              "  on Tick {\n"
+              "    kind_a := classify(\"abc\")\n"
+              "    kind_b := classify(\"5x\")\n"
+              "    kind_c := classify(\"!\")\n"
+              "    text := scan_ident(\"abc019x\")\n"
+              "    skipped := skip_ws(\"  \\tabc\", 0, 6)\n"
+              "  }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto varStr = [&](const char *name) -> std::string {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return {};
+    const auto holder =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!holder) return {};
+    const auto rendered = h.ctx.core.render(*holder);
+    if (!rendered) return {};
+    if (const auto *s = std::get_if<std::string>(&*rendered)) return *s;
+    return {};
+  };
+  EXPECT_EQ(varStr("kind_a"), "Identifier");
+  EXPECT_EQ(varStr("kind_b"), "Integer");
+  EXPECT_EQ(varStr("kind_c"), "Other");
+  EXPECT_EQ(varStr("text"), "abc019");
+  EXPECT_EQ(h.varInt(image->agentCell, "skipped"), 3);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, EmitInAndForMarshalOntoSeparateFields) {
   ExecutorHarness h;
   VagentExecutor exec;

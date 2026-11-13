@@ -386,6 +386,22 @@ TEST(VagentCheckerTest, TypeNamesAndNameConventionsAreChecked) {
           DiagnosticCode::TypeMismatch);
 }
 
+TEST(VagentCheckerTest, FieldNamesAdmitScreamingCaseCharsets) {
+  // Stdlib-plan §3 rule 3: agent `var`s may carry canonical charsets in
+  // SCREAMING_CASE; PascalCase and methods keep their refusals.
+  EXPECT_TRUE(diagnostics(R"(agent A { var DIGITS: Str := "0123456789" })")
+                  .empty());
+  EXPECT_TRUE(diagnostics(
+                  R"(agent A { var IDENT_PART_CHARS: Str := "abc_019" })")
+                  .empty());
+  rejects(R"(agent A { var Count: Int := 0 })",
+          DiagnosticCode::InvalidIdentifier);
+  rejects(R"(agent A { var Digits_123: Str := "x" })",
+          DiagnosticCode::InvalidIdentifier);
+  rejects(R"(agent A { def DIGITS(): Int { 1 } })",
+          DiagnosticCode::InvalidIdentifier);
+}
+
 TEST(VagentCheckerTest, RejectsDuplicateNamesAndNonLeadingPredicateKeys) {
   rejects(R"(event Tick event Tick)", DiagnosticCode::DuplicateName);
   rejects(R"(agent A { var count: Int := 0 var count: Int := 1 })",

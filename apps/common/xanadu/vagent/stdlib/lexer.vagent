@@ -8,46 +8,27 @@ agent Lexer {
   var cur_line: Int := 1
   var cur_col: Int := 1
 
-  def is_whitespace(c: Str): Bool {
-    let res := c ? any(" \t\u{0d}")
-    if res > 0 then true else false
-  }
+  // Canonical charsets (stdlib-plan §3 rule 3): each reused set is data
+  // held once; single-use sets stay inline literals in the is_* defs.
+  var IDENT_PART_CHARS: Str :=
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
+  var DIGITS: Str := "0123456789"
+  var HEX_DIGITS: Str := "0123456789abcdefABCDEF"
 
-  def is_newline(c: Str): Bool {
-    let res := c ? any("\n")
-    if res > 0 then true else false
+  // Ambient scan fragments: no subject param — `s ? is_x()` attaches
+  // the frame at the composition site; a bare call fails closed.
+  def is_whitespace(): Int { any(" \t\u{0d}") }
+  def is_newline(): Int { any("\n") }
+  def is_ident_start(): Int {
+    any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
   }
+  def is_ident_part(): Int { any(IDENT_PART_CHARS) }
+  def is_digit(): Int { any(DIGITS) }
+  def is_hex_digit(): Int { any(HEX_DIGITS) }
 
-  def is_ident_start(c: Str): Bool {
-    let res := c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
-    if res > 0 then true else false
-  }
-
-  def is_ident_part(c: Str): Bool {
-    let res := c ? any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")
-    if res > 0 then true else false
-  }
-
-  def is_digit(c: Str): Bool {
-    let res := c ? any("0123456789")
-    if res > 0 then true else false
-  }
-
-  def is_hex_digit(c: Str): Bool {
-    let res := c ? any("0123456789abcdefABCDEF")
-    if res > 0 then true else false
-  }
-
-  def scan_ident(src: Str): Str {
-    src ? (tab(many("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) | "")
-  }
-
-  def scan_digits(src: Str): Str {
-    src ? (tab(many("0123456789")) | "")
-  }
-
+  // reserved — awaiting 5.2 dispatch
   def scan_hex_digits(src: Str): Str {
-    src ? (tab(many("0123456789abcdefABCDEF")) | "")
+    src ? (tab(many(HEX_DIGITS)) | "")
   }
 
   def is_keyword(w: Str): Bool {
@@ -70,10 +51,10 @@ agent Lexer {
       let c := str_slice(rest, 0, 1)
       if c == "\n" then {
         "Newline"
-      } else if is_ident_start(c) == true then {
-        let id := scan_ident(rest)
+      } else if c ? is_ident_start() then {
+        let id := rest ? (tab(many(IDENT_PART_CHARS)) | "")
         if is_keyword(id) == true then "Keyword" else "Identifier"
-      } else if is_digit(c) == true then {
+      } else if c ? is_digit() then {
         "Integer"
       } else if c == "\"" then {
         "String"
@@ -142,10 +123,10 @@ agent Lexer {
       let c := str_slice(rest, 0, 1)
       if c == "\n" then {
         "\n"
-      } else if is_ident_start(c) == true then {
-        scan_ident(rest)
-      } else if is_digit(c) == true then {
-        scan_digits(rest)
+      } else if c ? is_ident_start() then {
+        rest ? (tab(many(IDENT_PART_CHARS)) | "")
+      } else if c ? is_digit() then {
+        rest ? (tab(many(DIGITS)) | "")
       } else if c == ":" then {
         let next2 := str_slice(rest, 0, 2)
         if next2 == ":=" then ":=" else ":"
@@ -179,7 +160,7 @@ agent Lexer {
     } else {
       let rest := str_slice(src, p, len)
       let c := str_slice(rest, 0, 1)
-      if is_whitespace(c) == true then {
+      if c ? is_whitespace() then {
         skip_whitespace_and_comments(src, p + 1, len)
       } else if c == "#" then {
         let line_rest := rest ? (tab(upto("\n")) | "")

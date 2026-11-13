@@ -1,8 +1,14 @@
 #include <gtest/gtest.h>
+
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <string_view>
 
+#include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/inlang_parser.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
+#include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -57,6 +63,40 @@ TEST(VAgentInlangFrontendTest, ParseProgramToR1Module) {
   EXPECT_EQ(prog->declarations[0].kind, DeclKind::Event);
   EXPECT_EQ(prog->declarations[1].name, "Counter");
   EXPECT_EQ(prog->declarations[1].kind, DeclKind::Agent);
+}
+
+TEST(VAgentInlangFrontendTest, StdlibPassModulesStayDiagnosticsClean) {
+  // P1 gate (design/vagent-stdlib-refactoring-plan.md §8): the eleven
+  // std:compiler pass modules must stay diagnostics-clean through the
+  // C++ frontend and parse to R1 through the in-language bridge — the
+  // baseline every WS1–WS4 phase is measured against. std:agent modules
+  // (mind, arbitration) are covered by VAgentCognitiveTest.
+  static const char *kModules[] = {
+      "ast",    "checker",  "compiler", "coordinator", "decls",   "emitter",
+      "expand", "fragment", "lexer",    "parser",      "resolve",
+  };
+  for (const char *name : kModules) {
+    const std::string path =
+        std::string("apps/common/xanadu/vagent/stdlib/") + name + ".vagent";
+    SCOPED_TRACE(path);
+    std::ifstream input(path);
+    ASSERT_TRUE(input.is_open()) << path;
+    const std::string source{std::istreambuf_iterator<char>(input), {}};
+
+    auto artifacts = compileArtifacts(source);
+    if (!artifacts) {
+      std::string detail;
+      for (const auto &d : artifacts.error())
+        detail += formatDiagnostic(d) + '\n';
+      FAIL() << path << " produced diagnostics:\n" << detail;
+    }
+
+    zigzag::ArenaManifold arena;
+    zigzag::vortex::VortexCore core(arena);
+    auto r1 = parseProgramToR1(arena, core, source);
+    ASSERT_TRUE(r1.has_value()) << path << ": " << r1.error();
+    EXPECT_TRUE(arena.contains(*r1));
+  }
 }
 
 } // namespace

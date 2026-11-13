@@ -82,6 +82,17 @@ bool snake(std::string_view name) {
          std::ranges::none_of(name,
                               [](char c) { return c >= 'A' && c <= 'Z'; });
 }
+bool screaming(std::string_view name) {
+  return !name.empty() &&
+         (name.front() == '_' ||
+          (name.front() >= 'A' && name.front() <= 'Z')) &&
+         std::ranges::all_of(name,
+                             [](char c) {
+                               return (c >= 'A' && c <= 'Z') ||
+                                      (c >= '0' && c <= '9') || c == '_';
+                             }) &&
+         std::ranges::any_of(name, [](char c) { return c >= 'A' && c <= 'Z'; });
+}
 bool pascal(std::string_view name) {
   return !name.empty() && name.front() >= 'A' && name.front() <= 'Z';
 }
@@ -3395,9 +3406,16 @@ void Checker::declaration(const Decl &decl, const Decl *owner) {
   if (typeNameDeclaration)
     require(pascal(decl.name), DiagnosticCode::InvalidIdentifier,
             "type/event/goal names must be PascalCase", decl.loc);
-  if (valueNameDeclaration)
-    require(snake(decl.name), DiagnosticCode::InvalidIdentifier,
+  if (valueNameDeclaration) {
+    // Agent `var`s (Field) additionally admit SCREAMING_CASE — the
+    // stdlib plan's canonical-charset convention (`var DIGITS: Str`).
+    // Methods and goal-side names stay snake_case.
+    const bool nameOk = decl.kind == DeclKind::Field
+                            ? snake(decl.name) || screaming(decl.name)
+                            : snake(decl.name);
+    require(nameOk, DiagnosticCode::InvalidIdentifier,
             "value/method/plan names must be snake_case", decl.loc);
+  }
   reservedName(decl.name, decl.loc);
   parameters(decl);
   if (decl.result) {
