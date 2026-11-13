@@ -528,6 +528,43 @@ TEST(VagentExecutorTest, SpineLetFlowsIntoEmitField) {
   EXPECT_EQ(fieldV("let x := 5\n    emit Seen{v: x}"), "<no-emit>");
 }
 
+TEST(VagentExecutorTest, SpineWhileFieldLoopDegradesAudited) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  // `while count > 0 do { count := count-1; emit Tock{} }` — count is an
+  // agent field (mutable via :=), the only loop state a spine member can
+  // see without the activation frame. A spine body has no back-edge: the
+  // while falls into a scalar run segment whose emit cannot lower, so
+  // emitDeclHead stubs it and files the def under image.stubbed. The
+  // member still runs (the stub is a Unit no-op), so the loop silently
+  // does nothing at run time — audited degradation, not a fault.
+  const auto image = h.lower("module demo\nevent Boot\nevent Tock\n"
+                             "agent A {\n"
+                             "  var count: Int := 0\n"
+                             "  on Boot { count := 3; drain() }\n"
+                             "  def drain() {\n"
+                             "    while count > 0 do {\n"
+                             "      count := count - 1\n"
+                             "      emit Tock{}\n"
+                             "    }\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  // The degraded surface is recorded: drain filed under stubbed.
+  EXPECT_NE(std::find(image->stubbed.begin(), image->stubbed.end(), "drain"),
+            image->stubbed.end());
+  const auto outcome = exec(h.execution("Boot"), h.ctx);
+  ASSERT_TRUE(outcome) << "exec refused";
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agentCell);
+  int tocks = 0;
+  for (const auto &e : outbox)
+    if (e.kind == "emit") ++tocks;
+  // The while never iterated: count keeps the on-Boot value, no Tock.
+  EXPECT_EQ(h.varInt(image->agentCell, "count"), 3);
+  EXPECT_EQ(tocks, 0);
+}
+
 TEST(VagentExecutorTest, OnHandlerGuardEvaluatesBeforeTheBody) {
   ExecutorHarness h;
   VagentExecutor exec;
