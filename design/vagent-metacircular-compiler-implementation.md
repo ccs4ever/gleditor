@@ -438,6 +438,18 @@ the statement loop, and the `runHostStep` `member:call` arm. The pre-pass also c
   because `link()` keeps one `-d.values` neighbor per cell — two calls naming the same method would
   otherwise displace each other's edge. Every other `:=` target (clause-local `let`, skill/behavior
   member fields) stays scalar and keeps the loud no-`+d.entry` refusal pending activation frames.
+- **Known limitation — ref-typed spine results (verified this session):** `member:call`'s `bindVal`
+  uses `storeVar` unconditionally, but a spine `def` whose declared result type is ref-carrying
+  (`Cell`/`Agent`/`Intention`/term/container — the set `refTypedResult` routes to `storeVarRef`)
+  produces an `int64` tail that is a *cell position*, not a literal. `storeVar` writes it as a plain
+  scalar and clears the relocation mark, so the bound field dead-reads on the next arena fold — the
+  same corruption `storeVarRef` exists to prevent for `child := spawn A()`. No ref-returning `def`
+  is exercised in tests today, so this is latent; the fix is to carry the method's result type (or a
+  ref-result flag minted from `MethodTarget.result` at lowering) onto the `member:call` step and
+  branch `bindVal` to `storeVarRef` for `int64` tails — mirroring the meta-verb path's
+  `refTypedResult(head, result)` check (`executor.cpp:2041`, `:2859`). The classification must reuse
+  the descriptor-string spelling `meta.resultTypeOf` produces, not `typeName()`, or `List<T>`
+  (`"[T]"`) and `Opt` unwrapping can diverge.
 
 **Slice-2 scoping finding (verified this session): value-position calls, member-def reentrancy, and
 clause-local→host-step value flow are blocked on the *same* root cause — activation-local value
