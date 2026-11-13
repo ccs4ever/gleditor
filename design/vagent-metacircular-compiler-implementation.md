@@ -453,13 +453,13 @@ the statement loop, and the `runHostStep` `member:call` arm. The pre-pass also c
   `d.mesh.relocation` mark intact (`relocationTarget(out) == relocationTarget(src)`), where
   `storeVar` would have left a bare int64.
 
-**Spine-bodied `answer`s — LANDED:** the `DeclKind::Answer` lowering refuse is gone — an answer whose
-body needs a spine (reachable only when it clears the read-only/purity gate, e.g. a `std:meta`
+**Spine-bodied `answer`s — LANDED:** the `DeclKind::Answer` lowering refuse is gone — an answer
+whose body needs a spine (reachable only when it clears the read-only/purity gate, e.g. a `std:meta`
 introspection call) now lowers `sym +d.values` to a `+d.step` root like a `def`. Ask-dispatch
 (`executor.cpp` "ask") branches on the `+d.entry` head discriminator: a fragment answer keeps
 `meta.runFragment`; a spine root runs `runSpine`, and the scalar tail's `SpineTail{value, head}` is
-marshaled through the same `refTypedResult`/`refCell`/scalar path a fragment `outcome.result` takes —
-the producing segment's head carries the declared result type. Refusal, no produced tail, or an
+marshaled through the same `refTypedResult`/`refCell`/scalar path a fragment `outcome.result` takes
+— the producing segment's head carries the declared result type. Refusal, no produced tail, or an
 oversized string still stage `remote_fault`. `AskRunsASpineBodiedAnswerAndBindsTheTail` drives the
 full ask→answer→bind round trip (`r` reads the tail's `42`); the impure-call case still refuses at
 the checker's transitive-purity gate (`MemberAnswerHostVerbBodyRefusesNotSpines`).
@@ -512,59 +512,63 @@ solved.
 
 **Correction + concrete recipe (traced this session): the vars chain does *not* persist across
 `runSpine` segments as written above.** `meta.runFragment` is an *observation*: it snapshots
-`priorVars = linked(cur, +d.vars)` before binding args (`meta.cpp:902-903`), `#BIND`s the args, runs,
-then `restore()` repoints `+d.vars` back to `priorVars` (`meta.cpp:951-967`) — popping the args *and*
-any `#BIND` the body emitted mid-run. So a `#BIND` one segment makes is **not** `#RESOLVE`-visible to
-the next; the vars-chain route first needs a restore-exemption (a spine-scoped vars floor `runSpine`
-restores to once at spine end, not per segment). The cheaper route avoids the name-channel entirely —
-**shared-cell export-forward**: a spine `let`'s cell is `localCells_[index]`, already a `temporary()`
-(spill-covered within its own segment), and the *declaring* segment needs no emit change — `let`
-already writes `emit(init, resolved(letExpr)=localCells_[index])`. "Sharing" is purely: (a) the
-Emitter exports each *top-level* spine `let` as `{name → {localCells_[index], Type}}` to an
-out-param (detect via the body-Block's `scopes_` depth so nested/branch lets stay private); (b) later
-segments get `name → CompilerBinding{cell,type}` merged into `request.bindings` — the existing
+`priorVars = linked(cur, +d.vars)` before binding args (`meta.cpp:902-903`), `#BIND`s the args,
+runs, then `restore()` repoints `+d.vars` back to `priorVars` (`meta.cpp:951-967`) — popping the
+args *and* any `#BIND` the body emitted mid-run. So a `#BIND` one segment makes is **not**
+`#RESOLVE`-visible to the next; the vars-chain route first needs a restore-exemption (a spine-scoped
+vars floor `runSpine` restores to once at spine end, not per segment). The cheaper route avoids the
+name-channel entirely — **shared-cell export-forward**: a spine `let`'s cell is
+`localCells_[index]`, already a `temporary()` (spill-covered within its own segment), and the
+*declaring* segment needs no emit change — `let` already writes
+`emit(init, resolved(letExpr)=localCells_[index])`. "Sharing" is purely: (a) the Emitter exports
+each *top-level* spine `let` as `{name → {localCells_[index], Type}}` to an out-param (detect via
+the body-Block's `scopes_` depth so nested/branch lets stay private); (b) later segments get
+`name → CompilerBinding{cell,type}` merged into `request.bindings` — the existing
 `bindings_ → externalReferences_` path resolves reads for free — *and* the cell registered into that
-segment's `temps_` so `spillSet` still covers it across `RunCall`. Touch-points: `FragmentBodyRequest`
-fields, `Emitter` spine-let export at `emitFragmentBody`, `compileFragment` threading,
-`emitSpine`/`flushRun`/`emitHead` frame accumulation in `decls.cpp`. The `env`/`frameLocals` overlay
-(`fragment.cpp:176-199`) is the same name→cell shape but is gated on `env`-nonempty (cap$N captures) —
-decl bodies carry empty `env`, so it does not apply without relaxing that gate. This unblocks
-scalar-segment→scalar-segment `let` flow first; host-step `evalMetaArg` and guard-head reads are the
-follow-on slice.
+segment's `temps_` so `spillSet` still covers it across `RunCall`. Touch-points:
+`FragmentBodyRequest` fields, `Emitter` spine-let export at `emitFragmentBody`, `compileFragment`
+threading, `emitSpine`/`flushRun`/`emitHead` frame accumulation in `decls.cpp`. The
+`env`/`frameLocals` overlay (`fragment.cpp:176-199`) is the same name→cell shape but is gated on
+`env`-nonempty (cap$N captures) — decl bodies carry empty `env`, so it does not apply without
+relaxing that gate. This unblocks scalar-segment→scalar-segment `let` flow first; host-step
+`evalMetaArg` and guard-head reads are the follow-on slice.
 
-**Shared-cell frame landed in slices (`252b5d53`, `89404f34`, `0b078ccb`, `7eaf3b18`).** The
-recipe above is implemented: `SpineFrame` rides `FragmentContext`, each unguarded scalar segment
-exports its top-level `let`s as `name → {localCells_ slot, Type}` (`CompilerBinding::spineLocal`
-marks the compile-time-unvalued cell so the render-contract check is skipped), later segments
-resolve them through `request.bindings` with the cells registered into `temps_` for spill
-coverage, and `emitSpine`/`flushRun` accumulate `spineBindings` per body.
+**Shared-cell frame landed in slices (`252b5d53`, `89404f34`, `0b078ccb`, `7eaf3b18`).** The recipe
+above is implemented: `SpineFrame` rides `FragmentContext`, each unguarded scalar segment exports
+its top-level `let`s as `name → {localCells_ slot, Type}` (`CompilerBinding::spineLocal` marks the
+compile-time-unvalued cell so the render-contract check is skipped), later segments resolve them
+through `request.bindings` with the cells registered into `temps_` for spill coverage, and
+`emitSpine`/`flushRun` accumulate `spineBindings` per body.
 `MemberDefSpineLetFlows/Chains/FlowsStringAcrossSegments` prove `let x := 3` reaches
-`hits := x + 1`, chains `x → y → hits = 7`,
-and carries a `Str` let. The host-step half then landed for emit field args: `marshalTermExpr`
-grew a `TermIdentResolver`, and the emit record path passes `spineIdentResolver()` so a bare
-identifier naming a frame local marshals as the shared cell — `emit Seen{v: x}` binds `v = 5`
-(`SpineLetFlowsIntoEmitField` flipped its boundary expectation). Guard and `where` reads then
-landed (`7eaf3b18`): an `if`/`match` condition is its own fragment, so `emitGuardHead` wraps
-`emitHead` in a read-only `SpineFrame` (`exportLets=false`) — guards inherit the shared cells for
-reads but bind nothing, keeping branch-local lets private across all five condition sites (`if`
-then/else, match literal positive/negative, wildcard `where`). `MemberDefSpineLetFeedsIfGuard`
-proves `pos > 0` runs while `small > 5` skips. Non-param `match` subjects over spine lets then
-landed (`a9aa983f`): `literalMatchArms` accepts a let subject that is exported already or pending
-an unguarded flush, provided `assignsName` finds no `:=`/`<-` in any arm — arm bodies run between
-guard evals, so a writable subject could double-fire; params still qualify outright and
-field/`var` subjects stay out. Computed subjects then generalized it (`28bd1c44`): the gate is now
-`stableSubjectExpr`, which accepts any pure expression — literals, params, never-arm-assigned spine
-lets, and whitelisted arithmetic/comparison/logic — since every arm guard re-evaluates the subject
-and only a stable one can't change between evals; calls, field/index reads and assignments stay
-scalar. Unstable subjects then landed via a scrutinee temporary (`709a7ae5`): when the subject
-isn't stable but the match is top-level, has only ground-literal/wildcard arms, and carries no
-spine content, the lowerer pushes `let _match<N> := <subject>` into the pending scalar run so the
-shared-cell frame freezes the match-entry value and arm bodies rewriting the source can't reach
-it — this also upgrades the reassigned-spine-let case from a stub to correct first-match-wins.
-Still open: `meta:` verb args keep
-the `ident` name-channel (a spine-let there resolves by name, not cell — `evalMetaArg` has no frame
-consult), computed args (`v: x + 1`), branch-nested impure subjects (runGuards would keep the temp
-segment-private), and variable/composite patterns.
+`hits := x + 1`, chains `x → y → hits = 7`, and carries a `Str` let. The host-step half then landed
+for emit field args: `marshalTermExpr` grew a `TermIdentResolver`, and the emit record path passes
+`spineIdentResolver()` so a bare identifier naming a frame local marshals as the shared cell —
+`emit Seen{v: x}` binds `v = 5` (`SpineLetFlowsIntoEmitField` flipped its boundary expectation).
+Guard and `where` reads then landed (`7eaf3b18`): an `if`/`match` condition is its own fragment, so
+`emitGuardHead` wraps `emitHead` in a read-only `SpineFrame` (`exportLets=false`) — guards inherit
+the shared cells for reads but bind nothing, keeping branch-local lets private across all five
+condition sites (`if` then/else, match literal positive/negative, wildcard `where`).
+`MemberDefSpineLetFeedsIfGuard` proves `pos > 0` runs while `small > 5` skips. Non-param `match`
+subjects over spine lets then landed (`a9aa983f`): `literalMatchArms` accepts a let subject that is
+exported already or pending an unguarded flush, provided `assignsName` finds no `:=`/`<-` in any arm
+— arm bodies run between guard evals, so a writable subject could double-fire; params still qualify
+outright and field/`var` subjects stay out. Computed subjects then generalized it (`28bd1c44`): the
+gate is now `stableSubjectExpr`, which accepts any pure expression — literals, params,
+never-arm-assigned spine lets, and whitelisted arithmetic/comparison/logic — since every arm guard
+re-evaluates the subject and only a stable one can't change between evals; calls, field/index reads
+and assignments stay scalar. Unstable subjects then landed via a scrutinee temporary (`709a7ae5`):
+when the subject isn't stable but the match is top-level, has only ground-literal/wildcard arms, and
+carries no spine content, the lowerer pushes `let _match<N> := <subject>` into the pending scalar
+run so the shared-cell frame freezes the match-entry value and arm bodies rewriting the source can't
+reach it — this also upgrades the reassigned-spine-let case from a stub to correct first-match-wins.
+The temp is gated on *both* `guards` (emitOne's branch context) and `runGuards` being empty
+(`ff02d5a9`): runGuards alone is the pending scalar-run accumulator and is empty for a branch-first
+match, so gating on it would mint an unguarded `let _match<N>` and evaluate an effectful subject
+even when the branch never runs — branch-nested impure subjects therefore stay scalar under their
+branch guard. Still open: `meta:` verb args keep the `ident` name-channel (a spine-let there
+resolves by name, not cell — `evalMetaArg` has no frame consult), computed args (`v: x + 1`),
+branch-nested impure subjects (need a dedicated guarded export segment so the temp is branch-local,
+not unconditional), and variable/composite patterns.
 
 **Refined storage taxonomy (traced this session — corrects the "frame" framing above):** fragment
 execution actually has *three* storage classes, and the gap is narrower and more precise than "no
@@ -655,16 +659,16 @@ site) plus two residuals option (b) cannot reach: anonymous temps/intermediates 
 and durable ref persistence (the relocation mark is lost through `#BIND`). Those stay on option
 (a)'s per-call locals region.
 
-**`run(code"…", args)` positional binding — RESOLVED (`VagentFragmentTest.RunBindsPositionalArgsByParameterName`,
-a standing baseline failure now green):** `run` on a `code"…"` *literal* used to lower through
-`emitRun` as a `#BIND`-opcode chain (binding each param onto the caller cursor's `+d.vars`) followed
-by a plain `Call` opcode to the fragment entry. Tracing `Bind`/`Call`/`step` showed `#BIND` binds
-`w`/`v` correctly, but `Call`'s P18 frame push does `link(frame, +d.vars, callerVars)` — and because
-a link is one edge two cells share, pointing `frame.+d.vars` posward at the vars-chain head steals
-that head's negward slot, which the arena's `displacedIt` reciprocal-clear
-(`arena_manifold.cpp:1427`) then uses to sever `cursor.+d.vars → head`. `Call` does not re-bind, so
-the callee's `#RESOLVE` prologue read an empty chain and every param fell through to
-`value_or(CellValue{false})` — `w - v` produced `0`.
+**`run(code"…", args)` positional binding — RESOLVED
+(`VagentFragmentTest.RunBindsPositionalArgsByParameterName`, a standing baseline failure now
+green):** `run` on a `code"…"` *literal* used to lower through `emitRun` as a `#BIND`-opcode chain
+(binding each param onto the caller cursor's `+d.vars`) followed by a plain `Call` opcode to the
+fragment entry. Tracing `Bind`/`Call`/`step` showed `#BIND` binds `w`/`v` correctly, but `Call`'s
+P18 frame push does `link(frame, +d.vars, callerVars)` — and because a link is one edge two cells
+share, pointing `frame.+d.vars` posward at the vars-chain head steals that head's negward slot,
+which the arena's `displacedIt` reciprocal-clear (`arena_manifold.cpp:1427`) then uses to sever
+`cursor.+d.vars → head`. `Call` does not re-bind, so the callee's `#RESOLVE` prologue read an empty
+chain and every param fell through to `value_or(CellValue{false})` — `w - v` produced `0`.
 
 That sever is *intentional* for `RunCall` (it is what gives the callee a fresh scope before the
 opcode re-binds params inline, atomically, at `vortex_vm.cpp:1144-1163`), but `emitRun`'s separate
@@ -676,27 +680,27 @@ binds each by the descriptor parameter's `+d.name` label inside its own frame �
 `#RESOLVE` reads them. This also picks up the §5.2 caller-save spill the dynamic/member arms already
 wrap around `RunCall`, so a recursive `run` fragment is covered too. The callsite's `+d.refs`
 taxonomy loses the "call"-role record (it marked the `Call` operand's `Int64(entryOp)` slot, which
-`RunCall` does not have — entry resolves through `head.+d.entry`); `CallsiteNameRecordsAndRecipeTaxonomy`
-now asserts the head-valued "run" record alone.
+`RunCall` does not have — entry resolves through `head.+d.entry`);
+`CallsiteNameRecordsAndRecipeTaxonomy` now asserts the head-valued "run" record alone.
 
-**`run()` + owner-field captures — RESOLVED (`VagentLineageTest.RunSeesOwnerFieldCaptures`,
-now green):** a `code"…"` literal that captures an owner field gets the member convention's
-trailing `$owner` param (`fragment.cpp:202-223`), and `RunCall` used to skip binding it
-(`vortex_vm.cpp`) on the assumption the callee's `#RESOLVE` finds the caller's `$owner` "on the
-shared vars rank." But `RunCall`'s frame push severs `cursor.+d.vars`, so the callee read `false`
-and every `cap$N` owner-relative `#FIND` (`compiler.cpp:2947`, keyed on `ownerCell()`) walked a
-`false` subject, yielding `0` (`v + 1` → `1`, not `8`). The resolution is the "re-bind inside the
-opcode" option: `RunCall` now captures the caller's own `$owner` binding off the live vars rank —
-the same `#RESOLVE`-shaped `textOf=="$owner"` + `+d.values` walk — *before* the frame severs it,
-then re-binds it name-keyed on the callee's fresh rank alongside the positional params. This works
+**`run()` + owner-field captures — RESOLVED (`VagentLineageTest.RunSeesOwnerFieldCaptures`, now
+green):** a `code"…"` literal that captures an owner field gets the member convention's trailing
+`$owner` param (`fragment.cpp:202-223`), and `RunCall` used to skip binding it (`vortex_vm.cpp`) on
+the assumption the callee's `#RESOLVE` finds the caller's `$owner` "on the shared vars rank." But
+`RunCall`'s frame push severs `cursor.+d.vars`, so the callee read `false` and every `cap$N`
+owner-relative `#FIND` (`compiler.cpp:2947`, keyed on `ownerCell()`) walked a `false` subject,
+yielding `0` (`v + 1` → `1`, not `8`). The resolution is the "re-bind inside the opcode" option:
+`RunCall` now captures the caller's own `$owner` binding off the live vars rank — the same
+`#RESOLVE`-shaped `textOf=="$owner"` + `+d.values` walk — *before* the frame severs it, then
+re-binds it name-keyed on the callee's fresh rank alongside the positional params. This works
 because `runFragment` already binds *every* param (including `$owner`) name-keyed on
 `cursor.+d.vars` (`meta.cpp:919-938`), so a member/clause caller carries `$owner` there; a caller
-without one forwards nothing and the callee's `#RESOLVE` falls back exactly as before. It applies
-to *both* `run` arms (literal and dynamic) and to value-position `member:call`, which share
-`RunCall` — gated on the callee actually declaring a `$owner` param (`wantsOwner`), so non-vagent
-frontends that never mint that name are unaffected. An earlier draft of this note claimed `$owner`
-reached the callee only through executor `varsRecord`s and was unreachable on the vars rank; that
-was wrong — `runFragment`'s arg binding *is* the `cursor.+d.vars` channel.
+without one forwards nothing and the callee's `#RESOLVE` falls back exactly as before. It applies to
+*both* `run` arms (literal and dynamic) and to value-position `member:call`, which share `RunCall` —
+gated on the callee actually declaring a `$owner` param (`wantsOwner`), so non-vagent frontends that
+never mint that name are unaffected. An earlier draft of this note claimed `$owner` reached the
+callee only through executor `varsRecord`s and was unreachable on the vars rank; that was wrong —
+`runFragment`'s arg binding *is* the `cursor.+d.vars` channel.
 
 **Caller-save spill — LANDED (this session), a third shape that reaches temps:** rather than route
 named bindings through the channel per-read (option b's CPS cost) or mint a frame locals region
@@ -748,26 +752,26 @@ case. The remaining hard part is the `decls` compound-walker (push each containe
 members under the guard while keeping `flushRun` segment boundaries correct), not the executor.
 
 **Route (a) slice 1 — LANDED (`110ed02c`):** `if cond then {…}` *and* `else` now lower inside
-spine-bodied member defs. `emitSpine`'s flat loop became a recursive `emitOne(stmt, guards)`;
-each branch's condition lowers once via `emitHead` to a Bool head (the `else` gets a `not`-negated
-head) and attaches to every produced member — host step, `member:call`, or scalar segment — as a
-`guard` varsRecord whose `+d.step` chain holds one Int64 head ref per enclosing compound, so
-nested `if`s AND. `runSpine` reads the chain per member and `runFragment`s each head with the
-spine's args, skipping on any false Bool; a refusing guard faults like a refusing segment. Two
-detector fixes were required for the feature to engage at all: `stmtHasSpineContent` recursively
-finds spine content inside compound branches (skipping `if`/`while`/`for` condition slots), and
-both `bodyNeedsSpine` and the spine-flag fixpoint now use it — a `def` whose only host verb sits
-inside `if` finally gets a spine. Verified by `MemberDefIfGuardRunsSpineStepsOnlyWhenTrue`
-(`gate(0)` skips on `0 > 0` false, `gate(2)` runs on `2 > 0` true → `hits=1`, one `Tock`); Vagent
-537/540, the 3 failures the known pre-existing baseline.
+spine-bodied member defs. `emitSpine`'s flat loop became a recursive `emitOne(stmt, guards)`; each
+branch's condition lowers once via `emitHead` to a Bool head (the `else` gets a `not`-negated head)
+and attaches to every produced member — host step, `member:call`, or scalar segment — as a `guard`
+varsRecord whose `+d.step` chain holds one Int64 head ref per enclosing compound, so nested `if`s
+AND. `runSpine` reads the chain per member and `runFragment`s each head with the spine's args,
+skipping on any false Bool; a refusing guard faults like a refusing segment. Two detector fixes were
+required for the feature to engage at all: `stmtHasSpineContent` recursively finds spine content
+inside compound branches (skipping `if`/`while`/`for` condition slots), and both `bodyNeedsSpine`
+and the spine-flag fixpoint now use it — a `def` whose only host verb sits inside `if` finally gets
+a spine. Verified by `MemberDefIfGuardRunsSpineStepsOnlyWhenTrue` (`gate(0)` skips on `0 > 0` false,
+`gate(2)` runs on `2 > 0` true → `hits=1`, one `Tock`); Vagent 537/540, the 3 failures the known
+pre-existing baseline.
 
 One correctness subtlety the slice surfaced and fixed: a scalar comparison is *guard-style* —
-`n > 0` yields its right operand `0` on success and fails on false, never a Bool — while a bare
-Bool test gates on truthiness (`boolGate`). Reading the guard head's result for truthiness
-therefore skipped `n > 0` (it produced `0`). Each guard head now lowers the test wrapped as
-`if cond then true else false` (`boolify`), letting scalar `if` apply its own split and always
-yield a canonical Bool; the `else` arm wraps the same test with swapped literals. This also makes
-Bool `==`/`!=` tests and degenerate non-Bool tests behave exactly as scalar `if` does.
+`n > 0` yields its right operand `0` on success and fails on false, never a Bool — while a bare Bool
+test gates on truthiness (`boolGate`). Reading the guard head's result for truthiness therefore
+skipped `n > 0` (it produced `0`). Each guard head now lowers the test wrapped as
+`if cond then true else false` (`boolify`), letting scalar `if` apply its own split and always yield
+a canonical Bool; the `else` arm wraps the same test with swapped literals. This also makes Bool
+`==`/`!=` tests and degenerate non-Bool tests behave exactly as scalar `if` does.
 
 Residuals this slice leaves: `while`/`match`/`for` still lower as opaque scalar segments; and
 value-position spine calls into clause-local `let`/`var` bindings and skill/behavior member fields
@@ -788,30 +792,30 @@ The `if` mechanism (guard varsRecord + `boolify`'d cond head + `runSpine` skip) 
 designed.
 
 **Match slice — LANDED (this session):** the literal-pattern subset now lowers as spine steps.
-`literalMatchArms` admits a `match` only when its subject is a *parameter* `Identifier` (guard
-heads compile in the spine's `params` scope, so a param resolves and — bound once, immutable —
-every arm guard reads one value; a `let` local doesn't resolve there and a field/`var` subject is
-mutable across arm bodies) and every arm pattern is a ground literal
-(`Integer`/`Float`/`String`/`Boolean`/`None`/`MicroVersionLiteral`) or a trailing `_` wildcard.
-Each literal arm mints two Bool heads — `boolify(subject == lit)` and its negation — and arm *k*'s
+`literalMatchArms` admits a `match` only when its subject is a *parameter* `Identifier` (guard heads
+compile in the spine's `params` scope, so a param resolves and — bound once, immutable — every arm
+guard reads one value; a `let` local doesn't resolve there and a field/`var` subject is mutable
+across arm bodies) and every arm pattern is a ground literal
+(`Integer`/`Float`/`String`/`Boolean`/`None`/`MicroVersionLiteral`) or a trailing `_` wildcard. Each
+literal arm mints two Bool heads — `boolify(subject == lit)` and its negation — and arm *k*'s
 members carry the positive head plus every earlier arm's negated head, so the guards vector's AND
 gives first-match-wins even for duplicate literals and the wildcard fires only when nothing earlier
 did. `stmtHasSpineContent` now recurses into `MatchArm` bodies so a `def` whose only verb sits
 inside `match … =>` gets a spine and degrades only the non-literal match segment rather than
 stubbing whole. Verified by `MemberDefMatchLiteralArmsDispatchOnParam` (`"a"`/`"b"`/`"z"` →
-first/second/wildcard arms) and `MemberDefMatchDuplicateLiteralFirstMatchWins` (two `1` arms:
-only the first fires; `7` → wildcard).
+first/second/wildcard arms) and `MemberDefMatchDuplicateLiteralFirstMatchWins` (two `1` arms: only
+the first fires; `7` → wildcard).
 
 **`where` guards — LANDED (same session):** literal/wildcard patterns bind nothing, so an arm's
-`where` cond sees only params and fields and lowers as part of the arm's match condition. Each
-arm's Bool condition is the literal test `and`-ed with its `where` (`matchExprOf`), and the
-negation head negates that *whole* condition — an earlier arm excludes a later one only when its
-full `lit AND where` held, so `5 where c` falling through still lets a plain `5` arm fire (the
-exclusion must not reduce to `NOT(lit)`, or a failed `where` would wrongly shadow the fallback).
-A wildcard's `where` is its only condition. Verified by
-`MemberDefMatchWhereGuardFiltersArm` (`5 where n > threshold` reads the agent field, takes the
-guarded arm at threshold 3, falls to plain `5` at threshold 10). Still scalar: variable/composite
-patterns and non-param subjects — `emitPatternTest`'s job, unchanged.
+`where` cond sees only params and fields and lowers as part of the arm's match condition. Each arm's
+Bool condition is the literal test `and`-ed with its `where` (`matchExprOf`), and the negation head
+negates that *whole* condition — an earlier arm excludes a later one only when its full
+`lit AND where` held, so `5 where c` falling through still lets a plain `5` arm fire (the exclusion
+must not reduce to `NOT(lit)`, or a failed `where` would wrongly shadow the fallback). A wildcard's
+`where` is its only condition. Verified by `MemberDefMatchWhereGuardFiltersArm`
+(`5 where n > threshold` reads the agent field, takes the guarded arm at threshold 3, falls to plain
+`5` at threshold 10). Still scalar: variable/composite patterns and non-param subjects —
+`emitPatternTest`'s job, unchanged.
 
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
