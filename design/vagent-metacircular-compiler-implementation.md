@@ -638,10 +638,23 @@ therefore skipped `n > 0` (it produced `0`). Each guard head now lowers the test
 yield a canonical Bool; the `else` arm wraps the same test with swapped literals. This also makes
 Bool `==`/`!=` tests and degenerate non-Bool tests behave exactly as scalar `if` does.
 
-Residuals this slice leaves: `while`/`match`/`for` still lower as opaque scalar segments (their
-bodies can't carry guarded members — per-iteration re-evaluation is the next slice, and needs the
-guard re-run per member *visit*, not once per member); and value-position spine calls into
-clause-local `let`/`var` bindings and skill/behavior member fields remain scalar-only.
+Residuals this slice leaves: `while`/`match`/`for` still lower as opaque scalar segments; and
+value-position spine calls into clause-local `let`/`var` bindings and skill/behavior member fields
+remain scalar-only. Their mechanisms differ from `if`'s and are *not* one-time member guards:
+
+- **`while`/`for`** need a *loop*, not a guard — the spine's `+d.step` runs members linearly once,
+  so a repeating body needs either a back-edge/jump member or a recursive `member:call` whose loop
+  state lives on agent fields (params/locals don't survive the call). Scalar `while`/`for` already
+  lower via `ChoiceDepth` loops when the body is pure scalar; only spine-content bodies gap.
+- **`match`** is closer to `if` — each arm's *pattern test* is itself a produce-or-fail fragment
+  (`emitPatternTest`, incl. constructor patterns and `where` guards), so an arm's members could
+  carry a `boolify`'d pattern-test head. But first-match-wins needs *cumulative exclusion* (arm k's
+  guard must AND `not` every earlier arm's match), and pattern-bound variables (`Some(x) => …x…`)
+  must reach the arm's scalar segments — the activation-frame/scope gap, not yet solved.
+
+The `if` mechanism (guard varsRecord + `boolify`'d cond head + `runSpine` skip) is the template;
+`match`'s literal-pattern subset is the nearest tractable extension once arm-exclusion guards are
+designed.
 
 Slice-1 exit gate — **PASSED**: an agent `def`/`answer` whose body mixes `believe`/`emit`/meta verbs
 with scalar segments lowers as a spine, an `on` clause calls it in statement position, and the verbs
