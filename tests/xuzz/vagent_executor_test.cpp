@@ -4154,6 +4154,84 @@ TEST(VagentExecutorTest, AdoptArgsBindPositionallyIntoTheWhereGuard) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, AdoptComputedTermArgHoists) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent High\nevent Low\n"
+              "goal Work(v: Int) perform\n"
+              "agent A {\n"
+              "  on Tick { let x := 5; adopt Work(x + 1) }\n"
+              "  plan a for Work(?v) where v > 5 { emit High{} }\n"
+              "  plan b for Work(?v) where v <= 5 { emit Low{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+
+  // `x + 1` is not a marshalArg literal — the hoist freezes it into a
+  // `_emit<N>` spine-let the goal arg resolves to 6, and `v > 5`
+  // selects plan a.
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "High");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, AdoptSpineLetIdentArgResolves) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent High\nevent Low\n"
+              "goal Work(v: Int) perform\n"
+              "agent A {\n"
+              "  on Tick { let x := 6; adopt Work(x) }\n"
+              "  plan a for Work(?v) where v > 5 { emit High{} }\n"
+              "  plan b for Work(?v) where v <= 5 { emit Low{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+
+  // A bare spine-let identifier needs no hoist — marshalArg's resolver
+  // hands the shared value cell straight to the goal's positional arg.
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "High");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, AchieveComputedTermArgHoistsAcrossPlanSegments) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent High\nevent Low\n"
+              "goal Outer() perform\ngoal Inner(v: Int) perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Outer() }\n"
+              "  plan o for Outer { let x := 5; achieve Inner(x + 1) }\n"
+              "  plan hi for Inner(?v) where v > 5 { emit High{} }\n"
+              "  plan lo for Inner(?v) where v <= 5 { emit Low{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+
+  // Plan bodies advance one spine member per intention per execution:
+  // `let x`, the hoisted `_emit<N>` temp, then the achieve step each
+  // take their own turn before the parent parks and the child adopts.
+  // The computed arg must still bind 6 into the child's where-guard.
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  for (int turn = 0; turn < 7; ++turn) ASSERT_TRUE(exec(h.execution(), h.ctx));
+
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "High");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, UnlowerableBooleanConditionsRefuseNotStub) {
   ExecutorHarness h;
   // `u` is bound by nothing — the scalar remainder has no meaning

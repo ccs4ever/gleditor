@@ -818,10 +818,10 @@ ground-term like `believe` (the checker's `term(…, kind == Forget)` pattern fl
 so it shares the same tail and needed no pattern exclusion.
 
 **Residuals:** the leaf-walk is defensive for emit (scalar field values can't hold `Record`/ `Term`)
-but live for `tell`/`believe`/`revise`/`ask`/`await`. Remaining verbs' computed/nested term args —
-`achieve`'s/`adopt`'s goal call (`marshalArg` refuses identifiers outright), `install`/`mount`'s
-`marshalCallPayload`, and `forget`'s generic tail — still carry no hoist; `forget`/`untell` need
-pattern-aware handling (`LogicVariable` captures must not become `let` RHS). Each is the same
+but live for `tell`/`believe`/`revise`/`ask`/`await`/`adopt`/`achieve`. Remaining verbs'
+computed/nested args — `install`/`mount`'s `marshalCallPayload` and `forget`'s generic tail — still
+carry no hoist; `forget`/`untell` need pattern-aware handling (`LogicVariable` captures must not
+become `let` RHS), and `await ?x` stays gated on the same pattern marshaler. Each is the same
 pattern at a new arg-root site.
 
 **Extended to `ask` (landed).** `ask`'s `peer.question(args)` payload marshals each arg via
@@ -855,6 +855,25 @@ strict text identity, so functor-vs-scalar comparisons can't false-positive.
 `believe level(x + 1)` fact while `level(5)` refuses. This retroactively completes the earlier
 verbs: `tell`/`believe`/`revise`/ `ask` facts asserted with computed args are now matchable, not
 just inspectable.
+
+**Extended to `achieve`/`adopt` (landed).** Goal calls marshal through `marshalArg`, a different
+vocabulary than `marshalTermExpr` — typed `makeScalarCell` literals for positional param binding, a
+nested-`Call` term-ref arm, and (until now) no identifier resolution. `marshalArg` gained an
+optional `TermIdentResolver` (threaded through its `Term`→`marshalTerm` and `Call` recursion), and
+`marshalGoalCall` forwards `spineIdentResolver()` at the `achieve`/`adopt` sites only — the shared
+callers (`install`/`mount` payloads, meta-args, `capcall`, `member:call`) keep the empty resolver.
+The hoist's arg-root switch merges `adopt`/`achieve` into `ask`'s arm: the operand `Call`'s
+`children[1..]` are the args (`[0]` is the goal-name `Identifier`, which must survive). The
+unchanged `marshalable`/walk then does the right thing for goal args because the checker types them
+as scalar *values* (`construct`→`arguments`→`infer`): `Call`/`List`/`Binary`/`Field`/`Index` leaves
+hoist whole into `let _emit<N>` temps that `argValuesOf` reads back as one flat arg each — which
+also sidesteps the `+d.step` flattening that made nested `Call` args mis-bind before.
+`Record`/`Term` stay `marshalArg`-shaped (`Record` still honestly refuses — positional binding can't
+carry a field-spliced term). Verified: `AdoptComputedTermArgHoists`
+(`let x:=5; adopt Work(x+1)`→`Work(6)`→`v>5`→`High`), `AdoptSpineLetIdentArgResolves` (bare
+`x`→resolver, no hoist), and `AchieveComputedTermArgHoistsAcrossPlanSegments` — the plan body's
+`let`/`_emit<N>`/achieve members each take their own execution turn, and the computed arg still
+binds across the segment boundary.
 
 **Alternative — subfrag + runtime field eval (heavier, keep as fallback):** give `marshalTermExpr` a
 computed-expr resolver that `emitHead`s each computed field into a `subfrag`-marked scalar cell (the

@@ -489,9 +489,16 @@ struct Lowerer {
   // A goal-call argument: literals keep their type (marshalTerm's
   // text-cells convention would make "4" and 4 indistinguishable to a
   // bound param), a nested Call marshals functor + args like a Term —
-  // the bound value is the term's ref. Anything else (identifiers,
-  // operators) has no value the marshal can name and refuses loudly.
-  std::expected<CellRef, Diagnostic> marshalArg(const Expr &expr) {
+  // the bound value is the term's ref. A bare identifier naming a
+  // spine-frame local resolves to the shared value cell (§5.2) — the
+  // `_emit<N>` temps the hoist mints land here. Anything else
+  // (records, lists, operators) has no value the marshal can name and
+  // refuses loudly; those kinds reach this only off the hoist path.
+  std::expected<CellRef, Diagnostic>
+  marshalArg(const Expr &expr, const TermIdentResolver &resolveIdent = {}) {
+    if (expr.kind == ExprKind::Identifier && resolveIdent)
+      if (const auto cell = resolveIdent(expr.text); cell != noCell)
+        return cell;
     switch (expr.kind) {
     case ExprKind::Integer:
       return arena.makeScalarCell(
@@ -503,7 +510,7 @@ struct Lowerer {
     case ExprKind::String:
       return arena.makeCell(expr.text);
     case ExprKind::Term:
-      return marshalTerm(expr);
+      return marshalTerm(expr, resolveIdent);
     case ExprKind::Call: {
       if (expr.children.empty() ||
           expr.children.front()->kind != ExprKind::Identifier)
@@ -512,7 +519,7 @@ struct Lowerer {
                        "goal-call argument is not a named call", expr.loc});
       const auto cell = arena.makeCell(expr.children.front()->text);
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
-        auto arg = marshalArg(*expr.children[i]);
+        auto arg = marshalArg(*expr.children[i], resolveIdent);
         if (!arg) return arg;
         zigzag::expectWritten(
             arena.link(zigzag::rankTail(arena, cell, dims().step), dims().step,
@@ -534,7 +541,9 @@ struct Lowerer {
   // ride the same cell so adopt and remote-achieve payloads carry the
   // same shape. The goal's declared signature bounds the arity here —
   // a mismatched call refuses before the runtime ever binds.
-  std::expected<CellRef, Diagnostic> marshalGoalCall(const Expr &call) {
+  std::expected<CellRef, Diagnostic>
+  marshalGoalCall(const Expr &call,
+                  const TermIdentResolver &resolveIdent = {}) {
     if (call.kind != ExprKind::Call || call.children.empty() ||
         call.children.front()->kind != ExprKind::Identifier)
       return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
@@ -551,7 +560,7 @@ struct Lowerer {
           call.loc});
     const auto cell = arena.makeCell(name);
     for (std::size_t i = 1; i < call.children.size(); ++i) {
-      auto arg = marshalArg(*call.children[i]);
+      auto arg = marshalArg(*call.children[i], resolveIdent);
       if (!arg) return std::unexpected(arg.error());
       zigzag::expectWritten(
           arena.link(zigzag::rankTail(arena, cell, dims().step), dims().step,
@@ -1037,7 +1046,8 @@ struct Lowerer {
           zigzag::expectWritten(
               arena.link(*rec, dims().values, DimVector::POS, value));
       };
-      const auto goalTerm = marshalGoalCall(*expr.children.front());
+      const auto goalTerm =
+          marshalGoalCall(*expr.children.front(), spineIdentResolver());
       if (!goalTerm) return std::unexpected(goalTerm.error());
       field("goal", *goalTerm);
       if (expr.recipients) field("peer", arena.makeCell(expr.recipients->text));
@@ -1132,7 +1142,8 @@ struct Lowerer {
       // adopt's operand is a Call — the goal marshals as a term cell:
       // textOf reads the name, +d.step children carry the bound args
       // for the runtime's positional binding.
-      const auto goalTerm = marshalGoalCall(*expr.children.front());
+      const auto goalTerm =
+          marshalGoalCall(*expr.children.front(), spineIdentResolver());
       if (!goalTerm) return std::unexpected(goalTerm.error());
       if (const auto rec = varsRecord(arena, core, step, "goal", true))
         zigzag::expectWritten(
@@ -2114,7 +2125,8 @@ struct Lowerer {
             const auto hoistsTerms = [](ExprKind k) {
               return k == ExprKind::Emit || k == ExprKind::Tell ||
                      k == ExprKind::Believe || k == ExprKind::Revise ||
-                     k == ExprKind::Ask || k == ExprKind::AwaitTerm;
+                     k == ExprKind::Ask || k == ExprKind::AwaitTerm ||
+                     k == ExprKind::Adopt || k == ExprKind::Achieve;
             };
             if (hoistsTerms(verbStmt->kind) && !verbStmt->children.empty()) {
               emitRewrite = cloneExpr(*verbStmt);
@@ -2146,9 +2158,16 @@ struct Lowerer {
                 addRoot(0);
                 break;
               case ExprKind::Ask:
-                // ask's payload is `peer.question(args)` — children[0]
-                // is the Call whose [0] is the callee Field and [1..]
-                // the marshaled args.
+              case ExprKind::Adopt:
+              case ExprKind::Achieve:
+                // ask's payload is `peer.question(args)` and adopt /
+                // achieve's operand is the goal call `G(args)` — in
+                // each the operand Call's [0] is the callee (a Field
+                // for ask, the goal-name Identifier for adopt/achieve)
+                // and must survive; [1..] are the marshaled args. Goal
+                // args bind positionally as scalar values, so a
+                // computed or call arg freezes to a `_emit<N>` let the
+                // same way a term arg does.
                 if (!clone.children.empty() &&
                     clone.children.front()->kind == ExprKind::Call)
                   for (std::size_t i = 1;
