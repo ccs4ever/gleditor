@@ -17,7 +17,10 @@ import std:zigzag as zz
 // and pending child nodes ride cell stacks instead: xstack links result
 // cells through d.step, xnostack links pending AST nodes through d.spin
 // (d.step is already the AST sibling link, and d.nstep is unfiled so
-// set_link/link_or on it silently no-op). A binary node pushes its
+// set_link/link_or on it silently no-op). The if arm stages its then/else
+// pair on a dedicated xifstack head over the same d.spin dim so the
+// condition's own operand traffic on xnostack cannot disturb them. A
+// binary node pushes its
 // op-name cell first, then recurses left then right; post-order pops
 // leave the op-name cell on top for emit_op. Post-recursion members must
 // be guarded only by spine-locals (nk2): `if cond then {…}` lowers each
@@ -45,6 +48,7 @@ agent ExprEmitter {
   var rres: Cell := agent_cell()
   var xstack: Cell := agent_cell()
   var xnostack: Cell := agent_cell()
+  var xifstack: Cell := agent_cell()
   var lnode_s: Cell := agent_cell()
   var rnode_s: Cell := agent_cell()
   var xhead: Opt<Cell> := none
@@ -53,6 +57,7 @@ agent ExprEmitter {
   var opcname: Str := ""
   var payload: Str := ""
   var ival: Int := 0
+  var xbool: Bool := false
   var depth: Int := 0
   var dbg: Str := ""
   var optrace: Str := ""
@@ -193,6 +198,55 @@ agent ExprEmitter {
       xstack := link_or(xstack, "d.step", agent_cell())
       emit_op()
     }
+    if nk2 == "if" & depth < 20 then {
+      // if children are [cond, then, else]. The eager model folds the
+      // condition at emit time: emit cond, read the Bool it produced,
+      // and emit only the taken branch — the branch's result cell is the
+      // if's value, so no emit_op/Branch opcode is needed. `else` is
+      // optional in the grammar; a missing else unwraps to none and
+      // traps like any other unsupported shape for now.
+      //
+      // All three children are navigated BEFORE the cond recursion while
+      // in_node still names the if node. link_of results go through
+      // spine-let Opts exactly like the binary arm — assigning a
+      // metaVerb call straight into an agent var clobbers the var that
+      // was its argument. then/else ride a DEDICATED head (xifstack) on
+      // the same d.spin dim rather than xnostack: cond's own operand
+      // pushes/pops share xnostack across the recursion, and although
+      // they balance in the limit, staging branches there let the
+      // recursion's traffic disturb the pair. A separate head var keeps
+      // the two chains disjoint — links are per-cell, so cond's d.spin
+      // writes on its own nodes never reach then/else.
+      let cnd_opt := link_of(in_node, "d.grab")
+      rnode_s := cnd_opt!
+      let th_opt := link_of(rnode_s, "d.step")
+      lnode_s := th_opt ?? agent_cell()
+      let el_opt := link_of(lnode_s, "d.step")
+      rres := el_opt ?? agent_cell()
+      set_link(rres, "d.spin", xifstack)
+      xifstack := rres
+      set_link(lnode_s, "d.spin", xifstack)
+      xifstack := lnode_s
+      in_node := rnode_s
+      emit_expr()
+      lres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      // then is on top, else one d.spin below. value_of yields <any>,
+      // which a match can't discriminate against `true`, so the Bool is
+      // first bound into the typed xbool var and an if/else picks the
+      // node straight off the dedicated stack — holding a popped node
+      // in an agent var across the link_or pops would let the metaVerb
+      // calls clobber it before emit_expr reads it.
+      xbool := value_of(lres)
+      if xbool == true then {
+        in_node := xifstack
+      } else {
+        in_node := link_or(xifstack, "d.spin", agent_cell())
+      }
+      emit_expr()
+      xifstack := link_or(xifstack, "d.spin", agent_cell())
+      xifstack := link_or(xifstack, "d.spin", agent_cell())
+    }
   }
 
   def emit_lit() {
@@ -328,6 +382,7 @@ agent ExprEmitter {
     optrace := ""
     xstack := agent_cell()
     xnostack := agent_cell()
+    xifstack := agent_cell()
     xhead := none
     emit_expr()
   }
