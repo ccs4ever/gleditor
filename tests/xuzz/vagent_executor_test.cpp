@@ -8549,6 +8549,11 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
             "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\nop\t0\t#ADD\t+\n"
             "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
+  // The assemble stage numbered the decl record into a frag manifest
+  // and appended the image-count trailer; every other record passes.
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\nop\t0\t#ADD\t+\n"
+            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\nimage\t1\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A second compile walks the same eight stages with a source that

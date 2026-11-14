@@ -1,8 +1,10 @@
 module std:compiler:fragment
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
 import std:compiler:emitter
+import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
@@ -22,6 +24,7 @@ agent FragmentAssembler {
   var parameter_count: Int := 0
   var internal_refs_count: Int := 0
   var recipe_tuples_count: Int := 0
+  var assemble_product_text: Str := ""
 
   def is_pure_descriptor(pure_flag: Int): Bool {
     if pure_flag != 0 then true else false
@@ -104,17 +107,74 @@ agent FragmentAssembler {
     0
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // assemble algorithm lands — dispatch and Opt<Cell> transport proof only.
+  // -------------------------------------------------------------------------
+  // Assembly v1 — `decl\t<canonical>\t<name>` records become numbered
+  // `frag\t<ordinal>\t<canonical>\t<name>` records and end-of-stream
+  // appends `image\t<frag-count>`; stub/refuse/sym/tok/op/err records
+  // pass through. This is manifest assembly, not fragment-graph
+  // materialization — build_fragment/validate/register below remain
+  // the real cell-graph path once a spec Cell exists. The ordinal
+  // threads as a parameter (pure defs can't mutate agent vars); field
+  // slicing is inlined as lets per the ~55-calls-per-turn budget.
+  // -------------------------------------------------------------------------
+
+  def frag_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // `decl\t<canonical>\t<name>` → `frag\t<ord>\t<canonical>\t<name>`.
+  def frag_decl(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                line: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let canon := r1 ? (tab(upto("\t")) | "")
+    let name := str_slice(r1, str_len(canon) + 1, str_len(r1))
+    frag_stream(src, pos, len,
+                acc ++ "frag\t" ++ int_to_str(ord) ++ "\t" ++ canon ++
+                    "\t" ++ name ++ "\n",
+                ord + 1)
+  }
+
+  def frag_line(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                line: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    if f1 == "decl" then {
+      frag_decl(src, pos, len, acc, ord, line)
+    } else {
+      frag_stream(src, pos, len, acc ++ line ++ "\n", ord)
+    }
+  }
+
+  def frag_stream(src: Str, pos: Int, len: Int, acc: Str,
+                  ord: Int): Str {
+    if pos >= len then {
+      acc ++ "image\t" ++ int_to_str(ord) ++ "\n"
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := frag_next(pos, str_len(line), len)
+      frag_line(src, next, len, acc, ord, line)
+    }
+  }
+
+  // Stage-entry: the assemble stage's real body — decl records become
+  // numbered frag records plus an image-count trailer.
+  // assemble_product_text keeps the serialization on the agent record
+  // for audit.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let t := zz.text_of(c)
+    let acc := frag_stream(t, 0, str_len(t), "", 0)
+    let cell := zz.make_cell(acc ++ "")
+    cell
   }
 
   on StageRequest as a where a.agent == "FragmentAssembler" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    assemble_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }

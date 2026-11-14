@@ -1743,6 +1743,18 @@ should build, but no decl body, signature, or cell graph is materialized yet —
 lowering (member records, `+d.*` dims, clause minting) remains the honest residual. The
 `lower_product_text` audit var keeps the serialization readable from the test.
 
+**Eighth real stage body — assemble (landed, manifest v1):** `FragmentAssembler.run_stage` consumes
+the lowered stream and turns each `decl\t<canonical>\t<name>` record into a numbered
+`frag\t<ordinal>\t<canonical>\t<name>` record, appending `image\t<frag-count>` at end-of-stream —
+`agent A { + cells"d.step" }` finishes the walk as `frag\t0\tdecl.agent\tA … image\t1`.
+`stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through; the fragment ordinal threads as a
+parameter since pure defs can't mutate agent vars, and field slicing is inlined per the call-budget
+discipline. This is *manifest* assembly — the `build_fragment`/`validate`/`register` helpers below
+still await a real spec `Cell`; fragment-graph materialization (the `fragment.cpp` residual) needs
+the decl bodies the flat stream doesn't carry yet. With all eight stage bodies real,
+`StagedCompiler`'s in-language pipeline now produces a complete serialized image — the remaining
+work is fidelity (expression-level parsing, real lowering, real fragments), not orchestration.
+
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
 calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→
