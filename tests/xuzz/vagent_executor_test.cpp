@@ -1766,15 +1766,21 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitIntFragment) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
-TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitStrFragment) {
-  // Kind dispatch, second leaf: `lit.str` stores its payload in the same
-  // d.name slot lit.int does, so emit_node's read is uniform — only the
-  // interpretation and the emitted result_type differ. Dispatch is
-  // def-side: emit_for_kind matches the kind tag (a Str param — the
-  // stdlib's proven dispatch, since clause guards can't compare Str) and
-  // routes lit.str to emit_strstr, which needs no parse: value_of carries
-  // the text straight into make_cell and runFragment renders it to a
-  // string.
+TEST(VagentExecutorTest, StdMetaEmitNodeDispatchesLitKinds) {
+  // Two-way kind dispatch over the shared emit_node read: lit.int and
+  // lit.str both carry their payload in d.name, so emit_node extracts it
+  // uniformly into payload_opt; the clause renders it (value_of) and the
+  // kind tag, then emit_for_kind — a def-side `match` on a Str param, the
+  // stdlib's proven dispatch since clause guards can't compare Str —
+  // routes each kind to its emitter. lit.str needs no parse (text →
+  // make_cell → "hello"); lit.int parses via str_to_int → v_int →
+  // make_cell → 42. head_str/head_int capture each fragment head so both
+  // arms are proven to produce different runnable results.
+  //
+  // emit_liti's spine `let`s carry a `z` prefix: spine-let names publish
+  // name→{cell,type} into a shared frame, and two defs reusing the same
+  // let names collide at run time (ExecutionFailed) even when only one is
+  // called. Unique names are the workaround until the scoping is fixed.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\n"
@@ -1785,7 +1791,9 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitStrFragment) {
                              "  var payload_opt: Opt<Cell> := none\n"
                              "  var lit_text: Str := \"\"\n"
                              "  var kind_str: Str := \"\"\n"
-                             "  var head_opt: Opt<Cell> := none\n"
+                             "  var head_str: Opt<Cell> := none\n"
+                             "  var head_int: Opt<Cell> := none\n"
+                             "  var v_int: Int := 0\n"
                              "  var valid_ok: Bool := false\n"
                              "  def emit_node(node: Cell): Opt<Cell> {\n"
                              "    let n := node\n"
@@ -1850,18 +1858,88 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitStrFragment) {
                              "    let r12 := make_cell(rop)\n"
                              "    set_link(r11, \"d.step\", r12)\n"
                              "    let hopt := build_fragment(spec)\n"
-                             "    head_opt := hopt\n"
+                             "    head_str := hopt\n"
                              "    let h := hopt!\n"
                              "    valid_ok := validate(h)\n"
                              "    register(h)\n"
                              "    hopt\n"
                              "  }\n"
+                             "  def emit_liti(): Opt<Cell> {\n"
+                             "    let zlit := make_cell(v_int)\n"
+                             "    let zprod := make_cell(false)\n"
+                             "    let zzero := make_cell(0)\n"
+                             "    let zmone := make_cell(-1)\n"
+                             "    let ztv := make_cell(true)\n"
+                             "    let ztsucc := make_cell(0)\n"
+                             "    let zvopt := mint_op(\"Value\")\n"
+                             "    let zvop := zvopt ?? agent_cell()\n"
+                             "    let zropt := mint_op(\"Return\")\n"
+                             "    let zrop := zropt ?? agent_cell()\n"
+                             "    op_bind_in(zvop, zprod)\n"
+                             "op_bind_in(zvop, zzero)\n"
+                             "op_bind_in(zvop, zmone)\n"
+                             "    op_bind_in(zvop, ztv)\n"
+                             "op_bind_out(zvop, ztsucc)\n"
+                             "set_link(zvop, \"d.spin\", zrop)\n"
+                             "    let zspec := make_cell(\"frag_ast_int\")\n"
+                             "    let zeb := make_cell(zvop)\n"
+                             "let zrb := make_cell(zlit)\n"
+                             "let zpb := make_cell(zprod)\n"
+                             "    let ztb := make_cell(\"Int\")\n"
+                             "let zub := make_cell(1)\n"
+                             "let zcb := make_cell(1)\n"
+                             "    set_var(zspec, \"entry\", zeb)\n"
+                             "set_var(zspec, \"result_slot\", zrb)\n"
+                             "    set_var(zspec, \"produced_slot\", zpb)\n"
+                             "set_var(zspec, \"result_type\", ztb)\n"
+                             "    set_var(zspec, \"pure\", zub)\n"
+                             "set_var(zspec, \"closed\", zcb)\n"
+                             "    let zr0 := make_cell(zlit)\n"
+                             "set_link(zspec, \"d.refs\", zr0)\n"
+                             "    let zr1 := make_cell(zlit)\n"
+                             "    set_link(zr0, \"d.step\", zr1)\n"
+                             "    let zr2 := make_cell(zprod)\n"
+                             "    set_link(zr1, \"d.step\", zr2)\n"
+                             "    let zr3 := make_cell(zzero)\n"
+                             "    set_link(zr2, \"d.step\", zr3)\n"
+                             "    let zr4 := make_cell(zmone)\n"
+                             "    set_link(zr3, \"d.step\", zr4)\n"
+                             "    let zr5 := make_cell(ztv)\n"
+                             "    set_link(zr4, \"d.step\", zr5)\n"
+                             "    let zr6 := make_cell(ztsucc)\n"
+                             "    set_link(zr5, \"d.step\", zr6)\n"
+                             "    let zr7 := make_cell(zvop)\n"
+                             "    set_link(zr6, \"d.step\", zr7)\n"
+                             "    let zr8 := make_cell(zprod)\n"
+                             "    set_link(zr7, \"d.step\", zr8)\n"
+                             "    let zr9 := make_cell(zzero)\n"
+                             "    set_link(zr8, \"d.step\", zr9)\n"
+                             "    let zr10 := make_cell(zmone)\n"
+                             "    set_link(zr9, \"d.step\", zr10)\n"
+                             "    let zr11 := make_cell(ztv)\n"
+                             "    set_link(zr10, \"d.step\", zr11)\n"
+                             "    let zr12 := make_cell(ztsucc)\n"
+                             "    set_link(zr11, \"d.step\", zr12)\n"
+                             "    let zr13 := make_cell(zrop)\n"
+                             "    set_link(zr12, \"d.step\", zr13)\n"
+                             "    let zhopt := build_fragment(zspec)\n"
+                             "    head_int := zhopt\n"
+                             "    let zh := zhopt!\n"
+                             "    valid_ok := validate(zh)\n"
+                             "    register(zh)\n"
+                             "    zhopt\n"
+                             "  }\n"
                              // kind dispatch lives def-side: match on a Str
                              // param is proven (ast.vagent/arbitration.vagent);
-                             // clause guards can't compare Str vars/lets.
+                             // clause guards can't compare Str vars/lets. Each
+                             // arm runs its emitter for the side effect — the
+                             // emit defs write head_str/head_int — while the
+                             // spine-bodied return itself doesn't surface, so
+                             // the clause calls emit_for_kind and discards it.
                              "  def emit_for_kind(kind: Str): Opt<Cell> {\n"
                              "    match kind with {\n"
                              "      \"lit.str\" => emit_strstr()\n"
+                             "      \"lit.int\" => emit_liti()\n"
                              "      _ => none\n"
                              "    }\n"
                              "  }\n"
@@ -1879,24 +1957,24 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitStrFragment) {
                              // value facet, which textOf reads as empty.
                              "    kind_str := value_of(node)\n"
                              "    let hres := emit_for_kind(kind_str)\n"
-                             // A lit.int node must NOT route to emit_strstr:
-                             // correct dispatch hits `_`→none and leaves
-                             // head_opt holding the lit.str fragment, so the
-                             // runFragment result stays "hello". If the match
-                             // mis-routed lit.int to emit_strstr, lit_text
-                             // would be "42" and the result would change.
+                             // lit.int routes to emit_liti: lit_text carries
+                             // the d.name payload "42", str_to_int parses it
+                             // into v_int, and emit_liti emits an Int fragment.
                              "    let node2 := make_cell(\"lit.int\")\n"
                              "    let tag2 := make_cell(\"42\")\n"
                              "    set_link(node2, \"d.name\", tag2)\n"
                              "    emit_node(node2)\n"
                              "    let pc2 := payload_opt!\n"
                              "    lit_text := value_of(pc2)\n"
+                             "    v_int := str_to_int(lit_text) ?? 0\n"
                              "    kind_str := value_of(node2)\n"
                              "    let hres2 := emit_for_kind(kind_str)\n"
                              "  }\n"
                              "}");
   ASSERT_TRUE(image);
-  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  const auto execOutcome = exec(h.execution("Probe"), h.ctx);
+  ASSERT_TRUE(execOutcome) << "exec error="
+                           << static_cast<int>(execOutcome.error());
   auto &arena = h.ctx.arena;
 
   const auto readOptCellVar = [&](std::string_view name) -> CellRef {
@@ -1918,24 +1996,36 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitStrFragment) {
     return val ? arena.asBool(*val).value_or(false) : false;
   };
   EXPECT_TRUE(readBoolVar("valid_ok"));
-  const CellRef head = readOptCellVar("head_opt");
-  ASSERT_NE(head, noCell);
-  ASSERT_NE(head, h.ctx.core.noneCell());
 
   auto binds =
       mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
-  const auto outcome = meta.runFragment(head, {});
-  ASSERT_EQ(outcome.refusal, MetaRunOutcome::Refusal::None) << outcome.detail;
-  ASSERT_TRUE(outcome.produced);
-  ASSERT_TRUE(outcome.result.has_value());
-  // The emitted fragment's literal came from the AST node's d.name payload —
-  // value_of carried "hello" into lit_text, so runFragment renders the
-  // AST-derived string, not a hardcoded constant.
-  const auto *s = std::get_if<std::string>(&*outcome.result);
+
+  // lit.str routed to emit_strstr: the fragment's literal came from the
+  // AST node's d.name payload — value_of carried "hello" into lit_text,
+  // so runFragment renders the AST-derived string.
+  const CellRef headStr = readOptCellVar("head_str");
+  ASSERT_NE(headStr, noCell);
+  ASSERT_NE(headStr, h.ctx.core.noneCell());
+  const auto outStr = meta.runFragment(headStr, {});
+  ASSERT_EQ(outStr.refusal, MetaRunOutcome::Refusal::None) << outStr.detail;
+  ASSERT_TRUE(outStr.result.has_value());
+  const auto *s = std::get_if<std::string>(&*outStr.result);
   ASSERT_NE(s, nullptr) << "expected string result";
   EXPECT_EQ(*s, "hello");
+
+  // lit.int routed to emit_liti: str_to_int parsed the d.name text "42"
+  // into v_int, so the fragment yields the AST-derived integer.
+  const CellRef headInt = readOptCellVar("head_int");
+  ASSERT_NE(headInt, noCell);
+  ASSERT_NE(headInt, h.ctx.core.noneCell());
+  const auto outInt = meta.runFragment(headInt, {});
+  ASSERT_EQ(outInt.refusal, MetaRunOutcome::Refusal::None) << outInt.detail;
+  ASSERT_TRUE(outInt.result.has_value());
+  const auto *i = std::get_if<std::int64_t>(&*outInt.result);
+  ASSERT_NE(i, nullptr) << "expected int64 result";
+  EXPECT_EQ(*i, 42);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
