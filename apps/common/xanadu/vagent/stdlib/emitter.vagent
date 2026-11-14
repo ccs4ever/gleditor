@@ -364,31 +364,69 @@ agent AstEmitter {
 
   // The op record carries the persisted ordinal alongside the name —
   // opcode_kind is the single name→int mapping, int_to_str renders it.
-  def emit_op(src: Str, pos: Int, len: Int, acc: Str, text: Str): Str {
-    let op_name := emit_binary_opcode(text)
-    let k := opcode_kind(op_name)
+  def emit_op_rec(src: Str, pos: Int, len: Int, acc: Str, name: Str,
+                  text: Str): Str {
+    let k := opcode_kind(name)
     emit_stream(src, pos, len,
-                acc ++ "op\t" ++ int_to_str(k) ++ "\t" ++ op_name ++ "\t" ++
-                    text ++ "\n")
+                acc ++ "op\t" ++ int_to_str(k) ++ "\t" ++ name ++ "\t" ++
+                    text ++ "\n",
+                true)
+  }
+
+  def emit_op(src: Str, pos: Int, len: Int, acc: Str, text: Str): Str {
+    emit_op_rec(src, pos, len, acc, emit_binary_opcode(text), text)
+  }
+
+  // `-` is the one ambiguous kind: #SUB binary, #NEG unary. The flat
+  // stream carries no expression tree, but operand-expected state is
+  // recoverable — after an operand (identifier/literal/close) `-` is
+  // binary, anywhere else unary. eo threads through emit_stream.
+  def emit_minus(src: Str, pos: Int, len: Int, acc: Str, text: Str,
+                 eo: Bool): Str {
+    if eo then {
+      emit_op_rec(src, pos, len, acc, "#NEG", text)
+    } else {
+      emit_op_rec(src, pos, len, acc, "#SUB", text)
+    }
   }
 
   // `tok\t<kind>\t<text>` — kind is field 2, surface text field 3;
-  // both extracted inline.
-  def emit_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
+  // both extracted inline. The operand-expected update is an inline
+  // match (zero member calls): operand-yielding kinds end an
+  // operand-expecting run, every other kind expects one.
+  def emit_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+               eo: Bool): Str {
     let f1 := line ? (tab(upto("\t")) | "")
     let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
     let kind := r1 ? (tab(upto("\t")) | "")
     let text := str_slice(r1, str_len(kind) + 1, str_len(r1))
-    if is_binary_op_kind(kind) then {
-      emit_op(src, pos, len, acc, text)
+    if kind == "Minus" then {
+      emit_minus(src, pos, len, acc, text, eo)
     } else {
-      emit_stream(src, pos, len, acc ++ line ++ "\n")
+      if is_binary_op_kind(kind) then {
+        emit_op(src, pos, len, acc, text)
+      } else {
+        let eo2 := match kind with {
+          "Identifier" => false
+          "Integer" => false
+          "Float" => false
+          "String" => false
+          "CellsPath" => false
+          "CloseBrace" => false
+          "CloseParen" => false
+          "CloseBracket" => false
+          _ => true
+        }
+        emit_stream(src, pos, len, acc ++ line ++ "\n", eo2)
+      }
     }
   }
 
   // The f1 dispatch is inlined here — it was a whole member call per
-  // line.
-  def emit_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+  // line. Non-tok records are `sym` decl headers: a body follows, so
+  // the operand-expecting state resets to true.
+  def emit_stream(src: Str, pos: Int, len: Int, acc: Str,
+                  eo: Bool): Str {
     if pos >= len then {
       acc
     } else {
@@ -397,9 +435,9 @@ agent AstEmitter {
       let next := line_next(pos, str_len(line), len)
       let f1 := line ? (tab(upto("\t")) | "")
       if f1 == "tok" then {
-        emit_tok(src, next, len, acc, line)
+        emit_tok(src, next, len, acc, line, eo)
       } else {
-        emit_stream(src, next, len, acc ++ line ++ "\n")
+        emit_stream(src, next, len, acc ++ line ++ "\n", true)
       }
     }
   }
@@ -410,7 +448,7 @@ agent AstEmitter {
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
     let t := zz.text_of(c)
-    let acc := emit_stream(t, 0, str_len(t), "")
+    let acc := emit_stream(t, 0, str_len(t), "", true)
     let cell := zz.make_cell(acc ++ "")
     cell
   }

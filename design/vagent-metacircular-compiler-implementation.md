@@ -1729,15 +1729,19 @@ CompileRefused, and a following clean compile in the same arena still completes 
 checked stream and rewrites the 11 unambiguous binary operator `tok` kinds (`Plus`, `Concat`,
 `Star`, `Slash`, `Percent`, `Equal`, `NotEqual`, `Less`, `LessEqual`, `Greater`, `GreaterEqual`)
 into `op\t<ordinal>\t<#NAME>\t<surface-text>` records via the module's existing
-`emit_binary_opcode`/`opcode_kind`/`int_to_str` chain — `agent A { + cells"d.step" }` yields
-`op\t0\t#ADD\t+` mid-stream, ordinal 0 being the persisted `OpcodeKind::ADD`. Everything else passes
-through: `sym`/`err` records, structural punctuation (`:=`, `->`, `?`, `&`, `|`), word operators
-(`and`/`or`/`not` are `Keyword` toks, not scalar binary ops), and `CellsPath`. `Minus` deliberately
-stays a `tok` — `-` is #SUB binary but #NEG unary and the flat stream carries no expression context
-to disambiguate; emitting #SUB for both would be silently wrong bytecode. `emit_stream`/`emit_line`/
-`emit_tok`/`emit_op` split the per-line dispatch under the call-site budget like the other passes.
-The test source became `agent A { + cells"d.step" }` — six product lines exercising the op transform
-and the cells collapse in one walk (the let-inlining sweep below later restored the richer source).
+`emit_binary_opcode`/`opcode_kind`/`int_to_str` chain — `agent A { let x := -1 + 2 cells"d.step" }`
+yields `op\t6\t#NEG\t-` and `op\t0\t#ADD\t+` mid-stream. Everything else passes through: `sym`/`err`
+records, structural punctuation (`:=`, `->`, `?`, `&`, `|`), word operators (`and`/`or`/`not` are
+`Keyword` toks — goal machinery, not scalar ops, so they correctly stay unlowered), and `CellsPath`.
+`Minus` was the one ambiguous kind and is now disambiguated by **operand-expected state** threaded
+through `emit_stream`: `-` in operand position (`:= -1`) emits `op\t6\t#NEG\t-`, `-` after an
+operand (`1 - 2`) emits `op\t1\t#SUB\t-` — the update rule is an inline `match` on the token kind
+(operand-yielding kinds vs. everything else), zero member calls.
+`emit_op_rec`/`emit_op`/`emit_minus`/`emit_tok`/`emit_stream` split the per-line dispatch under the
+call-site budget like the other passes. The test source is now
+`agent A { let x := -1 + 2 cells"d.step" }` — thirteen tokens exercising the op transforms, the
+unary/binary minus split, and the cells collapse in one walk (the let-inlining sweep below is what
+made the richer source fit).
 
 **Seventh real stage body — lower (landed, disposition v1):** `DeclLowerer.run_stage` consumes the
 emitted stream and adjudicates every `sym` record through the module's existing disposition matrix.
