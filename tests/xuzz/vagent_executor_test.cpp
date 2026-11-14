@@ -2655,7 +2655,11 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   // would re-fail the guard and skip emit_op. match (not if) sets
   // opcname before recursion for that reason. emit_op declares
   // result_type Bool for the comparison ops (Eq/Neq/Lt/Lte/Gt/Gte) and
-  // Int otherwise. runFragment(xhead) yields false.
+  // Int otherwise. An ident node carries no value of its own — a resolve
+  // pass would annotate it — so the probe pre-links each ident's d.grab to
+  // a bound value cell and emit_expr's ident arm pushes that cell as the
+  // operand (no emit-time name lookup, which Str-typed clause guards can't
+  // express). runFragment(xhead) yields 90.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image =
@@ -2754,6 +2758,11 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "      opcname := value_of(xstack)\n"
               "      xstack := link_or(xstack, \"d.step\", agent_cell())\n"
               "      emit_op()\n"
+              "    }\n"
+              "    if nk2 == \"ident\" & depth < 20 then {\n"
+              "      let bopt := link_of(in_node, \"d.grab\")\n"
+              "      xo := bopt!\n"
+              "      push_result()\n"
               "    }\n"
               "  }\n"
               "  def emit_lit() {\n"
@@ -2883,10 +2892,39 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "\n");
   ASSERT_TRUE(image);
   // Feed emit_expr a REAL parsed AST rather than hand-built cells:
-  // parseSourceToR1 lowers "(2+3) < -(4+5)" into the same R1 layout
+  // parseSourceToR1 lowers "(x+10)*(y-2)" into the same R1 layout
   // (d.name/d.grab/d.step) the synthetic probes used.
-  auto r1Root = parseSourceToR1(h.ctx.arena, h.ctx.core, "(2+3) < -(4+5)");
+  auto r1Root = parseSourceToR1(h.ctx.arena, h.ctx.core, "(x+10)*(y-2)");
   ASSERT_TRUE(r1Root.has_value()) << r1Root.error();
+  // ident nodes arrive unresolved — d.name holds only the variable name.
+  // A resolve pass would annotate each with its binding; here we stand in
+  // for it by linking every ident's d.grab to a value cell (x=5, y=8), the
+  // same shape runInlangEmitter's env map produces for the C++ path, so
+  // emit_expr's ident arm can be exercised end-to-end.
+  {
+    const auto &dims                        = h.ctx.core.dims();
+    std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+      if (node == noCell || !h.ctx.arena.contains(node)) return;
+      if (h.ctx.arena.textOf(node) == "ident") {
+        const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+        const auto name =
+            nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+        const std::int64_t v = name == "x" ? 5 : (name == "y" ? 8 : 0);
+        zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                               h.ctx.arena.makeScalarCell(v)));
+      }
+      CellRef child = noCell;
+      if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward))
+        child = *c;
+      while (child != noCell && h.ctx.arena.contains(child)) {
+        // visitNode recurses into the child's own d.grab/d.step subtree;
+        // the d.step hop here only walks this node's sibling chain.
+        bindIdents(child);
+        child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+      }
+    };
+    bindIdents(*r1Root);
+  }
   // Initialize runs once on the first exec turn, so a Warmup pass lands
   // the var initializers (in_node := agent_cell()) before we overwrite
   // in_node — a later Probe then reads the seeded root, not the init.
@@ -2931,15 +2969,14 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   const auto dbgV    = readVar("dbg");
   const auto *dbgStr = std::get_if<std::string>(&dbgV);
   ASSERT_NE(dbgStr, nullptr);
-  // (2+3) < -(4+5): root binary(<), compound binary left, unary(-) right
-  // wrapping a compound binary = eight frames, preorder.
-  EXPECT_EQ(*depthI, 8);
-  EXPECT_EQ(*dbgStr,
-            "binary;binary;lit.int;lit.int;unary;binary;lit.int;lit.int;");
+  // (x+10)*(y-2): root binary(*), compound binary left/right each holding
+  // an ident + lit.int — seven frames, preorder.
+  EXPECT_EQ(*depthI, 7);
+  EXPECT_EQ(*dbgStr, "binary;binary;ident;lit.int;binary;ident;lit.int;");
   const auto opV    = readVar("optrace");
   const auto *opStr = std::get_if<std::string>(&opV);
   ASSERT_NE(opStr, nullptr);
-  EXPECT_EQ(*opStr, "Add;Add;Sub;Lt;");
+  EXPECT_EQ(*opStr, "Add;Sub;Mul;");
 
   const auto readOptCellVar = [&](std::string_view name) -> CellRef {
     const auto rec =
@@ -2961,18 +2998,18 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   const auto out = meta.runFragment(head, {});
   EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None) << out.detail;
   ASSERT_TRUE(out.result.has_value());
-  const auto *b = std::get_if<bool>(&*out.result);
-  ASSERT_NE(b, nullptr) << "expected bool result";
-  EXPECT_EQ(*b, false);
+  const auto *i = std::get_if<std::int64_t>(&*out.result);
+  ASSERT_NE(i, nullptr) << "expected int result";
+  EXPECT_EQ(*i, 90);
   // xo holds the eagerly-evaluated root result cell:
-  // (2 + 3) < -(4 + 5) = 5 < -9 = false (Bool).
+  // (x + 10) * (y - 2) with x=5, y=8 → 15 * 6 = 90 (Int).
   const CellRef xcell = readOptCellVar("xo");
   ASSERT_NE(xcell, noCell);
   const auto xrender = h.ctx.core.render(xcell);
   ASSERT_TRUE(xrender.has_value());
-  const auto *xb = std::get_if<bool>(&*xrender);
-  ASSERT_NE(xb, nullptr) << "xo cell did not render bool";
-  EXPECT_EQ(*xb, false);
+  const auto *xi = std::get_if<std::int64_t>(&*xrender);
+  ASSERT_NE(xi, nullptr) << "xo cell did not render int";
+  EXPECT_EQ(*xi, 90);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
