@@ -2183,9 +2183,14 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   `StdMetaEmitBinaryFragmentFromVagent` repeats the pattern one level deeper — `def f(){20 + 22}`
   mints a real `Add` op between the literals and the epilogue (entry = `opChain.front()` = the Add,
   `result_slot` its output cell, spin `add→Value→Return`), proving opcode-DAG emission, not just
-  epilogue assembly. `build_fragment` remains the spec interpreter for now; the residual is now
-  emission-side (`emitExpr`'s opcode DAG and spec construction moving into emitter.vagent defs),
-  with `buildFragmentFromSpec` itself the last C++-side cell-surgery interpreter.
+  epilogue assembly. `StdMetaEmitParamFragmentFromVagent` adds the signature machinery —
+  `def f(x: Int): Int { x + 1 }` mints a `Resolve` op per param (name cell in, slot cell out, ahead
+  of the body ops so entry is the Resolve), declares `(name, type)` on the spec's `+d.grab` chain
+  from which `buildFragmentFromSpec` derives arity and the descriptor's parameter records, and
+  `runFragment(head, {41})` binds `x=41` through Resolve into the Add — `42`. `build_fragment`
+  remains the spec interpreter for now; the residual is now emission-side (`emitExpr`'s opcode DAG
+  and spec construction moving into emitter.vagent defs), with `buildFragmentFromSpec` itself the
+  last C++-side cell-surgery interpreter.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
