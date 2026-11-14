@@ -1310,6 +1310,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (metaArgs.size() < 2) return false;
         auto l = meta.linkOf(asCell(metaArgs[0]), asStr(metaArgs[1]));
         resVal = optCell(l);
+      } else if (metaVerb == "link_or") {
+        if (metaArgs.size() < 3) return false;
+        resVal = CellValue{static_cast<std::int64_t>(meta.linkOr(
+            asCell(metaArgs[0]), asStr(metaArgs[1]), asCell(metaArgs[2])))};
       } else if (metaVerb == "links_of") {
         if (metaArgs.size() < 2) return false;
         CellRef outHead = arena.makeCell("List");

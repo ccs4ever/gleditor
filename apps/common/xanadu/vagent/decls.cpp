@@ -400,6 +400,7 @@ struct Lowerer {
         "set_values",
         "set_var",
         "link_of",
+        "link_or",
         "links_of",
         "set_link",
         "append_link",
@@ -447,7 +448,7 @@ struct Lowerer {
     const auto list = [](Type t) { return Type{"List", {std::move(t)}}; };
     const Type unit{"()", {}};
     if (name == "program" || name == "agent_cell" || name == "sprout_synapse" ||
-        name == "head_of" || name == "make_cell")
+        name == "head_of" || name == "make_cell" || name == "link_or")
       return cell();
     if (name == "validate" || name == "join_batch" || name == "set_values" ||
         name == "set_var" || name == "set_link" || name == "append_link" ||

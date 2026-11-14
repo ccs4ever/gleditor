@@ -1319,6 +1319,12 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
                      named("Bool"), false);
     if (name == "link_of")
       return builtin({named("Cell"), named("Str")}, optional(named("Cell")));
+    // link_or is link_of's guard-free form: spine-bodied defs can't
+    // consume Opt<Cell> through their scalar guard fragments, so the
+    // emitter reads fields as `link_or(cell, dim, fallback)` → Cell.
+    if (name == "link_or")
+      return builtin({named("Cell"), named("Str"), named("Cell")},
+                     named("Cell"), false);
     if (name == "links_of")
       return builtin({named("Cell"), named("Str")}, list(named("Cell")));
     if (name == "set_link" || name == "append_link")

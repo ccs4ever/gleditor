@@ -3244,6 +3244,12 @@ std::vector<CellRef> MetaRuntime::linksOf(CellRef cell,
   return out;
 }
 
+CellRef MetaRuntime::linkOr(CellRef cell, std::string_view dim,
+                           CellRef fallback) const {
+  if (const auto l = linkOf(cell, dim)) return *l;
+  return arena().contains(fallback) ? fallback : core_.noneCell();
+}
+
 bool MetaRuntime::setLink(CellRef cell, std::string_view dim, CellRef val) {
   const auto d = dimNamed(dim);
   if (!d || !arena().contains(cell) || !arena().contains(val)) return false;

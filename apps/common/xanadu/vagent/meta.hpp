@@ -702,6 +702,14 @@ public:
                                               std::string_view dim) const;
   [[nodiscard]] std::vector<CellRef> linksOf(CellRef cell,
                                              std::string_view dim) const;
+  /// `linkOr` is `linkOf`'s guard-free sibling for spine-bodied defs:
+  /// member:call'd def guards evaluate through scalar `runFragment`s
+  /// that cannot carry an `Opt<Cell>` payload, so `link_of`'s optional
+  /// result deadlocks any `if`/`??`/`!` that consumes it there. This
+  /// returns the Posward target or @p fallback — a plain `Cell` the
+  /// spine can branch on via `zz.text_of`/equality without unwrapping.
+  [[nodiscard]] CellRef linkOr(CellRef cell, std::string_view dim,
+                             CellRef fallback) const;
   bool setLink(CellRef cell, std::string_view dim, CellRef val);
   bool appendLink(CellRef cell, std::string_view dim, CellRef val);
 

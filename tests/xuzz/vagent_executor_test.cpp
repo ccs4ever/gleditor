@@ -1512,6 +1512,260 @@ TEST(VagentExecutorTest, MemberDefSpineRecursionLetsArePerActivation) {
   EXPECT_EQ(h.varInt(image->agentCell, "total"), 60);
 }
 
+TEST(VagentExecutorTest, StdMetaSpineDefGuardOnSpineLocal) {
+  // Does an `if` guard inside a member:call'd spine def see spine-local
+  // lets (meta-verb results)? The recursion tests guard on params; this
+  // guards on `ok`, a Bool produced by set_link — a spine-local binding.
+  // taken==1 proves the guard fragment resolved the spine-local value.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var taken: Int := 0\n"
+                             "  var skipped: Int := 0\n"
+                             "  def probe(): Int {\n"
+                             "    let a := agent_cell()\n"
+                             "    let b := make_cell(0)\n"
+                             "    let ok := set_link(a, \"d.spin\", b)\n"
+                             "    if ok == true then {\n"
+                             "      taken := 1\n"
+                             "    } else {\n"
+                             "      skipped := 1\n"
+                             "    }\n"
+                             "    0\n"
+                             "  }\n"
+                             "  on Probe {\n"
+                             "    probe()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  EXPECT_EQ(h.varInt(image->agentCell, "taken"), 1);
+  EXPECT_EQ(h.varInt(image->agentCell, "skipped"), 0);
+}
+
+TEST(VagentExecutorTest, StdMetaEmitNodeReadsAstLitInt) {
+  // First AST-driven slice: a spine-bodied `emit_node(node)` def reads an
+  // R1 AST cell — d.name the tag payload (r1_ast.cpp's marshalAstToR1
+  // layout puts the literal text there) — parses it with str_to_int and
+  // mints an Int64 cell with make_cell. The clause builds a `lit.int "42"`
+  // node with make_cell/set_link; emit_node turns it into a cell holding
+  // 42 and links it back onto node.d.step. result_ok proves the whole
+  // spine ran; kind dispatch (lit.int/binary/ident/unary) is the next
+  // slice once the result channel settles.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var result_ok: Bool := false\n"
+                             "\n"
+                             "  def emit_node(node: Cell): Cell {\n"
+                             "    let n := node\n"
+                             "    let topt := zz.follow(n, \"d.name\")\n"
+                             "    let fb := make_cell(\"FELLBACK\")\n"
+                             "    let tc := topt ?? fb\n"
+                             "    let tag := zz.text_of(tc)\n"
+                             "    let v := str_to_int(tag) ?? 0\n"
+                             "    let c := make_cell(v)\n"
+                             "    result_ok := set_link(node, \"d.step\", c)\n"
+                             "    c\n"
+                             "  }\n"
+                             "\n"
+                             "  on Probe {\n"
+                             "    let node := make_cell(\"lit.int\")\n"
+                             "    let tag := make_cell(\"42\")\n"
+                             "    set_link(node, \"d.name\", tag)\n"
+                             "    emit_node(node)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  // result_ok is a Bool var the def wrote def-side from set_link's
+  // concrete Bool result — the same meta-verb→var channel validate uses.
+  // true proves emit_node ran its whole spine: the d.name follow, text_of,
+  // str_to_int and make_cell all executed and the final link landed. The
+  // produced Int64 cell's value rides node.d.step; surfacing a Cell's
+  // scalar payload out of a spine-bodied def is the still-open result
+  // channel (member:call tails carry only the last scalar segment).
+  const auto readBoolVar = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return false;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return false;
+    return arena.asBool(*val).value_or(false);
+  };
+  EXPECT_TRUE(readBoolVar("result_ok"));
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitIntFragment) {
+  // AST-driven emission, staged across the clause boundary the runtime
+  // actually supports: emit_node reads the lit.int node's d.name payload
+  // cell into payload_opt (Opt<Cell> — the channel that carries a clean
+  // cellref), the clause unwraps it and value_of's the scalar into v_int
+  // (a meta-verb result binds to Int vars where inline builtins cannot),
+  // then emit_lit builds the runnable `def f(){v}` fragment — the same
+  // spec build emit_const hand-writes — with lit := make_cell(v_int).
+  // head_opt (Opt<Cell>) is the proven result channel; runFragment must
+  // yield the AST-derived 42, not a hardcoded constant.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var payload_opt: Opt<Cell> := none\n"
+                             "  var v_int: Int := 0\n"
+                             "  var head_opt: Opt<Cell> := none\n"
+                             "  var valid_ok: Bool := false\n"
+                             "\n"
+                             // read stage: pull the lit.int d.name payload
+                             // cell out of the AST. Opt<Cell> is the proven
+                             // channel — it carries a clean cellref the clause
+                             // can unwrap, unlike a Cell var's holder hop.
+                             "  def emit_node(node: Cell): Bool {\n"
+                             "    let n := node\n"
+                             "    let popt := link_of(n, \"d.name\")\n"
+                             "    payload_opt := popt\n"
+                             "    true\n"
+                             "  }\n"
+                             "\n"
+                             // emit stage: make_cell reads v_int — an agent
+                             // var evalMetaArg resolves — not a def param,
+                             // which its ident lookup cannot see.
+                             "  def emit_lit(): Opt<Cell> {\n"
+                             "    let lit := make_cell(v_int)\n"
+                             "    let prod := make_cell(false)\n"
+                             "    let zero := make_cell(0)\n"
+                             "    let mone := make_cell(-1)\n"
+                             "    let tv := make_cell(true)\n"
+                             "    let tsucc := make_cell(0)\n"
+                             "    let vopt := mint_op(\"Value\")\n"
+                             "    let vop := vopt ?? agent_cell()\n"
+                             "    let ropt := mint_op(\"Return\")\n"
+                             "    let rop := ropt ?? agent_cell()\n"
+                             "    op_bind_in(vop, prod)\n"
+                             "    op_bind_in(vop, zero)\n"
+                             "    op_bind_in(vop, mone)\n"
+                             "    op_bind_in(vop, tv)\n"
+                             "    op_bind_out(vop, tsucc)\n"
+                             "    set_link(vop, \"d.spin\", rop)\n"
+                             "    let spec := make_cell(\"frag_ast_lit\")\n"
+                             "    let eb := make_cell(vop)\n"
+                             "    let rb := make_cell(lit)\n"
+                             "    let pb := make_cell(prod)\n"
+                             "    let tb := make_cell(\"Int\")\n"
+                             "    let ub := make_cell(1)\n"
+                             "    let cb := make_cell(1)\n"
+                             "    set_var(spec, \"entry\", eb)\n"
+                             "    set_var(spec, \"result_slot\", rb)\n"
+                             "    set_var(spec, \"produced_slot\", pb)\n"
+                             "    set_var(spec, \"result_type\", tb)\n"
+                             "    set_var(spec, \"pure\", ub)\n"
+                             "    set_var(spec, \"closed\", cb)\n"
+                             "    let r0 := make_cell(lit)\n"
+                             "    set_link(spec, \"d.refs\", r0)\n"
+                             "    let r1 := make_cell(prod)\n"
+                             "    set_link(r0, \"d.step\", r1)\n"
+                             "    let r2 := make_cell(zero)\n"
+                             "    set_link(r1, \"d.step\", r2)\n"
+                             "    let r3 := make_cell(mone)\n"
+                             "    set_link(r2, \"d.step\", r3)\n"
+                             "    let r4 := make_cell(tv)\n"
+                             "    set_link(r3, \"d.step\", r4)\n"
+                             "    let r5 := make_cell(tsucc)\n"
+                             "    set_link(r4, \"d.step\", r5)\n"
+                             "    let r6 := make_cell(vop)\n"
+                             "    set_link(r5, \"d.step\", r6)\n"
+                             "    let r7 := make_cell(prod)\n"
+                             "    set_link(r6, \"d.step\", r7)\n"
+                             "    let r8 := make_cell(zero)\n"
+                             "    set_link(r7, \"d.step\", r8)\n"
+                             "    let r9 := make_cell(mone)\n"
+                             "    set_link(r8, \"d.step\", r9)\n"
+                             "    let r10 := make_cell(tv)\n"
+                             "    set_link(r9, \"d.step\", r10)\n"
+                             "    let r11 := make_cell(tsucc)\n"
+                             "    set_link(r10, \"d.step\", r11)\n"
+                             "    let r12 := make_cell(rop)\n"
+                             "    set_link(r11, \"d.step\", r12)\n"
+                             "    let hopt := build_fragment(spec)\n"
+                             "    head_opt := hopt\n"
+                             "    let h := hopt!\n"
+                             "    valid_ok := validate(h)\n"
+                             "    register(h)\n"
+                             "    hopt\n"
+                             "  }\n"
+                             "\n"
+                             "  on Probe {\n"
+                             "    let node := make_cell(\"lit.int\")\n"
+                             "    let tag := make_cell(42)\n"
+                             "    set_link(node, \"d.name\", tag)\n"
+                             "    emit_node(node)\n"
+                             // unwrap the payload cell and read its value —
+                             // value_of is a meta-verb whose typed result
+                             // binds to agent vars where inline scalar
+                             // builtins cannot.
+                             "    let pc := payload_opt!\n"
+                             "    v_int := value_of(pc)\n"
+                             "    emit_lit()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readBoolVar = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return false;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? arena.asBool(*val).value_or(false) : false;
+  };
+
+  EXPECT_TRUE(readBoolVar("valid_ok"));
+  const CellRef head = readOptCellVar("head_opt");
+  ASSERT_NE(head, noCell);
+  ASSERT_NE(head, h.ctx.core.noneCell());
+
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto outcome = meta.runFragment(head, {});
+  ASSERT_EQ(outcome.refusal, MetaRunOutcome::Refusal::None) << outcome.detail;
+  ASSERT_TRUE(outcome.produced);
+  ASSERT_TRUE(outcome.result.has_value());
+  // The fragment's literal came from the AST node's d.name payload —
+  // value_of carried it into v_int, so runFragment must yield the
+  // AST-derived 42, not a hardcoded constant.
+  const auto *i = std::get_if<std::int64_t>(&*outcome.result);
+  ASSERT_NE(i, nullptr) << "expected int64 result";
+  EXPECT_EQ(*i, 42);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
