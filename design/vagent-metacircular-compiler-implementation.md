@@ -1670,8 +1670,8 @@ pass through verbatim — `"agent A {}"` yields
 `sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n`. The module's var-based scope table
 (`s1`–`s8`, `bind_*`/`lookup_*`) models resolution proper but needs mutable agent state scalar
 fragments can't write, so this pass is deliberately the pure stream transform; duplicate detection
-and scope-depth annotation are the documented next increments (depth wants an Int→Str rendering the
-language doesn't yet have — brace `tok` lines carry the signal for now).
+and scope-depth annotation are the documented next increments (brace `tok` lines carry the signal;
+`int_to_str` now exists for the rendering — the checker uses it for `unbalanced_depth`).
 
 **Fourth real stage body — expand (landed, cells-path desugar v1):** `AstExpander.run_stage`
 consumes the resolver's uniform `"f1\tf2\tf3\n"` lines and collapses the one desugar the flat stream
@@ -1704,15 +1704,26 @@ builtin, which also closes the Int→Str rendering gap the resolve paragraph fla
 annotation. `sym` records pass through `is_meta_reserved` (the module's existing 24-name oracle
 mirroring checker.cpp's shadow refusal) and a hit appends `err\tmeta_reserved\t<name>` right after
 the symbol line. Findings are **in-band `err\t<code>\t<detail>` records** — the stream always passes
-through so downstream stages and the audit record stay intact; refusal propagation (a
-`CompileRefused` path from pass to orchestrator) is the documented next increment. All three bracket
-kinds share one counter, so a mismatched-type close like `(}` still nets zero — per-type depths are
-the residual. `check_line`/ `check_tok`/`check_close`/`check_sym` split the per-line dispatch under
-the call-site budget exactly like expand's. Verified twice over: the balanced
-`agent A { cells"d.step" }` product passes through byte-identical, and a second `CompileRequested`
-for `agent make_cell {` in the same test emits both `err\tmeta_reserved\tmake_cell` and
-`err\tunbalanced_depth\t1` — the orchestrator's per-request var reset makes repeat compiles in one
-arena free.
+through so downstream stages and the audit record stay intact. All three bracket kinds share one
+counter, so a mismatched-type close like `(}` still nets zero — per-type depths are the residual.
+`check_tok`/`check_sym`/`check_stream` split the per-line dispatch under the call-site budget
+exactly like expand's. Verified twice over: the balanced `agent A { cells"d.step" }` product passes
+through byte-identical, and a second `CompileRequested` for `agent make_cell {` in the same test
+emits both `err\tmeta_reserved\tmake_cell` and `err\tunbalanced_depth\t1` — the orchestrator's
+per-request var reset makes repeat compiles in one arena free.
+
+**Refusal propagation (landed):** the checker now scans its finished product with `has_err` (early
+exit on the first `err` record, ~2 calls/line) and renders the verdict into the
+`StageCompleted.stage` field via `stage_tag` — `"check"` clean, `"check-failed"` on any finding.
+This sidesteps the flat-clause constraint (an `emit` nested in `if` stubs silently, so a conditional
+`StageCompleted`/`CompileRefused` choice was impossible): the stage string IS the channel, the same
+trick `let st := a.stage` already used for the payload. `StagedCompiler` gained an
+`on StageCompleted where a.stage == "check-failed"` clause that sets `failed` and emits
+`CompileRefused{stage: "check"}` — the walk halts at the check hop, emit/lower/assemble never run,
+and no `CompileCompleted` is produced for a malformed unit. The refusal message is generic ("checker
+reported errors") because behavior member defs can't scan the product cell; the err detail remains
+observable on `check_product_text`. Verified: the error walk emits exactly five StageRequests + one
+CompileRefused, and a following clean compile in the same arena still completes all eight stages.
 
 **Sixth real stage body — emit (landed, operator lowering v1):** `AstEmitter.run_stage` consumes the
 checked stream and rewrites the 11 unambiguous binary operator `tok` kinds (`Plus`, `Concat`,

@@ -310,6 +310,37 @@ agent AstChecker {
     }
   }
 
+  // Refusal propagation: has_err scans the finished product for the
+  // first `err` record (early exit — ~2 calls/line), and stage_tag
+  // renders the StageCompleted stage field. Emitting
+  // StageCompleted{stage: "check-failed"} instead of "check" lets the
+  // orchestrator refuse WITHOUT a conditional emit — clause bodies are
+  // flat statement sequences and `emit` inside `if` stubs silently, so
+  // the verdict rides the stage string the way `st` already does.
+  def has_err(src: Str, pos: Int, len: Int): Bool {
+    if pos >= len then {
+      false
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "err" then {
+        true
+      } else {
+        has_err(src, next, len)
+      }
+    }
+  }
+
+  def stage_tag(bad: Bool): Str {
+    if bad then {
+      "check-failed"
+    } else {
+      "check"
+    }
+  }
+
   // Stage-entry: the check stage's real body — structural validation
   // over the resolved stream. check_product_text keeps the
   // serialization on the agent record for audit.
@@ -322,10 +353,12 @@ agent AstChecker {
   }
 
   on StageRequest as a where a.agent == "AstChecker" {
-    let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
     check_product_text := zz.text_of(product)
-    emit StageCompleted{stage: st, product: product}
+    let t := zz.text_of(product)
+    let bad := has_err(t, 0, str_len(t))
+    let out := stage_tag(bad)
+    emit StageCompleted{stage: out, product: product}
   }
 }

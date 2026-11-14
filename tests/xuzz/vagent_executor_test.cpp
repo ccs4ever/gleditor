@@ -8601,6 +8601,61 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
             "sym\tmake_cell\tagent\nerr\tmeta_reserved\tmake_cell\n"
             "tok\tOpenBrace\t{\nerr\tunbalanced_depth\t1\n");
+  // The checker reported its verdict on the StageCompleted stage
+  // field — "check-failed" — so the orchestrator refused at the check
+  // hop: emit/lower/assemble never ran (their audit vars still hold
+  // walk one's products) and the outbox gained exactly one
+  // CompileRefused on top of walk one's eight requests + completion.
+  {
+    const auto outbox2     = VagentExecutor::drainOutbox(arena, h.ctx.core, host);
+    std::size_t requests2 = 0;
+    std::size_t refused   = 0;
+    for (const auto &e : outbox2) {
+      if (e.payload == "StageRequest") ++requests2;
+      if (e.payload == "CompileRefused") ++refused;
+    }
+    EXPECT_EQ(requests2, 13u);
+    EXPECT_EQ(refused, 1u);
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // A third compile walks the same eight stages with a nested `var`
+  // declaration — `var` is a decl keyword, so the parser emits a
+  // second decl record inside the agent body, resolve keys a second
+  // sym, the lowerer canonicalizes it to decl.field, and the assembler
+  // numbers two frags under image\t2.
+  const auto term3  = arena.makeCell("CompileRequested");
+  const auto field3 = arena.makeCell("agent A { var x: Int }");
+  zigzag::expectWritten(arena.link(field3, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term3, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field3));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term3});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "third-walk pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "third-walk host turn " << i;
+  }
+  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
+            "decl\tagent\tA\ntok\tOpenBrace\t{\ndecl\tvar\tx\n"
+            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
+            "sym\tA\tagent\ntok\tOpenBrace\t{\nsym\tx\tvar\n"
+            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
+            "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\ndecl\tdecl.field\tx\n"
+            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\nfrag\t1\tdecl.field\tx\n"
+            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n"
+            "image\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

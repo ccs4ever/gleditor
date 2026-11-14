@@ -151,6 +151,23 @@ behavior StagedCompiler {
                       input: c}
   }
 
+  // The checker's verdict rides the StageCompleted stage field: a
+  // clean product reports "check" and takes the emit hop above; a
+  // product carrying err records reports "check-failed" and lands
+  // here — the walk refuses instead of emitting an image for a
+  // malformed unit. The err detail stays observable on the checker's
+  // check_product_text audit var; the refusal message is generic
+  // because behavior member defs can't scan the product cell.
+  on StageCompleted as a where a.stage == "check-failed" {
+    stage_index := 4
+    current_stage := "idle"
+    failed := true
+    completed := false
+    failure_stage := "check"
+    failure_message := "checker reported errors"
+    emit CompileRefused{stage: "check", message: "checker reported errors"}
+  }
+
   on StageCompleted as a where a.stage == "emit" {
     stage_index := 6
     current_stage := "lower"
