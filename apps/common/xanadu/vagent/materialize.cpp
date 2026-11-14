@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/expr.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vagent/records.hpp"
@@ -421,6 +422,65 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   return noCell;
 }
 
+// `cells"…"` — parseCellsPath reads the anchor (home, $binding, or a
+// literal id) plus signed dim steps; each traversal step is one Linked
+// op exactly as compiler.cpp's emitCells binds it (subject, dim, neg,
+// follow — the VM reads scalar values, so fresh -1/0/1 cells stand in
+// for the canonical zero/minusOne). The manifest is arena-independent:
+// literal-cell anchors name source-arena ids that don't exist here, and
+// creation/filter steps stay refused.
+CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
+                      std::string &err) {
+  const auto path = parseCellsPath(e.text, SourceLocation{});
+  if (!path) {
+    err = std::format("cells path: {}", path.error().detail);
+    return noCell;
+  }
+  CellRef subject;
+  bool follow = false;
+  switch (path->anchor.kind) {
+  case CellsPath::Anchor::Kind::Home:
+    subject = s.core.home();
+    break;
+  case CellsPath::Anchor::Kind::LiteralCell:
+    err = "cells-path literal-cell anchor unsupported";
+    return noCell;
+  case CellsPath::Anchor::Kind::Variable: {
+    const auto it = s.env.find(path->anchor.variable);
+    if (it == s.env.end()) {
+      err =
+          std::format("cells-path anchor '{}' unbound", path->anchor.variable);
+      return noCell;
+    }
+    // The binding is a ref-box; follow makes Linked read through it.
+    subject = it->second;
+    follow  = true;
+    break;
+  }
+  }
+  for (const auto &step : path->steps) {
+    if (step.create || step.hasFilter) {
+      err = "cells-path creation/filter steps unsupported";
+      return noCell;
+    }
+    const auto dim = s.track(s.arena.makeScalarCell(
+        static_cast<std::int64_t>(s.core.findOrMintDimension(step.dim))));
+    const auto neg = s.track(
+        s.arena.makeScalarCell(step.neg ? std::int64_t{-1} : std::int64_t{0}));
+    const auto fol = s.track(
+        s.arena.makeScalarCell(follow ? std::int64_t{1} : std::int64_t{0}));
+    const auto out = s.track(s.arena.makeCell());
+    const auto op  = s.mintOp(OpcodeKind::Linked);
+    s.bindIn(op, subject);
+    s.bindIn(op, dim);
+    s.bindIn(op, neg);
+    s.bindIn(op, fol);
+    s.bindOut(op, out);
+    subject = out;
+  }
+  return subject;
+}
+
 // `[a, b, …]` — emitSequence's shape: element values rank-linked under
 // a fresh head on +d.grab/+d.step, the value a ref-box scalar naming
 // the head. `[]` names the canonical empty-list cell.
@@ -562,6 +622,8 @@ CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     return emitIndex(s, p, e, err);
   case ManifestExprKind::List:
     return emitList(s, p, e, err);
+  case ManifestExprKind::CellsPath:
+    return emitCellsPath(s, e, err);
   case ManifestExprKind::Other:
     err = std::format("unparsed expression extent: {}", e.text);
     return noCell;

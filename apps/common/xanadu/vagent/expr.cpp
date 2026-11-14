@@ -290,8 +290,8 @@ struct Parser {
   // ---- prefix / primary ---------------------------------------------------
 
   bool atLiteralKind(std::string_view k) const {
-    return k == "Integer" || k == "Float" || k == "String" ||
-           k == "CellsPath" || k == "Duration" || k == "MicroVersion";
+    return k == "Integer" || k == "Float" || k == "String" || k == "Duration" ||
+           k == "MicroVersion";
   }
 
   ManifestExpr parsePrimary() {
@@ -303,6 +303,15 @@ struct Parser {
     const auto k = tok->kind;
     const auto x = tok->text;
 
+    if (k == "CellsPath") {
+      // Prefix `cells"…"` — a path literal, not a scalar value; its
+      // anchor names the traversal subject.
+      ++pos;
+      ManifestExpr e;
+      e.kind = ManifestExprKind::CellsPath;
+      e.text = std::string{x};
+      return e;
+    }
     if (atLiteralKind(k)) {
       ++pos;
       ManifestExpr e;

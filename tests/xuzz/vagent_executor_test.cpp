@@ -10012,6 +10012,83 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
   EXPECT_NE(result.error.find("untyped"), std::string::npos) << result.error;
 }
 
+TEST(VagentExecutorTest, StagedMaterializeCellsPath) {
+  // `cells"…"` prefix literals lower through parseCellsPath + Linked:
+  // frag0's `##/d.items` anchors at home; frag1 binds xs := [1,2] (a
+  // ref-box) then `$xs/d.items` follows through it.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Cell\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tCellsPath\t##/d.items\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t0\t( ) : Cell\t1\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\txs\t1\t:= [1, 2]\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tComma\t,\n"
+                            "tok\tInteger\t2\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tNewline\t\n"
+                            "tok\tCellsPath\t$xs/d.items\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t2\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  ASSERT_EQ(manifest->frags.size(), 2u);
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesCellsPathForms) {
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const auto materialize = [&](std::string_view pathTok) {
+    const std::string image = std::string("frag\t0\tdecl.fn\tf\t-\n") +
+                              "sig\tdef\tf\t0\t( ) : Cell\t0\n" +
+                              "tok\tOpenBrace\t{\n" + "tok\tCellsPath\t" +
+                              std::string(pathTok) + "\n" +
+                              "tok\tCloseBrace\t}\n" + "image\t1\n";
+    const auto manifest = parseStagedManifest(image);
+    EXPECT_TRUE(manifest) << manifest.error();
+    if (!manifest) return ManifestEmitResult{};
+    return materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  };
+  { // A % creation step has no lowering yet.
+    const auto r = materialize(R"(##/+d.items%"a")");
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.error.find("creation"), std::string::npos) << r.error;
+  }
+  { // An unbound $ anchor refuses rather than guess a subject.
+    const auto r = materialize("$missing/d.items");
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.error.find("unbound"), std::string::npos) << r.error;
+  }
+}
+
 TEST(VagentExecutorTest, StagedMaterializeNoneLiteral) {
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;

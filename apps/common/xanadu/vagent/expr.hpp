@@ -39,6 +39,10 @@ enum class ManifestExprKind {
   Index,
   List,
   Record,
+  /// A `cells"…"` literal in operand position — `text` is the raw path
+  /// source `parseCellsPath` reads. Kept distinct from Literal: the
+  /// path is navigation, not a value.
+  CellsPath,
   Other,
 };
 
