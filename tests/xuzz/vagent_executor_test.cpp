@@ -10686,6 +10686,43 @@ TEST(VagentExecutorTest, StagedMaterializeNoneLiteral) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StagedMaterializeRefusesBadLiterals) {
+  // Out-of-range integers and non-Integer literal kinds refuse by
+  // name rather than silently degrading to a wrong-typed cell.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const auto tryLiteral = [&](std::string_view kind, std::string_view text) {
+    const std::string image =
+        "frag\t0\tdecl.fn\tf\t-\nsig\tdef\tf\t0\t( ) : Int\t0\n"
+        "tok\tOpenBrace\t{\n"
+        "tok\t" +
+        std::string{kind} + "\t" + std::string{text} +
+        "\n"
+        "tok\tCloseBrace\t}\nimage\t1\n";
+    const auto manifest = parseStagedManifest(image);
+    EXPECT_TRUE(manifest) << manifest.error();
+    if (!manifest) return ManifestEmitResult{};
+    return materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  };
+
+  // int64 max + 1 overflows — refuse, don't wrap.
+  auto r1 = tryLiteral("Integer", "9223372036854775808");
+  EXPECT_FALSE(r1.ok);
+  EXPECT_NE(r1.error.find("out of range"), std::string::npos) << r1.error;
+
+  // A Float tok parses as Literal but has no scalar lowering yet.
+  auto r2 = tryLiteral("Float", "1.5");
+  EXPECT_FALSE(r2.ok);
+  EXPECT_NE(r2.error.find("literal"), std::string::npos) << r2.error;
+}
+
 TEST(VagentExecutorTest, StagedMaterializeRefusesUnsupportedExpr) {
   // A call in the result position has no opcode mapping yet — the
   // materializer refuses with a named error instead of emitting wrong

@@ -229,7 +229,7 @@ CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   return out;
 }
 
-CellRef emitLiteral(EmitterState &s, const ManifestExpr &e) {
+CellRef emitLiteral(EmitterState &s, const ManifestExpr &e, std::string &err) {
   const auto &t = e.text;
   // Literals are tracked like inlang's lit.* arms — the spec's refs
   // wing must cover every cell the fragment can reach, result_slot
@@ -246,13 +246,18 @@ CellRef emitLiteral(EmitterState &s, const ManifestExpr &e) {
   // Integer digits only — the .vagent lexer has no float literal kind.
   if (!t.empty() && std::all_of(t.begin(), t.end(),
                                 [](char c) { return c >= '0' && c <= '9'; })) {
-    std::int64_t v = 0;
-    std::from_chars(t.data(), t.data() + t.size(), v);
+    std::int64_t v       = 0;
+    const auto [ptr, ec] = std::from_chars(t.data(), t.data() + t.size(), v);
+    if (ec != std::errc{} || ptr != t.data() + t.size()) {
+      err = std::format("integer literal '{}' out of range", t);
+      return noCell;
+    }
     return s.track(s.arena.makeScalarCell(v));
   }
-  // CellsPath and any other literal-ish payload degrades to its text —
-  // the path's traversal semantics are a residual, not silent wrongness.
-  return s.track(textCell(s.arena, t));
+  // Float/Duration/MicroVersion toks parse as Literal but have no
+  // scalar-cell lowering yet — refuse rather than degrade to text.
+  err = std::format("literal '{}' unsupported", t);
+  return noCell;
 }
 
 // §5.2 caller-save spill names — `#f<site>.<index>` carries characters
@@ -1193,7 +1198,7 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err) {
   switch (e.kind) {
   case ManifestExprKind::Literal:
-    return emitLiteral(s, e);
+    return emitLiteral(s, e, err);
   case ManifestExprKind::Ident: {
     const auto it = s.env.find(e.text);
     if (it != s.env.end()) return it->second;
