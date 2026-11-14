@@ -1956,6 +1956,25 @@ position, unclosed delimiters — degrade to `Other` with the region's raw text;
 The walk test feeds the reader the real assemble product and proves `let x := -1 + 2 cells"d.step"`
 yields `#ADD(#NEG 1, Access(2, d.step))` end-to-end.
 
+**Fragment materialization (landed, first slice):** `vagent/materialize.{hpp,cpp}` —
+`materializeFragment(arena, core, vm, meta, manifest, fragIndex)` closes the loop from manifest IR
+to registered code. `fragBodySpan` finds a frag's body — the first `OpenBrace` tok after its record
+(Newline/sig records may intervene; any other record means no body) through the *last* line owned by
+the frag ordinal, which is provably its own `}` since owner tags are computed pre-pop — and
+`fragBody` segments it into `let` bindings (stmt records via `stmtExtent`) and raw token runs split
+on `Newline`, with a leading `return` Keyword stripped from result extents. `emitExpr` lowers each
+`ManifestExpr` to the same slot discipline `runInlangEmitter` uses — `Resolve` ops for sig
+parameters (`parseSignatureText` → `+d.grab` descriptors + env slots), literals to scalar/text
+cells, `Unary`/`Binary` to `Neg`/`Not`/`Add`…`Gte`/`And`/`Or` ops, `.name` `Access` to `Find`
+(subject + member-name cell) — while calls, indexing, list/record literals, cells-path navigation,
+`??`/`to`/`..` operators and `Other` extents refuse with named errors rather than emit wrong
+bytecode. The spec cell mirrors inlang's tail exactly — `entry`/`result_slot`/`produced_slot`/
+`result_type`/`pure`/`closed` vars, `+d.grab` params, `+d.refs` body cells — then
+`buildFragmentFromSpec` → `validate` → `registerCode`. The tests prove
+`def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses cleanly.
+Remaining coverage: `on`/ handler bodies, `emit`/side-effect statements, record/list/call
+expressions, and cells-path navigation.
+
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
 field, so those passes cost ~9–15 calls per line against the ~55-per-turn ceiling. Every pass now

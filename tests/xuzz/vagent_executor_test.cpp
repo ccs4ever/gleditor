@@ -20,6 +20,7 @@
 #include "../../apps/common/xanadu/vagent/expr.hpp"
 #include "../../apps/common/xanadu/vagent/frontend.hpp"
 #include "../../apps/common/xanadu/vagent/manifest.hpp"
+#include "../../apps/common/xanadu/vagent/materialize.hpp"
 #include "../../apps/common/xanadu/vagent/meta.hpp"
 #include "../../apps/common/xanadu/vagent/parser.hpp"
 #include "../../apps/common/xanadu/vagent/r1_ast.hpp"
@@ -9431,6 +9432,71 @@ TEST(VagentExecutorTest, StagedStmtExtentFeedsExpression) {
   EXPECT_EQ(p.root.op, "#ADD");
   EXPECT_EQ(p.root.args[0].text, "1");
   EXPECT_EQ(p.root.args[1].text, "2");
+}
+
+TEST(VagentExecutorTest, StagedMaterializeBuildsFragment) {
+  // materializeFragment closes the chain: manifest frag + sig + body
+  // extent → opcode DAG → spec cell → buildFragmentFromSpec →
+  // validate → registerCode. `def f(x: Int): Int { return x + 1 }`
+  // lowers to Resolve(x) → Add(x, 1) → Value/Return behind a spec
+  // carrying entry/result/produced slots, the Int result type, and
+  // the x:Int parameter on +d.grab.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( x : Int ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tIdentifier\tx\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesUnsupportedExpr) {
+  // A call in the result position has no opcode mapping yet — the
+  // materializer refuses with a named error instead of emitting wrong
+  // bytecode.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t0\t( ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tIdentifier\th\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  EXPECT_FALSE(result.ok);
+  EXPECT_NE(result.error.find("call"), std::string::npos);
 }
 
 TEST(VagentExecutorTest, StagedSignatureParsesShapes) {
