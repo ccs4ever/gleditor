@@ -2072,11 +2072,17 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   `payloadMayBeCellRef` (definite scalars don't mark; cell-ish/Opt/untyped mark conservatively),
   and bare unqualified exports (`len(m)`, `has(m,k)`, the zigzag/hypertime names) lower through a
   mirrored `bareStdlibCall` table after callTargets so user defs keep precedence. Non-Map
-  receivers and unknown methods stay named refusals. Remaining coverage:
-  `on`/handler bodies, `emit`/side-effect statements, qualified `std:<module>.<export>` callees
-  and member `def`s (need the manifest to carry import aliases and enclosing-decl method tables),
-  `reify` and other cell-program specials, and control-flow (`if`/`match`/`for`) extents — all
-  still named refusals.
+  receivers and unknown methods stay named refusals. A thirteenth slice completed qualified calls:
+  `std:<module>.<export>(args)` — the base Identifier's text carries ':' so no import record is
+  needed — dispatches a mirrored `moduleCall` table (std:map/std:zigzag/std:hypertime, ~40
+  entries) to the same `#` host ops with args in order and no receiver prepend. `as`-aliases
+  (`zz.step`) still refuse: they need the manifest to carry import records. The slice also fixed
+  a marks-operand bug — `#MAP_SET`'s P39 bitmask now computes from the call's last two arguments
+  (key/value) via `appendMapSetMarks`, covering method, qualified, and bare set forms uniformly;
+  the method form previously read past `e.args` and the bare form skipped marks entirely.
+  Remaining coverage: `on`/handler bodies, `emit`/side-effect statements, `as`-alias callees and
+  member `def`s (need manifest import/member context), `reify` and other cell-program specials,
+  and control-flow (`if`/`match`/`for`) extents — all still named refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

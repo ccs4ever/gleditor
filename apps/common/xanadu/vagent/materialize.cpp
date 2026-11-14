@@ -437,6 +437,102 @@ const StdCallSpec *stdCallSpec(std::string_view name) {
   return nullptr;
 }
 
+// Qualified `std:<module>.<export>` callees — compiler.cpp's
+// moduleCall table, keyed "module/symbol". `arity` counts all call
+// operands; the std:map set form gets its marks operand appended by
+// the caller like every other #MAP_SET site.
+struct ModuleCallSpec {
+  std::string_view label;
+  int arity;
+  std::string_view resultType;
+};
+constexpr std::pair<std::string_view, ModuleCallSpec> kModuleCalls[] = {
+    // std:map — the P37/P39 tree map.
+    {"std:map/create", {"#MAP_CREATE", 0, "Map"}},
+    {"std:map/get", {"#MAP_GET", 2, "Opt"}},
+    {"std:map/set", {"#MAP_SET", 3, "Map"}},
+    {"std:map/has", {"#MAP_HAS", 2, "Bool"}},
+    {"std:map/keys", {"#MAP_KEYS", 1, "List"}},
+    {"std:map/len", {"#MAP_LEN", 1, "Int"}},
+    // std:zigzag — the cell-space primitives.
+    {"std:zigzag/make_cell", {"#ZZ_MAKE_CELL", 1, "Cell"}},
+    {"std:zigzag/text_of", {"#ZZ_TEXT_OF", 1, "Str"}},
+    {"std:zigzag/set_text", {"#ZZ_SET_TEXT", 2, ""}},
+    {"std:zigzag/set_value", {"#ZZ_SET_VALUE", 2, ""}},
+    {"std:zigzag/resolve_dim", {"#ZZ_RESOLVE_DIM", 1, "Cell"}},
+    {"std:zigzag/promote", {"#ZZ_PROMOTE", 1, "Cell"}},
+    {"std:zigzag/follow", {"#ZZ_FOLLOW", 2, "Opt"}},
+    {"std:zigzag/set_link", {"#ZZ_SET_LINK", 3, "Bool"}},
+    {"std:zigzag/int_of", {"#ZZ_INT_OF", 1, "Opt"}},
+    {"std:zigzag/step", {"#ZZ_STEP", 2, "Cell"}},
+    {"std:zigzag/insert", {"#ZZ_INSERT", 3, "Cell"}},
+    {"std:zigzag/unlink", {"#ZZ_UNLINK", 3, "Bool"}},
+    {"std:zigzag/link", {"#ZZ_LINK", 3, "Bool"}},
+    {"std:zigzag/delete", {"#ZZ_DELETE", 1, "Bool"}},
+    {"std:zigzag/clone_chain", {"#ZZ_CLONE_CHAIN", 1, "Cell"}},
+    {"std:zigzag/duplicate", {"#ZZ_DUPLICATE", 1, "Cell"}},
+    // std:hypertime — the MicroVersion algebra.
+    {"std:hypertime/lca", {"#HYPER_LCA", 2, "MicroVersion"}},
+    {"std:hypertime/path", {"#HYPER_PATH", 2, "List"}},
+    {"std:hypertime/is_ancestor_of", {"#HYPER_IS_ANCESTOR_OF", 2, "Bool"}},
+    {"std:hypertime/depth", {"#HYPER_DEPTH", 1, "Int"}},
+    {"std:hypertime/jump_ancestor", {"#HYPER_JUMP_ANCESTOR", 2, "Opt"}},
+    {"std:hypertime/parent", {"#HYPER_PARENT", 1, "Opt"}},
+    {"std:hypertime/next", {"#HYPER_NEXT", 1, "Opt"}},
+    {"std:hypertime/children", {"#HYPER_CHILDREN", 1, "List"}},
+    {"std:hypertime/branch", {"#HYPER_BRANCH", 3, "MicroVersion"}},
+    {"std:hypertime/branch_letters", {"#HYPER_BRANCH_LETTERS", 1, "Str"}},
+    {"std:hypertime/latest", {"#HYPER_LATEST", 1, "MicroVersion"}},
+    {"std:hypertime/head", {"#HYPER_HEAD", 1, "MicroVersion"}},
+    {"std:hypertime/heads", {"#HYPER_HEADS", 0, "List"}},
+    {"std:hypertime/repoint_head", {"#HYPER_REPOINT_HEAD", 2, ""}},
+    {"std:hypertime/to_str", {"#HYPER_TO_STR", 1, "Str"}},
+    {"std:hypertime/parse", {"#HYPER_PARSE", 1, "MicroVersion"}},
+};
+
+const ModuleCallSpec *moduleCallSpec(std::string_view module,
+                                     std::string_view symbol) {
+  const auto key = std::string{module} + "/" + std::string{symbol};
+  for (const auto &[k, c] : kModuleCalls)
+    if (k == key) return &c;
+  return nullptr;
+}
+
+void appendMapSetMarks(EmitterState &s, const ManifestExpr &call,
+                       std::vector<CellRef> &operands);
+
+// `std:<module>.<export>(args…)` — the callee's base is a
+// module-qualified Identifier (its text contains ':'), so no import
+// record is needed; `as`-aliases stay refused until the manifest
+// carries them. Operands are the call args in order — no receiver
+// prepend, unlike the method form.
+CellRef emitModuleCall(EmitterState &s, const ExprParse &p,
+                       const ManifestExpr &e, std::string &err) {
+  const auto &callee = e.args.front();
+  const auto &base   = callee.args.front();
+  const auto *spec   = moduleCallSpec(base.text, callee.text);
+  if (!spec) {
+    err =
+        std::format("module call '{}.{}' unsupported", base.text, callee.text);
+    return noCell;
+  }
+  const auto arity = e.args.size() - 1;
+  if (static_cast<int>(arity) != spec->arity) {
+    err = std::format("'{}' takes {} argument{}", callee.text, spec->arity,
+                      spec->arity == 1 ? "" : "s");
+    return noCell;
+  }
+  std::vector<CellRef> operands;
+  operands.reserve(arity);
+  for (std::size_t i = 1; i < e.args.size(); ++i) {
+    const auto slot = emitExpr(s, p, e.args[i], err);
+    if (slot == noCell) return noCell;
+    operands.push_back(slot);
+  }
+  if (spec->label == "#MAP_SET") appendMapSetMarks(s, e, operands);
+  return s.hostCall(spec->label, operands);
+}
+
 std::string inferType(const ManifestExpr &e);
 
 // payloadMayBeCellRef's type-head approximation: definite scalars
@@ -453,10 +549,25 @@ bool mayBeCellRef(const ManifestExpr &e, EmitterState &s) {
          t != "MicroVersion" && t != "Range";
 }
 
+// `#MAP_SET`'s P39 marks bitmask — compiler-computed, appended after
+// the user operands. bit0: key may be a cell ref; bit1: value ditto.
+// The key/value are always the call's last two arguments in every
+// set form (method `m.set(k,v)`, qualified `std:map.set(m,k,v)`, bare
+// `set(m,k,v)`), so the expr indices differ per shape but the tail
+// rule doesn't.
+void appendMapSetMarks(EmitterState &s, const ManifestExpr &call,
+                       std::vector<CellRef> &operands) {
+  if (operands.size() < 3 || call.args.size() < 3) return;
+  const auto n     = call.args.size();
+  const auto marks = s.track(s.arena.makeScalarCell(
+      static_cast<std::int64_t>((mayBeCellRef(call.args[n - 2], s) ? 1 : 0) |
+                                (mayBeCellRef(call.args[n - 1], s) ? 2 : 0))));
+  operands.push_back(marks);
+}
+
 // `recv.method(args…)` — the std:map method surface. The receiver
 // must be a Map-typed binding; the method's own args follow it as
-// host-call operands. `#MAP_SET` gets the P39 marks bitmask appended —
-// compiler-computed, never a user operand.
+// host-call operands.
 CellRef emitMapMethodCall(EmitterState &s, const ExprParse &p,
                           const ManifestExpr &e, std::string &err) {
   const auto &callee = e.args.front();
@@ -493,14 +604,7 @@ CellRef emitMapMethodCall(EmitterState &s, const ExprParse &p,
     if (slot == noCell) return noCell;
     operands.push_back(slot);
   }
-  if (spec->label == "#MAP_SET" && operands.size() >= 3) {
-    // bit0: key may be a cell ref; bit1: value ditto — the {map,key,val}
-    // operand order every set form shares.
-    const auto marks = s.track(s.arena.makeScalarCell(
-        static_cast<std::int64_t>((mayBeCellRef(e.args[2], s) ? 1 : 0) |
-                                  (mayBeCellRef(e.args[3], s) ? 2 : 0))));
-    operands.push_back(marks);
-  }
+  if (spec->label == "#MAP_SET") appendMapSetMarks(s, e, operands);
   return s.hostCall(spec->label, operands);
 }
 
@@ -511,11 +615,15 @@ CellRef emitMapMethodCall(EmitterState &s, const ExprParse &p,
 CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err) {
   const auto &callee = e.args.front();
-  // `recv.method(…)` — Access callees get the map-method dispatch
-  // before the bare-identifier path; anything else stays refused.
+  // `recv.method(…)` — Access callees split on the base: a
+  // module-qualified Identifier (`std:map`, text contains ':') is a
+  // qualified export call; anything else is the map-method surface.
   if (callee.kind == ManifestExprKind::Access && !callee.args.empty() &&
-      callee.args.front().kind == ManifestExprKind::Ident)
+      callee.args.front().kind == ManifestExprKind::Ident) {
+    if (callee.args.front().text.find(':') != std::string::npos)
+      return emitModuleCall(s, p, e, err);
     return emitMapMethodCall(s, p, e, err);
+  }
   if (callee.kind != ManifestExprKind::Ident) {
     err = "member/module callees unsupported";
     return noCell;
@@ -707,6 +815,7 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                         spec->arity == 1 ? "" : "s");
       return noCell;
     }
+    if (spec->label == "#MAP_SET") appendMapSetMarks(s, e, args);
     return s.hostCall(spec->label, args);
   }
   err = std::format("call to '{}' unsupported", name);
@@ -768,12 +877,19 @@ std::string inferType(const ManifestExpr &e) {
       const auto &callee = e.args.front();
       if (callee.kind == ManifestExprKind::Ident)
         return callResultType(callee.text);
-      // `recv.method(…)` — the map-method result heads.
+      // `recv.method(…)` — map-method or qualified-module result heads.
       if (callee.kind == ManifestExprKind::Access && !callee.args.empty() &&
-          callee.args.front().kind == ManifestExprKind::Ident)
-        if (const auto *spec = mapMethodSpec(callee.text);
-            spec && !spec->resultType.empty())
+          callee.args.front().kind == ManifestExprKind::Ident) {
+        const auto &base = callee.args.front().text;
+        if (base.find(':') != std::string::npos) {
+          if (const auto *spec = moduleCallSpec(base, callee.text);
+              spec && !spec->resultType.empty())
+            return std::string{spec->resultType};
+        } else if (const auto *spec = mapMethodSpec(callee.text);
+                   spec && !spec->resultType.empty()) {
           return std::string{spec->resultType};
+        }
+      }
     }
     return "";
   default:

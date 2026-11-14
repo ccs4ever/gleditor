@@ -10294,6 +10294,106 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesMapMethodForms) {
   EXPECT_NE(r2.error.find("callee"), std::string::npos) << r2.error;
 }
 
+TEST(VagentExecutorTest, StagedMaterializeModuleCalls) {
+  // `std:<module>.<export>(args)` — qualified callees whose base
+  // Identifier carries ':' need no import record: std:map.len,
+  // std:zigzag.make_cell, std:hypertime.depth hit their # host ops.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( m : Map ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tstd:map\n"
+                            "tok\tDot\t.\n"
+                            "tok\tIdentifier\tlen\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tIdentifier\tm\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t1\t( ) : Cell\t1\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tstd:zigzag\n"
+                            "tok\tDot\t.\n"
+                            "tok\tIdentifier\tmake_cell\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tInteger\t7\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t2\tdecl.fn\th\t-\n"
+                            "sig\tdef\th\t2\t( v : MicroVersion ) : Int\t2\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tstd:hypertime\n"
+                            "tok\tDot\t.\n"
+                            "tok\tIdentifier\tdepth\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tIdentifier\tv\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t3\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  for (std::size_t i = 0; i < 3; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesModuleCallForms) {
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const auto tryImage = [&](std::string_view base, std::string_view sym,
+                            std::string_view args) {
+    const std::string image =
+        "frag\t0\tdecl.fn\tf\t-\nsig\tdef\tf\t0\t( ) : Int\t0\n"
+        "tok\tOpenBrace\t{\n"
+        "tok\tIdentifier\t" +
+        std::string{base} + "\ntok\tDot\t.\ntok\tIdentifier\t" +
+        std::string{sym} + "\ntok\tOpenParen\t(\n" + std::string{args} +
+        "tok\tCloseParen\t)\ntok\tCloseBrace\t}\nimage\t1\n";
+    const auto manifest = parseStagedManifest(image);
+    EXPECT_TRUE(manifest) << manifest.error();
+    if (!manifest) return ManifestEmitResult{};
+    return materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  };
+
+  // Unknown module export refuses by qualified name.
+  auto r1 = tryImage("std:map", "bogus", "");
+  EXPECT_FALSE(r1.ok);
+  EXPECT_NE(r1.error.find("std:map.bogus"), std::string::npos) << r1.error;
+
+  // Wrong arity refuses.
+  auto r2 = tryImage("std:map", "len",
+                     "tok\tIdentifier\tm\n"
+                     "tok\tComma\t,\n"
+                     "tok\tInteger\t1\n");
+  EXPECT_FALSE(r2.ok);
+  EXPECT_NE(r2.error.find("takes"), std::string::npos) << r2.error;
+
+  // An `as`-alias base has no ':' — it falls to the method dispatch and
+  // refuses until the manifest carries import aliases.
+  auto r3 = tryImage("zz", "step", "tok\tInteger\t1\n");
+  EXPECT_FALSE(r3.ok);
+  EXPECT_NE(r3.error.find("callee"), std::string::npos) << r3.error;
+}
+
 TEST(VagentExecutorTest, StagedMaterializeUserCallRefusals) {
   // With a callTargets map present, a name it doesn't carry still
   // refuses by name — builtins keep precedence, unknowns don't
