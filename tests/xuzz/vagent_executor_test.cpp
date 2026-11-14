@@ -8653,6 +8653,52 @@ agent HostSeq {
   EXPECT_EQ(names, (std::vector<std::string>{"a", "b"}));
 }
 
+TEST(VagentExecutorTest, StagedDriverReadsMapEntries) {
+  // A Map product is the std:map AVL: mapRoot's +d.step rank holds the
+  // key nodes in sorted order, each node renders as its key and hangs
+  // the value off +d.values. mapEntries reads that layout the way
+  // sequenceElements reads lists — key and value stay cells so a
+  // ref-typed payload keeps its head identity one rank down.
+  StagedDriver driver;
+  ASSERT_TRUE(driver.addModule(R"vagent(
+module std:test:maps
+
+agent Maps {
+  def scores(): Map<Str, Int> { Map { "alpha": 1, "beta": 2, "gamma": 3 } }
+  def empty(): Map<Str, Int> { Map {} }
+}
+)vagent"));
+  auto &core       = driver.context().core;
+  const auto strOf = [&](zigzag::CellRef c) {
+    const auto v  = core.render(c);
+    const auto *s = v ? std::get_if<std::string>(&*v) : nullptr;
+    return s ? *s : std::string{};
+  };
+  const auto intOf = [&](zigzag::CellRef c) {
+    const auto v  = core.render(c);
+    const auto *i = v ? std::get_if<std::int64_t>(&*v) : nullptr;
+    return i ? *i : std::int64_t{-1};
+  };
+
+  const auto scores = driver.invoke("std:test:maps", "scores", {});
+  ASSERT_EQ(scores.refusal, StageInvoke::Refusal::None) << scores.detail;
+  ASSERT_NE(scores.resultCell, zigzag::noCell);
+  const auto entries = driver.mapEntries(scores.resultCell);
+  ASSERT_EQ(entries.size(), 3u);
+  // Sorted by key — the AVL's in-order step rank, matching mapKeys.
+  EXPECT_EQ(strOf(entries[0].key), "alpha");
+  EXPECT_EQ(intOf(entries[0].value), 1);
+  EXPECT_EQ(strOf(entries[1].key), "beta");
+  EXPECT_EQ(intOf(entries[1].value), 2);
+  EXPECT_EQ(strOf(entries[2].key), "gamma");
+  EXPECT_EQ(intOf(entries[2].value), 3);
+
+  // `Map {}` is a bare createMap cell — no step rank, so no entries.
+  const auto empty = driver.invoke("std:test:maps", "empty", {});
+  ASSERT_EQ(empty.refusal, StageInvoke::Refusal::None) << empty.detail;
+  EXPECT_TRUE(driver.mapEntries(empty.resultCell).empty());
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation

@@ -83,6 +83,15 @@ struct LexToken {
   std::string text;
 };
 
+/// One entry read off a `Map` product's AVL rank. @p key is the node cell
+/// itself — the std:map layout renders the node as the key — and @p value
+/// is its `+d.values` target. Both stay cells so a ref-typed payload keeps
+/// the int64-position convention `resultCell` uses one rank down.
+struct MapEntry {
+  zigzag::CellRef key{zigzag::noCell};
+  zigzag::CellRef value{zigzag::noCell};
+};
+
 class StagedDriver {
 public:
   StagedDriver();
@@ -144,6 +153,15 @@ public:
   /// (which carries neither shape).
   [[nodiscard]] std::vector<zigzag::CellRef>
   sequenceElements(zigzag::CellRef head) const;
+
+  /// The entries of a `Map` product — the sorted AVL `std:map`/`Map{…}`
+  /// literals build. `mapRoot +d.step` ranks every key node in order (the
+  /// same walk `VortexStdLib::mapKeys`/`mapLen` take; rotations preserve
+  /// the in-order chain) while `+d.grab` names only the tree root. Each
+  /// node IS its key — `core.render` reads it — and `node +d.values`
+  /// names the value cell. Sorted order, matching `mapKeys`. Empty for
+  /// `noCell`, a non-map head, or the canonical empty map (no step rank).
+  [[nodiscard]] std::vector<MapEntry> mapEntries(zigzag::CellRef mapRoot) const;
 
 private:
   /// Lazily mint the MetaRuntime bind set — home as programRoot, the first

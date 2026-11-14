@@ -218,4 +218,21 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   return elements;
 }
 
+std::vector<MapEntry> StagedDriver::mapEntries(CellRef mapRoot) const {
+  std::vector<MapEntry> entries;
+  if (mapRoot == zigzag::noCell || !ctx_->arena.contains(mapRoot))
+    return entries;
+  auto &arena = ctx_->arena;
+  auto &dims  = ctx_->core.dims();
+  // std:map's AVL keeps every key node on mapRoot's +d.step rank in
+  // sorted order — the walk mapKeys/mapLen already take — with +d.grab
+  // naming only the tree root and rotations never touching the chain.
+  // Each node renders as its key; its value hangs off +d.values.
+  for (const CellRef node : zigzag::rankAfter(arena, mapRoot, dims.step)) {
+    const auto value = arena.linked(node, dims.values, DimVector::POS);
+    entries.push_back(MapEntry{.key = node, .value = value.value_or(noCell)});
+  }
+  return entries;
+}
+
 } // namespace xanadu::vagent
