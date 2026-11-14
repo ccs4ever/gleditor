@@ -4,10 +4,13 @@
 #include <charconv>
 #include <format>
 #include <map>
+#include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "common/xanadu/vagent/expr.hpp"
+#include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/signature.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -53,14 +56,29 @@ struct EmitterState {
     return c;
   }
 
-  CellRef mintOp(OpcodeKind kind) {
-    const auto op = track(vm.mintOpcode(kind));
+  CellRef mintOp(OpcodeKind kind) { return mintNamedOp(kind, {}); }
+
+  // mintOp with caller-chosen content — the `#`-dispatch label a
+  // host-call Nop carries so VortexStdLib::call keys on it.
+  CellRef mintNamedOp(OpcodeKind kind, std::string_view label) {
+    const auto op = track(vm.mintOpcode(kind, label));
     if (!opChain.empty()) {
       zigzag::expectWritten(
           arena.link(opChain.back(), core.dims().spin, Posward, op));
     }
     opChain.push_back(op);
     return op;
+  }
+
+  // The host-call form compiler.cpp's hostCall emits: a Nop whose
+  // content is the `#`-dispatch label, argument cells on the input
+  // wing in order, the result on the output wing.
+  CellRef hostCall(std::string_view label, std::span<const CellRef> args) {
+    const auto out = track(arena.makeCell());
+    const auto op  = mintNamedOp(OpcodeKind::Nop, label);
+    for (const auto arg : args) bindIn(op, arg);
+    bindOut(op, out);
+    return out;
   }
 
   void bindIn(CellRef op, CellRef inCell) {
@@ -74,7 +92,8 @@ struct EmitterState {
   }
 };
 
-CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err);
+CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                 std::string &err);
 
 CellRef textCell(zigzag::ArenaManifold &arena, std::string_view text) {
   return arena.makeCell(std::string{text});
@@ -104,8 +123,9 @@ OpcodeKind binaryOpcode(std::string_view op, bool &known) {
   return OpcodeKind::Nop;
 }
 
-CellRef emitUnary(EmitterState &s, const ManifestExpr &e, std::string &err) {
-  const auto operand = emitExpr(s, e.args.at(0), err);
+CellRef emitUnary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                  std::string &err) {
+  const auto operand = emitExpr(s, p, e.args.at(0), err);
   if (operand == noCell) return noCell;
   const auto out = s.track(s.arena.makeCell());
   OpcodeKind kind;
@@ -123,16 +143,42 @@ CellRef emitUnary(EmitterState &s, const ManifestExpr &e, std::string &err) {
   return out;
 }
 
-CellRef emitBinary(EmitterState &s, const ManifestExpr &e, std::string &err) {
+CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                   std::string &err) {
+  // Host-call forms before the scalar opcode table: `??` is Opt
+  // inspection and `to`/`..` materialize a List<Int> — neither is a
+  // scalar op (compiler.cpp's emitOptOp / Range arms).
+  if (e.op == "??" && e.args.size() == 2) {
+    const auto opt = emitExpr(s, p, e.args[0], err);
+    if (opt == noCell) return noCell;
+    const auto fall = emitExpr(s, p, e.args[1], err);
+    if (fall == noCell) return noCell;
+    const CellRef in[2] = {opt, fall};
+    return s.hostCall("#OPT_COALESCE", in);
+  }
+  if ((e.op == "to" || e.op == "..") &&
+      (e.args.size() == 2 || e.args.size() == 3)) {
+    const auto lo = emitExpr(s, p, e.args[0], err);
+    if (lo == noCell) return noCell;
+    const auto hi = emitExpr(s, p, e.args[1], err);
+    if (hi == noCell) return noCell;
+    CellRef step = s.track(s.arena.makeScalarCell(std::int64_t{1}));
+    if (e.args.size() == 3) {
+      step = emitExpr(s, p, e.args[2], err);
+      if (step == noCell) return noCell;
+    }
+    const CellRef in[3] = {lo, hi, step};
+    return s.hostCall("#RANGE_LIST", in);
+  }
   bool known      = false;
   const auto kind = binaryOpcode(e.op, known);
   if (!known) {
     err = std::format("unsupported binary op {}", e.op);
     return noCell;
   }
-  const auto left = emitExpr(s, e.args.at(0), err);
+  const auto left = emitExpr(s, p, e.args.at(0), err);
   if (left == noCell) return noCell;
-  const auto right = emitExpr(s, e.args.at(1), err);
+  const auto right = emitExpr(s, p, e.args.at(1), err);
   if (right == noCell) return noCell;
   const auto out = s.track(s.arena.makeCell());
   const auto op  = s.mintOp(kind);
@@ -149,7 +195,11 @@ CellRef emitLiteral(EmitterState &s, const ManifestExpr &e) {
   // included.
   if (t == "true") return s.track(s.arena.makeScalarCell(true));
   if (t == "false") return s.track(s.arena.makeScalarCell(false));
-  if (t == "none") return s.track(textCell(s.arena, "none"));
+  // `none` is the canonical empty-Option term — a cell holding the
+  // noneCell ref, not a "none" text cell (compiler.cpp's optNoneCell).
+  if (t == "none")
+    return s.track(
+        s.arena.makeScalarCell(static_cast<std::int64_t>(s.core.noneCell())));
   if (t.size() >= 2 && t.front() == '"' && t.back() == '"')
     return s.track(textCell(s.arena, t.substr(1, t.size() - 2)));
   // Integer digits only — the .vagent lexer has no float literal kind.
@@ -164,7 +214,86 @@ CellRef emitLiteral(EmitterState &s, const ManifestExpr &e) {
   return s.track(textCell(s.arena, t));
 }
 
-CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err) {
+// `[a, b, …]` — emitSequence's shape: element values rank-linked under
+// a fresh head on +d.grab/+d.step, the value a ref-box scalar naming
+// the head. `[]` names the canonical empty-list cell.
+CellRef emitList(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                 std::string &err) {
+  if (e.args.empty()) {
+    return s.track(s.arena.makeScalarCell(
+        static_cast<std::int64_t>(s.core.emptyListCell())));
+  }
+  std::vector<CellRef> elems;
+  elems.reserve(e.args.size());
+  for (const auto &el : e.args) {
+    const auto slot = emitExpr(s, p, el, err);
+    if (slot == noCell) return noCell;
+    elems.push_back(slot);
+  }
+  const auto head = s.track(s.arena.makeCell());
+  auto link       = [&](CellRef from, CellRef to, zigzag::DimRef dim) {
+    zigzag::expectWritten(s.arena.link(from, dim, Posward, to));
+  };
+  link(head, s.core.dims().grab, elems.front());
+  for (std::size_t i = 1; i < elems.size(); ++i)
+    link(elems[i - 1], s.core.dims().step, elems[i]);
+  return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
+}
+
+// ManifestExpr → the typed Expr marshalTermExpr consumes. Only the
+// ground-term subset converts — literals (Integer/String/Boolean),
+// identifiers, and nested Records; anything else is a named refusal
+// before marshal runs, matching the marshal's own static boundary.
+ExprPtr manifestToExpr(const ManifestExpr &e, const ExprParse &p,
+                       std::string &err) {
+  auto out          = std::make_unique<Expr>();
+  const auto &t     = e.text;
+  const auto digits = !t.empty() && std::all_of(t.begin(), t.end(), [](char c) {
+    return c >= '0' && c <= '9';
+  });
+  if (e.kind == ManifestExprKind::Literal && digits) {
+    out->kind = ExprKind::Integer;
+    out->text = t;
+    return out;
+  }
+  if (e.kind == ManifestExprKind::Literal && t.size() >= 2 &&
+      t.front() == '"' && t.back() == '"') {
+    out->kind = ExprKind::String;
+    out->text = t.substr(1, t.size() - 2);
+    return out;
+  }
+  if (e.kind == ManifestExprKind::Literal && (t == "true" || t == "false")) {
+    out->kind = ExprKind::Boolean;
+    out->text = t;
+    return out;
+  }
+  if (e.kind == ManifestExprKind::Ident) {
+    out->kind = ExprKind::Identifier;
+    out->text = t;
+    return out;
+  }
+  if (e.kind == ManifestExprKind::Record) {
+    out->kind = ExprKind::Record;
+    out->text = t;
+    for (const auto &f : e.fields) {
+      if (f.value >= p.values.size()) {
+        err = "record field index out of range";
+        return nullptr;
+      }
+      auto child = manifestToExpr(p.values[f.value], p, err);
+      if (!child) return nullptr;
+      out->names.push_back(f.name);
+      out->children.push_back(std::move(child));
+    }
+    return out;
+  }
+  err = std::format("record literal field does not lower: kind {}",
+                    static_cast<int>(e.kind));
+  return nullptr;
+}
+
+CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                 std::string &err) {
   switch (e.kind) {
   case ManifestExprKind::Literal:
     return emitLiteral(s, e);
@@ -174,9 +303,9 @@ CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err) {
     return s.track(textCell(s.arena, e.text));
   }
   case ManifestExprKind::Unary:
-    return emitUnary(s, e, err);
+    return emitUnary(s, p, e, err);
   case ManifestExprKind::Binary:
-    return emitBinary(s, e, err);
+    return emitBinary(s, p, e, err);
   case ManifestExprKind::Access: {
     // `.name` lowers to Find (subject + member-name cell); a CellsPath
     // postfix carries a `d.*` path that Find's name lookup can't take.
@@ -185,7 +314,7 @@ CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err) {
       err = std::format("cells-path access {} unsupported", e.text);
       return noCell;
     }
-    const auto base = emitExpr(s, e.args.at(0), err);
+    const auto base = emitExpr(s, p, e.args.at(0), err);
     if (base == noCell) return noCell;
     const auto out = s.track(s.arena.makeCell());
     const auto op  = s.mintOp(OpcodeKind::Find);
@@ -194,6 +323,32 @@ CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err) {
     s.bindOut(op, out);
     return out;
   }
+  case ManifestExprKind::Record: {
+    // `T{f: v, …}` marshals statically — the same ground-term cell
+    // compiler.cpp's recordCells_ path mints — with identifiers
+    // resolving through the param/let env like spine-frame locals.
+    std::string convErr;
+    auto ast = manifestToExpr(e, p, convErr);
+    if (!ast) {
+      err = convErr;
+      return noCell;
+    }
+    const auto marshaled = marshalTermExpr(
+        s.arena, s.core, *ast, [&](std::string_view name) -> CellRef {
+          const auto it = s.env.find(std::string{name});
+          return it != s.env.end() ? it->second : noCell;
+        });
+    if (!marshaled) {
+      err = std::format("record literal does not marshal: {}",
+                        marshaled.error().detail);
+      return noCell;
+    }
+    // The value is the ref to the term cell — compiler.cpp's
+    // recordCells_ arm emits literalCell(int64(term)), not the term
+    // itself; the term stays tracked so the refs wing covers it.
+    const auto term = s.track(*marshaled);
+    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(term)));
+  }
   case ManifestExprKind::Call:
     err = "call expressions unsupported";
     return noCell;
@@ -201,11 +356,7 @@ CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err) {
     err = "index expressions unsupported";
     return noCell;
   case ManifestExprKind::List:
-    err = "list literals unsupported";
-    return noCell;
-  case ManifestExprKind::Record:
-    err = "record literals unsupported";
-    return noCell;
+    return emitList(s, p, e, err);
   case ManifestExprKind::Other:
     err = std::format("unparsed expression extent: {}", e.text);
     return noCell;
@@ -380,7 +531,7 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
   for (std::size_t i = 0; i < body.size(); ++i) {
     const auto &stmt = body[i];
     std::string err;
-    const auto slot = emitExpr(s, stmt.expr.root, err);
+    const auto slot = emitExpr(s, stmt.expr, stmt.expr.root, err);
     if (slot == noCell) {
       result.error = std::format("{} in frag {}", err, frag.name);
       return result;

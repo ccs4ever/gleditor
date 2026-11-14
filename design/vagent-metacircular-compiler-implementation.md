@@ -1970,11 +1970,22 @@ on `Newline`, with a leading `return` Keyword stripped from result extents. `emi
 `ManifestExpr` to the same slot discipline `runInlangEmitter` uses — `Resolve` ops for sig
 parameters (`parseSignatureText` → `+d.grab` descriptors + env slots), literals to scalar/text
 cells, `Unary`/`Binary` to `Neg`/`Not`/`Add`…`Gte`/`And`/`Or` ops, `.name` `Access` to `Find`
-(subject + member-name cell) — while calls, indexing, list/record literals, cells-path navigation,
-`??`/`to`/`..` operators and `Other` extents refuse with named errors rather than emit wrong
-bytecode. The spec cell mirrors inlang's tail exactly — `entry`/`result_slot`/`produced_slot`/
-`result_type`/`pure`/`closed` vars, `+d.grab` params, `+d.refs` body cells — then
-`buildFragmentFromSpec` → `validate` → `registerCode`. The tests prove
+(subject + member-name cell). Calls, indexing, cells-path navigation and `Other` extents refuse with
+named errors rather than emit wrong bytecode. The spec cell mirrors inlang's tail exactly —
+`entry`/`result_slot`/`produced_slot`/`result_type`/`pure`/`closed` vars, `+d.grab` params,
+`+d.refs` body cells — then `buildFragmentFromSpec` → `validate` → `registerCode`. A second slice
+widened `emitExpr`: `ManifestExpr::Record` converts to the typed `Expr` and reuses `marshalTermExpr`
+(ground-term fields only — calls inside records refuse), returning the `literalCell(int64(term))`
+ref-box `compiler.cpp`'s `recordCells_` arm emits; `List` rank-materializes elements on
+`+d.grab`/`+d.step` under a fresh head and returns the `reference(head)` ref-box (`[]` names
+`core.emptyListCell()`); `none` names `core.noneCell()`; `??` lowers to a `#OPT_COALESCE` host-call
+`Nop` and `to`/`..` to `#RANGE_LIST` (three args, step defaulting to a literal 1). Host calls
+required one runtime change: the validate arity table licensed `Nop` only as `(0,0)`, so labeled
+`#`-dispatch ops — which `compiler.cpp`'s `hostCall` has always emitted with 0–4 inputs and one
+result — could never register. `meta.cpp`'s `kArity` now lists the five host-call shapes; the table
+cannot key on cell content, so it licenses the input counts the emitters produce and
+`VortexStdLib::call` remains the per-label arity authority at dispatch. Calls, indexing, cells-path
+navigation and `Other` extents still refuse with named errors. The tests prove
 `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses cleanly.
 `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all eight
 `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
@@ -1986,7 +1997,8 @@ program vocabulary, `registerHead`'s per-head `labelOf`, the `stepChain` walks i
 materializing into the pipeline's own arena — nine lowered module images — is effectively unbounded.
 The manifest is arena-independent text; materialize into a fresh arena (or accept the O(program)
 registration cost as a known residual). Remaining coverage: `on`/handler bodies, `emit`/side-effect
-statements, record/list/call expressions, and cells-path navigation.
+statements, call/index expressions, cells-path navigation, and control-flow (`if`/`match`/`for`)
+extents — all still named refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

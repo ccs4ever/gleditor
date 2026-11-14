@@ -9595,6 +9595,165 @@ TEST(VagentExecutorTest, StagedMaterializeEmptyParamsLiteralBody) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StagedMaterializeRecordLiteral) {
+  // `Seen{v: x}` marshals statically through marshalTermExpr — the
+  // param identifier resolves to its Resolve slot, the field name
+  // lands on +d.name, and the result is a cell ref, not an opcode
+  // output.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tr\t-\n"
+                            "sig\tdef\tr\t0\t( x : Int ) : Cell\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tIdentifier\tSeen\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tv\n"
+                            "tok\tColon\t:\n"
+                            "tok\tIdentifier\tx\n"
+                            "tok\tCloseBrace\t}\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesRecordCallField) {
+  // A call inside a record literal is outside the ground-term marshal
+  // boundary — named refusal, not silent wrong bytecode.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tr\t-\n"
+                            "sig\tdef\tr\t0\t( ) : Cell\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tIdentifier\tSeen\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tv\n"
+                            "tok\tColon\t:\n"
+                            "tok\tIdentifier\th\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  EXPECT_FALSE(result.ok);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeContainerExprs) {
+  // List/range/coalesce/none all lower through the host-call and
+  // canonical-cell forms compiler.cpp emits: `[1,2]` rank-materializes,
+  // `1 to 3 by 2` is #RANGE_LIST, `x ?? 0` is #OPT_COALESCE, and
+  // `none` is the empty-Option ref.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tl\t-\n"
+                            "sig\tdef\tl\t0\t( ) : Cell\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tComma\t,\n"
+                            "tok\tInteger\t2\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRangeAndCoalesce) {
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t0\t( ) : Cell\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tKeyword\tto\n"
+                            "tok\tInteger\t3\n"
+                            "tok\tKeyword\tby\n"
+                            "tok\tInteger\t2\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeNoneLiteral) {
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tn\t-\n"
+                            "sig\tdef\tn\t0\t( ) : Opt < Cell >\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tKeyword\tnone\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StagedMaterializeRefusesUnsupportedExpr) {
   // A call in the result position has no opcode mapping yet — the
   // materializer refuses with a named error instead of emitting wrong

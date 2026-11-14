@@ -158,6 +158,17 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::ChoiceDepth), 0, 1},
       {static_cast<std::int64_t>(OpcodeKind::Halt), 0, 0},
       {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 0},
+      // Labeled host-call Nops (#RANGE_LIST, #OPT_COALESCE, #MAP_*, …)
+      // are variable-arity per `#`-dispatch label — the table cannot key
+      // on content, so it licenses the input counts compiler.cpp's
+      // hostCall sites emit (0–4 args, one result slot). An unlabeled
+      // Nop with wings is meaningless either way; VortexStdLib::call
+      // refuses unknown labels at dispatch.
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 1, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 2, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 3, 1},
+      {static_cast<std::int64_t>(OpcodeKind::Nop), 4, 1},
       // Appended traversal/run kinds — kept off the head of the table
       // so persisted records written before their introduction stay
       // readable; the ceiling scalar above is the enum's last ordinal.
