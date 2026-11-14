@@ -2134,6 +2134,25 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   scope"), and the bare `#OPT_UNWRAP_HARD` degrade would silently return none for `none!`. Verified
   by real execution: `{v:7}?.v?`→7, `none?.v`→noneCell, `none?`→VmFault, `none!`→named refusal.
 
+  An eighteenth slice gave the goal operators their real backtracking semantics. `a | b` lowers
+  compiler.cpp's alternation arm — `Choice` binds the right arm's entry as its backtrack
+  alternative, the left arm runs inline and `Value`-writes the shared result, and the left end-Jump
+  defers through `pendingJoin` to the continuation; **no `Cut`**, so the choicepoint survives a
+  successful left and a later failure retries the right (true `;/2`). `a & b` lowers the conjunction
+  arm — no `Choice` at all: gated sides `Branch` to the right arm or `Jump(Fail)` outward, and the
+  result is the right side's value. Both reuse the `if` machinery (`rawNextMint`/`mintCapture` arm
+  entries, `refCell` targets, deferred joins). `boolGate` mirrors the reference's
+  Bool-type-plus-not-comparison rule by shape — `or`/`and`/`not`/`!` always yield Bool and gate;
+  every other binary, comparisons included, does not — since `inferType` has no Binary/Unary arms.
+  Two divergences from a naive port were caught in review: `emitConjunction` must only *arm* the
+  entry capture when its left gate exists (an unconditional `rawNextMint = false` disarmed an
+  enclosing `|`/`if` arm's pending capture, so `x | (p & q)` would have backtracked past the whole
+  conjunction into an unwritten cell), and `&&`/`||` are not operators in the reference grammar —
+  the pair-rebuild in `binOpAt` was removed so they surface as parse failures like the real lexer
+  produces. Verified by real execution across nine fragments: failing-left alternation, literal-left
+  short-circuit, nested-choice exhaustion, Bool-gated arms both directions, `&` sequencing and gate
+  failures, `&` nested as `|`'s right arm in gated and ungated forms, and the `&&` refusal.
+
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
 field, so those passes cost ~9–15 calls per line against the ~55-per-turn ceiling. Every pass now

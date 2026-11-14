@@ -189,6 +189,10 @@ CellRef emitSoftUnwrap(EmitterState &s, const ExprParse &p,
                        const ManifestExpr &e, std::string &err);
 CellRef emitHardUnwrap(EmitterState &s, const ExprParse &p,
                        const ManifestExpr &e, std::string &err);
+CellRef emitAlternation(EmitterState &s, const ExprParse &p,
+                        const ManifestExpr &e, std::string &err);
+CellRef emitConjunction(EmitterState &s, const ExprParse &p,
+                        const ManifestExpr &e, std::string &err);
 CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err);
 
@@ -212,10 +216,8 @@ OpcodeKind binaryOpcode(std::string_view op, bool &known) {
   if (op == "#LTE") return OpcodeKind::Lte;
   if (op == "#GT") return OpcodeKind::Gt;
   if (op == "#GTE") return OpcodeKind::Gte;
-  // `and`/`or` keywords and the `&`/`|` goal operators share the scalar
-  // And/Or opcodes here — the goal-vs-logic distinction is a residual.
-  if (op == "and" || op == "&") return OpcodeKind::And;
-  if (op == "or" || op == "|") return OpcodeKind::Or;
+  if (op == "and") return OpcodeKind::And;
+  if (op == "or") return OpcodeKind::Or;
   known = false;
   return OpcodeKind::Nop;
 }
@@ -242,6 +244,12 @@ CellRef emitUnary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
 
 CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                    std::string &err) {
+  // Goal operators before the scalar table: `|`/`&` are ordered
+  // choice/conjunction over the Choice/Fail substrate, not logical
+  // And/Or — `and`/`or` keywords keep those (compiler.cpp's Binary
+  // arms). Host-call forms (`??`, ranges) precede both.
+  if (e.op == "|") return emitAlternation(s, p, e, err);
+  if (e.op == "&") return emitConjunction(s, p, e, err);
   // Host-call forms before the scalar opcode table: `??` is Opt
   // inspection and `to`/`..` materialize a List<Int> — neither is a
   // scalar op (compiler.cpp's emitOptOp / Range arms).
@@ -1559,6 +1567,168 @@ CellRef emitHardUnwrap(EmitterState &, const ExprParse &, const ManifestExpr &,
                        std::string &err) {
   err = "postfix ! (hard unwrap) needs contract op-graphs — out of v1 scope";
   return noCell;
+}
+
+// Value(result, 0, -1, val) — the arm-convergence write the goal
+// operators share; returns the op so callers can name it an entry.
+CellRef resultWrite(EmitterState &s, CellRef result, CellRef val) {
+  const auto zero   = s.track(s.arena.makeScalarCell(std::int64_t{0}));
+  const auto minus1 = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
+  const auto out    = s.track(s.arena.makeCell());
+  const auto op     = s.mintOp(OpcodeKind::Value);
+  s.bindIn(op, result);
+  s.bindIn(op, zero);
+  s.bindIn(op, minus1);
+  s.bindIn(op, val);
+  s.bindOut(op, out);
+  return op;
+}
+
+// compiler.cpp's boolGate: Bool-typed operands gate on truthiness,
+// excluding comparison binaries. inferType has no Binary/Unary arms,
+// so those shapes answer here: `or`/`and`/`not`/`!` always yield Bool
+// and gate; every other binary — comparisons included, matching the
+// reference's comparison() carve-out — does not.
+bool boolGate(const EmitterState &s, const ManifestExpr &e) {
+  switch (e.kind) {
+  case ManifestExprKind::Binary:
+    return e.op == "or" || e.op == "and";
+  case ManifestExprKind::Unary:
+    return e.op == "not" || e.op == "!";
+  case ManifestExprKind::Ident: {
+    const auto it = s.types.find(e.text);
+    return it != s.types.end() && it->second == "Bool";
+  }
+  default:
+    return inferType(e) == "Bool";
+  }
+}
+
+// `a | b` — compiler.cpp's alternation arm: Choice binds the right
+// arm's entry as its backtrack alternative; the left arm runs inline,
+// Value-writes the shared result, then a deferred Join skips the right
+// arm to the continuation. A Bool-typed left gates on truthiness —
+// falsy spins to Jump(Fail), backtracking into the right alternative.
+// The right arm is physically last, so its write reaches the
+// continuation directly; a falsy right gate fails outward to the next
+// enclosing choice, matching cells_->fail.
+CellRef emitAlternation(EmitterState &s, const ExprParse &p,
+                        const ManifestExpr &e, std::string &err) {
+  const auto &leftE  = e.args.at(0);
+  const auto &rightE = e.args.at(1);
+  const auto result  = s.track(s.arena.makeCell());
+
+  const auto choice = s.mintOp(OpcodeKind::Choice);
+
+  // Left arm — the choice's spin continuation, runs first.
+  const auto leftVal = emitExpr(s, p, leftE, err);
+  if (leftVal == noCell) return noCell;
+  CellRef leftEndJump = noCell;
+  if (boolGate(s, leftE)) {
+    const auto b = s.mintOp(OpcodeKind::Branch);
+    s.bindIn(b, leftVal);
+    const auto fj = s.mintOp(OpcodeKind::Jump);
+    s.bindIn(fj, s.refCell(s.failOp()));
+    CellRef valEntry = noCell;
+    s.rawNextMint    = true;
+    s.mintCapture    = &valEntry;
+    resultWrite(s, result, leftVal);
+    if (valEntry == noCell) valEntry = s.opChain.back();
+    s.bindIn(b, s.refCell(valEntry));
+  } else {
+    resultWrite(s, result, leftVal);
+  }
+  // Skips the right arm — binds to the next mint after this expr.
+  leftEndJump = s.mintOp(OpcodeKind::Jump);
+
+  // Right arm — raw-minted so its head is a backtrack target, not a
+  // spin continuation; the Choice's alternative names it once minted.
+  CellRef rightEntry  = noCell;
+  s.rawNextMint       = true;
+  s.mintCapture       = &rightEntry;
+  const auto rightVal = emitExpr(s, p, rightE, err);
+  if (rightVal == noCell) {
+    s.rawNextMint = false;
+    s.mintCapture = nullptr;
+    return noCell;
+  }
+  if (boolGate(s, rightE)) {
+    const auto b = s.mintOp(OpcodeKind::Branch);
+    s.bindIn(b, rightVal);
+    const auto fj = s.mintOp(OpcodeKind::Jump);
+    s.bindIn(fj, s.refCell(s.failOp()));
+    CellRef valEntry = noCell;
+    s.rawNextMint    = true;
+    s.mintCapture    = &valEntry;
+    resultWrite(s, result, rightVal);
+    if (valEntry == noCell) valEntry = s.opChain.back();
+    s.bindIn(b, s.refCell(valEntry));
+  } else {
+    resultWrite(s, result, rightVal);
+  }
+  if (rightEntry == noCell) rightEntry = s.opChain.back();
+  s.bindIn(choice, s.refCell(rightEntry));
+  s.pendingJoin.push_back(leftEndJump);
+  return result;
+}
+
+// `a & b` — compiler.cpp's conjunction arm: both sides must succeed,
+// Bool-typed sides additionally gate on truthiness (falsy fails
+// outward). The result is the right side's value — the left's is
+// effect-only. A gated left's Branch true-target is the right arm's
+// first op, bound once it exists; an ungated left just spins into it.
+CellRef emitConjunction(EmitterState &s, const ExprParse &p,
+                        const ManifestExpr &e, std::string &err) {
+  const auto &leftE  = e.args.at(0);
+  const auto &rightE = e.args.at(1);
+  const auto result  = s.track(s.arena.makeCell());
+  const bool gateL   = boolGate(s, leftE);
+  const bool gateR   = boolGate(s, rightE);
+
+  const auto leftVal = emitExpr(s, p, leftE, err);
+  if (leftVal == noCell) return noCell;
+  CellRef branch = noCell;
+  if (gateL) {
+    branch = s.mintOp(OpcodeKind::Branch);
+    s.bindIn(branch, leftVal);
+    const auto fj = s.mintOp(OpcodeKind::Jump);
+    s.bindIn(fj, s.refCell(s.failOp()));
+    // The truthy target is the right arm's first op — deferred.
+  }
+
+  CellRef rightEntry = noCell;
+  // Arm the entry capture only when the gate exists — writing
+  // rawNextMint=false unconditionally would disarm a capture an
+  // enclosing `|`/`if` arm armed for this whole expression.
+  if (gateL) {
+    s.rawNextMint = true;
+    s.mintCapture = &rightEntry;
+  }
+  const auto rightVal = emitExpr(s, p, rightE, err);
+  if (rightVal == noCell) {
+    s.rawNextMint = false;
+    s.mintCapture = nullptr;
+    return noCell;
+  }
+  if (gateR) {
+    const auto b = s.mintOp(OpcodeKind::Branch);
+    s.bindIn(b, rightVal);
+    const auto fj = s.mintOp(OpcodeKind::Jump);
+    s.bindIn(fj, s.refCell(s.failOp()));
+    CellRef valEntry = noCell;
+    s.rawNextMint    = true;
+    s.mintCapture    = &valEntry;
+    resultWrite(s, result, rightVal);
+    if (valEntry == noCell) valEntry = s.opChain.back();
+    s.bindIn(b, s.refCell(valEntry));
+  } else {
+    resultWrite(s, result, rightVal);
+  }
+  if (gateL) {
+    if (rightEntry == noCell) rightEntry = s.opChain.back();
+    s.bindIn(branch, s.refCell(rightEntry));
+  }
+  return result;
 }
 
 // Every produced value cell joins spillCells — the user-call spill set

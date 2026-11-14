@@ -62,10 +62,9 @@ std::optional<BinOp> binOpAt(std::span<const ExprToken> t, std::size_t pos) {
     const auto &n = t[pos + 1];
     if (k == "Scan" && n.kind == "Scan") return BinOp{5, false, true, 2, "??"};
     if (k == "Dot" && n.kind == "Dot") return BinOp{9, false, true, 2, ".."};
-    if (k == "Ampersand" && n.kind == "Ampersand")
-      return BinOp{4, false, false, 2, "&"};
-    if (k == "Alternation" && n.kind == "Alternation")
-      return BinOp{3, false, false, 2, "|"};
+    // `&&`/`||` are not operators in the reference grammar — the lexer
+    // has no combined kinds and `&`/`|` can't start an operand, so the
+    // pairs surface as a parse failure rather than a rebuild.
   }
 
   if (!k.empty() && k[0] == '#') {

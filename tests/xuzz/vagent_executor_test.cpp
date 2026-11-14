@@ -10948,6 +10948,181 @@ TEST(VagentExecutorTest, StagedMaterializeIfExprs) {
   }
 }
 
+TEST(VagentExecutorTest, StagedMaterializeGoalOperators) {
+  // `a | b` — compiler.cpp's alternation arm: Choice binds the right
+  // arm's entry as its backtrack alternative; the left arm runs inline
+  // and Value-writes the shared result, its end-Jump deferring to the
+  // continuation. Bool-typed arms gate on truthiness — a falsy gate
+  // Jump(Fails) back into the alternative. `a & b` — conjunction: no
+  // Choice, gated sides fail outward, the result is the right value.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image =
+      // Left arm fails (none? soft-unwrap) — backtrack into the right.
+      "frag\t0\tdecl.fn\tf\t-\n"
+      "sig\tdef\tf\t0\t( x : Int ) : Int\t0\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tAlternation\t|\n"
+      "tok\tInteger\t42\n"
+      "tok\tCloseBrace\t}\n"
+      // Left literal succeeds — the failing right arm never runs.
+      "frag\t1\tdecl.fn\tg\t-\n"
+      "sig\tdef\tg\t1\t( x : Int ) : Int\t1\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tInteger\t7\n"
+      "tok\tAlternation\t|\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      // Nested alternation — the inner Choice exhausts, the outer's
+      // alternative still answers.
+      "frag\t2\tdecl.fn\th\t-\n"
+      "sig\tdef\th\t2\t( x : Int ) : Int\t2\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tAlternation\t|\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tAlternation\t|\n"
+      "tok\tInteger\t2\n"
+      "tok\tCloseBrace\t}\n"
+      // Bool-typed left gates: falsy fails into the right arm's 5,
+      // truthy yields the Bool itself (result type is `Any`).
+      "frag\t3\tdecl.fn\tk\t-\n"
+      "sig\tdef\tk\t3\t( flag : Bool ) : Any\t3\n"
+      "tok\tOpenBrace\t{\n"
+      "stmt\tlet\tlet\t3\tr\t3\t:= flag | 5\n"
+      "tok\tAssign\t:=\n"
+      "tok\tIdentifier\tflag\n"
+      "tok\tAlternation\t|\n"
+      "tok\tInteger\t5\n"
+      "tok\tNewline\t\n"
+      "tok\tIdentifier\tr\n"
+      "tok\tCloseBrace\t}\n"
+      // Conjunction sequencing — the result is the right side's value.
+      "frag\t4\tdecl.fn\tm\t-\n"
+      "sig\tdef\tm\t4\t( x : Int ) : Int\t4\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tInteger\t2\n"
+      "tok\tAmpersand\t&\n"
+      "tok\tInteger\t3\n"
+      "tok\tCloseBrace\t}\n"
+      // Gated left: falsy fails the whole `&` (no Choice of its own).
+      "frag\t5\tdecl.fn\tn\t-\n"
+      "sig\tdef\tn\t5\t( flag : Bool ) : Int\t5\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\tflag\n"
+      "tok\tAmpersand\t&\n"
+      "tok\tInteger\t7\n"
+      "tok\tCloseBrace\t}\n"
+      // A `&` as `|`'s right arm — the arm-entry capture must survive
+      // the conjunction's own (absent) gate.
+      "frag\t6\tdecl.fn\tp\t-\n"
+      "sig\tdef\tp\t6\t( x : Int ) : Int\t6\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tAlternation\t|\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tInteger\t7\n"
+      "tok\tAmpersand\t&\n"
+      "tok\tInteger\t8\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      // Gated `&` inside `|`'s right arm: truthy yields 9, falsy
+      // exhausts the alternation into a VmFault.
+      "frag\t7\tdecl.fn\tq\t-\n"
+      "sig\tdef\tq\t7\t( flag : Bool ) : Int\t7\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tAlternation\t|\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\tflag\n"
+      "tok\tAmpersand\t&\n"
+      "tok\tInteger\t9\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      // `&&` is not an operator — the pair must not rebuild as `&`.
+      "frag\t8\tdecl.fn\tbad\t-\n"
+      "sig\tdef\tbad\t8\t( x : Int ) : Int\t8\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tInteger\t1\n"
+      "tok\tAmpersand\t&\n"
+      "tok\tAmpersand\t&\n"
+      "tok\tInteger\t2\n"
+      "tok\tCloseBrace\t}\n"
+      "image\t9\n";
+  const auto manifest = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  std::vector<zigzag::CellRef> heads;
+  for (std::size_t i = 0; i < 9; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    if (i == 8) {
+      EXPECT_FALSE(result.ok) << "frag 8 must refuse: && is not an operator";
+      continue;
+    }
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+    heads.push_back(*result.head);
+  }
+  ASSERT_EQ(heads.size(), 8u);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  const auto runInt = [&](std::size_t i, std::int64_t arg, std::int64_t want) {
+    const auto t = meta.runFragment(heads[i], {arg});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.produced);
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*t.result), want) << "frag " << i;
+  };
+  runInt(0, 0, 42); // none? fails → right arm
+  runInt(1, 0, 7);  // left literal wins; failing right never runs
+  runInt(2, 0, 2);  // inner choice exhausts → outer alternative
+  runInt(4, 0, 3);  // `&` yields the right value
+  runInt(5, 1, 7);  // gated `&` truthy → right value
+  runInt(6, 0, 8);  // `&` as `|`'s right arm
+  runInt(7, 1, 9);  // gated `&` truthy inside `|`
+
+  // frag3: Bool-gated alternation — falsy flag takes the right arm's
+  // Int 5; truthy yields the flag's own Bool value (params hold the
+  // arg's CellValue, so pass real bools to see a bool result).
+  {
+    const auto f = meta.runFragment(heads[3], {false});
+    ASSERT_EQ(f.refusal, MetaRunOutcome::Refusal::None) << f.detail;
+    ASSERT_TRUE(f.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*f.result), 5);
+    const auto t = meta.runFragment(heads[3], {true});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_TRUE(std::get<bool>(*t.result));
+  }
+
+  // frag5/frag7 falsy: the `&` gate fails with no choice of its own —
+  // frag5 outright, frag7 after the alternation's alternative also
+  // fails. Both surface as VmFault.
+  for (const auto i : {5, 7}) {
+    const auto f = meta.runFragment(heads[i], {std::int64_t{0}});
+    EXPECT_EQ(f.refusal, MetaRunOutcome::Refusal::VmFault)
+        << "frag " << i << ": " << f.detail;
+  }
+}
+
 TEST(VagentExecutorTest, StagedMaterializeSafeNav) {
   // `base?.field` lowers compiler.cpp's emitOptOp gate: #OPT_IS_SOME
   // feeds a Branch; falsy spins into a none-arm Value, truthy refs the
