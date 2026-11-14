@@ -1466,9 +1466,18 @@ e1…). Verified in `StagedDriverReadsSequenceElements` (literal/tuple/nested/em
 product layouts — `sequenceElements` covers sequences only. The residuals that keep this from being
 the real pipeline: pass modules declare helper `def`s but no entry-point `on`/`def` that accepts a
 stage input, so the eight `StageRequest`s still have nothing concrete to call; `self`/ `agent_cell`
-and name-keyed runtime lookups bind to the *first* loaded module's primary agent, not the def's own;
-and non-primary agents in later modules sit in their own `directory` — `agentCellOf` only addresses
-the first directory's members, so per-module agent instantiation via turns is its own gap.
+and name-keyed runtime lookups bind to the *first* loaded module's primary agent, not the def's own.
+**Agent addressing across module directories (landed):** each `lowerProgram` mints its own
+`directory` on `home +d.dirs`, so a multi-module arena holds one directory per module — but
+`agentCellOf` read `spawnSequence` as a *per-directory* index while the adapter's `memberIndex`
+encodes it as the *flat* index `directoryMembers` produces across all directories. They agreed for
+the single-directory case every program makes and diverged once a second module's directory joined,
+leaving later modules' agents unreachable. `agentCellOf` now flattens every directory's members in
+`directoryMembers`' order, so turn resolution names the same member the adapter's pid does —
+verified by `TurnResolvesAgentAcrossModuleDirectories` (a turn on the second module's agent runs its
+`on` clause). What remains is per-module agent *instantiation* context (`self`/`agent_cell` still
+bind the first module's primary agent) and the `+d.holder` clause-ownership filter same-named events
+need.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
