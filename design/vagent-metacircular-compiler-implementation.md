@@ -1659,10 +1659,16 @@ paid only by import decls). A statement keyword (`let`/`emit`/`return`/… — t
 set, disjoint from decl keywords) emits `"stmt\t<kw>\t<tag>\t<depth>\t<name|->\n"` marking the
 statement *head*; `stmt_tail` peeks the following token line and, only for `let` + `Identifier`,
 consumes it as the bound name — other keywords record `"-"` and the line is reprocessed untouched,
-so a `let` at end of line still surfaces its `Newline` tok. The statement's extent still rides the
-tok stream, with `tok\tNewline` records as the terminators a later pass can segment on. Every other
-token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"` produces
-`decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\ntok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n`,
+so a `let` at end of line still surfaces its `Newline` tok. After the name, `decl_tail` routes
+non-import decls through `sig_scan`: signature token lines (`: Int`, `(x: Int): Int`, `where …`) are
+consumed and joined with spaces into `"sig\t<kw>\t<name>\t<depth>\t<text>\n"`, stopping before
+`OpenBrace`, `CloseBrace`, `Newline`, or EOF — the terminator is *reprocessed* by `parse_stream`,
+not eaten, so body braces and EOL markers stay visible (`sig_finish` emits the record only when the
+joined text is non-empty, so `var y` with no signature emits nothing). Consumption is nearly free
+under the turn budget — sig lines skip `parse_stream`'s ~3 calls/line entirely. The statement's
+extent still rides the tok stream, with `tok\tNewline` records as the terminators a later pass can
+segment on. Every other token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"` produces
+`decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\nsig\tvar\tx\t1\t: Int\ntok\tCloseBrace\t}\n`,
 and the multi-line `"agent A\n{\nlet x\nvar y\n}"` adds `tok\tNewline` markers plus
 `stmt\tlet\tlet\t1\tx`. `stmt` records pass through every downstream stage verbatim — resolve,
 expand, checker, emitter, lowerer and assembler only rewrite their own record kinds. Two more
@@ -1672,7 +1678,17 @@ constraints surfaced:
   member-call sites; a seventh faults the turn (observed as a silent `exec` false after seconds of
   step burn). `lex_from` uses four. `parse_stream` therefore splits its decl path across mutually
   recursive defs — `parse_stream` → `decl_tail` → `parse_stream` — each body under the limit. Deep
-  algorithms must budget call sites per def, not per algorithm.
+  algorithms must budget call sites per def, not per algorithm. The limit is not a clean per-def
+  constant, though: adding a *fifth* dispatch arm to `frag_stream` (decl/stmt/sig/tok/ else) faulted
+  assemble even though the count looked safe — the merged `frag_mark` (stmt|sig behind a let-bound
+  Int flag) restored four sites and passed. Treat the budget as total compiled-fragment cost, and
+  prefer merging record kinds behind one dispatcher over adding arms.
+- **Bool-valued `let` from an `if` expression mistypes.**
+  `let ismark := if f1 == "stmt" then true else f1 == "sig"` failed the frontend with
+  `expected Bool, got Str` — the else branch parses as the bare `f1` and the trailing `== "sig"`
+  never joins it. The working pattern is an Int flag (`if … then 1 else if … then 1 else 0`) tested
+  with `!= 0`, matching the `pure_flag`/`closed_flag` convention; bare Bool conditions are gated
+  regardless (`checker.cpp` requires `== true`/`== false` comparisons).
 - **`==` on `Str` scalars is fine — the earlier failures were call sites, not comparison.** An
   intermediate revision suspected `kind == "Keyword"` compared cell referents rather than text;
   probing showed `==` dereferences correctly (`decl_head` uses it directly). Every earlier fault
@@ -1798,14 +1814,21 @@ lowering (member records, `+d.*` dims, clause minting) remains the honest residu
 `frag\t<ordinal>\t<canonical>\t<name>\t<parent>` record, appending `image\t<frag-count>` at
 end-of-stream — `agent A { + cells"d.step" }` finishes the walk as
 `frag\t0\tdecl.agent\tA\t- … image\t1`, and `agent A { var x: Int }` links the field to its agent:
-`frag\t1\tdecl.field\tx\t0`. `stmt` records get the same treatment — `frag_stmt` appends the
-stack-top ordinal as a sixth field, and a `frag_body` lookahead appends the statement's *lowered*
-expression text as a seventh when non-empty: `let x := -1 + 2 cells"d.step"` inside `agent A`
-assembles as `stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step`. The scan is read-only — extent lines
-still emit as their usual records afterward — joins tok field-3 / op field-4 surface texts
-space-separated, and stops at a `Newline` record, any non-tok/op record, or a `CloseBrace` at
-expression-brace-depth 0 (the decl body's own close; `Seen{v:1}` literals push depth first so their
-`}` continues the scan). `stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through.
+`frag\t1\tdecl.field\tx\t0`. Marked records share one dispatcher — `frag_mark` handles both `stmt`
+and `sig` lines because a fifth `frag_stream` dispatch arm faulted the turn (see constraints). For
+`stmt` it appends the stack-top ordinal as a sixth field, and a `frag_body` lookahead appends the
+statement's *lowered* expression text as a seventh when non-empty: `let x := -1 + 2 cells"d.step"`
+inside `agent A` assembles as `stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step`. For `sig` it appends the
+owning decl's frag ordinal as a sixth field — exactly `pending` while the decl awaits its body brace
+(`agent A { var x: Int }` assembles the signature as `sig\tvar\tx\t1\t: Int\t1`) — and *preserves*
+`pending` rather than consuming it, since the signature sits between the decl record and its `{` and
+the brace must still find the marker. The stmt scan is read-only — extent lines still emit as their
+usual records afterward — joins tok field-3 / op field-4 surface texts space-separated, and stops at
+a `Newline` record, any non-tok/op record, or a `CloseBrace` at expression-brace-depth 0 (the decl
+body's own close; `Seen{v:1}` literals push depth first so their `}` continues the scan).
+`stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through; `sig` is the exception — `frag_mark`
+rewrites it with the owner ordinal while resolve/expand/checker/emitter/lowerer pass it through
+verbatim like every non-owned kind.
 
 Parentage is reconstructed from **brace tracking, not the depth field**. `frag_decl` emits the frag
 record with parent = the top of a comma-separated stack of open decl ordinals (`"-"` when empty) and
@@ -1817,8 +1840,9 @@ untouched because a decl's body brace legitimately sits on the next line (`agent
 the marker there would open the brace unmarked. A `tok\tCloseBrace` pops the stack only when the
 closing brace's `bflags` slot is `'1'`, so record literals like `Seen{v:1}` open `'0'` slots and
 can't corrupt decl parentage. `bd`/`bflags`/`pending`/`stack` all thread as parameters since pure
-defs can't mutate agent vars; `frag_stream`/`frag_decl`/`frag_tok`/`frag_pop`/ `csv_nth`/`csv_tail`
-split the dispatch under the call-site budget, with field slicing inlined per the usual discipline.
+defs can't mutate agent vars;
+`frag_stream`/`frag_decl`/`frag_mark`/`frag_body`/`frag_tok`/`frag_pop`/ `csv_nth`/`csv_tail` split
+the dispatch under the call-site budget, with field slicing inlined per the usual discipline.
 
 Two runtime constraints this surfaced, both now load-bearing:
 

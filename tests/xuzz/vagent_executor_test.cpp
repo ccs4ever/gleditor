@@ -8658,9 +8658,10 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
 
   // A third compile walks the same eight stages with a nested `var`
   // declaration — `var` is a decl keyword, so the parser emits a
-  // second decl record inside the agent body, resolve keys a second
-  // sym, the lowerer canonicalizes it to decl.field, and the assembler
-  // numbers two frags under image\t2.
+  // second decl record inside the agent body (plus a sig record for
+  // its `: Int` tail), resolve keys a second sym, the lowerer
+  // canonicalizes it to decl.field, and the assembler numbers two
+  // frags under image\t2.
   const auto term3  = arena.makeCell("CompileRequested");
   const auto field3 = arena.makeCell("agent A { var x: Int }");
   zigzag::expectWritten(arena.link(field3, h.ctx.core.dims().name,
@@ -8681,22 +8682,26 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
         << "third-walk host turn " << i;
   }
+  // `var x: Int`'s type tail is signature material: sig_scan consumes
+  // the Colon/Identifier toks into a sig record instead of leaving
+  // them as body tokens.
   EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
             "decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\n"
-            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
+            "sig\tvar\tx\t1\t: Int\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
             "sym\tA\tagent\t0\ntok\tOpenBrace\t{\nsym\tx\tvar\t1\n"
-            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
+            "sig\tvar\tx\t1\t: Int\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
             "decl\tdecl.agent\tA\t0\ntok\tOpenBrace\t{\n"
-            "decl\tdecl.field\tx\t1\ntok\tColon\t:\ntok\tIdentifier\tInt\n"
+            "decl\tdecl.field\tx\t1\nsig\tvar\tx\t1\t: Int\n"
             "tok\tCloseBrace\t}\n");
   // `var x` sits at brace depth 1 inside agent A's body — the
-  // assembler's parentage reconstruction links frag 1 to frag 0.
+  // assembler's parentage reconstruction links frag 1 to frag 0, and
+  // the sig record's owner is frag 1 itself (pending at sig time).
   EXPECT_EQ(
       readStr(passAgents[7], "assemble_product_text"),
       "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
-      "frag\t1\tdecl.field\tx\t0\ntok\tColon\t:\ntok\tIdentifier\tInt\n"
+      "frag\t1\tdecl.field\tx\t0\nsig\tvar\tx\t1\t: Int\t1\n"
       "tok\tCloseBrace\t}\nimage\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
