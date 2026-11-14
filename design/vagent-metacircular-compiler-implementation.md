@@ -1420,11 +1420,14 @@ member cell appended to the program's shared `directory` rank (`image.agents`, d
 let-bound results under the owning agent's cell (`bindings` clears per walk like
 `methods`/`fields`). **Lowering is the gate, not execution fidelity:** the residuals that keep
 `coordinator` from *running* its contract are the documented ones — worker→coordinator report
-channels (`tell`/`emit` payload marshal is literal-only), per-instance clause ownership (`+d.holder`
-is minted but `dispatchEvent`/`clausesOf` don't filter on it yet, so same-named-event clauses
-cross-run), primacy = declaration order (the worker, declared first, is `self`), and `spawn` still
-drops constructor args. The test asserts the failure set stays empty so a regression names the
-module that broke.
+channels (`tell`/`emit` payload marshal is literal-only), per-instance clause ownership on the
+**goal** side (`selectClause`/`adoptGoal` still collect every clause on a shared goal symbol without
+an owner filter — the event side is fixed: `mintClause` stamps each clause's `+d.holder`,
+`dispatchEvent` gathers all same-named symbols via `eventSymbolsNamed` and runs only the receiver's
+agent *type*'s clauses through `agentTypeCellOf`, and `stampClauseOwner` covers learn/graft/replay),
+primacy = declaration order (the worker, declared first, is `self`), and `spawn` still drops
+constructor args. The test asserts the failure set stays empty so a regression names the module that
+broke.
 
 **Host-side Pattern A driver (landed):** `staged_driver.{hpp,cpp}` is the C++ orchestration seam the
 in-.vagent `StagedCompiler` contract (`stdlib/compiler.vagent`) names but cannot yet reach — sibling
@@ -1484,9 +1487,10 @@ the single-directory case every program makes and diverged once a second module'
 leaving later modules' agents unreachable. `agentCellOf` now flattens every directory's members in
 `directoryMembers`' order, so turn resolution names the same member the adapter's pid does —
 verified by `TurnResolvesAgentAcrossModuleDirectories` (a turn on the second module's agent runs its
-`on` clause). What remains is per-module agent *instantiation* context (`self`/`agent_cell` still
-bind the first module's primary agent) and the `+d.holder` clause-ownership filter same-named events
-need.
+`on` clause). Same-named-event dispatch is now owner-filtered too — `+d.holder` per clause plus
+`eventSymbolsNamed`/`agentTypeCellOf` — so what remains is per-module agent *instantiation* context
+(`self`/`agent_cell`/`binds.ownModule` still bind the first module's primary agent) and the
+goal-side `selectClause`/`adoptGoal` owner filter.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
@@ -1506,6 +1510,17 @@ synthetic turn. The genuine stage entries are `on StageRequest` clauses (compile
 orchestrator already emits all eight); the pass modules must grow them plus the actor dispatch that
 routes each `StageRequest` to its named agent and `StageCompleted{product: Opt<Cell>}` back — the
 in-language pipeline, distinct from the host-side `StagedDriver` stand-in.
+
+**Goal-side clause ownership (the remaining `+d.holder` consumer):** `MetaRuntime::selectClause`
+(`meta.cpp`) collects a goal symbol's `clausesOf(host)` into weight-sorted
+`Candidate{clause, owner, weight}` — `owner` there is the *behavior instance* for `$owner` binding,
+not clause-agent ownership, the same collision `dispatchEvent` had. The event-side recipe ports
+directly: read each clause's `+d.holder` (falling back to the host symbol's first-writer mark, then
+legacy broadcast) and skip candidates whose owner matches neither `binds_.agentCell` nor its agent
+*type*. The wrinkle is `agentTypeCellOf` is a file-local `executor.cpp` helper over `ExecutorDims` —
+`MetaRuntime` needs the same directory/`+d.name` walk (hoist it to a shared header or replicate it),
+and `adoptGoal` must route the filter through its initial `selectClause` call. Learned/grafted plan
+clauses already carry the stamp (`stampClauseOwner`), so the filter covers them for free.
 
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
