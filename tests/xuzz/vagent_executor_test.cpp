@@ -8852,6 +8852,56 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "frag\t2\tdecl.field\tx\t1\ntok\tCloseBrace\t}\n"
             "tok\tCloseBrace\t}\nimage\t3\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // A seventh compile exercises import paths: `import std:meta`
+  // lexes as Identifier/Colon/Identifier, and decl_tail's single-token
+  // name read would truncate it to "std" — import_scan instead joins
+  // the token texts through the Newline into "std:meta". The import
+  // stays a `sym` record downstream (program structure, not a decl
+  // the lowerer adjudicates) while `agent A` still becomes frag 0.
+  const auto term7  = arena.makeCell("CompileRequested");
+  const auto field7 = arena.makeCell("import std:meta\nagent A{}");
+  zigzag::expectWritten(arena.link(field7, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term7, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field7));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term7});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "seventh-walk pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
+        << "seventh-walk host turn " << i;
+  }
+  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
+            "decl\timport\tstd:meta\t0\ntok\tNewline\t\n"
+            "decl\tagent\tA\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
+            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
+            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[5], "emit_product_text"),
+            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
+  // import maps to no canonical kind, so its sym passes the lowerer
+  // untouched; only `agent A` becomes a decl record and frag.
+  EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
+            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "decl\tdecl.agent\tA\t0\ntok\tOpenBrace\t{\n"
+            "tok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
+            "tok\tCloseBrace\t}\nimage\t1\n");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
 TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {

@@ -283,16 +283,49 @@ agent AstParser {
     }
   }
 
+  // `import` names are paths, not single identifiers — `import
+  // std:meta` lexes as three tokens whose texts join into "std:meta".
+  // import_scan consumes lines until the Newline record (reprocessed,
+  // not eaten, so the EOL marker still surfaces) or EOF, threading the
+  // joined name; ~2 member calls per consumed line, and only import
+  // decls pay it.
+  def import_scan(src: Str, pos: Int, len: Int, acc: Str, kw: Str,
+                  depth: Int, nameacc: Str): Str {
+    let nm := if str_len(nameacc) > 0 then nameacc else "?"
+    if pos >= len then {
+      parse_stream(src, pos, len,
+                   acc ++ "decl\t" ++ kw ++ "\t" ++ nm ++ "\t" ++
+                       int_to_str(depth) ++ "\n",
+                   depth)
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let kind := line ? (tab(upto("\t")) | "")
+      let next := line_next(pos, str_len(line), len)
+      if kind == "Newline" then {
+        parse_stream(src, pos, len,
+                     acc ++ "decl\t" ++ kw ++ "\t" ++ nm ++ "\t" ++
+                         int_to_str(depth) ++ "\n",
+                     depth)
+      } else {
+        let text := str_slice(line, str_len(kind) + 1, str_len(line))
+        import_scan(src, next, len, acc, kw, depth, nameacc ++ text)
+      }
+    }
+  }
+
   // After a decl keyword: read the name token, emit the decl record,
   // and continue *into* the body rather than skipping it — `on`, `def`
   // and `var` inside an agent block are decl keywords themselves, so
   // the flat stream captures every decl at any depth, with brace tok
   // lines preserving the nesting signal for later stages. The name is
   // taken verbatim — a non-Identifier here still emits a decl record
-  // rather than faulting the stream. The fourth field is the brace
-  // depth at the decl keyword — the assembler reconstructs parentage
-  // from it, so decl records carry their nesting explicitly instead of
-  // making every consumer re-derive it from tok lines.
+  // rather than faulting the stream. `import` is the exception: its
+  // name is a path spanning several tokens, so it routes to
+  // import_scan. The fourth field is the brace depth at the decl
+  // keyword — the assembler reconstructs parentage from it, so decl
+  // records carry their nesting explicitly instead of making every
+  // consumer re-derive it from tok lines.
   def decl_tail(src: Str, pos: Int, len: Int, acc: Str, kw: Str,
                 depth: Int): Str {
     if pos >= len then {
@@ -301,15 +334,19 @@ agent AstParser {
                        int_to_str(depth) ++ "\n",
                    depth)
     } else {
-      let nrest := str_slice(src, pos, len)
-      let nline := nrest ? (tab(upto("\n")) | "")
-      let nkind := nline ? (tab(upto("\t")) | "")
-      let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
-      let nnext := line_next(pos, str_len(nline), len)
-      parse_stream(src, nnext, len,
-                   acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++
-                       int_to_str(depth) ++ "\n",
-                   depth)
+      if kw == "import" then {
+        import_scan(src, pos, len, acc, kw, depth, "")
+      } else {
+        let nrest := str_slice(src, pos, len)
+        let nline := nrest ? (tab(upto("\n")) | "")
+        let nkind := nline ? (tab(upto("\t")) | "")
+        let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
+        let nnext := line_next(pos, str_len(nline), len)
+        parse_stream(src, nnext, len,
+                     acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++
+                         int_to_str(depth) ++ "\n",
+                     depth)
+      }
     }
   }
 
