@@ -9939,6 +9939,56 @@ TEST(VagentExecutorTest, StagedMaterializeCellBuiltins) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StagedMaterializeScanBuiltins) {
+  // Scan builtins bind arg + a ref-box naming the fragment's unchained
+  // Fail op: match→ScanMatch, pos()→1-in ScanPos, tab→ScanTab (impure,
+  // so the spec's pure flag must read 0). Result m + p → #ADD.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\tm\t0\t:= match(\"abc\")\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tmatch\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tString\t\"abc\"\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t1\tp\t0\t:= pos()\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tpos\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t1\tt\t0\t:= tab(\"xy\")\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\ttab\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tString\t\"xy\"\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tm\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tIdentifier\tp\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StagedMaterializeRefusesCallForms) {
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;

@@ -64,6 +64,15 @@ struct EmitterState {
   // epilogue's own Value op doesn't flag every fragment impure.
   bool emitBody{true};
   bool impure{false};
+  // The fragment's Fail op — scan builtins bind a ref-box naming it as
+  // their failure target. Minted unchained: it is a jump target, not a
+  // sequential op (compiler.cpp's cells_->fail).
+  CellRef failOp_{noCell};
+
+  CellRef failOp() {
+    if (failOp_ == noCell) failOp_ = track(vm.mintOpcode(OpcodeKind::Fail));
+    return failOp_;
+  }
 
   CellRef track(CellRef c) {
     bodyCells.push_back(c);
@@ -369,6 +378,45 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     const auto head = name == "boot_writer" ? boot->writer : boot->linker;
     return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
   }
+  // Scan builtins — arg + fail-ref → scan op, the emitBuiltinCall scan
+  // arms. tab/move write the cursor (impure via kImpure); the query
+  // scans only read the rank.
+  static constexpr std::pair<std::string_view, OpcodeKind> kScanOps[] = {
+      {"tab", OpcodeKind::ScanTab},     {"move", OpcodeKind::ScanMove},
+      {"match", OpcodeKind::ScanMatch}, {"many", OpcodeKind::ScanMany},
+      {"upto", OpcodeKind::ScanUpto},   {"any", OpcodeKind::ScanAny},
+      {"find", OpcodeKind::ScanFind},
+  };
+  for (const auto &[n, k] : kScanOps) {
+    if (name == n) {
+      if (!need(1)) return noCell;
+      const auto out = s.track(s.arena.makeCell());
+      const auto op  = s.mintOp(k);
+      s.bindIn(op, args[0]);
+      s.bindIn(op, s.track(s.arena.makeScalarCell(
+                       static_cast<std::int64_t>(s.failOp()))));
+      s.bindOut(op, out);
+      return out;
+    }
+  }
+  // `pos()` binds only the fail ref; `pos(n)` adds the target.
+  // `subject()` binds only the fail ref.
+  if (name == "pos" || name == "subject") {
+    const std::size_t maxArity = name == "pos" ? 1 : 0;
+    if (arity > maxArity) {
+      err = std::format("'{}' takes {} argument{}", name, maxArity,
+                        maxArity == 1 ? "" : "s");
+      return noCell;
+    }
+    const auto out = s.track(s.arena.makeCell());
+    const auto op =
+        s.mintOp(name == "pos" ? OpcodeKind::ScanPos : OpcodeKind::ScanSubject);
+    if (!args.empty()) s.bindIn(op, args[0]);
+    s.bindIn(op, s.track(s.arena.makeScalarCell(
+                     static_cast<std::int64_t>(s.failOp()))));
+    s.bindOut(op, out);
+    return out;
+  }
   err = std::format("call to '{}' unsupported", name);
   return noCell;
 }
@@ -384,12 +432,18 @@ std::string typeHead(std::string_view type) {
 // numeric-generic ones (min/max/clamp/abs/head_of) stay "" since their
 // result follows the operand, which the type env doesn't track yet.
 std::string callResultType(std::string_view name) {
-  if (name == "str_len" || name == "str_to_int" || name == "byte_at")
+  if (name == "str_len" || name == "str_to_int" || name == "byte_at" ||
+      name == "match" || name == "many" || name == "upto" || name == "any" ||
+      name == "find" || name == "pos")
     return "Int";
   if (name == "int_to_str" || name == "to_lower" || name == "to_upper" ||
-      name == "trim" || name == "str_slice")
+      name == "trim" || name == "str_slice" || name == "tab" ||
+      name == "move" || name == "subject")
     return "Str";
   if (name == "bool_not") return "Bool";
+  if (name == "head_of" || name == "make_cell" || name == "program" ||
+      name == "agent_cell")
+    return "Cell";
   return "";
 }
 

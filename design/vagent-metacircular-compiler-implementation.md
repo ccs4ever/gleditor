@@ -2022,8 +2022,12 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   `boot_writer()`/`boot_linker()` resolve through `ensureBootstrapPair`. That exposed a latent spec
   bug: the epilogue hardcoded `pure=1`, but `make_cell`'s `New`/`Value` are in meta.cpp's `kImpure`
   set — `EmitterState` now flags body-phase impure op kinds (`emitBody` drops before the epilogue so
-  its own `Value` doesn't false-positive) and writes the real flag. The tests prove
-  `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses
+  its own `Value` doesn't false-positive) and writes the real flag. An eighth slice added the scan
+  builtins — `tab`/`move`/`match`/`many`/`upto`/`any`/`find` bind arg + a ref-box naming the
+  fragment's unchained `Fail` op (`EmitterState::failOp`, minted lazily outside `opChain` since it
+  is a jump target, not a sequential op), `pos()`/`pos(n)`/`subject()` take the fail ref alone or
+  with a target; `callResultType` learned their result types (queries→Int, cursors→Str). The tests
+  prove `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses
   cleanly. `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all
   eight `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
   `materializeFragment` registers a head — in ~1.7s. Two constraints the live run surfaced: literal
