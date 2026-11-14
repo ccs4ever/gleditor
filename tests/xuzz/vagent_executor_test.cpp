@@ -23,6 +23,7 @@
 #include "../../apps/common/xanadu/vagent/parser.hpp"
 #include "../../apps/common/xanadu/vagent/r1_ast.hpp"
 #include "../../apps/common/xanadu/vagent/records.hpp"
+#include "../../apps/common/xanadu/vagent/signature.hpp"
 #include "../../apps/common/xanadu/vagent/staged_driver.hpp"
 
 namespace {
@@ -9210,6 +9211,72 @@ TEST(VagentExecutorTest, StagedManifestRecordLiteralKeepsStack) {
     EXPECT_EQ(manifest->lines[i].owner, 0u) << "line " << i;
   EXPECT_EQ(manifest->lines.back().kind, ManifestKind::Other);
   EXPECT_EQ(manifest->lines.back().owner, std::nullopt);
+}
+
+TEST(VagentExecutorTest, StagedSignatureParsesShapes) {
+  // parseSignatureText reads the sig record's space-joined text into
+  // the three shapes the assembler produces: def parameter lists,
+  // var type annotations, and implements/uses name lists.
+  {
+    const auto sig = parseSignatureText("( x : Int ) : Int");
+    EXPECT_EQ(sig.shape, SigShape::Params);
+    ASSERT_EQ(sig.params.size(), 1u);
+    EXPECT_EQ(sig.params[0].name, "x");
+    EXPECT_EQ(sig.params[0].type, "Int");
+    EXPECT_EQ(sig.type, "Int");
+  }
+  {
+    // Commas inside generic brackets don't split params; the type
+    // keeps its space-joined spelling.
+    const auto sig =
+        parseSignatureText("( a : Int , b : Opt < Cell > ) : Bool");
+    EXPECT_EQ(sig.shape, SigShape::Params);
+    ASSERT_EQ(sig.params.size(), 2u);
+    EXPECT_EQ(sig.params[1].name, "b");
+    EXPECT_EQ(sig.params[1].type, "Opt < Cell >");
+    EXPECT_EQ(sig.type, "Bool");
+  }
+  {
+    const auto sig = parseSignatureText("( m : Map < K , V > )");
+    EXPECT_EQ(sig.shape, SigShape::Params);
+    ASSERT_EQ(sig.params.size(), 1u);
+    EXPECT_EQ(sig.params[0].type, "Map < K , V >");
+    EXPECT_EQ(sig.type, "");
+  }
+  {
+    const auto sig = parseSignatureText(": Int");
+    EXPECT_EQ(sig.shape, SigShape::Type);
+    EXPECT_EQ(sig.type, "Int");
+    EXPECT_TRUE(sig.params.empty());
+  }
+  {
+    const auto sig = parseSignatureText("implements I , J");
+    EXPECT_EQ(sig.shape, SigShape::Names);
+    EXPECT_EQ(sig.keyword, "implements");
+    ASSERT_EQ(sig.names.size(), 2u);
+    EXPECT_EQ(sig.names[0], "I");
+    EXPECT_EQ(sig.names[1], "J");
+  }
+  {
+    // ` : ` inside a name group collapses back to `:` — the assembler's
+    // space-join turns std:meta into `std : meta`.
+    const auto sig = parseSignatureText("uses std : meta , Foo");
+    EXPECT_EQ(sig.shape, SigShape::Names);
+    EXPECT_EQ(sig.keyword, "uses");
+    ASSERT_EQ(sig.names.size(), 2u);
+    EXPECT_EQ(sig.names[0], "std:meta");
+    EXPECT_EQ(sig.names[1], "Foo");
+  }
+  {
+    // Handler tails, unbalanced parens, and malformed params all stay
+    // Other with the raw text preserved.
+    for (const char *text :
+         {"as a where p", "( x : Int", "( x )", "", "( x : Int ) where p"}) {
+      const auto sig = parseSignatureText(text);
+      EXPECT_EQ(sig.shape, SigShape::Other) << text;
+      EXPECT_EQ(sig.text, text);
+    }
+  }
 }
 
 TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {

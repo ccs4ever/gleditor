@@ -1919,7 +1919,17 @@ tolerated the way `frag_stream` tolerates them. The walk test feeds the reader t
 product of the tenth compile (`behavior T{}\nagent A{behavior U}`) and two literal manifests — one
 nested agent/field/fn with signatures and a stmt extent, one record-literal brace case — so reader
 and assembler provably agree on live output. This is the IR `build_fragment`/`validate`/`register`
-consume next; the manifest is no longer write-only text.
+consume next; the manifest is no longer write-only text. A companion header-only reader,
+`vagent/signature.hpp`, parses a `sig` record's space-joined text into its structural shape —
+`SigShape::Params` for `( x : Int , y : Opt < Cell > ) : Bool` def signatures (params plus optional
+return type; commas inside `<>` generics don't split), `SigShape::Type` for `: Int` var annotations,
+`SigShape::Names` for `implements`/`uses` lists (`:` collapses back to `:` so `std : meta` reads
+`std:meta`), and `SigShape::Other` for handler tails and anything unrecognized — the parse is total,
+malformed input lands in Other with raw text preserved. Type payloads keep the assembler's
+space-joined spelling. The broader pattern this establishes: once the manifest is the contract,
+remaining fidelity — signatures today, record/event fields and expression precedence next — is
+C++-side interpretation with no turn budget, while the `.vagent` stages keep the raw material
+faithful.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
