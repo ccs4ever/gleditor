@@ -81,6 +81,12 @@ agent ExprEmitter {
         "<=" => "Lte"
         ">" => "Gt"
         ">=" => "Gte"
+        "&" => "And"
+        "&&" => "And"
+        "and" => "And"
+        "|" => "Or"
+        "||" => "Or"
+        "or" => "Or"
         _ => "Add"
       }
       xo := make_cell(opcname)
@@ -198,6 +204,8 @@ agent ExprEmitter {
       "Lte" => "Bool"
       "Gt" => "Bool"
       "Gte" => "Bool"
+      "And" => "Bool"
+      "Or" => "Bool"
       _ => "Int"
     }
     let btb := make_cell(rt)

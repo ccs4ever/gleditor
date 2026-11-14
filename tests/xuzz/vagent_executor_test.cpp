@@ -3016,9 +3016,11 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
 TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   // The emit_expr recursion proven inline in StdMetaEmitExprRecursiveBinary,
   // now a real stdlib module: stdlib/expr_emitter.vagent's ExprEmitter agent
-  // is loaded from disk, fed a parseSourceToR1 AST for "(x+10)*(y-2)" with
-  // resolver-style ident bindings, and its EmitExpr event must yield the
-  // same 90 the inline probe produced.
+  // is loaded from disk, fed a parseSourceToR1 AST, and its EmitExpr event
+  // must lower it to a runnable fragment. The expression
+  // "((x + 10) * (y - 2)) > 80 and x < y" exercises every covered node kind
+  // at once — word-`and` → And, comparisons → Gt/Lt, arithmetic →
+  // Add/Sub/Mul, and four resolver-bound idents — yielding (90>80)&&(5<8).
   ExecutorHarness h;
   VagentExecutor exec;
 
@@ -3029,7 +3031,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   const auto image = h.lower(buffer.str());
   ASSERT_TRUE(image);
 
-  auto r1Root = parseSourceToR1(h.ctx.arena, h.ctx.core, "(x+10)*(y-2)");
+  auto r1Root =
+      parseSourceToR1(h.ctx.arena, h.ctx.core,
+                      "((x + 10) * (y - 2)) > 80 and x < y");
   ASSERT_TRUE(r1Root.has_value()) << r1Root.error();
   {
     const auto &dims                        = h.ctx.core.dims();
@@ -3103,11 +3107,13 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   const auto dbgV    = readVar("dbg");
   const auto *dbgStr = std::get_if<std::string>(&dbgV);
   ASSERT_NE(dbgStr, nullptr);
-  EXPECT_EQ(*dbgStr, "binary;binary;ident;lit.int;binary;ident;lit.int;");
+  EXPECT_EQ(*dbgStr,
+            "binary;binary;binary;binary;ident;lit.int;binary;ident;lit.int;"
+            "lit.int;binary;ident;ident;");
   const auto opV    = readVar("optrace");
   const auto *opStr = std::get_if<std::string>(&opV);
   ASSERT_NE(opStr, nullptr);
-  EXPECT_EQ(*opStr, "Add;Sub;Mul;");
+  EXPECT_EQ(*opStr, "Add;Sub;Mul;Gt;Lt;And;");
 
   const CellRef head = readOptCellVar("xhead");
   ASSERT_NE(head, noCell);
@@ -3119,9 +3125,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   const auto out = meta.runFragment(head, {});
   EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None) << out.detail;
   ASSERT_TRUE(out.result.has_value());
-  const auto *i = std::get_if<std::int64_t>(&*out.result);
-  ASSERT_NE(i, nullptr) << "expected int result";
-  EXPECT_EQ(*i, 90);
+  const auto *b = std::get_if<bool>(&*out.result);
+  ASSERT_NE(b, nullptr) << "expected bool result";
+  EXPECT_EQ(*b, true);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
