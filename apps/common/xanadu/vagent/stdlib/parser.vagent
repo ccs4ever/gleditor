@@ -270,16 +270,6 @@ agent AstParser {
     if np > len then len else np
   }
 
-  // Token-kind classifiers. `==` on Str scalars compares cell
-  // referents, not text — match is the only honest Str comparison in
-  // a scalar fragment (the same reason lexer.vagent matches kinds).
-  def is_keyword_kind(kind: Str): Bool {
-    match kind with {
-      "Keyword" => true
-      _ => false
-    }
-  }
-
   // A fragment body affords only ~6 member-call sites — lex_from uses
   // 4 and a seventh faults the turn — so the decl path is split into
   // mutually recursive defs rather than inlined into parse_stream.
@@ -287,7 +277,7 @@ agent AstParser {
   // decl_head fuses the two-part decl test into one call: the decl
   // keyword text when kind is Keyword and text names a decl, else "".
   def decl_head(kind: Str, text: Str): Str {
-    if is_keyword_kind(kind) then {
+    if kind == "Keyword" then {
       if is_decl_keyword(text) then {
         text
       } else {

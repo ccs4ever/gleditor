@@ -1589,8 +1589,8 @@ turn-per-stage state machine; `request_count` still lands at 8. Every pass agent
 `StagedDriver` remains the orchestration seam only until those bodies land and replace the echo
 products with real stage output.
 
-**First real stage body — the lexer (landed, with one residual):** `Lexer.run_stage` now runs the
-real algorithm — `lex_all` takes the `Opt<Cell>`-unwrapped input cell, `zz.text_of` reads the
+**First real stage body — the lexer (landed; both residuals closed):** `Lexer.run_stage` now runs
+the real algorithm — `lex_all` takes the `Opt<Cell>`-unwrapped input cell, `zz.text_of` reads the
 source, `lex_from` recurses the host `lexAll` shape (`skip_whitespace_and_comments` →
 `next_token_kind`/`next_token_text` → advance by `str_len`) accumulating `"kind\ttext\n"` lines, and
 `zz.make_cell` wraps the stream as the `StageCompleted` product; `lex_product_text` keeps the
@@ -1625,6 +1625,12 @@ opcode **backtracks** (Prolog-style failure, not a fault), killing the whole `el
 which no two-char literal can equal anyway. Worth remembering for the parser: any
 `str_slice(s, a, b)` with `b` possibly past `str_len(s)` backtracks silently.
 
+**String literal residual (closed):** `next_token_text` initially returned only the opening `"` for
+a string, so `"d.step"` shattered into a `String` token plus identifier/punctuation tokens for its
+contents. `string_literal_text` now scans from after the opening quote to the next `"` via
+`upto("\"")` and returns the full quoted source text; an unterminated string runs to end-of-input.
+Escaped quotes (`\"`) remain a documented residual — the scan stops at the first quote regardless.
+
 **Second real stage body — the parser (landed, decl-level, flat):** `AstParser.run_stage` consumes
 the lexer's `"kind\ttext\n"` product and emits a flat decl/token serialization. `token_line`/
 `token_kind`/`token_text`/`line_next` slice one stream line at the tab and advance past the newline
@@ -1641,10 +1647,11 @@ emits `"tok\t<kind>\t<text>\n"`. `"agent A {}"` produces
   step burn). `lex_from` uses four. `parse_stream` therefore splits its decl path across mutually
   recursive defs — `parse_stream` → `decl_tail` → `parse_stream` — each body under the limit. Deep
   algorithms must budget call sites per def, not per algorithm.
-- **`==` on `Str` scalars compares referents, not text.** Str scalars are int64 referents in slots,
-  so `kind == "Keyword"` inside a scalar fragment never matches the way `match` does — token-kind
-  checks go through `match`-based classifiers (`is_keyword_kind`, …), the same reason `lexer.vagent`
-  matches kinds rather than comparing them.
+- **`==` on `Str` scalars is fine — the earlier failures were call sites, not comparison.** An
+  intermediate revision suspected `kind == "Keyword"` compared cell referents rather than text;
+  probing showed `==` dereferences correctly (`decl_head` uses it directly). Every earlier fault
+  traced to the call-site budget above — worth recording because the two symptoms (silent `exec`
+  false, wrong products) looked like a comparison bug for several iterations.
 
 **Third real stage body — resolve (landed, symbol-table v1):** `ScopeResolver.run_stage` consumes
 the parser's uniform `"f1\tf2\tf3\n"` lines (`line_f1`/`line_f2`/`line_f3` split at the tabs) and
@@ -1655,6 +1662,27 @@ pass through verbatim — `"agent A {}"` yields
 fragments can't write, so this pass is deliberately the pure stream transform; duplicate detection
 and scope-depth annotation are the documented next increments (depth wants an Int→Str rendering the
 language doesn't yet have — brace `tok` lines carry the signal for now).
+
+**Fourth real stage body — expand (landed, cells-path desugar v1):** `AstExpander.run_stage`
+consumes the resolver's uniform `"f1\tf2\tf3\n"` lines and collapses the one desugar the flat stream
+can express today: `cells"path"` lexes as adjacent `tok\tIdentifier\tcells` + `tok\tString\t"path"`
+lines (the .vagent lexer doesn't merge prefixed strings), and the pair becomes one
+`tok\tCellsPath\t<desugared>\n` line via the module's existing `parse_path_head`/`desugar_path`
+helpers — `agent A { cells"d.step" }` yields
+`sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCellsPath\td.step\ntok\tCloseBrace\t}\n`. Every other record
+passes through verbatim. `expand_stream`/`expand_cells`/`cells_pair` split the recursion the same
+way `parse_stream` does (call-site budget), reusing the `token_line`/`line_next`/`line_f1..f3` shape
+— now duplicated in parser.vagent and expand.vagent, a shared `stream.vagent` serialization module
+is the obvious consolidation once a third consumer appears. Two more frontend constraints surfaced:
+
+- **`and`/`or` word operators mis-type in compound conditions.** `(f1 == "tok") and (f2 == "x")`
+  fails frontend checking (`'and'/'or' require Bool operands`, `expected Bool, got Str`) even with
+  each comparison parenthesized — the working shape is nested `if`s, exactly like
+  `is_decl_keyword`'s match arms.
+- **A bare `==` comparison can't be an if-branch tail value.** `if c then { f(x) == "s" }` reports
+  `expected Str, got Bool` / `expected Bool, got Str` — the comparison appears to re-parse inside
+  the call's argument list in tail position (conditions are fine: `if f(x) == "s" then` checks
+  correctly). Wrap it as `if f(x) == "s" then true else false` or hoist into a `let`.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member

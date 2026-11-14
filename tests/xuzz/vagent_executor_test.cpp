@@ -8466,7 +8466,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // StageRequest, then each pass agent's StageCompleted drives the
   // orchestrator's next request, one turn per hop.
   const auto term  = arena.makeCell("CompileRequested");
-  const auto field = arena.makeCell("agent A {}");
+  const auto field = arena.makeCell("agent A { cells\"d.step\" }");
   zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
                                    DimVector::POS, arena.makeCell("text")));
   zigzag::expectWritten(
@@ -8508,20 +8508,28 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     return val ? std::string{h.ctx.arena.textOf(*val)} : std::string{"<none>"};
   };
   // The lex stage produced the real serialized token stream for
-  // "agent A {}" — proof the Opt<Cell> product crossed all eight
-  // hops with its payload intact and the in-language lexer ran,
-  // punctuation tokens included.
+  // `agent A { cells"d.step" }` — decl keyword, identifier, braces,
+  // a `cells` identifier and a string literal — proof the Opt<Cell>
+  // product crossed all eight hops with its payload intact.
   EXPECT_EQ(readStr(passAgents[0], "lex_product_text"),
-            "Keyword\tagent\nIdentifier\tA\nOpenBrace\t{\nCloseBrace\t}\n");
-  // The parse stage consumed the lexer's token stream and emitted the
-  // decl record plus the brace tok lines — the flat product preserves
-  // every token and the nesting signal for downstream stages.
+            "Keyword\tagent\nIdentifier\tA\nOpenBrace\t{\n"
+            "Identifier\tcells\nString\t\"d.step\"\nCloseBrace\t}\n");
+  // The parse stage emitted the decl record plus tok lines for every
+  // other token — the flat product preserves all tokens and the brace
+  // nesting signal for downstream stages.
   EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
-            "decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
+            "decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tIdentifier\tcells\n"
+            "tok\tString\t\"d.step\"\ntok\tCloseBrace\t}\n");
   // The resolve stage turned the decl record into a name-keyed symbol
-  // line and passed the brace tok lines through untouched.
+  // line and passed the tok lines through untouched.
   EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tIdentifier\tcells\n"
+            "tok\tString\t\"d.step\"\ntok\tCloseBrace\t}\n");
+  // The expand stage collapsed the adjacent cells+String pair into a
+  // desugared CellsPath line and passed everything else through.
+  EXPECT_EQ(readStr(passAgents[3], "expand_product_text"),
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

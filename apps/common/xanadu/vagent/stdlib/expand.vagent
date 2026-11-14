@@ -1,7 +1,9 @@
 module std:compiler:expand
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
+import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
@@ -14,6 +16,7 @@ agent AstExpander {
   var static_nodes_count: Int := 0
   var splice_nodes_count: Int := 0
   var cells_paths_count: Int := 0
+  var expand_product_text: Str := ""
 
   def is_static_node(kind: Str): Bool {
     if kind == "static" then true
@@ -52,8 +55,11 @@ agent AstExpander {
   def desugar_cells_path(path_str: Str): Str {
     cells_paths_count := cells_paths_count + 1
     expanded_count := expanded_count + 1
-    if path_str == "" then "d.values"
-    else parse_path_head(path_str)
+    if path_str == "" then {
+      "d.values"
+    } else {
+      parse_path_head(path_str)
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -90,17 +96,148 @@ agent AstExpander {
     0
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // expand algorithm lands — dispatch and Opt<Cell> transport proof only.
+  // -------------------------------------------------------------------------
+  // cells-path desugar on the resolved stream — `cells"path"` lexes as
+  // adjacent `tok Identifier cells` + `tok String "path"` lines (the
+  // .vagent lexer doesn't merge prefixed strings). The pair collapses
+  // to one `tok CellsPath <desugared>` line; everything else passes
+  // through. Every str_slice end stays <= str_len (StrSlice backtracks
+  // past the end), and each def body stays under the ~6 member-call
+  // site budget — the decl path splits across defs like parser.vagent.
+  // -------------------------------------------------------------------------
+
+  def token_line(src: Str, pos: Int, len: Int): Str {
+    let rest := str_slice(src, pos, len)
+    rest ? (tab(upto("\n")) | "")
+  }
+
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  def line_f1(line: Str): Str {
+    line ? (tab(upto("\t")) | "")
+  }
+
+  def line_rest1(line: Str): Str {
+    let f1 := line_f1(line)
+    str_slice(line, str_len(f1) + 1, str_len(line))
+  }
+
+  def line_f2(line: Str): Str {
+    line_rest1(line) ? (tab(upto("\t")) | "")
+  }
+
+  def line_f3(line: Str): Str {
+    let r1 := line_rest1(line)
+    let f2 := line_f2(line)
+    str_slice(r1, str_len(f2) + 1, str_len(r1))
+  }
+
+  // `tok Identifier cells` — the first half of a cells-path pair.
+  // Branch tails must be literals or nested ifs: a bare `f(x) == "s"`
+  // comparison in tail position mis-parses (`expected Str, got Bool`).
+  def is_cells_ident(line: Str): Bool {
+    if line_f1(line) == "tok" then {
+      if line_f2(line) == "Identifier" then {
+        if line_f3(line) == "cells" then true else false
+      } else {
+        false
+      }
+    } else {
+      false
+    }
+  }
+
+  // `tok String "…"` — the second half.
+  def is_string_tok(line: Str): Bool {
+    if line_f1(line) == "tok" then {
+      if line_f2(line) == "String" then true else false
+    } else {
+      false
+    }
+  }
+
+  // Strip the quotes off a String token's text; a lone `"` passes
+  // through rather than asking str_slice for an inverted range.
+  def strip_quotes(s: Str): Str {
+    if str_len(s) >= 2 then {
+      str_slice(s, 1, str_len(s) - 1)
+    } else {
+      s
+    }
+  }
+
+  // The pure half of desugar_cells_path — the var-counting wrapper
+  // above can't run in a scalar fragment. Block-form branches keep the
+  // scalar def on the proven if-statement shape.
+  def desugar_path(path: Str): Str {
+    if path == "" then {
+      "d.values"
+    } else {
+      parse_path_head(path)
+    }
+  }
+
+  // Collapse a confirmed cells+String pair into the desugared
+  // CellsPath line and continue after the string token.
+  def cells_pair(src: Str, pos: Int, len: Int, acc: Str,
+                 nline: Str): Str {
+    let path := strip_quotes(line_f3(nline))
+    expand_stream(src, pos, len,
+                  acc ++ "tok\tCellsPath\t" ++ desugar_path(path) ++ "\n")
+  }
+
+  // A `cells` identifier: if a String token follows immediately,
+  // collapse the pair into the desugared CellsPath line; otherwise
+  // emit the identifier alone and let the stream re-examine the next
+  // line (pos, not next, so nothing is skipped).
+  def expand_cells(src: Str, pos: Int, len: Int, acc: Str,
+                   cline: Str): Str {
+    if pos >= len then {
+      expand_stream(src, pos, len, acc ++ cline ++ "\n")
+    } else {
+      let nline := token_line(src, pos, len)
+      let nnext := line_next(pos, str_len(nline), len)
+      if is_string_tok(nline) then {
+        cells_pair(src, nnext, len, acc, nline)
+      } else {
+        expand_stream(src, pos, len, acc ++ cline ++ "\n")
+      }
+    }
+  }
+
+  def expand_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let line := token_line(src, pos, len)
+      let next := line_next(pos, str_len(line), len)
+      if is_cells_ident(line) then {
+        expand_cells(src, next, len, acc, line)
+      } else {
+        expand_stream(src, next, len, acc ++ line ++ "\n")
+      }
+    }
+  }
+
+  // Stage-entry: the expand stage's real body — desugar cells-path
+  // pairs and pass everything else through. expand_product_text keeps
+  // the serialization on the agent record for audit.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let t := zz.text_of(c)
+    let acc := expand_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
   }
 
   on StageRequest as a where a.agent == "AstExpander" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    expand_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }

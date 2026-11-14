@@ -173,6 +173,23 @@ agent Lexer {
     }
   }
 
+  // A string literal's full source text, quotes included — without
+  // this the interior shatters into identifier/punctuation tokens.
+  // The closing quote is the first `"` after the opener; `\"` escapes
+  // aren't handled yet (residual: an escaped quote truncates the scan).
+  // An unterminated literal runs to end-of-input.
+  def string_literal_text(rest: Str): Str {
+    let inner := str_slice(rest, 1, str_len(rest))
+    let content := inner ? (tab(upto("\"")) | inner)
+    let after := str_slice(inner, str_len(content), str_len(inner))
+    let c2 := str_slice(after, 0, 1)
+    if c2 == "\"" then {
+      "\"" ++ content ++ "\""
+    } else {
+      "\"" ++ content
+    }
+  }
+
   def next_token_text(src: Str, p: Int, len: Int): Str {
     if p >= len then {
       ""
@@ -181,6 +198,8 @@ agent Lexer {
       let c := str_slice(rest, 0, 1)
       if c == "\n" then {
         "\n"
+      } else if c == "\"" then {
+        string_literal_text(rest)
       } else if c ? is_ident_start() then {
         rest ? (tab(many(IDENT_PART_CHARS)) | "")
       } else if c ? is_digit() then {
