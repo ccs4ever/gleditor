@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <expected>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,13 +29,14 @@ struct ManifestEmitResult {
 /// `ManifestExpr` to the opcode DAG `buildFragmentFromSpec` consumes,
 /// and the spec cell goes through `validate` + `registerCode` exactly
 /// as `runInlangEmitter`'s tail does. Expression kinds without an
-/// opcode mapping (calls, indexing, record/list literals, cells-path
-/// navigation, `Other` degradations) refuse with a named error rather
-/// than emit silently wrong bytecode.
-[[nodiscard]] ManifestEmitResult
-materializeFragment(zigzag::ArenaManifold &arena,
-                    zigzag::vortex::VortexCore &core,
-                    zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
-                    const StagedManifest &manifest, std::size_t fragIndex);
+/// opcode mapping refuse with a named error rather than emit silently
+/// wrong bytecode. `callTargets` maps bare callee names to already-
+/// registered fragment heads for user `def` calls — builtins always
+/// win the name first, matching compiler.cpp's precedence.
+[[nodiscard]] ManifestEmitResult materializeFragment(
+    zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+    zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
+    const StagedManifest &manifest, std::size_t fragIndex,
+    const std::map<std::string, zigzag::CellRef> *callTargets = nullptr);
 
 } // namespace xanadu::vagent

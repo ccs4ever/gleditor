@@ -68,6 +68,15 @@ struct EmitterState {
   // their failure target. Minted unchained: it is a jump target, not a
   // sequential op (compiler.cpp's cells_->fail).
   CellRef failOp_{noCell};
+  // name → registered head for user `def` calls — filled from
+  // materializeFragment's callTargets; builtins always win first.
+  const std::map<std::string, CellRef> *callTargets{nullptr};
+  // Every runtime-value cell produced so far — emitExpr results and
+  // parameter slots. A user call spills them (#BIND before RunCall,
+  // #RESOLVE after RunResume) exactly as compiler.cpp's spillSet does
+  // for its temps_; literals over-spill harmlessly.
+  std::vector<CellRef> spillCells;
+  std::size_t spillSite{0};
 
   CellRef failOp() {
     if (failOp_ == noCell) failOp_ = track(vm.mintOpcode(OpcodeKind::Fail));
@@ -124,6 +133,8 @@ struct EmitterState {
 
 CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err);
+CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                     std::string &err);
 
 CellRef textCell(zigzag::ArenaManifold &arena, std::string_view text) {
   return arena.makeCell(std::string{text});
@@ -244,6 +255,83 @@ CellRef emitLiteral(EmitterState &s, const ManifestExpr &e) {
   return s.track(textCell(s.arena, t));
 }
 
+// §5.2 caller-save spill names — `#f<site>.<index>` carries characters
+// no surface identifier admits, so a spill can never alias a declared
+// local or an earlier callsite's spill on the same vars chain.
+std::string spillName(std::size_t site, std::size_t index) {
+  return "#f" + std::to_string(site) + "." + std::to_string(index);
+}
+
+// `f(args…)` — a call to an already-registered fragment head, the
+// emitMemberCall shape with a compile-time head instead of a module
+// symbol: args stage left-to-right on +d.grab/+d.step, RunCall hops
+// head→entry, RunResume gates the result, and the §5.2 caller-save
+// spills every value cell minted before the callsite through #BIND
+// ops ahead of RunCall and restores them through #RESOLVE ops behind
+// RunResume. Callee purity isn't cheaply knowable, so the fragment
+// specs impure — pure=0 is always valid, just conservative.
+CellRef emitUserCall(EmitterState &s, std::string_view name,
+                     std::span<const CellRef> args, std::size_t spillMark,
+                     std::string &err) {
+  const auto it = s.callTargets->find(std::string{name});
+  if (it == s.callTargets->end()) {
+    err = std::format("call to '{}' unsupported", name);
+    return noCell;
+  }
+  const auto head     = it->second;
+  const auto argsRank = s.track(s.arena.makeCell());
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (i == 0)
+      zigzag::expectWritten(
+          s.arena.link(argsRank, s.core.dims().grab, Posward, args[i]));
+    else
+      zigzag::expectWritten(
+          s.arena.link(args[i - 1], s.core.dims().step, Posward, args[i]));
+  }
+  const auto box =
+      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
+  const auto failRef =
+      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(s.failOp())));
+  const auto entryDim = s.track(s.arena.makeScalarCell(
+      static_cast<std::int64_t>(s.core.findOrMintDimension("d.entry"))));
+  const auto argsRankRef =
+      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(argsRank)));
+
+  // Spill saves — the pre-callsite value cells in mint order, ahead of
+  // RunCall in the spin chain.
+  const auto site = s.spillSite++;
+  for (std::size_t i = 0; i < spillMark; ++i) {
+    const auto nm = s.track(textCell(s.arena, spillName(site, i)));
+    const auto op = s.mintOp(OpcodeKind::Bind);
+    s.bindIn(op, nm);
+    s.bindIn(op, s.spillCells[i]);
+    s.bindOut(op, s.track(s.arena.makeCell()));
+  }
+  s.impure = true;
+
+  const auto runCall = s.mintOp(OpcodeKind::RunCall);
+  s.bindIn(runCall, box);
+  s.bindIn(runCall, entryDim);
+  s.bindIn(runCall, failRef);
+  s.bindIn(runCall, argsRankRef);
+
+  const auto runResume = s.mintOp(OpcodeKind::RunResume);
+  const auto out       = s.track(s.arena.makeCell());
+  s.bindIn(runResume, box);
+  s.bindIn(runResume, failRef);
+  s.bindOut(runResume, out);
+
+  // Spill restores — #RESOLVE each spill name back into its cell,
+  // behind RunResume so the callee's frame writes land first.
+  for (std::size_t i = 0; i < spillMark; ++i) {
+    const auto nm = s.track(textCell(s.arena, spillName(site, i)));
+    const auto op = s.mintOp(OpcodeKind::Resolve);
+    s.bindIn(op, nm);
+    s.bindOut(op, s.spillCells[i]);
+  }
+  return out;
+}
+
 // `name(args…)` — the builtin-call subset compiler.cpp's
 // emitBuiltinCall lowers to scalar ops and one host call. The callee
 // must be a bare identifier; member/module callees, `run`, the scan
@@ -257,6 +345,10 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   }
   const auto &name = callee.text;
   const auto arity = e.args.size() - 1;
+  // Spill snapshot before the arg loop — the call's own arg/result
+  // temps mint after this point and stay out of the spill, matching
+  // spillSet's callsite-entry snapshot.
+  const auto spillMark = s.spillCells.size();
   std::vector<CellRef> args;
   args.reserve(arity);
   for (std::size_t i = 1; i < e.args.size(); ++i) {
@@ -417,6 +509,9 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     s.bindOut(op, out);
     return out;
   }
+  // Builtins exhausted — a bare name in callTargets is a user `def`
+  // call to an already-registered head.
+  if (s.callTargets) return emitUserCall(s, name, args, spillMark, err);
   err = std::format("call to '{}' unsupported", name);
   return noCell;
 }
@@ -689,8 +784,8 @@ ExprPtr manifestToExpr(const ManifestExpr &e, const ExprParse &p,
   return nullptr;
 }
 
-CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
-                 std::string &err) {
+CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                     std::string &err) {
   switch (e.kind) {
   case ManifestExprKind::Literal:
     return emitLiteral(s, e);
@@ -760,6 +855,17 @@ CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   }
   err = "unknown expression kind";
   return noCell;
+}
+
+// Every produced value cell joins spillCells — the user-call spill set
+// is compiler.cpp's temps_: all temporaries minted before the callsite.
+// Recursive children push through this wrapper too, matching how
+// compiler's arg/subexpression temporaries all land in temps_.
+CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                 std::string &err) {
+  const auto slot = emitExprNode(s, p, e, err);
+  if (slot != noCell) s.spillCells.push_back(slot);
+  return slot;
 }
 
 // ---- frag body segmentation -------------------------------------------------
@@ -906,12 +1012,12 @@ std::vector<BodyStmt> fragBody(const StagedManifest &manifest,
 
 } // namespace
 
-ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
-                                       zigzag::vortex::VortexCore &core,
-                                       zigzag::vortex::VortexVM &vm,
-                                       MetaRuntime &meta,
-                                       const StagedManifest &manifest,
-                                       std::size_t fragIndex) {
+ManifestEmitResult
+materializeFragment(zigzag::ArenaManifold &arena,
+                    zigzag::vortex::VortexCore &core,
+                    zigzag::vortex::VortexVM &vm, MetaRuntime &meta,
+                    const StagedManifest &manifest, std::size_t fragIndex,
+                    const std::map<std::string, zigzag::CellRef> *callTargets) {
   ManifestEmitResult result;
   if (fragIndex >= manifest.frags.size()) {
     result.error = "frag index out of range";
@@ -923,6 +1029,7 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
   EmitterState s{
       arena, core, vm, {}, {}, {}, {}, meta.program(), meta.agentCell(),
       true,  false};
+  s.callTargets = callTargets;
 
   // Parameters: the frag's sig record, parsed into (name, type) pairs —
   // the same shape inlang_emitter builds from the params cell.
@@ -944,6 +1051,7 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
         s.bindOut(resOp, slotCell);
         s.env[p.name]   = slotCell;
         s.types[p.name] = typeHead(p.type);
+        s.spillCells.push_back(slotCell);
       }
     }
     break; // one sig per frag — first owner match wins

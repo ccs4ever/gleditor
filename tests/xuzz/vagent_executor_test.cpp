@@ -10025,6 +10025,89 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesCallForms) {
   EXPECT_NE(r2.error.find("callee"), std::string::npos) << r2.error;
 }
 
+TEST(VagentExecutorTest, StagedMaterializeUserCall) {
+  // frag0 `def g(x): x + 1` registers first; frag1 `def f(): let a := 5;
+  // g(a)` lowers through callTargets — args rank on +d.grab/+d.step,
+  // RunCall/RunResume pair, and the let-bound cell spills through a
+  // #BIND/#RESOLVE pair since it minted before the callsite.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t0\t( x : Int ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tx\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Int\t1\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\ta\t1\t:= 5\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tInteger\t5\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tg\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tIdentifier\ta\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t2\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  ASSERT_EQ(manifest->frags.size(), 2u);
+
+  const auto callee =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(callee.ok) << callee.error;
+  ASSERT_TRUE(callee.head.has_value());
+
+  const std::map<std::string, zigzag::CellRef> targets{{"g", *callee.head}};
+  const auto caller = materializeFragment(arena, h.ctx.core, h.ctx.vm, meta,
+                                          *manifest, 1, &targets);
+  ASSERT_TRUE(caller.ok) << caller.error;
+  ASSERT_TRUE(caller.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeUserCallRefusals) {
+  // With a callTargets map present, a name it doesn't carry still
+  // refuses by name — builtins keep precedence, unknowns don't
+  // silently become calls.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\th\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const std::map<std::string, zigzag::CellRef> targets{
+      {"g", zigzag::CellRef{7}}};
+  const auto result = materializeFragment(arena, h.ctx.core, h.ctx.vm, meta,
+                                          *manifest, 0, &targets);
+  EXPECT_FALSE(result.ok);
+  EXPECT_NE(result.error.find("h"), std::string::npos) << result.error;
+}
+
 TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
   // Index dispatch needs the base type: sig params carry it, literal
   // bases infer it. xs[0] on List<Int> → #RANK_AT, s[1..3] on Str →

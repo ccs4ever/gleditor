@@ -2037,10 +2037,22 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   `verifyClosed`/`collectCoveredOps` — all unbounded by design) scale with program size, so
   materializing into the pipeline's own arena — nine lowered module images — is effectively
   unbounded. The manifest is arena-independent text; materialize into a fresh arena (or accept the
-  O(program) registration cost as a known residual). Remaining coverage: `on`/handler bodies,
-  `emit`/side-effect statements, user-defined and member/module calls, cells-path creation/filter
-  steps and literal-cell anchors, scan/cell-program builtins, and control-flow (`if`/`match`/`for`)
-  extents — all still named refusals.
+  O(program) registration cost as a known residual). A ninth slice added user-defined calls:
+  `materializeFragment` takes an optional `callTargets` map (name → already-registered head), and
+  after every builtin arm fails a bare identifier found there lowers through `emitUserCall` — the
+  `emitMemberCall` shape with a compile-time head: args stage left-to-right on `+d.grab`/`+d.step`,
+  `RunCall`(box, `d.entry` dim-scalar, fail-ref, args-rank-ref) hops head→entry, `RunResume`(box,
+  fail-ref)→out gates the result, and the §5.2 caller-save spills every value cell minted before
+  the callsite — `EmitterState::spillCells` collects parameter `Resolve` slots and every
+  `emitExpr` result via the `emitExpr`/`emitExprNode` wrapper split, snapshot at callsite entry —
+  through `#BIND` ops ahead of `RunCall` and `#RESOLVE` ops behind `RunResume` under `#f<site>.<i>`
+  names. Callee purity isn't cheaply knowable so call-bearing fragments spec `pure=0`
+  (conservative); builtins keep name precedence, unknown names still refuse, and forward
+  references need the caller to materialize callees first — recursion works only if the head is
+  already registered (self-calls can't see their own head through this map). Remaining coverage:
+  `on`/handler bodies, `emit`/side-effect statements, member/module calls (need the module
+  methods/symbols tables), cells-path creation/filter steps and literal-cell anchors,
+  cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
