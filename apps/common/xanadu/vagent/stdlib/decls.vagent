@@ -3,6 +3,11 @@ module std:compiler:decls
 import std:meta
 import std:compiler:ast
 
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
+event StageCompleted { stage: Str, product: Opt<Cell> }
+
 agent DeclLowerer {
   var error_msg: Str := ""
   var lowered_count: Int := 0
@@ -145,5 +150,19 @@ agent DeclLowerer {
     handler_count := 0
     behavior_count := 0
     0
+  }
+
+  // Stage-entry stub: echoes the incoming product cell until the real
+  // lower algorithm lands — dispatch and Opt<Cell> transport proof only.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    c
+  }
+
+  on StageRequest as a where a.agent == "DeclLowerer" {
+    let st := a.stage
+    let src := a.input ?? agent_cell()
+    let product := run_stage(src)
+    emit StageCompleted{stage: st, product: product}
   }
 }

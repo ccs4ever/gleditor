@@ -1,6 +1,12 @@
 module std:compiler:resolve
 
+import std:meta
 import std:compiler:ast
+
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
+event StageCompleted { stage: Str, product: Opt<Cell> }
 
 agent ScopeResolver {
   var error_msg: Str := ""
@@ -321,5 +327,19 @@ agent ScopeResolver {
     s7_name := ""; s7_kind := ""; s7_scope := -1; s7_ord := -1
     s8_name := ""; s8_kind := ""; s8_scope := -1; s8_ord := -1
     0
+  }
+
+  // Stage-entry stub: echoes the incoming product cell until the real
+  // resolve algorithm lands — dispatch and Opt<Cell> transport proof only.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    c
+  }
+
+  on StageRequest as a where a.agent == "ScopeResolver" {
+    let st := a.stage
+    let src := a.input ?? agent_cell()
+    let product := run_stage(src)
+    emit StageCompleted{stage: st, product: product}
   }
 }

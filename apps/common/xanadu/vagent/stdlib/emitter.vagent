@@ -3,6 +3,11 @@ module std:compiler:emitter
 import std:meta
 import std:compiler:ast
 
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
+event StageCompleted { stage: Str, product: Opt<Cell> }
+
 agent AstEmitter {
   var error_msg: Str := ""
   var next_slot: Int := 0
@@ -303,5 +308,19 @@ agent AstEmitter {
 
   def build_spec(spec: Cell): Opt<Cell> {
     build_fragment(spec)
+  }
+
+  // Stage-entry stub: echoes the incoming product cell until the real
+  // emit algorithm lands — dispatch and Opt<Cell> transport proof only.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    c
+  }
+
+  on StageRequest as a where a.agent == "AstEmitter" {
+    let st := a.stage
+    let src := a.input ?? agent_cell()
+    let product := run_stage(src)
+    emit StageCompleted{stage: st, product: product}
   }
 }

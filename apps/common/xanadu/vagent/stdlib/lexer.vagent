@@ -3,6 +3,13 @@ module std:compiler:lexer
 import std:meta
 import std:goal (tab, move, many, match, upto, any, pos)
 
+// The staged-pipeline contract, re-declared module-locally: same-named
+// event symbols are per-module, and route() dispatches on the percept
+// name — compiler.vagent's orchestrator and this agent meet on
+// "StageRequest"/"StageCompleted" across the directory boundary.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
+event StageCompleted { stage: Str, product: Opt<Cell> }
+
 agent Lexer {
   var error_msg: Str := ""
   var cur_line: Int := 1
@@ -206,5 +213,22 @@ agent Lexer {
         p
       }
     }
+  }
+
+  // Stage-entry stub: echoes the incoming product cell until the real
+  // lex algorithm lands — this proves StageRequest dispatch and the
+  // Opt<Cell> product transport reach the agent, nothing more. The
+  // agent_cell anchor keeps the def spine-bodied so `let product :=`
+  // takes the member:call channel rather than scalar RunCall.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    c
+  }
+
+  on StageRequest as a where a.agent == "Lexer" {
+    let st := a.stage
+    let src := a.input ?? agent_cell()
+    let product := run_stage(src)
+    emit StageCompleted{stage: st, product: product}
   }
 }

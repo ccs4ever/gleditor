@@ -1,5 +1,7 @@
 module std:compiler:compiler
 
+import std:meta
+import std:zigzag as zz
 import std:compiler:ast
 import std:compiler:lexer
 import std:compiler:parser
@@ -11,32 +13,35 @@ import std:compiler:fragment
 import std:compiler:decls
 
 // The staged pipeline's turn-boundary contract: each stage emits one
-// StageRequest naming the pass module and agent that owns it, and a
-// driver holding the same arena dispatches the work in-turn. Sibling
+// StageRequest naming the pass module and agent that owns it, carrying
+// the previous stage's product as `input`, and the pass agent answers
+// StageCompleted with its own product — which the orchestrator's
+// guarded clause unwraps and hands to the next request. Sibling
 // std:compiler:* units check standalone — imports are capability gates,
-// so the request record is the only legal cross-module channel until
+// so each pass module re-declares the request/completion records and
+// the percept name is the only legal cross-module channel until
 // inter-module def dispatch lands.
 event CompileRequested { text: Str }
-event StageRequest { stage: Str, module: Str, agent: Str }
+event StageRequest { stage: Str, module: Str, agent: Str, input: Opt<Cell> }
 event StageCompleted { stage: Str, product: Opt<Cell> }
 event CompileRefused { stage: Str, message: Str }
 event CompileCompleted { image: Str, stages: Int }
 
 // Pattern A (missing-features §4.1): the in-turn staged pipeline. A
-// host agent mounts this behavior; a delivered CompileRequested walks
-// the eight pass stages in declaration order inside the host's single
-// WorkerContext/ArenaManifold, emitting the dispatch contract each
-// stage consumes. fragment.vagent mounts as the descriptor-assembly
+// host agent mounts this behavior; a delivered CompileRequested emits
+// the lex StageRequest inside the host's single WorkerContext/
+// ArenaManifold, and each StageCompleted the pass agents answer drives
+// the next request — the walk is a turn-per-stage state machine, not a
+// single-turn burst. fragment.vagent mounts as the descriptor-assembly
 // stage — its FragmentAssembler validates the image record the lowerer
 // emits.
 //
 // Host verbs lower only as top-level spine statements — an `emit`
-// nested in an `if`/`match`/def body stubs silently — so the walk is
-// spelled as two guarded clauses whose bodies are flat statement
-// sequences. The pure lookup defs stay callable so a same-scope driver
-// can read the dispatch table; giving nested positions the spine
-// treatment is the tracked residual that would let this orchestration
-// collapse back into helpers.
+// nested in an `if`/`match`/def body stubs silently — so every clause
+// body is a flat statement sequence. The pure lookup defs stay callable
+// so a same-scope driver can read the dispatch table; giving nested
+// positions the spine treatment is the tracked residual that would let
+// this orchestration collapse back into helpers.
 behavior StagedCompiler {
   var stage_index: Int := -1
   var current_stage: Str := "idle"
@@ -47,13 +52,15 @@ behavior StagedCompiler {
   var request_count: Int := 0
 
   // -------------------------------------------------------------------------
-  // Entry clauses — the refusal arm and the eight-stage walk, in-turn.
+  // Entry clauses — the refusal arm, the lex kickoff, and the seven
+  // product-chained stage transitions plus the assemble close.
   // -------------------------------------------------------------------------
-  // The stage table lives only in the walk's StageRequest literals below:
-  // member `def`s are unreachable outside agent scope, and emit payloads
-  // marshal literals/terms/records only — `stage_name(0)` cannot appear in
-  // a StageRequest, so accessor defs for the same table would be dead
-  // parallel copies (§6.5 residual, resolved by deletion).
+  // The stage table lives only in the clauses' StageRequest literals
+  // below: member `def`s are unreachable outside agent scope, and emit
+  // payloads marshal literals/terms/records only — `stage_name(0)`
+  // cannot appear in a StageRequest, so accessor defs for the same
+  // table would be dead parallel copies (§6.5 residual, resolved by
+  // deletion).
 
   // Lexical analysis is the only stage whose refusal the orchestrator
   // can decide itself: an empty unit has no tokens to hand downstream.
@@ -70,10 +77,9 @@ behavior StagedCompiler {
     emit CompileRefused{stage: "lex", message: "empty source"}
   }
 
-  // Every later stage's product arrives through StageCompleted from
-  // the pass agent the StageRequest named; until inter-module dispatch
-  // lands the walk records the full dispatch contract in-turn and
-  // completes with the assembled image descriptor cell.
+  // The kickoff: hand the source text downstream as the lex stage's
+  // Opt<Cell> input. Every later hop waits on the pass agent's
+  // StageCompleted — the product IS the next request's input.
   on CompileRequested as a where a.text != "" {
     stage_index := 0
     current_stage := "lex"
@@ -82,51 +88,93 @@ behavior StagedCompiler {
     failure_stage := ""
     failure_message := ""
     request_count := 1
+    let text := a.text
+    let input := zz.make_cell(text)
     emit StageRequest{stage: "lex",
                       module: "std:compiler:lexer",
-                      agent: "Lexer"}
+                      agent: "Lexer",
+                      input: input}
+  }
+
+  on StageCompleted as a where a.stage == "lex" {
     stage_index := 1
     current_stage := "parse"
     request_count := request_count + 1
+    let c := a.product ?? agent_cell()
     emit StageRequest{stage: "parse",
                       module: "std:compiler:parser",
-                      agent: "AstParser"}
+                      agent: "AstParser",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "parse" {
     stage_index := 2
     current_stage := "resolve"
     request_count := request_count + 1
+    let c := a.product ?? agent_cell()
     emit StageRequest{stage: "resolve",
                       module: "std:compiler:resolve",
-                      agent: "ScopeResolver"}
+                      agent: "ScopeResolver",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "resolve" {
     stage_index := 3
     current_stage := "expand"
     request_count := request_count + 1
+    let c := a.product ?? agent_cell()
     emit StageRequest{stage: "expand",
                       module: "std:compiler:expand",
-                      agent: "AstExpander"}
+                      agent: "AstExpander",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "expand" {
     stage_index := 4
     current_stage := "check"
     request_count := request_count + 1
+    let c := a.product ?? agent_cell()
     emit StageRequest{stage: "check",
                       module: "std:compiler:checker",
-                      agent: "AstChecker"}
+                      agent: "AstChecker",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "check" {
     stage_index := 5
     current_stage := "emit"
     request_count := request_count + 1
+    let c := a.product ?? agent_cell()
     emit StageRequest{stage: "emit",
                       module: "std:compiler:emitter",
-                      agent: "AstEmitter"}
+                      agent: "AstEmitter",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "emit" {
     stage_index := 6
     current_stage := "lower"
     request_count := request_count + 1
+    let c := a.product ?? agent_cell()
     emit StageRequest{stage: "lower",
                       module: "std:compiler:decls",
-                      agent: "DeclLowerer"}
+                      agent: "DeclLowerer",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "lower" {
     stage_index := 7
     current_stage := "assemble"
     request_count := request_count + 1
+    let c := a.product ?? agent_cell()
     emit StageRequest{stage: "assemble",
                       module: "std:compiler:fragment",
-                      agent: "FragmentAssembler"}
+                      agent: "FragmentAssembler",
+                      input: c}
+  }
+
+  on StageCompleted as a where a.stage == "assemble" {
+    current_stage := "idle"
     completed := true
     emit CompileCompleted{image: "vagent.image", stages: 8}
   }

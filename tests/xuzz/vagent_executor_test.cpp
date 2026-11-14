@@ -7045,6 +7045,123 @@ TEST(VagentExecutorTest, StageRequestDispatchRoundTripsProduct) {
   EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StageRequestChainsProductsAcrossModules) {
+  // The stdlib shape: compiler.vagent's orchestrator and a pass module
+  // lowered as separate modules into one arena. Each module declares
+  // its own copy of the contract events — same-named event symbols are
+  // module-local, route() collects every match by percept name, and
+  // each clause's +d.holder owner picks its agent. Products still
+  // chain: StageCompleted.product becomes the next StageRequest's
+  // input across the directory boundary.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto imageA = h.lower(
+      "module orchestrator\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Go\n"
+      "event StageRequest { stage: Str, module: Str, agent: Str,"
+      " input: Opt<Cell> }\n"
+      "event StageCompleted { stage: Str, product: Opt<Cell> }\n"
+      "event CompileCompleted { image: Str, stages: Int }\n"
+      "agent Orchestrator {\n"
+      "  var lex_text: Str := \"\"\n"
+      "  var parse_text: Str := \"\"\n"
+      "  var stages_done: Int := 0\n"
+      "  def seed(): Cell {\n"
+      "    let c := zz.make_cell(\"source-text\")\n"
+      "    c\n"
+      "  }\n"
+      "  on Go {\n"
+      "    let input := seed()\n"
+      "    emit StageRequest{stage: \"lex\", module: \"m\", agent: \"Pass\","
+      " input: input}\n"
+      "  }\n"
+      "  on StageCompleted as a where a.stage == \"lex\" {\n"
+      "    let c := a.product ?? agent_cell()\n"
+      "    lex_text := zz.text_of(c)\n"
+      "    stages_done := stages_done + 1\n"
+      "    emit StageRequest{stage: \"parse\", module: \"m\", agent: \"Pass\","
+      " input: c}\n"
+      "  }\n"
+      "  on StageCompleted as a where a.stage == \"parse\" {\n"
+      "    let c := a.product ?? agent_cell()\n"
+      "    parse_text := zz.text_of(c)\n"
+      "    stages_done := stages_done + 1\n"
+      "    emit CompileCompleted{image: \"vagent.image\","
+      " stages: stages_done}\n"
+      "  }\n"
+      "}\n");
+  ASSERT_TRUE(imageA);
+  const auto imageB =
+      h.lower("module passmod\n"
+              "import std:meta\n"
+              "import std:zigzag as zz\n"
+              "event StageRequest { stage: Str, module: Str, agent: Str,"
+              " input: Opt<Cell> }\n"
+              "event StageCompleted { stage: Str, product: Opt<Cell> }\n"
+              "agent PassAgent {\n"
+              "  var call_count: Int := 0\n"
+              "  var last_stage: Str := \"\"\n"
+              "  def transform(c: Cell): Cell {\n"
+              "    let t := zz.text_of(c)\n"
+              "    let r := zz.make_cell(t ++ \"-done\")\n"
+              "    r\n"
+              "  }\n"
+              "  on StageRequest as a where a.agent == \"Pass\" {\n"
+              "    last_stage := a.stage\n"
+              "    call_count := call_count + 1\n"
+              "    let src := a.input ?? agent_cell()\n"
+              "    let product := transform(src)\n"
+              "    emit StageCompleted{stage: last_stage, product: product}\n"
+              "  }\n"
+              "}\n");
+  ASSERT_TRUE(imageB);
+  ASSERT_EQ(imageA->agents.size(), 1u);
+  ASSERT_EQ(imageB->agents.size(), 1u);
+  const CellRef orch = imageA->agents[0];
+  const CellRef pass = imageB->agents[0];
+
+  const auto routeDeliver = [&](CellRef from) {
+    const auto outbox =
+        VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, from);
+    for (const auto &e : outbox) {
+      const auto deliveries =
+          VagentExecutor::route(h.ctx.arena, h.ctx.core, h.ctx.core.home(), e);
+      for (const auto &d : deliveries) exec.deliver(h.ctx.arena, h.ctx.core, d);
+    }
+  };
+  const auto readStr = [&](CellRef agent, std::string_view name) {
+    const auto rec = varsRecord(h.ctx.arena, h.ctx.core, agent, name, false);
+    if (!rec) return std::string{"<no-record>"};
+    const auto val =
+        h.ctx.arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? std::string{h.ctx.arena.textOf(*val)} : std::string{"<none>"};
+  };
+
+  // Orchestrator (seq 1 — first member of its directory) emits lex;
+  // the broadcast reaches both directories, PassAgent (seq 2 — second
+  // member overall) answers; each StageCompleted chains the next
+  // request until parse closes the walk.
+  ASSERT_TRUE(exec(h.execution("Go", 1), h.ctx));
+  routeDeliver(orch);
+  ASSERT_TRUE(exec(h.execution("", 2), h.ctx));
+  routeDeliver(pass);
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  routeDeliver(orch);
+  ASSERT_TRUE(exec(h.execution("", 2), h.ctx));
+  routeDeliver(pass);
+  const auto t5 = exec(h.execution("", 1), h.ctx);
+  ASSERT_TRUE(t5) << static_cast<int>(t5.error());
+
+  EXPECT_EQ(h.varInt(pass, "call_count").value_or(-1), 2);
+  EXPECT_EQ(readStr(pass, "last_stage"), "parse");
+  EXPECT_EQ(readStr(orch, "lex_text"), "source-text-done");
+  EXPECT_EQ(readStr(orch, "parse_text"), "source-text-done-done");
+  EXPECT_EQ(h.varInt(orch, "stages_done").value_or(-1), 2);
+  EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, ZigzagCellChainStackWalksTree) {
   ExecutorHarness h;
   VagentExecutor exec;
@@ -8306,17 +8423,48 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   VagentExecutor exec;
   auto &arena = h.ctx.arena;
 
-  std::ifstream input("apps/common/xanadu/vagent/stdlib/compiler.vagent");
-  ASSERT_TRUE(input.is_open());
-  std::stringstream buffer;
-  buffer << input.rdbuf();
-  const auto image =
-      h.lower(buffer.str() + "agent Host { behavior StagedCompiler }\n");
+  // The real staged pipeline: compiler.vagent's StagedCompiler plus
+  // all eight pass modules lowered as separate modules into one arena.
+  // Member sequences follow lower order — Host is 1, then Lexer
+  // through FragmentAssembler are 2..9.
+  const auto readStdlib = [](std::string_view name) {
+    std::ifstream input(std::string{"apps/common/xanadu/vagent/stdlib/"} +
+                        std::string{name});
+    EXPECT_TRUE(input.is_open()) << name;
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  auto image = h.lower(readStdlib("compiler.vagent") +
+                       "agent Host { behavior StagedCompiler }\n");
   ASSERT_TRUE(image);
+  const CellRef host                                         = image->agents[0];
+  const std::vector<std::pair<int, std::string>> passModules = {
+      {2, "lexer.vagent"},  {3, "parser.vagent"},  {4, "resolve.vagent"},
+      {5, "expand.vagent"}, {6, "checker.vagent"}, {7, "emitter.vagent"},
+      {8, "decls.vagent"},  {9, "fragment.vagent"}};
+  std::vector<CellRef> passAgents;
+  for (const auto &[seq, file] : passModules) {
+    auto pass = h.lower(readStdlib(file));
+    ASSERT_TRUE(pass) << file;
+    ASSERT_EQ(pass->agents.size(), 1u) << file;
+    passAgents.push_back(pass->agents[0]);
+  }
+
+  const auto routeDeliver = [&](CellRef from) {
+    const auto outbox =
+        VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, from);
+    for (const auto &e : outbox) {
+      const auto deliveries =
+          VagentExecutor::route(h.ctx.arena, h.ctx.core, h.ctx.core.home(), e);
+      for (const auto &d : deliveries) exec.deliver(h.ctx.arena, h.ctx.core, d);
+    }
+  };
 
   // A delivered CompileRequested carries `text` by name on the
-  // payload's +d.step rank — the mounted clause binds it and walks
-  // all eight stages in-turn.
+  // payload's +d.step rank — the mounted clause emits the lex
+  // StageRequest, then each pass agent's StageCompleted drives the
+  // orchestrator's next request, one turn per hop.
   const auto term  = arena.makeCell("CompileRequested");
   const auto field = arena.makeCell("agent A {}");
   zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
@@ -8325,16 +8473,33 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
       arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
                  h.ctx.core.dims().step, DimVector::POS, field));
   exec.deliver(arena, h.ctx.core,
-               Delivery{.agent       = image->agentCell,
+               Delivery{.agent       = host,
                         .percept     = "CompileRequested",
                         .payloadCell = term});
-  ASSERT_TRUE(exec(h.execution(), h.ctx));
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
 
-  const auto outbox =
-      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
-  // Eight StageRequest dispatches plus one CompileCompleted — the
-  // mounted clause walked every stage in-turn.
-  EXPECT_EQ(outbox.size(), 9u);
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "host turn " << i;
+  }
+
+  // The assemble StageCompleted closes the walk. drainOutbox is
+  // reads-only (§3.7 — entries stay, the host binding dedups by id),
+  // so the host's rank accumulates every emit the walk produced: eight
+  // StageRequests plus the closing CompileCompleted. A broken chain
+  // link would leave fewer than nine.
+  const auto outbox     = VagentExecutor::drainOutbox(arena, h.ctx.core, host);
+  std::size_t requests  = 0;
+  std::size_t completed = 0;
+  for (const auto &e : outbox) {
+    if (e.payload == "StageRequest") ++requests;
+    if (e.payload == "CompileCompleted") ++completed;
+  }
+  EXPECT_EQ(requests, 8u);
+  EXPECT_EQ(completed, 1u);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

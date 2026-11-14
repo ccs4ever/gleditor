@@ -1471,20 +1471,21 @@ already surfaces the root through `resultCell`; verified in `StagedDriverReadsMa
 sorted entries, empty map). `Opt` needs no reader — `some(x)` carries the payload directly and
 `none` is the `noneCell` sentinel, so `resultCell` already transports it; generic `Cell` products
 are `resultCell` itself, walked by the caller through `linked`/`rank`. Product transport is complete
-for the structured shapes a stage returns. The residuals that keep this from being the real
-pipeline: pass modules declare helper `def`s but no entry-point `on`/`def` that accepts a stage
-input, so the eight `StageRequest`s still have nothing concrete to call. **Agent addressing across
-module directories (landed):** each `lowerProgram` mints its own `directory` on `home +d.dirs`, so a
-multi-module arena holds one directory per module — but `agentCellOf` read `spawnSequence` as a
-*per-directory* index while the adapter's `memberIndex` encodes it as the *flat* index
-`directoryMembers` produces across all directories. They agreed for the single-directory case every
-program makes and diverged once a second module's directory joined, leaving later modules' agents
-unreachable. `agentCellOf` now flattens every directory's members in `directoryMembers`' order, so
-turn resolution names the same member the adapter's pid does — verified by
-`TurnResolvesAgentAcrossModuleDirectories` (a turn on the second module's agent runs its `on`
-clause). Same-named-event dispatch is now owner-filtered too — `+d.holder` per clause plus
-`eventSymbolsNamed`/`agentTypeCellOf` — and goal-side selection matches it: `selectClause` filters
-each `clausesOf(host)` candidate by the same mark through `MetaRuntime::agentTypeCell`.
+for the structured shapes a stage returns. The residuals that kept this from being the real pipeline
+— pass modules declaring helper `def`s but no entry point — are now closed (see "In-language staged
+pipeline (landed)" below); what remains is replacing each pass agent's echo `run_stage` stub with
+its real algorithm. **Agent addressing across module directories (landed):** each `lowerProgram`
+mints its own `directory` on `home +d.dirs`, so a multi-module arena holds one directory per module
+— but `agentCellOf` read `spawnSequence` as a *per-directory* index while the adapter's
+`memberIndex` encodes it as the *flat* index `directoryMembers` produces across all directories.
+They agreed for the single-directory case every program makes and diverged once a second module's
+directory joined, leaving later modules' agents unreachable. `agentCellOf` now flattens every
+directory's members in `directoryMembers`' order, so turn resolution names the same member the
+adapter's pid does — verified by `TurnResolvesAgentAcrossModuleDirectories` (a turn on the second
+module's agent runs its `on` clause). Same-named-event dispatch is now owner-filtered too —
+`+d.holder` per clause plus `eventSymbolsNamed`/`agentTypeCellOf` — and goal-side selection matches
+it: `selectClause` filters each `clausesOf(host)` candidate by the same mark through
+`MetaRuntime::agentTypeCell`.
 
 **Per-module agent instantiation context (landed):** the durable topology gained a back-pointer —
 `lowerProgram` stamps each image's `directory +d.name → ownModule` (`decls.cpp`), so a member's
@@ -1569,6 +1570,24 @@ through `StageRequest` → `transform` → `StageCompleted` (`StageRequestDispat
 What remains for pass-module authoring: host-verb args that are themselves calls or field accesses
 still take the literal/ident/subfrag paths only, and the silent-stub degradation on marshal failure
 is still unaudited at run time.
+
+**In-language staged pipeline (landed):** `StagedCompilerBehaviorWalksAllEightStages` now lowers the
+real stdlib — `compiler.vagent` plus all eight pass modules as separate modules into one arena — and
+drives the walk turn-per-stage: `CompileRequested` emits only the `lex` `StageRequest` (source text
+wrapped by `zz.make_cell` into the new `input: Opt<Cell>` field), each pass agent's
+`on StageRequest as a where a.agent == "<Name>"` self-selects on the broadcast, unwraps
+`a.input ?? agent_cell()`, calls its `run_stage` def through the proven `member:call` channel, and
+answers `StageCompleted{stage, product}`; the orchestrator's nine `on StageCompleted` clauses — one
+per stage name — unwrap `a.product` and emit the next request, `assemble` closing with
+`CompileCompleted`. `StageRequestChainsProductsAcrossModules` proves the same chain across a module
+boundary with module-local event decls (the shape every pass module now uses — each re-declares
+`StageRequest`/`StageCompleted` since same-named event symbols are per-module and `route` dispatches
+on percept name). `StagedCompiler` went from firing all eight requests in one turn to a genuine
+turn-per-stage state machine; `request_count` still lands at 8. Every pass agent carries a
+`run_stage(c: Cell): Cell` echo stub — an `agent_cell()` anchor keeps it spine-bodied so
+`let product :=` takes `member:call` — explicitly pending each pass's real algorithm; the host-side
+`StagedDriver` remains the orchestration seam only until those bodies land and replace the echo
+products with real stage output.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
