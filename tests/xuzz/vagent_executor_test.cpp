@@ -8412,6 +8412,48 @@ TEST(VagentExecutorTest, StagedDriverLexAllComposesLexerStage) {
   EXPECT_EQ(newline->at(0).kind, "Newline");
 }
 
+TEST(VagentExecutorTest, StagedDriverRunsRecursiveComposedDefs) {
+  // Stage entry-point defs will look like this: a `def` that calls sibling
+  // member defs and recurses, staying scalar (+d.entry) so runFragment runs
+  // it. This inline module proves the composition the pass modules will
+  // need — sibling calls, tail recursion, and a param read after nested
+  // calls (the §5.2 operand-temp hazard the executor spills around).
+  StagedDriver driver;
+  ASSERT_TRUE(driver.addModule(R"vagent(
+module std:test:stage
+
+agent Stage {
+  def double(x: Int): Int { x * 2 }
+  def sum_to(n: Int, acc: Int): Int {
+    if n <= 0 then acc else sum_to(n - 1, acc + n)
+  }
+  def composed(n: Int): Int {
+    double(n) + sum_to(n, 0)
+  }
+  def tricky(n: Int): Int {
+    let d := double(n)
+    let s := sum_to(n, 0)
+    n + d + s
+  }
+}
+)vagent"));
+
+  // composed(5) = double(5) + sum_to(5,0) = 10 + 15 = 25.
+  const auto composed =
+      driver.invoke("std:test:stage", "composed", {CellValue{std::int64_t{5}}});
+  ASSERT_EQ(composed.refusal, StageInvoke::Refusal::None) << composed.detail;
+  ASSERT_TRUE(composed.result.has_value());
+  EXPECT_EQ(*composed.result, CellValue(std::int64_t{25}));
+
+  // tricky(5): reads param `n` after two nested member calls — the value
+  // must be the caller's 5, not a clobbered frame's. = 5 + 10 + 15 = 30.
+  const auto tricky =
+      driver.invoke("std:test:stage", "tricky", {CellValue{std::int64_t{5}}});
+  ASSERT_EQ(tricky.refusal, StageInvoke::Refusal::None) << tricky.detail;
+  ASSERT_TRUE(tricky.result.has_value());
+  EXPECT_EQ(*tricky.result, CellValue(std::int64_t{30}));
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation

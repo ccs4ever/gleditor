@@ -1446,12 +1446,14 @@ concrete stage: it loops `skip_whitespace_and_comments` → `next_token_kind`/`n
 real token stream, proving the pass helpers compose into compiler work end-to-end. The residuals
 that keep this from being the real pipeline: pass modules declare helper `def`s but no entry-point
 `on`/`def` that accepts a stage input, so the eight `StageRequest`s still have nothing concrete to
-call; stage *products* are arena manifolds but `runFragment` surfaces only scalar `CellValue`s, so
-`lexAll` returns plain `LexToken`s — the product-transport seam is the next residual; `self`/
-`agent_cell` and name-keyed runtime lookups bind to the *first* loaded module's primary agent, not
-the def's own; and non-primary agents in later modules sit in their own `directory` — `agentCellOf`
-only addresses the first directory's members, so per-module agent instantiation via turns is its own
-gap.
+call; stage *products* are arena manifolds but `runFragment` surfaces only scalar `CellValue`s — a
+`List`-typed `def` lowers to `Scalar::List` yet `core.render` reports the produced slot as a bare
+cell-reference `int64`, not the element contents, so `lexAll` returns plain `LexTokens` and real
+stage products need the produced *cell* exposed, not just its rendered scalar (the product-transport
+seam is the next residual); `self`/ `agent_cell` and name-keyed runtime lookups bind to the *first*
+loaded module's primary agent, not the def's own; and non-primary agents in later modules sit in
+their own `directory` — `agentCellOf` only addresses the first directory's members, so per-module
+agent instantiation via turns is its own gap.
 
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
