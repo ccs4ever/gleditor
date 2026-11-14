@@ -887,6 +887,8 @@ std::string inferType(const ManifestExpr &e) {
     return "List";
   case ManifestExprKind::Tuple:
     return "Tuple";
+  case ManifestExprKind::Unit:
+    return "Unit";
   case ManifestExprKind::Record:
     // `Name{…}` construction types as the name — `Map{"a":1}` is a Map.
     return e.text.empty() ? "Record" : e.text;
@@ -1275,6 +1277,10 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     return emitList(s, p, e, err);
   case ManifestExprKind::CellsPath:
     return emitCellsPath(s, e, err);
+  case ManifestExprKind::Unit:
+    // compiler.cpp's `cells_->unit` is an unwritten temporary — Unit
+    // positions never inspect the value, so a fresh cell stands in.
+    return s.track(s.arena.makeCell());
   case ManifestExprKind::Other:
     err = std::format("unparsed expression extent: {}", e.text);
     return noCell;

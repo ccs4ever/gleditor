@@ -2092,13 +2092,14 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   member `def`s with cross-decl name collisions (callTargets is a flat namespace), `reify` and other
   cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named refusals. A
   fifteenth slice added the `Tuple` production: `parsePrimary`'s paren arm now distinguishes
-  `(a, b, …)`/`(a,)` from the grouping form, producing `ManifestExprKind::Tuple` with element args
-  (bare `()` still fails like any empty primary — `ExprKind::Unit`'s unit-cell lowering needs the
-  compiler's unwritten temp discipline and stays refused). `emitExprNode` routes Tuple through
-  `emitList`'s rank-materialization — the same `emitSequence` arm compiler.cpp shares — and
-  `inferType` names the `"Tuple"` head, which `emitIndex` already accepts for
-  `#RANK_AT`/`#RANK_SLICE`. Tuple elements inside record literals still refuse through
-  `manifestToExpr`'s ground-term-only contract.
+  `(a, b, …)`/`(a,)` from the grouping form, producing `ManifestExprKind::Tuple` with element args.
+  `emitExprNode` routes Tuple through `emitList`'s rank-materialization — the same `emitSequence`
+  arm compiler.cpp shares — and `inferType` names the `"Tuple"` head, which `emitIndex` already
+  accepts for `#RANK_AT`/`#RANK_SLICE`. Tuple elements inside record literals still refuse through
+  `manifestToExpr`'s ground-term-only contract. The same slice added `()` — `ManifestExprKind::Unit`
+  lowers to a fresh unwritten cell, the same don't-care discipline as compiler.cpp's `cells_->unit`
+  temporary (Unit positions never inspect the value, and the validator accepts an unwritten
+  result_slot).
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

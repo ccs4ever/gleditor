@@ -335,6 +335,14 @@ struct Parser {
     }
     if (k == "OpenParen") {
       ++pos;
+      // `()` — the Unit literal; checked before the operand parse
+      // since `)` can't open an expression.
+      if (const auto *u = peek(); u && u->kind == "CloseParen") {
+        ++pos;
+        ManifestExpr e;
+        e.kind = ManifestExprKind::Unit;
+        return e;
+      }
       auto inner = parseExpr(1);
       if (failed) return other();
       // `(a, b, …)` / `(a,)` — the Tuple production. A lone `)` after

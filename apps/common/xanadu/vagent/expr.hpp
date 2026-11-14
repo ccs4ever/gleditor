@@ -41,6 +41,10 @@ enum class ManifestExprKind {
   /// `(a, b, …)` — the Tuple production; lowers through the same
   /// rank-materialization as List (compiler.cpp's emitSequence arm).
   Tuple,
+  /// `()` — the Unit literal. Its cell is never inspected (the checker
+  /// types Unit positions as don't-care), so a fresh unwritten cell
+  /// stands in for compiler.cpp's `cells_->unit` temporary.
+  Unit,
   Record,
   /// A `cells"…"` literal in operand position — `text` is the raw path
   /// source `parseCellsPath` reads. Kept distinct from Literal: the

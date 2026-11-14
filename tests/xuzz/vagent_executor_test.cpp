@@ -10745,7 +10745,8 @@ TEST(VagentExecutorTest, StagedMaterializeNoneLiteral) {
 TEST(VagentExecutorTest, StagedMaterializeTupleExprs) {
   // `(a, b)` / `(a,)` — the Tuple production rank-materializes like a
   // list literal (compiler.cpp's shared emitSequence arm); `t[0]`
-  // dispatches the rank ops on the Tuple type head.
+  // dispatches the rank ops on the Tuple type head. `()` is the Unit
+  // literal — an unwritten cell, matching cells_->unit's discipline.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
   const auto host = h.lower("agent Host {}");
@@ -10775,10 +10776,16 @@ TEST(VagentExecutorTest, StagedMaterializeTupleExprs) {
                             "tok\tInteger\t0\n"
                             "tok\tCloseBracket\t]\n"
                             "tok\tCloseBrace\t}\n"
-                            "image\t2\n";
+                            "frag\t2\tdecl.fn\th\t-\n"
+                            "sig\tdef\th\t2\t( ) : Unit\t2\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t3\n";
   const auto manifest     = parseStagedManifest(image);
   ASSERT_TRUE(manifest) << manifest.error();
-  for (std::size_t i = 0; i < 2; ++i) {
+  for (std::size_t i = 0; i < 3; ++i) {
     const auto result =
         materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
     ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
