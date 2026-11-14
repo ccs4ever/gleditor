@@ -9513,14 +9513,28 @@ TEST(VagentExecutorTest, StagedExpressionParsesPrecedence) {
     EXPECT_EQ(p.root.kind, ManifestExprKind::Other);
     EXPECT_EQ(p.root.text, "a == b == c");
   }
-  { // `x := if c then a else b` — if-exprs are outside the scalar core.
+  { // `x := if c then a else b` — args carry [cond, then, else].
     const std::vector<ET> t = {tok("Assign", ":="),    tok("Keyword", "if"),
                                tok("Identifier", "c"), tok("Keyword", "then"),
                                tok("Identifier", "a"), tok("Keyword", "else"),
                                tok("Identifier", "b")};
     const auto p            = parseExpression(t);
-    EXPECT_EQ(p.root.kind, ManifestExprKind::Other);
-    EXPECT_EQ(p.root.text, "if c then a else b");
+    ASSERT_EQ(p.root.kind, ManifestExprKind::If);
+    ASSERT_EQ(p.root.args.size(), 3u);
+    EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Ident);
+    EXPECT_EQ(p.root.args[0].text, "c");
+    EXPECT_EQ(p.root.args[1].kind, ManifestExprKind::Ident);
+    EXPECT_EQ(p.root.args[1].text, "a");
+    EXPECT_EQ(p.root.args[2].kind, ManifestExprKind::Ident);
+    EXPECT_EQ(p.root.args[2].text, "b");
+  }
+  { // `if c then a` — no else stays two args; emitIf defaults it.
+    const std::vector<ET> t = {tok("Keyword", "if"), tok("Identifier", "c"),
+                               tok("Keyword", "then"), tok("Identifier", "a")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::If);
+    ASSERT_EQ(p.root.args.size(), 2u);
+    EXPECT_EQ(p.root.args[1].text, "a");
   }
   { // `2 cells"d.step"` — path navigation is postfix on the operand.
     const std::vector<ET> t = {tok("Integer", "2"), tok("CellsPath", "d.step")};
@@ -10792,6 +10806,136 @@ TEST(VagentExecutorTest, StagedMaterializeTupleExprs) {
     ASSERT_TRUE(result.head.has_value());
   }
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeIfExprs) {
+  // `if c then a else b` lowers through compiler.cpp's Choice/ChoiceDepth/
+  // Cut/gate shape: Choice binds the else entry, Branch routes truthy
+  // conds to Cut→then-entry and falsy to Jump(Fail) backtracking into
+  // the else arm; both arms Value-converge into a shared result cell
+  // and the else end-Jump defers to the next minted op.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image =
+      "frag\t0\tdecl.fn\tf\t-\n"
+      "sig\tdef\tf\t0\t( c : Bool ) : Int\t0\n"
+      "tok\tOpenBrace\t{\n"
+      "stmt\tlet\tlet\t0\tx\t0\t:= if c then 1 else 2\n"
+      "tok\tAssign\t:=\n"
+      "tok\tKeyword\tif\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tKeyword\tthen\n"
+      "tok\tInteger\t1\n"
+      "tok\tKeyword\telse\n"
+      "tok\tInteger\t2\n"
+      "tok\tNewline\t\n"
+      "tok\tIdentifier\tx\n"
+      "tok\tCloseBrace\t}\n"
+      "frag\t1\tdecl.fn\tg\t-\n"
+      "sig\tdef\tg\t1\t( c : Bool ) : Int\t1\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tif\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tKeyword\tthen\n"
+      "tok\tInteger\t10\n"
+      "tok\tKeyword\telse\n"
+      "tok\tInteger\t20\n"
+      "tok\tCloseBrace\t}\n"
+      // Nested `if` in the then arm — the inner if's join flushes at
+      // the outer arm's Value mint; dangling-else binds inner.
+      "frag\t2\tdecl.fn\th\t-\n"
+      "sig\tdef\th\t2\t( c : Bool ) : Int\t2\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tif\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tKeyword\tthen\n"
+      "tok\tKeyword\tif\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tKeyword\tthen\n"
+      "tok\tInteger\t1\n"
+      "tok\tKeyword\telse\n"
+      "tok\tInteger\t2\n"
+      "tok\tKeyword\telse\n"
+      "tok\tInteger\t3\n"
+      "tok\tCloseBrace\t}\n"
+      // The if's result feeds a later op — its deferred join must land
+      // on the Add, not inside the arm.
+      "frag\t3\tdecl.fn\tk\t-\n"
+      "sig\tdef\tk\t3\t( c : Bool ) : Int\t3\n"
+      "tok\tOpenBrace\t{\n"
+      "stmt\tlet\tlet\t3\tx\t3\t:= if c then 1 else 2\n"
+      "tok\tAssign\t:=\n"
+      "tok\tKeyword\tif\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tKeyword\tthen\n"
+      "tok\tInteger\t1\n"
+      "tok\tKeyword\telse\n"
+      "tok\tInteger\t2\n"
+      "tok\tNewline\t\n"
+      "tok\tIdentifier\tx\n"
+      "op\t0\t#ADD\t+\n"
+      "tok\tInteger\t10\n"
+      "tok\tCloseBrace\t}\n"
+      // `if` nested in the *else* arm — the inner if's first mint
+      // (ChoiceDepth) claims the outer else's entry capture, and the
+      // inner join flushes at the outer else's Value mint.
+      "frag\t4\tdecl.fn\tm\t-\n"
+      "sig\tdef\tm\t4\t( c : Bool ) : Int\t4\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tif\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tKeyword\tthen\n"
+      "tok\tInteger\t10\n"
+      "tok\tKeyword\telse\n"
+      "tok\tKeyword\tif\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tKeyword\tthen\n"
+      "tok\tInteger\t1\n"
+      "tok\tKeyword\telse\n"
+      "tok\tInteger\t2\n"
+      "tok\tCloseBrace\t}\n"
+      "image\t5\n";
+  const auto manifest = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  std::vector<zigzag::CellRef> heads;
+  for (std::size_t i = 0; i < 5; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+    heads.push_back(*result.head);
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // Run both arms: truthy conds take `then`, falsy backtrack into
+  // `else`. frag2's then-nested if yields 1/3 and frag4's else-nested
+  // 10/2 (inner else unreachable for a single c); frag3's `x + 10`
+  // proves the join reaches Add.
+  for (const auto &[head, wantT, wantF] :
+       std::vector<std::tuple<zigzag::CellRef, std::int64_t, std::int64_t>>{
+           {heads[0], 1, 2},
+           {heads[1], 10, 20},
+           {heads[2], 1, 3},
+           {heads[3], 11, 12},
+           {heads[4], 10, 2}}) {
+    const auto t = meta.runFragment(head, {std::int64_t{1}});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.produced);
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*t.result), wantT);
+    const auto f = meta.runFragment(head, {std::int64_t{0}});
+    ASSERT_EQ(f.refusal, MetaRunOutcome::Refusal::None) << f.detail;
+    ASSERT_TRUE(f.produced);
+    ASSERT_TRUE(f.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*f.result), wantF);
+  }
 }
 
 TEST(VagentExecutorTest, StagedMaterializeRefusesBadLiterals) {

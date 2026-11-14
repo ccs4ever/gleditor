@@ -2101,6 +2101,25 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   temporary (Unit positions never inspect the value, and the validator accepts an unwritten
   result_slot).
 
+  A sixteenth slice landed expression-level `if`: `parsePrimary` recognizes
+  `if cond then a [else b]` as `ManifestExprKind::If` (args = [cond, then, else?]; `then`/`else`
+  Keywords can't appear inside arm expressions so `parseExpr(1)` stops cleanly, and a missing `else`
+  stays two args). `emitIf` mirrors compiler.cpp's Choice/ChoiceDepth/Cut/gate shape on the
+  deferred-bind machinery the linear `opChain` needed: `ChoiceDepth`→depth cell, `Choice`
+  (else-entry ref bound late), condition, `Branch(cond, refCell(cutOp))` — truthy jumps to
+  `Cut`→then-entry, falsy falls through spin to `Jump(Fail)` which backtracks into the else arm.
+  Both arms `Value`-write a shared result cell; the else arm's end `Jump` registers in `pendingJoin`
+  and binds to *whatever op mints next* — the natural continuation — while
+  `rawNextMint`/`mintCapture` grab each arm's first op as its entry target without a spin link.
+  Ordering matters twice over: the `Cut` mints raw after `failJump` so no spin ever targets it, and
+  the else's join registers only *after* the then arm completes — registering earlier let the then
+  arm's first mint claim the join (the bug the first test run caught: else path jumped into the then
+  `Value`). `inferType` propagates an agreed arm head and stays untyped for a missing else
+  (`thenType | Unit` has no single head). Verified by real `runFragment` execution, not just
+  validation: bare `if`, `let`-bound `if`, nested `if` (dangling-else binds inner), and an if-result
+  feeding a later `Add` — truthy/falsy both yield the right arm. Block-form arms (`if c then { … }`)
+  still refuse: arms are expressions only, matching the manifest's token extents.
+
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
 field, so those passes cost ~9–15 calls per line against the ~55-per-turn ceiling. Every pass now

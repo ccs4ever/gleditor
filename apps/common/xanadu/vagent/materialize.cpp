@@ -82,6 +82,16 @@ struct EmitterState {
   // for its temps_; literals over-spill harmlessly.
   std::vector<CellRef> spillCells;
   std::size_t spillSite{0};
+  // `if` lowering (compiler.cpp's Choice/ChoiceDepth/Cut/gate shape):
+  // the else arm's end Jump targets "whatever op mints next" — the
+  // linear chain's natural continuation — so its input binds defer
+  // until the next mintNamedOp flushes pendingJoin.
+  std::vector<CellRef> pendingJoin;
+  // Arm entries are jump/backtrack targets, not spin continuations:
+  // rawNextMint makes the next mintNamedOp skip its spin link, and
+  // mintCapture records which op that was (arm entry for Choice/Cut).
+  bool rawNextMint{false};
+  CellRef *mintCapture{nullptr};
 
   CellRef failOp() {
     if (failOp_ == noCell) failOp_ = track(vm.mintOpcode(OpcodeKind::Fail));
@@ -98,6 +108,14 @@ struct EmitterState {
   // mintOp with caller-chosen content — the `#`-dispatch label a
   // host-call Nop carries so VortexStdLib::call keys on it.
   CellRef mintNamedOp(OpcodeKind kind, std::string_view label) {
+    return mintImpl(kind, label, true);
+  }
+
+  // A jump/backtrack target op — minted into opChain but never
+  // spin-linked (its control arrives by reference, not fallthrough).
+  CellRef mintOpRaw(OpcodeKind kind) { return mintImpl(kind, {}, false); }
+
+  CellRef mintImpl(OpcodeKind kind, std::string_view label, bool spin) {
     if (emitBody &&
         (kind == OpcodeKind::Link || kind == OpcodeKind::Break ||
          kind == OpcodeKind::New || kind == OpcodeKind::Value ||
@@ -106,12 +124,37 @@ struct EmitterState {
          kind == OpcodeKind::ScanMove))
       impure = true;
     const auto op = track(vm.mintOpcode(kind, label));
-    if (!opChain.empty()) {
+    // Deferred joins resolve against the next minted op — the linear
+    // chain's continuation is whatever executes after the `if`.
+    for (const auto jump : pendingJoin) {
+      bindIn(jump, refCell(op));
+    }
+    pendingJoin.clear();
+    if (rawNextMint) {
+      rawNextMint = false;
+      if (mintCapture) {
+        *mintCapture = op;
+        mintCapture  = nullptr;
+      }
+    } else if (spin && !opChain.empty()) {
       zigzag::expectWritten(
           arena.link(opChain.back(), core.dims().spin, Posward, op));
     }
     opChain.push_back(op);
     return op;
+  }
+
+  // Posward spin link between two already-minted ops — the deferred
+  // half of `if`'s Cut→then-entry edge, bound once the arm's first op
+  // exists.
+  void spinLink(CellRef from, CellRef to) {
+    zigzag::expectWritten(arena.link(from, core.dims().spin, Posward, to));
+  }
+
+  // int64(target) scalar naming an op cell — Branch/Jump/Choice read
+  // their control targets through this reference shape.
+  CellRef refCell(CellRef target) {
+    return track(arena.makeScalarCell(static_cast<std::int64_t>(target)));
   }
 
   // The host-call form compiler.cpp's hostCall emits: a Nop whose
@@ -138,6 +181,8 @@ struct EmitterState {
 
 CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err);
+CellRef emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+               std::string &err);
 CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err);
 
@@ -889,6 +934,14 @@ std::string inferType(const ManifestExpr &e) {
     return "Tuple";
   case ManifestExprKind::Unit:
     return "Unit";
+  case ManifestExprKind::If: {
+    // Arms agreeing on a type head propagates it. A missing else makes
+    // the result `thenType | Unit` — no single head, so untyped.
+    if (e.args.size() != 3) return "";
+    const auto t = inferType(e.args[1]);
+    const auto u = inferType(e.args[2]);
+    return !t.empty() && t == u ? t : "";
+  }
   case ManifestExprKind::Record:
     // `Name{…}` construction types as the name — `Map{"a":1}` is a Map.
     return e.text.empty() ? "Record" : e.text;
@@ -1277,6 +1330,8 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     return emitList(s, p, e, err);
   case ManifestExprKind::CellsPath:
     return emitCellsPath(s, e, err);
+  case ManifestExprKind::If:
+    return emitIf(s, p, e, err);
   case ManifestExprKind::Unit:
     // compiler.cpp's `cells_->unit` is an unwritten temporary — Unit
     // positions never inspect the value, so a fresh cell stands in.
@@ -1287,6 +1342,98 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   }
   err = "unknown expression kind";
   return noCell;
+}
+
+// `if c then a [else b]` — compiler.cpp's Choice/ChoiceDepth/Cut/gate
+// lowering adapted to the linear chain. ChoiceDepth reads the choice
+// depth; Choice binds the else arm's entry (deferred until it mints);
+// the condition feeds a Branch whose true target is the Cut op and
+// whose false fallthrough spins to a Jump on the fragment Fail —
+// backtracking into the Choice's else arm. Cut spin-links to the then
+// entry once minted; both arms Value-converge into a shared result
+// cell. The else arm's terminal Jump defers to the next minted op —
+// the chain's natural continuation. Arms that mint no ops (literals)
+// converge on their Value op, which doubles as the arm entry.
+CellRef emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+               std::string &err) {
+  const auto condCell = emitExpr(s, p, e.args[0], err);
+  if (condCell == noCell) return noCell;
+  const auto result = s.track(s.arena.makeCell());
+  const auto zero   = s.track(s.arena.makeScalarCell(std::int64_t{0}));
+  const auto minus1 = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
+
+  const auto depthCell = s.track(s.arena.makeCell());
+  const auto readDepth = s.mintOp(OpcodeKind::ChoiceDepth);
+  s.bindOut(readDepth, depthCell);
+  const auto choice = s.mintOp(OpcodeKind::Choice);
+
+  const auto branch = s.mintOp(OpcodeKind::Branch);
+  s.bindIn(branch, condCell);
+  const auto failJump = s.mintOp(OpcodeKind::Jump);
+  s.bindIn(failJump, s.refCell(s.failOp()));
+  // Minted raw after failJump so no spin ever targets it — the Branch's
+  // true input names it by reference.
+  const auto cutOp = s.mintOpRaw(OpcodeKind::Cut);
+  s.bindIn(cutOp, depthCell);
+  s.bindIn(branch, s.refCell(cutOp));
+
+  // Else arm first (physical order is irrelevant — entries are refs).
+  CellRef elseEntry   = noCell;
+  CellRef elseVal     = noCell;
+  CellRef elseEndJump = noCell;
+  {
+    const bool hasElse = e.args.size() == 3;
+    s.rawNextMint      = true;
+    s.mintCapture      = &elseEntry;
+    elseVal =
+        hasElse
+            ? emitExpr(s, p, e.args[2], err)
+            : emitExpr(s, p, ManifestExpr{.kind = ManifestExprKind::Unit}, err);
+    if (elseVal == noCell) {
+      s.rawNextMint = false;
+      s.mintCapture = nullptr;
+      return noCell;
+    }
+    const auto out     = s.track(s.arena.makeCell());
+    const auto valueOp = s.mintOp(OpcodeKind::Value);
+    s.bindIn(valueOp, result);
+    s.bindIn(valueOp, zero);
+    s.bindIn(valueOp, minus1);
+    s.bindIn(valueOp, elseVal);
+    s.bindOut(valueOp, out);
+    if (elseEntry == noCell) elseEntry = valueOp;
+    // The join target doesn't exist until the whole `if` is emitted —
+    // registering now would let the then-arm's first mint claim it.
+    elseEndJump = s.mintOp(OpcodeKind::Jump);
+  }
+
+  CellRef thenEntry = noCell;
+  CellRef thenVal   = noCell;
+  {
+    s.rawNextMint = true;
+    s.mintCapture = &thenEntry;
+    thenVal       = emitExpr(s, p, e.args[1], err);
+    if (thenVal == noCell) {
+      s.rawNextMint = false;
+      s.mintCapture = nullptr;
+      return noCell;
+    }
+    const auto out     = s.track(s.arena.makeCell());
+    const auto valueOp = s.mintOp(OpcodeKind::Value);
+    s.bindIn(valueOp, result);
+    s.bindIn(valueOp, zero);
+    s.bindIn(valueOp, minus1);
+    s.bindIn(valueOp, thenVal);
+    s.bindOut(valueOp, out);
+    if (thenEntry == noCell) thenEntry = valueOp;
+  }
+
+  // Only now is the join known: the next mintImpl after emitIf returns
+  // is the continuation both arms must reach.
+  s.pendingJoin.push_back(elseEndJump);
+  s.spinLink(cutOp, thenEntry);
+  s.bindIn(choice, s.refCell(elseEntry));
+  return result;
 }
 
 // Every produced value cell joins spillCells — the user-call spill set

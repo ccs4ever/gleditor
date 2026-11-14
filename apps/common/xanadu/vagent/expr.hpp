@@ -41,6 +41,9 @@ enum class ManifestExprKind {
   /// `(a, b, …)` — the Tuple production; lowers through the same
   /// rank-materialization as List (compiler.cpp's emitSequence arm).
   Tuple,
+  /// `if c then a [else b]` — args are [cond, then, else?]; a missing
+  /// else lowers as Unit like compiler.cpp's `copy(output, unit)` arm.
+  If,
   /// `()` — the Unit literal. Its cell is never inspected (the checker
   /// types Unit positions as don't-care), so a fresh unwritten cell
   /// stands in for compiler.cpp's `cells_->unit` temporary.

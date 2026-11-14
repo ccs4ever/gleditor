@@ -333,6 +333,33 @@ struct Parser {
       e.text = std::string{x};
       return e;
     }
+    if (k == "Keyword" && x == "if") {
+      // `if c then a [else b]` — arms are full expressions; `then`/`else`
+      // Keywords can't appear inside them, so parseExpr(1) stops cleanly.
+      ++pos;
+      auto cond = parseExpr(1);
+      if (failed) return other();
+      const auto *thenKw = peek();
+      if (!thenKw || thenKw->kind != "Keyword" || thenKw->text != "then") {
+        failed = true;
+        return other();
+      }
+      ++pos;
+      auto thenE = parseExpr(1);
+      if (failed) return other();
+      ManifestExpr e;
+      e.kind = ManifestExprKind::If;
+      e.args.push_back(std::move(cond));
+      e.args.push_back(std::move(thenE));
+      const auto *elseKw = peek();
+      if (elseKw && elseKw->kind == "Keyword" && elseKw->text == "else") {
+        ++pos;
+        auto elseE = parseExpr(1);
+        if (failed) return other();
+        e.args.push_back(std::move(elseE));
+      }
+      return e;
+    }
     if (k == "OpenParen") {
       ++pos;
       // `()` — the Unit literal; checked before the operand parse
