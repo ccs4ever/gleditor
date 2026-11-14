@@ -1729,6 +1729,20 @@ The test source became `agent A { + cells"d.step" }` — six product lines exerc
 and the cells collapse in one walk; richer sources hit the ~55-calls-per-turn budget documented
 above until the remaining passes adopt the same let-inlining discipline.
 
+**Seventh real stage body — lower (landed, disposition v1):** `DeclLowerer.run_stage` consumes the
+emitted stream and adjudicates every `sym` record through the module's existing disposition matrix.
+`decl_canonical` maps the surface keyword to the canonical `decl.*` kind (`agent`→`decl.agent`,
+`def`→`decl.fn`, `on`→`decl.handler`, `var`→`decl.field`, …; `module`/`import` return `""` — program
+structure, not decls), then `decl_disposition` decides the rewrite:
+`lower`→`decl\t<canonical>\t<name>`, `stub`→`stub\t…`, anything else→`refuse\t…`.
+`agent A { + cells"d.step" }` yields `decl\tdecl.agent\tA` followed by the untouched
+`tok`/`op`/`CellsPath` records. Field extraction is inlined as `let` scan expressions per the
+parser's call-budget lesson — `lower_stream`/`lower_line`/ `lower_sym`/`lower_decl` cost ~3 member
+calls per line. This is *disposition*, not lowering proper: the records name what the fragment stage
+should build, but no decl body, signature, or cell graph is materialized yet — `decls.cpp`'s real
+lowering (member records, `+d.*` dims, clause minting) remains the honest residual. The
+`lower_product_text` audit var keeps the serialization readable from the test.
+
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
 calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→

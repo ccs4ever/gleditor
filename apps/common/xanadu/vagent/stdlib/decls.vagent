@@ -1,7 +1,9 @@
 module std:compiler:decls
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
+import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
@@ -18,6 +20,7 @@ agent DeclLowerer {
   var field_count: Int := 0
   var handler_count: Int := 0
   var behavior_count: Int := 0
+  var lower_product_text: Str := ""
 
   // -------------------------------------------------------------------------
   // Disposition Matrix (All 20 VAgent Declaration Forms)
@@ -152,17 +155,107 @@ agent DeclLowerer {
     0
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // lower algorithm lands — dispatch and Opt<Cell> transport proof only.
+  // -------------------------------------------------------------------------
+  // Disposition on the checked stream — `sym` records carry surface
+  // keywords; decl_canonical maps them to the canonical decl.* kinds
+  // decl_disposition adjudicates. Lowerable decls rewrite to
+  // `decl\t<canonical>\t<name>`, lifecycle stubs to `stub\t…`, unknown
+  // kinds to `refuse\t…`; `module`/`import` syms (program structure,
+  // not decls) and every non-sym record pass through. Field slicing is
+  // inlined as lets — a turn affords only ~55 member calls TOTAL — so
+  // per-line cost is ~3 calls (line_next, the classifiers, recursion).
+  // -------------------------------------------------------------------------
+
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // Surface keyword → canonical decl.* kind. "" for module/import —
+  // program structure the lower stage doesn't adjudicate.
+  def decl_canonical(kw: Str): Str {
+    match kw with {
+      "agent" => "decl.agent"
+      "event" => "decl.event"
+      "goal" => "decl.goal"
+      "plan" => "decl.plan"
+      "believe" => "decl.belief"
+      "def" => "decl.fn"
+      "on" => "decl.handler"
+      "behavior" => "decl.behavior"
+      "skill" => "decl.skill"
+      "var" => "decl.field"
+      _ => ""
+    }
+  }
+
+  def lower_decl(src: Str, pos: Int, len: Int, acc: Str, canon: Str,
+                 name: Str): Str {
+    let disp := decl_disposition(canon)
+    if disp == "lower" then {
+      lower_stream(src, pos, len,
+                   acc ++ "decl\t" ++ canon ++ "\t" ++ name ++ "\n")
+    } else {
+      if disp == "stub" then {
+        lower_stream(src, pos, len,
+                     acc ++ "stub\t" ++ canon ++ "\t" ++ name ++ "\n")
+      } else {
+        lower_stream(src, pos, len,
+                     acc ++ "refuse\t" ++ canon ++ "\t" ++ name ++ "\n")
+      }
+    }
+  }
+
+  // `sym\t<name>\t<kw>` → disposition record; anything else passes.
+  def lower_sym(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let name := r1 ? (tab(upto("\t")) | "")
+    let kw := str_slice(r1, str_len(name) + 1, str_len(r1))
+    let canon := decl_canonical(kw)
+    if str_len(canon) > 0 then {
+      lower_decl(src, pos, len, acc, canon, name)
+    } else {
+      lower_stream(src, pos, len, acc ++ line ++ "\n")
+    }
+  }
+
+  def lower_line(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    if f1 == "sym" then {
+      lower_sym(src, pos, len, acc, line)
+    } else {
+      lower_stream(src, pos, len, acc ++ line ++ "\n")
+    }
+  }
+
+  def lower_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      lower_line(src, next, len, acc, line)
+    }
+  }
+
+  // Stage-entry: the lower stage's real body — sym records become
+  // disposition records. lower_product_text keeps the serialization
+  // on the agent record for audit.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let t := zz.text_of(c)
+    let acc := lower_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
   }
 
   on StageRequest as a where a.agent == "DeclLowerer" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    lower_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }

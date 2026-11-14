@@ -8543,6 +8543,12 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(readStr(passAgents[5], "emit_product_text"),
             "sym\tA\tagent\ntok\tOpenBrace\t{\nop\t0\t#ADD\t+\n"
             "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
+  // The lower stage adjudicated the sym record: `agent` canonicalizes
+  // to decl.agent, disposition "lower" rewrites it to a decl record;
+  // op/CellsPath/tok lines pass through untouched.
+  EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
+            "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\nop\t0\t#ADD\t+\n"
+            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A second compile walks the same eight stages with a source that
