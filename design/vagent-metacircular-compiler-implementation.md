@@ -1835,9 +1835,10 @@ parser.cpp:879-887), and the flat stream can't see the parent kind, so `lower_sy
 `decl.behavioruse` while top-level `behavior T{}` stays `decl.behavior`. Field extraction is inlined
 as `let` scan expressions per the parser's call-budget lesson —
 `lower_stream`/`lower_line`/`lower_sym`/`lower_decl` cost ~3 member calls per line. This is
-*disposition*, not lowering proper: the records name what the fragment stage should build, but no
-decl body, signature, or cell graph is materialized yet — `decls.cpp`'s real lowering (member
-records, `+d.*` dims, clause minting) remains the honest residual. The `lower_product_text` audit
+*disposition*, not lowering proper: the records name what the fragment stage should build, but the
+`.vagent` side emits no decl body cells or cell graph — `decls.cpp`'s real lowering (member records,
+`+d.*` dims, clause minting) remains the honest residual; C++-side `materialize.{hpp,cpp}`
+interprets the assembled manifest into spec cells in the meantime. The `lower_product_text` audit
 var keeps the serialization readable from the test.
 
 **Eighth real stage body — assemble (landed, manifest v1 + parentage):**
@@ -1890,15 +1891,18 @@ Two runtime constraints this surfaced, both now load-bearing:
   empty product, not an error). Every slice whose bounds derive from list shape now guards the
   empty-rest case first.
 
-This is *manifest* assembly — the `build_fragment`/`validate`/`register` helpers below still await a
-real spec `Cell`; fragment-graph materialization (the `fragment.cpp` residual) needs the decl bodies
-the flat stream doesn't carry yet. `CompileCompleted.image` now carries the assembled manifest
-itself — the orchestrator unwraps the assemble product with `zz.text_of` and emits it as the `image`
-field (the same let-bound-Str-in-payload pattern as `stage: st`), so the completion record is the
-image rather than a `"vagent.image"` placeholder. The test reads the `image` field back off the
-outbox payload cell's `+d.step` children and diffs the whole manifest. With all eight stage bodies
-real, `StagedCompiler`'s in-language pipeline now produces a complete serialized image with real
-decl parentage — the remaining work is fidelity (expression-level parsing, real lowering, real
+This is *manifest* assembly — the serialized spine a materializer replays. The manifest now carries
+enough structure for the C++ side to build real spec `Cell`s: `materialize.{hpp,cpp}` (below)
+consumes frag/sig/stmt-extent records into opcode DAGs and registered fragments for the scalar
+`decl.fn` path. What remains is *in-language* materialization — `fragment.cpp`'s residual of
+emitting spec cells from `.vagent` code itself — plus coverage of non-scalar decl kinds.
+`CompileCompleted.image` now carries the assembled manifest itself — the orchestrator unwraps the
+assemble product with `zz.text_of` and emits it as the `image` field (the same
+let-bound-Str-in-payload pattern as `stage: st`), so the completion record is the image rather than
+a `"vagent.image"` placeholder. The test reads the `image` field back off the outbox payload cell's
+`+d.step` children and diffs the whole manifest. With all eight stage bodies real,
+`StagedCompiler`'s in-language pipeline now produces a complete serialized image with real decl
+parentage — the remaining work is fidelity (expression-level parsing, real lowering, real
 fragments), not orchestration.
 
 **Manifest reader (landed, C++ side):** `vagent/manifest.{hpp,cpp}` — `parseStagedManifest(image)`
@@ -1972,8 +1976,17 @@ bytecode. The spec cell mirrors inlang's tail exactly — `entry`/`result_slot`/
 `result_type`/`pure`/`closed` vars, `+d.grab` params, `+d.refs` body cells — then
 `buildFragmentFromSpec` → `validate` → `registerCode`. The tests prove
 `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses cleanly.
-Remaining coverage: `on`/ handler bodies, `emit`/side-effect statements, record/list/call
-expressions, and cells-path navigation.
+`StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all eight
+`.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
+`materializeFragment` registers a head — in ~1.7s. Two constraints the live run surfaced: literal
+and identifier cells must be `track()`ed like inlang's `lit.*`/`ident` arms or the spec's `+d.refs`
+wing misses the result slot; and `registerCode`'s closed-world checks (`programCells()` BFS over the
+program vocabulary, `registerHead`'s per-head `labelOf`, the `stepChain` walks in
+`verifyClosed`/`collectCoveredOps` — all unbounded by design) scale with program size, so
+materializing into the pipeline's own arena — nine lowered module images — is effectively unbounded.
+The manifest is arena-independent text; materialize into a fresh arena (or accept the O(program)
+registration cost as a known residual). Remaining coverage: `on`/handler bodies, `emit`/side-effect
+statements, record/list/call expressions, and cells-path navigation.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

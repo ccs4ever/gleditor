@@ -144,21 +144,24 @@ CellRef emitBinary(EmitterState &s, const ManifestExpr &e, std::string &err) {
 
 CellRef emitLiteral(EmitterState &s, const ManifestExpr &e) {
   const auto &t = e.text;
-  if (t == "true") return s.arena.makeScalarCell(true);
-  if (t == "false") return s.arena.makeScalarCell(false);
-  if (t == "none") return textCell(s.arena, "none");
+  // Literals are tracked like inlang's lit.* arms — the spec's refs
+  // wing must cover every cell the fragment can reach, result_slot
+  // included.
+  if (t == "true") return s.track(s.arena.makeScalarCell(true));
+  if (t == "false") return s.track(s.arena.makeScalarCell(false));
+  if (t == "none") return s.track(textCell(s.arena, "none"));
   if (t.size() >= 2 && t.front() == '"' && t.back() == '"')
-    return textCell(s.arena, t.substr(1, t.size() - 2));
+    return s.track(textCell(s.arena, t.substr(1, t.size() - 2)));
   // Integer digits only — the .vagent lexer has no float literal kind.
   if (!t.empty() && std::all_of(t.begin(), t.end(),
                                 [](char c) { return c >= '0' && c <= '9'; })) {
     std::int64_t v = 0;
     std::from_chars(t.data(), t.data() + t.size(), v);
-    return s.arena.makeScalarCell(v);
+    return s.track(s.arena.makeScalarCell(v));
   }
   // CellsPath and any other literal-ish payload degrades to its text —
   // the path's traversal semantics are a residual, not silent wrongness.
-  return textCell(s.arena, t);
+  return s.track(textCell(s.arena, t));
 }
 
 CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err) {
@@ -168,7 +171,7 @@ CellRef emitExpr(EmitterState &s, const ManifestExpr &e, std::string &err) {
   case ManifestExprKind::Ident: {
     const auto it = s.env.find(e.text);
     if (it != s.env.end()) return it->second;
-    return textCell(s.arena, e.text);
+    return s.track(textCell(s.arena, e.text));
   }
   case ManifestExprKind::Unary:
     return emitUnary(s, e, err);

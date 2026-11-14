@@ -9096,6 +9096,105 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StagedCompilerMaterializesLiveDef) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  auto &arena = h.ctx.arena;
+
+  const auto readStdlib = [](std::string_view name) {
+    std::ifstream input(std::string{"apps/common/xanadu/vagent/stdlib/"} +
+                        std::string{name});
+    EXPECT_TRUE(input.is_open()) << name;
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  auto image = h.lower(readStdlib("compiler.vagent") +
+                       "agent Host { behavior StagedCompiler }\n");
+  ASSERT_TRUE(image);
+  const CellRef host                                         = image->agents[0];
+  const std::vector<std::pair<int, std::string>> passModules = {
+      {2, "lexer.vagent"},  {3, "parser.vagent"},  {4, "resolve.vagent"},
+      {5, "expand.vagent"}, {6, "checker.vagent"}, {7, "emitter.vagent"},
+      {8, "decls.vagent"},  {9, "fragment.vagent"}};
+  std::vector<CellRef> passAgents;
+  for (const auto &[seq, file] : passModules) {
+    auto pass = h.lower(readStdlib(file));
+    ASSERT_TRUE(pass) << file;
+    ASSERT_EQ(pass->agents.size(), 1u) << file;
+    passAgents.push_back(pass->agents[0]);
+  }
+
+  const auto routeDeliver = [&](CellRef from) {
+    const auto outbox =
+        VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, from);
+    for (const auto &e : outbox) {
+      const auto deliveries =
+          VagentExecutor::route(h.ctx.arena, h.ctx.core, h.ctx.core.home(), e);
+      for (const auto &d : deliveries) exec.deliver(h.ctx.arena, h.ctx.core, d);
+    }
+  };
+
+  const auto readStr = [&](CellRef agent, std::string_view name) {
+    const auto rec = varsRecord(h.ctx.arena, h.ctx.core, agent, name, false);
+    if (!rec) return std::string{"<no-record>"};
+    const auto val =
+        h.ctx.arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? std::string{h.ctx.arena.textOf(*val)} : std::string{"<none>"};
+  };
+
+  // `def f(){1}` through all eight stages, then the assembled manifest
+  // feeds materializeFragment directly — the live-pipeline counterpart
+  // of StagedMaterializeBuildsFragment's literal fixture.
+  const auto term  = arena.makeCell("CompileRequested");
+  const auto field = arena.makeCell("def f(){1}");
+  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "host turn " << i;
+  }
+  // `def` canonicalizes to decl.fn; `()` is an empty Params signature;
+  // the body's lone Integer is the result expression's extent.
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.fn\tf\t-\nsig\tdef\tf\t0\t( )\t0\n"
+            "tok\tOpenBrace\t{\ntok\tInteger\t1\ntok\tCloseBrace\t}\n"
+            "image\t1\n");
+  const auto manifest =
+      parseStagedManifest(readStr(passAgents[7], "assemble_product_text"));
+  ASSERT_TRUE(manifest) << manifest.error();
+  ASSERT_EQ(manifest->frags.size(), 1u);
+  EXPECT_EQ(manifest->frags[0].canonical, "decl.fn");
+  // Materialize into a fresh arena: the manifest is arena-independent
+  // text, and registerCode's closed-world checks scale with program
+  // size — the pipeline arena already holds nine lowered module images.
+  ExecutorHarness target;
+  auto &targetArena     = target.ctx.arena;
+  const auto targetHost = target.lower("agent Host {}");
+  ASSERT_TRUE(targetHost);
+  auto binds = mintMetaBindSet(targetArena, target.ctx.core,
+                               target.ctx.core.home(), targetHost->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(target.ctx.core, target.ctx.vm, *binds);
+  const auto emitted = materializeFragment(targetArena, target.ctx.core,
+                                           target.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(emitted.ok) << emitted.error;
+  ASSERT_TRUE(emitted.head.has_value());
+  EXPECT_EQ(targetArena.outstandingMarks(), 0u);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
   ExecutorHarness h;
   VagentExecutor exec;
@@ -9456,6 +9555,34 @@ TEST(VagentExecutorTest, StagedMaterializeBuildsFragment) {
                             "tok\tKeyword\treturn\n"
                             "tok\tIdentifier\tx\n"
                             "op\t0\t#ADD\t+\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeEmptyParamsLiteralBody) {
+  // The live-pipeline shape `def f(){1}` produces: empty `()` params,
+  // no `return` keyword, a bare Integer body. Distinct from the
+  // x + 1 fixture — no Resolve ops, no tracked literal cell.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( )\t0\n"
+                            "tok\tOpenBrace\t{\n"
                             "tok\tInteger\t1\n"
                             "tok\tCloseBrace\t}\n"
                             "image\t1\n";
