@@ -6891,6 +6891,67 @@ TEST(VagentExecutorTest, ZigzagFollowWalksDimChainInLoop) {
   EXPECT_EQ(readStr("out"), "zero,one,two,");
 }
 
+TEST(VagentExecutorTest, OptCellPayloadRoundTripsThroughEmit) {
+  // The stage-product channel probe: StageCompleted{product: Opt<Cell>}
+  // is the contract compiler.vagent declares, but no test had yet
+  // carried a Cell-typed payload field through emit → route → deliver →
+  // `as a` field read. marshalTerm stores the field as a term child and
+  // factValue reads it back — this pins down which convention the
+  // receiver actually sees for an Opt<Cell> param. The producer must be
+  // a computed expr (hoisted to a `_emit<N>` scalar let): a bare ident
+  // naming state-side state — a meta-call `let`, a member-call result,
+  // or an agent `var` — is not spineLocal and refuses marshaling, which
+  // stubs the whole emit silently.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Go\n"
+                             "event StageRequest { stage: Str, module: Str,"
+                             " agent: Str, input: Opt<Cell> }\n"
+                             "agent A {\n"
+                             "  on Go {\n"
+                             "    emit StageRequest{stage: \"lex\","
+                             " module: \"m\", agent: \"L\","
+                             " input: zz.make_cell(\"payload-text\")}\n"
+                             "  }\n"
+                             "}\n"
+                             "agent B {\n"
+                             "  var got_stage: Str := \"\"\n"
+                             "  var got_text: Str := \"\"\n"
+                             "  on StageRequest as a {\n"
+                             "    got_stage := a.stage\n"
+                             "    let c := a.input ?? agent_cell()\n"
+                             "    got_text := zz.text_of(c)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_EQ(image->agents.size(), 2u);
+
+  ASSERT_TRUE(exec(h.execution("Go", 1), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, image->agents[0]);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].kind, "emit");
+  const auto deliveries = VagentExecutor::route(h.ctx.arena, h.ctx.core,
+                                                h.ctx.core.home(), outbox[0]);
+  ASSERT_FALSE(deliveries.empty());
+  for (const auto &d : deliveries) exec.deliver(h.ctx.arena, h.ctx.core, d);
+  ASSERT_TRUE(exec(h.execution("", 2), h.ctx));
+
+  const auto readStr = [&](CellRef agent, std::string_view name) {
+    const auto rec = varsRecord(h.ctx.arena, h.ctx.core, agent, name, false);
+    if (!rec) return std::string{"<no-record>"};
+    const auto val =
+        h.ctx.arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? std::string{h.ctx.arena.textOf(*val)} : std::string{"<none>"};
+  };
+  EXPECT_EQ(readStr(image->agents[1], "got_stage"), "lex");
+  EXPECT_EQ(readStr(image->agents[1], "got_text"), "payload-text");
+  EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, ZigzagCellChainStackWalksTree) {
   ExecutorHarness h;
   VagentExecutor exec;

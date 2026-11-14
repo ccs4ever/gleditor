@@ -1511,6 +1511,25 @@ declare `goal Work()`; each agent's `adopt` resolves its own module's symbol so 
 `SpawnFilesChildOnSpawnersModuleDirectory` (modb's spawn lands on modb's directory and resolves
 modb's module).
 
+**Emit-field marshaling contract (probed):** `Opt<Cell>` payloads do round-trip —
+`VagentExecutorTest.OptCellPayloadRoundTripsThroughEmit` carries `StageRequest{…, input: Opt<Cell>}`
+through emit → route → deliver → `as a` field read → `??` unwrap → `zz.text_of`, with the producer
+written inline in the field (`input: zz.make_cell("payload-text")`). The contract's shape constraint
+is narrower than it looks, though: `marshalTermExpr` resolves a bare identifier only when
+`spineIdentResolver` finds a `spineLocal` binding — a scalar segment's exported `let` cell. Three
+producer shapes silently stub the whole emit instead (the `mintHostStep` failure path degrades to an
+empty `Unit` segment, so the outbox simply never fills): an agent `var` (fields never enter
+`spineBindings`), a `let x := <meta-call>` (binds `stateSide` — durable agent state written through
+the vars record, deliberately not a frame cell), and a member-call result bound by `let`/`:=` (same
+state-side channel). Computed field exprs are the supported shape: the `_emit<N>` hoist freezes them
+into scalar-run lets that *do* export `spineLocal`, which is why the inline call works. Two
+residuals this exposes for the stage-entry work: the silent stub deserves a diagnostic (a
+field-carrying emit that can't marshal currently vanishes without a peep), and a member-def call
+inlined in an emit field *does* marshal and deliver — but the returned `Cell` arrives ref-shaped
+through the receiver's `??`/`text_of` (reads `""` where the builtin-produced cell reads its text),
+so `Opt<Cell>` products of member calls need that deref convention pinned down before
+`StageCompleted{product}` can carry def results.
+
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
 calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→
