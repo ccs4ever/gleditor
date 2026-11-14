@@ -30,9 +30,9 @@
 namespace xanadu::vagent {
 
 /// The record kinds the assembled image emits. Anything else — `err`,
-/// leftover `decl`/`sym`, unknown future records — parses as Other and
+/// leftover `decl`, unknown future records — parses as Other and
 /// passes through `lines` untouched.
-enum class ManifestKind : std::uint8_t { Frag, Sig, Stmt, Tok, Op, Other };
+enum class ManifestKind : std::uint8_t { Frag, Sig, Stmt, Sym, Tok, Op, Other };
 
 /// One manifest line in stream order. `owner` is the innermost open
 /// decl-body frag ordinal at the line's position — for `frag` lines
@@ -82,6 +82,19 @@ struct ManifestStmt {
   std::size_t lineIndex = 0;
 };
 
+/// A `sym\t<name>\t<kw>\t<depth>` record — resolve.vagent's symbol
+/// entry. `kw` is the surface keyword (`import`, `agent`, `def`, …);
+/// for `import` the `name` field carries the space-joined decl text
+/// ("std : zigzag as zz") that materializeFragment parses into
+/// module aliases.
+struct ManifestSym {
+  std::string name;
+  std::string keyword;
+  int depth;
+  std::optional<std::uint32_t> owner;
+  std::size_t lineIndex = 0;
+};
+
 /// A record/event field recovered from a `decl.record`/`decl.event`
 /// frag's extent — the `name: Type` pairs the flat tok stream carries
 /// implicitly (`Identifier` + `Colon` + type tokens to `Comma`/
@@ -102,6 +115,7 @@ struct StagedManifest {
   std::vector<ManifestFrag> frags;
   std::vector<ManifestSig> sigs;
   std::vector<ManifestStmt> stmts;
+  std::vector<ManifestSym> syms;
   std::vector<ManifestLine> lines;
   /// The `image\t<count>` trailer's frag count; `hasImageTrailer` is
   /// false when the stream ended without one (truncated product).

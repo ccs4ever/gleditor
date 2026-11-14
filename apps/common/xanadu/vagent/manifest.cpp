@@ -118,6 +118,18 @@ parseSig(std::string_view line) {
                      .owner   = owner};
 }
 
+/// `sym\t<name>\t<kw>\t<depth>` — all four fields bounded; a missing
+/// depth refuses like sig/stmt do.
+std::expected<ManifestSym, std::string> parseSym(std::string_view line) {
+  const auto depth = toDepth(boundedField(line, 3));
+  if (!depth)
+    return std::unexpected(std::string{"sym: bad depth in "} +
+                           std::string{line});
+  return ManifestSym{.name    = std::string{boundedField(line, 1)},
+                     .keyword = std::string{boundedField(line, 2)},
+                     .depth   = *depth};
+}
+
 /// `stmt\t<kw>\t<tag>\t<depth>\t<name>\t<parent>[\t<body>]` — name,
 /// tag, keyword and depth are bounded fields; the remainder after the
 /// name holds `parent` (bounded) plus an optional free-text body.
@@ -202,6 +214,16 @@ parseStagedManifest(std::string_view image) {
       out.sigs.push_back(std::move(*sig));
       out.lines.push_back(ManifestLine{
           .kind = ManifestKind::Sig, .owner = owner, .raw = std::string{line}});
+    } else if (kindText == "sym") {
+      auto sym = parseSym(line);
+      if (!sym) return std::unexpected(std::move(sym.error()));
+      // pending is preserved: like sig, the symbol record sits
+      // between the decl record and its body brace.
+      sym->owner     = owner;
+      sym->lineIndex = out.lines.size();
+      out.syms.push_back(std::move(*sym));
+      out.lines.push_back(ManifestLine{
+          .kind = ManifestKind::Sym, .owner = owner, .raw = std::string{line}});
     } else if (kindText == "stmt") {
       auto stmt = parseStmt(line);
       if (!stmt) return std::unexpected(std::move(stmt.error()));

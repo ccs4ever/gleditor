@@ -371,7 +371,14 @@ agent AstParser {
                      depth)
       } else {
         let text := str_slice(line, str_len(kind) + 1, str_len(line))
-        import_scan(src, next, len, acc, kw, depth, nameacc ++ text)
+        // `import` keeps token boundaries — "std : zigzag as zz"
+        // parses back into path+alias downstream; the bare concat
+        // would weld "as"/"zz" into the path ("std:zigzagaszz").
+        // `uses` lists stay comma-joined for their own consumers.
+        let sep := if kw == "import" then " " else ""
+        let joined := if str_len(nameacc) == 0 then text
+                      else nameacc ++ sep ++ text
+        import_scan(src, next, len, acc, kw, depth, joined)
       }
     }
   }

@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "common/xanadu/vagent/bootstrap.hpp"
@@ -71,6 +72,10 @@ struct EmitterState {
   // name → registered head for user `def` calls — filled from
   // materializeFragment's callTargets; builtins always win first.
   const std::map<std::string, CellRef> *callTargets{nullptr};
+  // Import-alias resolution — alias or full path → "std:<module>".
+  // Derived from the manifest's own `import` frags in
+  // materializeFragment, mirroring decls.cpp's moduleAliases_ build.
+  std::unordered_map<std::string, std::string> moduleAliases;
   // Every runtime-value cell produced so far — emitExpr results and
   // parameter slots. A user call spills them (#BIND before RunCall,
   // #RESOLVE after RunResume) exactly as compiler.cpp's spillSet does
@@ -506,19 +511,18 @@ const ModuleCallSpec *moduleCallSpec(std::string_view module,
 void appendMapSetMarks(EmitterState &s, const ManifestExpr &call,
                        std::vector<CellRef> &operands);
 
-// `std:<module>.<export>(args…)` — the callee's base is a
-// module-qualified Identifier (its text contains ':'), so no import
-// record is needed; `as`-aliases stay refused until the manifest
-// carries them. Operands are the call args in order — no receiver
-// prepend, unlike the method form.
+// `std:<module>.<export>(args…)` and `alias.<export>(args…)` — the
+// callee's base is a module-qualified Identifier (its text contains
+// ':') or an import alias the caller resolved through moduleAliases.
+// Operands are the call args in order — no receiver prepend, unlike
+// the method form.
 CellRef emitModuleCall(EmitterState &s, const ExprParse &p,
-                       const ManifestExpr &e, std::string &err) {
+                       const ManifestExpr &e, std::string_view module,
+                       std::string &err) {
   const auto &callee = e.args.front();
-  const auto &base   = callee.args.front();
-  const auto *spec   = moduleCallSpec(base.text, callee.text);
+  const auto *spec   = moduleCallSpec(module, callee.text);
   if (!spec) {
-    err =
-        std::format("module call '{}.{}' unsupported", base.text, callee.text);
+    err = std::format("module call '{}.{}' unsupported", module, callee.text);
     return noCell;
   }
   const auto arity = e.args.size() - 1;
@@ -625,8 +629,15 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // qualified export call; anything else is the map-method surface.
   if (callee.kind == ManifestExprKind::Access && !callee.args.empty() &&
       callee.args.front().kind == ManifestExprKind::Ident) {
-    if (callee.args.front().text.find(':') != std::string::npos)
-      return emitModuleCall(s, p, e, err);
+    const auto &base = callee.args.front().text;
+    // compiler.cpp's moduleCallee order: a ':'-qualified base or an
+    // import alias resolves to a module call BEFORE the map-method
+    // dispatch sees the receiver.
+    if (base.find(':') != std::string::npos)
+      return emitModuleCall(s, p, e, base, err);
+    if (const auto alias = s.moduleAliases.find(base);
+        alias != s.moduleAliases.end())
+      return emitModuleCall(s, p, e, alias->second, err);
     return emitMapMethodCall(s, p, e, err);
   }
   if (callee.kind != ManifestExprKind::Ident) {
@@ -1440,6 +1451,27 @@ materializeFragment(zigzag::ArenaManifold &arena,
       arena, core, vm, {}, {}, {}, {}, meta.program(), meta.agentCell(),
       true,  false};
   s.callTargets = callTargets;
+
+  // Import syms carry the parser's space-joined decl name —
+  // "std : zigzag as zz", "std : goal ( tab , many )". Derive the
+  // moduleAliases map decls.cpp builds from program.imports: the full
+  // path self-maps and `as` adds the alias; the `(…)` symbol list is
+  // bare-name imports, already unconditional in the call tables.
+  for (const auto &imp : manifest.syms) {
+    if (imp.keyword != "import") continue;
+    auto name = imp.name;
+    if (const auto paren = name.find(" ("); paren != std::string::npos)
+      name.resize(paren);
+    std::string path = name, alias;
+    if (const auto as = name.find(" as "); as != std::string::npos) {
+      path  = name.substr(0, as);
+      alias = name.substr(as + 4);
+    }
+    path.erase(std::remove(path.begin(), path.end(), ' '), path.end());
+    if (path.empty()) continue;
+    s.moduleAliases[path] = path;
+    if (!alias.empty()) s.moduleAliases[alias] = path;
+  }
 
   // Parameters: the frag's sig record, parsed into (name, type) pairs —
   // the same shape inlang_emitter builds from the params cell.

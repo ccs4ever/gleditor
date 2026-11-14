@@ -2080,9 +2080,19 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   a marks-operand bug — `#MAP_SET`'s P39 bitmask now computes from the call's last two arguments
   (key/value) via `appendMapSetMarks`, covering method, qualified, and bare set forms uniformly;
   the method form previously read past `e.args` and the bare form skipped marks entirely.
-  Remaining coverage: `on`/handler bodies, `emit`/side-effect statements, `as`-alias callees and
-  member `def`s (need manifest import/member context), `reify` and other cell-program specials,
-  and control-flow (`if`/`match`/`for`) extents — all still named refusals.
+  A fourteenth slice landed import-alias resolution end-to-end: parser.vagent's `import_scan`
+  now space-joins token texts for `import` decls (the bare concat welded `as zz` into the path —
+  "std:zigzagaszz"), `uses` keeps its comma-join; the manifest gained a typed `syms` vector +
+  `ManifestKind::Sym` since resolve.vagent's `sym\t<name>\t<kw>\t<depth>` records — not `decl`/
+  `frag` records — are what actually survive assembly for imports; and `materializeFragment`
+  derives `moduleAliases` from `sym` records with `keyword=="import"` (path self-maps, `as`
+  adds the alias, `(…)` symbol lists stay unconditional like compiler.cpp's bareStdlibCall).
+  `alias.export(args)` resolves through the map before map-method dispatch, matching
+  moduleCallee's precedence; unknown exports refuse by resolved module name. Remaining
+  coverage: `on`/handler bodies, `emit`/side-effect statements, member `def`s with
+  cross-decl name collisions (callTargets is a flat namespace), `reify` and other
+  cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named
+  refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

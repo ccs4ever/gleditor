@@ -8908,25 +8908,25 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
         << "seventh-walk host turn " << i;
   }
   EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
-            "decl\timport\tstd:meta\t0\ntok\tNewline\t\n"
+            "decl\timport\tstd : meta\t0\ntok\tNewline\t\n"
             "decl\tagent\tA\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
-            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tstd : meta\timport\t0\ntok\tNewline\t\n"
             "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
-            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tstd : meta\timport\t0\ntok\tNewline\t\n"
             "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[5], "emit_product_text"),
-            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tstd : meta\timport\t0\ntok\tNewline\t\n"
             "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
   // import maps to no canonical kind, so its sym passes the lowerer
   // untouched; only `agent A` becomes a decl record and frag.
   EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
-            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tstd : meta\timport\t0\ntok\tNewline\t\n"
             "decl\tdecl.agent\tA\t0\ntok\tOpenBrace\t{\n"
             "tok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
-            "sym\tstd:meta\timport\t0\ntok\tNewline\t\n"
+            "sym\tstd : meta\timport\t0\ntok\tNewline\t\n"
             "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
             "tok\tCloseBrace\t}\nimage\t1\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
@@ -10387,11 +10387,67 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesModuleCallForms) {
   EXPECT_FALSE(r2.ok);
   EXPECT_NE(r2.error.find("takes"), std::string::npos) << r2.error;
 
-  // An `as`-alias base has no ':' — it falls to the method dispatch and
-  // refuses until the manifest carries import aliases.
+  // An `as`-alias base with no import frag carrying it falls to the
+  // method dispatch and refuses — aliases resolve only through real
+  // `import` records.
   auto r3 = tryImage("zz", "step", "tok\tInteger\t1\n");
   EXPECT_FALSE(r3.ok);
   EXPECT_NE(r3.error.find("callee"), std::string::npos) << r3.error;
+}
+
+TEST(VagentExecutorTest, StagedMaterializeImportAliasCalls) {
+  // `import std:zigzag as zz` surfaces as a `sym` record whose name is
+  // the parser's space-joined decl text; materializeFragment derives
+  // moduleAliases from it, so `zz.make_cell(7)` resolves to
+  // #ZZ_MAKE_CELL exactly like the qualified form.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "sym\tstd : zigzag as zz\timport\t0\n"
+                            "frag\t0\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t0\t( ) : Cell\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tzz\n"
+                            "tok\tDot\t.\n"
+                            "tok\tIdentifier\tmake_cell\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tInteger\t7\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // The same alias on an unknown export refuses by resolved module.
+  const std::string bad  = "sym\tstd : zigzag as zz\timport\t0\n"
+                           "frag\t0\tdecl.fn\tg\t-\n"
+                           "sig\tdef\tg\t0\t( ) : Int\t0\n"
+                           "tok\tOpenBrace\t{\n"
+                           "tok\tIdentifier\tzz\n"
+                           "tok\tDot\t.\n"
+                           "tok\tIdentifier\tbogus\n"
+                           "tok\tOpenParen\t(\n"
+                           "tok\tCloseParen\t)\n"
+                           "tok\tCloseBrace\t}\n"
+                           "image\t1\n";
+  const auto badManifest = parseStagedManifest(bad);
+  ASSERT_TRUE(badManifest) << badManifest.error();
+  const auto refused =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *badManifest, 0);
+  EXPECT_FALSE(refused.ok);
+  EXPECT_NE(refused.error.find("std:zigzag.bogus"), std::string::npos)
+      << refused.error;
 }
 
 TEST(VagentExecutorTest, StagedMaterializeUserCallRefusals) {
