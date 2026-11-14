@@ -699,6 +699,15 @@ public:
   ///  head carrying an existing `d.name` label.
   [[nodiscard]] MetaMutation registerHead(CellRef head) const;
 
+  /// Stamp a dynamically minted clause's `+d.holder` owner to the bound
+  /// agent — the same scalar-int64 channel Lowerer::mintClause writes, so
+  /// dispatchEvent's per-clause owner filter isolates learned/grafted
+  /// clauses to their learner exactly like declared `on` clauses. Public
+  /// so genesis replay — which re-mints learn_plan/learn_handler clauses
+  /// directly rather than through those verbs — stamps the same owner.
+  /// A no-op when no agent cell is bound (pure-meta contexts).
+  void stampClauseOwner(CellRef clause) const;
+
 private:
   /// A descriptor's declared signature: ordered `(name, type)` pairs
   /// off the `+d.grab → +d.step` parameter chain, the `result` record's

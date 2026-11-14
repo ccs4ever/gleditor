@@ -149,7 +149,7 @@ sweepDimName(zigzag::ArenaManifold &arena, VortexCore &core,
              std::string_view name) {
   const auto filed = core.findDimension(name).has_value() ||
                      arena.dimensionNamed(name).has_value();
-  const auto dim   = resolveDimension(arena, core, name);
+  const auto dim = resolveDimension(arena, core, name);
   if (!dim) return std::unexpected(dim.error());
   return !filed;
 }
@@ -310,6 +310,10 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
           if (const auto parsed = toInt64(*priority))
             zigzag::expectWritten(arena.link(*rec, dims.values, Posward,
                                              arena.makeScalarCell(*parsed)));
+    // learn_plan/learn_handler bypass those verbs on replay, so the
+    // clause owner stamp they now carry has to be re-applied here —
+    // the reincarnated agent inherits its own learned clauses.
+    meta.stampClauseOwner(clause);
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, *host, dims.clause), dims.clause,
                    Posward, clause));
@@ -547,8 +551,8 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
     return std::unexpected(std::format("genesis (c): {}", binds.error()));
   binds->ownModule = roots.ownModule;
   binds->lineage   = MetaLineage{
-      .programRef  = roots.programRoot,
-      .imageExtent = *roots.imageExtent,
+        .programRef  = roots.programRoot,
+        .imageExtent = *roots.imageExtent,
   };
   out.binds = *binds;
 

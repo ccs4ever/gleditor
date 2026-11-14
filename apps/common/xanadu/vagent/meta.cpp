@@ -398,6 +398,19 @@ bool MetaRuntime::unlearned(std::string_view label) const {
              .has_value();
 }
 
+void MetaRuntime::stampClauseOwner(CellRef clause) const {
+  if (binds_.agentCell == noCell) return;
+  auto &arena = core_.arena();
+  // Scalar-int64 content, never a direct cell edge — the same channel
+  // Lowerer::mintClause and mintHolder write, so dispatchEvent's
+  // clauseAgent reads learned/grafted clauses identically to declared
+  // `on` clauses. The dim mints on demand like holderDim() does.
+  const auto holder = core_.findOrMintDimension("d.holder");
+  zigzag::expectWritten(arena.link(
+      clause, holder, Posward,
+      arena.makeScalarCell(static_cast<std::int64_t>(binds_.agentCell))));
+}
+
 std::expected<std::int64_t, std::string> MetaRuntime::nextSerial() const {
   auto &arena = core_.arena();
   const auto record =
@@ -2232,6 +2245,7 @@ MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
       arena.link(clause, core_.dims().grab, Posward, *testHead));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, *bodyHead));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2287,6 +2301,7 @@ MetaRuntime::graftHandler(std::string_view event, std::string_view name,
   if (rec)
     zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
                                      arena.makeScalarCell(priority)));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2581,6 +2596,7 @@ MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
       arena.link(clause, core_.dims().grab, Posward, testCopies->installed));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, bodyCopies->installed));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
@@ -2632,6 +2648,7 @@ MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
   if (const auto rec = varsRecord(clause, "priority", /*mint=*/true))
     zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
                                      arena.makeScalarCell(priority)));
+  stampClauseOwner(clause);
   zigzag::expectWritten(
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
