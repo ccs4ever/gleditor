@@ -2179,10 +2179,13 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   them back. The `+d.refs` wing chains Int64-boxed bodyCells on `d.step` in `track()` order
   including the bind re-tracks. `VagentExecutorTest.StdMetaEmitConstFragmentFromVagent` lowers such
   a clause, runs it, and `runFragment`s the produced head to `42` — `def f(){42}` built without
-  `materializeFragment` or `buildFragmentFromSpec` in the loop. `build_fragment` remains the spec
-  interpreter for now; the residual is now emission-side (`emitExpr`'s opcode DAG and spec
-  construction moving into emitter.vagent defs), with `buildFragmentFromSpec` itself the last
-  C++-side cell-surgery interpreter.
+  `materializeFragment` or `buildFragmentFromSpec` in the loop.
+  `StdMetaEmitBinaryFragmentFromVagent` repeats the pattern one level deeper — `def f(){20 + 22}`
+  mints a real `Add` op between the literals and the epilogue (entry = `opChain.front()` = the Add,
+  `result_slot` its output cell, spin `add→Value→Return`), proving opcode-DAG emission, not just
+  epilogue assembly. `build_fragment` remains the spec interpreter for now; the residual is now
+  emission-side (`emitExpr`'s opcode DAG and spec construction moving into emitter.vagent defs),
+  with `buildFragmentFromSpec` itself the last C++-side cell-surgery interpreter.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
