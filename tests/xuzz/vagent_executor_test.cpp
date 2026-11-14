@@ -8466,7 +8466,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // StageRequest, then each pass agent's StageCompleted drives the
   // orchestrator's next request, one turn per hop.
   const auto term  = arena.makeCell("CompileRequested");
-  const auto field = arena.makeCell("agent A {}");
+  const auto field = arena.makeCell("agent A");
   zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
                                    DimVector::POS, arena.makeCell("text")));
   zigzag::expectWritten(
@@ -8500,6 +8500,21 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   }
   EXPECT_EQ(requests, 8u);
   EXPECT_EQ(completed, 1u);
+  const auto readStr = [&](CellRef agent, std::string_view name) {
+    const auto rec = varsRecord(h.ctx.arena, h.ctx.core, agent, name, false);
+    if (!rec) return std::string{"<no-record>"};
+    const auto val =
+        h.ctx.arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? std::string{h.ctx.arena.textOf(*val)} : std::string{"<none>"};
+  };
+  // The lex stage produced the real serialized token stream for
+  // "agent A" — proof the Opt<Cell> product crossed all eight
+  // hops with its payload intact and the in-language lexer ran.
+  // Punctuation tokens are the tracked residual: next_token_kind's
+  // match/scan path returns empty for them (str_slice's unclamped
+  // end is the prime suspect), so the source stays punctuation-free.
+  EXPECT_EQ(readStr(passAgents[0], "lex_product_text"),
+            "Keyword\tagent\nIdentifier\tA\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

@@ -1589,6 +1589,40 @@ turn-per-stage state machine; `request_count` still lands at 8. Every pass agent
 `StagedDriver` remains the orchestration seam only until those bodies land and replace the echo
 products with real stage output.
 
+**First real stage body — the lexer (landed, with one residual):** `Lexer.run_stage` now runs the
+real algorithm — `lex_all` takes the `Opt<Cell>`-unwrapped input cell, `zz.text_of` reads the
+source, `lex_from` recurses the host `lexAll` shape (`skip_whitespace_and_comments` →
+`next_token_kind`/`next_token_text` → advance by `str_len`) accumulating `"kind\ttext\n"` lines, and
+`zz.make_cell` wraps the stream as the `StageCompleted` product; `lex_product_text` keeps the
+serialization on the agent record for audit. `"agent A"` produces `Keyword\tagent\nIdentifier\tA\n`
+end to end. Three runtime gaps surfaced and closed on the way:
+
+- **Behavior-member state had no owner.** `memberAgent()` falls back to `image.agentCell`, which is
+  `noCell` for a module declaring only `behavior` (the mount target is unknowable at lowering), so
+  state-side `let` holders minted nowhere and emit fields marshaled empty — `StagedCompiler`'s
+  `let input := zz.make_cell(text)` could never reach the wire. `Lowerer::stateOwner()` now scopes
+  behavior-member state to the behavior descriptor (`behaviorDesc_`, the same record `var` fields
+  live on), and host/member steps lowered under it carry the descriptor on a dedicated
+  `d.stateagent` edge — a vars record would have displaced the step's positional arg records — which
+  `runHostStep` reads as `bindAgent` so `bindVal` writes the record the holder was minted on. Agent
+  members are unchanged (`stateOwner()` = `memberAgent()`).
+- **`Str` params bound referents, not text.** Str scalars live in slots as int64 referents to their
+  text cells; `MetaRuntime::runFragment` and the VM's `RunCall` bound args type-blind, so a computed
+  `Str` crossing any call boundary read back as its referent's decimal rendering
+  (`Integer\t2149700420`). Both bind sites now deref an int64 arg through the arena when the
+  parameter's `+d.values` type cell says `Str`.
+- **Spine-bodied defs bind only host-step lets.** `let x := <meta verb>`/`<member call>` lands on
+  the vars record, but `let x := <scalar expr>` inside a `+d.step` spine produces a segment tail,
+  not a let writeback — `lex_all` therefore keeps `text_of`/`make_cell` as meta-verb lets and routes
+  the scalar work through `lex_from`'s member call with `str_len(t)` as a compound arg.
+
+**Residual — punctuation tokens:** `next_token_kind`/`next_token_text` return empty for punctuation
+(`{`, `,`, …), so `"agent A {}"` lexes to `""`. Idents, keywords, integers, and whitespace/comments
+are correct. The suspect is the `str_slice(rest, 0, 2)` lookahead — the VM's `StrSlice` is a 1-based
+closed interval with *unclamped* ends (compiler.cpp notes the spec's clamp is "a subset gap"), so a
+one-char `rest` asks for `[1,2]` out of range; whether that refuses, clamps, or poisons the `match`
+dispatch is the next probe. The test source stays punctuation-free until then.
+
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
 calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→

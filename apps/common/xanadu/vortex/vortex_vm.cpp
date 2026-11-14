@@ -1190,7 +1190,19 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
             core_.arena().linked(boundParams[i], dims.name, zigzag::Posward);
         const auto name =
             label ? core_.arena().textOf(*label) : "arg" + std::to_string(i);
-        if (!pushVar(name, argValues[i])) return kindImmutabilityFault();
+        auto value = argValues[i];
+        // Same Str-param deref runFragment applies (meta.cpp): Str
+        // scalars arrive as int64 referents to their text cells, and
+        // the callee's str ops must read text, not the referent's
+        // decimal rendering.
+        if (const auto typeCell = core_.arena().linked(
+                boundParams[i], dims.values, zigzag::Posward);
+            typeCell && core_.arena().textOf(*typeCell) == "Str")
+          if (const auto n = std::get_if<std::int64_t>(&value);
+              n && core_.arena().contains(static_cast<CellRef>(*n)))
+            value = CellValue{
+                std::string{core_.arena().textOf(static_cast<CellRef>(*n))}};
+        if (!pushVar(name, value)) return kindImmutabilityFault();
       }
       // …and the caller's forwarded `$owner`, innermost like the params —
       // only when the callee declares it and the caller carried one.
@@ -2499,8 +2511,8 @@ std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {
   // category is disabled, so an instrumented build pays nothing by default.
   static const auto schedLogger = gleditor::logging::category("vortex.sched");
   const bool trace              = schedLogger->should_log(spdlog::level::trace);
-  const auto tickStart = trace ? std::chrono::steady_clock::now()
-                               : std::chrono::steady_clock::time_point{};
+  const auto tickStart          = trace ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point{};
 
   for (CellRef cursor : cursors) {
     if (stopToken.stop_requested()) {

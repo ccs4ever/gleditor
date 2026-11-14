@@ -1,6 +1,7 @@
 module std:compiler:lexer
 
 import std:meta
+import std:zigzag as zz
 import std:goal (tab, move, many, match, upto, any, pos)
 
 // The staged-pipeline contract, re-declared module-locally: same-named
@@ -14,6 +15,7 @@ agent Lexer {
   var error_msg: Str := ""
   var cur_line: Int := 1
   var cur_col: Int := 1
+  var lex_product_text: Str := ""
 
   // Canonical charsets (stdlib-plan §3 rule 3): each reused set is data
   // held once; single-use sets stay inline literals in the is_* defs.
@@ -215,20 +217,53 @@ agent Lexer {
     }
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // lex algorithm lands — this proves StageRequest dispatch and the
-  // Opt<Cell> product transport reach the agent, nothing more. The
-  // agent_cell anchor keeps the def spine-bodied so `let product :=`
-  // takes the member:call channel rather than scalar RunCall.
+  // The real lex stage: lex_from walks the position like the host
+  // driver's lexAll loop — skip whitespace/comments, read kind and
+  // text, advance — accumulating "kind\ttext\n" lines. The product
+  // cell's text is that serialization; parse consumes the same
+  // format. Recursion is per token, so deep sources recurse deep —
+  // the same shape skip_whitespace_and_comments already takes per
+  // character.
+  def lex_from(src: Str, pos: Int, len: Int, acc: Str): Str {
+    let p := skip_whitespace_and_comments(src, pos, len)
+    if p >= len then {
+      acc
+    } else {
+      let kind := next_token_kind(src, p, len)
+      let text := next_token_text(src, p, len)
+      lex_from(src, p + str_len(text), len,
+               acc ++ kind ++ "\t" ++ text ++ "\n")
+    }
+  }
+
+  // lex_all takes the product Cell, not its text: member-call args
+  // reach spine defs through the type-blind slot channel (a Str lands
+  // as its int64 referent), while Cell args carry the referent a Cell
+  // param wants. text_of inside keeps `t` a meta-verb let — the only
+  // let kind a spine body binds — and str_len(t) rides the member
+  // call's compound-arg subfrag channel.
+  def lex_all(c: Cell): Cell {
+    let t := zz.text_of(c)
+    let acc := lex_from(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  // Stage-entry: the lex stage's real body — hand the input cell to
+  // lex_all and return the token-stream cell as the product.
+  // lex_product_text keeps the serialized stream on the agent record
+  // so a driver can audit what the stage produced.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let r := lex_all(c)
+    r
   }
 
   on StageRequest as a where a.agent == "Lexer" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    lex_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }

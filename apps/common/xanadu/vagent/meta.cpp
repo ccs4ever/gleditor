@@ -935,8 +935,18 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   // so the last argument sits innermost like a #BIND sequence's.
   for (std::size_t i = 0; i < args.size(); ++i) {
     const auto paramName = labelOf(params[i]).value_or(std::format("arg{}", i));
-    const auto variable  = arena.makeCell(paramName);
-    const auto value     = std::visit(
+    auto arg             = args[i];
+    // A Str param binds text, not the referent: Str scalars live in
+    // slots as int64 referents to their text cells while literals and
+    // C++-marshaled args arrive as text cells — without the deref the
+    // param's str ops read the referent's decimal rendering.
+    if (const auto typeCell = arena.linked(params[i], dims.values, Posward);
+        typeCell && arena.textOf(*typeCell) == "Str")
+      if (const auto n = std::get_if<std::int64_t>(&arg);
+          n && arena.contains(static_cast<CellRef>(*n)))
+        arg = CellValue{std::string{arena.textOf(static_cast<CellRef>(*n))}};
+    const auto variable = arena.makeCell(paramName);
+    const auto value    = std::visit(
         [&](const auto &v) -> CellRef {
           using T = std::decay_t<decltype(v)>;
           if constexpr (std::is_same_v<T, std::string>)
@@ -944,7 +954,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
           else
             return arena.makeScalarCell(v);
         },
-        args[i]);
+        arg);
     zigzag::expectWritten(arena.link(variable, dims.values, Posward, value));
     if (const auto head = arena.linked(cur, dims.vars, Posward))
       zigzag::expectWritten(arena.link(variable, dims.vars, Posward, *head));

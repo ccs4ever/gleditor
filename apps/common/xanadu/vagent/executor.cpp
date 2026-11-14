@@ -866,6 +866,15 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           return *value;
       return noCell;
     };
+    // Behavior-member steps carry the stateOwner() descriptor on
+    // d.stateagent — memberAgent() is noCell at behavior lowering, so
+    // result holders minted there; agent-member steps lack the edge
+    // and keep binding on the executing agent.
+    const CellRef bindAgent =
+        arena
+            .linked(step, core.findOrMintDimension("d.stateagent"),
+                    DimVector::POS)
+            .value_or(agent);
     // The step's `else` head marshals as a scalar ref; the park
     // re-mints it — an edge to the marshaled cell is the same
     // single-inbound-slot hazard awaitEvent's payload dodge covers.
@@ -1347,7 +1356,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             }
           }
         }
-        bindVal(agent, *resVal);
+        bindVal(bindAgent, *resVal);
       }
       return true;
     }
@@ -1458,7 +1467,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           }
         }
       }
-      bindVal(agent, tail->value);
+      bindVal(bindAgent, tail->value);
       return true;
     }
     if (verb == "consume") {

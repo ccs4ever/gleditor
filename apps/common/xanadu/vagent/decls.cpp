@@ -692,6 +692,14 @@ struct Lowerer {
               arena.link(*rec, dims().values, DimVector::POS, value));
       };
       field("verb", arena.makeCell(*metaVerb));
+      // Behavior-member steps bind results on the descriptor's vars
+      // record — memberAgent() is noCell at lowering, so stateOwner()
+      // minted the holder there. The descriptor rides a dedicated edge:
+      // a vars record would sit among the step's positional arg records.
+      if (behaviorDesc_ != noCell)
+        zigzag::expectWritten(
+            arena.link(step, core.findOrMintDimension("d.stateagent"),
+                       DimVector::POS, behaviorDesc_));
 
       const auto payload = arena.makeCell(*metaVerb);
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
@@ -1705,6 +1713,10 @@ struct Lowerer {
     const auto symRef =
         arena.makeScalarCell(static_cast<std::int64_t>(it->second.sym));
     field("target", symRef);
+    if (behaviorDesc_ != noCell)
+      zigzag::expectWritten(arena.link(step,
+                                       core.findOrMintDimension("d.stateagent"),
+                                       DimVector::POS, behaviorDesc_));
     const auto payload = arena.makeCell(callee.text);
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       const auto &arg = *call.children[i];
@@ -2227,7 +2239,7 @@ struct Lowerer {
                       params.begin(), params.end(),
                       [&](const Parameter &p) { return p.name == bound; })) {
                 if (const auto rec =
-                        varsRecord(arena, core, memberAgent(), bound, true)) {
+                        varsRecord(arena, core, stateOwner(), bound, true)) {
                   const auto holder = arena.makeCell();
                   zigzag::expectWritten(
                       arena.link(*rec, dims().values, DimVector::POS, holder));
@@ -2275,7 +2287,7 @@ struct Lowerer {
               if (const auto verb = metaVerbNameOf(*verbStmt)) {
                 if (const auto type = metaVerbResultType(*verb)) {
                   if (const auto rec =
-                          varsRecord(arena, core, memberAgent(), bound, true)) {
+                          varsRecord(arena, core, stateOwner(), bound, true)) {
                     const auto holder = arena.makeCell();
                     zigzag::expectWritten(arena.link(*rec, dims().values,
                                                      DimVector::POS, holder));
@@ -2636,6 +2648,17 @@ struct Lowerer {
   // lowering is unchanged.
   CellRef memberAgent() const {
     return currentAgent_ != noCell ? currentAgent_ : image.agentCell;
+  }
+
+  // The record state-side `let` bindings and host-step results key on.
+  // Agent members resolve to the agent cell — the same cell the
+  // runtime's bindVal targets. Behavior members have no lowering-time
+  // agent (the mount target is unknowable until install/mount), so
+  // their state scopes to the behavior descriptor instead; host steps
+  // lowered under behaviorDesc_ carry it on d.stateagent and bindVal
+  // writes that record, keeping holder and writer on one vars record.
+  CellRef stateOwner() const {
+    return behaviorDesc_ != noCell ? behaviorDesc_ : memberAgent();
   }
 
   // +d.holder marks a symbol's owning agent — but as *content*, not a
