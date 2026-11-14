@@ -2169,6 +2169,21 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   (`"aXc"`→`""` through the `|` fallback), and `(line ? tab(upto("b"))) | "FB"` proving the `?`'s
   ChoiceDepth/Cut machinery composes inside an enclosing alternation in both directions.
 
+  A twentieth slice opened the fragment.cpp residual: the first fragment emitted entirely by
+  in-language code. `mint_op`/`op_bind_in`/`op_bind_out` (the prior slice's ABI) plus the existing
+  `make_cell`/`set_var`/`set_link`/`build_fragment`/`validate`/`register` verbs let an `on` clause
+  mint the `Value`/`Return` epilogue ops, wire the four Value inputs and one output through the
+  OpHandle slots, spin-link `d.spin`, and assemble the spec cell — `make_cell(cell)` doubles as the
+  Int64-boxing `materialize.cpp`'s `addVar` performs (`evalMetaArg` hands the verb the cellref as
+  int64, `makeScalarCell` stores it), so spec vars need no new primitive and `.vagent` never reads
+  them back. The `+d.refs` wing chains Int64-boxed bodyCells on `d.step` in `track()` order
+  including the bind re-tracks. `VagentExecutorTest.StdMetaEmitConstFragmentFromVagent` lowers such
+  a clause, runs it, and `runFragment`s the produced head to `42` — `def f(){42}` built without
+  `materializeFragment` or `buildFragmentFromSpec` in the loop. `build_fragment` remains the spec
+  interpreter for now; the residual is now emission-side (`emitExpr`'s opcode DAG and spec
+  construction moving into emitter.vagent defs), with `buildFragmentFromSpec` itself the last
+  C++-side cell-surgery interpreter.
+
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
 field, so those passes cost ~9–15 calls per line against the ~55-per-turn ceiling. Every pass now
