@@ -1983,6 +1983,208 @@ TEST(VagentExecutorTest, StdMetaEmitNodeDispatchesLitKinds) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
+  // First compound node: `binary` carries its operator in d.name and its
+  // operands as children — children[0] on d.grab, children[1] on the
+  // first child's d.step. The clause walks those links with link_of,
+  // renders each lit.int payload through value_of → str_to_int into v_l/
+  // v_r, and emit_binary mints a real Add op between the operand cells
+  // and the Value→Return epilogue — entry is the Add (opChain.front()),
+  // result_slot its output cell, spin add→Value→Return. runFragment must
+  // yield 42, proving operand extraction feeds a runnable op DAG.
+  //
+  // emit_binary duplicates emit_value's ~55-let epilogue assembly, so its
+  // spine `let`s carry a `b` prefix: two heavy builders reusing the same
+  // let names collide at run time (the StdMetaEmitNodeDispatchesLitKinds
+  // note). Operator→opcode dispatch ("+"→Add vs "-"→Sub) is the next step.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var bin_op: Str := \"\"\n"
+                             "  var lit_text_l: Str := \"\"\n"
+                             "  var lit_text_r: Str := \"\"\n"
+                             "  var v_l: Int := 0\n"
+                             "  var v_r: Int := 0\n"
+                             "  var head_bin: Opt<Cell> := none\n"
+                             "  var valid_ok: Bool := false\n"
+                             "  def emit_binary(): Opt<Cell> {\n"
+                             "    let blita := make_cell(v_l)\n"
+                             "    let blitb := make_cell(v_r)\n"
+                             "    let bdst := make_cell(0)\n"
+                             "    let baopt := mint_op(\"Add\")\n"
+                             "    let baop := baopt ?? agent_cell()\n"
+                             "    op_bind_in(baop, blita)\n"
+                             "    op_bind_in(baop, blitb)\n"
+                             "    op_bind_out(baop, bdst)\n"
+                             "    let bprod := make_cell(false)\n"
+                             "    let bzero := make_cell(0)\n"
+                             "    let bmone := make_cell(-1)\n"
+                             "    let btv := make_cell(true)\n"
+                             "    let btsucc := make_cell(0)\n"
+                             "    let bvopt := mint_op(\"Value\")\n"
+                             "    let bvop := bvopt ?? agent_cell()\n"
+                             "    let bropt := mint_op(\"Return\")\n"
+                             "    let brop := bropt ?? agent_cell()\n"
+                             "    op_bind_in(bvop, bprod)\n"
+                             "    op_bind_in(bvop, bzero)\n"
+                             "    op_bind_in(bvop, bmone)\n"
+                             "    op_bind_in(bvop, btv)\n"
+                             "    op_bind_out(bvop, btsucc)\n"
+                             "    set_link(baop, \"d.spin\", bvop)\n"
+                             "    set_link(bvop, \"d.spin\", brop)\n"
+                             "    let bspec := make_cell(\"frag_bin\")\n"
+                             "    let beb := make_cell(baop)\n"
+                             "    let brb := make_cell(bdst)\n"
+                             "    let bpb := make_cell(bprod)\n"
+                             "    let btb := make_cell(\"Int\")\n"
+                             "    let bub := make_cell(1)\n"
+                             "    let bcb := make_cell(1)\n"
+                             "    set_var(bspec, \"entry\", beb)\n"
+                             "    set_var(bspec, \"result_slot\", brb)\n"
+                             "    set_var(bspec, \"produced_slot\", bpb)\n"
+                             "    set_var(bspec, \"result_type\", btb)\n"
+                             "    set_var(bspec, \"pure\", bub)\n"
+                             "    set_var(bspec, \"closed\", bcb)\n"
+                             "    let br0 := make_cell(blita)\n"
+                             "    set_link(bspec, \"d.refs\", br0)\n"
+                             "    let br1 := make_cell(blitb)\n"
+                             "    set_link(br0, \"d.step\", br1)\n"
+                             "    let br2 := make_cell(bdst)\n"
+                             "    set_link(br1, \"d.step\", br2)\n"
+                             "    let br3 := make_cell(baop)\n"
+                             "    set_link(br2, \"d.step\", br3)\n"
+                             "    let br4 := make_cell(blita)\n"
+                             "    set_link(br3, \"d.step\", br4)\n"
+                             "    let br5 := make_cell(blitb)\n"
+                             "    set_link(br4, \"d.step\", br5)\n"
+                             "    let br6 := make_cell(bdst)\n"
+                             "    set_link(br5, \"d.step\", br6)\n"
+                             "    let br7 := make_cell(bprod)\n"
+                             "    set_link(br6, \"d.step\", br7)\n"
+                             "    let br8 := make_cell(bzero)\n"
+                             "    set_link(br7, \"d.step\", br8)\n"
+                             "    let br9 := make_cell(bmone)\n"
+                             "    set_link(br8, \"d.step\", br9)\n"
+                             "    let br10 := make_cell(btv)\n"
+                             "    set_link(br9, \"d.step\", br10)\n"
+                             "    let br11 := make_cell(btsucc)\n"
+                             "    set_link(br10, \"d.step\", br11)\n"
+                             "    let br12 := make_cell(bvop)\n"
+                             "    set_link(br11, \"d.step\", br12)\n"
+                             "    let br13 := make_cell(bprod)\n"
+                             "    set_link(br12, \"d.step\", br13)\n"
+                             "    let br14 := make_cell(bzero)\n"
+                             "    set_link(br13, \"d.step\", br14)\n"
+                             "    let br15 := make_cell(bmone)\n"
+                             "    set_link(br14, \"d.step\", br15)\n"
+                             "    let br16 := make_cell(btv)\n"
+                             "    set_link(br15, \"d.step\", br16)\n"
+                             "    let br17 := make_cell(btsucc)\n"
+                             "    set_link(br16, \"d.step\", br17)\n"
+                             "    let br18 := make_cell(brop)\n"
+                             "    set_link(br17, \"d.step\", br18)\n"
+                             "    let bhopt := build_fragment(bspec)\n"
+                             "    head_bin := bhopt\n"
+                             "    let bh := bhopt!\n"
+                             "    valid_ok := validate(bh)\n"
+                             "    register(bh)\n"
+                             "    bhopt\n"
+                             "  }\n"
+                             "  on Probe {\n"
+                             // binary node: d.name → "+", d.grab → left
+                             // lit.int, left's d.step → right lit.int.
+                             "    let bn := make_cell(\"binary\")\n"
+                             "    let opcell := make_cell(\"+\")\n"
+                             "    set_link(bn, \"d.name\", opcell)\n"
+                             "    let ln := make_cell(\"lit.int\")\n"
+                             "    let ltag := make_cell(\"40\")\n"
+                             "    set_link(ln, \"d.name\", ltag)\n"
+                             "    let rn := make_cell(\"lit.int\")\n"
+                             "    let rtag := make_cell(\"2\")\n"
+                             "    set_link(rn, \"d.name\", rtag)\n"
+                             "    set_link(bn, \"d.grab\", ln)\n"
+                             "    set_link(ln, \"d.step\", rn)\n"
+                             // operator: d.name → \"+\".
+                             "    let opopt := link_of(bn, \"d.name\")\n"
+                             "    bin_op := value_of(opopt!)\n"
+                             // left operand: d.grab → lit.int node; its
+                             // d.name → \"40\" payload.
+                             "    let lopt := link_of(bn, \"d.grab\")\n"
+                             "    let lnode := lopt!\n"
+                             "    let lpopt := link_of(lnode, \"d.name\")\n"
+                             "    lit_text_l := value_of(lpopt!)\n"
+                             // right operand: left's d.step sibling.
+                             "    let ropt := link_of(lnode, \"d.step\")\n"
+                             "    let rnode := ropt!\n"
+                             "    let rpopt := link_of(rnode, \"d.name\")\n"
+                             "    lit_text_r := value_of(rpopt!)\n"
+                             "    v_l := str_to_int(lit_text_l) ?? 0\n"
+                             "    v_r := str_to_int(lit_text_r) ?? 0\n"
+                             "    let bhres := emit_binary()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readBoolVar = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return false;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? arena.asBool(*val).value_or(false) : false;
+  };
+  const auto readStrVar = [&](std::string_view name) -> std::string {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return {};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return {};
+    const auto rendered = h.ctx.core.render(*val);
+    if (!rendered) return {};
+    const auto *str = std::get_if<std::string>(&*rendered);
+    return str ? *str : std::string{};
+  };
+
+  // operand extraction read the real AST links: operator "+", payloads
+  // "40" and "2" → v_l=40, v_r=2.
+  EXPECT_EQ(readStrVar("bin_op"), "+");
+  EXPECT_EQ(readStrVar("lit_text_l"), "40");
+  EXPECT_EQ(readStrVar("lit_text_r"), "2");
+  EXPECT_TRUE(readBoolVar("valid_ok"));
+
+  const CellRef headBin = readOptCellVar("head_bin");
+  ASSERT_NE(headBin, noCell);
+  ASSERT_NE(headBin, h.ctx.core.noneCell());
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto out = meta.runFragment(headBin, {});
+  ASSERT_EQ(out.refusal, MetaRunOutcome::Refusal::None) << out.detail;
+  ASSERT_TRUE(out.result.has_value());
+  const auto *i = std::get_if<std::int64_t>(&*out.result);
+  ASSERT_NE(i, nullptr) << "expected int64 result";
+  EXPECT_EQ(*i, 42);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
