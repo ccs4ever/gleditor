@@ -2466,6 +2466,75 @@ TEST(VagentExecutorTest, StdMetaSelfRecursionProbe) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaSelfRecursionCellProbe) {
+  // Self-recursion carrying a Cell through the agent-var channel: emit_expr
+  // reads in_node, and on "binary" follows d.grab into in_node and calls
+  // itself. root -> lit.int should trace "binary;lit.int;" at depth 2.
+  // This pins that a single recursive descent works; a second operand
+  // recursion (d.step sibling) corrupts the shared agent-var records —
+  // the storeVarRef/member:call interaction recursive emission must fix.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var in_node: Cell := agent_cell()\n"
+                             "  var depth: Int := 0\n"
+                             "  var dbg: Str := \"\"\n"
+                             "  def tcell(s: Str): Cell {\n"
+                             "    let c := make_cell(\"\")\n"
+                             "    zz.set_text(c, s)\n"
+                             "    c\n"
+                             "  }\n"
+                             "  def emit_expr() {\n"
+                             "    depth := depth + 1\n"
+                             "    let node := in_node\n"
+                             "    let nk := zz.text_of(node)\n"
+                             "    dbg := dbg ++ nk ++ \";\"\n"
+                             "    if nk == \"binary\" & depth < 6 then {\n"
+                             "      let lopt := link_of(node, \"d.grab\")\n"
+                             "      let lnode := lopt!\n"
+                             "      in_node := lnode\n"
+                             "      emit_expr()\n"
+                             "    }\n"
+                             "  }\n"
+                             "  on Probe {\n"
+                             "    let root := tcell(\"binary\")\n"
+                             "    let llit := tcell(\"lit.int\")\n"
+                             "    set_link(root, \"d.grab\", llit)\n"
+                             "    in_node := root\n"
+                             "    emit_expr()\n"
+                             "  }\n"
+                             "}\n"
+                             "\n");
+  ASSERT_TRUE(image);
+  const auto outcome = exec(h.execution("Probe"), h.ctx);
+  ASSERT_TRUE(outcome) << "exec error=" << static_cast<int>(outcome.error());
+  auto &arena        = h.ctx.arena;
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    EXPECT_TRUE(rec) << name;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    EXPECT_TRUE(val);
+    const auto r = h.ctx.core.render(*val);
+    EXPECT_TRUE(r.has_value());
+    return *r;
+  };
+  const auto depthV  = readVar("depth");
+  const auto *depthI = std::get_if<std::int64_t>(&depthV);
+  ASSERT_NE(depthI, nullptr);
+  EXPECT_EQ(*depthI, 2);
+  const auto dbgV    = readVar("dbg");
+  const auto *dbgStr = std::get_if<std::string>(&dbgV);
+  ASSERT_NE(dbgStr, nullptr);
+  EXPECT_EQ(*dbgStr, "binary;lit.int;");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
