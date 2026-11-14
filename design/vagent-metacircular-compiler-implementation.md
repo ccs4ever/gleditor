@@ -1652,6 +1652,16 @@ emits `"tok\t<kind>\t<text>\n"`. `"agent A {}"` produces
   probing showed `==` dereferences correctly (`decl_head` uses it directly). Every earlier fault
   traced to the call-site budget above — worth recording because the two symptoms (silent `exec`
   false, wrong products) looked like a comparison bug for several iterations.
+- **A turn affords only ~55 member calls TOTAL, not just ~6 sites per body.** Bisecting a parser
+  failure on `agent A { let x := 1 }` (7 product lines) against `agent A { x y z }` (also 7)
+  isolated the delta to one extra `is_decl_keyword` call — the per-line reader defs
+  (`token_line`/`token_kind`/`token_text`) spent ~4 member calls per stream line, so a seven-line
+  product already crossed the turn's cumulative budget while an identical-length all-identifier
+  stream sat just under it. The readers are now inlined as `let` scan expressions inside
+  `parse_stream`/`decl_tail` — `?`/`tab`/`upto` are builtin ops, not member invocations — cutting
+  per-line cost to ~3 calls (`line_next`, `decl_head`, the recursion) and roughly halving turn
+  wall-time. Every stream pass needs the same discipline: helper defs for *semantics* (classifiers,
+  pair collapse), lets for *mechanics* (field slicing).
 
 **Third real stage body — resolve (landed, symbol-table v1):** `ScopeResolver.run_stage` consumes
 the parser's uniform `"f1\tf2\tf3\n"` lines (`line_f1`/`line_f2`/`line_f3` split at the tabs) and
@@ -1703,6 +1713,21 @@ the call-site budget exactly like expand's. Verified twice over: the balanced
 for `agent make_cell {` in the same test emits both `err\tmeta_reserved\tmake_cell` and
 `err\tunbalanced_depth\t1` — the orchestrator's per-request var reset makes repeat compiles in one
 arena free.
+
+**Sixth real stage body — emit (landed, operator lowering v1):** `AstEmitter.run_stage` consumes the
+checked stream and rewrites the 11 unambiguous binary operator `tok` kinds (`Plus`, `Concat`,
+`Star`, `Slash`, `Percent`, `Equal`, `NotEqual`, `Less`, `LessEqual`, `Greater`, `GreaterEqual`)
+into `op\t<ordinal>\t<#NAME>\t<surface-text>` records via the module's existing
+`emit_binary_opcode`/`opcode_kind`/`int_to_str` chain — `agent A { + cells"d.step" }` yields
+`op\t0\t#ADD\t+` mid-stream, ordinal 0 being the persisted `OpcodeKind::ADD`. Everything else passes
+through: `sym`/`err` records, structural punctuation (`:=`, `->`, `?`, `&`, `|`), word operators
+(`and`/`or`/`not` are `Keyword` toks, not scalar binary ops), and `CellsPath`. `Minus` deliberately
+stays a `tok` — `-` is #SUB binary but #NEG unary and the flat stream carries no expression context
+to disambiguate; emitting #SUB for both would be silently wrong bytecode. `emit_stream`/`emit_line`/
+`emit_tok`/`emit_op` split the per-line dispatch under the call-site budget like the other passes.
+The test source became `agent A { + cells"d.step" }` — six product lines exercising the op transform
+and the cells collapse in one walk; richer sources hit the ~55-calls-per-turn budget documented
+above until the remaining passes adopt the same let-inlining discipline.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member

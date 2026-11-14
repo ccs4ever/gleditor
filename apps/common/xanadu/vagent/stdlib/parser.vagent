@@ -243,24 +243,6 @@ agent AstParser {
   // the same trap lexer.vagent's two-char lookahead hit.
   // -------------------------------------------------------------------------
 
-  // The "kind\ttext" content of the line starting at pos (newline
-  // excluded). pos < len is the caller's contract.
-  def token_line(src: Str, pos: Int, len: Int): Str {
-    let rest := str_slice(src, pos, len)
-    rest ? (tab(upto("\n")) | "")
-  }
-
-  def token_kind(line: Str): Str {
-    line ? (tab(upto("\t")) | "")
-  }
-
-  // The text after the first tab. str_len(kind)+1 skips "kind\t"; an
-  // empty text lands exactly on StrSlice's end==start-1 empty case.
-  def token_text(line: Str): Str {
-    let k := token_kind(line)
-    str_slice(line, str_len(k) + 1, str_len(line))
-  }
-
   // Position just past a line of linelen chars plus its newline —
   // clamped to len so a trailing unterminated line can't run the
   // cursor off the end. Takes the length rather than re-scanning the
@@ -273,6 +255,13 @@ agent AstParser {
   // A fragment body affords only ~6 member-call sites — lex_from uses
   // 4 and a seventh faults the turn — so the decl path is split into
   // mutually recursive defs rather than inlined into parse_stream.
+  // The line readers themselves are inlined as lets for the same
+  // reason one level up: a turn affords only ~55 member calls TOTAL,
+  // so token_line/token_kind/token_text as defs spent ~4 calls per
+  // stream line and a seven-line product already faulted. As lets
+  // they cost zero calls — the `?`/tab/upto scan ops are builtins,
+  // not member invocations. token_text's inner token_kind call
+  // disappears too: the kind let is already bound.
 
   // decl_head fuses the two-part decl test into one call: the decl
   // keyword text when kind is Keyword and text names a decl, else "".
@@ -299,8 +288,10 @@ agent AstParser {
     if pos >= len then {
       parse_stream(src, pos, len, acc ++ "decl\t" ++ kw ++ "\t?\n")
     } else {
-      let nline := token_line(src, pos, len)
-      let ntext := token_text(nline)
+      let nrest := str_slice(src, pos, len)
+      let nline := nrest ? (tab(upto("\n")) | "")
+      let nkind := nline ? (tab(upto("\t")) | "")
+      let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
       let nnext := line_next(pos, str_len(nline), len)
       parse_stream(src, nnext, len,
                    acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\n")
@@ -315,9 +306,10 @@ agent AstParser {
     if pos >= len then {
       acc
     } else {
-      let line := token_line(src, pos, len)
-      let kind := token_kind(line)
-      let text := token_text(line)
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let kind := line ? (tab(upto("\t")) | "")
+      let text := str_slice(line, str_len(kind) + 1, str_len(line))
       let next := line_next(pos, str_len(line), len)
       let head := decl_head(kind, text)
       if str_len(head) > 0 then {

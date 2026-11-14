@@ -1,7 +1,9 @@
 module std:compiler:emitter
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
+import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
@@ -15,6 +17,7 @@ agent AstEmitter {
   var instruction_count: Int := 0
   var entry_instruction: Int := 0
   var last_instruction: Int := 0
+  var emit_product_text: Str := ""
 
   // -------------------------------------------------------------------------
   // Opcode Taxonomy (68 Vortex Opcodes — OpcodeKind 0–67, vortex_vm.hpp:28)
@@ -310,17 +313,127 @@ agent AstEmitter {
     build_fragment(spec)
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // emit algorithm lands — dispatch and Opt<Cell> transport proof only.
+  // -------------------------------------------------------------------------
+  // Operator lowering on the checked stream — the flat "f1\tf2\tf3"
+  // records carry enough signal for the token→opcode boundary: the 11
+  // unambiguous binary operator kinds rewrite to
+  // `op\t<ordinal>\t<#NAME>\t<surface-text>` records via the module's
+  // emit_binary_opcode/opcode_kind chain, so decls/fragment see the
+  // persisted OpcodeKind vocabulary rather than surface syntax.
+  //
+  // `Minus` deliberately stays a `tok`: `-` is binary #SUB in
+  // `a - b` but unary #NEG in `-x`, and the flat stream has no
+  // expression context to tell them apart — emitting #SUB for both
+  // would be silently wrong bytecode. Word operators (`and`/`or`/
+  // `not`) and structural punctuation (`:=`, `->`, `?`, `&`, `|`, …)
+  // are not scalar binary ops and pass through untouched, as do
+  // `sym`/`err`/non-tok records. Every str_slice end stays <= str_len
+  // and each def body stays under the ~6 member-call-site budget —
+  // the per-line dispatch splits across defs like expand.vagent.
+  // -------------------------------------------------------------------------
+
+  def token_line(src: Str, pos: Int, len: Int): Str {
+    let rest := str_slice(src, pos, len)
+    rest ? (tab(upto("\n")) | "")
+  }
+
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  def line_f1(line: Str): Str {
+    line ? (tab(upto("\t")) | "")
+  }
+
+  def line_rest1(line: Str): Str {
+    let f1 := line_f1(line)
+    str_slice(line, str_len(f1) + 1, str_len(line))
+  }
+
+  def line_f2(line: Str): Str {
+    line_rest1(line) ? (tab(upto("\t")) | "")
+  }
+
+  def line_f3(line: Str): Str {
+    let r1 := line_rest1(line)
+    let f2 := line_f2(line)
+    str_slice(r1, str_len(f2) + 1, str_len(r1))
+  }
+
+  // The 11 punctuation kinds emit_binary_opcode covers unambiguously.
+  // Minus is excluded — see the section comment.
+  def is_binary_op_kind(kind: Str): Bool {
+    match kind with {
+      "Plus" => true
+      "Concat" => true
+      "Star" => true
+      "Slash" => true
+      "Percent" => true
+      "Equal" => true
+      "NotEqual" => true
+      "Less" => true
+      "LessEqual" => true
+      "Greater" => true
+      "GreaterEqual" => true
+      _ => false
+    }
+  }
+
+  // The op record carries the persisted ordinal alongside the name —
+  // opcode_kind is the single name→int mapping, int_to_str renders it.
+  def emit_op(src: Str, pos: Int, len: Int, acc: Str, text: Str): Str {
+    let op_name := emit_binary_opcode(text)
+    let k := opcode_kind(op_name)
+    emit_stream(src, pos, len,
+                acc ++ "op\t" ++ int_to_str(k) ++ "\t" ++ op_name ++ "\t" ++
+                    text ++ "\n")
+  }
+
+  def emit_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
+    let kind := line_f2(line)
+    if is_binary_op_kind(kind) then {
+      emit_op(src, pos, len, acc, line_f3(line))
+    } else {
+      emit_stream(src, pos, len, acc ++ line ++ "\n")
+    }
+  }
+
+  def emit_line(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
+    let f1 := line_f1(line)
+    if f1 == "tok" then {
+      emit_tok(src, pos, len, acc, line)
+    } else {
+      emit_stream(src, pos, len, acc ++ line ++ "\n")
+    }
+  }
+
+  def emit_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let line := token_line(src, pos, len)
+      let next := line_next(pos, str_len(line), len)
+      emit_line(src, next, len, acc, line)
+    }
+  }
+
+  // Stage-entry: the emit stage's real body — operator tokens lower to
+  // opcode records. emit_product_text keeps the serialization on the
+  // agent record for audit.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let t := zz.text_of(c)
+    let acc := emit_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
   }
 
   on StageRequest as a where a.agent == "AstEmitter" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    emit_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }
