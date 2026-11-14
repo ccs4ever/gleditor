@@ -678,8 +678,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   const auto storeVar = [&](CellRef rec, const CellValue &val) {
     if (const auto holder =
             arena.linked(rec, core.dims().values, DimVector::POS)) {
-      const auto mark = arena.linked(*holder, core.dims().name, DimVector::POS);
-      if (mark && arena.textOf(*mark) == "var.slot") {
+      // d.varslot, not +d.name: an emit-field marshal labels the holder
+      // with the event's field name and would evict a name-carried mark.
+      const auto varslot = core.findOrMintDimension("d.varslot");
+      if (arena.linked(*holder, varslot, DimVector::POS)) {
         core.writeValue(*holder, 0, std::nullopt, val);
         // A slot that once held a cell ref keeps the relocation mark
         // until cleared — a stale manifest would harvest the plain
@@ -723,8 +725,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     }
     if (const auto holder =
             arena.linked(rec, core.dims().values, DimVector::POS)) {
-      const auto mark = arena.linked(*holder, core.dims().name, DimVector::POS);
-      if (mark && arena.textOf(*mark) == "var.slot") {
+      const auto varslot = core.findOrMintDimension("d.varslot");
+      if (arena.linked(*holder, varslot, DimVector::POS)) {
         core.writeValue(*holder, 0, std::nullopt,
                         CellValue{static_cast<std::int64_t>(referent)});
         const auto reloc = core.findOrMintDimension("d.mesh.relocation");

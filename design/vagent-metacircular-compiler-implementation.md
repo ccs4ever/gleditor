@@ -1511,24 +1511,25 @@ declare `goal Work()`; each agent's `adopt` resolves its own module's symbol so 
 `SpawnFilesChildOnSpawnersModuleDirectory` (modb's spawn lands on modb's directory and resolves
 modb's module).
 
-**Emit-field marshaling contract (probed):** `Opt<Cell>` payloads do round-trip —
-`VagentExecutorTest.OptCellPayloadRoundTripsThroughEmit` carries `StageRequest{…, input: Opt<Cell>}`
-through emit → route → deliver → `as a` field read → `??` unwrap → `zz.text_of`, with the producer
-written inline in the field (`input: zz.make_cell("payload-text")`). The contract's shape constraint
-is narrower than it looks, though: `marshalTermExpr` resolves a bare identifier only when
-`spineIdentResolver` finds a `spineLocal` binding — a scalar segment's exported `let` cell. Three
-producer shapes silently stub the whole emit instead (the `mintHostStep` failure path degrades to an
-empty `Unit` segment, so the outbox simply never fills): an agent `var` (fields never enter
-`spineBindings`), a `let x := <meta-call>` (binds `stateSide` — durable agent state written through
-the vars record, deliberately not a frame cell), and a member-call result bound by `let`/`:=` (same
-state-side channel). Computed field exprs are the supported shape: the `_emit<N>` hoist freezes them
-into scalar-run lets that *do* export `spineLocal`, which is why the inline call works. Two
-residuals this exposes for the stage-entry work: the silent stub deserves a diagnostic (a
-field-carrying emit that can't marshal currently vanishes without a peep), and a member-def call
-inlined in an emit field *does* marshal and deliver — but the returned `Cell` arrives ref-shaped
-through the receiver's `??`/`text_of` (reads `""` where the builtin-produced cell reads its text),
-so `Opt<Cell>` products of member calls need that deref convention pinned down before
-`StageCompleted{product}` can carry def results.
+**Emit-field marshaling contract (landed):** `Opt<Cell>` payloads round-trip end to end —
+`VagentExecutorTest.OptCellPayloadRoundTripsThroughEmit` carries the real
+`StageCompleted{product: Opt<Cell>}` shape: `let product := payload()` (a spine-bodied member def
+whose `member:call` result lands on the agent vars record) → `emit …{input: product}` → route →
+deliver → `as a` field read → `??` unwrap → `zz.text_of`. Three pieces made the contract form work.
+First, `let x := <spine-call>` now lowers as a `member:call` host step naming `x` on its
+`result`/`out` records plus a `stateSide` `spineBindings` entry — the clause-local twin of
+`valueSpineCallOf`'s field-target rule; previously the let fell to the scalar run where `RunCall`
+can't reach a `+d.step` callee and the slot silently stayed empty. Second, emit payloads marshal
+through `emitIdentResolver`, which resolves a field ident to the *live value cell* — a spine-let's
+frame slot, a state-side binding's vars-record `var.slot`, or an agent `var`'s holder — where goal
+args keep `spineIdentResolver`'s narrower `spineLocal` set because they marshal the *name* for the
+callee's own vars-record resolution. Third, the `var.slot` mark moved off `+d.name` onto
+`d.varslot`: `+d.name` is single-edge, and the payload marshal labels the resolved holder with the
+event's field name, which evicted the name-carried mark and made `storeVar` repoint the record
+instead of writing through — orphaning exactly the cell the payload pointed at. Residuals: a
+field-carrying emit that still can't marshal degrades to an empty `Unit` segment silently (worth a
+diagnostic), and one holder shared across emits under *different* field names takes the last label —
+the canonical one-product-per-event shape is unaffected.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member

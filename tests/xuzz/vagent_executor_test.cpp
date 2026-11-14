@@ -6892,16 +6892,14 @@ TEST(VagentExecutorTest, ZigzagFollowWalksDimChainInLoop) {
 }
 
 TEST(VagentExecutorTest, OptCellPayloadRoundTripsThroughEmit) {
-  // The stage-product channel probe: StageCompleted{product: Opt<Cell>}
-  // is the contract compiler.vagent declares, but no test had yet
-  // carried a Cell-typed payload field through emit → route → deliver →
-  // `as a` field read. marshalTerm stores the field as a term child and
-  // factValue reads it back — this pins down which convention the
-  // receiver actually sees for an Opt<Cell> param. The producer must be
-  // a computed expr (hoisted to a `_emit<N>` scalar let): a bare ident
-  // naming state-side state — a meta-call `let`, a member-call result,
-  // or an agent `var` — is not spineLocal and refuses marshaling, which
-  // stubs the whole emit silently.
+  // The stage-product channel: StageCompleted{product: Opt<Cell>} is
+  // the contract compiler.vagent declares. The producer is a
+  // spine-bodied member def bound by `let product := payload()` — the
+  // member:call result lands on the agent vars record's var.slot, and
+  // the emit-field resolver reads that live value cell. marshalTerm
+  // stores the field as a term child and factValue reads it back —
+  // this pins down which convention the receiver actually sees for an
+  // Opt<Cell> param.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\n"
@@ -6911,10 +6909,14 @@ TEST(VagentExecutorTest, OptCellPayloadRoundTripsThroughEmit) {
                              "event StageRequest { stage: Str, module: Str,"
                              " agent: Str, input: Opt<Cell> }\n"
                              "agent A {\n"
+                             "  def payload(): Cell {\n"
+                             "    let c := zz.make_cell(\"payload-text\")\n"
+                             "    c\n"
+                             "  }\n"
                              "  on Go {\n"
+                             "    let product := payload()\n"
                              "    emit StageRequest{stage: \"lex\","
-                             " module: \"m\", agent: \"L\","
-                             " input: zz.make_cell(\"payload-text\")}\n"
+                             " module: \"m\", agent: \"L\", input: product}\n"
                              "  }\n"
                              "}\n"
                              "agent B {\n"

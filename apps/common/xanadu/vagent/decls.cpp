@@ -527,6 +527,23 @@ struct Lowerer {
     };
   }
 
+  // Emit payloads carry values, not names: a field ident resolves to
+  // the live cell holding its current value — a spine-let's frame slot,
+  // a state-side binding's vars-record var.slot (meta-call lets,
+  // member-call results), or an agent `var`'s holder. Goal args keep
+  // spineIdentResolver's narrower spineLocal set because they marshal
+  // the *name* for the callee's own vars-record resolution; an event
+  // payload has no such reader — the receiver wants the value itself.
+  TermIdentResolver emitIdentResolver() const {
+    return [this](std::string_view name) -> CellRef {
+      if (const auto it = spineBindings.find(name); it != spineBindings.end())
+        return it->second.cell;
+      if (const auto it = bindings.find(name); it != bindings.end())
+        return it->second.cell;
+      return noCell;
+    };
+  }
+
   // marshalTerm's pattern form: LogicVariable arguments marshal as
   // '?'-prefixed text cells — MetaRuntime::termUnifies reads them as
   // wildcards. Used for `believes`-shaped goal conditions, which the
@@ -1253,7 +1270,7 @@ struct Lowerer {
       // name for drain and await matching.
       CellRef payload = noCell;
       if (record) {
-        auto marshaled = marshalTerm(*record, spineIdentResolver());
+        auto marshaled = marshalTerm(*record, emitIdentResolver());
         if (!marshaled) return std::unexpected(marshaled.error());
         payload = *marshaled;
       } else {
@@ -2139,6 +2156,57 @@ struct Lowerer {
             errors.push_back(step.error());
             return;
           }
+          // `let x := spineDef()` — the clause-local twin of
+          // valueSpineCallOf: member:call's result/out channel names x,
+          // and x binds stateSide through the agent vars record so a
+          // later host-step term (an emit field) resolves the var.slot
+          // the call writes. Without this the let falls to the scalar
+          // run, where RunCall can't reach a +d.step callee and the
+          // slot silently stays empty.
+          if (stmt.kind == ExprKind::Let && stmt.children.size() == 1 &&
+              stmt.children.front()->kind == ExprKind::Call &&
+              spineCallOf(*stmt.children.front())) {
+            flushRun(Type{"()"});
+            auto step = mintMemberCallStep(*stmt.children.front(), decl, params,
+                                           clauseName);
+            if (step) {
+              attachGuards(*step, guards);
+              const auto bound = stmt.text;
+              if (const auto rec =
+                      varsRecord(arena, core, *step, "result", true))
+                zigzag::expectWritten(arena.link(*rec, dims().values,
+                                                 DimVector::POS,
+                                                 arena.makeCell(bound)));
+              if (const auto rec = varsRecord(arena, core, *step, "out", true))
+                zigzag::expectWritten(arena.link(*rec, dims().values,
+                                                 DimVector::POS,
+                                                 arena.makeCell(bound)));
+              if (!spineBindings.contains(bound) && !fields.contains(bound) &&
+                  !bindings.contains(bound) &&
+                  std::none_of(
+                      params.begin(), params.end(),
+                      [&](const Parameter &p) { return p.name == bound; })) {
+                if (const auto rec =
+                        varsRecord(arena, core, memberAgent(), bound, true)) {
+                  const auto holder = arena.makeCell();
+                  zigzag::expectWritten(
+                      arena.link(*rec, dims().values, DimVector::POS, holder));
+                  markVarSlot(arena, core, holder);
+                  const auto mt = methods.find(
+                      stmt.children.front()->children.front()->text);
+                  spineBindings[bound] = CompilerBinding{
+                      holder,
+                      mt != methods.end() ? mt->second.result : Type{"<any>"},
+                      /*stateSide=*/true,
+                      /*spineLocal=*/false};
+                }
+              }
+              linkMember(*step);
+              return;
+            }
+            errors.push_back(step.error());
+            return;
+          }
           // Expression-position verbs hoist: `x := adopt G()` and
           // `let x := ask ...` mint the verb's own host step plus a
           // `result` field naming the bound var — the value lands on the
@@ -2171,9 +2239,7 @@ struct Lowerer {
                     const auto holder = arena.makeCell();
                     zigzag::expectWritten(arena.link(*rec, dims().values,
                                                      DimVector::POS, holder));
-                    zigzag::expectWritten(
-                        arena.link(holder, dims().name, DimVector::POS,
-                                   arena.makeCell("var.slot")));
+                    markVarSlot(arena, core, holder);
                     spineBindings[bound] =
                         CompilerBinding{holder, *type,
                                         /*stateSide=*/true,
@@ -3634,12 +3700,11 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     const auto holder = arena.makeCell();
     zigzag::expectWritten(
         arena.link(*rec, dims().values, DimVector::POS, holder));
-    // The "var.slot" name marks this as a declared slot rather than a
-    // repointable value cell: the `x := verb` hoists write through a
-    // marked holder instead of swapping the record's +d.values edge —
-    // a repoint would orphan the cell the fragment bindings resolved.
-    zigzag::expectWritten(arena.link(holder, dims().name, DimVector::POS,
-                                     arena.makeCell("var.slot")));
+    // The var.slot mark tells the `x := verb` hoists this is a declared
+    // slot rather than a repointable value cell: they write through the
+    // holder instead of swapping the record's +d.values edge — a
+    // repoint would orphan the cell the fragment bindings resolved.
+    markVarSlot(arena, core, holder);
     if (decl.initializer) {
       const auto &init = *decl.initializer;
       switch (init.kind) {

@@ -99,6 +99,20 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
   return record;
 }
 
+/// The var.slot marker has two faces. +d.name keeps the human-readable
+/// "var.slot" for arena inspection, but +d.name is single-edge: an
+/// emit-field marshal labels the resolved holder with the event's field
+/// name and would evict it — so the durable mark the storeVar checks
+/// read lives on d.varslot, a dimension field labels never touch.
+inline void markVarSlot(zigzag::ArenaManifold &arena, VortexCore &core,
+                        CellRef holder) {
+  zigzag::expectWritten(arena.link(holder, core.dims().name, Posward,
+                                   arena.makeCell("var.slot")));
+  zigzag::expectWritten(arena.link(holder,
+                                   core.findOrMintDimension("d.varslot"),
+                                   Posward, arena.makeCell("1")));
+}
+
 /// A patch record's field text/int: `descriptor` selects the `+d.values`
 /// descriptor's `d.vars` chain (target/verb/parent), false selects the
 /// patch cell's own (ordinal/alias/priority).
