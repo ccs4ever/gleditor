@@ -2056,11 +2056,18 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   and reuses the args list literal's `emitList` rank directly as the staged-args rank since it
   already carries the `+d.grab`/`+d.step` walk `parameterCells` performs. `run` checks before
   callTargets so a user `def run` can't shadow the special form, matching compiler.cpp's dispatch
-  order; non-list second operands and arity >2 refuse by name. Remaining coverage: `on`/handler
-  bodies, `emit`/side-effect statements, member/module calls (need the module methods/symbols
-  tables), cells-path creation/filter steps and literal-cell anchors, `reify` and other
-  cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named
-  refusals.
+  order; non-list second operands and arity >2 refuse by name. An eleventh slice completed
+  cells-paths: `emitCellsPath` now mirrors `emitCells` fully — `%` creation steps emit
+  `New`(subject, dim, neg, true)→fresh plus a `Value` write for named literals (bare `%` stays
+  unnamed), single-literal steps advance the subject to the created cell while multi-literal
+  steps leave it (rank siblings), `[{+d.f}]` filters bind the six-input `Linked` form, and a
+  path with no traversal materializes its ref-boxes as a rank under a fresh head — `$v` with no
+  steps `Value`-reads through the binding box first. `New`/`Value` trip the body-impurity flag
+  so mutating paths spec `pure=0`, matching the checker's refusal of mutating paths in pure
+  positions. Literal-cell anchors still refuse (source-arena ids). Remaining coverage:
+  `on`/handler bodies, `emit`/side-effect statements, member/module calls (need the module
+  methods/symbols tables), `reify` and other cell-program specials, and control-flow
+  (`if`/`match`/`for`) extents — all still named refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

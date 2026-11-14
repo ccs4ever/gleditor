@@ -689,13 +689,15 @@ CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   return noCell;
 }
 
-// `cells"…"` — parseCellsPath reads the anchor (home, $binding, or a
-// literal id) plus signed dim steps; each traversal step is one Linked
-// op exactly as compiler.cpp's emitCells binds it (subject, dim, neg,
-// follow — the VM reads scalar values, so fresh -1/0/1 cells stand in
-// for the canonical zero/minusOne). The manifest is arena-independent:
-// literal-cell anchors name source-arena ids that don't exist here, and
-// creation/filter steps stay refused.
+// `cells"…"` — emitCells' lowering: parseCellsPath reads the anchor
+// (home, $binding, or a literal id — literal ids name source-arena
+// cells and stay refused) plus signed dim steps; $var binds the env
+// ref-box and sets Linked's follow input so the VM reads through it.
+// Create steps mint New(fresh) + optional Value writes, the single
+// trailing traversal step is a Linked — six inputs when its [{…}]
+// filter is present — and a path with no traversal materializes a
+// rank of ref-boxes under a fresh head. The VM reads scalar values,
+// so fresh -1/0/1 cells stand in for the canonical zero/minusOne.
 CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
                       std::string &err) {
   const auto path = parseCellsPath(e.text, SourceLocation{});
@@ -725,27 +727,104 @@ CellRef emitCellsPath(EmitterState &s, const ManifestExpr &e,
     break;
   }
   }
-  for (const auto &step : path->steps) {
-    if (step.create || step.hasFilter) {
-      err = "cells-path creation/filter steps unsupported";
-      return noCell;
+
+  // Scalar constants the VM reads by value — fresh cells stand in for
+  // compiler.cpp's canonical zero/minusOne/true literals.
+  const auto zero      = s.track(s.arena.makeScalarCell(std::int64_t{0}));
+  const auto minusOne  = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
+  const auto yes       = s.track(s.arena.makeScalarCell(std::int64_t{1}));
+  const auto dimScalar = [&](std::string_view name) {
+    return s.track(s.arena.makeScalarCell(
+        static_cast<std::int64_t>(s.core.findOrMintDimension(name))));
+  };
+  const auto signScalar = [&](bool neg) {
+    return s.track(
+        s.arena.makeScalarCell(neg ? std::int64_t{-1} : std::int64_t{0}));
+  };
+
+  // Creation output cells per step — minted as the New ops emit since
+  // ops run in order here (compiler.cpp mints temporaries up front for
+  // its continuation-style emission).
+  std::vector<std::vector<CellRef>> created(path->steps.size());
+  CellRef result = noCell;
+  for (std::size_t i = 0; i < path->steps.size(); ++i) {
+    const auto &step = path->steps[i];
+    if (!step.create) {
+      const auto out = s.track(s.arena.makeCell());
+      const auto op  = s.mintOp(OpcodeKind::Linked);
+      s.bindIn(op, subject);
+      s.bindIn(op, dimScalar(step.dim));
+      s.bindIn(op, signScalar(step.neg));
+      s.bindIn(op, s.track(s.arena.makeScalarCell(follow ? std::int64_t{1}
+                                                         : std::int64_t{0})));
+      if (step.hasFilter) {
+        s.bindIn(op, dimScalar(step.filterDim));
+        s.bindIn(op, signScalar(step.filterNeg));
+      }
+      s.bindOut(op, out);
+      subject = out;
+      result  = out;
+      continue;
     }
-    const auto dim = s.track(s.arena.makeScalarCell(
-        static_cast<std::int64_t>(s.core.findOrMintDimension(step.dim))));
-    const auto neg = s.track(
-        s.arena.makeScalarCell(step.neg ? std::int64_t{-1} : std::int64_t{0}));
-    const auto fol = s.track(
-        s.arena.makeScalarCell(follow ? std::int64_t{1} : std::int64_t{0}));
-    const auto out = s.track(s.arena.makeCell());
-    const auto op  = s.mintOp(OpcodeKind::Linked);
-    s.bindIn(op, subject);
-    s.bindIn(op, dim);
-    s.bindIn(op, neg);
-    s.bindIn(op, fol);
-    s.bindOut(op, out);
-    subject = out;
+    for (const auto &lit : step.literals) {
+      const auto fresh  = s.track(s.arena.makeCell());
+      const auto create = s.mintOp(OpcodeKind::New);
+      s.bindIn(create, subject);
+      s.bindIn(create, dimScalar(step.dim));
+      s.bindIn(create, signScalar(step.neg));
+      s.bindIn(create, yes);
+      s.bindOut(create, fresh);
+      created[i].push_back(fresh);
+      // A bare % mints an unnamed cell; writing "" would leave
+      // empty-string content instead of no content.
+      if (!lit.empty()) {
+        const auto write = s.mintOp(OpcodeKind::Value);
+        s.bindIn(write, fresh);
+        s.bindIn(write, zero);
+        s.bindIn(write, minusOne);
+        s.bindIn(write, s.track(textCell(s.arena, lit)));
+        s.bindOut(write, s.track(s.arena.makeCell()));
+      }
+      // Several creations on one step are rank siblings off the
+      // subject; a single creation hands itself to the next step.
+      if (step.literals.size() == 1) subject = fresh;
+    }
   }
-  return subject;
+
+  if (!path->steps.empty() && !path->steps.back().create) return result;
+
+  // No traversal step: the result is a rank of ref-boxes known at
+  // emit time — emitCells' materialize() tail.
+  std::vector<CellRef> elements;
+  if (path->steps.empty()) {
+    if (follow) {
+      // cells"$v": copy the ref out of the binding box at run time —
+      // Value(target=box, 0, -1, source=binding) dereferences it.
+      const auto box  = s.track(s.arena.makeCell());
+      const auto read = s.mintOp(OpcodeKind::Value);
+      s.bindIn(read, box);
+      s.bindIn(read, zero);
+      s.bindIn(read, minusOne);
+      s.bindIn(read, subject);
+      s.bindOut(read, s.track(s.arena.makeCell()));
+      elements.push_back(box);
+    } else {
+      elements.push_back(
+          s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(subject))));
+    }
+  } else {
+    for (const auto cell : created.back())
+      elements.push_back(
+          s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(cell))));
+  }
+  const auto head = s.track(s.arena.makeCell());
+  CellRef tail    = head;
+  for (const auto element : elements) {
+    const auto dim = tail == head ? s.core.dims().grab : s.core.dims().step;
+    zigzag::expectWritten(s.arena.link(tail, dim, Posward, element));
+    tail = element;
+  }
+  return head;
 }
 
 // `[a, b, …]` — emitSequence's shape: element values rank-linked under

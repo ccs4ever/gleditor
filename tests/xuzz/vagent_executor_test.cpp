@@ -10337,9 +10337,12 @@ TEST(VagentExecutorTest, StagedMaterializeLetTypePropagation) {
 }
 
 TEST(VagentExecutorTest, StagedMaterializeCellsPath) {
-  // `cells"…"` prefix literals lower through parseCellsPath + Linked:
-  // frag0's `##/d.items` anchors at home; frag1 binds xs := [1,2] (a
-  // ref-box) then `$xs/d.items` follows through it.
+  // `cells"…"` prefix literals lower through parseCellsPath + emitCells'
+  // op shapes: frag0's `##/d.items` anchors at home; frag1 binds
+  // xs := [1,2] (a ref-box) then `$xs/d.items` follows through it;
+  // frag2's `##/+d.items%"a"%"b"` creates two literals off home and
+  // materializes their ref-boxes as the result rank; frag3's
+  // `##/d.items[{+d.flag}]` binds the six-input filtered Linked.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
   const auto host = h.lower("agent Host {}");
@@ -10367,11 +10370,21 @@ TEST(VagentExecutorTest, StagedMaterializeCellsPath) {
                             "tok\tNewline\t\n"
                             "tok\tCellsPath\t$xs/d.items\n"
                             "tok\tCloseBrace\t}\n"
-                            "image\t2\n";
+                            "frag\t2\tdecl.fn\th\t-\n"
+                            "sig\tdef\th\t0\t( ) : Cell\t2\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tCellsPath\t##/+d.items%\"a\"%\"b\"\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t3\tdecl.fn\tw\t-\n"
+                            "sig\tdef\tw\t0\t( ) : Cell\t3\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tCellsPath\t##/d.items[{+d.flag}]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t4\n";
   const auto manifest     = parseStagedManifest(image);
   ASSERT_TRUE(manifest) << manifest.error();
-  ASSERT_EQ(manifest->frags.size(), 2u);
-  for (std::size_t i = 0; i < 2; ++i) {
+  ASSERT_EQ(manifest->frags.size(), 4u);
+  for (std::size_t i = 0; i < 4; ++i) {
     const auto result =
         materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
     ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
@@ -10401,10 +10414,11 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesCellsPathForms) {
     if (!manifest) return ManifestEmitResult{};
     return materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
   };
-  { // A % creation step has no lowering yet.
-    const auto r = materialize(R"(##/+d.items%"a")");
+  { // A literal-cell anchor names a source-arena id — arena-dependent,
+    // so it stays a named refusal.
+    const auto r = materialize("12345/d.items");
     EXPECT_FALSE(r.ok);
-    EXPECT_NE(r.error.find("creation"), std::string::npos) << r.error;
+    EXPECT_NE(r.error.find("literal-cell"), std::string::npos) << r.error;
   }
   { // An unbound $ anchor refuses rather than guess a subject.
     const auto r = materialize("$missing/d.items");
