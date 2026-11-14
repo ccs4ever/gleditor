@@ -8465,7 +8465,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // payload's +d.step rank — the mounted clause emits the lex
   // StageRequest, then each pass agent's StageCompleted drives the
   // orchestrator's next request, one turn per hop.
-  const auto term  = arena.makeCell("CompileRequested");
+  const auto term = arena.makeCell("CompileRequested");
   const auto field =
       arena.makeCell("agent A { let x := -1 + 2 cells\"d.step\" }");
   zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
@@ -8495,12 +8495,38 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   const auto outbox     = VagentExecutor::drainOutbox(arena, h.ctx.core, host);
   std::size_t requests  = 0;
   std::size_t completed = 0;
+  CellRef completedPayload = zigzag::noCell;
   for (const auto &e : outbox) {
     if (e.payload == "StageRequest") ++requests;
-    if (e.payload == "CompileCompleted") ++completed;
+    if (e.payload == "CompileCompleted") {
+      ++completed;
+      completedPayload = e.payloadCell;
+    }
   }
   EXPECT_EQ(requests, 8u);
   EXPECT_EQ(completed, 1u);
+  // CompileCompleted.image carries the assembled frag manifest — the
+  // assemble product's serialization, not a placeholder literal.
+  // Event fields marshal as +d.step children, each +d.name-labeled.
+  {
+    const auto fields =
+        zigzag::rankAfter(arena, completedPayload, h.ctx.core.dims().step) |
+        std::ranges::to<std::vector>();
+    std::string imageText;
+    for (const auto field : fields) {
+      const auto fname =
+          arena.linked(field, h.ctx.core.dims().name, DimVector::POS);
+      if (fname && arena.textOf(*fname) == "image") {
+        imageText = arena.textOf(field);
+      }
+    }
+    EXPECT_EQ(imageText,
+              "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\n"
+              "tok\tKeyword\tlet\ntok\tIdentifier\tx\ntok\tAssign\t:=\n"
+              "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
+              "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
+              "tok\tCloseBrace\t}\nimage\t1\n");
+  }
   const auto readStr = [&](CellRef agent, std::string_view name) {
     const auto rec = varsRecord(h.ctx.arena, h.ctx.core, agent, name, false);
     if (!rec) return std::string{"<no-record>"};
@@ -8598,7 +8624,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
         << "second-walk pass turn " << i;
     routeDeliver(passAgents[i]);
-    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "second-walk host turn " << i;
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
+        << "second-walk host turn " << i;
   }
   // err records interleave with the passthrough stream: the sym line
   // keeps its payload, the finding follows it, and the EOF depth
@@ -8612,7 +8639,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // walk one's products) and the outbox gained exactly one
   // CompileRefused on top of walk one's eight requests + completion.
   {
-    const auto outbox2     = VagentExecutor::drainOutbox(arena, h.ctx.core, host);
+    const auto outbox2 = VagentExecutor::drainOutbox(arena, h.ctx.core, host);
     std::size_t requests2 = 0;
     std::size_t refused   = 0;
     for (const auto &e : outbox2) {
@@ -8646,7 +8673,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
         << "third-walk pass turn " << i;
     routeDeliver(passAgents[i]);
-    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "third-walk host turn " << i;
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
+        << "third-walk host turn " << i;
   }
   EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
             "decl\tagent\tA\ntok\tOpenBrace\t{\ndecl\tvar\tx\n"
@@ -8657,10 +8685,11 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
             "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\ndecl\tdecl.field\tx\n"
             "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
-  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
-            "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\nfrag\t1\tdecl.field\tx\n"
-            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n"
-            "image\t2\n");
+  EXPECT_EQ(
+      readStr(passAgents[7], "assemble_product_text"),
+      "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\nfrag\t1\tdecl.field\tx\n"
+      "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n"
+      "image\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A fourth compile walks the same eight stages with a mismatched
@@ -8685,7 +8714,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
         << "fourth-walk pass turn " << i;
     routeDeliver(passAgents[i]);
-    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "fourth-walk host turn " << i;
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
+        << "fourth-walk host turn " << i;
   }
   EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
             "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseParen\t)\n"

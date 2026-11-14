@@ -193,6 +193,12 @@ behavior StagedCompiler {
   on StageCompleted as a where a.stage == "assemble" {
     current_stage := "idle"
     completed := true
-    emit CompileCompleted{image: "vagent.image", stages: 8}
+    // The assemble product IS the image — its frag manifest
+    // serialization rides the completion record instead of a
+    // placeholder literal. let-bound Str works in emit payloads the
+    // same way `stage: st` does in the pass clauses.
+    let c := a.product ?? agent_cell()
+    let img := zz.text_of(c)
+    emit CompileCompleted{image: img, stages: 8}
   }
 }

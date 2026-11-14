@@ -1769,9 +1769,14 @@ the lowered stream and turns each `decl\t<canonical>\t<name>` record into a numb
 parameter since pure defs can't mutate agent vars, and field slicing is inlined per the call-budget
 discipline. This is *manifest* assembly — the `build_fragment`/`validate`/`register` helpers below
 still await a real spec `Cell`; fragment-graph materialization (the `fragment.cpp` residual) needs
-the decl bodies the flat stream doesn't carry yet. With all eight stage bodies real,
-`StagedCompiler`'s in-language pipeline now produces a complete serialized image — the remaining
-work is fidelity (expression-level parsing, real lowering, real fragments), not orchestration.
+the decl bodies the flat stream doesn't carry yet. `CompileCompleted.image` now carries the
+assembled manifest itself — the orchestrator unwraps the assemble product with `zz.text_of` and
+emits it as the `image` field (the same let-bound-Str-in-payload pattern as `stage: st`), so the
+completion record is the image rather than a `"vagent.image"` placeholder. The test reads the
+`image` field back off the outbox payload cell's `+d.step` children and diffs the whole manifest.
+With all eight stage bodies real, `StagedCompiler`'s in-language pipeline now produces a complete
+serialized image — the remaining work is fidelity (expression-level parsing, real lowering, real
+fragments), not orchestration.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
