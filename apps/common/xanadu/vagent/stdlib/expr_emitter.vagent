@@ -51,6 +51,8 @@ agent ExprEmitter {
   var xifstack: Cell := agent_cell()
   var lnode_s: Cell := agent_cell()
   var rnode_s: Cell := agent_cell()
+  var xres3: Cell := agent_cell()
+  var xnode3: Cell := agent_cell()
   var xhead: Opt<Cell> := none
   var nk: Str := ""
   var opname: Str := ""
@@ -161,25 +163,61 @@ agent ExprEmitter {
     }
     if nk2 == "call" & depth < 20 then {
       // call children are [callee_ident, arg1, arg2, ...]: the callee is
-      // read for its name and never emitted as a value. Only two-input
-      // builtins ride the shared emit_op for now — min/max map to the
-      // Min/Max opcodes (2→1 like Add); other callees fall through the
-      // same `_` default binary uses. arg1/arg2 traverse via xnostack
-      // exactly as a binary node's two children do.
+      // read for its name and never emitted as a value. The callee name
+      // picks the opcode — one-input builtins (abs, str_len, int_to_str,
+      // str_to_int, trim, to_lower, to_upper), two-input builtins (min,
+      // max, byte_at), and three-input builtins (clamp, str_slice).
+      // Operand staging is arity-agnostic: all three slots are always
+      // emitted and emit_op binds only the opcode's real input count.
       let callee_opt := link_of(in_node, "d.grab")
       let name_opt := link_of(callee_opt!, "d.name")
       opname := value_of(name_opt!)
       opcname := match opname with {
         "min" => "Min"
         "max" => "Max"
+        "abs" => "Abs"
+        "str_len" => "StrLen"
+        "int_to_str" => "IntToStr"
+        "str_to_int" => "StrToInt"
+        "trim" => "Trim"
+        "to_lower" => "ToLower"
+        "to_upper" => "ToUpper"
+        "byte_at" => "ByteAt"
+        "clamp" => "Clamp"
+        "str_slice" => "StrSlice"
         _ => "Add"
       }
+      // Operand slots are uniform: calls expose arg1/arg2/arg3 on the
+      // callee's d.step chain and every supported builtin takes at most
+      // three, so the arm always stages THREE nodes — missing slots
+      // fake-fill with f2/f3, lit.int(0) nodes the lit arm emits as
+      // plain 0 cells (no opcode, so optrace stays clean). The dummies
+      // are minted per call frame as spine-lets: an agent-var dummy
+      // would be re-pushed by a nested call and d.spin-self-loop the
+      // node stack, and two slots can't share one cell for the same
+      // reason — hence two distinct mints. Emitting all three
+      // unconditionally keeps every statement outside an
+      // agent-var-guarded block: a nested call's own arity writes
+      // can't re-fail these members the way an `if xarity == N` guard
+      // would (the re-guard hazard the header warns about). emit_op
+      // re-derives the real bind count from opcname, so the dummy
+      // results a short call leaves in rres/xres3 are never bound.
+      let f2 := make_cell("lit.int")
+      let f3 := make_cell("lit.int")
+      let fp2 := make_cell("0")
+      let fp3 := make_cell("0")
+      set_link(f2, "d.name", fp2)
+      set_link(f3, "d.name", fp3)
       xo := make_cell(opcname)
       push_result()
       let a1_opt := link_of(callee_opt!, "d.step")
-      lnode_s := a1_opt!
+      lnode_s := a1_opt ?? f3
       let a2_opt := link_of(lnode_s, "d.step")
-      rnode_s := a2_opt!
+      rnode_s := a2_opt ?? f2
+      let a3_opt := link_of(rnode_s, "d.step")
+      xnode3 := a3_opt ?? f3
+      set_link(xnode3, "d.spin", xnostack)
+      xnostack := xnode3
       set_link(rnode_s, "d.spin", xnostack)
       xnostack := rnode_s
       set_link(lnode_s, "d.spin", xnostack)
@@ -190,6 +228,11 @@ agent ExprEmitter {
       in_node := xnostack
       xnostack := link_or(xnostack, "d.spin", agent_cell())
       emit_expr()
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      xres3 := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
       rres := xstack
       xstack := link_or(xstack, "d.step", agent_cell())
       lres := xstack
@@ -281,8 +324,37 @@ agent ExprEmitter {
     let bdst := make_cell(0)
     let baopt := mint_op(opcname)
     let baop := baopt ?? agent_cell()
-    op_bind_in(baop, lres)
-    op_bind_in(baop, rres)
+    // The input count is re-derived from the opcode name here — after
+    // every operand recursion has returned and opcname was re-read off
+    // xstack — so a nested call cannot skew it the way a shared agent
+    // var would. The match mirrors the arity table: the one-input
+    // string/int builtins take a single operand, clamp and str_slice
+    // take three, and every other opcode this emitter mints (the binary
+    // and desugared-unary ops, min/max/byte_at) takes two.
+    let xar := match opcname with {
+      "Abs" => 1
+      "StrLen" => 1
+      "IntToStr" => 1
+      "StrToInt" => 1
+      "Trim" => 1
+      "ToLower" => 1
+      "ToUpper" => 1
+      "Clamp" => 3
+      "StrSlice" => 3
+      _ => 2
+    }
+    // op_bind_in yields Bool, which a bare `if` branch rejects (it must
+    // return unit), so each conditional bind routes through a let — the
+    // same discard shape `let valid_ok := validate(bh)` uses below.
+    if xar >= 1 then {
+      let bok1 := op_bind_in(baop, lres)
+    }
+    if xar >= 2 then {
+      let bok2 := op_bind_in(baop, rres)
+    }
+    if xar >= 3 then {
+      let bok3 := op_bind_in(baop, xres3)
+    }
     op_bind_out(baop, bdst)
     let bprod := make_cell(false)
     let bzero := make_cell(0)
@@ -313,6 +385,11 @@ agent ExprEmitter {
       "Gte" => "Bool"
       "And" => "Bool"
       "Or" => "Bool"
+      "IntToStr" => "Str"
+      "Trim" => "Str"
+      "ToLower" => "Str"
+      "ToUpper" => "Str"
+      "StrSlice" => "Str"
       _ => "Int"
     }
     let btb := make_cell(rt)
@@ -362,6 +439,12 @@ agent ExprEmitter {
     set_link(br16, "d.step", br17)
     let br18 := make_cell(brop)
     set_link(br17, "d.step", br18)
+    // xres3 is the third operand slot — a real input only for the
+    // three-input builtins (clamp, str_slice); for lower arities it
+    // still names a live cell, so listing it unconditionally is a safe
+    // over-approximation of the fragment's reachability inventory.
+    let brx3 := make_cell(xres3)
+    set_link(br18, "d.step", brx3)
     let bhopt := build_fragment(bspec)
     let bh := bhopt!
     let valid_ok := validate(bh)

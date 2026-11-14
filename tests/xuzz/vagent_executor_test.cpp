@@ -3109,7 +3109,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   const auto *dbgStr = std::get_if<std::string>(&dbgV);
   ASSERT_NE(dbgStr, nullptr);
   EXPECT_EQ(*dbgStr,
-            "if;binary;call;ident;ident;lit.int;binary;ident;lit.int;");
+            "if;binary;call;ident;ident;lit.int;lit.int;binary;ident;lit.int;");
   const auto opV    = readVar("optrace");
   const auto *opStr = std::get_if<std::string>(&opV);
   ASSERT_NE(opStr, nullptr);
@@ -3219,7 +3219,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterIfSelectsElseBranch) {
   const auto *dbgStr = std::get_if<std::string>(&dbgV);
   ASSERT_NE(dbgStr, nullptr);
   EXPECT_EQ(*dbgStr,
-            "if;binary;call;ident;ident;lit.int;binary;ident;lit.int;");
+            "if;binary;call;ident;ident;lit.int;lit.int;binary;ident;lit.int;");
   const auto opV    = readVar("optrace");
   const auto *opStr = std::get_if<std::string>(&opV);
   ASSERT_NE(opStr, nullptr);
@@ -3239,6 +3239,187 @@ TEST(VagentExecutorTest, StdMetaExprEmitterIfSelectsElseBranch) {
   ASSERT_NE(n, nullptr) << "expected int result";
   EXPECT_EQ(*n, 16);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
+  // Variable-arity builtin calls: the call arm stages a uniform three
+  // operand slots (fake-filling missing args with lit.int(0) dummies),
+  // and emit_op re-derives the bind count from the opcode name so each
+  // op's input wing matches the Vortex arity table. Every expression is
+  // lowered by the real stdlib/expr_emitter.vagent module against a
+  // parseSourceToR1 AST and executed through runFragment; nested
+  // mixed-arity calls (abs inside min, abs inside clamp) prove the
+  // arity-agnostic staging survives operand recursion.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  const auto &dims = h.ctx.core.dims();
+  std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+    if (node == noCell || !h.ctx.arena.contains(node)) return;
+    if (h.ctx.arena.textOf(node) == "ident") {
+      const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+      const auto name =
+          nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+      const std::int64_t v = name == "x" ? 5 : (name == "y" ? 8 : 0);
+      zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                             h.ctx.arena.makeScalarCell(v)));
+    }
+    CellRef child = noCell;
+    if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward))
+      child = *c;
+    while (child != noCell && h.ctx.arena.contains(child)) {
+      bindIdents(child);
+      child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+    }
+  };
+
+  // The module declares no Warmup event, so the first EmitExpr exec is the
+  // Initialize turn landing the in_node initializer before real seeds.
+  auto first = exec(h.execution("EmitExpr"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+
+  struct RunOut {
+    std::string optrace;
+    std::string dbg;
+    std::optional<CellValue> result;
+    std::string error;
+  };
+  auto runOne = [&](const std::string &src) -> RunOut {
+    RunOut ro;
+    auto root = parseSourceToR1(h.ctx.arena, h.ctx.core, src);
+    if (!root.has_value()) {
+      ro.error = root.error();
+      return ro;
+    }
+    bindIdents(*root);
+    const auto irec = varsRecord(h.ctx.arena, h.ctx.core, image->agentCell,
+                                 "in_node", false);
+    if (!irec) {
+      ro.error = "no in_node record";
+      return ro;
+    }
+    const auto iholder =
+        h.ctx.arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS);
+    if (!iholder) {
+      ro.error = "no in_node holder";
+      return ro;
+    }
+    if (!h.ctx.core
+             .writeValue(*iholder, 0, std::nullopt,
+                         CellValue{static_cast<std::int64_t>(*root)})
+             .has_value()) {
+      ro.error = "writeValue failed";
+      return ro;
+    }
+    if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
+      zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
+                                             h.ctx.arena.makeCell("cell")));
+    auto oc = exec(h.execution("EmitExpr"), h.ctx);
+    auto execErr = oc ? std::string{} : "exec failed code=" + std::to_string(static_cast<int>(oc.error()));
+    auto &arena = h.ctx.arena;
+    const auto readVar = [&](const char *name) -> CellValue {
+      const auto rec = varsRecord(arena, h.ctx.core, image->agentCell, name,
+                                  false);
+      if (!rec) return CellValue{std::string{}};
+      const auto val =
+          arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+      if (!val) return CellValue{std::string{}};
+      const auto r = h.ctx.core.render(*val);
+      return r ? *r : CellValue{std::string{}};
+    };
+    const auto readCellVar = [&](std::string_view name) -> CellRef {
+      const auto rec = varsRecord(arena, h.ctx.core, image->agentCell, name,
+                                  false);
+      if (!rec) return noCell;
+      const auto val =
+          arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+      if (!val) return noCell;
+      const auto pos = arena.asInt64(*val);
+      return pos ? static_cast<CellRef>(*pos) : noCell;
+    };
+    const auto opV = readVar("optrace");
+    if (const auto *s = std::get_if<std::string>(&opV)) ro.optrace = *s;
+    const auto dbgV = readVar("dbg");
+    if (const auto *s = std::get_if<std::string>(&dbgV)) ro.dbg = *s;
+    if (!execErr.empty()) {
+      ro.error = execErr + " optrace=" + ro.optrace + " dbg=" + ro.dbg;
+      return ro;
+    }
+    const CellRef head = readCellVar("xhead");
+    if (head == noCell || head == h.ctx.core.noneCell()) {
+      ro.error = "no xhead";
+      return ro;
+    }
+    auto binds =
+        mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+    if (!binds) {
+      ro.error = binds.error();
+      return ro;
+    }
+    MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+    const auto out = meta.runFragment(head, {});
+    if (out.refusal != MetaRunOutcome::Refusal::None) {
+      ro.error = out.detail;
+      return ro;
+    }
+    ro.result = out.result;
+    return ro;
+  };
+
+  const auto expectInt = [&](const char *src, const char *ops,
+                             std::int64_t want) {
+    const auto ro = runOne(src);
+    ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
+    EXPECT_EQ(ro.optrace, ops) << src;
+    ASSERT_TRUE(ro.result.has_value()) << src;
+    const auto *n = std::get_if<std::int64_t>(&*ro.result);
+    ASSERT_NE(n, nullptr) << src << " expected int result";
+    EXPECT_EQ(*n, want) << src;
+  };
+  const auto expectStr = [&](const char *src, const char *ops,
+                             const std::string &want) {
+    const auto ro = runOne(src);
+    ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
+    EXPECT_EQ(ro.optrace, ops) << src;
+    ASSERT_TRUE(ro.result.has_value()) << src;
+    const auto *s = std::get_if<std::string>(&*ro.result);
+    ASSERT_NE(s, nullptr) << src << " expected string result";
+    EXPECT_EQ(*s, want) << src;
+  };
+
+  // Non-call baselines through the same harness.
+  expectInt("1 + 2", "Add;", 3);
+  expectInt("x + y", "Add;", 13);
+  expectInt("-x", "Sub;", -5);
+
+  // One-input builtins → their single-operand opcodes.
+  expectInt("abs(3 - 10)", "Sub;Abs;", 7);
+  expectInt("str_len(\"hello\")", "StrLen;", 5);
+  expectInt("str_to_int(\"42\")", "StrToInt;", 42);
+  expectStr("int_to_str(42)", "IntToStr;", "42");
+  expectStr("trim(\"  hi  \")", "Trim;", "hi");
+  expectStr("to_lower(\"AbC\")", "ToLower;", "abc");
+  expectStr("to_upper(\"aBc\")", "ToUpper;", "ABC");
+
+  // Two-input byte_at and three-input clamp/str_slice.
+  expectInt("byte_at(\"abc\", 2)", "ByteAt;", 98);
+  expectInt("clamp(5, 1, 3)", "Clamp;", 3);
+  expectStr("str_slice(\"hello\", 1, 3)", "StrSlice;", "hel");
+
+  // Nested mixed-arity calls: the inner call's operand count differs
+  // from the outer's — the uniform three-slot staging must still bind
+  // each opcode only its real inputs.
+  expectInt("min(abs(x), y)", "Abs;Min;", 5);
+  expectInt("clamp(x, 0, abs(y - 20))", "Sub;Abs;Clamp;", 5);
+  expectInt("str_len(to_upper(\"ab\"))", "ToUpper;StrLen;", 2);
 }
 
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
