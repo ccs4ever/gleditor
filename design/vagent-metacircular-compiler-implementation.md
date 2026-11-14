@@ -1653,15 +1653,17 @@ stray `}` clamps at zero leaving the imbalance report to the checker), then the 
 into the body** rather than skipping it — `on`/`def`/`var` inside an agent block are decl keywords
 themselves, so the flat product captures every decl at any depth, with brace `tok` lines preserving
 the nesting signal. A statement keyword (`let`/`emit`/`return`/… — the `is_stmt_keyword` set,
-disjoint from decl keywords) emits `"stmt\t<kw>\t<tag>\t<depth>\n"` marking the statement *head*;
-its extent still rides the tok stream, with `tok\tNewline` records as the terminators a later pass
-can segment on. Every other token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"`
-produces
+disjoint from decl keywords) emits `"stmt\t<kw>\t<tag>\t<depth>\t<name|->\n"` marking the statement
+*head*; `stmt_tail` peeks the following token line and, only for `let` + `Identifier`, consumes it
+as the bound name — other keywords record `"-"` and the line is reprocessed untouched, so a `let` at
+end of line still surfaces its `Newline` tok. The statement's extent still rides the tok stream,
+with `tok\tNewline` records as the terminators a later pass can segment on. Every other token emits
+`"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"` produces
 `decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\ntok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n`,
 and the multi-line `"agent A\n{\nlet x\nvar y\n}"` adds `tok\tNewline` markers plus
-`stmt\tlet\tlet\t1`. `stmt` records pass through every downstream stage verbatim — resolve, expand,
-checker, emitter, lowerer and assembler only rewrite their own record kinds. Two more constraints
-surfaced:
+`stmt\tlet\tlet\t1\tx`. `stmt` records pass through every downstream stage verbatim — resolve,
+expand, checker, emitter, lowerer and assembler only rewrite their own record kinds. Two more
+constraints surfaced:
 
 - **~6 member-call sites per fragment body.** A `def` body's compiled fragment affords roughly six
   member-call sites; a seventh faults the turn (observed as a silent `exec` false after seconds of

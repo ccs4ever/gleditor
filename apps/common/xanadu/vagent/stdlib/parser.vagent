@@ -313,11 +313,39 @@ agent AstParser {
     }
   }
 
+  // After a statement keyword: `let` binds a name, so peek the next
+  // token line — Identifier becomes the stmt record's fifth field and
+  // is consumed; anything else (or any other stmt keyword) emits "-"
+  // and the line is reprocessed untouched. The peek never eats a
+  // Newline record: `let` at end of line still surfaces its EOL.
+  def stmt_tail(src: Str, pos: Int, len: Int, acc: Str, kw: Str,
+                tag: Str, depth: Int): Str {
+    let head := "stmt\t" ++ kw ++ "\t" ++ tag ++ "\t" ++
+                int_to_str(depth) ++ "\t"
+    if pos >= len then {
+      parse_stream(src, pos, len, acc ++ head ++ "-\n", depth)
+    } else {
+      let nrest := str_slice(src, pos, len)
+      let nline := nrest ? (tab(upto("\n")) | "")
+      let nkind := nline ? (tab(upto("\t")) | "")
+      let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
+      let nnext := line_next(pos, str_len(nline), len)
+      if kw == "let" & nkind == "Identifier" then {
+        parse_stream(src, nnext, len, acc ++ head ++ ntext ++ "\n",
+                     depth)
+      } else {
+        parse_stream(src, pos, len, acc ++ head ++ "-\n", depth)
+      }
+    }
+  }
+
   // Decl/statement-level parse: `Keyword <decl-kw>` + name token emits
   // "decl\t<kw>\t<name>\t<depth>\n" and continues into the body;
-  // `Keyword <stmt-kw>` emits "stmt\t<kw>\t<tag>\t<depth>\n" marking the
-  // statement head (its extent still rides the tok stream — Newline
-  // records are the terminators a later pass can segment on); every
+  // `Keyword <stmt-kw>` emits "stmt\t<kw>\t<tag>\t<depth>\t<name|->\n"
+  // marking the statement head — `let` captures the bound Identifier
+  // as the fifth field, other keywords record "-"; the statement's
+  // extent still rides the tok stream, with Newline records as the
+  // terminators a later pass can segment on. Every
   // other token emits "tok\t<kind>\t<text>\n" so module/import lines,
   // brace markers, EOL markers and stray tokens stay visible — the
   // lexer serializes Newline as a bare "Newline\t" record so every
@@ -352,10 +380,7 @@ agent AstParser {
           decl_tail(src, next, len, acc, kw, depth)
         } else {
           let tag := str_slice(mark, 2, str_len(mark))
-          parse_stream(src, next, len,
-                       acc ++ "stmt\t" ++ text ++ "\t" ++ tag ++ "\t" ++
-                           int_to_str(depth) ++ "\n",
-                       dd)
+          stmt_tail(src, next, len, acc, text, tag, dd)
         }
       } else {
         parse_stream(src, next, len,
