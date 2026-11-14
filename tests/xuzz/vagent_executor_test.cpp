@@ -18,6 +18,7 @@
 #include "../../apps/common/xanadu/vagent/decls.hpp"
 #include "../../apps/common/xanadu/vagent/executor.hpp"
 #include "../../apps/common/xanadu/vagent/frontend.hpp"
+#include "../../apps/common/xanadu/vagent/manifest.hpp"
 #include "../../apps/common/xanadu/vagent/meta.hpp"
 #include "../../apps/common/xanadu/vagent/parser.hpp"
 #include "../../apps/common/xanadu/vagent/r1_ast.hpp"
@@ -8520,13 +8521,12 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
         imageText = arena.textOf(field);
       }
     }
-    EXPECT_EQ(imageText,
-              "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
-              "stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step\n"
-              "tok\tAssign\t:=\n"
-              "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
-              "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
-              "tok\tCloseBrace\t}\nimage\t1\n");
+    EXPECT_EQ(imageText, "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
+                         "stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step\n"
+                         "tok\tAssign\t:=\n"
+                         "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
+                         "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
+                         "tok\tCloseBrace\t}\nimage\t1\n");
   }
   const auto readStr = [&](CellRef agent, std::string_view name) {
     const auto rec = varsRecord(h.ctx.arena, h.ctx.core, agent, name, false);
@@ -8698,11 +8698,10 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // `var x` sits at brace depth 1 inside agent A's body — the
   // assembler's parentage reconstruction links frag 1 to frag 0, and
   // the sig record's owner is frag 1 itself (pending at sig time).
-  EXPECT_EQ(
-      readStr(passAgents[7], "assemble_product_text"),
-      "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
-      "frag\t1\tdecl.field\tx\t0\nsig\tvar\tx\t1\t: Int\t1\n"
-      "tok\tCloseBrace\t}\nimage\t2\n");
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
+            "frag\t1\tdecl.field\tx\t0\nsig\tvar\tx\t1\t: Int\t1\n"
+            "tok\tCloseBrace\t}\nimage\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A fourth compile walks the same eight stages with a mismatched
@@ -8796,12 +8795,11 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "tok\tCloseBrace\t}\n");
   // frag 1's parent survived the newline between `agent A` and `{` —
   // the Newline arm keeps pending alive until the OpenBrace consumes it.
-  EXPECT_EQ(
-      readStr(passAgents[7], "assemble_product_text"),
-      "frag\t0\tdecl.agent\tA\t-\ntok\tNewline\t\ntok\tOpenBrace\t{\n"
-      "tok\tNewline\t\nstmt\tlet\tlet\t1\tx\t0\n"
-      "tok\tNewline\t\nfrag\t1\tdecl.field\ty\t0\ntok\tNewline\t\n"
-      "tok\tCloseBrace\t}\nimage\t2\n");
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.agent\tA\t-\ntok\tNewline\t\ntok\tOpenBrace\t{\n"
+            "tok\tNewline\t\nstmt\tlet\tlet\t1\tx\t0\n"
+            "tok\tNewline\t\nfrag\t1\tdecl.field\ty\t0\ntok\tNewline\t\n"
+            "tok\tCloseBrace\t}\nimage\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A sixth compile nests declarations two deep — `agent B` inside
@@ -9051,6 +9049,27 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "frag\t1\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
             "frag\t2\tdecl.behavioruse\tU\t1\ntok\tCloseBrace\t}\n"
             "image\t3\n");
+  // The C++ manifest reader agrees with the .vagent assembler on the
+  // real product: three frags, the behavioruse member parented to
+  // agent A, and extent lines owned by their enclosing frag — T's
+  // empty `{}` pushed and popped frag 0 without leaking into A's.
+  const auto manifest10 =
+      parseStagedManifest(readStr(passAgents[7], "assemble_product_text"));
+  ASSERT_TRUE(manifest10) << manifest10.error();
+  EXPECT_TRUE(manifest10->hasImageTrailer);
+  EXPECT_EQ(manifest10->fragCount, 3u);
+  ASSERT_EQ(manifest10->frags.size(), 3u);
+  EXPECT_EQ(manifest10->frags[0].canonical, "decl.behavior");
+  EXPECT_EQ(manifest10->frags[0].parent, std::nullopt);
+  EXPECT_EQ(manifest10->frags[1].canonical, "decl.agent");
+  EXPECT_EQ(manifest10->frags[1].parent, std::nullopt);
+  EXPECT_EQ(manifest10->frags[2].canonical, "decl.behavioruse");
+  EXPECT_EQ(manifest10->frags[2].parent, 1u);
+  ASSERT_EQ(manifest10->lines.size(), 9u);
+  EXPECT_EQ(manifest10->lines[6].owner, 1u); // frag 2 decl line
+  EXPECT_EQ(manifest10->lines[7].owner, 1u); // closes agent A's body
+  EXPECT_EQ(manifest10->lines[8].kind, ManifestKind::Other);
+  EXPECT_EQ(manifest10->lines[8].owner, std::nullopt);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -9085,6 +9104,112 @@ TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
   // One CompileRefused at the lex stage — no StageRequests at all.
   EXPECT_EQ(outbox.size(), 1u);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedManifestParsesAssembledImage) {
+  // The C++ half of the assemble contract: frag/sig/stmt records parse
+  // typed, and every line carries the frag ordinal whose body brace
+  // encloses it — replaying fragment.vagent's pending + brace-flag
+  // stack. The literal below mirrors real assembler output: agent A
+  // holds a var field (sig, no body) and a def whose let statement owns
+  // an expression extent.
+  const std::string image = "frag\t0\tdecl.agent\tA\t-\n"
+                            "tok\tOpenBrace\t{\n"
+                            "frag\t1\tdecl.field\tx\t0\n"
+                            "sig\tvar\tx\t1\t: Int\t1\n"
+                            "frag\t2\tdecl.fn\tf\t0\n"
+                            "sig\tdef\tf\t1\t( a : Int ) : Int\t2\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\ty\t2\t:= a + 1\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\ta\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tNewline\t\n"
+                            "tok\tCloseBrace\t}\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t3\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  EXPECT_TRUE(manifest->hasImageTrailer);
+  EXPECT_EQ(manifest->fragCount, 3u);
+  ASSERT_EQ(manifest->frags.size(), 3u);
+  EXPECT_EQ(manifest->frags[0].canonical, "decl.agent");
+  EXPECT_EQ(manifest->frags[0].parent, std::nullopt);
+  EXPECT_EQ(manifest->frags[1].parent, 0u);
+  EXPECT_EQ(manifest->frags[2].parent, 0u);
+  ASSERT_EQ(manifest->sigs.size(), 2u);
+  EXPECT_EQ(manifest->sigs[0].text, ": Int");
+  EXPECT_EQ(manifest->sigs[0].owner, 1u);
+  EXPECT_EQ(manifest->sigs[1].text, "( a : Int ) : Int");
+  EXPECT_EQ(manifest->sigs[1].owner, 2u);
+  ASSERT_EQ(manifest->stmts.size(), 1u);
+  EXPECT_EQ(manifest->stmts[0].name, "y");
+  EXPECT_EQ(manifest->stmts[0].parent, 2u);
+  EXPECT_EQ(manifest->stmts[0].body, ":= a + 1");
+  // Ownership: extent records sit inside frag 2's braces; the stmt
+  // head's parent is frag 2 as well. The `{` that opens frag 2's body
+  // is itself inside frag 0's braces — owner names the frag enclosing
+  // the line's position, not the frag the brace belongs to.
+  ASSERT_EQ(manifest->lines.size(), 16u);
+  EXPECT_EQ(manifest->lines[0].kind, ManifestKind::Frag);
+  EXPECT_EQ(manifest->lines[0].owner, std::nullopt);
+  EXPECT_EQ(manifest->lines[1].kind, ManifestKind::Tok);
+  EXPECT_EQ(manifest->lines[1].owner, std::nullopt);
+  EXPECT_EQ(manifest->lines[2].owner, 0u); // frag 1 decl line
+  EXPECT_EQ(manifest->lines[3].kind, ManifestKind::Sig);
+  EXPECT_EQ(manifest->lines[3].owner, 0u);
+  EXPECT_EQ(manifest->lines[4].owner, 0u); // frag 2 decl line
+  EXPECT_EQ(manifest->lines[5].kind, ManifestKind::Sig);
+  EXPECT_EQ(manifest->lines[5].owner, 0u);
+  EXPECT_EQ(manifest->lines[6].kind, ManifestKind::Tok);
+  EXPECT_EQ(manifest->lines[6].owner, 0u); // frag 2's `{`, inside frag 0
+  EXPECT_EQ(manifest->lines[7].kind, ManifestKind::Stmt);
+  EXPECT_EQ(manifest->lines[7].owner, 2u);
+  EXPECT_EQ(manifest->lines[8].kind, ManifestKind::Tok);
+  EXPECT_EQ(manifest->lines[8].owner, 2u);
+  EXPECT_EQ(manifest->lines[9].kind, ManifestKind::Tok);
+  EXPECT_EQ(manifest->lines[9].owner, 2u);
+  EXPECT_EQ(manifest->lines[10].kind, ManifestKind::Op);
+  EXPECT_EQ(manifest->lines[10].owner, 2u);
+  EXPECT_EQ(manifest->lines[12].kind, ManifestKind::Tok);
+  EXPECT_EQ(manifest->lines[12].owner, 2u); // Newline keeps frag 2 open
+  EXPECT_EQ(manifest->lines[13].owner, 2u); // closes frag 2's body
+  EXPECT_EQ(manifest->lines[14].owner, 0u); // closes frag 0's body
+  EXPECT_EQ(manifest->lines[14].raw, "tok\tCloseBrace\t}");
+  EXPECT_EQ(manifest->lines[15].kind, ManifestKind::Other);
+  EXPECT_EQ(manifest->lines[15].owner, std::nullopt);
+}
+
+TEST(VagentExecutorTest, StagedManifestRecordLiteralKeepsStack) {
+  // A record literal's braces are expression braces, not decl bodies —
+  // fragment.vagent marks them '0' in bflags so their `}` can't pop the
+  // decl stack. The reader replays the same rule: `Seen{v:1}` inside a
+  // statement extent must not steal frag 0's parentage from the lines
+  // that follow.
+  const std::string image = "frag\t0\tdecl.agent\tA\t-\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\ts\t0\t:= Seen { v : 1 }\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tSeen\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tv\n"
+                            "tok\tColon\t:\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseBrace\t}\n"
+                            "tok\tNewline\t\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  ASSERT_EQ(manifest->stmts.size(), 1u);
+  EXPECT_EQ(manifest->stmts[0].body, ":= Seen { v : 1 }");
+  // Every extent line — including the record literal's own braces —
+  // stays owned by frag 0; only frag 0's real close pops it.
+  for (std::size_t i = 2; i + 1 < manifest->lines.size(); ++i)
+    EXPECT_EQ(manifest->lines[i].owner, 0u) << "line " << i;
+  EXPECT_EQ(manifest->lines.back().kind, ManifestKind::Other);
+  EXPECT_EQ(manifest->lines.back().owner, std::nullopt);
 }
 
 TEST(VagentExecutorTest, MemberDefSpineLetFeedsMetaVerbArg) {

@@ -1901,6 +1901,26 @@ real, `StagedCompiler`'s in-language pipeline now produces a complete serialized
 decl parentage — the remaining work is fidelity (expression-level parsing, real lowering, real
 fragments), not orchestration.
 
+**Manifest reader (landed, C++ side):** `vagent/manifest.{hpp,cpp}` — `parseStagedManifest(image)`
+is the host half of the assemble contract. It replays the assembler's pending-ordinal + brace-flag
+stack (the same algorithm `frag_stream`/`frag_tok` thread as parameters) so every record comes back
+with its enclosing frag ordinal already resolved: `frag` lines carry `parent`, `sig` records their
+declaring frag, `stmt` records their enclosing frag plus the optional lowered `body`, and
+`ManifestLine.owner` tags every extent line (`tok`/`op`/pass-through) with the frag whose body brace
+encloses it — `nullopt` at top level. Field slicing respects the free-text tails: `tok`/`op`
+payloads and stmt bodies take the line remainder (string literals can hold tabs), while `sig` splits
+its owner at the *last* tab since signature text may itself contain tabs. Record-literal braces
+replay the `'0'`/`'1'` bflags rule, so `Seen{v:1}` can't corrupt ownership. `lines` keeps every
+record in stream order — the lossless spine a materializer replays — while `frags`/`sigs`/`stmts`
+index the structural records; `fragCount`/ `hasImageTrailer` surface the `image\t<count>` trailer.
+Refusals are `std::expected` errors naming the offending line, reserved for unparseable required
+integers (frag ordinal, sig/stmt depth, image count); brace imbalance and unknown records are
+tolerated the way `frag_stream` tolerates them. The walk test feeds the reader the real assemble
+product of the tenth compile (`behavior T{}\nagent A{behavior U}`) and two literal manifests — one
+nested agent/field/fn with signatures and a stmt extent, one record-literal brace case — so reader
+and assembler provably agree on live output. This is the IR `build_fragment`/`validate`/`register`
+consume next; the manifest is no longer write-only text.
+
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
 field, so those passes cost ~9–15 calls per line against the ~55-per-turn ceiling. Every pass now

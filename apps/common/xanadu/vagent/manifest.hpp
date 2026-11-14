@@ -1,0 +1,102 @@
+#pragma once
+
+// The assembled-image reader: parses the FragmentAssembler's manifest
+// text (`frag`/`sig`/`stmt`/`tok`/`op`/`image` records — the contract
+// stdlib/fragment.vagent serializes) into typed records with fragment
+// ownership already resolved.
+//
+// The `.vagent` assembler tracks parentage with a pending-ordinal +
+// brace-flag stack threaded through frag_stream/frag_tok; this reader
+// replays the same algorithm host-side so a consumer gets each record's
+// enclosing fragment without re-deriving it: `frag` lines carry their
+// parent, `sig` their declaring frag, `stmt` their enclosing frag, and
+// every extent line (`tok`/`op`/pass-through) is tagged with the frag
+// ordinal whose body brace encloses it — nullopt at top level.
+//
+// This is the C++ half of the manifest contract, upstream of
+// build_fragment/validate/register materialization: the typed vectors
+// index the structural records while `lines` keeps every record in
+// stream order — the lossless spine a materializer replays to rebuild
+// each fragment's token/op extent.
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace xanadu::vagent {
+
+/// The record kinds the assembled image emits. Anything else — `err`,
+/// leftover `decl`/`sym`, unknown future records — parses as Other and
+/// passes through `lines` untouched.
+enum class ManifestKind : std::uint8_t { Frag, Sig, Stmt, Tok, Op, Other };
+
+/// One manifest line in stream order. `owner` is the innermost open
+/// decl-body frag ordinal at the line's position — for `frag` lines
+/// that is the parent fragment, for extent records the fragment whose
+/// braces enclose them.
+struct ManifestLine {
+  ManifestKind kind{ManifestKind::Other};
+  std::optional<std::uint32_t> owner;
+  std::string raw;
+};
+
+/// A `frag\t<ord>\t<canonical>\t<name>\t<parent>` record — one numbered
+/// declaration in the image. `parent` is nullopt for the manifest's `-`
+/// top-level marker.
+struct ManifestFrag {
+  std::uint32_t ordinal;
+  std::string canonical;
+  std::string name;
+  std::optional<std::uint32_t> parent;
+};
+
+/// A `sig\t<kw>\t<name>\t<depth>\t<text>\t<owner>` record — a
+/// declaration signature stamped with the frag ordinal of the decl it
+/// documents. `owner` is nullopt for the `-` no-pending case.
+struct ManifestSig {
+  std::string keyword;
+  std::string name;
+  int depth;
+  std::string text;
+  std::optional<std::uint32_t> owner;
+};
+
+/// A `stmt\t<kw>\t<tag>\t<depth>\t<name>\t<parent>[\t<body>]` record —
+/// a statement head with its enclosing frag and, when the extent was
+/// non-empty, the lowered body text.
+struct ManifestStmt {
+  std::string keyword;
+  std::string tag;
+  std::string name;
+  int depth;
+  std::optional<std::uint32_t> parent;
+  std::optional<std::string> body;
+};
+
+/// The parsed assembled image. `lines` is the ordered spine — every
+/// record with its enclosing-frag owner — while the typed vectors index
+/// the structural records for direct lookup.
+struct StagedManifest {
+  std::vector<ManifestFrag> frags;
+  std::vector<ManifestSig> sigs;
+  std::vector<ManifestStmt> stmts;
+  std::vector<ManifestLine> lines;
+  /// The `image\t<count>` trailer's frag count; `hasImageTrailer` is
+  /// false when the stream ended without one (truncated product).
+  std::uint32_t fragCount{0};
+  bool hasImageTrailer{false};
+};
+
+/// Parse an assembled manifest. Refuses (`std::unexpected`) only on
+/// structurally unreadable required fields — a frag ordinal, a sig/stmt
+/// depth, or the image count that fails integer parsing. Brace
+/// imbalance and unknown records are tolerated the way frag_stream
+/// tolerates them: stray closes clamp at depth 0 and unknown lines pass
+/// through as Other.
+[[nodiscard]] std::expected<StagedManifest, std::string>
+parseStagedManifest(std::string_view image);
+
+} // namespace xanadu::vagent
