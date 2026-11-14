@@ -2430,6 +2430,42 @@ TEST(VagentExecutorTest, StdMetaSpineLetFromAgentCell) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaSelfRecursionProbe) {
+  // Does .vagent support a def calling itself? Stdlib only exercises
+  // MUTUAL recursion (lower_stream<->lower_line). emit_expr needs true
+  // self-recursion for AST descent; if the member:call self-edge loops or
+  // mis-resolves, recursive emission is blocked at the language level.
+  // probe(n) recurses n-1 until n<=0, bumping depth each entry; depth==6
+  // proves 6 nested self-frames ran and returned.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var depth: Int := 0\n"
+                             "  def probe(n: Int) {\n"
+                             "    depth := depth + 1\n"
+                             "    if n > 0 then {\n"
+                             "      probe(n - 1)\n"
+                             "    }\n"
+                             "  }\n"
+                             "  on Probe {\n"
+                             "    probe(5)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  const auto outcome = exec(h.execution("Probe"), h.ctx);
+  ASSERT_TRUE(outcome) << "exec error=" << static_cast<int>(outcome.error());
+  auto &arena = h.ctx.arena;
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "depth", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(val);
+  EXPECT_EQ(arena.asInt64(*val).value_or(-1), 6);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
