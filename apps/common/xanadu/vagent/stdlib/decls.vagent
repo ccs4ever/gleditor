@@ -231,8 +231,15 @@ agent DeclLowerer {
       ""
     }
     let canon := decl_canonical(kw)
-    if str_len(canon) > 0 then {
-      lower_decl(src, pos, len, acc, canon, name, depth)
+    // `behavior` is context-split in the real grammar: top-level it is
+    // DeclKind::Behavior, but inside an agent it is the behavior-use
+    // member (parser.cpp:879-887 -> DeclKind::BehaviorUse). The flat
+    // stream can't see the parent kind, but the depth field can: a
+    // member-position behavior sits at depth >= 1. decl.behavioruse is
+    // otherwise unreachable — no surface keyword mapped to it.
+    let adj := if (canon == "decl.behavior") & (depth != "0") then "decl.behavioruse" else canon
+    if str_len(adj) > 0 then {
+      lower_decl(src, pos, len, acc, adj, name, depth)
     } else {
       lower_stream(src, pos, len, acc ++ line ++ "\n")
     }

@@ -1709,6 +1709,13 @@ constraints surfaced:
   convention; bare Bool conditions are gated regardless (`checker.cpp` requires `== true`/`== false`
   comparisons). Rule of thumb: an if-expression's else branch takes a primary expression — calls,
   literals, nested ifs — but not a trailing binary operator.
+- **`and`/`or` are not the general Bool-and; `&` is.** Both
+  `canon == "decl.behavior" and depth != "0"` and the fully parenthesized
+  `(canon == "decl.behavior") and (depth != "0")` failed the frontend with
+  `'and'/'or' require Bool operands` even though both sides are comparisons — the keywords don't
+  compose `==`/`!=` results the way `&` does. The codebase's own conditions use `&`
+  (`arbitration.vagent`: `if (a == true) & (b != true) then`), which works in if-expressions too:
+  `if (canon == "decl.behavior") & (depth != "0") then …` compiles and evaluates correctly.
 - **`==` on `Str` scalars is fine — the earlier failures were call sites, not comparison.** An
   intermediate revision suspected `kind == "Keyword"` compared cell referents rather than text;
   probing showed `==` dereferences correctly (`decl_head` uses it directly). Every earlier fault
@@ -1821,12 +1828,17 @@ structure, not decls), then `decl_disposition` decides the rewrite:
 `lower`→`decl\t<canonical>\t<name>\t<depth>`, `stub`→`stub\t…`, anything else→`refuse\t…` —
 name/keyword slicing is tab-bounded so the depth field survives the rewrite.
 `agent A { + cells"d.step" }` yields `decl\tdecl.agent\tA\t0` followed by the untouched
-`tok`/`op`/`CellsPath` records. Field extraction is inlined as `let` scan expressions per the
-parser's call-budget lesson — `lower_stream`/`lower_line`/ `lower_sym`/`lower_decl` cost ~3 member
-calls per line. This is *disposition*, not lowering proper: the records name what the fragment stage
-should build, but no decl body, signature, or cell graph is materialized yet — `decls.cpp`'s real
-lowering (member records, `+d.*` dims, clause minting) remains the honest residual. The
-`lower_product_text` audit var keeps the serialization readable from the test.
+`tok`/`op`/`CellsPath` records. One context remap lives here: `behavior` is context-split in the
+real grammar (top-level `DeclKind::Behavior`, agent-member `DeclKind::BehaviorUse` —
+parser.cpp:879-887), and the flat stream can't see the parent kind, so `lower_sym` remaps
+`decl.behavior`→`decl.behavioruse` on `depth != "0"` — `agent A{behavior U}` lowers U to
+`decl.behavioruse` while top-level `behavior T{}` stays `decl.behavior`. Field extraction is inlined
+as `let` scan expressions per the parser's call-budget lesson —
+`lower_stream`/`lower_line`/`lower_sym`/`lower_decl` cost ~3 member calls per line. This is
+*disposition*, not lowering proper: the records name what the fragment stage should build, but no
+decl body, signature, or cell graph is materialized yet — `decls.cpp`'s real lowering (member
+records, `+d.*` dims, clause minting) remains the honest residual. The `lower_product_text` audit
+var keeps the serialization readable from the test.
 
 **Eighth real stage body — assemble (landed, manifest v1 + parentage):**
 `FragmentAssembler.run_stage` consumes the lowered stream and turns each

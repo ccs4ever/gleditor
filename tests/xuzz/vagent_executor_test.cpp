@@ -9002,6 +9002,56 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "frag\t1\tdecl.uses\tFoo,Bar\t0\ntok\tCloseBrace\t}\n"
             "image\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // A tenth compile exercises the behavior/behavioruse context split:
+  // top-level `behavior T{}` is DeclKind::Behavior, but `behavior U`
+  // inside agent A's body is the behavior-use member — the lowerer
+  // remaps on depth != "0" since decl.behavioruse was previously
+  // unreachable. Eleven tokens across two lines.
+  const auto term10  = arena.makeCell("CompileRequested");
+  const auto field10 = arena.makeCell("behavior T{}\nagent A{behavior U}");
+  zigzag::expectWritten(arena.link(field10, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term10, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field10));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term10});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "tenth-walk pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
+        << "tenth-walk host turn " << i;
+  }
+  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
+            "decl\tbehavior\tT\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n"
+            "tok\tNewline\t\ndecl\tagent\tA\t0\ntok\tOpenBrace\t{\n"
+            "decl\tbehavior\tU\t1\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
+            "sym\tT\tbehavior\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n"
+            "tok\tNewline\t\nsym\tA\tagent\t0\ntok\tOpenBrace\t{\n"
+            "sym\tU\tbehavior\t1\ntok\tCloseBrace\t}\n");
+  // T stays decl.behavior at depth 0; U becomes decl.behavioruse at
+  // depth 1 — the member-position remap.
+  EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
+            "decl\tdecl.behavior\tT\t0\ntok\tOpenBrace\t{\n"
+            "tok\tCloseBrace\t}\ntok\tNewline\t\n"
+            "decl\tdecl.agent\tA\t0\ntok\tOpenBrace\t{\n"
+            "decl\tdecl.behavioruse\tU\t1\ntok\tCloseBrace\t}\n");
+  // frag 2 parents to frag 1 (agent A); T's empty `{}` body pushed and
+  // popped frag 0 without disturbing the stack.
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.behavior\tT\t-\ntok\tOpenBrace\t{\n"
+            "tok\tCloseBrace\t}\ntok\tNewline\t\n"
+            "frag\t1\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
+            "frag\t2\tdecl.behavioruse\tU\t1\ntok\tCloseBrace\t}\n"
+            "image\t3\n");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
 TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
