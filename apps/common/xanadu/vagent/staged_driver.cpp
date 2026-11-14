@@ -27,15 +27,24 @@ StagedDriver::addModule(std::string_view source) {
   // moduleNamed matches on the home+stdlib rank.
   const auto path = ctx_->arena.textOf(image->ownModule);
   modules_.push_back(StagedModule{.path = path, .image = std::move(*image)});
+  metas_.emplace_back();
   return path;
 }
 
-std::optional<MetaRuntime> &StagedDriver::meta() {
-  if (meta_ || metaFailed_) return meta_;
+std::size_t StagedDriver::moduleIndex(std::string_view path) const {
+  for (std::size_t i = 0; i < modules_.size(); ++i)
+    if (modules_[i].path == path) return i;
+  return modules_.size();
+}
+
+const MetaBindSet *StagedDriver::baseBinds() {
+  if (baseBinds_ || bindsFailed_) return baseBinds_ ? &*baseBinds_ : nullptr;
   // programRoot is core.home() — shared by every lowerProgram on this
-  // context, so one bind set resolves every loaded module. agentCell is
-  // the first module's primary agent: `self`/`agent_cell` builtins and
-  // name-keyed runtime lookups see it, which is the documented bound.
+  // context, so one bind set's dims/validate/lineage resolve every
+  // loaded module. agentCell/ownModule are per-module and cloned in
+  // metaFor; the mint's own agentCell argument only has to be a live
+  // cell, so the first module's primary agent (or home when it
+  // declares none) stands in.
   const CellRef agent =
       modules_.empty() || modules_.front().image.agentCell == noCell
           ? ctx_->core.home()
@@ -43,16 +52,38 @@ std::optional<MetaRuntime> &StagedDriver::meta() {
   auto binds =
       mintMetaBindSet(ctx_->arena, ctx_->core, ctx_->core.home(), agent);
   if (!binds) {
-    metaFailed_ = true;
-    return meta_;
+    bindsFailed_ = true;
+    return nullptr;
   }
-  meta_.emplace(ctx_->core, ctx_->vm, std::move(*binds));
-  return meta_;
+  baseBinds_.emplace(std::move(*binds));
+  return &*baseBinds_;
+}
+
+std::optional<MetaRuntime> &StagedDriver::metaFor(std::size_t index) {
+  auto &slot = metas_[index];
+  if (slot || bindsFailed_) return slot;
+  const auto *base = baseBinds();
+  if (!base) return slot;
+  // Each module's MetaRuntime binds its own primary agent and module
+  // cell: `self`/`agent_cell` builtins and name-keyed runtime lookups
+  // (clauseHost/agentOwner's bare-name resolution) see the def's own
+  // module rather than the first loaded one.
+  MetaBindSet binds = *base;
+  const auto &image = modules_[index].image;
+  binds.agentCell =
+      image.agentCell != noCell ? image.agentCell : ctx_->core.home();
+  binds.ownModule = image.ownModule;
+  slot.emplace(ctx_->core, ctx_->vm, std::move(binds));
+  return slot;
 }
 
 StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
                                  std::vector<CellValue> args) {
-  auto &m = meta();
+  const auto index = moduleIndex(module);
+  if (index == modules_.size())
+    return StageInvoke{.refusal = StageInvoke::Refusal::ModuleNotFound,
+                       .detail  = std::string{module}};
+  auto &m = metaFor(index);
   if (!m) {
     return StageInvoke{.refusal = StageInvoke::Refusal::Unavailable,
                        .detail  = "meta bind set unavailable"};

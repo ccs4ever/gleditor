@@ -17,14 +17,15 @@
 // Scope of this slice: scalar (`+d.entry`) defs only. Agent `var`s with
 // literal initializers bake their holder cells at lowering
 // (`core.writeValue` in the Field arm), so pass helpers that read charset /
-// counter state need no turn to see it. Two documented residuals bound what
-// `invoke` can reach:
+// counter state need no turn to see it. One documented residual bounds
+// what `invoke` can reach:
 //   * spine-bodied defs (`+d.step` roots — host verbs or member:call
 //     statements) report SpineBody; they need the executor's runSpine, which
 //     the public surface does not yet expose (§5.2).
-//   * `self`/`agent_cell` builtins and non-literal `var` seeds resolve
-//     against the *first* loaded module's primary agent, not the def's own —
-//     per-module agent binding is a later refinement.
+//
+// Each module gets its own MetaRuntime: `self`/`agent_cell` builtins and
+// name-keyed runtime lookups bind the invoked def's own module's primary
+// agent rather than the first loaded one.
 
 #include <expected>
 #include <memory>
@@ -164,15 +165,29 @@ public:
   [[nodiscard]] std::vector<MapEntry> mapEntries(zigzag::CellRef mapRoot) const;
 
 private:
-  /// Lazily mint the MetaRuntime bind set — home as programRoot, the first
-  /// loaded module's primary agent as agentCell. Refused while the arena
-  /// holds outstanding marks.
-  [[nodiscard]] std::optional<MetaRuntime> &meta();
+  /// The load-order index of the module declaring @p path, or
+  /// modules_.size() when no loaded module matches.
+  [[nodiscard]] std::size_t moduleIndex(std::string_view path) const;
+
+  /// Lazily mint the shared bind set: home as programRoot, the first
+  /// loaded module's primary agent as the mint's agentCell stand-in.
+  /// agentCell/ownModule are per-module — metaFor clones and overrides
+  /// them — so every module's MetaRuntime resolves `self`/`agent_cell`
+  /// and name-keyed runtime lookups against its own image. Refused while
+  /// the arena holds outstanding marks.
+  [[nodiscard]] const MetaBindSet *baseBinds();
+
+  /// The lazily-created MetaRuntime for modules_[index] — nullopt until
+  /// first use, and permanently so once the bind mint has refused.
+  [[nodiscard]] std::optional<MetaRuntime> &metaFor(std::size_t index);
 
   std::unique_ptr<zigzag::vortex::WorkerContext> ctx_;
   std::vector<StagedModule> modules_;
-  std::optional<MetaRuntime> meta_;
-  bool metaFailed_{false};
+  /// Parallel to modules_: metas_[i] is module i's MetaRuntime, created
+  /// on first invoke of that module's defs.
+  std::vector<std::optional<MetaRuntime>> metas_;
+  std::optional<MetaBindSet> baseBinds_;
+  bool bindsFailed_{false};
 };
 
 } // namespace xanadu::vagent

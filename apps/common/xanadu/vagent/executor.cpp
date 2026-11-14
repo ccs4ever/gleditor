@@ -94,6 +94,24 @@ eventSymbolsNamed(zigzag::ArenaManifold &arena,
   return out;
 }
 
+/// A bare-name symbol lookup with own-module priority: the agent's own
+/// module's `+d.vars` answers first — lowered code names the declaring
+/// module's symbols — then eventSymbolNamed's all-modules first-match
+/// walk stays the fallback for images whose directories carry no
+/// module stamp. Goal adoption, awaited predicates, skill records and
+/// answer heads all resolve this way: same-named symbols in sibling
+/// modules are distinct decls the checker scoped per program.
+[[nodiscard]] std::optional<CellRef>
+moduleSymbolNamed(zigzag::ArenaManifold &arena,
+                  zigzag::vortex::VortexCore &core, CellRef programRoot,
+                  CellRef ownModule, std::string_view name) {
+  if (ownModule != noCell)
+    for (const CellRef sym :
+         zigzag::rankAfter(arena, ownModule, core.dims().vars))
+      if (arena.textOf(sym) == name) return sym;
+  return eventSymbolNamed(arena, core, programRoot, name);
+}
+
 /// The member's durable `pid` record — the rendered mesh pid text the
 /// adapter's noteMemberPid wrote. Empty when the member never took a
 /// wire identity (a shared-image child or an unnamed reference), which
@@ -260,13 +278,20 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       agent) {
     if (auto minted = mintMetaBindSet(arena, core, programRoot, *agent)) {
       binds = std::move(*minted);
-      // The agent's own module: the first +d.stdlib member — the same
-      // default graft/learn resolve bare names against.
-      for (const CellRef module :
-           zigzag::rankAfter(arena, programRoot, core.dims().stdlib)) {
-        binds.ownModule = module;
-        break;
-      }
+      // The agent's own module: its directory's +d.name stamp names the
+      // module cell (records.hpp's agentModuleCellOf) — per-module in a
+      // shared arena, where the first +d.stdlib member is only the
+      // fallback for members on no stamped directory (hand-bound test
+      // cells, pre-stamp images).
+      if (const auto module =
+              agentModuleCellOf(arena, core, dims.dirs, dims.agents, *agent))
+        binds.ownModule = *module;
+      else
+        for (const CellRef module :
+             zigzag::rankAfter(arena, programRoot, core.dims().stdlib)) {
+          binds.ownModule = module;
+          break;
+        }
       if (const auto rec =
               varsRecord(arena, core, programRoot, "imageExtent", false))
         if (const auto v =
@@ -1434,8 +1459,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (verb == "adopt") {
       const auto goalName = field("goal");
       if (goalName == noCell) return false;
-      const auto goal =
-          eventSymbolNamed(arena, core, programRoot, arena.textOf(goalName));
+      const auto goal = moduleSymbolNamed(
+          arena, core, programRoot, binds.ownModule, arena.textOf(goalName));
       if (!goal) return false;
       // Concurrent-intention bound — the verb sees no settings, so the
       // caller enforces the rank-size cap here.
@@ -1626,11 +1651,21 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         zigzag::expectWritten(arena.link(
             child, core.findOrMintDimension("d.space"), DimVector::POS,
             arena.makeCell(arena.textOf(scopeField))));
+      // The child is a new incarnation of the *spawner's* agent type —
+      // it must file on the spawner's own directory or agentTypeCellOf
+      // resolves a same-named declaration in another module and the
+      // child's clauses never match their +d.holder owner. The first
+      // directory stays the fallback for members on no stamped dir.
       CellRef dir = noCell;
-      for (const CellRef d : zigzag::rankAfter(arena, programRoot, dims.dirs)) {
-        dir = d;
-        break;
-      }
+      if (const auto own =
+              memberDirectoryOf(arena, core, dims.dirs, dims.agents, agent))
+        dir = *own;
+      else
+        for (const CellRef d :
+             zigzag::rankAfter(arena, programRoot, dims.dirs)) {
+          dir = d;
+          break;
+        }
       if (dir == noCell) return false;
       zigzag::expectWritten(
           arena.link(zigzag::rankTail(arena, dir, dims.agents), dims.agents,
@@ -1735,8 +1770,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // present"). symKind on the symbol is the only predicate-vs-
       // event marker the grammar leaves behind.
       bool beliefForm = false;
-      if (const auto sym =
-              eventSymbolNamed(arena, core, programRoot, arena.textOf(event)))
+      if (const auto sym = moduleSymbolNamed(
+              arena, core, programRoot, binds.ownModule, arena.textOf(event)))
         if (const auto rec = varsRecord(arena, core, *sym, "symKind", false))
           if (const auto v =
                   arena.linked(*rec, core.dims().values, DimVector::POS))
@@ -1824,8 +1859,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         meta.setIntentionField(intention, "awaitDeadline", turn + *dlTurns);
         return true;
       }
-      const auto goal =
-          eventSymbolNamed(arena, core, programRoot, arena.textOf(goalName));
+      const auto goal = moduleSymbolNamed(
+          arena, core, programRoot, binds.ownModule, arena.textOf(goalName));
       if (!goal) return false;
       const auto live = zigzag::rankAfter(arena, agent, dims.intention) |
                         std::ranges::to<std::vector>();
@@ -1965,8 +2000,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         return master ? *master : noCell;
       };
       const auto skillRecord = [&](CellRef nameCell) -> CellRef {
-        if (const auto sym = eventSymbolNamed(arena, core, programRoot,
-                                              arena.textOf(nameCell)))
+        if (const auto sym =
+                moduleSymbolNamed(arena, core, programRoot, binds.ownModule,
+                                  arena.textOf(nameCell)))
           if (const auto v =
                   arena.linked(*sym, core.dims().values, DimVector::POS))
             return *v;
@@ -2046,8 +2082,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (!cn || arena.textOf(*cn) != arena.textOf(cap)) continue;
           const auto frame = frameOf(inst);
           if (frame == noCell) return false;
-          const auto sym = eventSymbolNamed(
-              arena, core, programRoot,
+          const auto sym = moduleSymbolNamed(
+              arena, core, programRoot, binds.ownModule,
               std::format("{}.{}", arena.textOf(frame), arena.textOf(method)));
           if (!sym) return false;
           const auto head =
@@ -2650,7 +2686,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // local delegation, and +d.subgoal on the parent lets the
         // deadline rung drop the remote child.
         const auto delegator = ref("delegator");
-        const auto goal      = eventSymbolNamed(arena, core, programRoot, pred);
+        const auto goal =
+            moduleSymbolNamed(arena, core, programRoot, binds.ownModule, pred);
         const auto requestId = recordText(*head, "correlation");
         // §954: an achieve arriving inside the sender's retry
         // window after its cancel is consumed silently; past the
@@ -2807,7 +2844,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 arena.linked(sender, core.dims().name, DimVector::POS))
           senderName = std::string{arena.textOf(*n)};
         CellRef answerHead = noCell;
-        if (const auto sym = eventSymbolNamed(arena, core, programRoot, pred))
+        if (const auto sym = moduleSymbolNamed(arena, core, programRoot,
+                                               binds.ownModule, pred))
           if (const auto h =
                   arena.linked(*sym, core.dims().values, DimVector::POS))
             answerHead = *h;

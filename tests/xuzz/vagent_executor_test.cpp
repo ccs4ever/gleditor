@@ -8457,6 +8457,102 @@ TEST(VagentExecutorTest, CrossModuleEmitReachesPeerOnClause) {
   EXPECT_EQ(h.varInt(imageB->agents[0], "mark"), 7);
 }
 
+TEST(VagentExecutorTest, CrossModuleGoalAdoptionResolvesOwnModule) {
+  // Both modules declare `goal Work()` — same-named goal symbols are
+  // module-local, one per module's +d.vars. `adopt Work()` must resolve
+  // the *executing agent's* module symbol: before per-module
+  // binds.ownModule the bare-name lookup first-matched moda's Work for
+  // BOTH agents, so modb's plan clause — filed on modb's Work host —
+  // never selected and B's mark stayed 0. Each directory's +d.name
+  // stamp now names its module, and moduleSymbolNamed searches the
+  // bound agent's own module first.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto imageA = h.lower("module moda\nevent Tick\ngoal Work() perform\n"
+                              "agent A {\n"
+                              "  var mark: Int := 0\n"
+                              "  on Tick { adopt Work() }\n"
+                              "  plan pa for Work { mark := 1 }\n"
+                              "}\n");
+  ASSERT_TRUE(imageA);
+  const auto imageB = h.lower("module modb\nevent Tick\ngoal Work() perform\n"
+                              "agent B {\n"
+                              "  var mark: Int := 0\n"
+                              "  on Tick { adopt Work() }\n"
+                              "  plan pb for Work { mark := 2 }\n"
+                              "}\n");
+  ASSERT_TRUE(imageB);
+  // Flat member order [A, B]: A is spawnSequence 1, B is 2.
+  ASSERT_TRUE(exec(h.execution("Tick", 1), h.ctx));
+  EXPECT_EQ(h.varInt(imageA->agents[0], "mark"), 1);
+  EXPECT_EQ(h.varInt(imageB->agents[0], "mark"), 0);
+  ASSERT_TRUE(exec(h.execution("Tick", 2), h.ctx));
+  EXPECT_EQ(h.varInt(imageA->agents[0], "mark"), 1);
+  EXPECT_EQ(h.varInt(imageB->agents[0], "mark"), 2);
+}
+
+TEST(VagentExecutorTest, SpawnFilesChildOnSpawnersModuleDirectory) {
+  // Two modules leave two directories on home+d.dirs. A spawn must file
+  // the child on the *spawner's* directory — its type resolves through
+  // the same-name head there and agentModuleCellOf follows the
+  // directory's +d.name stamp to the spawner's module — not the first
+  // directory, which would bind the child to moda's symbols and type.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto imageA = h.lower("module moda\nevent GoA\nagent A {\n"
+                              "  var mark: Int := 0\n"
+                              "  on GoA { mark := 1 }\n"
+                              "}\n");
+  ASSERT_TRUE(imageA);
+  const auto imageB = h.lower("module modb\nevent GoB\nagent B {\n"
+                              "  var mark: Int := 0\n"
+                              "  var child: Opt<Agent> := none\n"
+                              "  on GoB { child := spawn B() }\n"
+                              "}\n");
+  ASSERT_TRUE(imageB);
+  ASSERT_NE(imageA->directory, imageB->directory);
+
+  // The declared members resolve their own modules through the
+  // directory stamp — the resolution agentModuleCellOf now provides.
+  const auto dirs   = h.ctx.core.findOrMintDimension("d.dirs");
+  const auto agents = h.ctx.core.findOrMintDimension("d.agents");
+  ASSERT_TRUE(agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents,
+                                imageA->agents[0])
+                  .has_value());
+  EXPECT_EQ(*agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents,
+                               imageA->agents[0]),
+            imageA->ownModule);
+  EXPECT_EQ(*agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents,
+                               imageB->agents[0]),
+            imageB->ownModule);
+
+  // Flat member order [A, B]: B is spawnSequence 2. Its turn mints the
+  // child synchronously and stages the wire request.
+  ASSERT_TRUE(exec(h.execution("GoB", 2), h.ctx));
+
+  const auto membersA =
+      zigzag::rankAfter(h.ctx.arena, imageA->directory, agents) |
+      std::ranges::to<std::vector>();
+  const auto membersB =
+      zigzag::rankAfter(h.ctx.arena, imageB->directory, agents) |
+      std::ranges::to<std::vector>();
+  // moda's directory keeps only A; modb's gains the spawned B.
+  ASSERT_EQ(membersA.size(), 1u);
+  EXPECT_EQ(membersA[0], imageA->agents[0]);
+  ASSERT_EQ(membersB.size(), 2u);
+  EXPECT_EQ(membersB[0], imageB->agents[0]);
+  const auto child = membersB[1];
+  const auto childName =
+      h.ctx.arena.linked(child, h.ctx.core.dims().name, DimVector::POS);
+  ASSERT_TRUE(childName.has_value());
+  EXPECT_EQ(h.ctx.arena.textOf(*childName), "B");
+  // The child's module context is modb's — same resolution the turn
+  // bind mint takes for its ownModule.
+  EXPECT_EQ(*agentModuleCellOf(h.ctx.arena, h.ctx.core, dirs, agents, child),
+            imageB->ownModule);
+  EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
+}
+
 // -- Pattern A host driver (missing-features §4.1) ----------------------
 // The StagedDriver holds one WorkerContext into which pass modules lower;
 // each ownModule files on home+stdlib, so symbolNamed/moduleNamed resolve

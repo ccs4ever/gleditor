@@ -3729,6 +3729,14 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
       lowerer.errors = std::move(drained.error());
   if (!lowerer.errors.empty())
     return std::unexpected(std::move(lowerer.errors));
+  // The directory→module back-pointer: a member's own module resolves
+  // through its directory's +d.name edge (records.hpp's
+  // agentModuleCellOf), which is what per-agent binds.ownModule and
+  // spawn placement read in a shared multi-module arena.
+  if (lowerer.image.directory != noCell && lowerer.image.ownModule != noCell)
+    zigzag::expectWritten(core.arena().link(lowerer.image.directory,
+                                            core.dims().name, DimVector::POS,
+                                            lowerer.image.ownModule));
   if (const auto image = finalizeProgramImage(lowerer.compiler))
     lowerer.image.imageRecord = *image;
   // The durable half of the image roots: LoweredImage is in-memory

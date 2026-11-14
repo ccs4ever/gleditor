@@ -149,6 +149,34 @@ clauseOwnerCell(zigzag::ArenaManifold &arena, DimRef holder, CellRef clause,
   return std::nullopt;
 }
 
+/// The `+d.dirs` directory cell @p member sits on — the directory whose
+/// `+d.agents` rank holds it. Nullopt when the member is on no
+/// directory: hand-bound cells and images lowered before directories
+/// existed carry no module context to resolve.
+[[nodiscard]] inline std::optional<CellRef>
+memberDirectoryOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
+                  DimRef agents, CellRef member) {
+  if (member == noCell) return std::nullopt;
+  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs))
+    for (const CellRef m : zigzag::rankAfter(arena, dir, agents))
+      if (m == member) return dir;
+  return std::nullopt;
+}
+
+/// The module cell @p member's directory declares. Each `lowerProgram`
+/// stamps its directory's `+d.name` with the `ownModule` cell, so the
+/// per-agent module resolution `binds.ownModule` and spawn placement
+/// need is one edge once the directory is known. Nullopt for members on
+/// no directory or directories minted before the stamp existed — the
+/// caller falls back to the first `+d.stdlib` member.
+[[nodiscard]] inline std::optional<CellRef>
+agentModuleCellOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
+                  DimRef agents, CellRef member) {
+  const auto dir = memberDirectoryOf(arena, core, dirs, agents, member);
+  if (!dir) return std::nullopt;
+  return arena.linked(*dir, core.dims().name, Posward);
+}
+
 /// A member cell's agent *type*: the first same-named member of its own
 /// directory. Declared agents file during lowering and spawned
 /// incarnations append later on the same `+d.agents` rank, so the head
@@ -163,19 +191,11 @@ agentTypeCellOf(zigzag::ArenaManifold &arena, VortexCore &core, DimRef dirs,
   const auto nameEdge = arena.linked(member, core.dims().name, Posward);
   if (!nameEdge) return std::nullopt;
   const auto wanted = arena.textOf(*nameEdge);
-  // Find the member's own directory first — a same-named agent in
-  // another module is a different type and must not answer.
-  CellRef home{noCell};
-  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dirs)) {
-    for (const CellRef m : zigzag::rankAfter(arena, dir, agents))
-      if (m == member) {
-        home = dir;
-        break;
-      }
-    if (home != noCell) break;
-  }
-  if (home == noCell) return std::nullopt;
-  for (const CellRef m : zigzag::rankAfter(arena, home, agents)) {
+  // The member's own directory scopes the name match — a same-named
+  // agent in another module is a different type and must not answer.
+  const auto home = memberDirectoryOf(arena, core, dirs, agents, member);
+  if (!home) return std::nullopt;
+  for (const CellRef m : zigzag::rankAfter(arena, *home, agents)) {
     const auto ne = arena.linked(m, core.dims().name, Posward);
     if (ne && arena.textOf(*ne) == wanted) return m;
   }

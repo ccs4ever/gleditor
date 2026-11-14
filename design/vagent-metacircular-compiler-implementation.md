@@ -1429,7 +1429,8 @@ in-.vagent `StagedCompiler` contract (`stdlib/compiler.vagent`) names but cannot
 `std:compiler:*` imports are capability gates, not callable exports, so the host driver is what
 actually invokes a pass def today. `StagedDriver` holds one `WorkerContext`/`ArenaManifold` into
 which every pass module lowers via `addModule`; each `ownModule` files on the shared
-`home +d.stdlib` rank, so a single lazily-minted `MetaRuntime` resolves every loaded module —
+`home +d.stdlib` rank, and a lazily-minted bind set (shared dims/validate/lineage, cloned per module
+with that module's `agentCell`/`ownModule`) backs one `MetaRuntime` per module —
 `invoke(module, def, args)` walks `symbolNamed` → the symbol's `+d.values` head → `runFragment`.
 Scalar (`+d.entry`) defs run; spine-bodied (`+d.step`) defs report `SpineBody` because they need the
 executor's `runSpine`, which the public surface does not yet expose (§5.2). Pass helpers that read
@@ -1472,21 +1473,43 @@ sorted entries, empty map). `Opt` needs no reader — `some(x)` carries the payl
 are `resultCell` itself, walked by the caller through `linked`/`rank`. Product transport is complete
 for the structured shapes a stage returns. The residuals that keep this from being the real
 pipeline: pass modules declare helper `def`s but no entry-point `on`/`def` that accepts a stage
-input, so the eight `StageRequest`s still have nothing concrete to call; `self`/ `agent_cell` and
-name-keyed runtime lookups bind to the *first* loaded module's primary agent, not the def's own.
-**Agent addressing across module directories (landed):** each `lowerProgram` mints its own
-`directory` on `home +d.dirs`, so a multi-module arena holds one directory per module — but
-`agentCellOf` read `spawnSequence` as a *per-directory* index while the adapter's `memberIndex`
-encodes it as the *flat* index `directoryMembers` produces across all directories. They agreed for
-the single-directory case every program makes and diverged once a second module's directory joined,
-leaving later modules' agents unreachable. `agentCellOf` now flattens every directory's members in
-`directoryMembers`' order, so turn resolution names the same member the adapter's pid does —
-verified by `TurnResolvesAgentAcrossModuleDirectories` (a turn on the second module's agent runs its
-`on` clause). Same-named-event dispatch is now owner-filtered too — `+d.holder` per clause plus
+input, so the eight `StageRequest`s still have nothing concrete to call. **Agent addressing across
+module directories (landed):** each `lowerProgram` mints its own `directory` on `home +d.dirs`, so a
+multi-module arena holds one directory per module — but `agentCellOf` read `spawnSequence` as a
+*per-directory* index while the adapter's `memberIndex` encodes it as the *flat* index
+`directoryMembers` produces across all directories. They agreed for the single-directory case every
+program makes and diverged once a second module's directory joined, leaving later modules' agents
+unreachable. `agentCellOf` now flattens every directory's members in `directoryMembers`' order, so
+turn resolution names the same member the adapter's pid does — verified by
+`TurnResolvesAgentAcrossModuleDirectories` (a turn on the second module's agent runs its `on`
+clause). Same-named-event dispatch is now owner-filtered too — `+d.holder` per clause plus
 `eventSymbolsNamed`/`agentTypeCellOf` — and goal-side selection matches it: `selectClause` filters
-each `clausesOf(host)` candidate by the same mark through `MetaRuntime::agentTypeCell`, so what
-remains is per-module agent *instantiation* context (`self`/`agent_cell`/`binds.ownModule` still
-bind the first module's primary agent).
+each `clausesOf(host)` candidate by the same mark through `MetaRuntime::agentTypeCell`.
+
+**Per-module agent instantiation context (landed):** the durable topology gained a back-pointer —
+`lowerProgram` stamps each image's `directory +d.name → ownModule` (`decls.cpp`), so a member's
+module resolves through its directory. records.hpp grew two shared walks beside `agentTypeCellOf`
+(which now scopes through `memberDirectoryOf` rather than duplicating the scan): `memberDirectoryOf`
+finds the `+d.dirs` directory whose `+d.agents` rank holds a member, and `agentModuleCellOf` reads
+that directory's `+d.name` stamp. The executor's per-turn bind mint resolves `binds.ownModule`
+through `agentModuleCellOf(agent)` — the executing agent's own module — falling back to the first
+`+d.stdlib` member for members on no stamped directory (hand-bound test cells, pre-stamp images).
+Every bare-name symbol lookup (`adopt`, awaited predicates, delegation/achieve goals, answer heads,
+capability method symbols, skill records) now goes through `moduleSymbolNamed`, which searches the
+bound `ownModule`'s `+d.vars` first and keeps `eventSymbolNamed`'s all-modules first-match as the
+fallback — same-named symbols in sibling modules are distinct decls the checker scoped per program.
+Spawn placement follows the same rule: the `spawn` verb files the child on the *spawner's* directory
+(`memberDirectoryOf(agent)`, first-directory fallback), and the adapter's `Moved` fresh incarnation,
+genesis parent stand-in, and `spawnOutcome` requester (`$parent`, not the directory head) all
+resolve directories through the same helpers; genesis's `roots.ownModule` takes
+`agentModuleCellOf(self)` with the same first-module fallback. `StagedDriver` went per-module too:
+`baseBinds()` mints the shared dims/validate/lineage once, and `metaFor(index)` clones it with that
+module's `agentCell`/`ownModule`, so `self`/`agent_cell` builtins and `clauseHost`/`agentOwner`'s
+bare-name resolution inside `MetaRuntime` see the invoked def's own module rather than the first
+loaded one. Proven by `VagentExecutorTest.CrossModuleGoalAdoptionResolvesOwnModule` (both modules
+declare `goal Work()`; each agent's `adopt` resolves its own module's symbol so each plan runs) and
+`SpawnFilesChildOnSpawnersModuleDirectory` (modb's spawn lands on modb's directory and resolves
+modb's module).
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
