@@ -2014,21 +2014,29 @@ the type env: `let` annotations (`let q : List < Int > := …`) are captured bef
 beat inference, bare-identifier RHS aliases inherit the source's type head (`let p := xs; p[0]`
 dispatches like `xs[0]`), and `inferType` learned fixed-result builtins (`str_len`/`str_to_int`/
 `byte_at`→Int, `int_to_str`/`to_lower`/`to_upper`/`trim`/`str_slice`→Str, `bool_not`→Bool) while
-numeric-generic results stay untyped; `let p := x + 1` still refuses `p[0]` as untyped. The tests
-prove `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses
-cleanly. `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all
-eight `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
-`materializeFragment` registers a head — in ~1.7s. Two constraints the live run surfaced: literal
-and identifier cells must be `track()`ed like inlang's `lit.*`/`ident` arms or the spec's `+d.refs`
-wing misses the result slot; and `registerCode`'s closed-world checks (`programCells()` BFS over the
-program vocabulary, `registerHead`'s per-head `labelOf`, the `stepChain` walks in
-`verifyClosed`/`collectCoveredOps` — all unbounded by design) scale with program size, so
-materializing into the pipeline's own arena — nine lowered module images — is effectively unbounded.
-The manifest is arena-independent text; materialize into a fresh arena (or accept the O(program)
-registration cost as a known residual). Remaining coverage: `on`/handler bodies, `emit`/side-effect
-statements, user-defined and member/module calls, cells-path creation/filter steps and literal-cell
-anchors, scan/cell-program builtins, and control-flow (`if`/`match`/`for`) extents — all still named
-refusals.
+numeric-generic results stay untyped; `let p := x + 1` still refuses `p[0]` as untyped. A seventh
+slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home, `d.step`, 0, true)
+
+- `Value`(fresh, 0, -1, v) returning the `int64(fresh)` ref-box, `program()`/`agent_cell()` ref-box
+  the MetaRuntime bind-set roots (unbound → home, matching compiler.cpp's fallback), and
+  `boot_writer()`/`boot_linker()` resolve through `ensureBootstrapPair`. That exposed a latent spec
+  bug: the epilogue hardcoded `pure=1`, but `make_cell`'s `New`/`Value` are in meta.cpp's `kImpure`
+  set — `EmitterState` now flags body-phase impure op kinds (`emitBody` drops before the epilogue so
+  its own `Value` doesn't false-positive) and writes the real flag. The tests prove
+  `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses
+  cleanly. `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all
+  eight `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
+  `materializeFragment` registers a head — in ~1.7s. Two constraints the live run surfaced: literal
+  and identifier cells must be `track()`ed like inlang's `lit.*`/`ident` arms or the spec's
+  `+d.refs` wing misses the result slot; and `registerCode`'s closed-world checks (`programCells()`
+  BFS over the program vocabulary, `registerHead`'s per-head `labelOf`, the `stepChain` walks in
+  `verifyClosed`/`collectCoveredOps` — all unbounded by design) scale with program size, so
+  materializing into the pipeline's own arena — nine lowered module images — is effectively
+  unbounded. The manifest is arena-independent text; materialize into a fresh arena (or accept the
+  O(program) registration cost as a known residual). Remaining coverage: `on`/handler bodies,
+  `emit`/side-effect statements, user-defined and member/module calls, cells-path creation/filter
+  steps and literal-cell anchors, scan/cell-program builtins, and control-flow (`if`/`match`/`for`)
+  extents — all still named refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

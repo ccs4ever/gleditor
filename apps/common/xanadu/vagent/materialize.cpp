@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "common/xanadu/vagent/bootstrap.hpp"
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/expr.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
@@ -54,6 +55,15 @@ struct EmitterState {
   // name → type-head ("List", "Map", "Str", …) for index dispatch —
   // sig params carry their declared type; lets infer from literal RHS.
   std::map<std::string, std::string> types;
+  // The bind-set roots `program()`/`agent_cell()` resolve to — filled
+  // from the MetaRuntime's binds at materializeFragment entry.
+  CellRef programRoot{noCell};
+  CellRef agentRoot{noCell};
+  // Body-phase impurity for the spec's `pure` var — meta.cpp's
+  // kImpure set. emitBody flips false before the epilogue so the
+  // epilogue's own Value op doesn't flag every fragment impure.
+  bool emitBody{true};
+  bool impure{false};
 
   CellRef track(CellRef c) {
     bodyCells.push_back(c);
@@ -65,6 +75,13 @@ struct EmitterState {
   // mintOp with caller-chosen content — the `#`-dispatch label a
   // host-call Nop carries so VortexStdLib::call keys on it.
   CellRef mintNamedOp(OpcodeKind kind, std::string_view label) {
+    if (emitBody &&
+        (kind == OpcodeKind::Link || kind == OpcodeKind::Break ||
+         kind == OpcodeKind::New || kind == OpcodeKind::Value ||
+         kind == OpcodeKind::Splice || kind == OpcodeKind::ScanPush ||
+         kind == OpcodeKind::ScanPop || kind == OpcodeKind::ScanTab ||
+         kind == OpcodeKind::ScanMove))
+      impure = true;
     const auto op = track(vm.mintOpcode(kind, label));
     if (!opChain.empty()) {
       zigzag::expectWritten(
@@ -310,6 +327,47 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     const auto adjStart      = opN(OpcodeKind::Add, adjIn);
     const CellRef sliceIn[3] = {args[0], adjStart, args[2]};
     return opN(OpcodeKind::StrSlice, sliceIn);
+  }
+  // `make_cell(v)` — opaque-impure cell mint: New off home's +d.step
+  // then Value writes v at the (0,-1) coordinate; the result is the
+  // int64(fresh) ref-box, matching emitBuiltinCall's arm.
+  if (name == "make_cell") {
+    if (!need(1)) return noCell;
+    const auto val   = args[0];
+    const auto fresh = s.track(s.arena.makeCell());
+    const auto newOp = s.mintOp(OpcodeKind::New);
+    s.bindIn(newOp, scalar(static_cast<std::int64_t>(s.core.home())));
+    s.bindIn(newOp, scalar(static_cast<std::int64_t>(s.core.dims().step)));
+    s.bindIn(newOp, scalar(0));
+    s.bindIn(newOp, scalar(1));
+    s.bindOut(newOp, fresh);
+    const auto writeOp = s.mintOp(OpcodeKind::Value);
+    s.bindIn(writeOp, fresh);
+    s.bindIn(writeOp, scalar(0));
+    s.bindIn(writeOp, scalar(-1));
+    s.bindIn(writeOp, val);
+    s.bindOut(writeOp, s.track(s.arena.makeCell()));
+    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(fresh)));
+  }
+  // `program()`/`agent_cell()` — ref-boxes naming the bind-set roots;
+  // an unbound root degrades to home like compiler.cpp's fallback.
+  if (name == "program" || name == "agent_cell") {
+    if (!need(0)) return noCell;
+    auto root = name == "program" ? s.programRoot : s.agentRoot;
+    if (root == noCell) root = s.core.home();
+    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(root)));
+  }
+  // `boot_writer()`/`boot_linker()` — the staged bootstrap pair heads,
+  // minted once and filed on the program root's vars by the runtime.
+  if (name == "boot_writer" || name == "boot_linker") {
+    if (!need(0)) return noCell;
+    const auto boot = ensureBootstrapPair(s.core, s.vm, s.core.home());
+    if (!boot) {
+      err = boot.error();
+      return noCell;
+    }
+    const auto head = name == "boot_writer" ? boot->writer : boot->linker;
+    return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
   }
   err = std::format("call to '{}' unsupported", name);
   return noCell;
@@ -808,7 +866,9 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
   const auto &frag = manifest.frags[fragIndex];
   result.label     = frag.name;
   const auto &dims = core.dims();
-  EmitterState s{arena, core, vm, {}, {}, {}, {}};
+  EmitterState s{
+      arena, core, vm, {}, {}, {}, {}, meta.program(), meta.agentCell(),
+      true,  false};
 
   // Parameters: the frag's sig record, parsed into (name, type) pairs —
   // the same shape inlang_emitter builds from the params cell.
@@ -889,7 +949,10 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
 
   // Epilogue + spec cell — the same shape runInlangEmitter writes:
   // produced flag, Value op, Return, then the +d.vars record and the
-  // +d.grab params / +d.refs body-cell wings.
+  // +d.grab params / +d.refs body-cell wings. emitBody drops first so
+  // the epilogue's own Value op doesn't mark the fragment impure.
+  s.emitBody              = false;
+  const auto bodyImpure   = s.impure;
   const auto prodCell     = s.track(arena.makeScalarCell(false));
   const auto zeroCell     = s.track(arena.makeScalarCell(std::int64_t{0}));
   const auto minusOneCell = s.track(arena.makeScalarCell(std::int64_t{-1}));
@@ -929,7 +992,8 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
     break;
   }
   addVar("result_type", arena.makeCell(resType));
-  addVar("pure", arena.makeScalarCell(std::int64_t{1}));
+  addVar("pure",
+         arena.makeScalarCell(bodyImpure ? std::int64_t{0} : std::int64_t{1}));
   addVar("closed", arena.makeScalarCell(std::int64_t{1}));
 
   CellRef pTail = noCell;

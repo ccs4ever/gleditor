@@ -9885,6 +9885,60 @@ TEST(VagentExecutorTest, StagedMaterializeBuiltinCalls) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StagedMaterializeCellBuiltins) {
+  // The cell-producing builtins: program()/agent_cell() ref-box the
+  // bind-set roots, boot_writer() resolves through ensureBootstrapPair,
+  // and make_cell(v) mints New+Value off home's +d.step returning the
+  // int64(fresh) ref-box — `let c := make_cell(9); c` is the result.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Cell\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\ta\t0\t:= program()\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tprogram\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t1\tb\t0\t:= agent_cell()\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tagent_cell\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t1\tw\t0\t:= boot_writer()\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tboot_writer\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t1\tc\t0\t:= make_cell(9)\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tmake_cell\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tInteger\t9\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tc\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StagedMaterializeRefusesCallForms) {
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
