@@ -3018,10 +3018,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   // now a real stdlib module: stdlib/expr_emitter.vagent's ExprEmitter agent
   // is loaded from disk, fed a parseSourceToR1 AST, and its EmitExpr event
   // must lower it to a runnable fragment. The expression
-  // "min(x + 10, y * 2)" exercises the call arm's two-input builtin path —
-  // the callee ident is read for its name (never emitted) and maps to the
-  // Min opcode through the shared emit_op — over compound arithmetic args
-  // with resolver-bound idents, yielding min(15, 16) = 15.
+  // "min(max(x, y), x + 10)" exercises the call arm's two-input builtin
+  // path — the callee ident is read for its name (never emitted) and maps
+  // to the Min/Max opcodes through the shared emit_op — nested inside a
+  // second call over compound arithmetic args with resolver-bound idents,
+  // yielding min(max(5, 8), 15) = min(8, 15) = 8.
   ExecutorHarness h;
   VagentExecutor exec;
 
@@ -3032,7 +3033,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   const auto image = h.lower(buffer.str());
   ASSERT_TRUE(image);
 
-  auto r1Root = parseSourceToR1(h.ctx.arena, h.ctx.core, "min(x + 10, y * 2)");
+  auto r1Root =
+      parseSourceToR1(h.ctx.arena, h.ctx.core, "min(max(x, y), x + 10)");
   ASSERT_TRUE(r1Root.has_value()) << r1Root.error();
   {
     const auto &dims                        = h.ctx.core.dims();
@@ -3106,11 +3108,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   const auto dbgV    = readVar("dbg");
   const auto *dbgStr = std::get_if<std::string>(&dbgV);
   ASSERT_NE(dbgStr, nullptr);
-  EXPECT_EQ(*dbgStr, "call;binary;ident;lit.int;binary;ident;lit.int;");
+  EXPECT_EQ(*dbgStr, "call;call;ident;ident;binary;ident;lit.int;");
   const auto opV    = readVar("optrace");
   const auto *opStr = std::get_if<std::string>(&opV);
   ASSERT_NE(opStr, nullptr);
-  EXPECT_EQ(*opStr, "Add;Mul;Min;");
+  EXPECT_EQ(*opStr, "Max;Add;Min;");
 
   const CellRef head = readOptCellVar("xhead");
   ASSERT_NE(head, noCell);
@@ -3124,7 +3126,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   ASSERT_TRUE(out.result.has_value());
   const auto *n = std::get_if<std::int64_t>(&*out.result);
   ASSERT_NE(n, nullptr) << "expected int result";
-  EXPECT_EQ(*n, 15);
+  EXPECT_EQ(*n, 8);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
