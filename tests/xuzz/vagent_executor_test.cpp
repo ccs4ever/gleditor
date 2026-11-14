@@ -19,6 +19,7 @@
 #include "../../apps/common/xanadu/vagent/executor.hpp"
 #include "../../apps/common/xanadu/vagent/expr.hpp"
 #include "../../apps/common/xanadu/vagent/frontend.hpp"
+#include "../../apps/common/xanadu/vagent/inlang_parser.hpp"
 #include "../../apps/common/xanadu/vagent/manifest.hpp"
 #include "../../apps/common/xanadu/vagent/materialize.hpp"
 #include "../../apps/common/xanadu/vagent/meta.hpp"
@@ -2617,6 +2618,11 @@ TEST(VagentExecutorTest, StdMetaSelfRecursionCellTwoChildProbe) {
 TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   // Recursive emit_expr emitting a runnable fragment for a NESTED
   // expression where BOTH operands are compound: (2 + 3) * (4 + 5) = 45.
+  // The AST is REAL parser output — parseSourceToR1 lowers the source to
+  // R1 cells bound into in_node through a storeVarRef-equivalent varslot
+  // write after a Warmup exec — not a hand-built synthetic tree, so this
+  // proves emit_expr reads the actual d.name/d.grab/d.step layout the
+  // parser emits.
   // The two sibling subtrees interleave on the result stack — the left
   // subtree's cells must survive the right subtree's pushes — which is
   // the harder case for the d.step cell-stack discipline than a single
@@ -2646,6 +2652,7 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
       h.lower("module demo\n"
               "import std:meta\n"
               "import std:zigzag as zz\n"
+              "event Warmup\n"
               "event Probe\n"
               "agent A {\n"
               "  var in_node: Cell := agent_cell()\n"
@@ -2664,11 +2671,6 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "  var ival: Int := 0\n"
               "  var depth: Int := 0\n"
               "  var dbg: Str := \"\"\n"
-              "  def tcell(s: Str): Cell {\n"
-              "    let c := make_cell(\"\")\n"
-              "    zz.set_text(c, s)\n"
-              "    c\n"
-              "  }\n"
               "  def emit_expr() {\n"
               "    nk := zz.text_of(in_node)\n"
               "    let nk2 := nk\n"
@@ -2807,40 +2809,42 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "    xo := make_cell(cres)\n"
               "    push_result()\n"
               "  }\n"
+              "  on Warmup {\n"
+              "  }\n"
               "  on Probe {\n"
-              "    let bn := tcell(\"binary\")\n"
-              "    let bnop := make_cell(\"*\")\n"
-              "    set_link(bn, \"d.name\", bnop)\n"
-              "    let lbn := tcell(\"binary\")\n"
-              "    let lbnop := make_cell(\"+\")\n"
-              "    set_link(lbn, \"d.name\", lbnop)\n"
-              "    let ll := tcell(\"lit.int\")\n"
-              "    let lltag := make_cell(\"2\")\n"
-              "    set_link(ll, \"d.name\", lltag)\n"
-              "    let lr := tcell(\"lit.int\")\n"
-              "    let lrtag := make_cell(\"3\")\n"
-              "    set_link(lr, \"d.name\", lrtag)\n"
-              "    let rbn := tcell(\"binary\")\n"
-              "    let rbnop := make_cell(\"+\")\n"
-              "    set_link(rbn, \"d.name\", rbnop)\n"
-              "    let rl := tcell(\"lit.int\")\n"
-              "    let rltag := make_cell(\"4\")\n"
-              "    set_link(rl, \"d.name\", rltag)\n"
-              "    let rr := tcell(\"lit.int\")\n"
-              "    let rrtag := make_cell(\"5\")\n"
-              "    set_link(rr, \"d.name\", rrtag)\n"
-              "    set_link(lbn, \"d.grab\", ll)\n"
-              "    set_link(ll, \"d.step\", lr)\n"
-              "    set_link(rbn, \"d.grab\", rl)\n"
-              "    set_link(rl, \"d.step\", rr)\n"
-              "    set_link(bn, \"d.grab\", lbn)\n"
-              "    set_link(lbn, \"d.step\", rbn)\n"
-              "    in_node := bn\n"
               "    emit_expr()\n"
               "  }\n"
               "}\n"
               "\n");
   ASSERT_TRUE(image);
+  // Feed emit_expr a REAL parsed AST rather than hand-built cells:
+  // parseSourceToR1 lowers "(2+3)*(4+5)" into the same R1 layout
+  // (d.name/d.grab/d.step) the synthetic probes used.
+  auto r1Root = parseSourceToR1(h.ctx.arena, h.ctx.core, "(2+3)*(4+5)");
+  ASSERT_TRUE(r1Root.has_value()) << r1Root.error();
+  // Initialize runs once on the first exec turn, so a Warmup pass lands
+  // the var initializers (in_node := agent_cell()) before we overwrite
+  // in_node — a later Probe then reads the seeded root, not the init.
+  auto warm = exec(h.execution("Warmup"), h.ctx);
+  ASSERT_TRUE(warm) << "warmup error=" << static_cast<int>(warm.error());
+  // storeVarRef's varslot write: a Cell var's holder carries the referent
+  // dense-id plus the d.mesh.relocation "cell" mark .vagent reads as a
+  // ref — replicate it so in_node binds r1Root exactly as `in_node := c`
+  // would have.
+  const auto irec = varsRecord(h.ctx.arena, h.ctx.core, image->agentCell,
+                               "in_node", false);
+  ASSERT_TRUE(irec.has_value());
+  const auto iholder =
+      h.ctx.arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(iholder.has_value());
+  ASSERT_TRUE(h.ctx.core
+                  .writeValue(*iholder, 0, std::nullopt,
+                              CellValue{static_cast<std::int64_t>(*r1Root)})
+                  .has_value());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+  if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
+    zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
+                                          h.ctx.arena.makeCell("cell")));
   const auto outcome = exec(h.execution("Probe"), h.ctx);
   ASSERT_TRUE(outcome) << "exec error=" << static_cast<int>(outcome.error());
   auto &arena = h.ctx.arena;
