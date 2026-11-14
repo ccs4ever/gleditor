@@ -293,6 +293,7 @@ TEST(VagentExecutorTest, MapMethodCallInSpineBodyIsNotACapabilityCall) {
 struct SelectorFixture {
   ExecutorHarness h;
   std::unique_ptr<MetaRuntime> meta;
+  std::optional<LoweredImage> image;
 
   CellRef symbol(std::string_view name) {
     for (const CellRef module : zigzag::rankAfter(
@@ -304,14 +305,24 @@ struct SelectorFixture {
   }
 
   void setup(std::string_view source) {
-    const auto image = h.lower(source);
-    EXPECT_TRUE(image.has_value());
-    if (!image) return;
+    auto lowered = h.lower(source);
+    EXPECT_TRUE(lowered.has_value());
+    if (!lowered) return;
+    image      = std::move(*lowered);
     auto binds = mintMetaBindSet(h.ctx.arena, h.ctx.core, h.ctx.core.home(),
                                  image->agentCell);
     EXPECT_TRUE(binds.has_value());
     if (!binds) return;
     meta = std::make_unique<MetaRuntime>(h.ctx.core, h.ctx.vm, *binds);
+  }
+
+  // A second MetaRuntime bound to another declared agent — the
+  // multi-agent selection tests need each declarer's own view.
+  std::unique_ptr<MetaRuntime> metaFor(CellRef agent) {
+    auto binds =
+        mintMetaBindSet(h.ctx.arena, h.ctx.core, h.ctx.core.home(), agent);
+    if (!binds) return nullptr;
+    return std::make_unique<MetaRuntime>(h.ctx.core, h.ctx.vm, *binds);
   }
 
   std::vector<CellRef> clauses(std::string_view goal) {
@@ -406,6 +417,56 @@ TEST(VagentSelectTest, WeightsOrderSelectionAndTriedSkips) {
   picked = f.meta->selectClause(f.symbol("Other"), {bank[0], bank[1]});
   ASSERT_TRUE(picked);
   EXPECT_FALSE(picked->has_value());
+}
+
+TEST(VagentSelectTest, SameModuleTwoAgentsIsolateGoalClauses) {
+  // Two agents in ONE module plan for the same goal: they share the
+  // module's single Work symbol, so without per-clause +d.holder
+  // ownership selectClause picked the rank-first clause for either
+  // bound agent — B's adopt would run A's plan. mintClause stamps each
+  // clause's owner and selection now filters candidates the way
+  // dispatchEvent filters `on` clauses: the mark must name the bound
+  // agent or its agent type.
+  SelectorFixture f;
+  f.setup("module demo\ngoal Work() perform\n"
+          "agent A {\n"
+          "  plan pa for Work { }\n"
+          "}\n"
+          "agent B {\n"
+          "  plan pb for Work { }\n"
+          "}");
+  ASSERT_TRUE(f.meta);
+  ASSERT_TRUE(f.image);
+  ASSERT_EQ(f.image->agents.size(), 2u);
+  const auto bank = f.clauses("Work");
+  ASSERT_EQ(bank.size(), 2u);
+  // Rank order is lowering order — A's clause files first. The marks
+  // name their declarers outright.
+  const auto holderDim = f.h.ctx.core.findDimension("d.holder");
+  ASSERT_TRUE(holderDim);
+  EXPECT_EQ(
+      clauseOwnerCell(f.h.ctx.arena, *holderDim, bank[0], f.symbol("Work"))
+          .value_or(zigzag::noCell),
+      f.image->agents[0]);
+  EXPECT_EQ(
+      clauseOwnerCell(f.h.ctx.arena, *holderDim, bank[1], f.symbol("Work"))
+          .value_or(zigzag::noCell),
+      f.image->agents[1]);
+
+  // Bound to the primary agent, selection lands on its own clause.
+  auto picked = f.meta->selectClause(f.symbol("Work"));
+  ASSERT_TRUE(picked) << picked.error();
+  ASSERT_TRUE(picked->has_value());
+  EXPECT_EQ(picked->value().first, bank[0]);
+
+  // Bound to the second agent, selection lands on its own clause —
+  // never the rank-earlier sibling's.
+  auto metaB = f.metaFor(f.image->agents[1]);
+  ASSERT_TRUE(metaB);
+  picked = metaB->selectClause(f.symbol("Work"));
+  ASSERT_TRUE(picked) << picked.error();
+  ASSERT_TRUE(picked->has_value());
+  EXPECT_EQ(picked->value().first, bank[1]);
 }
 
 TEST(VagentExecutorTest, EmitMintsAnOutboxRecord) {
@@ -8315,6 +8376,40 @@ TEST(VagentExecutorTest, SameModuleTwoAgentsIsolateOnClauses) {
   // Flat order [A, B]: A is spawnSequence 1, B is 2. A's turn runs only
   // A's clause — B's mark must stay 0 (previously B's clause cross-fired
   // and wrote B's holder from A's turn).
+  ASSERT_TRUE(exec(h.execution("Tick", 1), h.ctx));
+  EXPECT_EQ(h.varInt(image->agents[0], "mark"), 1);
+  EXPECT_EQ(h.varInt(image->agents[1], "mark"), 0);
+  ASSERT_TRUE(exec(h.execution("Tick", 2), h.ctx));
+  EXPECT_EQ(h.varInt(image->agents[0], "mark"), 1);
+  EXPECT_EQ(h.varInt(image->agents[1], "mark"), 2);
+}
+
+TEST(VagentExecutorTest, SameModuleTwoAgentsIsolateGoalClauses) {
+  // The goal-side twin of SameModuleTwoAgentsIsolateOnClauses: two
+  // agents in ONE module plan for the same goal, sharing the module's
+  // single Work symbol. Each turn's adopt resolves the same symbol, so
+  // without the selectClause owner filter B's adoption picked A's
+  // rank-earlier clause and ran A's plan body — B's mark never moved.
+  // Selection now keeps only clauses whose +d.holder names the bound
+  // agent (or its type), so each adopt runs its own declarer's plan.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\nevent Tick\ngoal Work() perform\n"
+                             "agent A {\n"
+                             "  var mark: Int := 0\n"
+                             "  on Tick { adopt Work() }\n"
+                             "  plan pa for Work { mark := 1 }\n"
+                             "}\n"
+                             "agent B {\n"
+                             "  var mark: Int := 0\n"
+                             "  on Tick { adopt Work() }\n"
+                             "  plan pb for Work { mark := 2 }\n"
+                             "}\n");
+  ASSERT_TRUE(image);
+  ASSERT_EQ(image->agents.size(), 2u);
+  // Flat order [A, B]: A is spawnSequence 1, B is 2. Each agent's turn
+  // adopts Work on its own cell; settle runs the selected plan's body
+  // against that agent's vars.
   ASSERT_TRUE(exec(h.execution("Tick", 1), h.ctx));
   EXPECT_EQ(h.varInt(image->agents[0], "mark"), 1);
   EXPECT_EQ(h.varInt(image->agents[1], "mark"), 0);

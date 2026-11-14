@@ -428,6 +428,16 @@ public:
   // behavior instance whose table contributed it, `noCell` for the
   // agent's own. Two mounts of one behavior share a clause cell, so
   // the owner travels with the candidate, not in a clause-keyed map.
+  //
+  // Clauses on the host's own `+d.clause` rank are owner-filtered the
+  // way `dispatchEvent` filters `on` clauses: each clause's `+d.holder`
+  // mark (falling back to the host symbol's first-writer mark, then
+  // legacy broadcast when neither exists) must name the bound agent or
+  // its agent *type* — the directory/`+d.name` walk that lets a spawned
+  // incarnation select its declaration's clauses. Behavior-table
+  // candidates skip the filter: the instance walk is already scoped to
+  // the bound agent's own mounts, and the clause's `+d.holder` names
+  // the behavior's declarer, not the mounting agent.
   [[nodiscard]] std::expected<std::optional<std::pair<CellRef, CellRef>>,
                               std::string>
   selectClause(CellRef host, const std::unordered_set<CellRef> &tried = {},
@@ -838,6 +848,13 @@ private:
     return name.starts_with("patch:");
   }
 
+  /// The bound agent's *type* cell — records.hpp's `agentTypeCellOf`
+  /// directory walk over `binds_.agentCell`, so a spawned incarnation
+  /// matches the declaring agent its clauses' `+d.holder` marks name.
+  /// Nullopt when no agent is bound, `d.dirs`/`d.agents` are unfiled,
+  /// or the member sits on no directory — the exact `agentCell` match
+  /// then stands alone.
+  [[nodiscard]] std::optional<CellRef> agentTypeCell() const;
   /// A descriptor's `+d.vars` record whose content is @p key verbatim.
   [[nodiscard]] std::optional<CellRef>
   descriptorField(CellRef descriptor, std::string_view key) const;

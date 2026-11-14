@@ -1382,6 +1382,17 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
 // Selection — §6.3-amended virtual weight-order (actor-executor §3.4)
 // ---------------------------------------------------------------------------
 
+std::optional<CellRef> MetaRuntime::agentTypeCell() const {
+  if (binds_.agentCell == noCell) return std::nullopt;
+  // Resolve-only: the dims are filed by lowering and the executor's
+  // pre-mark block — a mint here could land under a live turn mark,
+  // the P17 desync findOrMintDimension warns about.
+  const auto dirs   = core_.findDimension("d.dirs");
+  const auto agents = core_.findDimension("d.agents");
+  if (!dirs || !agents) return std::nullopt;
+  return agentTypeCellOf(arena(), core_, *dirs, *agents, binds_.agentCell);
+}
+
 std::expected<std::optional<std::pair<CellRef, CellRef>>, std::string>
 MetaRuntime::selectClause(CellRef host,
                           const std::unordered_set<CellRef> &tried,
@@ -1400,10 +1411,29 @@ MetaRuntime::selectClause(CellRef host,
     CellRef owner;
     double weight;
   };
+  // +d.holder names a clause's owning agent — the mark mintClause
+  // stamps per clause, read through the same scalar-int64 channel
+  // mintHolder writes (records.hpp's clauseOwnerCell, the read
+  // dispatchEvent shares). The host symbol's first-writer-wins mark is
+  // the fallback for clauses minted before the per-clause stamp
+  // existed; a clause with neither mark keeps the legacy broadcast and
+  // selects for any bound agent.
+  const auto holderDim    = core_.findDimension("d.holder");
+  const auto receiverType = agentTypeCell();
   std::vector<Candidate> candidates;
-  for (const CellRef clause : clausesOf(host))
+  for (const CellRef clause : clausesOf(host)) {
+    // Isolate each declarer: a clause owned by a different agent type
+    // never selects for this agent — same-module multi-agent goals
+    // depend on it, while a spawned member still selects its own
+    // type's clauses.
+    if (holderDim)
+      if (const auto owner = clauseOwnerCell(arena, *holderDim, clause, host);
+          owner && *owner != binds_.agentCell &&
+          (!receiverType || *owner != *receiverType))
+        continue;
     candidates.push_back(
         Candidate{clause, noCell, weightOf(clause).value_or(0.0)});
+  }
   // §5.7's plan list is the agent's plans, then each mounted
   // behavior's in +d.behavior order — the descriptor's "plans" table
   // keys per-goal clause ranks, so a mounted behavior contributes
