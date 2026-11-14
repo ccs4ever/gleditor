@@ -262,8 +262,15 @@ agent Lexer {
     } else {
       let kind := next_token_kind(src, p, len)
       let text := next_token_text(src, p, len)
-      lex_from(src, p + str_len(text), len,
-               acc ++ kind ++ "\t" ++ text ++ "\n")
+      // Newline serializes as "Newline\t\n" — kind and tab but no text
+      // field. Emitting the raw "\n" text would double the record's
+      // terminator and leave a phantom blank line for every EOL.
+      let rec := if kind == "Newline" then {
+        "Newline\t\n"
+      } else {
+        kind ++ "\t" ++ text ++ "\n"
+      }
+      lex_from(src, p + str_len(text), len, acc ++ rec)
     }
   }
 

@@ -1631,19 +1631,37 @@ contents. `string_literal_text` now scans from after the opening quote to the ne
 `upto("\"")` and returns the full quoted source text; an unterminated string runs to end-of-input.
 Escaped quotes (`\"`) remain a documented residual — the scan stops at the first quote regardless.
 
-**Second real stage body — the parser (landed, decl-level, flat):** `AstParser.run_stage` consumes
-the lexer's `"kind\ttext\n"` product and emits a flat decl/token serialization. `token_line`/
-`token_kind`/`token_text`/`line_next` slice one stream line at the tab and advance past the newline
-(every `str_slice` end stays ≤ `str_len`, per the residual above); `decl_head` fuses the
-`Keyword`-kind + decl-keyword test into one call; `decl_tail` reads the name token and emits
-`"decl\t<kw>\t<name>\t<depth>\n"` — the depth is the `{}`-brace nesting level *before* the decl's
-own body brace (only braces count; parens/brackets don't, and a stray `}` clamps at zero leaving the
-imbalance report to the checker), then the stream **continues into the body** rather than skipping
-it — `on`/`def`/`var` inside an agent block are decl keywords themselves, so the flat product
-captures every decl at any depth, with brace `tok` lines preserving the nesting signal. Every
-non-decl token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"` produces
-`decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\ntok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n`.
-Two more constraints surfaced:
+**Newline residual (closed):** `is_whitespace` is `" \t\r"` — `\n` is *not* skipped, so
+`next_token_kind` returns `Newline` and `lex_from` emits it like any token. But `next_token_text`
+returned the raw `"\n"`, serializing the record as `Newline\t\n\n` — the text field *is* a newline,
+so every EOL produced a `Newline\t` line **plus a phantom blank line** that line-oriented consumers
+turned into degenerate `tok\t\t` records (invisible while every test source was single-line).
+`lex_from` now special-cases the kind: Newline serializes as the bare `Newline\t\n` record — kind
+and tab, no text — so each source line break surfaces downstream as a clean `tok\tNewline` marker.
+The advance still uses `str_len(text)` (=1), so positions are unaffected.
+
+**Second real stage body — the parser (landed, decl/stmt-level, flat):** `AstParser.run_stage`
+consumes the lexer's `"kind\ttext\n"` product and emits a flat decl/token serialization.
+`token_line`/ `token_kind`/`token_text`/`line_next` slice one stream line at the tab and advance
+past the newline (every `str_slice` end stays ≤ `str_len`, per the residual above); `head_mark`
+fuses the `Keyword`-kind + decl/stmt-keyword dispatch into one call — decl and statement keyword
+sets are disjoint, so a single match chain returns `"d\t<kw>"`, `"s\t<tag>"` (via
+`classify_statement_kind`), or `""` without spending a second classifier call per line; `decl_tail`
+reads the name token and emits `"decl\t<kw>\t<name>\t<depth>\n"` — the depth is the `{}`-brace
+nesting level *before* the decl's own body brace (only braces count; parens/brackets don't, and a
+stray `}` clamps at zero leaving the imbalance report to the checker), then the stream **continues
+into the body** rather than skipping it — `on`/`def`/`var` inside an agent block are decl keywords
+themselves, so the flat product captures every decl at any depth, with brace `tok` lines preserving
+the nesting signal. A statement keyword (`let`/`emit`/`return`/… — the `is_stmt_keyword` set,
+disjoint from decl keywords) emits `"stmt\t<kw>\t<tag>\t<depth>\n"` marking the statement *head*;
+its extent still rides the tok stream, with `tok\tNewline` records as the terminators a later pass
+can segment on. Every other token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"`
+produces
+`decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\ntok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n`,
+and the multi-line `"agent A\n{\nlet x\nvar y\n}"` adds `tok\tNewline` markers plus
+`stmt\tlet\tlet\t1`. `stmt` records pass through every downstream stage verbatim — resolve, expand,
+checker, emitter, lowerer and assembler only rewrite their own record kinds. Two more constraints
+surfaced:
 
 - **~6 member-call sites per fragment body.** A `def` body's compiled fragment affords roughly six
   member-call sites; a seventh faults the turn (observed as a silent `exec` false after seconds of
@@ -1662,9 +1680,13 @@ Two more constraints surfaced:
   product already crossed the turn's cumulative budget while an identical-length all-identifier
   stream sat just under it. The readers are now inlined as `let` scan expressions inside
   `parse_stream`/`decl_tail` — `?`/`tab`/`upto` are builtin ops, not member invocations — cutting
-  per-line cost to ~3 calls (`line_next`, `decl_head`, the recursion) and roughly halving turn
+  per-line cost to ~3 calls (`line_next`, `head_mark`, the recursion) and roughly halving turn
   wall-time. Every stream pass needs the same discipline: helper defs for *semantics* (classifiers,
-  pair collapse), lets for *mechanics* (field slicing).
+  pair collapse), lets for *mechanics* (field slicing). The same budget now bounds the *lexer*:
+  `lex_from` spends ~4 member calls per token (`skip_whitespace_and_comments`, `next_token_kind`,
+  `next_token_text`, the recursion), so a ~14-token source already approaches the turn ceiling — the
+  fifth walk's multi-line source had to stay at eleven tokens or the lex stage itself faults before
+  parse ever runs.
 
 **Third real stage body — resolve (landed, symbol-table v1):** `ScopeResolver.run_stage` consumes
 the parser's uniform `"f1\tf2\tf3[\tf4]\n"` lines (name/keyword become tab-bounded slices so the
@@ -1777,12 +1799,14 @@ Parentage is reconstructed from **brace tracking, not the depth field**. `frag_d
 record with parent = the top of a comma-separated stack of open decl ordinals (`"-"` when empty) and
 passes its own ordinal forward as `pending`; the next `tok\tOpenBrace` pushes that ordinal top-first
 and marks its `bflags` slot `'1'`, while every other line resets `pending` to -1 (a decl's body
-brace must be the immediately following tok — `var x: Int` has none, so its pending marker dies on
-the `Colon` tok). A `tok\tCloseBrace` pops the stack only when the closing brace's `bflags` slot is
-`'1'`, so record literals like `Seen{v:1}` open `'0'` slots and can't corrupt decl parentage.
-`bd`/`bflags`/`pending`/`stack` all thread as parameters since pure defs can't mutate agent vars;
-`frag_stream`/`frag_decl`/`frag_tok`/`frag_pop`/ `csv_nth`/`csv_tail` split the dispatch under the
-call-site budget, with field slicing inlined per the usual discipline.
+brace must be the immediately following *significant* tok — `var x: Int` has none, so its pending
+marker dies on the `Colon` tok). `tok\tNewline` is the exception: it passes `pending` through
+untouched because a decl's body brace legitimately sits on the next line (`agent A\n{`), and killing
+the marker there would open the brace unmarked. A `tok\tCloseBrace` pops the stack only when the
+closing brace's `bflags` slot is `'1'`, so record literals like `Seen{v:1}` open `'0'` slots and
+can't corrupt decl parentage. `bd`/`bflags`/`pending`/`stack` all thread as parameters since pure
+defs can't mutate agent vars; `frag_stream`/`frag_decl`/`frag_tok`/`frag_pop`/ `csv_nth`/`csv_tail`
+split the dispatch under the call-site budget, with field slicing inlined per the usual discipline.
 
 Two runtime constraints this surfaced, both now load-bearing:
 

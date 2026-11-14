@@ -230,6 +230,13 @@ agent FragmentAssembler {
                       nb, -1, ns)
         }
       }
+      "Newline" => {
+        // EOL markers pass through but must NOT consume pending — a
+        // decl's body brace legitimately sits on the next line
+        // (`agent A\n{`), so the marker stays live across the break.
+        frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd,
+                    bflags, pending, stack)
+      }
       _ => {
         frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd,
                     bflags, -1, stack)

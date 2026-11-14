@@ -263,14 +263,20 @@ agent AstParser {
   // not member invocations. token_text's inner token_kind call
   // disappears too: the kind let is already bound.
 
-  // decl_head fuses the two-part decl test into one call: the decl
-  // keyword text when kind is Keyword and text names a decl, else "".
-  def decl_head(kind: Str, text: Str): Str {
+  // head_mark fuses the keyword dispatch into one call — decl and
+  // stmt keyword sets are disjoint, so a single match chain classifies
+  // both without spending a second member call per line. Returns
+  // "d\t<kw>" for decl keywords, "s\t<tag>" for statement keywords
+  // (classify_statement_kind's canonical tag), "" otherwise. Only
+  // Keyword-kind lines reach the classifiers; every other token kind
+  // returns "" without spending either inner call.
+  def head_mark(kind: Str, text: Str): Str {
     if kind == "Keyword" then {
       if is_decl_keyword(text) then {
-        text
+        "d\t" ++ text
       } else {
-        ""
+        let s := classify_statement_kind(text)
+        if str_len(s) > 0 then "s\t" ++ s else ""
       }
     } else {
       ""
@@ -307,10 +313,15 @@ agent AstParser {
     }
   }
 
-  // Decl-level parse: `Keyword <decl-kw>` + name token emits
-  // "decl\t<kw>\t<name>\t<depth>\n" and continues into the body; every
+  // Decl/statement-level parse: `Keyword <decl-kw>` + name token emits
+  // "decl\t<kw>\t<name>\t<depth>\n" and continues into the body;
+  // `Keyword <stmt-kw>` emits "stmt\t<kw>\t<tag>\t<depth>\n" marking the
+  // statement head (its extent still rides the tok stream — Newline
+  // records are the terminators a later pass can segment on); every
   // other token emits "tok\t<kind>\t<text>\n" so module/import lines,
-  // brace markers and stray tokens stay visible in the product. Only
+  // brace markers, EOL markers and stray tokens stay visible — the
+  // lexer serializes Newline as a bare "Newline\t" record so every
+  // source line break surfaces as tok\tNewline for later passes. Only
   // {} move the depth — parens and brackets never contain decls, and
   // clamping at 0 keeps a stray `}` from sending the depth negative
   // (the checker is what reports the imbalance).
@@ -321,10 +332,10 @@ agent AstParser {
     } else {
       let rest := str_slice(src, pos, len)
       let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
       let kind := line ? (tab(upto("\t")) | "")
       let text := str_slice(line, str_len(kind) + 1, str_len(line))
-      let next := line_next(pos, str_len(line), len)
-      let head := decl_head(kind, text)
+      let mark := head_mark(kind, text)
       let dd := if kind == "OpenBrace" then {
         depth + 1
       } else {
@@ -334,8 +345,18 @@ agent AstParser {
           depth
         }
       }
-      if str_len(head) > 0 then {
-        decl_tail(src, next, len, acc, head, depth)
+      if str_len(mark) > 2 then {
+        let m := str_slice(mark, 0, 1)
+        if m == "d" then {
+          let kw := str_slice(mark, 2, str_len(mark))
+          decl_tail(src, next, len, acc, kw, depth)
+        } else {
+          let tag := str_slice(mark, 2, str_len(mark))
+          parse_stream(src, next, len,
+                       acc ++ "stmt\t" ++ text ++ "\t" ++ tag ++ "\t" ++
+                           int_to_str(depth) ++ "\n",
+                       dd)
+        }
       } else {
         parse_stream(src, next, len,
                      acc ++ "tok\t" ++ kind ++ "\t" ++ text ++ "\n", dd)
