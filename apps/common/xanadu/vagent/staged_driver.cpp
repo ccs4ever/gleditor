@@ -194,17 +194,27 @@ std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   if (head == zigzag::noCell || !ctx_->arena.contains(head)) return elements;
   auto &arena = ctx_->arena;
   auto &dims  = ctx_->core.dims();
-  // materialize() hangs element[0] on +d.grab, not +d.step — a head with
-  // no grab is either the canonical empty list or a producer that anchors
-  // elsewhere (host-op Lists use +d.step); both read as no elements here.
-  auto current = arena.linked(head, dims.grab);
-  // A step chain can't legitimately exceed the arena's walkable cells; the
-  // bound only guards a malformed cycle.
-  const std::size_t bound = arena.traversalBound();
-  while (current && elements.size() < bound) {
-    elements.push_back(*current);
-    current = arena.linked(*current, dims.step);
+  // The same two rank shapes VortexStdLib::rankElements normalizes:
+  //   * materialize() sequence literals hang a container head off the
+  //     first element — head -grab→ e0 then e0 -step→ e1… — so the head
+  //     itself is not an element.
+  //   * stdlib chain lists (createList/#RANGE_LIST/#MAP_KEYS/pushBack)
+  //     head the chain themselves — head IS e0 -step→ e1… — with no
+  //     container and no grab.
+  // Elements come back as cells so a nested collection keeps its head
+  // identity; the canonical empty list carries neither shape.
+  const auto grabbed = zigzag::rank(arena, head, dims.grab) |
+                       std::views::drop(1) | std::ranges::to<std::vector>();
+  if (!grabbed.empty()) {
+    elements.push_back(grabbed.front());
+    for (const CellRef cell :
+         zigzag::rankAfter(arena, grabbed.front(), dims.step))
+      elements.push_back(cell);
+    return elements;
   }
+  if (head == ctx_->core.emptyListCell()) return elements;
+  for (const CellRef cell : zigzag::rank(arena, head, dims.step))
+    elements.push_back(cell);
   return elements;
 }
 

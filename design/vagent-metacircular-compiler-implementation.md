@@ -1456,14 +1456,19 @@ head — `noCell` for scalar results and a bare position-0 `none`, while an `Opt
 surfaces its canonical `core.noneCell()` sentinel (the same check `#OPT_IS_SOME` makes). Verified in
 `StagedDriverSurfacesStructuredResultCells`: `List<Int>` returns a live `arena.contains` cell,
 `Int`/`Str`/`Bool` stay literal, `Opt<Int>` none stays scalar, `Opt<Cell>` none surfaces `noneCell`.
-What remains open is the *contents* walk — `resultCell` names the product cell but reading a
-`List`'s element rank (and `Tuple`/`Map`/`Cell` layouts) is the structured-value-layout residual
-below. The residuals that keep this from being the real pipeline: pass modules declare helper `def`s
-but no entry-point `on`/`def` that accepts a stage input, so the eight `StageRequest`s still have
-nothing concrete to call; `self`/ `agent_cell` and name-keyed runtime lookups bind to the *first*
-loaded module's primary agent, not the def's own; and non-primary agents in later modules sit in
-their own `directory` — `agentCellOf` only addresses the first directory's members, so per-module
-agent instantiation via turns is its own gap.
+**Contents walk (landed for sequences):** `StagedDriver::sequenceElements(head)` reads the element
+cells of a `List`/`Tuple` product, normalizing the two rank shapes `VortexStdLib::rankElements`
+already distinguishes — `emitSequence`→`materialize` literals hang a container head off `+d.grab`→e0
+then chain e0 `-step→` e1…, while stdlib chain lists
+(`createList`/`#RANGE_LIST`/`#MAP_KEYS`/`pushBack`) head the chain themselves (head IS e0 `-step→`
+e1…). Verified in `StagedDriverReadsSequenceElements` (literal/tuple/nested/empty) and
+`StagedDriverReadsHostOpSequences` (`1..4`, `Map.keys()`). What remains open is `Map`/generic `Cell`
+product layouts — `sequenceElements` covers sequences only. The residuals that keep this from being
+the real pipeline: pass modules declare helper `def`s but no entry-point `on`/`def` that accepts a
+stage input, so the eight `StageRequest`s still have nothing concrete to call; `self`/ `agent_cell`
+and name-keyed runtime lookups bind to the *first* loaded module's primary agent, not the def's own;
+and non-primary agents in later modules sit in their own `directory` — `agentCellOf` only addresses
+the first directory's members, so per-module agent instantiation via turns is its own gap.
 
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 

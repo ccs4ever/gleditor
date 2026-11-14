@@ -8587,6 +8587,43 @@ agent Sequences {
   EXPECT_EQ(intsOf(innerHead(1)), (std::vector<std::int64_t>{8, 9}));
 }
 
+TEST(VagentExecutorTest, StagedDriverReadsHostOpSequences) {
+  // The other rank shape: host operations mint chain lists whose head IS
+  // element[0] — head -step→ e1… with no container and no +d.grab — where
+  // materialize() literals hang a container off +d.grab instead.
+  // sequenceElements normalizes both, matching VortexStdLib::rankElements.
+  StagedDriver driver;
+  ASSERT_TRUE(driver.addModule(R"vagent(
+module std:test:hostseq
+
+agent HostSeq {
+  def rng(): List<Int> { 1..4 }
+  def mapkeys(): List<Str> {
+    let m: Map<Str, Int> := Map { "a": 1, "b": 2 }
+    m.keys()
+  }
+}
+)vagent"));
+  auto &arena = driver.context().arena;
+
+  const auto rng = driver.invoke("std:test:hostseq", "rng", {});
+  ASSERT_EQ(rng.refusal, StageInvoke::Refusal::None) << rng.detail;
+  ASSERT_NE(rng.resultCell, zigzag::noCell);
+  EXPECT_TRUE(arena.contains(rng.resultCell));
+  std::vector<std::int64_t> values;
+  for (const CellRef e : driver.sequenceElements(rng.resultCell))
+    values.push_back(arena.asInt64(e).value_or(-1));
+  EXPECT_EQ(values, (std::vector<std::int64_t>{1, 2, 3, 4}));
+
+  const auto keys = driver.invoke("std:test:hostseq", "mapkeys", {});
+  ASSERT_EQ(keys.refusal, StageInvoke::Refusal::None) << keys.detail;
+  ASSERT_NE(keys.resultCell, zigzag::noCell);
+  std::vector<std::string> names;
+  for (const CellRef e : driver.sequenceElements(keys.resultCell))
+    names.push_back(arena.textOf(e));
+  EXPECT_EQ(names, (std::vector<std::string>{"a", "b"}));
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation

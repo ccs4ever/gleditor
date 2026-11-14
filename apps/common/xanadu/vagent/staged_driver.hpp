@@ -129,16 +129,19 @@ public:
   [[nodiscard]] std::expected<std::vector<LexToken>, StageInvoke>
   lexAll(std::string_view source);
 
-  /// The element cells of a materialized sequence product — a `List`/`Tuple`
-  /// literal a `def` returned, surfaced through `StageInvoke::resultCell`.
-  /// `emitSequence`→`materialize` links the head's `+d.grab` to the first
-  /// element and each element's `+d.step` to the next, so the walk is
-  /// grab-then-step-chain. Elements are returned as cells: a scalar element
-  /// reads through `arena.asInt64`/`textOf`, a nested collection through its
-  /// own `resultCell`-style head. Empty for `noCell`, a non-sequence head,
-  /// or the empty list (whose canonical cell carries no grab). Host-op
-  /// Lists (`register_all`, `clauses_of`) anchor the first element on
-  /// `+d.step` instead — a different producer layout this does not read.
+  /// The element cells of a sequence product — a `List`/`Tuple` a `def`
+  /// returned, surfaced through `StageInvoke::resultCell`. Two producers
+  /// lay sequences out differently, the same split
+  /// `VortexStdLib::rankElements` normalizes: `emitSequence`→`materialize`
+  /// (literals, tuples) hangs a container head off `+d.grab`→e0 then
+  /// e0 `-step→` e1…, so the head is *not* an element; stdlib chain lists
+  /// (`createList`/`#RANGE_LIST`/`#MAP_KEYS`/`pushBack`) head the chain
+  /// themselves — head IS e0 `-step→` e1… — with no container or grab.
+  /// The walk distinguishes the two by the presence of a `+d.grab` rank.
+  /// Elements are returned as cells: a scalar element reads through
+  /// `arena.asInt64`/`textOf`, a nested collection through its own head.
+  /// Empty for `noCell`, a non-sequence head, or the canonical empty list
+  /// (which carries neither shape).
   [[nodiscard]] std::vector<zigzag::CellRef>
   sequenceElements(zigzag::CellRef head) const;
 
