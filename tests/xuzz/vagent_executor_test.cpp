@@ -8513,6 +8513,9 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // punctuation tokens included.
   EXPECT_EQ(readStr(passAgents[0], "lex_product_text"),
             "Keyword\tagent\nIdentifier\tA\nOpenBrace\t{\nCloseBrace\t}\n");
+  // The parse stage consumed the lexer's token stream and emitted the
+  // decl-level product — "agent A {}" is one decl, braces balanced.
+  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"), "decl\tagent\tA\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

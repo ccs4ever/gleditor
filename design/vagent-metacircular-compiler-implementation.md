@@ -1625,6 +1625,26 @@ opcode **backtracks** (Prolog-style failure, not a fault), killing the whole `el
 which no two-char literal can equal anyway. Worth remembering for the parser: any
 `str_slice(s, a, b)` with `b` possibly past `str_len(s)` backtracks silently.
 
+**Second real stage body — the parser (landed, decl-level):** `AstParser.run_stage` consumes the
+lexer's `"kind\ttext\n"` product and emits a decl-level serialization. `token_line`/`token_kind`/
+`token_text`/`line_next` slice one stream line at the tab and advance past the newline (every
+`str_slice` end stays ≤ `str_len`, per the residual above); `decl_head` fuses the `Keyword`-kind +
+decl-keyword test into one call; `decl_tail` reads the name token; `decl_rest` runs `skip_decl_body`
+→ `skip_block` (balanced `{}`/`()`/`[]` depth) and emits `"decl\t<kw>\t<name>\n"`, while every
+non-decl token emits `"tok\t<kind>\t<text>\n"` so module/import lines stay visible. `"agent A {}"`
+now produces `decl\tagent\tA\n` — the braces are consumed by the balance skip, not re-emitted. Two
+more constraints surfaced:
+
+- **~6 member-call sites per fragment body.** A `def` body's compiled fragment affords roughly six
+  member-call sites; a seventh faults the turn (observed as a silent `exec` false after seconds of
+  step burn). `lex_from` uses four. `parse_stream` therefore splits its decl path across mutually
+  recursive defs — `parse_stream` → `decl_tail` → `decl_rest` → `parse_stream` — each body under the
+  limit. Deep algorithms must budget call sites per def, not per algorithm.
+- **`==` on `Str` scalars compares referents, not text.** Str scalars are int64 referents in slots,
+  so `kind == "Keyword"` inside a scalar fragment never matches the way `match` does — token-kind
+  checks go through `match`-based classifiers (`is_keyword_kind`, `is_open_kind`, …), the same
+  reason `lexer.vagent` matches kinds rather than comparing them.
+
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
 calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→

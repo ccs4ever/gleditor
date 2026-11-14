@@ -1,8 +1,9 @@
 module std:compiler:parser
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
-import std:goal (tab, many, any)
+import std:goal (tab, many, upto, any)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
@@ -15,6 +16,7 @@ agent AstParser {
   var parsed_decl_count: Int := 0
   var parsed_stmt_count: Int := 0
   var parsed_expr_count: Int := 0
+  var parse_product_text: Str := ""
 
   // Canonical charsets, held once per §3 rule 3 and named to match
   // lexer.vagent's DIGITS/IDENT_PART_CHARS. WHITESPACE_CHARS includes
@@ -234,17 +236,188 @@ agent AstParser {
     0
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // parse algorithm lands — dispatch and Opt<Cell> transport proof only.
+  // -------------------------------------------------------------------------
+  // Token-stream reader — the lex product is "kind\ttext\n" per line.
+  // Every slice keeps end <= str_len(s): StrSlice backtracks past the
+  // end (unclamped), which would silently kill the whole parse branch —
+  // the same trap lexer.vagent's two-char lookahead hit.
+  // -------------------------------------------------------------------------
+
+  // The "kind\ttext" content of the line starting at pos (newline
+  // excluded). pos < len is the caller's contract.
+  def token_line(src: Str, pos: Int, len: Int): Str {
+    let rest := str_slice(src, pos, len)
+    rest ? (tab(upto("\n")) | "")
+  }
+
+  def token_kind(line: Str): Str {
+    line ? (tab(upto("\t")) | "")
+  }
+
+  // The text after the first tab. str_len(kind)+1 skips "kind\t"; an
+  // empty text lands exactly on StrSlice's end==start-1 empty case.
+  def token_text(line: Str): Str {
+    let k := token_kind(line)
+    str_slice(line, str_len(k) + 1, str_len(line))
+  }
+
+  // Position just past a line of linelen chars plus its newline —
+  // clamped to len so a trailing unterminated line can't run the
+  // cursor off the end. Takes the length rather than re-scanning the
+  // line: every extra def call in a turn spends step budget.
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // Token-kind classifiers. `==` on Str scalars compares cell
+  // referents, not text — match is the only honest Str comparison in
+  // a scalar fragment (the same reason lexer.vagent matches kinds).
+  def is_keyword_kind(kind: Str): Bool {
+    match kind with {
+      "Keyword" => true
+      _ => false
+    }
+  }
+
+  // Bracket-kind classifiers, same referent-vs-text reasoning as
+  // is_keyword_kind above.
+  def is_open_kind(kind: Str): Bool {
+    match kind with {
+      "OpenBrace" => true
+      "OpenParen" => true
+      "OpenBracket" => true
+      _ => false
+    }
+  }
+
+  def is_close_kind(kind: Str): Bool {
+    match kind with {
+      "CloseBrace" => true
+      "CloseParen" => true
+      "CloseBracket" => true
+      _ => false
+    }
+  }
+
+  // Skip a balanced bracket block starting at pos (which must sit on
+  // an opener). depth counts opens seen before the current token, so
+  // the matching close of the outermost opener ends the skip.
+  def skip_block(src: Str, pos: Int, len: Int, depth: Int): Int {
+    if pos >= len then {
+      len
+    } else {
+      let line := token_line(src, pos, len)
+      let kind := token_kind(line)
+      let next := line_next(pos, str_len(line), len)
+      if is_open_kind(kind) then {
+        skip_block(src, next, len, depth + 1)
+      } else if is_close_kind(kind) then {
+        if depth <= 1 then {
+          next
+        } else {
+          skip_block(src, next, len, depth - 1)
+        }
+      } else {
+        skip_block(src, next, len, depth)
+      }
+    }
+  }
+
+  // After a decl's name: consume a {...}/(...)/[...] body when one
+  // opens immediately, else leave pos where it is.
+  def skip_decl_body(src: Str, pos: Int, len: Int): Int {
+    if pos >= len then {
+      pos
+    } else {
+      if is_open_kind(token_kind(token_line(src, pos, len))) then {
+        skip_block(src, pos, len, 0)
+      } else {
+        pos
+      }
+    }
+  }
+
+  // A fragment body affords only ~6 member-call sites — lex_from uses
+  // 4 and a seventh faults the turn — so the decl path is split into
+  // mutually recursive defs rather than inlined into parse_stream.
+
+  // decl_head fuses the two-part decl test into one call: the decl
+  // keyword text when kind is Keyword and text names a decl, else "".
+  def decl_head(kind: Str, text: Str): Str {
+    if is_keyword_kind(kind) then {
+      if is_decl_keyword(text) then {
+        text
+      } else {
+        ""
+      }
+    } else {
+      ""
+    }
+  }
+
+  // After a decl keyword: read the name token, hand off to decl_rest
+  // for the balanced body and the continuation. The name is taken
+  // verbatim — a non-Identifier here still emits a decl record rather
+  // than faulting the stream.
+  def decl_tail(src: Str, pos: Int, len: Int, acc: Str, kw: Str): Str {
+    if pos >= len then {
+      parse_stream(src, pos, len, acc ++ "decl\t" ++ kw ++ "\t?\n")
+    } else {
+      let nline := token_line(src, pos, len)
+      let ntext := token_text(nline)
+      let nnext := line_next(pos, str_len(nline), len)
+      decl_rest(src, nnext, len, acc, kw, ntext)
+    }
+  }
+
+  // Skip the decl's balanced body (when one opens) and emit the decl
+  // record, then continue the stream.
+  def decl_rest(src: Str, pos: Int, len: Int, acc: Str, kw: Str,
+                name: Str): Str {
+    let body_end := skip_decl_body(src, pos, len)
+    parse_stream(src, body_end, len,
+                 acc ++ "decl\t" ++ kw ++ "\t" ++ name ++ "\n")
+  }
+
+  // Decl-level parse: `Keyword <decl-kw>` + name token + optional
+  // balanced body emits "decl\t<kw>\t<name>\n"; every other token emits
+  // "tok\t<kind>\t<text>\n" so module/import lines and stray tokens
+  // stay visible in the product.
+  def parse_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let line := token_line(src, pos, len)
+      let kind := token_kind(line)
+      let text := token_text(line)
+      let next := line_next(pos, str_len(line), len)
+      let head := decl_head(kind, text)
+      if str_len(head) > 0 then {
+        decl_tail(src, next, len, acc, head)
+      } else {
+        parse_stream(src, next, len,
+                     acc ++ "tok\t" ++ kind ++ "\t" ++ text ++ "\n")
+      }
+    }
+  }
+
+  // Stage-entry: the parse stage's real body — read the lexer's token
+  // stream and emit the decl-level product. parse_product_text keeps
+  // the serialization on the agent record for audit.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let t := zz.text_of(c)
+    let acc := parse_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
   }
 
   on StageRequest as a where a.agent == "AstParser" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    parse_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }
