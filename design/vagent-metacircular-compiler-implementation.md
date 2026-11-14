@@ -2042,57 +2042,63 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   after every builtin arm fails a bare identifier found there lowers through `emitUserCall` — the
   `emitMemberCall` shape with a compile-time head: args stage left-to-right on `+d.grab`/`+d.step`,
   `RunCall`(box, `d.entry` dim-scalar, fail-ref, args-rank-ref) hops head→entry, `RunResume`(box,
-  fail-ref)→out gates the result, and the §5.2 caller-save spills every value cell minted before
-  the callsite — `EmitterState::spillCells` collects parameter `Resolve` slots and every
-  `emitExpr` result via the `emitExpr`/`emitExprNode` wrapper split, snapshot at callsite entry —
-  through `#BIND` ops ahead of `RunCall` and `#RESOLVE` ops behind `RunResume` under `#f<site>.<i>`
-  names. Callee purity isn't cheaply knowable so call-bearing fragments spec `pure=0`
-  (conservative); builtins keep name precedence, unknown names still refuse, and forward
-  references need the caller to materialize callees first — recursion works only if the head is
-  already registered (self-calls can't see their own head through this map). A tenth slice added
-  `run`: the shared RunCall/RunResume + spill tail factored into `emitCallOps(box, argsRankRef, spillMark)`, `emitUserCall` builds the compile-time-head box and positional rank, and
-  `emitRunCall` handles §6.2's dynamic form — `run(operand)` / `run(operand, [args…])` binds the
-  *evaluated* operand cell as the box (head resolution deferred to run time, no callTargets entry)
-  and reuses the args list literal's `emitList` rank directly as the staged-args rank since it
-  already carries the `+d.grab`/`+d.step` walk `parameterCells` performs. `run` checks before
-  callTargets so a user `def run` can't shadow the special form, matching compiler.cpp's dispatch
-  order; non-list second operands and arity >2 refuse by name. An eleventh slice completed
-  cells-paths: `emitCellsPath` now mirrors `emitCells` fully — `%` creation steps emit
-  `New`(subject, dim, neg, true)→fresh plus a `Value` write for named literals (bare `%` stays
-  unnamed), single-literal steps advance the subject to the created cell while multi-literal
-  steps leave it (rank siblings), `[{+d.f}]` filters bind the six-input `Linked` form, and a
-  path with no traversal materializes its ref-boxes as a rank under a fresh head — `$v` with no
-  steps `Value`-reads through the binding box first. `New`/`Value` trip the body-impurity flag
-  so mutating paths spec `pure=0`, matching the checker's refusal of mutating paths in pure
-  positions. Literal-cell anchors still refuse (source-arena ids). A twelfth slice added
-  member/module call lowering: `recv.method(args)` dispatches the std:map method table
-  (`get`/`set`/`has`/`keys`/`len` → `#MAP_*` host calls with the receiver prepended, gated on a
-  `Map`-typed receiver — `Map{…}` literals now type as `Map` so `let m := Map{…}` receivers
-  resolve), `#MAP_SET` appends the P39 marks bitmask computed from a type-head approximation of
-  `payloadMayBeCellRef` (definite scalars don't mark; cell-ish/Opt/untyped mark conservatively),
-  and bare unqualified exports (`len(m)`, `has(m,k)`, the zigzag/hypertime names) lower through a
-  mirrored `bareStdlibCall` table after callTargets so user defs keep precedence. Non-Map
-  receivers and unknown methods stay named refusals. A thirteenth slice completed qualified calls:
-  `std:<module>.<export>(args)` — the base Identifier's text carries ':' so no import record is
-  needed — dispatches a mirrored `moduleCall` table (std:map/std:zigzag/std:hypertime, ~40
+  fail-ref)→out gates the result, and the §5.2 caller-save spills every value cell minted before the
+  callsite — `EmitterState::spillCells` collects parameter `Resolve` slots and every `emitExpr`
+  result via the `emitExpr`/`emitExprNode` wrapper split, snapshot at callsite entry — through
+  `#BIND` ops ahead of `RunCall` and `#RESOLVE` ops behind `RunResume` under `#f<site>.<i>` names.
+  Callee purity isn't cheaply knowable so call-bearing fragments spec `pure=0` (conservative);
+  builtins keep name precedence, unknown names still refuse, and forward references need the caller
+  to materialize callees first — recursion works only if the head is already registered (self-calls
+  can't see their own head through this map). A tenth slice added `run`: the shared
+  RunCall/RunResume + spill tail factored into `emitCallOps(box, argsRankRef, spillMark)`,
+  `emitUserCall` builds the compile-time-head box and positional rank, and `emitRunCall` handles
+  §6.2's dynamic form — `run(operand)` / `run(operand, [args…])` binds the *evaluated* operand cell
+  as the box (head resolution deferred to run time, no callTargets entry) and reuses the args list
+  literal's `emitList` rank directly as the staged-args rank since it already carries the
+  `+d.grab`/`+d.step` walk `parameterCells` performs. `run` checks before callTargets so a user
+  `def run` can't shadow the special form, matching compiler.cpp's dispatch order; non-list second
+  operands and arity >2 refuse by name. An eleventh slice completed cells-paths: `emitCellsPath` now
+  mirrors `emitCells` fully — `%` creation steps emit `New`(subject, dim, neg, true)→fresh plus a
+  `Value` write for named literals (bare `%` stays unnamed), single-literal steps advance the
+  subject to the created cell while multi-literal steps leave it (rank siblings), `[{+d.f}]` filters
+  bind the six-input `Linked` form, and a path with no traversal materializes its ref-boxes as a
+  rank under a fresh head — `$v` with no steps `Value`-reads through the binding box first.
+  `New`/`Value` trip the body-impurity flag so mutating paths spec `pure=0`, matching the checker's
+  refusal of mutating paths in pure positions. Literal-cell anchors still refuse (source-arena ids).
+  A twelfth slice added member/module call lowering: `recv.method(args)` dispatches the std:map
+  method table (`get`/`set`/`has`/`keys`/`len` → `#MAP_*` host calls with the receiver prepended,
+  gated on a `Map`-typed receiver — `Map{…}` literals now type as `Map` so `let m := Map{…}`
+  receivers resolve), `#MAP_SET` appends the P39 marks bitmask computed from a type-head
+  approximation of `payloadMayBeCellRef` (definite scalars don't mark; cell-ish/Opt/untyped mark
+  conservatively), and bare unqualified exports (`len(m)`, `has(m,k)`, the zigzag/hypertime names)
+  lower through a mirrored `bareStdlibCall` table after callTargets so user defs keep precedence.
+  Non-Map receivers and unknown methods stay named refusals. A thirteenth slice completed qualified
+  calls: `std:<module>.<export>(args)` — the base Identifier's text carries ':' so no import record
+  is needed — dispatches a mirrored `moduleCall` table (std:map/std:zigzag/std:hypertime, ~40
   entries) to the same `#` host ops with args in order and no receiver prepend. `as`-aliases
-  (`zz.step`) still refuse: they need the manifest to carry import records. The slice also fixed
-  a marks-operand bug — `#MAP_SET`'s P39 bitmask now computes from the call's last two arguments
-  (key/value) via `appendMapSetMarks`, covering method, qualified, and bare set forms uniformly;
-  the method form previously read past `e.args` and the bare form skipped marks entirely.
-  A fourteenth slice landed import-alias resolution end-to-end: parser.vagent's `import_scan`
-  now space-joins token texts for `import` decls (the bare concat welded `as zz` into the path —
-  "std:zigzagaszz"), `uses` keeps its comma-join; the manifest gained a typed `syms` vector +
-  `ManifestKind::Sym` since resolve.vagent's `sym\t<name>\t<kw>\t<depth>` records — not `decl`/
-  `frag` records — are what actually survive assembly for imports; and `materializeFragment`
-  derives `moduleAliases` from `sym` records with `keyword=="import"` (path self-maps, `as`
-  adds the alias, `(…)` symbol lists stay unconditional like compiler.cpp's bareStdlibCall).
-  `alias.export(args)` resolves through the map before map-method dispatch, matching
-  moduleCallee's precedence; unknown exports refuse by resolved module name. Remaining
-  coverage: `on`/handler bodies, `emit`/side-effect statements, member `def`s with
-  cross-decl name collisions (callTargets is a flat namespace), `reify` and other
-  cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named
-  refusals.
+  (`zz.step`) still refuse: they need the manifest to carry import records. The slice also fixed a
+  marks-operand bug — `#MAP_SET`'s P39 bitmask now computes from the call's last two arguments
+  (key/value) via `appendMapSetMarks`, covering method, qualified, and bare set forms uniformly; the
+  method form previously read past `e.args` and the bare form skipped marks entirely. A fourteenth
+  slice landed import-alias resolution end-to-end: parser.vagent's `import_scan` now space-joins
+  token texts for `import` decls (the bare concat welded `as zz` into the path — "std:zigzagaszz"),
+  `uses` keeps its comma-join; the manifest gained a typed `syms` vector + `ManifestKind::Sym` since
+  resolve.vagent's `sym\t<name>\t<kw>\t<depth>` records — not `decl`/ `frag` records — are what
+  actually survive assembly for imports; and `materializeFragment` derives `moduleAliases` from
+  `sym` records with `keyword=="import"` (path self-maps, `as` adds the alias, `(…)` symbol lists
+  stay unconditional like compiler.cpp's bareStdlibCall). `alias.export(args)` resolves through the
+  map before map-method dispatch, matching moduleCallee's precedence; unknown exports refuse by
+  resolved module name. Remaining coverage: `on`/handler bodies, `emit`/side-effect statements,
+  member `def`s with cross-decl name collisions (callTargets is a flat namespace), `reify` and other
+  cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named refusals. A
+  fifteenth slice added the `Tuple` production: `parsePrimary`'s paren arm now distinguishes
+  `(a, b, …)`/`(a,)` from the grouping form, producing `ManifestExprKind::Tuple` with element args
+  (bare `()` still fails like any empty primary — `ExprKind::Unit`'s unit-cell lowering needs the
+  compiler's unwritten temp discipline and stays refused). `emitExprNode` routes Tuple through
+  `emitList`'s rank-materialization — the same `emitSequence` arm compiler.cpp shares — and
+  `inferType` names the `"Tuple"` head, which `emitIndex` already accepts for
+  `#RANK_AT`/`#RANK_SLICE`. Tuple elements inside record literals still refuse through
+  `manifestToExpr`'s ground-term-only contract.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

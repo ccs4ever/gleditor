@@ -337,6 +337,36 @@ struct Parser {
       ++pos;
       auto inner = parseExpr(1);
       if (failed) return other();
+      // `(a, b, …)` / `(a,)` — the Tuple production. A lone `)` after
+      // the first element stays the grouping form; `()` has no
+      // operand and fails like any empty primary.
+      if (const auto *c = peek(); c && c->kind == "Comma") {
+        ManifestExpr e;
+        e.kind = ManifestExprKind::Tuple;
+        e.args.push_back(std::move(inner));
+        while (!atEnd()) {
+          const auto *sep = peek();
+          if (sep && sep->kind == "Comma") {
+            ++pos;
+            if (const auto *tail = peek(); tail && tail->kind == "CloseParen") {
+              ++pos;
+              return e;
+            }
+            auto el = parseExpr(1);
+            if (failed) return other();
+            e.args.push_back(std::move(el));
+            continue;
+          }
+          if (sep && sep->kind == "CloseParen") {
+            ++pos;
+            return e;
+          }
+          failed = true;
+          return other();
+        }
+        failed = true;
+        return other();
+      }
       const auto *c = peek();
       if (c && c->kind == "CloseParen") {
         ++pos;

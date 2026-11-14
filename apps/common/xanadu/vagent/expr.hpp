@@ -38,6 +38,9 @@ enum class ManifestExprKind {
   Call,
   Index,
   List,
+  /// `(a, b, …)` — the Tuple production; lowers through the same
+  /// rank-materialization as List (compiler.cpp's emitSequence arm).
+  Tuple,
   Record,
   /// A `cells"…"` literal in operand position — `text` is the raw path
   /// source `parseCellsPath` reads. Kept distinct from Literal: the

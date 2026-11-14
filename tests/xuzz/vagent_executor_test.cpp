@@ -10742,6 +10742,51 @@ TEST(VagentExecutorTest, StagedMaterializeNoneLiteral) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StagedMaterializeTupleExprs) {
+  // `(a, b)` / `(a,)` — the Tuple production rank-materializes like a
+  // list literal (compiler.cpp's shared emitSequence arm); `t[0]`
+  // dispatches the rank ops on the Tuple type head.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Tuple\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tComma\t,\n"
+                            "tok\tString\t\"a\"\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t1\t( x : Int ) : Int\t1\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tIdentifier\tx\n"
+                            "tok\tComma\t,\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t0\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t2\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StagedMaterializeRefusesBadLiterals) {
   // Out-of-range integers and non-Integer literal kinds refuse by
   // name rather than silently degrading to a wrong-typed cell.

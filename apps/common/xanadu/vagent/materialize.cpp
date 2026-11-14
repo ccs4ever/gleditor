@@ -885,6 +885,8 @@ std::string inferType(const ManifestExpr &e) {
     return "";
   case ManifestExprKind::List:
     return "List";
+  case ManifestExprKind::Tuple:
+    return "Tuple";
   case ManifestExprKind::Record:
     // `Name{…}` construction types as the name — `Map{"a":1}` is a Map.
     return e.text.empty() ? "Record" : e.text;
@@ -1267,6 +1269,9 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   case ManifestExprKind::Index:
     return emitIndex(s, p, e, err);
   case ManifestExprKind::List:
+  case ManifestExprKind::Tuple:
+    // Tuple lowers through the same emitSequence rank-materialization
+    // as List — compiler.cpp shares the arm.
     return emitList(s, p, e, err);
   case ManifestExprKind::CellsPath:
     return emitCellsPath(s, e, err);
