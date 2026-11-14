@@ -194,6 +194,30 @@ agent FragmentAssembler {
     if flag == "1" then csv_tail(stack) else stack
   }
 
+  // `stmt\t<kw>\t<tag>\t<depth>\t<name>` gains a trailing parent field —
+  // the same stack top frag_decl used — so statement records link to
+  // the fragment body they belong to: `stmt\t<kw>\t<tag>\t<depth>\t
+  // <name>\t<parent>`. Field slicing stays inline lets; two member
+  // calls (csv_nth, frag_stream) like frag_decl.
+  def frag_stmt(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                line: Str, bd: Int, bflags: Str, stack: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kw := r1 ? (tab(upto("\t")) | "")
+    let r2 := str_slice(r1, str_len(kw) + 1, str_len(r1))
+    let tag := r2 ? (tab(upto("\t")) | "")
+    let r3 := str_slice(r2, str_len(tag) + 1, str_len(r2))
+    let dep := r3 ? (tab(upto("\t")) | "")
+    // name is the record's last field — no trailing tab for upto to
+    // find — so it is the remainder itself, not a tab-bounded scan.
+    let name := str_slice(r3, str_len(dep) + 1, str_len(r3))
+    let parent := if stack == "" then "-" else csv_nth(stack, 0)
+    frag_stream(src, pos, len,
+                acc ++ "stmt\t" ++ kw ++ "\t" ++ tag ++ "\t" ++ dep ++
+                    "\t" ++ name ++ "\t" ++ parent ++ "\n",
+                ord, bd, bflags, -1, stack)
+  }
+
   // `tok` records: brace kinds move bd/bflags/pending/stack — an
   // OpenBrace consumes the pending decl marker (>=0 = the decl's frag
   // ordinal) and pushes it top-first; a CloseBrace pops only when
@@ -257,12 +281,16 @@ agent FragmentAssembler {
       if f1 == "decl" then {
         frag_decl(src, next, len, acc, ord, line, bd, bflags, stack)
       } else {
-        if f1 == "tok" then {
-          frag_tok(src, next, len, acc, ord, line, bd, bflags,
-                   pending, stack)
+        if f1 == "stmt" then {
+          frag_stmt(src, next, len, acc, ord, line, bd, bflags, stack)
         } else {
-          frag_stream(src, next, len, acc ++ line ++ "\n", ord, bd,
-                      bflags, -1, stack)
+          if f1 == "tok" then {
+            frag_tok(src, next, len, acc, ord, line, bd, bflags,
+                     pending, stack)
+          } else {
+            frag_stream(src, next, len, acc ++ line ++ "\n", ord, bd,
+                        bflags, -1, stack)
+          }
         }
       }
     }

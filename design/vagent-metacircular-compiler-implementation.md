@@ -1795,7 +1795,10 @@ lowering (member records, `+d.*` dims, clause minting) remains the honest residu
 `frag\t<ordinal>\t<canonical>\t<name>\t<parent>` record, appending `image\t<frag-count>` at
 end-of-stream — `agent A { + cells"d.step" }` finishes the walk as
 `frag\t0\tdecl.agent\tA\t- … image\t1`, and `agent A { var x: Int }` links the field to its agent:
-`frag\t1\tdecl.field\tx\t0`. `stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through.
+`frag\t1\tdecl.field\tx\t0`. `stmt` records get the same treatment — `frag_stmt` appends the
+stack-top ordinal as a sixth field (`stmt\t<kw>\t<tag>\t<depth>\t<name>\t<parent>`), so a statement
+inside `agent A`'s body reads `stmt\tlet\tlet\t1\tx\t0` and statement→fragment membership is
+explicit in the manifest. `stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through.
 
 Parentage is reconstructed from **brace tracking, not the depth field**. `frag_decl` emits the frag
 record with parent = the top of a comma-separated stack of open decl ordinals (`"-"` when empty) and
