@@ -3013,6 +3013,118 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
+  // The emit_expr recursion proven inline in StdMetaEmitExprRecursiveBinary,
+  // now a real stdlib module: stdlib/expr_emitter.vagent's ExprEmitter agent
+  // is loaded from disk, fed a parseSourceToR1 AST for "(x+10)*(y-2)" with
+  // resolver-style ident bindings, and its EmitExpr event must yield the
+  // same 90 the inline probe produced.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  auto r1Root = parseSourceToR1(h.ctx.arena, h.ctx.core, "(x+10)*(y-2)");
+  ASSERT_TRUE(r1Root.has_value()) << r1Root.error();
+  {
+    const auto &dims                        = h.ctx.core.dims();
+    std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+      if (node == noCell || !h.ctx.arena.contains(node)) return;
+      if (h.ctx.arena.textOf(node) == "ident") {
+        const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+        const auto name =
+            nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+        const std::int64_t v = name == "x" ? 5 : (name == "y" ? 8 : 0);
+        zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                               h.ctx.arena.makeScalarCell(v)));
+      }
+      CellRef child = noCell;
+      if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward))
+        child = *c;
+      while (child != noCell && h.ctx.arena.contains(child)) {
+        bindIdents(child);
+        child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+      }
+    };
+    bindIdents(*r1Root);
+  }
+
+  // The module declares no Warmup event, so the first EmitExpr exec is the
+  // Initialize turn: it lands the `in_node := agent_cell()` initializer
+  // (agent_cell matches no node kind, so emit_expr is a no-op) before we
+  // overwrite in_node — the second exec then reads the seeded root.
+  auto first = exec(h.execution("EmitExpr"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto irec =
+      varsRecord(h.ctx.arena, h.ctx.core, image->agentCell, "in_node", false);
+  ASSERT_TRUE(irec.has_value());
+  const auto iholder =
+      h.ctx.arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(iholder.has_value());
+  ASSERT_TRUE(h.ctx.core
+                  .writeValue(*iholder, 0, std::nullopt,
+                              CellValue{static_cast<std::int64_t>(*r1Root)})
+                  .has_value());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+  if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
+    zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
+                                           h.ctx.arena.makeCell("cell")));
+  auto outcome = exec(h.execution("EmitExpr"), h.ctx);
+  ASSERT_TRUE(outcome) << "exec error=" << static_cast<int>(outcome.error());
+  auto &arena = h.ctx.arena;
+
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    EXPECT_TRUE(rec) << name;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    EXPECT_TRUE(val);
+    const auto r = h.ctx.core.render(*val);
+    EXPECT_TRUE(r.has_value());
+    return *r;
+  };
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+
+  const auto dbgV    = readVar("dbg");
+  const auto *dbgStr = std::get_if<std::string>(&dbgV);
+  ASSERT_NE(dbgStr, nullptr);
+  EXPECT_EQ(*dbgStr, "binary;binary;ident;lit.int;binary;ident;lit.int;");
+  const auto opV    = readVar("optrace");
+  const auto *opStr = std::get_if<std::string>(&opV);
+  ASSERT_NE(opStr, nullptr);
+  EXPECT_EQ(*opStr, "Add;Sub;Mul;");
+
+  const CellRef head = readOptCellVar("xhead");
+  ASSERT_NE(head, noCell);
+  ASSERT_NE(head, h.ctx.core.noneCell());
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto out = meta.runFragment(head, {});
+  EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None) << out.detail;
+  ASSERT_TRUE(out.result.has_value());
+  const auto *i = std::get_if<std::int64_t>(&*out.result);
+  ASSERT_NE(i, nullptr) << "expected int result";
+  EXPECT_EQ(*i, 90);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;

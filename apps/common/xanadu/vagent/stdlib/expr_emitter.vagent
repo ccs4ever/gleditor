@@ -1,0 +1,273 @@
+module std:compiler:expr_emitter
+
+import std:meta
+import std:zigzag as zz
+
+// The R1-AST expression emitter: walks an expression cell DAG — the
+// d.name/d.grab/d.step layout parseSourceToR1/parseProgramToR1 produce —
+// and lowers each node into Vortex fragment ops, returning the fragment
+// head on xhead. This is the .vagent counterpart of the C++
+// runInlangEmitter's expression arm, consuming cell DAGs directly rather
+// than the text serialization std:compiler:emitter reads, so it is the
+// emit stage for the cell-DAG frontend, not the token pipeline.
+//
+// State discipline (each lesson cost a probe): shared agent vars cannot
+// carry per-frame state across recursion — an inner emit_expr frame
+// overwrites lres/rres/opcname before the parent reads them — so results
+// and pending child nodes ride cell stacks instead: xstack links result
+// cells through d.step, xnostack links pending AST nodes through d.spin
+// (d.step is already the AST sibling link, and d.nstep is unfiled so
+// set_link/link_or on it silently no-op). A binary node pushes its
+// op-name cell first, then recurses left then right; post-order pops
+// leave the op-name cell on top for emit_op. Post-recursion members must
+// be guarded only by spine-locals (nk2): `if cond then {…}` lowers each
+// statement as its own re-guarded member, so a guard over a shared agent
+// var the operand's recursion clobbers re-fails and skips emit_op —
+// match (not if) fixes opcname before recursion for that reason.
+//
+// ident nodes arrive unresolved — d.name holds only the variable name —
+// and emit-time name lookup is not expressible (Str-typed clause guards
+// can't compare for equality the way the C++ env map does), so a resolve
+// pass must annotate each ident's d.grab with its bound value cell; the
+// ident arm then pushes that cell as the operand.
+//
+// depth is a cumulative emit_expr-call bound (never decremented), so the
+// `depth < 20` guards cap total nodes visited, not recursion depth — a
+// safety bound for now, not a precise limit. dbg/optrace are traversal
+// and opcode-order diagnostics kept for audit.
+
+event EmitExpr {}
+
+agent ExprEmitter {
+  var in_node: Cell := agent_cell()
+  var xo: Cell := agent_cell()
+  var lres: Cell := agent_cell()
+  var rres: Cell := agent_cell()
+  var xstack: Cell := agent_cell()
+  var xnostack: Cell := agent_cell()
+  var lnode_s: Cell := agent_cell()
+  var rnode_s: Cell := agent_cell()
+  var xhead: Opt<Cell> := none
+  var nk: Str := ""
+  var opname: Str := ""
+  var opcname: Str := ""
+  var payload: Str := ""
+  var ival: Int := 0
+  var depth: Int := 0
+  var dbg: Str := ""
+  var optrace: Str := ""
+
+  def emit_expr() {
+    nk := zz.text_of(in_node)
+    let nk2 := nk
+    depth := depth + 1
+    dbg := dbg ++ nk ++ ";"
+    if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" then {
+      emit_lit()
+    }
+    if nk2 == "binary" & depth < 20 then {
+      let oopt := link_of(in_node, "d.name")
+      opname := value_of(oopt!)
+      opcname := match opname with {
+        "+" => "Add"
+        "++" => "Add"
+        "-" => "Sub"
+        "*" => "Mul"
+        "/" => "Div"
+        "%" => "Mod"
+        "==" => "Eq"
+        "!=" => "Neq"
+        "<" => "Lt"
+        "<=" => "Lte"
+        ">" => "Gt"
+        ">=" => "Gte"
+        _ => "Add"
+      }
+      xo := make_cell(opcname)
+      push_result()
+      let lopt := link_of(in_node, "d.grab")
+      lnode_s := lopt!
+      let ropt := link_of(lnode_s, "d.step")
+      rnode_s := ropt!
+      set_link(rnode_s, "d.spin", xnostack)
+      xnostack := rnode_s
+      set_link(lnode_s, "d.spin", xnostack)
+      xnostack := lnode_s
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      rres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      lres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      opcname := value_of(xstack)
+      xstack := link_or(xstack, "d.step", agent_cell())
+      emit_op()
+    }
+    if nk2 == "unary" & depth < 20 then {
+      let oopt := link_of(in_node, "d.name")
+      opname := value_of(oopt!)
+      opcname := match opname with {
+        "-" => "Sub"
+        _ => "Sub"
+      }
+      xo := make_cell(opcname)
+      push_result()
+      xo := make_cell(0)
+      push_result()
+      let copt := link_of(in_node, "d.grab")
+      in_node := copt!
+      emit_expr()
+      rres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      lres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      opcname := value_of(xstack)
+      xstack := link_or(xstack, "d.step", agent_cell())
+      emit_op()
+    }
+    if nk2 == "ident" & depth < 20 then {
+      let bopt := link_of(in_node, "d.grab")
+      xo := bopt!
+      push_result()
+    }
+  }
+
+  def emit_lit() {
+    let lnk := zz.text_of(in_node)
+    let popt := link_of(in_node, "d.name")
+    let pcell := popt!
+    payload := value_of(pcell)
+    if lnk == "lit.int" then {
+      ival := str_to_int(payload) ?? 0
+      xo := make_cell(ival)
+    }
+    if lnk == "lit.str" then {
+      xo := make_cell(payload)
+    }
+    if lnk == "lit.bool" then {
+      ival := match payload with {
+        "true" => 1
+        _ => 0
+      }
+      xo := make_cell(ival == 1)
+    }
+    push_result()
+  }
+
+  def push_result() {
+    set_link(xo, "d.step", xstack)
+    xstack := xo
+  }
+
+  def emit_op() {
+    optrace := optrace ++ opcname ++ ";"
+    let bdst := make_cell(0)
+    let baopt := mint_op(opcname)
+    let baop := baopt ?? agent_cell()
+    op_bind_in(baop, lres)
+    op_bind_in(baop, rres)
+    op_bind_out(baop, bdst)
+    let bprod := make_cell(false)
+    let bzero := make_cell(0)
+    let bmone := make_cell(-1)
+    let btv := make_cell(true)
+    let btsucc := make_cell(0)
+    let bvopt := mint_op("Value")
+    let bvop := bvopt ?? agent_cell()
+    let bropt := mint_op("Return")
+    let brop := bropt ?? agent_cell()
+    op_bind_in(bvop, bprod)
+    op_bind_in(bvop, bzero)
+    op_bind_in(bvop, bmone)
+    op_bind_in(bvop, btv)
+    op_bind_out(bvop, btsucc)
+    set_link(baop, "d.spin", bvop)
+    set_link(bvop, "d.spin", brop)
+    let bspec := make_cell("frag")
+    let beb := make_cell(baop)
+    let brb := make_cell(bdst)
+    let bpb := make_cell(bprod)
+    let rt := match opcname with {
+      "Eq" => "Bool"
+      "Neq" => "Bool"
+      "Lt" => "Bool"
+      "Lte" => "Bool"
+      "Gt" => "Bool"
+      "Gte" => "Bool"
+      _ => "Int"
+    }
+    let btb := make_cell(rt)
+    let bub := make_cell(1)
+    let bcb := make_cell(1)
+    set_var(bspec, "entry", beb)
+    set_var(bspec, "result_slot", brb)
+    set_var(bspec, "produced_slot", bpb)
+    set_var(bspec, "result_type", btb)
+    set_var(bspec, "pure", bub)
+    set_var(bspec, "closed", bcb)
+    let br0 := make_cell(lres)
+    set_link(bspec, "d.refs", br0)
+    let br1 := make_cell(rres)
+    set_link(br0, "d.step", br1)
+    let br2 := make_cell(bdst)
+    set_link(br1, "d.step", br2)
+    let br3 := make_cell(baop)
+    set_link(br2, "d.step", br3)
+    let br4 := make_cell(lres)
+    set_link(br3, "d.step", br4)
+    let br5 := make_cell(rres)
+    set_link(br4, "d.step", br5)
+    let br6 := make_cell(bdst)
+    set_link(br5, "d.step", br6)
+    let br7 := make_cell(bprod)
+    set_link(br6, "d.step", br7)
+    let br8 := make_cell(bzero)
+    set_link(br7, "d.step", br8)
+    let br9 := make_cell(bmone)
+    set_link(br8, "d.step", br9)
+    let br10 := make_cell(btv)
+    set_link(br9, "d.step", br10)
+    let br11 := make_cell(btsucc)
+    set_link(br10, "d.step", br11)
+    let br12 := make_cell(bvop)
+    set_link(br11, "d.step", br12)
+    let br13 := make_cell(bprod)
+    set_link(br12, "d.step", br13)
+    let br14 := make_cell(bzero)
+    set_link(br13, "d.step", br14)
+    let br15 := make_cell(bmone)
+    set_link(br14, "d.step", br15)
+    let br16 := make_cell(btv)
+    set_link(br15, "d.step", br16)
+    let br17 := make_cell(btsucc)
+    set_link(br16, "d.step", br17)
+    let br18 := make_cell(brop)
+    set_link(br17, "d.step", br18)
+    let bhopt := build_fragment(bspec)
+    let bh := bhopt!
+    let valid_ok := validate(bh)
+    let codeopt := register(bh)
+    xhead := bhopt
+    let cres := run(codeopt!)
+    xo := make_cell(cres)
+    push_result()
+  }
+
+  // EmitExpr is the re-entrant entry: the caller seeds in_node with the
+  // R1 expression root, and each invocation resets the traversal
+  // diagnostics and both cell stacks so a prior run's leftovers can't
+  // leak into this one's preorder/opcode trace or operand pops.
+  on EmitExpr {
+    depth := 0
+    dbg := ""
+    optrace := ""
+    xstack := agent_cell()
+    xnostack := agent_cell()
+    xhead := none
+    emit_expr()
+  }
+}
