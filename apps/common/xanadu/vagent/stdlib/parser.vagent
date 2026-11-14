@@ -74,23 +74,39 @@ agent AstParser {
   // Keyword & Token Recognition
   // -------------------------------------------------------------------------
 
-  // `believe` is the real belief-declaration keyword (parser.cpp:889,
-  // DeclKind::Belief) — the old "belief" spelling was invented. Deeper
-  // reconciliation against the declaration() keyword set is P4's
-  // Appendix A pass.
+  // The decl keyword set mirrors Parser::declaration's acceptWord arms
+  // (parser.cpp:836-959): member decls (on/def/effect/answer/uses/var/
+  // install/believe), member-context behavior, and the top-level kinds
+  // (goal/plan/event/record/predicate/question/capacity/agent/skill/
+  // behavior) plus module/import program structure. `believe` is the
+  // real belief-declaration keyword (parser.cpp:889, DeclKind::Belief)
+  // — the old "belief" spelling was invented. `install` is dual-use —
+  // member decl in agent context, action verb in expression position —
+  // and resolves decl-first like `behavior` does; the flat stream can't
+  // see context, so statement-position `install` records as a decl (a
+  // known approximation). `native` is a prefix modifier, not a head,
+  // and stays out.
   def is_decl_keyword(kw: Str): Bool {
     match kw with {
       "agent" => true
       "event" => true
+      "record" => true
       "goal" => true
       "plan" => true
       "believe" => true
       "def" => true
+      "effect" => true
+      "answer" => true
       "on" => true
       "module" => true
       "import" => true
+      "uses" => true
+      "install" => true
       "behavior" => true
       "skill" => true
+      "capacity" => true
+      "predicate" => true
+      "question" => true
       "var" => true
       _ => false
     }
@@ -98,8 +114,14 @@ agent AstParser {
 
   // `var` declares an agent field (parser.cpp:868-871 -> DeclKind::Field
   // -> "decl.field"), so it belongs to the declaration classifier, not
-  // the statement one. These keyword sets remain documented subsets of
-  // the 69-word oracle — full context partitioning is Appendix A's.
+  // the statement one. The action-verb set mirrors Parser::action's
+  // keyword arms (parser.cpp:1678-1783): every keyword that heads an
+  // operand-level verb expression. `if`/`while`/`for`/`match` are
+  // deliberately absent — they head *expressions*, not statements, and
+  // marking them here would mislabel every mid-expression occurrence.
+  // `install` is absent too: it resolved decl-first above. The sets
+  // remain documented subsets of the 69-word oracle — full context
+  // partitioning is Appendix A's.
   def is_stmt_keyword(kw: Str): Bool {
     match kw with {
       "let" => true
@@ -111,6 +133,18 @@ agent AstParser {
       "await" => true
       "return" => true
       "fail" => true
+      "yield" => true
+      "consume" => true
+      "terminate" => true
+      "forget" => true
+      "revise" => true
+      "achieve" => true
+      "ask" => true
+      "drop" => true
+      "stop" => true
+      "mount" => true
+      "uninstall" => true
+      "unmount" => true
       _ => false
     }
   }
@@ -185,28 +219,48 @@ agent AstParser {
       "await" => "await.term"
       "return" => "return"
       "fail" => "fail"
+      "yield" => "yield"
+      "consume" => "consume"
+      "terminate" => "terminate"
+      "forget" => "forget"
+      "revise" => "revise"
+      "achieve" => "achieve"
+      "ask" => "ask"
+      "drop" => "drop"
+      "stop" => "stop"
+      "mount" => "mount"
+      "uninstall" => "uninstall"
+      "unmount" => "unmount"
       _ => ""
     }
   }
 
   // decl.* tags are canonical kR1AstKinds; "" means unrecognized. The
-  // classifier covers only the decl keywords is_decl_keyword admits —
-  // the other canonical decl.* kinds (decl.field via `var`, decl.record,
-  // decl.predicate, …) arrive through productions this keyword-level
-  // helper can't see.
+  // classifier covers every keyword is_decl_keyword admits; `effect`
+  // shares decl.fn with `def` (the effect flag is a method modifier the
+  // flat stream doesn't carry), and `module`/`import` stay program
+  // structure rather than decl.* kinds.
   def classify_decl_kind(kw: Str): Str {
     match kw with {
       "agent" => "decl.agent"
       "event" => "decl.event"
+      "record" => "decl.record"
       "goal" => "decl.goal"
       "plan" => "decl.plan"
       "believe" => "decl.belief"
       "def" => "decl.fn"
+      "effect" => "decl.fn"
+      "answer" => "decl.answer"
       "on" => "decl.handler"
       "module" => "program"
       "import" => "import"
+      "uses" => "decl.uses"
+      "install" => "decl.install"
       "behavior" => "decl.behavior"
       "skill" => "decl.skill"
+      "capacity" => "decl.capacity"
+      "predicate" => "decl.predicate"
+      "question" => "decl.question"
       "var" => "decl.field"
       _ => ""
     }
@@ -283,12 +337,14 @@ agent AstParser {
     }
   }
 
-  // `import` names are paths, not single identifiers — `import
-  // std:meta` lexes as three tokens whose texts join into "std:meta".
-  // import_scan consumes lines until the Newline record (reprocessed,
-  // not eaten, so the EOL marker still surfaces) or EOF, threading the
-  // joined name; ~2 member calls per consumed line, and only import
-  // decls pay it.
+  // `import`/`uses` names are paths and lists, not single identifiers —
+  // `import std:meta` lexes as three tokens whose texts join into
+  // "std:meta", `uses Foo, Bar` into "Foo,Bar". import_scan consumes
+  // lines until a Newline, an OpenBrace/CloseBrace (the enclosing
+  // body's edge — `uses Foo }` on one line must not swallow the brace
+  // into the name), or EOF; the terminator is reprocessed, not eaten,
+  // so the EOL marker and brace toks still surface. ~2 member calls per
+  // consumed line, and only import/uses decls pay it.
   def import_scan(src: Str, pos: Int, len: Int, acc: Str, kw: Str,
                   depth: Int, nameacc: Str): Str {
     let nm := if str_len(nameacc) > 0 then nameacc else "?"
@@ -302,7 +358,13 @@ agent AstParser {
       let line := rest ? (tab(upto("\n")) | "")
       let kind := line ? (tab(upto("\t")) | "")
       let next := line_next(pos, str_len(line), len)
-      if kind == "Newline" then {
+      let term := match kind with {
+        "Newline" => true
+        "OpenBrace" => true
+        "CloseBrace" => true
+        _ => false
+      }
+      if term then {
         parse_stream(src, pos, len,
                      acc ++ "decl\t" ++ kw ++ "\t" ++ nm ++ "\t" ++
                          int_to_str(depth) ++ "\n",
@@ -320,9 +382,10 @@ agent AstParser {
   // the flat stream captures every decl at any depth, with brace tok
   // lines preserving the nesting signal for later stages. The name is
   // taken verbatim — a non-Identifier here still emits a decl record
-  // rather than faulting the stream. `import` is the exception: its
-  // name is a path spanning several tokens, so it routes to
-  // import_scan. The fourth field is the brace depth at the decl
+  // rather than faulting the stream. `import` and `uses` are the
+  // exceptions: their names are paths/lists spanning several tokens,
+  // so they route to import_scan's join-through-EOL. The fourth field
+  // is the brace depth at the decl
   // keyword — the assembler reconstructs parentage from it, so decl
   // records carry their nesting explicitly instead of making every
   // consumer re-derive it from tok lines.
@@ -337,15 +400,21 @@ agent AstParser {
       if kw == "import" then {
         import_scan(src, pos, len, acc, kw, depth, "")
       } else {
-        let nrest := str_slice(src, pos, len)
-        let nline := nrest ? (tab(upto("\n")) | "")
-        let nkind := nline ? (tab(upto("\t")) | "")
-        let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
-        let nnext := line_next(pos, str_len(nline), len)
-        sig_scan(src, nnext, len,
-                 acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++
-                     int_to_str(depth) ++ "\n",
-                 kw, ntext, depth, "")
+        if kw == "uses" then {
+          // `uses A, B` names a list, not one identifier — same
+          // join-through-EOL shape as an import path.
+          import_scan(src, pos, len, acc, kw, depth, "")
+        } else {
+          let nrest := str_slice(src, pos, len)
+          let nline := nrest ? (tab(upto("\n")) | "")
+          let nkind := nline ? (tab(upto("\t")) | "")
+          let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
+          let nnext := line_next(pos, str_len(nline), len)
+          sig_scan(src, nnext, len,
+                   acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++
+                       int_to_str(depth) ++ "\n",
+                   kw, ntext, depth, "")
+        }
       }
     }
   }
@@ -355,9 +424,13 @@ agent AstParser {
   // signature material, not body tokens. sig_scan consumes token
   // lines joining their texts until an OpenBrace (the body starts),
   // a CloseBrace (the enclosing body ends — `var x: Int }`), a
-  // Newline, or EOF; the terminator is reprocessed untouched. Consumed
-  // lines never reach parse_stream, so the scan is ~budget-neutral —
-  // it replaces their ~3 calls/line rather than adding to them.
+  // Newline, a decl/stmt *head* keyword (`predicate p(x:Int) stop y`
+  // must not swallow `stop y` — clause keywords like `where`/`in` are
+  // not heads and stay signature text), or EOF; the terminator is
+  // reprocessed untouched. Consumed lines never reach parse_stream,
+  // so the scan is ~budget-neutral — it replaces their ~3 calls/line
+  // rather than adding to them. Only Keyword-kind lines pay the two
+  // classifier calls the head test needs.
   def sig_finish(src: Str, pos: Int, len: Int, acc: Str, kw: Str,
                  name: Str, depth: Int, sigacc: Str): Str {
     if str_len(sigacc) == 0 then {
@@ -385,13 +458,31 @@ agent AstParser {
         "Newline" => true
         _ => false
       }
+      // A Keyword line that heads a decl or stmt ends the signature —
+      // same classification head_mark applies, so the reprocessed line
+      // still becomes its decl/stmt record. Clause keywords (`where`,
+      // `in`, `by`, …) are in neither set and remain signature text.
+      // Int flag, not Bool: an if-expression's else branch won't take
+      // a bare `> 0` comparison (it binds outside the branch and the
+      // arms mistype), so the test is `head != 0` like ismark.
+      let head := if kind == "Keyword" then {
+        let t := str_slice(line, str_len(kind) + 1, str_len(line))
+        if is_decl_keyword(t) then 1
+        else if str_len(classify_statement_kind(t)) > 0 then 1 else 0
+      } else {
+        0
+      }
       if term then {
         sig_finish(src, pos, len, acc, kw, name, depth, sigacc)
       } else {
-        let text := str_slice(line, str_len(kind) + 1, str_len(line))
-        let sep := if str_len(sigacc) == 0 then "" else " "
-        sig_scan(src, next, len, acc, kw, name, depth,
-                 sigacc ++ sep ++ text)
+        if head != 0 then {
+          sig_finish(src, pos, len, acc, kw, name, depth, sigacc)
+        } else {
+          let text := str_slice(line, str_len(kind) + 1, str_len(line))
+          let sep := if str_len(sigacc) == 0 then "" else " "
+          sig_scan(src, next, len, acc, kw, name, depth,
+                   sigacc ++ sep ++ text)
+        }
       }
     }
   }

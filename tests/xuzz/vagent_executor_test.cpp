@@ -8909,6 +8909,99 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
             "tok\tCloseBrace\t}\nimage\t1\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // An eighth compile exercises the widened keyword sets: `predicate`
+  // is a decl keyword the old table missed (canonical decl.predicate),
+  // its `(x:Int)` parameter list is signature material, `stop` is an
+  // action verb the stmt classifier now knows, and — the subtle part —
+  // sig_scan must terminate the signature *before* the `stop` head or
+  // it would swallow the statement into the sig text. Nine tokens,
+  // single line, inside the lexer budget.
+  const auto term8  = arena.makeCell("CompileRequested");
+  const auto field8 = arena.makeCell("predicate p(x:Int) stop y");
+  zigzag::expectWritten(arena.link(field8, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term8, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field8));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term8});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "eighth-walk pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
+        << "eighth-walk host turn " << i;
+  }
+  // The sig record stops at the `stop` Keyword — head keywords
+  // terminate signatures and reprocess as their own records, so `stop`
+  // still becomes a stmt head and `y` its extent token.
+  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
+            "decl\tpredicate\tp\t0\nsig\tpredicate\tp\t0\t( x : Int )\n"
+            "stmt\tstop\tstop\t0\t-\ntok\tIdentifier\ty\n");
+  EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
+            "sym\tp\tpredicate\t0\nsig\tpredicate\tp\t0\t( x : Int )\n"
+            "stmt\tstop\tstop\t0\t-\ntok\tIdentifier\ty\n");
+  EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
+            "sym\tp\tpredicate\t0\nsig\tpredicate\tp\t0\t( x : Int )\n"
+            "stmt\tstop\tstop\t0\t-\ntok\tIdentifier\ty\n");
+  EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
+            "decl\tdecl.predicate\tp\t0\nsig\tpredicate\tp\t0\t( x : Int )\n"
+            "stmt\tstop\tstop\t0\t-\ntok\tIdentifier\ty\n");
+  // frag 0 is the predicate itself (top-level, no parent); its sig's
+  // owner is frag 0 — pending at sig time. `stop` has no enclosing
+  // fragment ("-") and its body lookahead captures `y`.
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.predicate\tp\t-\n"
+            "sig\tpredicate\tp\t0\t( x : Int )\t0\n"
+            "stmt\tstop\tstop\t0\t-\t-\ty\ntok\tIdentifier\ty\n"
+            "image\t1\n");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // A ninth compile exercises `uses` — a member decl whose name is a
+  // comma list, not one identifier. decl_tail routes it through
+  // import_scan like `import`, joining `Foo,Bar` into the decl name;
+  // the scan's new brace terminator keeps `uses Foo }` from swallowing
+  // the enclosing CloseBrace. decl.uses lowers and numbers frag 1
+  // under agent A.
+  const auto term9  = arena.makeCell("CompileRequested");
+  const auto field9 = arena.makeCell("agent A{uses Foo,Bar}");
+  zigzag::expectWritten(arena.link(field9, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term9, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field9));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term9});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "ninth-walk pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx))
+        << "ninth-walk host turn " << i;
+  }
+  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
+            "decl\tagent\tA\t0\ntok\tOpenBrace\t{\n"
+            "decl\tuses\tFoo,Bar\t1\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\n"
+            "sym\tFoo,Bar\tuses\t1\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
+            "decl\tdecl.agent\tA\t0\ntok\tOpenBrace\t{\n"
+            "decl\tdecl.uses\tFoo,Bar\t1\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
+            "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
+            "frag\t1\tdecl.uses\tFoo,Bar\t0\ntok\tCloseBrace\t}\n"
+            "image\t2\n");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
 TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {

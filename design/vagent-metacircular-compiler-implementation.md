@@ -1652,22 +1652,38 @@ nesting level *before* the decl's own body brace (only braces count; parens/brac
 stray `}` clamps at zero leaving the imbalance report to the checker), then the stream **continues
 into the body** rather than skipping it — `on`/`def`/`var` inside an agent block are decl keywords
 themselves, so the flat product captures every decl at any depth, with brace `tok` lines preserving
-the nesting signal. `import` is the exception to the single-token name: `import std:meta` lexes as
-three tokens, so `import_scan` joins their texts through the `Newline` record into
-`decl\timport\tstd:meta\t0` (the EOL is reprocessed, not eaten — ~2 member calls per consumed line,
-paid only by import decls). A statement keyword (`let`/`emit`/`return`/… — the `is_stmt_keyword`
-set, disjoint from decl keywords) emits `"stmt\t<kw>\t<tag>\t<depth>\t<name|->\n"` marking the
-statement *head*; `stmt_tail` peeks the following token line and, only for `let` + `Identifier`,
-consumes it as the bound name — other keywords record `"-"` and the line is reprocessed untouched,
-so a `let` at end of line still surfaces its `Newline` tok. After the name, `decl_tail` routes
-non-import decls through `sig_scan`: signature token lines (`: Int`, `(x: Int): Int`, `where …`) are
-consumed and joined with spaces into `"sig\t<kw>\t<name>\t<depth>\t<text>\n"`, stopping before
-`OpenBrace`, `CloseBrace`, `Newline`, or EOF — the terminator is *reprocessed* by `parse_stream`,
-not eaten, so body braces and EOL markers stay visible (`sig_finish` emits the record only when the
+the nesting signal. `import` and `uses` are the exceptions to the single-token name: their names are
+paths/lists spanning several tokens (`import std:meta`, `uses Foo, Bar`), so `import_scan` joins
+their texts until a `Newline`, an `OpenBrace`/`CloseBrace` (the enclosing body's edge — `uses Foo }`
+on one line must not swallow the brace into the name), or EOF, reprocessing the terminator —
+`decl\timport\tstd:meta\t0`, `decl\tuses\tFoo,Bar\t1` (~2 member calls per consumed line, paid only
+by those decls). A statement keyword (`let`/`emit`/`return`/`stop`/`yield`/… — the action-verb set
+mirroring `Parser::action`'s keyword arms, disjoint from decl keywords) emits
+`"stmt\t<kw>\t<tag>\t<depth>\t<name|->\n"` marking the statement *head*; `stmt_tail` peeks the
+following token line and, only for `let` + `Identifier`, consumes it as the bound name — other
+keywords record `"-"` and the line is reprocessed untouched, so a `let` at end of line still
+surfaces its `Newline` tok. The keyword sets now mirror the real grammar: `is_decl_keyword` covers
+every `Parser::declaration` arm (`answer`/`uses`/`effect`/
+`record`/`predicate`/`question`/`capacity`/`install` joined the original twelve), and
+`classify_statement_kind` covers the action verbs (`terminate`/`yield`/`consume`/`forget`/`revise`/
+`achieve`/`ask`/`drop`/`stop`/`mount`/`uninstall`/`unmount`). `if`/`while`/`for`/`match` are
+deliberately *not* statement keywords — they head expressions, and marking them would mislabel every
+mid-expression occurrence; `install` is dual-use (member decl vs action verb) and resolves
+decl-first like `behavior`, so statement-position `install` records as a decl — a known flat-stream
+approximation. `decl_canonical` in the lowerer maps the same surface keywords to canonical `decl.*`
+kinds (`effect` shares `decl.fn` — the effect flag is a method modifier the flat stream doesn't
+carry). After the name, `decl_tail` routes non-import/uses decls through `sig_scan`: signature token
+lines (`: Int`, `(x: Int): Int`, `where …`) are consumed and joined with spaces into
+`"sig\t<kw>\t<name>\t<depth>\t<text>\n"`, stopping before `OpenBrace`, `CloseBrace`, `Newline`, a
+decl/stmt *head* keyword (so `predicate p(x:Int) stop y` ends the signature at `stop` and the
+keyword reprocesses as its own record — clause keywords like `where`/`in` are in neither set and
+stay signature text), or EOF — the terminator is *reprocessed* by `parse_stream`, not eaten, so body
+braces, head keywords and EOL markers stay visible (`sig_finish` emits the record only when the
 joined text is non-empty, so `var y` with no signature emits nothing). Consumption is nearly free
-under the turn budget — sig lines skip `parse_stream`'s ~3 calls/line entirely. The statement's
-extent still rides the tok stream, with `tok\tNewline` records as the terminators a later pass can
-segment on. Every other token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"` produces
+under the turn budget — sig lines skip `parse_stream`'s ~3 calls/line entirely, and only
+Keyword-kind lines pay the two classifier calls the head test needs. The statement's extent still
+rides the tok stream, with `tok\tNewline` records as the terminators a later pass can segment on.
+Every other token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"` produces
 `decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\nsig\tvar\tx\t1\t: Int\ntok\tCloseBrace\t}\n`,
 and the multi-line `"agent A\n{\nlet x\nvar y\n}"` adds `tok\tNewline` markers plus
 `stmt\tlet\tlet\t1\tx`. `stmt` records pass through every downstream stage verbatim — resolve,
@@ -1686,9 +1702,13 @@ constraints surfaced:
 - **Bool-valued `let` from an `if` expression mistypes.**
   `let ismark := if f1 == "stmt" then true else f1 == "sig"` failed the frontend with
   `expected Bool, got Str` — the else branch parses as the bare `f1` and the trailing `== "sig"`
-  never joins it. The working pattern is an Int flag (`if … then 1 else if … then 1 else 0`) tested
-  with `!= 0`, matching the `pure_flag`/`closed_flag` convention; bare Bool conditions are gated
-  regardless (`checker.cpp` requires `== true`/`== false` comparisons).
+  never joins it. `sig_scan`'s head test hit the same trap with a comparison:
+  `else str_len(classify_statement_kind(t)) > 0` bound `> 0` outside the branch and reported
+  `expected Bool, got Int`. The working pattern is an Int flag
+  (`if … then 1 else if … then 1 else 0`) tested with `!= 0`, matching the `pure_flag`/`closed_flag`
+  convention; bare Bool conditions are gated regardless (`checker.cpp` requires `== true`/`== false`
+  comparisons). Rule of thumb: an if-expression's else branch takes a primary expression — calls,
+  literals, nested ifs — but not a trailing binary operator.
 - **`==` on `Str` scalars is fine — the earlier failures were call sites, not comparison.** An
   intermediate revision suspected `kind == "Keyword"` compared cell referents rather than text;
   probing showed `==` dereferences correctly (`decl_head` uses it directly). Every earlier fault
