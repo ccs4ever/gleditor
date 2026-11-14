@@ -8466,7 +8466,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // StageRequest, then each pass agent's StageCompleted drives the
   // orchestrator's next request, one turn per hop.
   const auto term  = arena.makeCell("CompileRequested");
-  const auto field = arena.makeCell("agent A { + cells\"d.step\" }");
+  const auto field =
+      arena.makeCell("agent A { let x := 1 + 2 cells\"d.step\" }");
   zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
                                    DimVector::POS, arena.makeCell("text")));
   zigzag::expectWritten(
@@ -8508,52 +8509,66 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     return val ? std::string{h.ctx.arena.textOf(*val)} : std::string{"<none>"};
   };
   // The lex stage produced the real serialized token stream for
-  // `agent A { + cells"d.step" }` — decl keyword, identifier, braces,
-  // a Plus operator, a `cells` identifier and a string literal —
+  // `agent A { let x := 1 + 2 cells"d.step" }` — decl keyword,
+  // identifier, braces, a let statement (Keyword + Identifier +
+  // Assign + Integer), a Plus operator, and a cells-path pair —
   // proof the Opt<Cell> product crossed all eight hops intact.
   EXPECT_EQ(readStr(passAgents[0], "lex_product_text"),
-            "Keyword\tagent\nIdentifier\tA\nOpenBrace\t{\nPlus\t+\n"
+            "Keyword\tagent\nIdentifier\tA\nOpenBrace\t{\nKeyword\tlet\n"
+            "Identifier\tx\nAssign\t:=\nInteger\t1\nPlus\t+\nInteger\t2\n"
             "Identifier\tcells\nString\t\"d.step\"\nCloseBrace\t}\n");
   // The parse stage emitted the decl record plus tok lines for every
-  // other token — the flat product preserves all tokens and the brace
-  // nesting signal for downstream stages.
+  // other token — `let` is a statement keyword, not a decl keyword,
+  // so the whole body stays flat toks preserving brace nesting.
   EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
-            "decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tPlus\t+\n"
-            "tok\tIdentifier\tcells\ntok\tString\t\"d.step\"\n"
-            "tok\tCloseBrace\t}\n");
+            "decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tInteger\t1\n"
+            "tok\tPlus\t+\ntok\tInteger\t2\ntok\tIdentifier\tcells\n"
+            "tok\tString\t\"d.step\"\ntok\tCloseBrace\t}\n");
   // The resolve stage turned the decl record into a name-keyed symbol
   // line and passed the tok lines through untouched.
   EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tPlus\t+\n"
-            "tok\tIdentifier\tcells\ntok\tString\t\"d.step\"\n"
-            "tok\tCloseBrace\t}\n");
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tInteger\t1\n"
+            "tok\tPlus\t+\ntok\tInteger\t2\ntok\tIdentifier\tcells\n"
+            "tok\tString\t\"d.step\"\ntok\tCloseBrace\t}\n");
   // The expand stage collapsed the adjacent cells+String pair into a
   // desugared CellsPath line and passed everything else through.
   EXPECT_EQ(readStr(passAgents[3], "expand_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tPlus\t+\n"
-            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tInteger\t1\n"
+            "tok\tPlus\t+\ntok\tInteger\t2\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\n");
   // The check stage's structural validation found nothing to flag —
   // balanced brackets, no meta-reserved decl names — so the stream
   // passes through byte-identical.
   EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tPlus\t+\n"
-            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tInteger\t1\n"
+            "tok\tPlus\t+\ntok\tInteger\t2\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\n");
   // The emit stage lowered the Plus token to its persisted opcode
   // record — ordinal 0 is #ADD — and passed every other line through.
   EXPECT_EQ(readStr(passAgents[5], "emit_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\nop\t0\t#ADD\t+\n"
-            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tInteger\t1\n"
+            "op\t0\t#ADD\t+\ntok\tInteger\t2\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\n");
   // The lower stage adjudicated the sym record: `agent` canonicalizes
   // to decl.agent, disposition "lower" rewrites it to a decl record;
   // op/CellsPath/tok lines pass through untouched.
   EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
-            "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\nop\t0\t#ADD\t+\n"
-            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
+            "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tInteger\t1\n"
+            "op\t0\t#ADD\t+\ntok\tInteger\t2\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\n");
   // The assemble stage numbered the decl record into a frag manifest
   // and appended the image-count trailer; every other record passes.
   EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
-            "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\nop\t0\t#ADD\t+\n"
-            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\nimage\t1\n");
+            "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tInteger\t1\n"
+            "op\t0\t#ADD\t+\ntok\tInteger\t2\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\nimage\t1\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A second compile walks the same eight stages with a source that

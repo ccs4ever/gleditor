@@ -106,42 +106,27 @@ agent AstExpander {
   // site budget — the decl path splits across defs like parser.vagent.
   // -------------------------------------------------------------------------
 
-  def token_line(src: Str, pos: Int, len: Int): Str {
-    let rest := str_slice(src, pos, len)
-    rest ? (tab(upto("\n")) | "")
-  }
-
+  // Field slicing is inlined as let scan expressions inside each
+  // classifier — the old line_f1/line_f2/line_f3 member-call chain
+  // cost ~7 invocations per field, and a turn affords only ~55 member
+  // calls TOTAL. Per-line cost is now ~3 (line_next, the classifier,
+  // the recursion).
   def line_next(pos: Int, linelen: Int, len: Int): Int {
     let np := pos + linelen + 1
     if np > len then len else np
-  }
-
-  def line_f1(line: Str): Str {
-    line ? (tab(upto("\t")) | "")
-  }
-
-  def line_rest1(line: Str): Str {
-    let f1 := line_f1(line)
-    str_slice(line, str_len(f1) + 1, str_len(line))
-  }
-
-  def line_f2(line: Str): Str {
-    line_rest1(line) ? (tab(upto("\t")) | "")
-  }
-
-  def line_f3(line: Str): Str {
-    let r1 := line_rest1(line)
-    let f2 := line_f2(line)
-    str_slice(r1, str_len(f2) + 1, str_len(r1))
   }
 
   // `tok Identifier cells` — the first half of a cells-path pair.
   // Branch tails must be literals or nested ifs: a bare `f(x) == "s"`
   // comparison in tail position mis-parses (`expected Str, got Bool`).
   def is_cells_ident(line: Str): Bool {
-    if line_f1(line) == "tok" then {
-      if line_f2(line) == "Identifier" then {
-        if line_f3(line) == "cells" then true else false
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    let f3 := str_slice(r1, str_len(f2) + 1, str_len(r1))
+    if f1 == "tok" then {
+      if f2 == "Identifier" then {
+        if f3 == "cells" then true else false
       } else {
         false
       }
@@ -152,8 +137,11 @@ agent AstExpander {
 
   // `tok String "…"` — the second half.
   def is_string_tok(line: Str): Bool {
-    if line_f1(line) == "tok" then {
-      if line_f2(line) == "String" then true else false
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    if f1 == "tok" then {
+      if f2 == "String" then true else false
     } else {
       false
     }
@@ -181,10 +169,14 @@ agent AstExpander {
   }
 
   // Collapse a confirmed cells+String pair into the desugared
-  // CellsPath line and continue after the string token.
+  // CellsPath line and continue after the string token. The string
+  // token's quoted text is field 3 — extracted inline.
   def cells_pair(src: Str, pos: Int, len: Int, acc: Str,
                  nline: Str): Str {
-    let path := strip_quotes(line_f3(nline))
+    let f1 := nline ? (tab(upto("\t")) | "")
+    let r1 := str_slice(nline, str_len(f1) + 1, str_len(nline))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    let path := strip_quotes(str_slice(r1, str_len(f2) + 1, str_len(r1)))
     expand_stream(src, pos, len,
                   acc ++ "tok\tCellsPath\t" ++ desugar_path(path) ++ "\n")
   }
@@ -198,7 +190,8 @@ agent AstExpander {
     if pos >= len then {
       expand_stream(src, pos, len, acc ++ cline ++ "\n")
     } else {
-      let nline := token_line(src, pos, len)
+      let rest := str_slice(src, pos, len)
+      let nline := rest ? (tab(upto("\n")) | "")
       let nnext := line_next(pos, str_len(nline), len)
       if is_string_tok(nline) then {
         cells_pair(src, nnext, len, acc, nline)
@@ -212,7 +205,8 @@ agent AstExpander {
     if pos >= len then {
       acc
     } else {
-      let line := token_line(src, pos, len)
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
       let next := line_next(pos, str_len(line), len)
       if is_cells_ident(line) then {
         expand_cells(src, next, len, acc, line)

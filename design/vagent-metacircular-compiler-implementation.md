@@ -1681,9 +1681,9 @@ lines (the .vagent lexer doesn't merge prefixed strings), and the pair becomes o
 helpers — `agent A { cells"d.step" }` yields
 `sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCellsPath\td.step\ntok\tCloseBrace\t}\n`. Every other record
 passes through verbatim. `expand_stream`/`expand_cells`/`cells_pair` split the recursion the same
-way `parse_stream` does (call-site budget), reusing the `token_line`/`line_next`/`line_f1..f3` shape
-— now duplicated in parser.vagent and expand.vagent, a shared `stream.vagent` serialization module
-is the obvious consolidation once a third consumer appears. Two more frontend constraints surfaced:
+way `parse_stream` does (call-site budget). (The `stream.vagent` consolidation this paragraph once
+proposed was withdrawn by the let-inlining sweep below — shared reader defs would reintroduce the
+member calls the inlining removed.) Two more frontend constraints surfaced:
 
 - **`and`/`or` word operators mis-type in compound conditions.** `(f1 == "tok") and (f2 == "x")`
   fails frontend checking (`'and'/'or' require Bool operands`, `expected Bool, got Str`) even with
@@ -1726,8 +1726,7 @@ stays a `tok` — `-` is #SUB binary but #NEG unary and the flat stream carries 
 to disambiguate; emitting #SUB for both would be silently wrong bytecode. `emit_stream`/`emit_line`/
 `emit_tok`/`emit_op` split the per-line dispatch under the call-site budget like the other passes.
 The test source became `agent A { + cells"d.step" }` — six product lines exercising the op transform
-and the cells collapse in one walk; richer sources hit the ~55-calls-per-turn budget documented
-above until the remaining passes adopt the same let-inlining discipline.
+and the cells collapse in one walk (the let-inlining sweep below later restored the richer source).
 
 **Seventh real stage body — lower (landed, disposition v1):** `DeclLowerer.run_stage` consumes the
 emitted stream and adjudicates every `sym` record through the module's existing disposition matrix.
@@ -1754,6 +1753,19 @@ still await a real spec `Cell`; fragment-graph materialization (the `fragment.cp
 the decl bodies the flat stream doesn't carry yet. With all eight stage bodies real,
 `StagedCompiler`'s in-language pipeline now produces a complete serialized image — the remaining
 work is fidelity (expression-level parsing, real lowering, real fragments), not orchestration.
+
+**Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
+`token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
+field, so those passes cost ~9–15 calls per line against the ~55-per-turn ceiling. Every pass now
+inlines field slicing as `let` scan expressions and keeps member calls only for *semantics*:
+classifiers (`is_meta_reserved`, `is_binary_op_kind`, `bracket_delta` — the checker's fused
+open/close match replaced two classifier calls per tok line), pair collapse, and recursion. Per-line
+cost is ~2–4 calls everywhere, and the integration source grew to
+`agent A { let x := 1 + 2 cells"d.step" }` — twelve tokens exercising `Keyword`/`Assign`/`Integer`
+kinds, the `Plus`→`#ADD` lowering, and the cells collapse through all eight stages in one walk. The
+`stream.vagent` consolidation note from the expand paragraph is withdrawn: shared reader defs would
+reintroduce exactly the member calls the inlining removed — duplication is the price of the budget,
+and it is now uniform across all eight passes.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member

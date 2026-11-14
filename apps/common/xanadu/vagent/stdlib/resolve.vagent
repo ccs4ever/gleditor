@@ -343,53 +343,23 @@ agent ScopeResolver {
   // backtracks past the end).
   // -------------------------------------------------------------------------
 
-  def token_line(src: Str, pos: Int, len: Int): Str {
-    let rest := str_slice(src, pos, len)
-    rest ? (tab(upto("\n")) | "")
-  }
-
+  // Field slicing is inlined as let scan expressions — the old
+  // line_f1/line_f2/line_f3 member-call chain cost ~7 invocations per
+  // field on a 3-field line, and a turn affords only ~55 member calls
+  // TOTAL. Per-line cost here is ~2 (line_next + the recursion).
   def line_next(pos: Int, linelen: Int, len: Int): Int {
     let np := pos + linelen + 1
     if np > len then len else np
-  }
-
-  def line_f1(line: Str): Str {
-    line ? (tab(upto("\t")) | "")
-  }
-
-  // The remainder after the first tab.
-  def line_rest1(line: Str): Str {
-    let f1 := line_f1(line)
-    str_slice(line, str_len(f1) + 1, str_len(line))
-  }
-
-  def line_f2(line: Str): Str {
-    line_rest1(line) ? (tab(upto("\t")) | "")
-  }
-
-  // The remainder after the second tab — "" on a two-field line,
-  // landing on StrSlice's end==start-1 empty case.
-  def line_f3(line: Str): Str {
-    let r1 := line_rest1(line)
-    let f2 := line_f2(line)
-    str_slice(r1, str_len(f2) + 1, str_len(r1))
-  }
-
-  // One fused decl-record test keeps resolve_stream under the
-  // member-call-site budget (~6 per fragment body).
-  def decl_marker(line: Str): Bool {
-    match line_f1(line) with {
-      "decl" => true
-      _ => false
-    }
   }
 
   // A decl record becomes a resolved symbol line "sym\t<name>\t<kw>" —
   // fields swapped so the symbol table keys on the name.
   def resolve_decl(src: Str, pos: Int, len: Int, acc: Str,
                    line: Str): Str {
-    let kw := line_f2(line)
-    let name := line_f3(line)
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kw := r1 ? (tab(upto("\t")) | "")
+    let name := str_slice(r1, str_len(kw) + 1, str_len(r1))
     resolve_stream(src, pos, len,
                    acc ++ "sym\t" ++ name ++ "\t" ++ kw ++ "\n")
   }
@@ -398,9 +368,11 @@ agent ScopeResolver {
     if pos >= len then {
       acc
     } else {
-      let line := token_line(src, pos, len)
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
       let next := line_next(pos, str_len(line), len)
-      if decl_marker(line) then {
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "decl" then {
         resolve_decl(src, next, len, acc, line)
       } else {
         resolve_stream(src, next, len, acc ++ line ++ "\n")

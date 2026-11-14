@@ -332,33 +332,15 @@ agent AstEmitter {
   // the per-line dispatch splits across defs like expand.vagent.
   // -------------------------------------------------------------------------
 
-  def token_line(src: Str, pos: Int, len: Int): Str {
-    let rest := str_slice(src, pos, len)
-    rest ? (tab(upto("\n")) | "")
-  }
-
+  // Field slicing is inlined as let scan expressions — the old
+  // token_line/line_f* member-call chain cost ~10 invocations per op
+  // line (line_f3 nested three reader defs), and a turn affords only
+  // ~55 member calls TOTAL. Per-line cost is now ~4 for plain toks,
+  // ~6 for operator toks (the opcode mapping calls stay — they are
+  // the semantic work, not mechanics).
   def line_next(pos: Int, linelen: Int, len: Int): Int {
     let np := pos + linelen + 1
     if np > len then len else np
-  }
-
-  def line_f1(line: Str): Str {
-    line ? (tab(upto("\t")) | "")
-  }
-
-  def line_rest1(line: Str): Str {
-    let f1 := line_f1(line)
-    str_slice(line, str_len(f1) + 1, str_len(line))
-  }
-
-  def line_f2(line: Str): Str {
-    line_rest1(line) ? (tab(upto("\t")) | "")
-  }
-
-  def line_f3(line: Str): Str {
-    let r1 := line_rest1(line)
-    let f2 := line_f2(line)
-    str_slice(r1, str_len(f2) + 1, str_len(r1))
   }
 
   // The 11 punctuation kinds emit_binary_opcode covers unambiguously.
@@ -390,31 +372,35 @@ agent AstEmitter {
                     text ++ "\n")
   }
 
+  // `tok\t<kind>\t<text>` — kind is field 2, surface text field 3;
+  // both extracted inline.
   def emit_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
-    let kind := line_f2(line)
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kind := r1 ? (tab(upto("\t")) | "")
+    let text := str_slice(r1, str_len(kind) + 1, str_len(r1))
     if is_binary_op_kind(kind) then {
-      emit_op(src, pos, len, acc, line_f3(line))
+      emit_op(src, pos, len, acc, text)
     } else {
       emit_stream(src, pos, len, acc ++ line ++ "\n")
     }
   }
 
-  def emit_line(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
-    let f1 := line_f1(line)
-    if f1 == "tok" then {
-      emit_tok(src, pos, len, acc, line)
-    } else {
-      emit_stream(src, pos, len, acc ++ line ++ "\n")
-    }
-  }
-
+  // The f1 dispatch is inlined here — it was a whole member call per
+  // line.
   def emit_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
     if pos >= len then {
       acc
     } else {
-      let line := token_line(src, pos, len)
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
       let next := line_next(pos, str_len(line), len)
-      emit_line(src, next, len, acc, line)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "tok" then {
+        emit_tok(src, next, len, acc, line)
+      } else {
+        emit_stream(src, next, len, acc ++ line ++ "\n")
+      }
     }
   }
 

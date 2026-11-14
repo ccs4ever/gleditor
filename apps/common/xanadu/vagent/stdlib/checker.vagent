@@ -212,44 +212,29 @@ agent AstChecker {
   // across defs like expand.vagent.
   // -------------------------------------------------------------------------
 
-  def token_line(src: Str, pos: Int, len: Int): Str {
-    let rest := str_slice(src, pos, len)
-    rest ? (tab(upto("\n")) | "")
-  }
-
+  // Field slicing is inlined as let scan expressions and the open/close
+  // classifiers fused into one bracket_delta match — the old
+  // token_line/line_f*/check_line member-call chain cost ~9 invocations
+  // per line, and a turn affords only ~55 member calls TOTAL. Per-line
+  // cost is now ~4 (line_next, the kind classifier, the recursion).
   def line_next(pos: Int, linelen: Int, len: Int): Int {
     let np := pos + linelen + 1
     if np > len then len else np
   }
 
-  def line_f1(line: Str): Str {
-    line ? (tab(upto("\t")) | "")
-  }
-
-  def line_rest1(line: Str): Str {
-    let f1 := line_f1(line)
-    str_slice(line, str_len(f1) + 1, str_len(line))
-  }
-
-  def line_f2(line: Str): Str {
-    line_rest1(line) ? (tab(upto("\t")) | "")
-  }
-
-  def is_open_kind(kind: Str): Bool {
+  // One fused bracket test keeps check_tok under the call-site budget:
+  // +1 open, -1 close, 0 anything else. All three bracket kinds share
+  // one depth counter — a mismatched-type close like `(}` still nets
+  // zero, the documented v1 residual.
+  def bracket_delta(kind: Str): Int {
     match kind with {
-      "OpenBrace" => true
-      "OpenParen" => true
-      "OpenBracket" => true
-      _ => false
-    }
-  }
-
-  def is_close_kind(kind: Str): Bool {
-    match kind with {
-      "CloseBrace" => true
-      "CloseParen" => true
-      "CloseBracket" => true
-      _ => false
+      "OpenBrace" => 1
+      "OpenParen" => 1
+      "OpenBracket" => 1
+      "CloseBrace" => -1
+      "CloseParen" => -1
+      "CloseBracket" => -1
+      _ => 0
     }
   }
 
@@ -257,7 +242,9 @@ agent AstChecker {
   // shadow refusal checker.cpp performs — flag it in-band.
   def check_sym(src: Str, pos: Int, len: Int, acc: Str, line: Str,
                 depth: Int): Str {
-    let name := line_f2(line)
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let name := r1 ? (tab(upto("\t")) | "")
     if is_meta_reserved(name) then {
       check_stream(src, pos, len,
                    acc ++ line ++ "\n" ++ "err\tmeta_reserved\t" ++ name ++
@@ -269,44 +256,26 @@ agent AstChecker {
   }
 
   // `tok` records: opens raise the shared depth, closes lower it — a
-  // close below zero is an unbalanced_close finding. The close-kind
-  // test lives here (not in check_tok) to keep both bodies under the
-  // ~6 member-call-site budget.
-  def check_close(src: Str, pos: Int, len: Int, acc: Str, line: Str,
-                  kind: Str, depth: Int): Str {
-    if is_close_kind(kind) then {
-      let nd := depth - 1
-      if nd < 0 then {
-        check_stream(src, pos, len,
-                     acc ++ line ++ "\n" ++ "err\tunbalanced_close\t" ++ kind ++
-                         "\n",
-                     nd)
-      } else {
-        check_stream(src, pos, len, acc ++ line ++ "\n", nd)
-      }
-    } else {
-      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
-    }
-  }
-
+  // close below zero is an unbalanced_close finding.
   def check_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
                 depth: Int): Str {
-    let kind := line_f2(line)
-    if is_open_kind(kind) then {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kind := r1 ? (tab(upto("\t")) | "")
+    let d := bracket_delta(kind)
+    if d > 0 then {
       check_stream(src, pos, len, acc ++ line ++ "\n", depth + 1)
     } else {
-      check_close(src, pos, len, acc, line, kind, depth)
-    }
-  }
-
-  def check_line(src: Str, pos: Int, len: Int, acc: Str, line: Str,
-                 depth: Int): Str {
-    let f1 := line_f1(line)
-    if f1 == "sym" then {
-      check_sym(src, pos, len, acc, line, depth)
-    } else {
-      if f1 == "tok" then {
-        check_tok(src, pos, len, acc, line, depth)
+      if d < 0 then {
+        let nd := depth - 1
+        if nd < 0 then {
+          check_stream(src, pos, len,
+                       acc ++ line ++ "\n" ++ "err\tunbalanced_close\t" ++
+                           kind ++ "\n",
+                       nd)
+        } else {
+          check_stream(src, pos, len, acc ++ line ++ "\n", nd)
+        }
       } else {
         check_stream(src, pos, len, acc ++ line ++ "\n", depth)
       }
@@ -314,7 +283,8 @@ agent AstChecker {
   }
 
   // End of stream: a nonzero shared depth means opens never closed.
-  // int_to_str renders the residue for the err detail.
+  // int_to_str renders the residue for the err detail. The f1 dispatch
+  // is inlined here — it was a whole member call per line.
   def check_stream(src: Str, pos: Int, len: Int, acc: Str,
                    depth: Int): Str {
     if pos >= len then {
@@ -324,9 +294,19 @@ agent AstChecker {
         acc ++ "err\tunbalanced_depth\t" ++ int_to_str(depth) ++ "\n"
       }
     } else {
-      let line := token_line(src, pos, len)
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
       let next := line_next(pos, str_len(line), len)
-      check_line(src, next, len, acc, line, depth)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "sym" then {
+        check_sym(src, next, len, acc, line, depth)
+      } else {
+        if f1 == "tok" then {
+          check_tok(src, next, len, acc, line, depth)
+        } else {
+          check_stream(src, next, len, acc ++ line ++ "\n", depth)
+        }
+      }
     }
   }
 
