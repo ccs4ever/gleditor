@@ -369,6 +369,10 @@ CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
 
 struct BodyStmt {
   bool letBinding{false};
+  // Non-empty for stmt-record statements that aren't `let` — the verb
+  // keywords (stop/emit/ask/…) whose extents are clauses, not
+  // expressions; the emitter refuses them by name.
+  std::string stmtKeyword;
   std::string name;
   ExprParse expr;
 };
@@ -435,9 +439,21 @@ std::vector<BodyStmt> fragBody(const StagedManifest &manifest,
       }
       const auto [slo, shi] = stmtExtent(manifest, *stmt);
       BodyStmt b;
-      b.letBinding = stmt->keyword == "let";
-      b.name       = stmt->name;
-      b.expr       = parseExpression(exprTokens(manifest, slo, shi));
+      b.letBinding  = stmt->keyword == "let";
+      b.stmtKeyword = b.letBinding ? "" : stmt->keyword;
+      b.name        = stmt->name;
+      auto toks     = exprTokens(manifest, slo, shi);
+      if (b.letBinding) {
+        // `let x [: T] := expr` — the extent opens with the let's own
+        // head (an optional `: T` annotation, then `:=`); the bound RHS
+        // starts after the first Assign tok. Patterns and missing `:=`
+        // degrade to whatever parseExpression makes of the rest.
+        const auto assign = std::ranges::find_if(toks, [](const ExprToken &t) {
+          return t.kind == "Assign" || t.text == ":=";
+        });
+        if (assign != toks.end()) toks.erase(toks.begin(), std::next(assign));
+      }
+      b.expr = parseExpression(toks);
       out.push_back(std::move(b));
       i = shi;
       continue;
@@ -530,6 +546,11 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
   CellRef resultSlot = noCell;
   for (std::size_t i = 0; i < body.size(); ++i) {
     const auto &stmt = body[i];
+    if (!stmt.stmtKeyword.empty()) {
+      result.error = std::format("statement '{}' unsupported in frag {}",
+                                 stmt.stmtKeyword, frag.name);
+      return result;
+    }
     std::string err;
     const auto slot = emitExpr(s, stmt.expr, stmt.expr.root, err);
     if (slot == noCell) {

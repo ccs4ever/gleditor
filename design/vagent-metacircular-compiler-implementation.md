@@ -1984,11 +1984,18 @@ required one runtime change: the validate arity table licensed `Nop` only as `(0
 `#`-dispatch ops — which `compiler.cpp`'s `hostCall` has always emitted with 0–4 inputs and one
 result — could never register. `meta.cpp`'s `kArity` now lists the five host-call shapes; the table
 cannot key on cell content, so it licenses the input counts the emitters produce and
-`VortexStdLib::call` remains the per-label arity authority at dispatch. Calls, indexing, cells-path
-navigation and `Other` extents still refuse with named errors. The tests prove
-`def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses cleanly.
-`StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all eight
-`.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
+`VortexStdLib::call` remains the per-label arity authority at dispatch. A third slice taught
+`fragBody` the statement level: `let` extents open with the let's own head — an optional `: T`
+annotation then `:=` — so the materializer strips through the first `Assign` tok before
+`parseExpression`, and the bound slot populates `env` for later identifiers; non-`let` stmt records
+(`stop`/`emit`/`ask`/…) are verb clauses, not expressions, and refuse by keyword rather than parse
+as one. `let x := 1 + 2` → `return x * 3` materializes, and `StagedCompilerMaterializesLiveDef`'s
+second walk proves `def g(){let x:=1\nx}` end-to-end — kept at twelve tokens because the lexer
+spends ~4 member calls per token against the ~55-per-turn budget. Calls, indexing, cells-path
+navigation, control-flow extents and the verb statements still refuse with named errors. The tests
+prove `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses
+cleanly. `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all
+eight `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
 `materializeFragment` registers a head — in ~1.7s. Two constraints the live run surfaced: literal
 and identifier cells must be `track()`ed like inlang's `lit.*`/`ident` arms or the spec's `+d.refs`
 wing misses the result slot; and `registerCode`'s closed-world checks (`programCells()` BFS over the

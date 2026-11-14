@@ -9193,6 +9193,47 @@ TEST(VagentExecutorTest, StagedCompilerMaterializesLiveDef) {
   ASSERT_TRUE(emitted.head.has_value());
   EXPECT_EQ(targetArena.outstandingMarks(), 0u);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // Second walk: a let-bound local feeding the result — proves the
+  // stmt record, its `:=` extent strip, and env resolution all agree
+  // with what the .vagent stages actually emit, not just the fixture.
+  // Kept at twelve tokens: the lexer spends ~4 member calls per token
+  // against the ~55-per-turn budget (see the mega-walk's fifth source).
+  const auto term2  = arena.makeCell("CompileRequested");
+  const auto field2 = arena.makeCell("def g(){let x:=1\nx}");
+  zigzag::expectWritten(arena.link(field2, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term2, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field2));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term2});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    auto passResult = exec(h.execution("", passModules[i].first), h.ctx);
+    if (!passResult) {
+      const auto err  = static_cast<int>(passResult.error());
+      const auto turn = h.turnOf(passAgents[i]).value_or(std::int64_t{-1});
+      ADD_FAILURE() << "pass turn " << i << " seq " << passModules[i].first
+                    << " err=" << err << " turn=" << turn;
+      return;
+    }
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "host turn " << i;
+  }
+  const auto product2 = readStr(passAgents[7], "assemble_product_text");
+  EXPECT_NE(product2.find("stmt\tlet\tlet"), std::string::npos) << product2;
+  const auto manifest2 = parseStagedManifest(product2);
+  ASSERT_TRUE(manifest2) << manifest2.error();
+  ASSERT_EQ(manifest2->frags.size(), 1u);
+  const auto emitted2 = materializeFragment(targetArena, target.ctx.core,
+                                            target.ctx.vm, meta, *manifest2, 0);
+  ASSERT_TRUE(emitted2.ok) << emitted2.error;
+  ASSERT_TRUE(emitted2.head.has_value());
+  EXPECT_EQ(targetArena.outstandingMarks(), 0u);
 }
 
 TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {
@@ -9726,6 +9767,72 @@ TEST(VagentExecutorTest, StagedMaterializeRangeAndCoalesce) {
   ASSERT_TRUE(result.ok) << result.error;
   ASSERT_TRUE(result.head.has_value());
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeLetBinding) {
+  // `let x := 1 + 2` binds x to the Add output slot; `return x * 3`
+  // resolves x through env and emits Mul(slot, 3). The let's extent
+  // opens with its own `:=` — fragBody strips through the first
+  // Assign tok so the RHS parses as an expression.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\tx\t0\t:= 1 + 2\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tInteger\t1\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tInteger\t2\n"
+                            "tok\tNewline\t\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tIdentifier\tx\n"
+                            "op\t2\t#MUL\t*\n"
+                            "tok\tInteger\t3\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesVerbStatement) {
+  // `stop x` is a stmt record whose extent is a clause, not an
+  // expression — the materializer refuses it by keyword rather than
+  // parsing `x` as the fragment result.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tstop\tstop\t1\t-\t0\tx\n"
+                            "tok\tIdentifier\tx\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  EXPECT_FALSE(result.ok);
+  EXPECT_NE(result.error.find("stop"), std::string::npos) << result.error;
 }
 
 TEST(VagentExecutorTest, StagedMaterializeNoneLiteral) {
