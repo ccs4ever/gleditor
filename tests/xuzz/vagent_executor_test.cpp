@@ -7244,6 +7244,184 @@ TEST(VagentExecutorTest, StdMetaEmitParamFragmentFromVagent) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaEmitCoalesceFragmentFromVagent) {
+  // Host-call ops: `def f(x: Opt<Int>): Int { x ?? 7 }`. `??` lowers to
+  // a Nop whose `#`-dispatch label is cell text — mint_op("Nop") plus
+  // zz.set_text(nop, "#OPT_COALESCE") labels it with no new ABI, then
+  // the usual OpHandle binds. runFragment with a real arg yields it;
+  // with the noneCell sentinel it yields the fallback 7.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var head_opt: Opt<Cell> := none\n"
+                             "  var spec_ok: Bool := false\n"
+                             "  var valid_ok: Bool := false\n"
+                             "  on Probe {\n"
+                             // param x: name cell, slot cell, Resolve op
+                             "    let xname := make_cell(\"x\")\n"
+                             "    let xslot := make_cell(0)\n"
+                             "    let xopt := mint_op(\"Resolve\")\n"
+                             "    let xop := xopt ?? agent_cell()\n"
+                             "    op_bind_in(xop, xname)\n"
+                             "    op_bind_out(xop, xslot)\n"
+                             // body x ?? 7 — opt=xslot, fall=lit7,
+                             // labeled #OPT_COALESCE Nop, out=dst
+                             "    let lit7 := make_cell(7)\n"
+                             "    let dst := make_cell(0)\n"
+                             "    let nopt := mint_op(\"Nop\")\n"
+                             "    let nop := nopt ?? agent_cell()\n"
+                             "    zz.set_text(nop, \"#OPT_COALESCE\")\n"
+                             "    op_bind_in(nop, xslot)\n"
+                             "    op_bind_in(nop, lit7)\n"
+                             "    op_bind_out(nop, dst)\n"
+                             // epilogue operand cells + ops
+                             "    let prod := make_cell(false)\n"
+                             "    let zero := make_cell(0)\n"
+                             "    let mone := make_cell(-1)\n"
+                             "    let tv := make_cell(true)\n"
+                             "    let tsucc := make_cell(0)\n"
+                             "    let vopt := mint_op(\"Value\")\n"
+                             "    let vop := vopt ?? agent_cell()\n"
+                             "    let ropt := mint_op(\"Return\")\n"
+                             "    let rop := ropt ?? agent_cell()\n"
+                             "    op_bind_in(vop, prod)\n"
+                             "    op_bind_in(vop, zero)\n"
+                             "    op_bind_in(vop, mone)\n"
+                             "    op_bind_in(vop, tv)\n"
+                             "    op_bind_out(vop, tsucc)\n"
+                             // spin chain: resolve → coalesce → Value → Return
+                             "    set_link(xop, \"d.spin\", nop)\n"
+                             "    set_link(nop, \"d.spin\", vop)\n"
+                             "    set_link(vop, \"d.spin\", rop)\n"
+                             // spec: entry=Resolve, result_slot=dst
+                             "    let spec := make_cell(\"frag_coalesce\")\n"
+                             "    let eb := make_cell(xop)\n"
+                             "    let rb := make_cell(dst)\n"
+                             "    let pb := make_cell(prod)\n"
+                             "    let tb := make_cell(\"Int\")\n"
+                             "    let ub := make_cell(1)\n"
+                             "    let cb := make_cell(1)\n"
+                             "    set_var(spec, \"entry\", eb)\n"
+                             "    set_var(spec, \"result_slot\", rb)\n"
+                             "    set_var(spec, \"produced_slot\", pb)\n"
+                             "    set_var(spec, \"result_type\", tb)\n"
+                             "    set_var(spec, \"pure\", ub)\n"
+                             "    spec_ok := set_var(spec, \"closed\", cb)\n"
+                             // spec param wing: x : Opt<Int>
+                             "    let pc := make_cell(\"x\")\n"
+                             "    let pt := make_cell(\"Opt<Int>\")\n"
+                             "    set_link(pc, \"d.values\", pt)\n"
+                             "    set_link(spec, \"d.grab\", pc)\n"
+                             // +d.refs wing — param/body/epilogue
+                             // track() order with bind re-tracks.
+                             "    let r0 := make_cell(xname)\n"
+                             "    set_link(spec, \"d.refs\", r0)\n"
+                             "    let r1 := make_cell(xslot)\n"
+                             "    set_link(r0, \"d.step\", r1)\n"
+                             "    let r2 := make_cell(xop)\n"
+                             "    set_link(r1, \"d.step\", r2)\n"
+                             "    let r3 := make_cell(xname)\n"
+                             "    set_link(r2, \"d.step\", r3)\n"
+                             "    let r4 := make_cell(xslot)\n"
+                             "    set_link(r3, \"d.step\", r4)\n"
+                             "    let r5 := make_cell(lit7)\n"
+                             "    set_link(r4, \"d.step\", r5)\n"
+                             "    let r6 := make_cell(dst)\n"
+                             "    set_link(r5, \"d.step\", r6)\n"
+                             "    let r7 := make_cell(nop)\n"
+                             "    set_link(r6, \"d.step\", r7)\n"
+                             "    let r8 := make_cell(xslot)\n"
+                             "    set_link(r7, \"d.step\", r8)\n"
+                             "    let r9 := make_cell(lit7)\n"
+                             "    set_link(r8, \"d.step\", r9)\n"
+                             "    let r10 := make_cell(dst)\n"
+                             "    set_link(r9, \"d.step\", r10)\n"
+                             "    let r11 := make_cell(prod)\n"
+                             "    set_link(r10, \"d.step\", r11)\n"
+                             "    let r12 := make_cell(zero)\n"
+                             "    set_link(r11, \"d.step\", r12)\n"
+                             "    let r13 := make_cell(mone)\n"
+                             "    set_link(r12, \"d.step\", r13)\n"
+                             "    let r14 := make_cell(tv)\n"
+                             "    set_link(r13, \"d.step\", r14)\n"
+                             "    let r15 := make_cell(tsucc)\n"
+                             "    set_link(r14, \"d.step\", r15)\n"
+                             "    let r16 := make_cell(vop)\n"
+                             "    set_link(r15, \"d.step\", r16)\n"
+                             "    let r17 := make_cell(prod)\n"
+                             "    set_link(r16, \"d.step\", r17)\n"
+                             "    let r18 := make_cell(zero)\n"
+                             "    set_link(r17, \"d.step\", r18)\n"
+                             "    let r19 := make_cell(mone)\n"
+                             "    set_link(r18, \"d.step\", r19)\n"
+                             "    let r20 := make_cell(tv)\n"
+                             "    set_link(r19, \"d.step\", r20)\n"
+                             "    let r21 := make_cell(tsucc)\n"
+                             "    set_link(r20, \"d.step\", r21)\n"
+                             "    let r22 := make_cell(rop)\n"
+                             "    set_link(r21, \"d.step\", r22)\n"
+                             "    let hopt := build_fragment(spec)\n"
+                             "    head_opt := hopt\n"
+                             "    let head := hopt ?? agent_cell()\n"
+                             "    valid_ok := validate(head)\n"
+                             "    register(head)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readBoolVar = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return false;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? arena.asBool(*val).value_or(false) : false;
+  };
+
+  EXPECT_TRUE(readBoolVar("spec_ok"));
+  const CellRef head = readOptCellVar("head_opt");
+  ASSERT_NE(head, noCell);
+  ASSERT_NE(head, h.ctx.core.noneCell());
+  EXPECT_TRUE(readBoolVar("valid_ok"));
+
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  // A real value flows through ?? unchanged; the noneCell sentinel
+  // takes the fallback arm.
+  const auto some = meta.runFragment(head, {std::int64_t{5}});
+  ASSERT_EQ(some.refusal, MetaRunOutcome::Refusal::None) << some.detail;
+  ASSERT_TRUE(some.produced);
+  ASSERT_TRUE(some.result.has_value());
+  EXPECT_EQ(std::get<std::int64_t>(*some.result), 5);
+
+  const auto none = meta.runFragment(
+      head, {CellValue{static_cast<std::int64_t>(h.ctx.core.noneCell())}});
+  ASSERT_EQ(none.refusal, MetaRunOutcome::Refusal::None) << none.detail;
+  ASSERT_TRUE(none.produced);
+  ASSERT_TRUE(none.result.has_value());
+  EXPECT_EQ(std::get<std::int64_t>(*none.result), 7);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, ZigzagOpsExecuteInAgentClause) {
   ExecutorHarness h;
   VagentExecutor exec;

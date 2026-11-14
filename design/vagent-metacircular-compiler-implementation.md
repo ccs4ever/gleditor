@@ -2191,6 +2191,13 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   remains the spec interpreter for now; the residual is now emission-side (`emitExpr`'s opcode DAG
   and spec construction moving into emitter.vagent defs), with `buildFragmentFromSpec` itself the
   last C++-side cell-surgery interpreter.
+  `StdMetaEmitCoalesceFragmentFromVagent` proves the host-call form — `def f(x: Opt<Int>): Int {
+  x ?? 7 }` mints `mint_op("Nop")` and labels it `#OPT_COALESCE` via `zz.set_text` (the dispatch
+  label is cell text on the `textOf` facet, so no label argument on `mint_op` is needed), binds
+  the opt/fall operands through OpHandle slots ahead of the epilogue, and `runFragment` yields the
+  arg when present and the fallback `7` on the `noneCell` sentinel — the same `#`-dispatch channel
+  builtins, ranges, and module calls will use. The `+d.refs` wing and grab chain follow the same
+  `track()` order as the arithmetic fragments.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
