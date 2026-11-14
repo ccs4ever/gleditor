@@ -9545,6 +9545,16 @@ TEST(VagentExecutorTest, StagedExpressionParsesPrecedence) {
     EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Literal);
     EXPECT_EQ(p.root.args[0].text, "2");
   }
+  { // `a?.b` — Scan+Dot+name postfix is SafeNav, not scan-then-access.
+    const std::vector<ET> t = {tok("Identifier", "a"), tok("Scan", "?"),
+                               tok("Dot", "."), tok("Identifier", "b")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::SafeNav);
+    EXPECT_EQ(p.root.text, "b");
+    ASSERT_EQ(p.root.args.size(), 1u);
+    EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Ident);
+    EXPECT_EQ(p.root.args[0].text, "a");
+  }
   { // `a ?? b` — the doubled Scan pair rebuilds as one op.
     const std::vector<ET> t = {tok("Identifier", "a"), tok("Scan", "?"),
                                tok("Scan", "?"), tok("Identifier", "b")};
@@ -10936,6 +10946,145 @@ TEST(VagentExecutorTest, StagedMaterializeIfExprs) {
     ASSERT_TRUE(f.result.has_value());
     EXPECT_EQ(std::get<std::int64_t>(*f.result), wantF);
   }
+}
+
+TEST(VagentExecutorTest, StagedMaterializeSafeNav) {
+  // `base?.field` lowers compiler.cpp's emitOptOp gate: #OPT_IS_SOME
+  // feeds a Branch; falsy spins into a none-arm Value, truthy refs the
+  // #OPT_UNWRAP→Find some-arm — both Value-converge a shared result.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t0\tr\t0\t:= { v : 42 }\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tv\n"
+                            "tok\tColon\t:\n"
+                            "tok\tInteger\t42\n"
+                            "tok\tCloseBrace\t}\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t0\tx\t0\t:= r?.v\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tr\n"
+                            "tok\tScan\t?\n"
+                            "tok\tDot\t.\n"
+                            "tok\tIdentifier\tv\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tx\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t1\t( ) : Opt\t1\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\tnone\n"
+                            "tok\tScan\t?\n"
+                            "tok\tDot\t.\n"
+                            "tok\tIdentifier\tv\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t2\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  std::vector<zigzag::CellRef> heads;
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+    heads.push_back(*result.head);
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // frag0's record base is some → the unwrap/Find arm yields 42;
+  // frag1's none base takes the none arm → the canonical noneCell ref.
+  const auto t = meta.runFragment(heads[0], {});
+  ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+  ASSERT_TRUE(t.produced);
+  ASSERT_TRUE(t.result.has_value());
+  EXPECT_EQ(std::get<std::int64_t>(*t.result), 42);
+  const auto f = meta.runFragment(heads[1], {});
+  ASSERT_EQ(f.refusal, MetaRunOutcome::Refusal::None) << f.detail;
+  ASSERT_TRUE(f.produced);
+  ASSERT_TRUE(f.result.has_value());
+  EXPECT_EQ(std::get<std::int64_t>(*f.result),
+            static_cast<std::int64_t>(h.ctx.core.noneCell()));
+}
+
+TEST(VagentExecutorTest, StagedMaterializePostfixUnwraps) {
+  // `expr?` soft unwrap gates #OPT_UNWRAP on #OPT_IS_SOME against the
+  // fragment Fail — none backtracks to VmFault with no choice point.
+  // `expr!` hard unwrap refuses: its #OPT_IS_SOME precondition clause
+  // is a contract op-graph, which the v1 validator rejects.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image =
+      "frag\t0\tdecl.fn\tf\t-\n"
+      "sig\tdef\tf\t0\t( ) : Int\t0\n"
+      "tok\tOpenBrace\t{\n"
+      // `{v:7}?.v?` — SafeNav then soft unwrap chained postfix.
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\tv\n"
+      "tok\tColon\t:\n"
+      "tok\tInteger\t7\n"
+      "tok\tCloseBrace\t}\n"
+      "tok\tScan\t?\n"
+      "tok\tDot\t.\n"
+      "tok\tIdentifier\tv\n"
+      "tok\tScan\t?\n"
+      "tok\tCloseBrace\t}\n"
+      "frag\t1\tdecl.fn\tg\t-\n"
+      "sig\tdef\tg\t1\t( ) : Opt\t1\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tCloseBrace\t}\n"
+      "frag\t2\tdecl.fn\th\t-\n"
+      "sig\tdef\th\t2\t( ) : Opt\t2\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tBang\t!\n"
+      "tok\tCloseBrace\t}\n"
+      "image\t3\n";
+  const auto manifest = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  std::vector<zigzag::CellRef> heads;
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+    heads.push_back(*result.head);
+  }
+  // frag2's `none!` refuses by name — contract op-graphs are out of
+  // v1 scope, and the bare #OPT_UNWRAP_HARD degrade would be wrong.
+  const auto hard =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 2);
+  ASSERT_FALSE(hard.ok);
+  EXPECT_NE(hard.error.find("hard unwrap"), std::string::npos) << hard.error;
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // Some-path unwrap produces its payload.
+  const auto t = meta.runFragment(heads[0], {});
+  ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+  ASSERT_TRUE(t.result.has_value());
+  EXPECT_EQ(std::get<std::int64_t>(*t.result), 7);
+  // None-path soft unwrap fails the goal — VmFault with no choice point.
+  const auto g = meta.runFragment(heads[1], {});
+  EXPECT_EQ(g.refusal, MetaRunOutcome::Refusal::VmFault) << g.detail;
 }
 
 TEST(VagentExecutorTest, StagedMaterializeRefusesBadLiterals) {

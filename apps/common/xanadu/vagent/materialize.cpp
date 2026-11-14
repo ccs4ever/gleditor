@@ -183,6 +183,12 @@ CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err);
 CellRef emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                std::string &err);
+CellRef emitSafeNav(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                    std::string &err);
+CellRef emitSoftUnwrap(EmitterState &s, const ExprParse &p,
+                       const ManifestExpr &e, std::string &err);
+CellRef emitHardUnwrap(EmitterState &s, const ExprParse &p,
+                       const ManifestExpr &e, std::string &err);
 CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err);
 
@@ -942,6 +948,9 @@ std::string inferType(const ManifestExpr &e) {
     const auto u = inferType(e.args[2]);
     return !t.empty() && t == u ? t : "";
   }
+  case ManifestExprKind::SafeNav:
+    // `?.` propagates none — the result is always an Opt.
+    return "Opt";
   case ManifestExprKind::Record:
     // `Name{…}` construction types as the name — `Map{"a":1}` is a Map.
     return e.text.empty() ? "Record" : e.text;
@@ -1332,6 +1341,12 @@ CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     return emitCellsPath(s, e, err);
   case ManifestExprKind::If:
     return emitIf(s, p, e, err);
+  case ManifestExprKind::SafeNav:
+    return emitSafeNav(s, p, e, err);
+  case ManifestExprKind::SoftUnwrap:
+    return emitSoftUnwrap(s, p, e, err);
+  case ManifestExprKind::HardUnwrap:
+    return emitHardUnwrap(s, p, e, err);
   case ManifestExprKind::Unit:
     // compiler.cpp's `cells_->unit` is an unwritten temporary — Unit
     // positions never inspect the value, so a fresh cell stands in.
@@ -1434,6 +1449,116 @@ CellRef emitIf(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   s.spinLink(cutOp, thenEntry);
   s.bindIn(choice, s.refCell(elseEntry));
   return result;
+}
+
+// `base?.field` — compiler.cpp's emitOptOp gate without the CPS
+// continuations: #OPT_IS_SOME feeds a Branch whose falsy fallthrough
+// spins into the none-arm Value (the natural next mint), whose truthy
+// ref names the some-arm's first op (#OPT_UNWRAP) captured raw. Both
+// arms Value-converge a shared result cell; the none arm's end Jump
+// joins at the next mint exactly like emitIf's else.
+CellRef emitSafeNav(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                    std::string &err) {
+  const auto base = emitExpr(s, p, e.args.at(0), err);
+  if (base == noCell) return noCell;
+  const auto result = s.track(s.arena.makeCell());
+  const auto zero   = s.track(s.arena.makeScalarCell(std::int64_t{0}));
+  const auto minus1 = s.track(s.arena.makeScalarCell(std::int64_t{-1}));
+  const auto none   = s.track(
+      s.arena.makeScalarCell(static_cast<std::int64_t>(s.core.noneCell())));
+
+  const CellRef isSomeArg[] = {base};
+  const auto isSome         = s.hostCall("#OPT_IS_SOME", isSomeArg);
+  const auto branch         = s.mintOp(OpcodeKind::Branch);
+  s.bindIn(branch, isSome);
+
+  // None arm — the branch's spin continuation, minted in place.
+  CellRef noneEndJump = noCell;
+  {
+    const auto out     = s.track(s.arena.makeCell());
+    const auto valueOp = s.mintOp(OpcodeKind::Value);
+    s.bindIn(valueOp, result);
+    s.bindIn(valueOp, zero);
+    s.bindIn(valueOp, minus1);
+    s.bindIn(valueOp, none);
+    s.bindOut(valueOp, out);
+    noneEndJump = s.mintOp(OpcodeKind::Jump);
+  }
+
+  // Some arm — raw-minted so no spin targets its head; the Branch's
+  // true input names it once the first op exists.
+  CellRef thenEntry = noCell;
+  {
+    s.rawNextMint             = true;
+    s.mintCapture             = &thenEntry;
+    const CellRef unwrapArg[] = {base};
+    const auto inner          = s.hostCall("#OPT_UNWRAP", unwrapArg);
+    const auto found          = s.track(s.arena.makeCell());
+    const auto find           = s.mintOp(OpcodeKind::Find);
+    s.bindIn(find, inner);
+    s.bindIn(find, textCell(s.arena, e.text));
+    s.bindOut(find, found);
+    const auto out     = s.track(s.arena.makeCell());
+    const auto valueOp = s.mintOp(OpcodeKind::Value);
+    s.bindIn(valueOp, result);
+    s.bindIn(valueOp, zero);
+    s.bindIn(valueOp, minus1);
+    s.bindIn(valueOp, found);
+    s.bindOut(valueOp, out);
+    if (thenEntry == noCell) thenEntry = valueOp;
+  }
+
+  s.pendingJoin.push_back(noneEndJump);
+  s.bindIn(branch, s.refCell(thenEntry));
+  return result;
+}
+
+// `expr?` — compiler.cpp's SoftUnwrap arm: #OPT_IS_SOME gates #OPT_UNWRAP
+// against the fragment Fail. The some arm's unwrap out cell IS the
+// expression value (the none path never produces one — it backtracks),
+// so no result-cell convergence is needed.
+CellRef emitSoftUnwrap(EmitterState &s, const ExprParse &p,
+                       const ManifestExpr &e, std::string &err) {
+  const auto base = emitExpr(s, p, e.args.at(0), err);
+  if (base == noCell) return noCell;
+
+  const CellRef isSomeArg[] = {base};
+  const auto isSome         = s.hostCall("#OPT_IS_SOME", isSomeArg);
+  const auto branch         = s.mintOp(OpcodeKind::Branch);
+  s.bindIn(branch, isSome);
+  const auto failJump = s.mintOp(OpcodeKind::Jump);
+  s.bindIn(failJump, s.refCell(s.failOp()));
+
+  CellRef thenEntry = noCell;
+  CellRef inner     = noCell;
+  {
+    s.rawNextMint             = true;
+    s.mintCapture             = &thenEntry;
+    const CellRef unwrapArg[] = {base};
+    inner                     = s.hostCall("#OPT_UNWRAP", unwrapArg);
+  }
+  if (thenEntry == noCell) {
+    // hostCall always mints — a missed capture means the raw flag was
+    // consumed elsewhere; the Branch target would name a non-op.
+    s.rawNextMint = false;
+    s.mintCapture = nullptr;
+    err           = "soft unwrap arm entry not captured";
+    return noCell;
+  }
+  s.bindIn(branch, s.refCell(thenEntry));
+  return inner;
+}
+
+// `expr!` — compiler.cpp's HardUnwrap arm attaches an #OPT_IS_SOME
+// precondition clause to #OPT_UNWRAP_HARD so none raises
+// ContractViolation. The v1 validator refuses contract op-graphs
+// outright ("out of v1 scope"), and the bare host op degrades none to
+// a none payload — silently wrong. Refuse by name until contract
+// graphs enter scope.
+CellRef emitHardUnwrap(EmitterState &, const ExprParse &, const ManifestExpr &,
+                       std::string &err) {
+  err = "postfix ! (hard unwrap) needs contract op-graphs — out of v1 scope";
+  return noCell;
 }
 
 // Every produced value cell joins spillCells — the user-call spill set

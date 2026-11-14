@@ -44,6 +44,16 @@ enum class ManifestExprKind {
   /// `if c then a [else b]` — args are [cond, then, else?]; a missing
   /// else lowers as Unit like compiler.cpp's `copy(output, unit)` arm.
   If,
+  /// `base?.field` — the staged lexer splits `?.` into Scan+Dot toks;
+  /// `text` is the field name, args[0] the base. Lowers through the
+  /// #OPT_IS_SOME/#OPT_UNWRAP gate like compiler.cpp's emitOptOp.
+  SafeNav,
+  /// `expr?` — postfix soft unwrap: some yields the payload, none
+  /// emits #Fail and backtracks (compiler.cpp's SoftUnwrap arm).
+  SoftUnwrap,
+  /// `expr!` — postfix hard unwrap: #OPT_UNWRAP_HARD under an
+  /// #OPT_IS_SOME precondition clause (compiler.cpp's HardUnwrap arm).
+  HardUnwrap,
   /// `()` — the Unit literal. Its cell is never inspected (the checker
   /// types Unit positions as don't-care), so a fresh unwritten cell
   /// stands in for compiler.cpp's `cells_->unit` temporary.

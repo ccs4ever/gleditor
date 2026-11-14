@@ -237,10 +237,80 @@ struct Parser {
     return other();
   }
 
+  // `?.name` safe navigation — the staged lexer has no QuestionDot
+  // kind, so `?.` arrives as Scan+Dot; `.name` can't start an operand,
+  // so the triple is unambiguous against the `?` scan/unwrap operators.
+  bool atSafeNav() const {
+    const auto *q = peek();
+    if (!q || q->kind != "Scan") return false;
+    const auto *d = peek(1);
+    if (!d || d->kind != "Dot") return false;
+    const auto *m = peek(2);
+    return m && (m->kind == "Identifier" || m->kind == "Keyword");
+  }
+
+  // parser.cpp's startsOperand over the extent vocabulary — decides
+  // whether a postfix `?` is the soft unwrap or the infix scan op.
+  bool startsOperandTok(const ExprToken &tok) const {
+    const auto &k = tok.kind;
+    if (k == "Identifier" || k == "CellsPath" || k == "OpenParen" ||
+        k == "OpenBracket" || k == "OpenBrace" || k == "#NEG" || k == "Bang" ||
+        k == "Star" || k == "Minus")
+      return true;
+    if (k == "Integer" || k == "Float" || k == "String" || k == "Duration" ||
+        k == "MicroVersion")
+      return true;
+    if (k == "Keyword") {
+      const auto &x = tok.text;
+      return x == "true" || x == "false" || x == "none" || x == "if" ||
+             x == "while" || x == "for" || x == "not" || x == "scan" ||
+             x == "match" || x == "map" || x == "static" || x == "splice" ||
+             x == "findall" || x == "believes" || x == "self";
+    }
+    return false;
+  }
+
   void postfix(ManifestExpr &e) {
     for (;;) {
       const auto *tok = peek();
       if (!tok) return;
+      if (atSafeNav()) {
+        pos += 3; // Scan + Dot + name
+        ManifestExpr a;
+        a.kind = ManifestExprKind::SafeNav;
+        a.text = std::string{t[pos - 1].text};
+        a.args.push_back(std::move(e));
+        e = std::move(a);
+        continue;
+      }
+      if (tok->kind == "Scan") {
+        // `expr?` soft unwrap — a following operand-start means the
+        // infix `?` scan op instead (and `??` is the coalesce pair);
+        // SafeNav's Scan+Dot was consumed above. End-of-extent counts
+        // as a separator: `let y := x?` has nothing after the `?`.
+        const auto *n = peek(1);
+        const bool dotName =
+            n && n->kind == "Dot" && peek(2) &&
+            (peek(2)->kind == "Identifier" || peek(2)->kind == "Keyword");
+        if ((!n || (n->kind != "Scan" && !dotName && !startsOperandTok(*n)))) {
+          ++pos;
+          ManifestExpr a;
+          a.kind = ManifestExprKind::SoftUnwrap;
+          a.args.push_back(std::move(e));
+          e = std::move(a);
+          continue;
+        }
+        return;
+      }
+      if (tok->kind == "Bang") {
+        // Postfix hard unwrap `expr!` — prefix `!` is parsePrefix's.
+        ++pos;
+        ManifestExpr a;
+        a.kind = ManifestExprKind::HardUnwrap;
+        a.args.push_back(std::move(e));
+        e = std::move(a);
+        continue;
+      }
       if (atAccess()) {
         pos += 2; // Dot + name
         ManifestExpr a;

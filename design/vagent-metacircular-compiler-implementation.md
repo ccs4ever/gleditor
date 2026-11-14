@@ -2120,6 +2120,20 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   feeding a later `Add` — truthy/falsy both yield the right arm. Block-form arms (`if c then { … }`)
   still refuse: arms are expressions only, matching the manifest's token extents.
 
+  A seventeenth slice completed the `#OPT_*` postfix family. The staged lexer has no `QuestionDot`
+  kind, so `?.` arrives as `Scan`+`Dot`+name — unambiguous since `.name` can't start an operand —
+  and `expr.cpp`'s postfix loop recognizes it plus `expr?`/`expr!` with parser.cpp's `startsOperand`
+  lookahead disambiguating `?`-unwrap from the infix `?` scan op (end-of-extent counts as a
+  separator, so `let y := x?` unwraps). `emitSafeNav` mirrors `emitOptOp`'s gate without CPS:
+  `#OPT_IS_SOME` feeds a `Branch` whose falsy fallthrough spins into a none-arm `Value` while truthy
+  refs the raw-minted `#OPT_UNWRAP`→`Find` some-arm — the same join machinery `emitIf` uses, minus
+  Choice/Cut/Fail. `emitSoftUnwrap` (`expr?`) gates `#OPT_UNWRAP` against the fragment `Fail`
+  exactly like compiler.cpp's SoftUnwrap arm — the unwrap out cell is the value directly since the
+  none path never produces one. `expr!` parses to `HardUnwrap` but refuses by name: its
+  `#OPT_IS_SOME` precondition clause is a contract op-graph the v1 validator rejects ("out of v1
+  scope"), and the bare `#OPT_UNWRAP_HARD` degrade would silently return none for `none!`. Verified
+  by real execution: `{v:7}?.v?`→7, `none?.v`→noneCell, `none?`→VmFault, `none!`→named refusal.
+
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
 field, so those passes cost ~9–15 calls per line against the ~55-per-turn ceiling. Every pass now
