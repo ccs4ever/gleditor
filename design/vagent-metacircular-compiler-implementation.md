@@ -1684,6 +1684,26 @@ is the obvious consolidation once a third consumer appears. Two more frontend co
   the call's argument list in tail position (conditions are fine: `if f(x) == "s" then` checks
   correctly). Wrap it as `if f(x) == "s" then true else false` or hoist into a `let`.
 
+**Fifth real stage body — check (landed, structural validation v1):** `AstChecker.run_stage`
+consumes the expander's stream and runs the two checks the flat records can express without an AST.
+`check_stream` threads a shared bracket `depth` beside the output accumulator: `tok` open kinds
+(`OpenBrace`/`OpenParen`/`OpenBracket`) raise it, close kinds lower it, a close below zero appends
+`err\tunbalanced_close\t<kind>`, and a nonzero depth at end-of-stream appends
+`err\tunbalanced_depth\t<int_to_str(depth)>` — the first in-language use of the `int_to_str`
+builtin, which also closes the Int→Str rendering gap the resolve paragraph flagged for scope-depth
+annotation. `sym` records pass through `is_meta_reserved` (the module's existing 24-name oracle
+mirroring checker.cpp's shadow refusal) and a hit appends `err\tmeta_reserved\t<name>` right after
+the symbol line. Findings are **in-band `err\t<code>\t<detail>` records** — the stream always passes
+through so downstream stages and the audit record stay intact; refusal propagation (a
+`CompileRefused` path from pass to orchestrator) is the documented next increment. All three bracket
+kinds share one counter, so a mismatched-type close like `(}` still nets zero — per-type depths are
+the residual. `check_line`/ `check_tok`/`check_close`/`check_sym` split the per-line dispatch under
+the call-site budget exactly like expand's. Verified twice over: the balanced
+`agent A { cells"d.step" }` product passes through byte-identical, and a second `CompileRequested`
+for `agent make_cell {` in the same test emits both `err\tmeta_reserved\tmake_cell` and
+`err\tunbalanced_depth\t1` — the orchestrator's per-request var reset makes repeat compiles in one
+arena free.
+
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
 calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→

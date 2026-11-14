@@ -8530,6 +8530,44 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(readStr(passAgents[3], "expand_product_text"),
             "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCellsPath\td.step\n"
             "tok\tCloseBrace\t}\n");
+  // The check stage's structural validation found nothing to flag —
+  // balanced brackets, no meta-reserved decl names — so the stream
+  // passes through byte-identical.
+  EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\n");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // A second compile walks the same eight stages with a source that
+  // trips two checker findings: `make_cell` is a meta-reserved name
+  // (checker.cpp's shadow refusal) and the unclosed `{` leaves the
+  // shared bracket depth at 1. The orchestrator resets per
+  // CompileRequested, so the walk repeats identically.
+  const auto term2  = arena.makeCell("CompileRequested");
+  const auto field2 = arena.makeCell("agent make_cell {");
+  zigzag::expectWritten(arena.link(field2, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term2, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field2));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term2});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "second-walk pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "second-walk host turn " << i;
+  }
+  // err records interleave with the passthrough stream: the sym line
+  // keeps its payload, the finding follows it, and the EOF depth
+  // residue renders through int_to_str.
+  EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
+            "sym\tmake_cell\tagent\nerr\tmeta_reserved\tmake_cell\n"
+            "tok\tOpenBrace\t{\nerr\tunbalanced_depth\t1\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

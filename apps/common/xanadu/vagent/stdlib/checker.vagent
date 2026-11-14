@@ -1,7 +1,9 @@
 module std:compiler:checker
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
+import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
@@ -13,6 +15,7 @@ agent AstChecker {
   var pure_val: Int := 1
   var closed_val: Int := 1
   var capture_count: Int := 0
+  var check_product_text: Str := ""
 
   def is_reserved_param(name: Str): Bool {
     match name with {
@@ -195,17 +198,154 @@ agent AstChecker {
     }
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // check algorithm lands — dispatch and Opt<Cell> transport proof only.
+  // -------------------------------------------------------------------------
+  // Structural validation on the resolved stream — the flat "f1\tf2\tf3"
+  // records carry enough signal for the checks that don't need an AST:
+  // bracket depth (all three bracket kinds share one counter — a
+  // mismatched-type close like `(}` still nets zero, the documented v1
+  // residual) and meta-reserved decl names (checker.cpp's shadow
+  // refusal). Findings append `err\t<code>\t<detail>` records; the
+  // stream itself always passes through so downstream stages and the
+  // audit record stay intact. Every str_slice end stays <= str_len
+  // (StrSlice backtracks past the end) and each def body stays under
+  // the ~6 member-call-site budget — the per-line dispatch splits
+  // across defs like expand.vagent.
+  // -------------------------------------------------------------------------
+
+  def token_line(src: Str, pos: Int, len: Int): Str {
+    let rest := str_slice(src, pos, len)
+    rest ? (tab(upto("\n")) | "")
+  }
+
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  def line_f1(line: Str): Str {
+    line ? (tab(upto("\t")) | "")
+  }
+
+  def line_rest1(line: Str): Str {
+    let f1 := line_f1(line)
+    str_slice(line, str_len(f1) + 1, str_len(line))
+  }
+
+  def line_f2(line: Str): Str {
+    line_rest1(line) ? (tab(upto("\t")) | "")
+  }
+
+  def is_open_kind(kind: Str): Bool {
+    match kind with {
+      "OpenBrace" => true
+      "OpenParen" => true
+      "OpenBracket" => true
+      _ => false
+    }
+  }
+
+  def is_close_kind(kind: Str): Bool {
+    match kind with {
+      "CloseBrace" => true
+      "CloseParen" => true
+      "CloseBracket" => true
+      _ => false
+    }
+  }
+
+  // `sym` records: a decl name that collides with a meta verb is the
+  // shadow refusal checker.cpp performs — flag it in-band.
+  def check_sym(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                depth: Int): Str {
+    let name := line_f2(line)
+    if is_meta_reserved(name) then {
+      check_stream(src, pos, len,
+                   acc ++ line ++ "\n" ++ "err\tmeta_reserved\t" ++ name ++
+                       "\n",
+                   depth)
+    } else {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
+    }
+  }
+
+  // `tok` records: opens raise the shared depth, closes lower it — a
+  // close below zero is an unbalanced_close finding. The close-kind
+  // test lives here (not in check_tok) to keep both bodies under the
+  // ~6 member-call-site budget.
+  def check_close(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                  kind: Str, depth: Int): Str {
+    if is_close_kind(kind) then {
+      let nd := depth - 1
+      if nd < 0 then {
+        check_stream(src, pos, len,
+                     acc ++ line ++ "\n" ++ "err\tunbalanced_close\t" ++ kind ++
+                         "\n",
+                     nd)
+      } else {
+        check_stream(src, pos, len, acc ++ line ++ "\n", nd)
+      }
+    } else {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
+    }
+  }
+
+  def check_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                depth: Int): Str {
+    let kind := line_f2(line)
+    if is_open_kind(kind) then {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth + 1)
+    } else {
+      check_close(src, pos, len, acc, line, kind, depth)
+    }
+  }
+
+  def check_line(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                 depth: Int): Str {
+    let f1 := line_f1(line)
+    if f1 == "sym" then {
+      check_sym(src, pos, len, acc, line, depth)
+    } else {
+      if f1 == "tok" then {
+        check_tok(src, pos, len, acc, line, depth)
+      } else {
+        check_stream(src, pos, len, acc ++ line ++ "\n", depth)
+      }
+    }
+  }
+
+  // End of stream: a nonzero shared depth means opens never closed.
+  // int_to_str renders the residue for the err detail.
+  def check_stream(src: Str, pos: Int, len: Int, acc: Str,
+                   depth: Int): Str {
+    if pos >= len then {
+      if depth == 0 then {
+        acc
+      } else {
+        acc ++ "err\tunbalanced_depth\t" ++ int_to_str(depth) ++ "\n"
+      }
+    } else {
+      let line := token_line(src, pos, len)
+      let next := line_next(pos, str_len(line), len)
+      check_line(src, next, len, acc, line, depth)
+    }
+  }
+
+  // Stage-entry: the check stage's real body — structural validation
+  // over the resolved stream. check_product_text keeps the
+  // serialization on the agent record for audit.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let t := zz.text_of(c)
+    let acc := check_stream(t, 0, str_len(t), "", 0)
+    let cell := zz.make_cell(acc ++ "")
+    cell
   }
 
   on StageRequest as a where a.agent == "AstChecker" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    check_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }
