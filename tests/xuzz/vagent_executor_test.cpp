@@ -10076,6 +10076,91 @@ TEST(VagentExecutorTest, StagedMaterializeUserCall) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StagedMaterializeRunCall) {
+  // `run(c, [x])` — §6.2's dynamic call: the operand cell names the
+  // head at run time, the args list's rank doubles as the staged-args
+  // rank, and the same RunCall/RunResume + spill pair emits. `run(c)`
+  // stages an empty rank.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image =
+      "frag\t0\tdecl.fn\tf\t-\n"
+      "sig\tdef\tf\t0\t( c : Code < Int > , x : Int ) : Int\t0\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\trun\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tComma\t,\n"
+      "tok\tOpenBracket\t[\n"
+      "tok\tIdentifier\tx\n"
+      "tok\tCloseBracket\t]\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      "frag\t1\tdecl.fn\tg\t-\n"
+      "sig\tdef\tg\t0\t( c : Code < Int > ) : Int\t1\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\trun\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\tc\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      "image\t2\n";
+  const auto manifest = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  ASSERT_EQ(manifest->frags.size(), 2u);
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRunCallRefusals) {
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const auto tryImage = [&](std::string_view callToks) {
+    const std::string image =
+        std::string{"frag\t0\tdecl.fn\tf\t-\nsig\tdef\tf\t0\t( ) : Int\t0\n"
+                    "tok\tOpenBrace\t{\n"} +
+        std::string{callToks} + "tok\tCloseBrace\t}\nimage\t1\n";
+    const auto manifest = parseStagedManifest(image);
+    EXPECT_TRUE(manifest) << manifest.error();
+    if (!manifest) return ManifestEmitResult{};
+    return materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  };
+
+  // A non-list second operand isn't the staged-args rank.
+  auto r1 = tryImage("tok\tIdentifier\trun\ntok\tOpenParen\t(\n"
+                     "tok\tInteger\t1\ntok\tComma\t,\n"
+                     "tok\tInteger\t2\ntok\tCloseParen\t)\n");
+  EXPECT_FALSE(r1.ok);
+  EXPECT_NE(r1.error.find("list"), std::string::npos) << r1.error;
+
+  // Three operands exceed run's operand + optional args list.
+  auto r2 = tryImage("tok\tIdentifier\trun\ntok\tOpenParen\t(\n"
+                     "tok\tInteger\t1\ntok\tComma\t,\n"
+                     "tok\tOpenBracket\t[\ntok\tCloseBracket\t]\n"
+                     "tok\tComma\t,\ntok\tInteger\t3\ntok\tCloseParen\t)\n");
+  EXPECT_FALSE(r2.ok);
+  EXPECT_NE(r2.error.find("run"), std::string::npos) << r2.error;
+}
+
 TEST(VagentExecutorTest, StagedMaterializeUserCallRefusals) {
   // With a callTargets map present, a name it doesn't carry still
   // refuses by name — builtins keep precedence, unknowns don't

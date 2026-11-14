@@ -2049,10 +2049,18 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   names. Callee purity isn't cheaply knowable so call-bearing fragments spec `pure=0`
   (conservative); builtins keep name precedence, unknown names still refuse, and forward
   references need the caller to materialize callees first — recursion works only if the head is
-  already registered (self-calls can't see their own head through this map). Remaining coverage:
-  `on`/handler bodies, `emit`/side-effect statements, member/module calls (need the module
-  methods/symbols tables), cells-path creation/filter steps and literal-cell anchors,
-  cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named refusals.
+  already registered (self-calls can't see their own head through this map). A tenth slice added
+  `run`: the shared RunCall/RunResume + spill tail factored into `emitCallOps(box, argsRankRef, spillMark)`, `emitUserCall` builds the compile-time-head box and positional rank, and
+  `emitRunCall` handles §6.2's dynamic form — `run(operand)` / `run(operand, [args…])` binds the
+  *evaluated* operand cell as the box (head resolution deferred to run time, no callTargets entry)
+  and reuses the args list literal's `emitList` rank directly as the staged-args rank since it
+  already carries the `+d.grab`/`+d.step` walk `parameterCells` performs. `run` checks before
+  callTargets so a user `def run` can't shadow the special form, matching compiler.cpp's dispatch
+  order; non-list second operands and arity >2 refuse by name. Remaining coverage: `on`/handler
+  bodies, `emit`/side-effect statements, member/module calls (need the module methods/symbols
+  tables), cells-path creation/filter steps and literal-cell anchors, `reify` and other
+  cell-program specials, and control-flow (`if`/`match`/`for`) extents — all still named
+  refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

@@ -262,40 +262,21 @@ std::string spillName(std::size_t site, std::size_t index) {
   return "#f" + std::to_string(site) + "." + std::to_string(index);
 }
 
-// `f(args…)` — a call to an already-registered fragment head, the
-// emitMemberCall shape with a compile-time head instead of a module
-// symbol: args stage left-to-right on +d.grab/+d.step, RunCall hops
-// head→entry, RunResume gates the result, and the §5.2 caller-save
-// spills every value cell minted before the callsite through #BIND
-// ops ahead of RunCall and restores them through #RESOLVE ops behind
-// RunResume. Callee purity isn't cheaply knowable, so the fragment
-// specs impure — pure=0 is always valid, just conservative.
-CellRef emitUserCall(EmitterState &s, std::string_view name,
-                     std::span<const CellRef> args, std::size_t spillMark,
-                     std::string &err) {
-  const auto it = s.callTargets->find(std::string{name});
-  if (it == s.callTargets->end()) {
-    err = std::format("call to '{}' unsupported", name);
-    return noCell;
-  }
-  const auto head     = it->second;
-  const auto argsRank = s.track(s.arena.makeCell());
-  for (std::size_t i = 0; i < args.size(); ++i) {
-    if (i == 0)
-      zigzag::expectWritten(
-          s.arena.link(argsRank, s.core.dims().grab, Posward, args[i]));
-    else
-      zigzag::expectWritten(
-          s.arena.link(args[i - 1], s.core.dims().step, Posward, args[i]));
-  }
-  const auto box =
-      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
+// The RunCall/RunResume pair plus §5.2 caller-save shared by every
+// callsite whose callee resolves to a head at run time — user `def`s
+// (compile-time head in `box`) and `run` (§6.2's dynamic operand).
+// Args must already be staged: `argsRankRef` is the reference() cell
+// naming a rank whose +d.grab/+d.step walk carries the values, the
+// parameterCells convention. Spill saves the pre-callsite value cells
+// through #BIND ops ahead of RunCall and restores them through
+// #RESOLVE ops behind RunResume; callee purity isn't cheaply knowable
+// so the fragment specs impure — pure=0 is always valid.
+CellRef emitCallOps(EmitterState &s, CellRef box, CellRef argsRankRef,
+                    std::size_t spillMark) {
   const auto failRef =
       s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(s.failOp())));
   const auto entryDim = s.track(s.arena.makeScalarCell(
       static_cast<std::int64_t>(s.core.findOrMintDimension("d.entry"))));
-  const auto argsRankRef =
-      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(argsRank)));
 
   // Spill saves — the pre-callsite value cells in mint order, ahead of
   // RunCall in the spin chain.
@@ -330,6 +311,63 @@ CellRef emitUserCall(EmitterState &s, std::string_view name,
     s.bindOut(op, s.spillCells[i]);
   }
   return out;
+}
+
+// `f(args…)` — a call to an already-registered fragment head, the
+// emitMemberCall shape with a compile-time head instead of a module
+// symbol: args stage left-to-right on +d.grab/+d.step, then emitCallOps
+// emits the RunCall/RunResume pair and the spill.
+CellRef emitUserCall(EmitterState &s, std::string_view name,
+                     std::span<const CellRef> args, std::size_t spillMark,
+                     std::string &err) {
+  const auto it = s.callTargets->find(std::string{name});
+  if (it == s.callTargets->end()) {
+    err = std::format("call to '{}' unsupported", name);
+    return noCell;
+  }
+  const auto head     = it->second;
+  const auto argsRank = s.track(s.arena.makeCell());
+  for (std::size_t i = 0; i < args.size(); ++i) {
+    if (i == 0)
+      zigzag::expectWritten(
+          s.arena.link(argsRank, s.core.dims().grab, Posward, args[i]));
+    else
+      zigzag::expectWritten(
+          s.arena.link(args[i - 1], s.core.dims().step, Posward, args[i]));
+  }
+  const auto box =
+      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(head)));
+  const auto argsRankRef =
+      s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(argsRank)));
+  return emitCallOps(s, box, argsRankRef, spillMark);
+}
+
+// `run(operand)` / `run(operand, [args…])` — §6.2's dynamic call:
+// the operand evaluates to a head-valued cell, so RunCall resolves
+// head→entry at run time and no callTargets entry is needed. The
+// args list literal's rank already carries the +d.grab/+d.step walk
+// emitList builds — it doubles as the staged-args rank.
+CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
+                    std::span<const CellRef> args, std::size_t spillMark,
+                    std::string &err) {
+  // e.args = [run, operand] or [run, operand, argsList]; `args` holds
+  // the emitted operand cells in the same order.
+  CellRef argsRankRef;
+  if (args.size() == 2) {
+    if (e.args[2].kind != ManifestExprKind::List) {
+      err = "'run' args must be a list literal";
+      return noCell;
+    }
+    argsRankRef = args[1]; // emitList's reference(head) — the rank ref
+  } else if (args.size() == 1) {
+    const auto argsRank = s.track(s.arena.makeCell());
+    argsRankRef =
+        s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(argsRank)));
+  } else {
+    err = "'run' takes an operand and an optional args list";
+    return noCell;
+  }
+  return emitCallOps(s, args[0], argsRankRef, spillMark);
 }
 
 // `name(args…)` — the builtin-call subset compiler.cpp's
@@ -509,6 +547,10 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     s.bindOut(op, out);
     return out;
   }
+  // `run` is the §6.2 dynamic special form — checked before
+  // callTargets so a user `def run` can't shadow it, matching
+  // compiler.cpp's callee dispatch order.
+  if (name == "run") return emitRunCall(s, e, args, spillMark, err);
   // Builtins exhausted — a bare name in callTargets is a user `def`
   // call to an already-registered head.
   if (s.callTargets) return emitUserCall(s, name, args, spillMark, err);
