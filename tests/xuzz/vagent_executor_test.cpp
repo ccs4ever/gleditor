@@ -1608,15 +1608,15 @@ TEST(VagentExecutorTest, StdMetaEmitNodeReadsAstLitInt) {
 }
 
 TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitIntFragment) {
-  // AST-driven emission, staged across the clause boundary the runtime
-  // actually supports: emit_node reads the lit.int node's d.name payload
-  // cell into payload_opt (Opt<Cell> — the channel that carries a clean
-  // cellref), the clause unwraps it and value_of's the scalar into v_int
-  // (a meta-verb result binds to Int vars where inline builtins cannot),
-  // then emit_lit builds the runnable `def f(){v}` fragment — the same
-  // spec build emit_const hand-writes — with lit := make_cell(v_int).
-  // head_opt (Opt<Cell>) is the proven result channel; runFragment must
-  // yield the AST-derived 42, not a hardcoded constant.
+  // AST-driven emission, faithful to the R1 layout (lit.int's d.name is a
+  // *text* cell): emit_node reads the payload cell into payload_opt
+  // (Opt<Cell> — the channel that carries a clean cellref), the clause
+  // unwraps it, value_of's the text into lit_text, parses it with
+  // str_to_int ?? 0 into v_int, then emit_lit builds the runnable
+  // `def f(){v}` fragment — the same spec build emit_const hand-writes —
+  // with lit := make_cell(v_int). head_opt (Opt<Cell>) is the proven
+  // result channel; runFragment must yield the AST-derived 42, not a
+  // hardcoded constant.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\n"
@@ -1625,6 +1625,7 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitIntFragment) {
                              "event Probe\n"
                              "agent A {\n"
                              "  var payload_opt: Opt<Cell> := none\n"
+                             "  var lit_text: Str := \"\"\n"
                              "  var v_int: Int := 0\n"
                              "  var head_opt: Opt<Cell> := none\n"
                              "  var valid_ok: Bool := false\n"
@@ -1709,15 +1710,14 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsLitIntFragment) {
                              "\n"
                              "  on Probe {\n"
                              "    let node := make_cell(\"lit.int\")\n"
-                             "    let tag := make_cell(42)\n"
+                             "    let tag := make_cell(\"42\")\n"
                              "    set_link(node, \"d.name\", tag)\n"
                              "    emit_node(node)\n"
-                             // unwrap the payload cell and read its value —
-                             // value_of is a meta-verb whose typed result
-                             // binds to agent vars where inline scalar
-                             // builtins cannot.
+                             // unwrap the payload cell, read its text, parse
+                             // it — str_to_int is Opt<Int>, ?? yields Int.
                              "    let pc := payload_opt!\n"
-                             "    v_int := value_of(pc)\n"
+                             "    lit_text := value_of(pc)\n"
+                             "    v_int := str_to_int(lit_text) ?? 0\n"
                              "    emit_lit()\n"
                              "  }\n"
                              "}");

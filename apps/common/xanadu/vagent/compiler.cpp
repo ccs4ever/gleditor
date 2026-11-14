@@ -1540,8 +1540,11 @@ private:
               refuse(expression, DiagnosticCode::TypeMismatch,
                      "'str_to_int' takes 1 argument");
             preflight(*expression.children[1], false, depth + 1, pure);
-            type                      = Scalar::Int;
-            resultTypes_[&expression] = Type{"Int"};
+            // Opt<Int>, matching the checker's signature: the parse can
+            // fail, and `??`/`!` are the unwrap paths. Typing it Int here
+            // made `str_to_int(x) ?? d` see a non-Opt left operand.
+            type                      = Scalar::Opt;
+            resultTypes_[&expression] = Type{"Opt", {Type{"Int", {}}}};
             break;
           }
           if (callee.text == "abs") {
