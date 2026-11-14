@@ -8454,6 +8454,139 @@ agent Stage {
   EXPECT_EQ(*tricky.result, CellValue(std::int64_t{30}));
 }
 
+TEST(VagentExecutorTest, StagedDriverSurfacesStructuredResultCells) {
+  // Stage products are arena manifolds, but a fragment's CellValue channel
+  // carries both literal Ints and — for ref-typed results — the produced
+  // cell's position as an int64. `resultIsRefTyped` reads the descriptor's
+  // declared result type (the same channel member:call's refTypedResult
+  // uses) to tell the two apart, and `resultCell` exposes the cell so a
+  // structured product is inspectable rather than an ambiguous integer.
+  StagedDriver driver;
+  auto added = driver.addModule(R"vagent(
+module std:test:transport
+
+agent Transport {
+  def as_int(x: Int): Int { x + 1 }
+  def as_bool(x: Int): Bool {
+    if x > 0 then true else false
+  }
+  def as_str(): Str { "hi" }
+  def as_list(): List<Int> { [1, 2, 3] }
+  def as_opt_int_none(): Opt<Int> { none }
+  def as_opt_cell_none(): Opt<Cell> { none }
+}
+)vagent");
+  ASSERT_TRUE(added) << (added ? "" : added.error().front().detail);
+
+  auto &arena = driver.context().arena;
+
+  // Scalar results stay literal: resultCell stays noCell and `result`
+  // carries the value itself, not a position.
+  const auto asInt = driver.invoke("std:test:transport", "as_int",
+                                   {CellValue{std::int64_t{41}}});
+  ASSERT_EQ(asInt.refusal, StageInvoke::Refusal::None) << asInt.detail;
+  ASSERT_TRUE(asInt.result.has_value());
+  EXPECT_EQ(*asInt.result, CellValue(std::int64_t{42}));
+  EXPECT_EQ(asInt.resultCell, zigzag::noCell);
+
+  const auto asBool = driver.invoke("std:test:transport", "as_bool",
+                                    {CellValue{std::int64_t{1}}});
+  ASSERT_EQ(asBool.refusal, StageInvoke::Refusal::None) << asBool.detail;
+  ASSERT_TRUE(asBool.result.has_value());
+  EXPECT_EQ(*asBool.result, CellValue(true));
+  EXPECT_EQ(asBool.resultCell, zigzag::noCell);
+
+  const auto asStr = driver.invoke("std:test:transport", "as_str", {});
+  ASSERT_EQ(asStr.refusal, StageInvoke::Refusal::None) << asStr.detail;
+  ASSERT_TRUE(asStr.result.has_value());
+  EXPECT_EQ(*asStr.result, CellValue(std::string{"hi"}));
+  EXPECT_EQ(asStr.resultCell, zigzag::noCell);
+
+  // A ref-typed result: `result` carries the produced cell's position as
+  // an int64 and `resultCell` names the same cell — a real arena cell the
+  // caller can walk, not an opaque integer.
+  const auto asList = driver.invoke("std:test:transport", "as_list", {});
+  ASSERT_EQ(asList.refusal, StageInvoke::Refusal::None) << asList.detail;
+  ASSERT_TRUE(asList.result.has_value());
+  const auto *listPos = std::get_if<std::int64_t>(&*asList.result);
+  ASSERT_NE(listPos, nullptr);
+  EXPECT_NE(asList.resultCell, zigzag::noCell);
+  EXPECT_EQ(asList.resultCell, static_cast<zigzag::CellRef>(*listPos));
+  EXPECT_TRUE(arena.contains(asList.resultCell))
+      << "structured result did not surface as a live arena cell";
+
+  // `none` has two faces on the ref channel. `Opt<Int>` is scalar-classified
+  // (Opt strips to Int), so its none stays off resultCell entirely. `Opt<Cell>`
+  // is ref-typed and its none materializes as the canonical noneCell sentinel
+  // — a real, stable cell position the same one #OPT_IS_SOME compares — so
+  // resultCell surfaces it faithfully rather than collapsing to noCell.
+  const auto optIntNone =
+      driver.invoke("std:test:transport", "as_opt_int_none", {});
+  ASSERT_EQ(optIntNone.refusal, StageInvoke::Refusal::None)
+      << optIntNone.detail;
+  EXPECT_EQ(optIntNone.resultCell, zigzag::noCell);
+
+  const auto optCellNone =
+      driver.invoke("std:test:transport", "as_opt_cell_none", {});
+  ASSERT_EQ(optCellNone.refusal, StageInvoke::Refusal::None)
+      << optCellNone.detail;
+  EXPECT_EQ(optCellNone.resultCell, driver.context().core.noneCell());
+  EXPECT_TRUE(arena.contains(optCellNone.resultCell));
+}
+
+TEST(VagentExecutorTest, StagedDriverReadsSequenceElements) {
+  // resultCell names the product head; sequenceElements walks the
+  // materialize() layout — head +d.grab→first, then each element's +d.step
+  // →next — so a List/Tuple literal's contents are actually readable, not
+  // just a valid cell reference.
+  StagedDriver driver;
+  ASSERT_TRUE(driver.addModule(R"vagent(
+module std:test:sequences
+
+agent Sequences {
+  def numbers(): List<Int> { [1, 2, 3] }
+  def pair(): Tuple<Int, Int> { (4, 5) }
+  def empty(): List<Int> { [] }
+  def nested(): List<List<Int>> { [[7], [8, 9]] }
+}
+)vagent"));
+  auto &arena       = driver.context().arena;
+  const auto intsOf = [&](zigzag::CellRef head) {
+    std::vector<std::int64_t> out;
+    for (const CellRef e : driver.sequenceElements(head))
+      out.push_back(arena.asInt64(e).value_or(-1));
+    return out;
+  };
+
+  const auto numbers = driver.invoke("std:test:sequences", "numbers", {});
+  ASSERT_EQ(numbers.refusal, StageInvoke::Refusal::None) << numbers.detail;
+  EXPECT_EQ(intsOf(numbers.resultCell), (std::vector<std::int64_t>{1, 2, 3}));
+
+  // A Tuple shares the same materialize layout.
+  const auto pair = driver.invoke("std:test:sequences", "pair", {});
+  ASSERT_EQ(pair.refusal, StageInvoke::Refusal::None) << pair.detail;
+  EXPECT_EQ(intsOf(pair.resultCell), (std::vector<std::int64_t>{4, 5}));
+
+  // `[]` is the canonical emptyListCell — no grab, so no elements.
+  const auto empty = driver.invoke("std:test:sequences", "empty", {});
+  ASSERT_EQ(empty.refusal, StageInvoke::Refusal::None) << empty.detail;
+  EXPECT_TRUE(driver.sequenceElements(empty.resultCell).empty());
+
+  // A nested element is itself a head: its cell holds the inner list's
+  // position as an int64, which sequenceElements reads once resolved to
+  // a CellRef — the same scalar/ref ambiguity resultCell disambiguates
+  // at the top level, now one rank down.
+  const auto nested = driver.invoke("std:test:sequences", "nested", {});
+  ASSERT_EQ(nested.refusal, StageInvoke::Refusal::None) << nested.detail;
+  const auto outer = driver.sequenceElements(nested.resultCell);
+  ASSERT_EQ(outer.size(), 2u);
+  const auto innerHead = [&](std::size_t i) {
+    return static_cast<zigzag::CellRef>(arena.asInt64(outer.at(i)).value_or(0));
+  };
+  EXPECT_EQ(intsOf(innerHead(0)), (std::vector<std::int64_t>{7}));
+  EXPECT_EQ(intsOf(innerHead(1)), (std::vector<std::int64_t>{8, 9}));
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation

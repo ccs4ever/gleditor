@@ -697,21 +697,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // the bare 0 storeVarRef routes to the scalar path); the plain
   // scalars never mint. The CellValue alone cannot say which side an
   // Int64 sits on — `some(5)` and a ref are the same bits — so the
-  // descriptor's `+d.name` spelling is the only honest channel.
+  // descriptor's `+d.name` spelling (resultIsRefTyped) is the only
+  // honest channel.
   const auto refTypedResult = [&](CellRef head, const CellValue &val) {
-    if (!std::holds_alternative<std::int64_t>(val)) return false;
-    const auto type = meta.resultTypeOf(head);
-    if (!type) return false;
-    std::string_view inner{*type};
-    // `<any>` is the lowering's stamp for a thunk whose real type the
-    // checker did not thread through — unclassifiable Int64s take the
-    // scalar path, the same default as a descriptor-less head.
-    if (inner.empty() || inner == "<any>") return false;
-    if (inner.starts_with("Opt<") && inner.ends_with('>'))
-      inner = inner.substr(4, inner.size() - 5);
-    return inner != "Int" && inner != "Float" && inner != "Str" &&
-           inner != "Bool" && inner != "()" && inner != "Duration" &&
-           inner != "Time";
+    return std::holds_alternative<std::int64_t>(val) &&
+           meta.resultIsRefTyped(head);
   };
 
   // §9.2's lifecycle events: a raise journals the percept — it is

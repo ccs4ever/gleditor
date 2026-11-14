@@ -56,6 +56,15 @@ struct StageInvoke {
   };
   Refusal refusal{Refusal::None};
   std::optional<zigzag::vortex::CellValue> result;
+  /// The produced value's arena cell when the def's declared result type
+  /// is ref-typed (Cell/List/Tuple/Map/structured) — `result` then
+  /// carries this cell's position as an int64, the same channel
+  /// `member:call`'s `refTypedResult` reads. `noCell` for scalar results
+  /// and a bare-`none` position-0 store. An `Opt` `none` still surfaces
+  /// its canonical `core.noneCell()` sentinel — the same check
+  /// `#OPT_IS_SOME` makes — so `resultCell != noCell` means "a cell was
+  /// produced", with noneCell marking the explicitly-empty case.
+  zigzag::CellRef resultCell{zigzag::noCell};
   std::string detail;
 };
 
@@ -119,6 +128,19 @@ public:
   /// source.
   [[nodiscard]] std::expected<std::vector<LexToken>, StageInvoke>
   lexAll(std::string_view source);
+
+  /// The element cells of a materialized sequence product — a `List`/`Tuple`
+  /// literal a `def` returned, surfaced through `StageInvoke::resultCell`.
+  /// `emitSequence`→`materialize` links the head's `+d.grab` to the first
+  /// element and each element's `+d.step` to the next, so the walk is
+  /// grab-then-step-chain. Elements are returned as cells: a scalar element
+  /// reads through `arena.asInt64`/`textOf`, a nested collection through its
+  /// own `resultCell`-style head. Empty for `noCell`, a non-sequence head,
+  /// or the empty list (whose canonical cell carries no grab). Host-op
+  /// Lists (`register_all`, `clauses_of`) anchor the first element on
+  /// `+d.step` instead — a different producer layout this does not read.
+  [[nodiscard]] std::vector<zigzag::CellRef>
+  sequenceElements(zigzag::CellRef head) const;
 
 private:
   /// Lazily mint the MetaRuntime bind set — home as programRoot, the first

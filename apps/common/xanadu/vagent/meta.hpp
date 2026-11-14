@@ -509,6 +509,17 @@ public:
   /// `CellValue` alone cannot say which side the bits sit on.
   [[nodiscard]] std::optional<std::string> resultTypeOf(CellRef head) const;
 
+  /// Whether the head's declared result type carries cell refs — the
+  /// Int64-position vs Int64-literal disambiguation `member:call`'s
+  /// `refTypedResult` and the staged driver's product transport share.
+  /// Plain scalars (`Int`/`Float`/`Str`/`Bool`/`()`/`Duration`/`Time`)
+  /// and untyped results (`<any>`/absent descriptor) never mint a
+  /// referent cell, so their Int64 is always a literal. `Opt<X>`
+  /// inherits X's answer — the wrapper adds no referent of its own;
+  /// whether a `none` payload rides position 0 or the `noneCell`
+  /// sentinel is the producer's encoding, not this classification's.
+  [[nodiscard]] bool resultIsRefTyped(CellRef head) const;
+
   // -- Mutation surface (§6.1's phase-4 half) ------------------------------
 
   /// Unit-returning mutation arms name their refusal class in the

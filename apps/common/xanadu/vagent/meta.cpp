@@ -1980,6 +1980,21 @@ std::optional<std::string> MetaRuntime::resultTypeOf(CellRef head) const {
   return sig.resultType;
 }
 
+bool MetaRuntime::resultIsRefTyped(CellRef head) const {
+  const auto type = resultTypeOf(head);
+  if (!type) return false;
+  std::string_view inner{*type};
+  // `<any>` is the lowering's stamp for a thunk whose real type the
+  // checker did not thread through — unclassifiable Int64s take the
+  // scalar path, the same default as a descriptor-less head.
+  if (inner.empty() || inner == "<any>") return false;
+  if (inner.starts_with("Opt<") && inner.ends_with('>'))
+    inner = inner.substr(4, inner.size() - 5);
+  return inner != "Int" && inner != "Float" && inner != "Str" &&
+         inner != "Bool" && inner != "()" && inner != "Duration" &&
+         inner != "Time";
+}
+
 std::expected<CellRef, std::string>
 MetaRuntime::clauseHost(std::string_view name) const {
   // First-`:` split is a module arm only when the qualifier resolves;

@@ -1443,14 +1443,24 @@ scalar: ~100 `def`s carry `+d.entry` heads and run through `runFragment` today (
 member calls, `match`, and list/map literals all stay scalar), while only three are spine-bodied —
 `emitter.build_spec`, `fragment.build_and_register`, `fragment.status_of`. `lexAll` is the first
 concrete stage: it loops `skip_whitespace_and_comments` → `next_token_kind`/`next_token_text` into a
-real token stream, proving the pass helpers compose into compiler work end-to-end. The residuals
-that keep this from being the real pipeline: pass modules declare helper `def`s but no entry-point
-`on`/`def` that accepts a stage input, so the eight `StageRequest`s still have nothing concrete to
-call; stage *products* are arena manifolds but `runFragment` surfaces only scalar `CellValue`s — a
-`List`-typed `def` lowers to `Scalar::List` yet `core.render` reports the produced slot as a bare
-cell-reference `int64`, not the element contents, so `lexAll` returns plain `LexTokens` and real
-stage products need the produced *cell* exposed, not just its rendered scalar (the product-transport
-seam is the next residual); `self`/ `agent_cell` and name-keyed runtime lookups bind to the *first*
+real token stream, proving the pass helpers compose into compiler work end-to-end. **Product
+transport (landed):** a ref-typed `def` result's `CellValue` int64 is the produced cell's position —
+the same channel `member:call`'s `refTypedResult` reads — but a literal `Int` rides the identical
+channel, so the scalar/reference split needs the descriptor's declared result type.
+`MetaRuntime::resultIsRefTyped(head)` is now that single source of truth (plain scalars
+`Int`/`Float`/`Str`/`Bool`/`()`/`Duration`/`Time`, absent and `<any>` stay scalar; `Opt<X>` inherits
+`X`; everything else is ref-typed), and `executor.cpp`'s `refTypedResult` delegates to it rather
+than keeping a second copy of the exclusion list. `StageInvoke` gains `resultCell`: `invoke`
+populates it with the produced arena cell whenever the result is an int64 position on a ref-typed
+head — `noCell` for scalar results and a bare position-0 `none`, while an `Opt` `none` faithfully
+surfaces its canonical `core.noneCell()` sentinel (the same check `#OPT_IS_SOME` makes). Verified in
+`StagedDriverSurfacesStructuredResultCells`: `List<Int>` returns a live `arena.contains` cell,
+`Int`/`Str`/`Bool` stay literal, `Opt<Int>` none stays scalar, `Opt<Cell>` none surfaces `noneCell`.
+What remains open is the *contents* walk — `resultCell` names the product cell but reading a
+`List`'s element rank (and `Tuple`/`Map`/`Cell` layouts) is the structured-value-layout residual
+below. The residuals that keep this from being the real pipeline: pass modules declare helper `def`s
+but no entry-point `on`/`def` that accepts a stage input, so the eight `StageRequest`s still have
+nothing concrete to call; `self`/ `agent_cell` and name-keyed runtime lookups bind to the *first*
 loaded module's primary agent, not the def's own; and non-primary agents in later modules sit in
 their own `directory` — `agentCellOf` only addresses the first directory's members, so per-module
 agent instantiation via turns is its own gap.

@@ -104,9 +104,21 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
   if (!outcome.produced)
     return StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
                        .detail  = outcome.detail};
-  return StageInvoke{.refusal = StageInvoke::Refusal::None,
-                     .result  = outcome.result,
-                     .detail  = outcome.detail};
+  StageInvoke out{.refusal = StageInvoke::Refusal::None,
+                  .result  = outcome.result,
+                  .detail  = outcome.detail};
+  // A ref-typed result's int64 is the produced cell's position — the
+  // same channel member:call's refTypedResult reads. Surface it so
+  // structured stage products (lists, cells, maps) are inspectable as
+  // arena cells; a bare position-0 `none` stays noCell while an `Opt`
+  // `none` surfaces its noneCell sentinel, matching what the fragment
+  // actually produced.
+  if (outcome.result) {
+    if (const auto *i = std::get_if<std::int64_t>(&*outcome.result);
+        i && *i != 0 && meta.resultIsRefTyped(*head))
+      out.resultCell = static_cast<zigzag::CellRef>(*i);
+  }
+  return out;
 }
 
 namespace {
@@ -175,6 +187,25 @@ StagedDriver::lexAll(std::string_view source) {
     pos = *p + static_cast<std::int64_t>(tokenText->size());
   }
   return tokens;
+}
+
+std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
+  std::vector<CellRef> elements;
+  if (head == zigzag::noCell || !ctx_->arena.contains(head)) return elements;
+  auto &arena = ctx_->arena;
+  auto &dims  = ctx_->core.dims();
+  // materialize() hangs element[0] on +d.grab, not +d.step — a head with
+  // no grab is either the canonical empty list or a producer that anchors
+  // elsewhere (host-op Lists use +d.step); both read as no elements here.
+  auto current = arena.linked(head, dims.grab);
+  // A step chain can't legitimately exceed the arena's walkable cells; the
+  // bound only guards a malformed cycle.
+  const std::size_t bound = arena.traversalBound();
+  while (current && elements.size() < bound) {
+    elements.push_back(*current);
+    current = arena.linked(*current, dims.step);
+  }
+  return elements;
 }
 
 } // namespace xanadu::vagent
