@@ -2615,15 +2615,17 @@ TEST(VagentExecutorTest, StdMetaSelfRecursionCellTwoChildProbe) {
 }
 
 TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
-  // Recursive emit_expr producing a runnable fragment. emit_expr is pure
+  // Recursive emit_expr emitting a runnable fragment. emit_expr is pure
   // traversal+dispatch: lit.int delegates to emit_lit (payload → xo value
   // cell), binary recurses both operands then delegates to emit_op, which
   // mints the operator DAG (Add/Sub/Mul/Div) between the lres/rres result
   // cells and the Value→Return epilogue — the emit_binary shape, but the
-  // operands arrive by recursion. Splitting fragment-building into
-  // non-recursive defs keeps each activation's spine-let count low (a def
-  // carrying traversal AND the ~25-let refs chain exhausts frame cells).
-  // runFragment(xhead) on 40 + 2 must yield 42.
+  // operands arrive by recursion. emit_op then register()s the head into
+  // a Code and run()s it eagerly, so xo holds a concrete value cell — the
+  // seam a nested binary child needs to feed its parent. Splitting
+  // fragment-building into non-recursive defs keeps each activation's
+  // spine-let count low (a def carrying traversal AND the ~25-let refs
+  // chain exhausts frame cells). runFragment(xhead) on 40 + 2 yields 42.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\n"
@@ -2766,9 +2768,10 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
                              "    let bhopt := build_fragment(bspec)\n"
                              "    let bh := bhopt!\n"
                              "    let valid_ok := validate(bh)\n"
-                             "    register(bh)\n"
+                             "    let codeopt := register(bh)\n"
                              "    xhead := bhopt\n"
-                             "    xo := bdst\n"
+                             "    let cres := run(codeopt!)\n"
+                             "    xo := make_cell(cres)\n"
                              "  }\n"
                              "  on Probe {\n"
                              "    let bn := tcell(\"binary\")\n"
@@ -2836,6 +2839,14 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   const auto *i = std::get_if<std::int64_t>(&*out.result);
   ASSERT_NE(i, nullptr) << "expected int64 result";
   EXPECT_EQ(*i, 42);
+  // xo holds the eagerly-evaluated root result cell: 40 + 2 = 42.
+  const CellRef xcell = readOptCellVar("xo");
+  ASSERT_NE(xcell, noCell);
+  const auto xrender = h.ctx.core.render(xcell);
+  ASSERT_TRUE(xrender.has_value());
+  const auto *xi = std::get_if<std::int64_t>(&*xrender);
+  ASSERT_NE(xi, nullptr) << "xo cell did not render int64";
+  EXPECT_EQ(*xi, 42);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
