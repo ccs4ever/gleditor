@@ -2231,6 +2231,205 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaCellChannelProbe) {
+  // Isolate the recursive-emission channel before retrying emit_expr:
+  // can a Cell-typed agent var carry a cellref through `:=` and back out
+  // to C++? in_node feeds emit_lit (let node := in_node → zz.text_of →
+  // link_of → str_to_int → xo := make_cell). If xo renders 42, the
+  // agent-var Cell channel works and recursion's ExecutionFailed is
+  // specifically the nested member:call frame, not the channel itself.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var in_node: Cell := agent_cell()\n"
+                             "  var xo: Cell := agent_cell()\n"
+                             "  var dbg: Str := \"\"\n"
+                             "  var lt: Str := \"\"\n"
+                             "  var xv: Int := 0\n"
+                             "  def tcell(s: Str): Cell {\n"
+                             "    let c := make_cell(\"\")\n"
+                             "    zz.set_text(c, s)\n"
+                             "    c\n"
+                             "  }\n"
+                             "  def emit_lit() {\n"
+                             "    let node := in_node\n"
+                             "    let nk := zz.text_of(node)\n"
+                             "    if nk == \"lit.int\" then {\n"
+                             "      let popt := link_of(node, \"d.name\")\n"
+                             "      let pcell := popt!\n"
+                             "      lt := zz.text_of(pcell)\n"
+                             "      xv := str_to_int(lt) ?? 0\n"
+                             "      xo := make_cell(xv)\n"
+                             "      dbg := \"OK\"\n"
+                             "    } else {\n"
+                             "      dbg := \"BAD\"\n"
+                             "    }\n"
+                             "  }\n"
+                             "  on Probe {\n"
+                             "    let n := tcell(\"lit.int\")\n"
+                             "    let tag := tcell(\"42\")\n"
+                             "    set_link(n, \"d.name\", tag)\n"
+                             "    in_node := n\n"
+                             "    emit_lit()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readStrVar = [&](std::string_view name) -> std::string {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return {};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return {};
+    const auto rendered = h.ctx.core.render(*val);
+    if (!rendered) return {};
+    const auto *str = std::get_if<std::string>(&*rendered);
+    return str ? *str : std::string{};
+  };
+  EXPECT_EQ(readStrVar("dbg"), "OK");
+
+  // xo holds a cellref; follow it to the cell and read its int value.
+  const auto xrec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "xo", false);
+  ASSERT_TRUE(xrec);
+  const auto xval =
+      arena.linked(*xrec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(xval);
+  const auto xpos = arena.asInt64(*xval);
+  ASSERT_TRUE(xpos);
+  const CellRef xcell = static_cast<CellRef>(*xpos);
+  ASSERT_NE(xcell, h.ctx.core.noneCell());
+  const auto xrender = h.ctx.core.render(xcell);
+  ASSERT_TRUE(xrender.has_value());
+  const auto *xi = std::get_if<std::int64_t>(&*xrender);
+  ASSERT_NE(xi, nullptr) << "xo cell did not render int64";
+  EXPECT_EQ(*xi, 42);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StdMetaDefToDefCellChannel) {
+  // The recursion mechanism emit_expr needs: a def extracts a child cell
+  // into a spine let (link_of → let lnode := lopt!), hands it to an agent
+  // var (in_node := lnode — agent ← def-let), and a nested member:call
+  // reads it back (let node := in_node). If dbg lands "lit.int", def→def
+  // Cell passing through an agent var survives member:call re-entry and
+  // recursion is viable; if it faults or misreads, that's the blocker.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var in_node: Cell := agent_cell()\n"
+                             "  var dbg: Str := \"\"\n"
+                             "  def tcell(s: Str): Cell {\n"
+                             "    let c := make_cell(\"\")\n"
+                             "    zz.set_text(c, s)\n"
+                             "    c\n"
+                             "  }\n"
+                             "  def emit_child() {\n"
+                             "    let node := in_node\n"
+                             "    let nk := zz.text_of(node)\n"
+                             "    dbg := nk\n"
+                             "  }\n"
+                             "  def emit_parent() {\n"
+                             "    let node := in_node\n"
+                             "    let lopt := link_of(node, \"d.grab\")\n"
+                             "    let lnode := lopt!\n"
+                             "    in_node := lnode\n"
+                             "    emit_child()\n"
+                             "  }\n"
+                             "  on Probe {\n"
+                             "    let parent := tcell(\"binary\")\n"
+                             "    let child := tcell(\"lit.int\")\n"
+                             "    set_link(parent, \"d.grab\", child)\n"
+                             "    in_node := parent\n"
+                             "    emit_parent()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "dbg", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(val);
+  const auto rendered = h.ctx.core.render(*val);
+  ASSERT_TRUE(rendered.has_value());
+  const auto *str = std::get_if<std::string>(&*rendered);
+  ASSERT_NE(str, nullptr);
+  EXPECT_EQ(*str, "lit.int");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StdMetaSpineLetFromAgentCell) {
+  // emit_expr snapshots each operand's result cell with `let lout := xo`
+  // (def spine let ← agent-var Cell) before the sibling recursion
+  // overwrites xo. Probe that direction end-to-end: emit_child writes a
+  // marker text cell into xo; emit_parent does `let lout := xo`, hands it
+  // back through in_node, and a grandchild reads its text. "MARK" proves
+  // the spine-let←agent-var snapshot preserves the cellref for reuse.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "import std:zigzag as zz\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var in_node: Cell := agent_cell()\n"
+                             "  var xo: Cell := agent_cell()\n"
+                             "  var dbg: Str := \"\"\n"
+                             "  def tcell(s: Str): Cell {\n"
+                             "    let c := make_cell(\"\")\n"
+                             "    zz.set_text(c, s)\n"
+                             "    c\n"
+                             "  }\n"
+                             "  def emit_grandchild() {\n"
+                             "    let node := in_node\n"
+                             "    let nk := zz.text_of(node)\n"
+                             "    dbg := nk\n"
+                             "  }\n"
+                             "  def emit_child() {\n"
+                             "    xo := tcell(\"MARK\")\n"
+                             "  }\n"
+                             "  def emit_parent() {\n"
+                             "    emit_child()\n"
+                             "    let lout := xo\n"
+                             "    in_node := lout\n"
+                             "    emit_grandchild()\n"
+                             "  }\n"
+                             "  on Probe {\n"
+                             "    in_node := agent_cell()\n"
+                             "    emit_parent()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto rec =
+      varsRecord(arena, h.ctx.core, image->agentCell, "dbg", false);
+  ASSERT_TRUE(rec);
+  const auto val = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(val);
+  const auto rendered = h.ctx.core.render(*val);
+  ASSERT_TRUE(rendered.has_value());
+  const auto *str = std::get_if<std::string>(&*rendered);
+  ASSERT_NE(str, nullptr);
+  EXPECT_EQ(*str, "MARK");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
