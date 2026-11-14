@@ -1696,21 +1696,25 @@ member calls the inlining removed.) Two more frontend constraints surfaced:
 
 **Fifth real stage body — check (landed, structural validation v1):** `AstChecker.run_stage`
 consumes the expander's stream and runs the two checks the flat records can express without an AST.
-`check_stream` threads a shared bracket `depth` beside the output accumulator: `tok` open kinds
-(`OpenBrace`/`OpenParen`/`OpenBracket`) raise it, close kinds lower it, a close below zero appends
-`err\tunbalanced_close\t<kind>`, and a nonzero depth at end-of-stream appends
-`err\tunbalanced_depth\t<int_to_str(depth)>` — the first in-language use of the `int_to_str`
-builtin, which also closes the Int→Str rendering gap the resolve paragraph flagged for scope-depth
-annotation. `sym` records pass through `is_meta_reserved` (the module's existing 24-name oracle
-mirroring checker.cpp's shadow refusal) and a hit appends `err\tmeta_reserved\t<name>` right after
-the symbol line. Findings are **in-band `err\t<code>\t<detail>` records** — the stream always passes
-through so downstream stages and the audit record stay intact. All three bracket kinds share one
-counter, so a mismatched-type close like `(}` still nets zero — per-type depths are the residual.
+`check_stream` threads a **packed per-bracket-kind depth** beside the output accumulator —
+db·10⁸+dp·10⁴+dk in one Int, each counter bounded by 10⁴ — so `tok` open kinds add their radix and
+close kinds subtract it: a close whose own component is already zero appends
+`err\tunbalanced_close\t<kind>` and leaves the depth alone, which catches the `(}`-style mismatches
+the earlier shared counter netted to zero (`agent A { ) }` now flags `CloseParen` while the `{}`
+pair still balances). A nonzero packed residue at end-of-stream appends
+`err\tunbalanced_depth\t<int_to_str(total)>` where total sums the three packed components — the
+first in-language use of the `int_to_str` builtin, which also closes the Int→Str rendering gap the
+resolve paragraph flagged for scope-depth annotation. `sym` records pass through `is_meta_reserved`
+(the module's existing 24-name oracle mirroring checker.cpp's shadow refusal) and a hit appends
+`err\tmeta_reserved\t<name>` right after the symbol line. Findings are **in-band
+`err\t<code>\t<detail>` records** — the stream always passes through so downstream stages and the
+audit record stay intact (until refusal propagation below halts the walk). `check_bracket`/
 `check_tok`/`check_sym`/`check_stream` split the per-line dispatch under the call-site budget
-exactly like expand's. Verified twice over: the balanced `agent A { cells"d.step" }` product passes
-through byte-identical, and a second `CompileRequested` for `agent make_cell {` in the same test
-emits both `err\tmeta_reserved\tmake_cell` and `err\tunbalanced_depth\t1` — the orchestrator's
-per-request var reset makes repeat compiles in one arena free.
+exactly like expand's; `match` rejects negative literal patterns, so the radix lookup goes through
+the `abs` builtin. Verified over four walks: the balanced rich source passes through byte-identical,
+`agent make_cell {` emits both `err\tmeta_reserved\tmake_cell` and `err\tunbalanced_depth\t1`, and
+`agent A { ) }` emits `err\tunbalanced_close\tCloseParen` — the orchestrator's per-request var reset
+makes repeat compiles in one arena free.
 
 **Refusal propagation (landed):** the checker now scans its finished product with `has_err` (early
 exit on the first `err` record, ~2 calls/line) and renders the verdict into the

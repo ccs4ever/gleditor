@@ -8662,6 +8662,35 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n"
             "image\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  // A fourth compile walks the same eight stages with a mismatched
+  // bracket pair — `)` closes the paren depth while only the brace
+  // depth is open. The packed per-kind counters catch what the old
+  // shared counter missed: unbalanced_close on the `)` line, and the
+  // `{`/`}` pair still balances so no EOF residue.
+  const auto term4  = arena.makeCell("CompileRequested");
+  const auto field4 = arena.makeCell("agent A { ) }");
+  zigzag::expectWritten(arena.link(field4, h.ctx.core.dims().name,
+                                   DimVector::POS, arena.makeCell("text")));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, term4, h.ctx.core.dims().step),
+                 h.ctx.core.dims().step, DimVector::POS, field4));
+  exec.deliver(arena, h.ctx.core,
+               Delivery{.agent       = host,
+                        .percept     = "CompileRequested",
+                        .payloadCell = term4});
+  ASSERT_TRUE(exec(h.execution("", 1), h.ctx));
+  for (std::size_t i = 0; i < passAgents.size(); ++i) {
+    routeDeliver(host);
+    ASSERT_TRUE(exec(h.execution("", passModules[i].first), h.ctx))
+        << "fourth-walk pass turn " << i;
+    routeDeliver(passAgents[i]);
+    ASSERT_TRUE(exec(h.execution("", 1), h.ctx)) << "fourth-walk host turn " << i;
+  }
+  EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseParen\t)\n"
+            "err\tunbalanced_close\tCloseParen\ntok\tCloseBrace\t}\n");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
 TEST(VagentExecutorTest, StagedCompilerRefusesEmptySource) {

@@ -201,9 +201,9 @@ agent AstChecker {
   // -------------------------------------------------------------------------
   // Structural validation on the resolved stream — the flat "f1\tf2\tf3"
   // records carry enough signal for the checks that don't need an AST:
-  // bracket depth (all three bracket kinds share one counter — a
-  // mismatched-type close like `(}` still nets zero, the documented v1
-  // residual) and meta-reserved decl names (checker.cpp's shadow
+  // per-bracket-kind depths (packed into one Int as db·10⁸+dp·10⁴+dk so
+  // `(}` mismatches can't net to zero) and meta-reserved decl names
+  // (checker.cpp's shadow
   // refusal). Findings append `err\t<code>\t<detail>` records; the
   // stream itself always passes through so downstream stages and the
   // audit record stay intact. Every str_slice end stays <= str_len
@@ -222,18 +222,18 @@ agent AstChecker {
     if np > len then len else np
   }
 
-  // One fused bracket test keeps check_tok under the call-site budget:
-  // +1 open, -1 close, 0 anything else. All three bracket kinds share
-  // one depth counter — a mismatched-type close like `(}` still nets
-  // zero, the documented v1 residual.
-  def bracket_delta(kind: Str): Int {
+  // Per-bracket-kind depths packed into one Int — db·10⁸ + dp·10⁴ + dk
+  // (each counter bounded by 10⁴, far beyond any real source). The
+  // shared counter this replaces let `(}` net to zero; now a close
+  // checks ITS kind's component. Signed slot: +n open, -n close.
+  def bracket_slot(kind: Str): Int {
     match kind with {
       "OpenBrace" => 1
-      "OpenParen" => 1
-      "OpenBracket" => 1
+      "OpenParen" => 2
+      "OpenBracket" => 3
       "CloseBrace" => -1
-      "CloseParen" => -1
-      "CloseBracket" => -1
+      "CloseParen" => -2
+      "CloseBracket" => -3
       _ => 0
     }
   }
@@ -255,43 +255,61 @@ agent AstChecker {
     }
   }
 
-  // `tok` records: opens raise the shared depth, closes lower it — a
-  // close below zero is an unbalanced_close finding.
+  // One bracket token against the packed depth: opens add their
+  // radix, closes subtract it — a close whose component is already
+  // zero is an unbalanced_close finding and leaves the depth alone.
+  def check_bracket(src: Str, pos: Int, len: Int, acc: Str, line: Str,
+                    kind: Str, s: Int, depth: Int): Str {
+    let r := match abs(s) with {
+      1 => 100000000
+      2 => 10000
+      3 => 1
+      _ => 0
+    }
+    let comp := (depth / r) % 10000
+    if s > 0 then {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth + r)
+    } else {
+      if comp == 0 then {
+        check_stream(src, pos, len,
+                     acc ++ line ++ "\n" ++ "err\tunbalanced_close\t" ++
+                         kind ++ "\n",
+                     depth)
+      } else {
+        check_stream(src, pos, len, acc ++ line ++ "\n", depth - r)
+      }
+    }
+  }
+
+  // `tok` records: bracket kinds route to check_bracket, everything
+  // else passes with the depth unchanged.
   def check_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
                 depth: Int): Str {
     let f1 := line ? (tab(upto("\t")) | "")
     let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
     let kind := r1 ? (tab(upto("\t")) | "")
-    let d := bracket_delta(kind)
-    if d > 0 then {
-      check_stream(src, pos, len, acc ++ line ++ "\n", depth + 1)
+    let s := bracket_slot(kind)
+    if s == 0 then {
+      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
     } else {
-      if d < 0 then {
-        let nd := depth - 1
-        if nd < 0 then {
-          check_stream(src, pos, len,
-                       acc ++ line ++ "\n" ++ "err\tunbalanced_close\t" ++
-                           kind ++ "\n",
-                       nd)
-        } else {
-          check_stream(src, pos, len, acc ++ line ++ "\n", nd)
-        }
-      } else {
-        check_stream(src, pos, len, acc ++ line ++ "\n", depth)
-      }
+      check_bracket(src, pos, len, acc, line, kind, s, depth)
     }
   }
 
-  // End of stream: a nonzero shared depth means opens never closed.
-  // int_to_str renders the residue for the err detail. The f1 dispatch
-  // is inlined here — it was a whole member call per line.
+  // End of stream: any nonzero packed component means opens never
+  // closed — the detail stays the total residue so `unbalanced_depth\t1`
+  // keeps its shape. int_to_str renders it.
   def check_stream(src: Str, pos: Int, len: Int, acc: Str,
                    depth: Int): Str {
     if pos >= len then {
-      if depth == 0 then {
+      let db := depth / 100000000
+      let dp := (depth / 10000) % 10000
+      let dk := depth % 10000
+      let total := db + dp + dk
+      if total == 0 then {
         acc
       } else {
-        acc ++ "err\tunbalanced_depth\t" ++ int_to_str(depth) ++ "\n"
+        acc ++ "err\tunbalanced_depth\t" ++ int_to_str(total) ++ "\n"
       }
     } else {
       let rest := str_slice(src, pos, len)
