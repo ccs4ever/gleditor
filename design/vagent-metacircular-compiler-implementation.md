@@ -1462,11 +1462,20 @@ already distinguishes — `emitSequence`→`materialize` literals hang a contain
 then chain e0 `-step→` e1…, while stdlib chain lists
 (`createList`/`#RANGE_LIST`/`#MAP_KEYS`/`pushBack`) head the chain themselves (head IS e0 `-step→`
 e1…). Verified in `StagedDriverReadsSequenceElements` (literal/tuple/nested/empty) and
-`StagedDriverReadsHostOpSequences` (`1..4`, `Map.keys()`). What remains open is `Map`/generic `Cell`
-product layouts — `sequenceElements` covers sequences only. The residuals that keep this from being
-the real pipeline: pass modules declare helper `def`s but no entry-point `on`/`def` that accepts a
-stage input, so the eight `StageRequest`s still have nothing concrete to call; `self`/ `agent_cell`
-and name-keyed runtime lookups bind to the *first* loaded module's primary agent, not the def's own.
+`StagedDriverReadsHostOpSequences` (`1..4`, `Map.keys()`). **Map products (landed):**
+`StagedDriver::mapEntries(mapRoot)` reads the `std:map`/`Map{…}` AVL — `mapRoot +d.step` ranks the
+key nodes in sorted order (the walk `mapKeys`/`mapLen` take; rotations preserve the in-order chain),
+each node rendering as its key with the value off `+d.values` — into `(key, value)` cell pairs, so a
+ref-typed payload keeps its head identity one rank down. `Map{…}` literals stay scalar
+(`ExprKind::Map` is no host verb) and emit `#MAP_CREATE`/`#MAP_SET` into the fragment, so `invoke`
+already surfaces the root through `resultCell`; verified in `StagedDriverReadsMapEntries` (three
+sorted entries, empty map). `Opt` needs no reader — `some(x)` carries the payload directly and
+`none` is the `noneCell` sentinel, so `resultCell` already transports it; generic `Cell` products
+are `resultCell` itself, walked by the caller through `linked`/`rank`. Product transport is complete
+for the structured shapes a stage returns. The residuals that keep this from being the real
+pipeline: pass modules declare helper `def`s but no entry-point `on`/`def` that accepts a stage
+input, so the eight `StageRequest`s still have nothing concrete to call; `self`/ `agent_cell` and
+name-keyed runtime lookups bind to the *first* loaded module's primary agent, not the def's own.
 **Agent addressing across module directories (landed):** each `lowerProgram` mints its own
 `directory` on `home +d.dirs`, so a multi-module arena holds one directory per module — but
 `agentCellOf` read `spawnSequence` as a *per-directory* index while the adapter's `memberIndex`
