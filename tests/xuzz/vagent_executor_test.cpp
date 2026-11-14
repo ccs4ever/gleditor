@@ -11123,6 +11123,153 @@ TEST(VagentExecutorTest, StagedMaterializeGoalOperators) {
   }
 }
 
+TEST(VagentExecutorTest, StagedMaterializeScanChoice) {
+  // `s ? e` — compiler.cpp's scan-choice arm: ScanPush plants a cursor
+  // on the subject, ChoiceDepth snapshots the depth for the committing
+  // Cut, Choice binds the fail-side ScanPop as its alternative; the
+  // right arm runs inline and success reaches ScanPop→Cut→continuation
+  // while failure backtracks into popFail's ScanPop→Jump(Fail).
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image =
+      // Right arm succeeds outright — the scan machinery still wraps it.
+      "frag\t0\tdecl.fn\tf\t-\n"
+      "sig\tdef\tf\t0\t( s : Str ) : Int\t0\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\ts\n"
+      "tok\tScan\t?\n"
+      "tok\tInteger\t7\n"
+      "tok\tCloseBrace\t}\n"
+      // Right arm fails — popFail pops the cursor and fails outward.
+      "frag\t1\tdecl.fn\tg\t-\n"
+      "sig\tdef\tg\t1\t( s : Str ) : Int\t1\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\ts\n"
+      "tok\tScan\t?\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tKeyword\tnone\n"
+      "tok\tScan\t?\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      // The stdlib shape: `line ? (tab(upto("b")) | "")` — a real
+      // scan goal with an alternation fallback inside the `?`.
+      "frag\t2\tdecl.fn\th\t-\n"
+      "sig\tdef\th\t2\t( line : Str ) : Str\t2\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\tline\n"
+      "tok\tScan\t?\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\ttab\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\tupto\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tString\t\"b\"\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tAlternation\t|\n"
+      "tok\tString\t\"\"\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      // Same scan on a subject with no "b" — upto fails, the `|`
+      // fallback yields "" and the `?` still commits.
+      "frag\t3\tdecl.fn\tk\t-\n"
+      "sig\tdef\tk\t3\t( line : Str ) : Str\t3\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tIdentifier\tline\n"
+      "tok\tScan\t?\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\ttab\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\tupto\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tString\t\"b\"\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tAlternation\t|\n"
+      "tok\tString\t\"\"\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      // `?` as the `|`'s left arm: success yields the scan slice, and
+      // a failing scan unwinds through popFail into the alternation's
+      // own Choice — the `?`'s ChoiceDepth/Cut must not leak.
+      "frag\t4\tdecl.fn\tm\t-\n"
+      "sig\tdef\tm\t4\t( line : Str ) : Str\t4\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\tline\n"
+      "tok\tScan\t?\n"
+      "tok\tIdentifier\ttab\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tIdentifier\tupto\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tString\t\"b\"\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tAlternation\t|\n"
+      "tok\tString\t\"FB\"\n"
+      "tok\tCloseBrace\t}\n"
+      "image\t5\n";
+  const auto manifest = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  std::vector<zigzag::CellRef> heads;
+  for (std::size_t i = 0; i < 5; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+    heads.push_back(*result.head);
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+
+  {
+    const auto t = meta.runFragment(heads[0], {std::string{"abc"}});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*t.result), 7);
+  }
+  {
+    const auto f = meta.runFragment(heads[1], {std::string{"abc"}});
+    EXPECT_EQ(f.refusal, MetaRunOutcome::Refusal::VmFault) << f.detail;
+  }
+  // "aXbYc" — upto("b") yields position 3; tab slices pos 1→3 = "aX".
+  {
+    const auto t = meta.runFragment(heads[2], {std::string{"aXbYc"}});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_EQ(std::get<std::string>(*t.result), "aX");
+  }
+  // "aXc" — no "b"; upto fails into the `|` fallback "".
+  {
+    const auto t = meta.runFragment(heads[3], {std::string{"aXc"}});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_EQ(std::get<std::string>(*t.result), "");
+  }
+  // frag4: `(line ? tab(upto("b"))) | "FB"` — "aXbYc" takes the scan
+  // arm ("aX"); "aXc" fails the scan, popFail unwinds into the `|`'s
+  // Choice, and the fallback "FB" commits.
+  {
+    const auto t = meta.runFragment(heads[4], {std::string{"aXbYc"}});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_EQ(std::get<std::string>(*t.result), "aX");
+  }
+  {
+    const auto t = meta.runFragment(heads[4], {std::string{"aXc"}});
+    ASSERT_EQ(t.refusal, MetaRunOutcome::Refusal::None) << t.detail;
+    ASSERT_TRUE(t.result.has_value());
+    EXPECT_EQ(std::get<std::string>(*t.result), "FB");
+  }
+}
+
 TEST(VagentExecutorTest, StagedMaterializeSafeNav) {
   // `base?.field` lowers compiler.cpp's emitOptOp gate: #OPT_IS_SOME
   // feeds a Branch; falsy spins into a none-arm Value, truthy refs the

@@ -2151,7 +2151,23 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   the pair-rebuild in `binOpAt` was removed so they surface as parse failures like the real lexer
   produces. Verified by real execution across nine fragments: failing-left alternation, literal-left
   short-circuit, nested-choice exhaustion, Bool-gated arms both directions, `&` sequencing and gate
-  failures, `&` nested as `|`'s right arm in gated and ungated forms, and the `&&` refusal.
+  failures, `&` nested as `|`'s right arm in gated and ungated forms, and the `&&` refusal. A
+  nineteenth slice completed the scan substrate with infix `?`: `s ? e` lowers compiler.cpp's
+  scan-choice arm — `ScanPush` plants a cursor cell on the subject (linked into the `d.scan` rank
+  with the subject on `d.grab`), `ChoiceDepth` snapshots the depth for the committing `Cut`,
+  `Choice` binds a raw-minted fail-side `ScanPop`→`Jump(Fail)` pair as its alternative, and the
+  right arm (the scan goal) runs inline: success reaches `ScanPop`→`Cut`→a `pendingJoin`-deferred
+  continuation `Jump`, failure backtracks into `popFail` which pops the cursor and fails outward.
+  The pop/fail pair mints after the join jump so no spin ever targets it, and the join registers
+  last so it binds the real continuation rather than the fail branch. Parsing needed no changes —
+  `expr.cpp` already carried `Scan`/`?` at precedence 2, matching the reference's
+  `Scan ::= Choice [ '?' Choice ]` non-associative level, and the scan builtins (`tab`, `move`,
+  `match`, `many`, `upto`, `any`, `find`, `pos`, `subject`) already emitted through `emitCall`.
+  Verified by real execution across five fragments: a literal right arm, a failing right arm
+  unwinding to `VmFault`, the stdlib idiom `line ? (tab(upto("b")) | "")` on both a matching subject
+  (`"aXbYc"`→`"aX"` — `upto` yields position 3, `tab` slices 1→3) and a non-matching one
+  (`"aXc"`→`""` through the `|` fallback), and `(line ? tab(upto("b"))) | "FB"` proving the `?`'s
+  ChoiceDepth/Cut machinery composes inside an enclosing alternation in both directions.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

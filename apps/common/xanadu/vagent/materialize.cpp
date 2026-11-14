@@ -193,6 +193,8 @@ CellRef emitAlternation(EmitterState &s, const ExprParse &p,
                         const ManifestExpr &e, std::string &err);
 CellRef emitConjunction(EmitterState &s, const ExprParse &p,
                         const ManifestExpr &e, std::string &err);
+CellRef emitScanChoice(EmitterState &s, const ExprParse &p,
+                       const ManifestExpr &e, std::string &err);
 CellRef emitExprNode(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                      std::string &err);
 
@@ -247,9 +249,11 @@ CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // Goal operators before the scalar table: `|`/`&` are ordered
   // choice/conjunction over the Choice/Fail substrate, not logical
   // And/Or — `and`/`or` keywords keep those (compiler.cpp's Binary
-  // arms). Host-call forms (`??`, ranges) precede both.
+  // arms). `?` is the scan-choice form of the same substrate.
+  // Host-call forms (`??`, ranges) precede both.
   if (e.op == "|") return emitAlternation(s, p, e, err);
   if (e.op == "&") return emitConjunction(s, p, e, err);
+  if (e.op == "?") return emitScanChoice(s, p, e, err);
   // Host-call forms before the scalar opcode table: `??` is Opt
   // inspection and `to`/`..` materialize a List<Int> — neither is a
   // scalar op (compiler.cpp's emitOptOp / Range arms).
@@ -1728,6 +1732,54 @@ CellRef emitConjunction(EmitterState &s, const ExprParse &p,
     if (rightEntry == noCell) rightEntry = s.opChain.back();
     s.bindIn(branch, s.refCell(rightEntry));
   }
+  return result;
+}
+
+// `s ? e` — compiler.cpp's scan-choice arm: ScanPush plants a cursor
+// on the subject, ChoiceDepth snapshots the choice depth for the
+// committing Cut, and Choice binds the fail-side ScanPop as its
+// alternative. The right arm (the scan goal) runs inline; success
+// reaches ScanPop→Cut→continuation, failure backtracks into popFail's
+// ScanPop→Jump(Fail). The popFail/failJump pair mints raw after the
+// join jump so no spin ever targets them, and the join registers last
+// so it binds the real continuation, not the fail branch.
+CellRef emitScanChoice(EmitterState &s, const ExprParse &p,
+                       const ManifestExpr &e, std::string &err) {
+  const auto &leftE  = e.args.at(0);
+  const auto &rightE = e.args.at(1);
+  const auto result  = s.track(s.arena.makeCell());
+
+  const auto leftVal = emitExpr(s, p, leftE, err);
+  if (leftVal == noCell) return noCell;
+
+  const auto cursorTemp = s.track(s.arena.makeCell());
+  const auto pushOp     = s.mintOp(OpcodeKind::ScanPush);
+  s.bindIn(pushOp, leftVal);
+  s.bindOut(pushOp, cursorTemp);
+
+  const auto depthCell = s.track(s.arena.makeScalarCell(std::int64_t{0}));
+  const auto readDepth = s.mintOp(OpcodeKind::ChoiceDepth);
+  s.bindOut(readDepth, depthCell);
+
+  const auto choice = s.mintOp(OpcodeKind::Choice);
+
+  const auto rightVal = emitExpr(s, p, rightE, err);
+  if (rightVal == noCell) return noCell;
+  resultWrite(s, result, rightVal);
+
+  const auto popSuccess = s.mintOp(OpcodeKind::ScanPop);
+  s.bindIn(popSuccess, cursorTemp);
+  const auto cutOp = s.mintOp(OpcodeKind::Cut);
+  s.bindIn(cutOp, depthCell);
+  const auto joinJump = s.mintOp(OpcodeKind::Jump);
+
+  const auto popFail = s.mintOpRaw(OpcodeKind::ScanPop);
+  s.bindIn(popFail, cursorTemp);
+  const auto failJump = s.mintOp(OpcodeKind::Jump);
+  s.bindIn(failJump, s.refCell(s.failOp()));
+
+  s.pendingJoin.push_back(joinJump);
+  s.bindIn(choice, s.refCell(popFail));
   return result;
 }
 
