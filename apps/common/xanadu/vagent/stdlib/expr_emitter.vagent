@@ -154,6 +154,45 @@ agent ExprEmitter {
       xo := bopt!
       push_result()
     }
+    if nk2 == "call" & depth < 20 then {
+      // call children are [callee_ident, arg1, arg2, ...]: the callee is
+      // read for its name and never emitted as a value. Only two-input
+      // builtins ride the shared emit_op for now — min/max map to the
+      // Min/Max opcodes (2→1 like Add); other callees fall through the
+      // same `_` default binary uses. arg1/arg2 traverse via xnostack
+      // exactly as a binary node's two children do.
+      let callee_opt := link_of(in_node, "d.grab")
+      let name_opt := link_of(callee_opt!, "d.name")
+      opname := value_of(name_opt!)
+      opcname := match opname with {
+        "min" => "Min"
+        "max" => "Max"
+        _ => "Add"
+      }
+      xo := make_cell(opcname)
+      push_result()
+      let a1_opt := link_of(callee_opt!, "d.step")
+      lnode_s := a1_opt!
+      let a2_opt := link_of(lnode_s, "d.step")
+      rnode_s := a2_opt!
+      set_link(rnode_s, "d.spin", xnostack)
+      xnostack := rnode_s
+      set_link(lnode_s, "d.spin", xnostack)
+      xnostack := lnode_s
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      rres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      lres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      opcname := value_of(xstack)
+      xstack := link_or(xstack, "d.step", agent_cell())
+      emit_op()
+    }
   }
 
   def emit_lit() {
