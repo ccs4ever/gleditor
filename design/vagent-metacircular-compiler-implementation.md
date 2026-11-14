@@ -1554,13 +1554,21 @@ member call that scalar subfragments can't bind — a state-side `let`, an agent
 `MetaRuntime::factValue` at run — the name's *current* value, so `let product := transform(src)`
 inside an `on StageRequest` clause carries the unwrapped `Opt<Cell>` input to the def's `Cell` param
 and its tail back out as the `StageCompleted` product (`StageRequestDispatchRoundTripsProduct`
-drives `def transform(c: Cell): Cell { c }` end to end). Params still take the `subfrag` arm — they
-aren't in either binding map — and agent `Field` members remain unmapped (same residual class). What
-this does *not* cover: state-side names inside host-verb argument *expressions*
-(`zz.make_cell(t ++ "-done")`, `zz.text_of(product)`) — `mintHostStep`'s meta-arg path still wants
-`spineLocal`-only resolution, so a stage def that reads its input through a `let`-bound host-verb
-result and feeds a compound expression to another host verb still stalls there; that is the next
-lowering gap before pass modules can author real stage bodies.
+drives it end to end). Params still take the `subfrag` arm — they aren't in either binding map — and
+agent `Field` members remain unmapped (same residual class).
+
+**Compound verb/member-call args read the spine frame (landed):** the arg-subfragment `emitHead`
+calls in `mintHostStep` and `mintMemberCallStep` now run under a `SpineFrame` over `spineBindings`
+(`exportLets=false`), the same read access `flushRun` segment heads and `emitGuardHead` guards
+already had. `compileFragment` merges those bindings into the subfragment's `CompilerBindings`, so
+`zz.make_cell(t ++ "-done")` resolves `t` — a state-side `let` or spine-let — through its slot
+cell's live payload instead of compiling "unbound", which used to degrade the whole host step to a
+stub segment and leave the bound var silently empty. With this, a stage def doing real work —
+`let t := zz.text_of(c); let r := zz.make_cell(t ++ "-done"); r` — round-trips `"source-text-done"`
+through `StageRequest` → `transform` → `StageCompleted` (`StageRequestDispatchRoundTripsProduct`).
+What remains for pass-module authoring: host-verb args that are themselves calls or field accesses
+still take the literal/ident/subfrag paths only, and the silent-stub degradation on marshal failure
+is still unaudited at run time.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member

@@ -775,10 +775,18 @@ struct Lowerer {
             return std::unexpected(marshaled.error());
           }
         } else {
-          auto head = emitHead(decl, child, params,
-                               std::format("{}:meta_arg:{}:{}",
-                                           label(clauseName), metaArgSeq_++, i),
-                               Type{"<any>"});
+          // The arg subfragment reads the spine frame like a segment
+          // head does — without it a compound arg over a spine-let or
+          // state-side name (`t ++ "-done"`) compiles "unbound", the
+          // step stubs, and the bound var silently stays empty.
+          const auto *prevFrame = context.spineFrame;
+          SpineFrame frame{.bindings = &spineBindings, .exportLets = false};
+          context.spineFrame = &frame;
+          auto head          = emitHead(decl, child, params,
+                                        std::format("{}:meta_arg:{}:{}",
+                                                    label(clauseName), metaArgSeq_++, i),
+                                        Type{"<any>"});
+          context.spineFrame = prevFrame;
           if (head) {
             const auto headCell =
                 arena.makeScalarCell(static_cast<std::int64_t>(*head));
@@ -1726,10 +1734,16 @@ struct Lowerer {
           continue;
         }
       }
-      auto head = emitHead(decl, arg, params,
-                           std::format("{}:mcall_arg:{}:{}", label(clauseName),
-                                       metaArgSeq_++, i),
-                           Type{"<any>"});
+      // Compound args get the spine frame too — `transform(t ++ "!")`
+      // resolves t through its slot cell the same way a meta-arg does.
+      const auto *prevFrame = context.spineFrame;
+      SpineFrame frame{.bindings = &spineBindings, .exportLets = false};
+      context.spineFrame = &frame;
+      auto head          = emitHead(decl, arg, params,
+                                    std::format("{}:mcall_arg:{}:{}", label(clauseName),
+                                                metaArgSeq_++, i),
+                                    Type{"<any>"});
+      context.spineFrame = prevFrame;
       if (head) {
         const auto headCell =
             arena.makeScalarCell(static_cast<std::int64_t>(*head));

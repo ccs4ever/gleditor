@@ -6997,7 +6997,9 @@ TEST(VagentExecutorTest, StageRequestDispatchRoundTripsProduct) {
       "  var saw_stage: Str := \"\"\n"
       "  var saw_text: Str := \"\"\n"
       "  def transform(c: Cell): Cell {\n"
-      "    c\n"
+      "    let t := zz.text_of(c)\n"
+      "    let r := zz.make_cell(t ++ \"-done\")\n"
+      "    r\n"
       "  }\n"
       "  on StageRequest as a where a.agent == \"Pass\" {\n"
       "    saw_stage := a.stage\n"
@@ -7039,7 +7041,7 @@ TEST(VagentExecutorTest, StageRequestDispatchRoundTripsProduct) {
   const auto t3 = exec(h.execution("", 1), h.ctx);
   ASSERT_TRUE(t3) << static_cast<int>(t3.error());
   EXPECT_EQ(readStr(image->agents[0], "got_stage"), "lex");
-  EXPECT_EQ(readStr(image->agents[0], "got_text"), "source-text");
+  EXPECT_EQ(readStr(image->agents[0], "got_text"), "source-text-done");
   EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
 }
 
