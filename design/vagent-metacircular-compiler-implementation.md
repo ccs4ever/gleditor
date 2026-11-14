@@ -1438,12 +1438,20 @@ executor's `runSpine`, which the public surface does not yet expose (§5.2). Pas
 `var` state need no turn: literal `var` initializers bake their holder cells at lowering
 (`core.writeValue` in the `Field` arm). Verified cross-module in `VagentExecutorTest.StagedDriver*`
 — `is_keyword`/`is_expr`/`next_token_kind` return correct results from `lexer` and `ast` through one
-shared arena. The residuals that keep this from being the real pipeline: pass modules declare helper
-`def`s but no entry-point `on`/`def` that accepts a stage input, so the eight `StageRequest`s still
-have nothing concrete to call; `self`/ `agent_cell` and name-keyed runtime lookups bind to the
-*first* loaded module's primary agent, not the def's own; and non-primary agents in later modules
-sit in their own `directory` — `agentCellOf` only addresses the first directory's members, so
-per-module agent instantiation via turns is its own gap.
+shared arena. A def census over all thirteen modules shows the helper surface is almost entirely
+scalar: ~100 `def`s carry `+d.entry` heads and run through `runFragment` today (recursion, sibling
+member calls, `match`, and list/map literals all stay scalar), while only three are spine-bodied —
+`emitter.build_spec`, `fragment.build_and_register`, `fragment.status_of`. `lexAll` is the first
+concrete stage: it loops `skip_whitespace_and_comments` → `next_token_kind`/`next_token_text` into a
+real token stream, proving the pass helpers compose into compiler work end-to-end. The residuals
+that keep this from being the real pipeline: pass modules declare helper `def`s but no entry-point
+`on`/`def` that accepts a stage input, so the eight `StageRequest`s still have nothing concrete to
+call; stage *products* are arena manifolds but `runFragment` surfaces only scalar `CellValue`s, so
+`lexAll` returns plain `LexToken`s — the product-transport seam is the next residual; `self`/
+`agent_cell` and name-keyed runtime lookups bind to the *first* loaded module's primary agent, not
+the def's own; and non-primary agents in later modules sit in their own `directory` — `agentCellOf`
+only addresses the first directory's members, so per-module agent instantiation via turns is its own
+gap.
 
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 

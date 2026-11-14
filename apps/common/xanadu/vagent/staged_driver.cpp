@@ -109,4 +109,72 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
                      .detail  = outcome.detail};
 }
 
+namespace {
+
+std::optional<std::int64_t> asInt64(const CellValue &value) {
+  if (const auto *i = std::get_if<std::int64_t>(&value)) return *i;
+  if (const auto *d = std::get_if<double>(&value))
+    return static_cast<std::int64_t>(*d);
+  return std::nullopt;
+}
+
+std::optional<std::string> asString(const CellValue &value) {
+  if (const auto *s = std::get_if<std::string>(&value)) return *s;
+  return std::nullopt;
+}
+
+} // namespace
+
+std::expected<std::vector<LexToken>, StageInvoke>
+StagedDriver::lexAll(std::string_view source) {
+  constexpr std::string_view kModule = "std:compiler:lexer";
+  const std::string src{source};
+  const std::int64_t len = static_cast<std::int64_t>(src.size());
+  std::vector<LexToken> tokens;
+  std::int64_t pos = 0;
+  // One token per input byte is already absurd; the cap only guards
+  // against a helper that ever returns a non-advancing token.
+  const std::size_t maxSteps = static_cast<std::size_t>(len) * 4 + 16;
+  for (std::size_t step = 0; step < maxSteps; ++step) {
+    auto skip = invoke(kModule, "skip_whitespace_and_comments",
+                       {CellValue{src}, CellValue{pos}, CellValue{len}});
+    if (skip.refusal != StageInvoke::Refusal::None)
+      return std::unexpected(std::move(skip));
+    const auto p = skip.result ? asInt64(*skip.result) : std::nullopt;
+    if (!p)
+      return std::unexpected(StageInvoke{
+          .refusal = StageInvoke::Refusal::SoftFail,
+          .detail  = "skip_whitespace_and_comments: non-int result"});
+    if (*p >= len) break;
+
+    auto kind = invoke(kModule, "next_token_kind",
+                       {CellValue{src}, CellValue{*p}, CellValue{len}});
+    if (kind.refusal != StageInvoke::Refusal::None)
+      return std::unexpected(std::move(kind));
+    const auto kindText = kind.result ? asString(*kind.result) : std::nullopt;
+    if (!kindText)
+      return std::unexpected(
+          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                      .detail  = "next_token_kind: non-str result"});
+
+    auto text = invoke(kModule, "next_token_text",
+                       {CellValue{src}, CellValue{*p}, CellValue{len}});
+    if (text.refusal != StageInvoke::Refusal::None)
+      return std::unexpected(std::move(text));
+    const auto tokenText = text.result ? asString(*text.result) : std::nullopt;
+    if (!tokenText)
+      return std::unexpected(
+          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                      .detail  = "next_token_text: non-str result"});
+    if (tokenText->empty())
+      return std::unexpected(
+          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                      .detail = "next_token_text: empty token cannot advance"});
+
+    tokens.push_back(LexToken{.kind = *kindText, .text = *tokenText});
+    pos = *p + static_cast<std::int64_t>(tokenText->size());
+  }
+  return tokens;
+}
+
 } // namespace xanadu::vagent

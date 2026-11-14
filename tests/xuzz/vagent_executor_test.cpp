@@ -8366,6 +8366,52 @@ TEST(VagentExecutorTest, StagedDriverReportsDispatchRefusals) {
   EXPECT_EQ(spine.refusal, StageInvoke::Refusal::SpineBody) << spine.detail;
 }
 
+TEST(VagentExecutorTest, StagedDriverLexAllComposesLexerStage) {
+  StagedDriver driver;
+  const std::string path = "apps/common/xanadu/vagent/stdlib/lexer.vagent";
+  std::ifstream input(path);
+  ASSERT_TRUE(input.is_open()) << path;
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  ASSERT_TRUE(driver.addModule(buffer.str()));
+
+  // Pattern A's first concrete stage: the driver loops the lexer's scalar
+  // helpers into a real token stream — proof the pass helpers compose into
+  // compiler work, not just isolated predicates.
+  const auto tokens = driver.lexAll("let x := 42");
+  ASSERT_TRUE(tokens) << tokens.error().detail;
+  ASSERT_EQ(tokens->size(), 4u);
+  EXPECT_EQ(tokens->at(0).kind, "Keyword");
+  EXPECT_EQ(tokens->at(0).text, "let");
+  EXPECT_EQ(tokens->at(1).kind, "Identifier");
+  EXPECT_EQ(tokens->at(1).text, "x");
+  EXPECT_EQ(tokens->at(2).kind, "Assign");
+  EXPECT_EQ(tokens->at(2).text, ":=");
+  EXPECT_EQ(tokens->at(3).kind, "Integer");
+  EXPECT_EQ(tokens->at(3).text, "42");
+
+  // Whitespace and a `#` comment are trivia the skip helper consumes —
+  // they produce no tokens. The `\n` that ends the comment is itself a
+  // real Newline token (`is_whitespace` covers only space/tab/CR).
+  const auto commented = driver.lexAll("# note\nlet y := 7");
+  ASSERT_TRUE(commented) << commented.error().detail;
+  ASSERT_EQ(commented->size(), 5u);
+  EXPECT_EQ(commented->at(0).kind, "Newline");
+  EXPECT_EQ(commented->at(0).text, "\n");
+  EXPECT_EQ(commented->at(1).text, "let");
+  EXPECT_EQ(commented->at(4).text, "7");
+
+  // Whitespace-only source lexes to no tokens (`\n` would be a Newline).
+  const auto empty = driver.lexAll("   ");
+  ASSERT_TRUE(empty);
+  EXPECT_TRUE(empty->empty());
+  // A lone newline is one Newline token.
+  const auto newline = driver.lexAll("\n");
+  ASSERT_TRUE(newline);
+  ASSERT_EQ(newline->size(), 1u);
+  EXPECT_EQ(newline->at(0).kind, "Newline");
+}
+
 TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // The metacircular passes are `agent` def-libraries the orchestrator
   // will dispatch StageRequests to. Before any cross-module invocation

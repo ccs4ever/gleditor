@@ -65,6 +65,15 @@ struct StagedModule {
   LoweredImage image;
 };
 
+/// One lexed token — the host driver's stand-in for the stage product a
+/// `.vagent` `lex` def will eventually return as an arena manifold.
+/// `runFragment` surfaces only scalar `CellValue`s, so the driver carries
+/// the token stream as plain strings until stage products are cells.
+struct LexToken {
+  std::string kind;
+  std::string text;
+};
+
 class StagedDriver {
 public:
   StagedDriver();
@@ -98,6 +107,18 @@ public:
   [[nodiscard]] StageInvoke
   invoke(std::string_view module, std::string_view def,
          std::vector<zigzag::vortex::CellValue> args = {});
+
+  /// Pattern A's lex stage: compose the lexer's scalar helpers
+  /// (`skip_whitespace_and_comments` → `next_token_kind`/`next_token_text`)
+  /// into a token stream for @p source. This is the orchestration half the
+  /// in-.vagent `StagedCompiler` contract cannot express yet — the loop
+  /// lives host-side while the lexing primitives stay in `.vagent`. The
+  /// lexer module must already be loaded via `addModule`. ASCII input is
+  /// assumed: the position advance is the token text's byte length, which
+  /// equals the `.vagent` `str_len` the helpers measure for single-byte
+  /// source.
+  [[nodiscard]] std::expected<std::vector<LexToken>, StageInvoke>
+  lexAll(std::string_view source);
 
 private:
   /// Lazily mint the MetaRuntime bind set — home as programRoot, the first
