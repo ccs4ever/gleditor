@@ -1991,11 +1991,20 @@ annotation then `:=` — so the materializer strips through the first `Assign` t
 (`stop`/`emit`/`ask`/…) are verb clauses, not expressions, and refuse by keyword rather than parse
 as one. `let x := 1 + 2` → `return x * 3` materializes, and `StagedCompilerMaterializesLiveDef`'s
 second walk proves `def g(){let x:=1\nx}` end-to-end — kept at twelve tokens because the lexer
-spends ~4 member calls per token against the ~55-per-turn budget. Calls, indexing, cells-path
-navigation, control-flow extents and the verb statements still refuse with named errors. The tests
-prove `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses
-cleanly. `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all
-eight `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
+spends ~4 member calls per token against the ~55-per-turn budget. A fourth slice widened calls and
+indexing: `emitCall` lowers bare-identifier builtins to their opcode forms — `str_len`, `abs`,
+`min`, `max`, `clamp`, `trim`, `to_lower`, `to_upper`, `int_to_str`, `str_to_int`, `bool_not` →
+`#BOOL_NOT`, `head_of` as identity — and the op-sequence builtins `byte_at` (the compiler's
+`Max(index,-1)`+`Add(1)` compatibility sequence) and `str_slice` (0-based start → 1-based closed
+interval); member/module callees, unknown names, `run`, scan builtins and cell-program specials
+refuse by name with arity checked first. `emitIndex` dispatches on a new `EmitterState::types`
+environment — signature parameter type heads from `parseSignatureText` plus literal/list inference
+for `let` RHS roots — `Map` → `#MAP_GET`, `Str` → `StrSlice` (scalar or `..`/`to` range),
+`List`/`CellList`/`Tuple` → `#RANK_AT`/`#RANK_SLICE`, and untyped bases refuse rather than guess.
+Cells-path navigation, control-flow extents and the verb statements still refuse with named errors.
+The tests prove `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)`
+refuses cleanly. `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks
+all eight `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
 `materializeFragment` registers a head — in ~1.7s. Two constraints the live run surfaced: literal
 and identifier cells must be `track()`ed like inlang's `lit.*`/`ident` arms or the spec's `+d.refs`
 wing misses the result slot; and `registerCode`'s closed-world checks (`programCells()` BFS over the
@@ -2004,8 +2013,8 @@ program vocabulary, `registerHead`'s per-head `labelOf`, the `stepChain` walks i
 materializing into the pipeline's own arena — nine lowered module images — is effectively unbounded.
 The manifest is arena-independent text; materialize into a fresh arena (or accept the O(program)
 registration cost as a known residual). Remaining coverage: `on`/handler bodies, `emit`/side-effect
-statements, call/index expressions, cells-path navigation, and control-flow (`if`/`match`/`for`)
-extents — all still named refusals.
+statements, user-defined and member/module calls, cells-path navigation, scan/cell-program builtins,
+and control-flow (`if`/`match`/`for`) extents — all still named refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

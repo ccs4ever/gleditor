@@ -9835,6 +9835,183 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesVerbStatement) {
   EXPECT_NE(result.error.find("stop"), std::string::npos) << result.error;
 }
 
+TEST(VagentExecutorTest, StagedMaterializeBuiltinCalls) {
+  // The opcode builtins lower like emitBuiltinCall: str_len→StrLen,
+  // min→Min, and byte_at's 0-based surface op becomes the VM's
+  // 1-based ByteAt through the Max(-1)/Add(+1) clamp-shift chain.
+  // `let`s carry each result into the next call's env slot.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\tn\t0\t:= str_len(\"hi\")\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tstr_len\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tString\t\"hi\"\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t1\tm\t0\t:= min(n, 3)\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tmin\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tIdentifier\tn\n"
+                            "tok\tComma\t,\n"
+                            "tok\tInteger\t3\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tbyte_at\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tString\t\"xyz\"\n"
+                            "tok\tComma\t,\n"
+                            "tok\tIdentifier\tm\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesCallForms) {
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const auto tryImage = [&](std::string_view body) {
+    const std::string image =
+        std::string{"frag\t0\tdecl.fn\tf\t-\nsig\tdef\tf\t0\t( ) : Int\t0\n"
+                    "tok\tOpenBrace\t{\n"} +
+        std::string{body} + "tok\tCloseBrace\t}\nimage\t1\n";
+    const auto manifest = parseStagedManifest(image);
+    EXPECT_TRUE(manifest) << manifest.error();
+    if (!manifest) return ManifestEmitResult{};
+    return materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  };
+
+  // An unknown bare callee is not a builtin — named refusal.
+  auto r1 = tryImage("tok\tIdentifier\tfoo\ntok\tOpenParen\t(\n"
+                     "tok\tInteger\t1\ntok\tCloseParen\t)\n");
+  EXPECT_FALSE(r1.ok);
+  EXPECT_NE(r1.error.find("foo"), std::string::npos) << r1.error;
+
+  // `m.g(1)` parses to Call{callee: Access} — member/module calls need
+  // the methods/module tables the materializer doesn't carry yet.
+  auto r2 = tryImage("tok\tIdentifier\tm\ntok\tDot\t.\n"
+                     "tok\tIdentifier\tg\ntok\tOpenParen\t(\n"
+                     "tok\tInteger\t1\ntok\tCloseParen\t)\n");
+  EXPECT_FALSE(r2.ok);
+  EXPECT_NE(r2.error.find("callee"), std::string::npos) << r2.error;
+}
+
+TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
+  // Index dispatch needs the base type: sig params carry it, literal
+  // bases infer it. xs[0] on List<Int> → #RANK_AT, s[1..3] on Str →
+  // StrSlice with the .. bounds verbatim, [1,2][0] infers List.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( xs : List < Int > ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tIdentifier\txs\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t0\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t0\t( s : Str ) : Str\t1\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\ts\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tDot\t.\n"
+                            "tok\tDot\t.\n"
+                            "tok\tInteger\t3\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t2\tdecl.fn\th\t-\n"
+                            "sig\tdef\th\t0\t( ) : Int\t2\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tComma\t,\n"
+                            "tok\tInteger\t2\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t0\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t3\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  ASSERT_EQ(manifest->frags.size(), 3u);
+  for (std::size_t i = 0; i < 3; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
+  // `let p := x` binds p to a Resolve slot but infers no type — p[0]
+  // refuses rather than guess between #RANK_AT/#MAP_GET/StrSlice.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( x : Int ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\tp\t0\t:= x\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\tx\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tp\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t0\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  EXPECT_FALSE(result.ok);
+  EXPECT_NE(result.error.find("untyped"), std::string::npos) << result.error;
+}
+
 TEST(VagentExecutorTest, StagedMaterializeNoneLiteral) {
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;

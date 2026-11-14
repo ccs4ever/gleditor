@@ -50,6 +50,9 @@ struct EmitterState {
   std::vector<CellRef> opChain;
   std::vector<CellRef> bodyCells;
   std::map<std::string, CellRef> env;
+  // name → type-head ("List", "Map", "Str", …) for index dispatch —
+  // sig params carry their declared type; lets infer from literal RHS.
+  std::map<std::string, std::string> types;
 
   CellRef track(CellRef c) {
     bodyCells.push_back(c);
@@ -214,6 +217,210 @@ CellRef emitLiteral(EmitterState &s, const ManifestExpr &e) {
   return s.track(textCell(s.arena, t));
 }
 
+// `name(args…)` — the builtin-call subset compiler.cpp's
+// emitBuiltinCall lowers to scalar ops and one host call. The callee
+// must be a bare identifier; member/module callees, `run`, the scan
+// builtins and the cell-program specials stay named refusals.
+CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                 std::string &err) {
+  const auto &callee = e.args.front();
+  if (callee.kind != ManifestExprKind::Ident) {
+    err = "member/module callees unsupported";
+    return noCell;
+  }
+  const auto &name = callee.text;
+  const auto arity = e.args.size() - 1;
+  std::vector<CellRef> args;
+  args.reserve(arity);
+  for (std::size_t i = 1; i < e.args.size(); ++i) {
+    const auto slot = emitExpr(s, p, e.args[i], err);
+    if (slot == noCell) return noCell;
+    args.push_back(slot);
+  }
+  const auto need = [&](std::size_t n) {
+    if (arity == n) return true;
+    err = std::format("'{}' takes {} argument{}", name, n, n == 1 ? "" : "s");
+    return false;
+  };
+  const auto opN = [&](OpcodeKind kind, std::span<const CellRef> ins) {
+    const auto out = s.track(s.arena.makeCell());
+    const auto op  = s.mintOp(kind);
+    for (const auto in : ins) s.bindIn(op, in);
+    s.bindOut(op, out);
+    return out;
+  };
+  const auto scalar = [&](std::int64_t v) {
+    return s.track(s.arena.makeScalarCell(v));
+  };
+
+  // `head_of(e)` is the identity arm — the argument slot is the value.
+  if (name == "head_of") {
+    if (!need(1)) return noCell;
+    return args[0];
+  }
+  // `bool_not` shares the #BOOL_NOT host op with std:logic's export —
+  // the strict {0,1} flip lives at the Vortex layer.
+  if (name == "bool_not") {
+    if (!need(1)) return noCell;
+    const CellRef in[1] = {args[0]};
+    return s.hostCall("#BOOL_NOT", in);
+  }
+  // 1→1 opcode builtins — emitBuiltinCall's unary arm.
+  static constexpr std::pair<std::string_view, OpcodeKind> kUnaryOps[] = {
+      {"str_len", OpcodeKind::StrLen},
+      {"int_to_str", OpcodeKind::IntToStr},
+      {"str_to_int", OpcodeKind::StrToInt},
+      {"abs", OpcodeKind::Abs},
+      {"trim", OpcodeKind::Trim},
+      {"to_lower", OpcodeKind::ToLower},
+      {"to_upper", OpcodeKind::ToUpper},
+  };
+  for (const auto &[n, k] : kUnaryOps) {
+    if (name == n) {
+      if (!need(1)) return noCell;
+      return opN(k, args);
+    }
+  }
+  if (name == "min" || name == "max") {
+    if (!need(2)) return noCell;
+    return opN(name == "min" ? OpcodeKind::Min : OpcodeKind::Max, args);
+  }
+  if (name == "clamp") {
+    if (!need(3)) return noCell;
+    return opN(OpcodeKind::Clamp, args);
+  }
+  // `byte_at(s,i)` — the surface op is 0-based with `none` outside
+  // [0,size); the VM's ByteAt is 1-based/from-end, so the index is
+  // clamped at -1 then shifted +1 (emitBuiltinCall's byte_at arm).
+  if (name == "byte_at") {
+    if (!need(2)) return noCell;
+    const CellRef floorIn[2] = {args[1], scalar(-1)};
+    const auto floor         = opN(OpcodeKind::Max, floorIn);
+    const CellRef adjIn[2]   = {floor, scalar(1)};
+    const auto adj           = opN(OpcodeKind::Add, adjIn);
+    const CellRef atIn[2]    = {args[0], adj};
+    return opN(OpcodeKind::ByteAt, atIn);
+  }
+  // `str_slice(s,start,end)` — 0-based end-exclusive vs the VM's
+  // 1-based closed interval: start shifts +1, end passes through.
+  if (name == "str_slice") {
+    if (!need(3)) return noCell;
+    const CellRef adjIn[2]   = {args[1], scalar(1)};
+    const auto adjStart      = opN(OpcodeKind::Add, adjIn);
+    const CellRef sliceIn[3] = {args[0], adjStart, args[2]};
+    return opN(OpcodeKind::StrSlice, sliceIn);
+  }
+  err = std::format("call to '{}' unsupported", name);
+  return noCell;
+}
+
+// The type-head of a sig/annotation spelling — "List < Int >" →
+// "List", "Opt<Cell>" → "Opt". Index dispatch only needs the head.
+std::string typeHead(std::string_view type) {
+  const auto cut = type.find_first_of(" <");
+  return std::string{type.substr(0, cut)};
+}
+
+// Literal-kind inference for index dispatch — the same heads the sig
+// spellings produce. Anything non-literal stays "" (untyped).
+std::string inferType(const ManifestExpr &e) {
+  switch (e.kind) {
+  case ManifestExprKind::Literal:
+    if (e.text == "none") return "Opt";
+    if (e.text == "true" || e.text == "false") return "Bool";
+    if (e.text.size() >= 2 && e.text.front() == '"' && e.text.back() == '"')
+      return "Str";
+    if (!e.text.empty() &&
+        std::all_of(e.text.begin(), e.text.end(),
+                    [](char c) { return c == '-' || std::isdigit(c); }) &&
+        e.text != "-")
+      return "Int";
+    return "";
+  case ManifestExprKind::List:
+    return "List";
+  case ManifestExprKind::Record:
+    return "Record";
+  default:
+    return "";
+  }
+}
+
+// `base[idx]` — emitIndex's dispatch needs the base's type: Map→#MAP_GET,
+// Str→StrSlice (scalar idx is the [k,k] interval; a `..`/`to` index is
+// the slice), sequences→#RANK_AT / #RANK_SLICE for range indexes.
+// Untyped bases refuse rather than guess the op.
+CellRef emitIndex(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
+                  std::string &err) {
+  const auto &base = e.args.at(0);
+  const auto &idx  = e.args.at(1);
+  std::string baseType;
+  if (base.kind == ManifestExprKind::Ident) {
+    const auto it = s.types.find(base.text);
+    if (it != s.types.end()) baseType = it->second;
+    if (baseType.empty()) {
+      err = std::format("index on untyped identifier '{}'", base.text);
+      return noCell;
+    }
+  } else {
+    baseType = inferType(base);
+    if (baseType.empty()) {
+      err = "index on untyped expression";
+      return noCell;
+    }
+  }
+  const auto baseSlot = emitExpr(s, p, base, err);
+  if (baseSlot == noCell) return noCell;
+
+  // A `..`/`to` index with two operands is the slice form — lo/hi go
+  // to the slice op verbatim (its own negative-wrap/bounds edges own
+  // the domain, per emitIndex's Range arm).
+  const bool sliceForm = idx.kind == ManifestExprKind::Binary &&
+                         idx.args.size() == 2 &&
+                         (idx.op == ".." || idx.op == "to");
+
+  if (baseType == "Map") {
+    const auto keySlot = emitExpr(s, p, idx, err);
+    if (keySlot == noCell) return noCell;
+    const CellRef in[2] = {baseSlot, keySlot};
+    return s.hostCall("#MAP_GET", in);
+  }
+  if (baseType == "Str") {
+    CellRef lo, hi;
+    if (sliceForm) {
+      lo = emitExpr(s, p, idx.args.at(0), err);
+      if (lo == noCell) return noCell;
+      hi = emitExpr(s, p, idx.args.at(1), err);
+      if (hi == noCell) return noCell;
+    } else {
+      lo = emitExpr(s, p, idx, err);
+      if (lo == noCell) return noCell;
+      hi = lo; // `s[k]` is the [k,k] interval
+    }
+    const CellRef in[3] = {baseSlot, lo, hi};
+    const auto out      = s.track(s.arena.makeCell());
+    const auto op       = s.mintOp(OpcodeKind::StrSlice);
+    for (const auto c : in) s.bindIn(op, c);
+    s.bindOut(op, out);
+    return out;
+  }
+  if (baseType == "List" || baseType == "CellList" || baseType == "Tuple") {
+    if (sliceForm) {
+      const auto lo = emitExpr(s, p, idx.args.at(0), err);
+      if (lo == noCell) return noCell;
+      const auto hi = emitExpr(s, p, idx.args.at(1), err);
+      if (hi == noCell) return noCell;
+      const CellRef in[3] = {baseSlot, lo, hi};
+      return s.hostCall("#RANK_SLICE", in);
+    }
+    const auto idxSlot = emitExpr(s, p, idx, err);
+    if (idxSlot == noCell) return noCell;
+    const CellRef in[2] = {baseSlot, idxSlot};
+    return s.hostCall("#RANK_AT", in);
+  }
+  err = std::format("index on {} base unsupported", baseType);
+  return noCell;
+}
+
 // `[a, b, …]` — emitSequence's shape: element values rank-linked under
 // a fresh head on +d.grab/+d.step, the value a ref-box scalar naming
 // the head. `[]` names the canonical empty-list cell.
@@ -350,11 +557,9 @@ CellRef emitExpr(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
     return s.track(s.arena.makeScalarCell(static_cast<std::int64_t>(term)));
   }
   case ManifestExprKind::Call:
-    err = "call expressions unsupported";
-    return noCell;
+    return emitCall(s, p, e, err);
   case ManifestExprKind::Index:
-    err = "index expressions unsupported";
-    return noCell;
+    return emitIndex(s, p, e, err);
   case ManifestExprKind::List:
     return emitList(s, p, e, err);
   case ManifestExprKind::Other:
@@ -510,7 +715,7 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
   const auto &frag = manifest.frags[fragIndex];
   result.label     = frag.name;
   const auto &dims = core.dims();
-  EmitterState s{arena, core, vm, {}, {}, {}};
+  EmitterState s{arena, core, vm, {}, {}, {}, {}};
 
   // Parameters: the frag's sig record, parsed into (name, type) pairs —
   // the same shape inlang_emitter builds from the params cell.
@@ -530,7 +735,8 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
         const auto resOp    = s.mintOp(OpcodeKind::Resolve);
         s.bindIn(resOp, nameCell);
         s.bindOut(resOp, slotCell);
-        s.env[p.name] = slotCell;
+        s.env[p.name]   = slotCell;
+        s.types[p.name] = typeHead(p.type);
       }
     }
     break; // one sig per frag — first owner match wins
@@ -559,6 +765,10 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
     }
     if (stmt.letBinding) {
       s.env[stmt.name] = slot;
+      // Literal-kind inference feeds index dispatch — a `let xs := [..]`
+      // types as List without needing the annotation the extent dropped.
+      if (const auto t = inferType(stmt.expr.root); !t.empty())
+        s.types[stmt.name] = t;
       if (i + 1 == body.size())
         resultSlot = slot; // trailing let yields its value
     } else {
