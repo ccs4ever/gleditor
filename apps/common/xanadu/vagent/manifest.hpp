@@ -19,6 +19,7 @@
 // stream order — the lossless spine a materializer replays to rebuild
 // each fragment's token/op extent.
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -51,6 +52,9 @@ struct ManifestFrag {
   std::string canonical;
   std::string name;
   std::optional<std::uint32_t> parent;
+  /// Position of this record in `StagedManifest::lines` — extent
+  /// lookups (stmt bodies, frag member streams) start here.
+  std::size_t lineIndex = 0;
 };
 
 /// A `sig\t<kw>\t<name>\t<depth>\t<text>\t<owner>` record — a
@@ -62,6 +66,7 @@ struct ManifestSig {
   int depth;
   std::string text;
   std::optional<std::uint32_t> owner;
+  std::size_t lineIndex = 0;
 };
 
 /// A `stmt\t<kw>\t<tag>\t<depth>\t<name>\t<parent>[\t<body>]` record —
@@ -74,6 +79,7 @@ struct ManifestStmt {
   int depth;
   std::optional<std::uint32_t> parent;
   std::optional<std::string> body;
+  std::size_t lineIndex = 0;
 };
 
 /// A record/event field recovered from a `decl.record`/`decl.event`

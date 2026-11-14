@@ -187,7 +187,8 @@ parseStagedManifest(std::string_view image) {
     if (kindText == "frag") {
       auto frag = parseFrag(line);
       if (!frag) return std::unexpected(std::move(frag.error()));
-      pending = frag->ordinal;
+      pending         = frag->ordinal;
+      frag->lineIndex = out.lines.size();
       out.frags.push_back(std::move(*frag));
       out.lines.push_back(ManifestLine{.kind  = ManifestKind::Frag,
                                        .owner = owner,
@@ -197,6 +198,7 @@ parseStagedManifest(std::string_view image) {
       if (!sig) return std::unexpected(std::move(sig.error()));
       // pending is preserved: the signature sits between the decl
       // record and its body brace.
+      sig->lineIndex = out.lines.size();
       out.sigs.push_back(std::move(*sig));
       out.lines.push_back(ManifestLine{
           .kind = ManifestKind::Sig, .owner = owner, .raw = std::string{line}});
@@ -204,6 +206,7 @@ parseStagedManifest(std::string_view image) {
       auto stmt = parseStmt(line);
       if (!stmt) return std::unexpected(std::move(stmt.error()));
       pending.reset();
+      stmt->lineIndex = out.lines.size();
       out.stmts.push_back(std::move(*stmt));
       out.lines.push_back(ManifestLine{.kind  = ManifestKind::Stmt,
                                        .owner = owner,

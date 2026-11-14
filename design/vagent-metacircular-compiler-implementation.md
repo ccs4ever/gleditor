@@ -1932,8 +1932,29 @@ recovers `name: Type` field declarations from `decl.record`/`decl.event` frag ex
 close, and member decl frags inside the body are skipped (a `var` member is a `frag`+`sig` pair,
 never a field). Field names must lex as `Identifier`, so keyword-named fields are a documented
 residual. The broader pattern this establishes: once the manifest is the contract, remaining
-fidelity — signatures and record/event fields today, expression precedence next — is C++-side
-interpretation with no turn budget, while the `.vagent` stages keep the raw material faithful.
+fidelity is C++-side interpretation with no turn budget, while the `.vagent` stages keep the raw
+material faithful.
+
+**Expression tree (landed, C++ side):** `vagent/expr.{hpp,cpp}` closes the precedence gap —
+`parseExpression` climbs the §8.4 table over the extent vocabulary (`exprTokens` normalizes a line
+range into `ExprToken{kind,text}`: toks keep their kind, `op` records contribute their canonical
+`#NAME`). Structural records gained `lineIndex` so `stmtExtent` can find a statement's extent — the
+tok/op lines after the head up to `Newline`, a frag-closing `}` at expression-brace depth 0, or any
+non-tok/op record — and feed it to the parser. The climb covers all eleven levels: `:=`/`=`/`<-`
+strips as the binding marker, `?`/`??` (rebuilt from doubled `Scan` toks), `|`/`&` (doubled
+`Alternation`/`Ampersand` collapse to `||`/`&&`), `or`/`and` Keywords, the six `#`-comparison ops
+(nonassoc — `a == b == c` refuses to `Other`), `to`/`..`/`by` ranges (`to X by Y` keeps its third
+step arg), `#ADD`/`#SUB` at 10, `#MUL`/`#DIV`/`#MOD`/`#DIVMOD` at 11, with `#NEG`/`!`/`not` prefix
+(`not`'s operand minimum 8 preserves the pinned `not x == 2` = `not (x == 2)` reading) and `.`/call/
+index/`{fields}`/`cells"path"` postfix — `CellsPath` attaches as `Access` since `expr cells"path"`
+is dimension navigation. Trailing `;` terminates rather than fails. The tree is
+`ManifestExpr{kind,op,text,args,fields}` — `Binary` [left,right], `Unary` [operand], `Call`
+[callee,arg…], `Index` [base,index], `Access` [base]+member text, `List` elements, `Record`
+type-name text + `fields` name→`ExprParse::values` index pairs (indices, not pointers, survive
+vector growth). Constructs outside the scalar core — `if`/`match`/statement keywords in operand
+position, unclosed delimiters — degrade to `Other` with the region's raw text; the parse is total.
+The walk test feeds the reader the real assemble product and proves `let x := -1 + 2 cells"d.step"`
+yields `#ADD(#NEG 1, Access(2, d.step))` end-to-end.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

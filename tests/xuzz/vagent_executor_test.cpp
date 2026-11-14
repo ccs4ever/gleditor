@@ -17,6 +17,7 @@
 #include "../../apps/common/xanadu/vagent/compiler.hpp"
 #include "../../apps/common/xanadu/vagent/decls.hpp"
 #include "../../apps/common/xanadu/vagent/executor.hpp"
+#include "../../apps/common/xanadu/vagent/expr.hpp"
 #include "../../apps/common/xanadu/vagent/frontend.hpp"
 #include "../../apps/common/xanadu/vagent/manifest.hpp"
 #include "../../apps/common/xanadu/vagent/meta.hpp"
@@ -8606,6 +8607,26 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
             "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
             "tok\tCloseBrace\t}\nimage\t1\n");
+  // The C++ interpretation half consumes the same image: the stmt's
+  // extent parses to (-1) + (2 cells"d.step") — #NEG binds tightest,
+  // #ADD splits the operands, and the CellsPath postfix attaches to 2.
+  {
+    const auto manifest =
+        parseStagedManifest(readStr(passAgents[7], "assemble_product_text"));
+    ASSERT_TRUE(manifest) << manifest.error();
+    ASSERT_EQ(manifest->stmts.size(), 1u);
+    const auto [lo, hi] = stmtExtent(*manifest, manifest->stmts[0]);
+    const auto p        = parseExpression(exprTokens(*manifest, lo, hi));
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Binary);
+    EXPECT_EQ(p.root.op, "#ADD");
+    ASSERT_EQ(p.root.args.size(), 2u);
+    EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Unary);
+    EXPECT_EQ(p.root.args[0].op, "#NEG");
+    EXPECT_EQ(p.root.args[1].kind, ManifestExprKind::Access);
+    EXPECT_EQ(p.root.args[1].text, "d.step");
+    ASSERT_EQ(p.root.args[1].args.size(), 1u);
+    EXPECT_EQ(p.root.args[1].args[0].text, "2");
+  }
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A second compile walks the same eight stages with a source that
@@ -9254,6 +9275,162 @@ TEST(VagentExecutorTest, StagedManifestExtractsRecordFields) {
   EXPECT_EQ(fields[2].name, "count");
   EXPECT_EQ(fields[2].type, "Int");
   EXPECT_EQ(fields[2].owner, 0u);
+}
+
+TEST(VagentExecutorTest, StagedExpressionParsesPrecedence) {
+  // parseExpression climbs the §8.4 table over the extent vocabulary:
+  // op records arrive as #NAMEs, word operators as Keyword toks, and
+  // the doubled-char pairs (??, .., &&, ||) rebuild from single toks.
+  using ET       = xanadu::vagent::ExprToken;
+  const auto tok = [](std::string_view k, std::string_view x) {
+    return ET{.kind = k, .text = x};
+  };
+
+  { // `let x := 1 + 2 * 3` — the binding marker strips, * binds tighter.
+    const std::vector<ET> t = {tok("Assign", ":="), tok("Integer", "1"),
+                               tok("#ADD", "+"),    tok("Integer", "2"),
+                               tok("#MUL", "*"),    tok("Integer", "3")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Binary);
+    EXPECT_EQ(p.root.op, "#ADD");
+    ASSERT_EQ(p.root.args.size(), 2u);
+    EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Literal);
+    EXPECT_EQ(p.root.args[0].text, "1");
+    ASSERT_EQ(p.root.args[1].kind, ManifestExprKind::Binary);
+    EXPECT_EQ(p.root.args[1].op, "#MUL");
+  }
+  { // `a - b` — #SUB is the emitter's disambiguated binary minus.
+    const std::vector<ET> t = {tok("Identifier", "a"), tok("#SUB", "-"),
+                               tok("Identifier", "b")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Binary);
+    EXPECT_EQ(p.root.op, "#SUB");
+  }
+  { // `-x` — prefix #NEG.
+    const std::vector<ET> t = {tok("#NEG", "-"), tok("Identifier", "x")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Unary);
+    EXPECT_EQ(p.root.op, "#NEG");
+    ASSERT_EQ(p.root.args.size(), 1u);
+    EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Ident);
+  }
+  { // `not x == 2` — not's operand minimum is 8: not (x == 2).
+    const std::vector<ET> t = {tok("Keyword", "not"), tok("Identifier", "x"),
+                               tok("#EQ", "=="), tok("Integer", "2")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Unary);
+    EXPECT_EQ(p.root.op, "not");
+    ASSERT_EQ(p.root.args.size(), 1u);
+    EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Binary);
+    EXPECT_EQ(p.root.args[0].op, "#EQ");
+  }
+  { // `f(x).y[0]` — call, member access, index postfix chain.
+    const std::vector<ET> t = {tok("Identifier", "f"),  tok("OpenParen", "("),
+                               tok("Identifier", "x"),  tok("CloseParen", ")"),
+                               tok("Dot", "."),         tok("Identifier", "y"),
+                               tok("OpenBracket", "["), tok("Integer", "0"),
+                               tok("CloseBracket", "]")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Index);
+    ASSERT_EQ(p.root.args.size(), 2u);
+    EXPECT_EQ(p.root.args[1].kind, ManifestExprKind::Literal);
+    ASSERT_EQ(p.root.args[0].kind, ManifestExprKind::Access);
+    EXPECT_EQ(p.root.args[0].text, "y");
+    ASSERT_EQ(p.root.args[0].args[0].kind, ManifestExprKind::Call);
+    EXPECT_EQ(p.root.args[0].args[0].args[0].kind, ManifestExprKind::Ident);
+    EXPECT_EQ(p.root.args[0].args[0].args[0].text, "f");
+  }
+  { // `Seen{v:1}` — record construction keeps the type name + fields.
+    const std::vector<ET> t = {
+        tok("Identifier", "Seen"), tok("OpenBrace", "{"),
+        tok("Identifier", "v"),    tok("Colon", ":"),
+        tok("Integer", "1"),       tok("CloseBrace", "}")};
+    const auto p = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Record);
+    EXPECT_EQ(p.root.text, "Seen");
+    ASSERT_EQ(p.root.fields.size(), 1u);
+    EXPECT_EQ(p.root.fields[0].name, "v");
+    ASSERT_LT(p.root.fields[0].value, p.values.size());
+    EXPECT_EQ(p.values[p.root.fields[0].value].kind, ManifestExprKind::Literal);
+  }
+  { // `a to b by c` — the range production's optional step.
+    const std::vector<ET> t = {tok("Identifier", "a"), tok("Keyword", "to"),
+                               tok("Identifier", "b"), tok("Keyword", "by"),
+                               tok("Identifier", "c")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Binary);
+    EXPECT_EQ(p.root.op, "to");
+    ASSERT_EQ(p.root.args.size(), 3u);
+    EXPECT_EQ(p.root.args[2].kind, ManifestExprKind::Ident);
+    EXPECT_EQ(p.root.args[2].text, "c");
+  }
+  { // `a == b == c` — nonassoc violation degrades to Other, raw kept.
+    const std::vector<ET> t = {tok("Identifier", "a"), tok("#EQ", "=="),
+                               tok("Identifier", "b"), tok("#EQ", "=="),
+                               tok("Identifier", "c")};
+    const auto p            = parseExpression(t);
+    EXPECT_EQ(p.root.kind, ManifestExprKind::Other);
+    EXPECT_EQ(p.root.text, "a == b == c");
+  }
+  { // `x := if c then a else b` — if-exprs are outside the scalar core.
+    const std::vector<ET> t = {tok("Assign", ":="),    tok("Keyword", "if"),
+                               tok("Identifier", "c"), tok("Keyword", "then"),
+                               tok("Identifier", "a"), tok("Keyword", "else"),
+                               tok("Identifier", "b")};
+    const auto p            = parseExpression(t);
+    EXPECT_EQ(p.root.kind, ManifestExprKind::Other);
+    EXPECT_EQ(p.root.text, "if c then a else b");
+  }
+  { // `2 cells"d.step"` — path navigation is postfix on the operand.
+    const std::vector<ET> t = {tok("Integer", "2"), tok("CellsPath", "d.step")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Access);
+    EXPECT_EQ(p.root.text, "d.step");
+    ASSERT_EQ(p.root.args.size(), 1u);
+    EXPECT_EQ(p.root.args[0].kind, ManifestExprKind::Literal);
+    EXPECT_EQ(p.root.args[0].text, "2");
+  }
+  { // `a ?? b` — the doubled Scan pair rebuilds as one op.
+    const std::vector<ET> t = {tok("Identifier", "a"), tok("Scan", "?"),
+                               tok("Scan", "?"), tok("Identifier", "b")};
+    const auto p            = parseExpression(t);
+    ASSERT_EQ(p.root.kind, ManifestExprKind::Binary);
+    EXPECT_EQ(p.root.op, "??");
+  }
+}
+
+TEST(VagentExecutorTest, StagedStmtExtentFeedsExpression) {
+  // stmtExtent + exprTokens + parseExpression chain: a `let` inside an
+  // agent body yields its extent lines, and the extent parses to the
+  // same tree the token-level test proves.
+  const std::string image = "frag\t0\tdecl.agent\tA\t-\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\tx\t0\t:= 1 + 2\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tInteger\t1\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tInteger\t2\n"
+                            "tok\tNewline\t\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  ASSERT_EQ(manifest->stmts.size(), 1u);
+  const auto &stmt = manifest->stmts[0];
+  EXPECT_EQ(stmt.name, "x");
+  ASSERT_TRUE(stmt.parent.has_value());
+  EXPECT_EQ(*stmt.parent, 0u);
+  const auto [lo, hi] = stmtExtent(*manifest, stmt);
+  EXPECT_EQ(hi - lo, 4u);
+  const auto toks = exprTokens(*manifest, lo, hi);
+  ASSERT_EQ(toks.size(), 4u);
+  EXPECT_EQ(toks[0].kind, "Assign");
+  EXPECT_EQ(toks[2].kind, "#ADD");
+  const auto p = parseExpression(toks);
+  ASSERT_EQ(p.root.kind, ManifestExprKind::Binary);
+  EXPECT_EQ(p.root.op, "#ADD");
+  EXPECT_EQ(p.root.args[0].text, "1");
+  EXPECT_EQ(p.root.args[1].text, "2");
 }
 
 TEST(VagentExecutorTest, StagedSignatureParsesShapes) {
