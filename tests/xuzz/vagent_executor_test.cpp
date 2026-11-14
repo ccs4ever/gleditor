@@ -2616,7 +2616,11 @@ TEST(VagentExecutorTest, StdMetaSelfRecursionCellTwoChildProbe) {
 
 TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   // Recursive emit_expr emitting a runnable fragment for a NESTED
-  // expression, 40 + (2 * 21) = 82. emit_expr is pure traversal+dispatch:
+  // expression where BOTH operands are compound: (2 + 3) * (4 + 5) = 45.
+  // The two sibling subtrees interleave on the result stack — the left
+  // subtree's cells must survive the right subtree's pushes — which is
+  // the harder case for the d.step cell-stack discipline than a single
+  // nested right operand. emit_expr is pure traversal+dispatch:
   // lit.int delegates to emit_lit (payload → xo value cell), binary recurses
   // both operands then delegates to emit_op, which mints the operator DAG
   // (Add/Sub/Mul/Div) between the lres/rres result cells and the
@@ -2635,7 +2639,7 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   // value_of(xstack). LIFO order matches the traversal, and cells (not
   // scalars) preserve identity across member:call frames. Splitting
   // fragment-building into non-recursive defs keeps each activation's
-  // spine-let count low. runFragment(xhead) yields 82.
+  // spine-let count low. runFragment(xhead) yields 45.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image =
@@ -2649,6 +2653,7 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "  var lres: Cell := agent_cell()\n"
               "  var rres: Cell := agent_cell()\n"
               "  var xstack: Cell := agent_cell()\n"
+              "  var xnostack: Cell := agent_cell()\n"
               "  var lnode_s: Cell := agent_cell()\n"
               "  var rnode_s: Cell := agent_cell()\n"
               "  var xhead: Opt<Cell> := none\n"
@@ -2688,9 +2693,15 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "      lnode_s := lopt!\n"
               "      let ropt := link_of(lnode_s, \"d.step\")\n"
               "      rnode_s := ropt!\n"
-              "      in_node := lnode_s\n"
+              "      set_link(rnode_s, \"d.spin\", xnostack)\n"
+              "      xnostack := rnode_s\n"
+              "      set_link(lnode_s, \"d.spin\", xnostack)\n"
+              "      xnostack := lnode_s\n"
+              "      in_node := xnostack\n"
+              "      xnostack := link_or(xnostack, \"d.spin\", agent_cell())\n"
               "      emit_expr()\n"
-              "      in_node := rnode_s\n"
+              "      in_node := xnostack\n"
+              "      xnostack := link_or(xnostack, \"d.spin\", agent_cell())\n"
               "      emit_expr()\n"
               "      rres := xstack\n"
               "      xstack := link_or(xstack, \"d.step\", agent_cell())\n"
@@ -2798,24 +2809,32 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
               "  }\n"
               "  on Probe {\n"
               "    let bn := tcell(\"binary\")\n"
-              "    let opcell := make_cell(\"+\")\n"
-              "    set_link(bn, \"d.name\", opcell)\n"
-              "    let ln := tcell(\"lit.int\")\n"
-              "    let ltag := make_cell(\"40\")\n"
-              "    set_link(ln, \"d.name\", ltag)\n"
-              "    let ibn := tcell(\"binary\")\n"
-              "    let iopcell := make_cell(\"*\")\n"
-              "    set_link(ibn, \"d.name\", iopcell)\n"
-              "    let iln := tcell(\"lit.int\")\n"
-              "    let iltag := make_cell(\"2\")\n"
-              "    set_link(iln, \"d.name\", iltag)\n"
-              "    let irn := tcell(\"lit.int\")\n"
-              "    let irtag := make_cell(\"21\")\n"
-              "    set_link(irn, \"d.name\", irtag)\n"
-              "    set_link(ibn, \"d.grab\", iln)\n"
-              "    set_link(iln, \"d.step\", irn)\n"
-              "    set_link(bn, \"d.grab\", ln)\n"
-              "    set_link(ln, \"d.step\", ibn)\n"
+              "    let bnop := make_cell(\"*\")\n"
+              "    set_link(bn, \"d.name\", bnop)\n"
+              "    let lbn := tcell(\"binary\")\n"
+              "    let lbnop := make_cell(\"+\")\n"
+              "    set_link(lbn, \"d.name\", lbnop)\n"
+              "    let ll := tcell(\"lit.int\")\n"
+              "    let lltag := make_cell(\"2\")\n"
+              "    set_link(ll, \"d.name\", lltag)\n"
+              "    let lr := tcell(\"lit.int\")\n"
+              "    let lrtag := make_cell(\"3\")\n"
+              "    set_link(lr, \"d.name\", lrtag)\n"
+              "    let rbn := tcell(\"binary\")\n"
+              "    let rbnop := make_cell(\"+\")\n"
+              "    set_link(rbn, \"d.name\", rbnop)\n"
+              "    let rl := tcell(\"lit.int\")\n"
+              "    let rltag := make_cell(\"4\")\n"
+              "    set_link(rl, \"d.name\", rltag)\n"
+              "    let rr := tcell(\"lit.int\")\n"
+              "    let rrtag := make_cell(\"5\")\n"
+              "    set_link(rr, \"d.name\", rrtag)\n"
+              "    set_link(lbn, \"d.grab\", ll)\n"
+              "    set_link(ll, \"d.step\", lr)\n"
+              "    set_link(rbn, \"d.grab\", rl)\n"
+              "    set_link(rl, \"d.step\", rr)\n"
+              "    set_link(bn, \"d.grab\", lbn)\n"
+              "    set_link(lbn, \"d.step\", rbn)\n"
               "    in_node := bn\n"
               "    emit_expr()\n"
               "  }\n"
@@ -2843,10 +2862,10 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   const auto dbgV    = readVar("dbg");
   const auto *dbgStr = std::get_if<std::string>(&dbgV);
   ASSERT_NE(dbgStr, nullptr);
-  // 40 + (2 * 21): root binary, left lit.int, right binary with two
-  // lit.int leaves = five frames, preorder.
-  EXPECT_EQ(*depthI, 5);
-  EXPECT_EQ(*dbgStr, "binary;lit.int;binary;lit.int;lit.int;");
+  // (2 + 3) * (4 + 5): root binary, two compound binary children each
+  // with two lit.int leaves = seven frames, preorder.
+  EXPECT_EQ(*depthI, 7);
+  EXPECT_EQ(*dbgStr, "binary;binary;lit.int;lit.int;binary;lit.int;lit.int;");
 
   const auto readOptCellVar = [&](std::string_view name) -> CellRef {
     const auto rec =
@@ -2870,15 +2889,15 @@ TEST(VagentExecutorTest, StdMetaEmitExprRecursiveBinary) {
   ASSERT_TRUE(out.result.has_value());
   const auto *i = std::get_if<std::int64_t>(&*out.result);
   ASSERT_NE(i, nullptr) << "expected int64 result";
-  EXPECT_EQ(*i, 82);
-  // xo holds the eagerly-evaluated root result cell: 40 + (2*21) = 82.
+  EXPECT_EQ(*i, 45);
+  // xo holds the eagerly-evaluated root result cell: (2 + 3) * (4 + 5) = 45.
   const CellRef xcell = readOptCellVar("xo");
   ASSERT_NE(xcell, noCell);
   const auto xrender = h.ctx.core.render(xcell);
   ASSERT_TRUE(xrender.has_value());
   const auto *xi = std::get_if<std::int64_t>(&*xrender);
   ASSERT_NE(xi, nullptr) << "xo cell did not render int64";
-  EXPECT_EQ(*xi, 82);
+  EXPECT_EQ(*xi, 45);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
