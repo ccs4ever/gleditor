@@ -108,14 +108,29 @@ agent FragmentAssembler {
   }
 
   // -------------------------------------------------------------------------
-  // Assembly v1 — `decl\t<canonical>\t<name>` records become numbered
-  // `frag\t<ordinal>\t<canonical>\t<name>` records and end-of-stream
-  // appends `image\t<frag-count>`; stub/refuse/sym/tok/op/err records
-  // pass through. This is manifest assembly, not fragment-graph
-  // materialization — build_fragment/validate/register below remain
-  // the real cell-graph path once a spec Cell exists. The ordinal
-  // threads as a parameter (pure defs can't mutate agent vars); field
-  // slicing is inlined as lets per the ~55-calls-per-turn budget.
+  // Assembly v1 — `decl\t<canonical>\t<name>\t<depth>` records become
+  // numbered `frag\t<ord>\t<canonical>\t<name>\t<parent>` records and
+  // end-of-stream appends `image\t<frag-count>`; stub/refuse/sym/tok/op/
+  // err records pass through. This is manifest assembly with real
+  // parentage — a decl parents to the innermost still-open decl body
+  // ("-" at top level) — not fragment-graph materialization:
+  // build_fragment/validate/register below remain the real cell-graph
+  // path once a spec Cell exists.
+  //
+  // Parentage state threaded as parameters (pure defs can't mutate
+  // agent vars):
+  //   ord     — next frag ordinal
+  //   bd      — current brace depth, counted from tok lines (matches
+  //             the parser's decl-depth field exactly)
+  //   bflags  — one '0'/'1' char per open brace, index = depth-1;
+  //             '1' marks a decl-body brace so record literals like
+  //             `Seen{v:1}` can't corrupt the decl stack on their `}`
+  //   pending — frag ordinal of a decl awaiting its body brace,
+  //             -1 when none; consumed by the next OpenBrace tok
+  //   stack   — comma-separated frag ordinals of open decl bodies,
+  //             newest first; parent = csv_nth(stack, 0)
+  // csv_nth/csv_tail scan the stack; field slicing stays inlined lets
+  // per the ~55-calls-per-turn budget.
   // -------------------------------------------------------------------------
 
   def frag_next(pos: Int, linelen: Int, len: Int): Int {
@@ -123,38 +138,126 @@ agent FragmentAssembler {
     if np > len then len else np
   }
 
-  // `decl\t<canonical>\t<name>` → `frag\t<ord>\t<canonical>\t<name>`.
-  def frag_decl(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
-                line: Str): Str {
-    let f1 := line ? (tab(upto("\t")) | "")
-    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
-    let canon := r1 ? (tab(upto("\t")) | "")
-    let name := str_slice(r1, str_len(canon) + 1, str_len(r1))
-    frag_stream(src, pos, len,
-                acc ++ "frag\t" ++ int_to_str(ord) ++ "\t" ++ canon ++
-                    "\t" ++ name ++ "\n",
-                ord + 1)
-  }
-
-  def frag_line(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
-                line: Str): Str {
-    let f1 := line ? (tab(upto("\t")) | "")
-    if f1 == "decl" then {
-      frag_decl(src, pos, len, acc, ord, line)
+  // Element i (0-based) of a comma list — "" past the end. The caller's
+  // string gets a sentinel comma appended per level so `upto(",")`
+  // always terminates; recursion depth is the index, which stays small
+  // (decl nesting depth).
+  def csv_nth(s: Str, i: Int): Str {
+    if i <= 0 then {
+      let t := s ++ ","
+      t ? (tab(upto(",")) | "")
     } else {
-      frag_stream(src, pos, len, acc ++ line ++ "\n", ord)
+      let t := s ++ ","
+      let e := t ? (tab(upto(",")) | "")
+      csv_nth(str_slice(t, str_len(e) + 1, str_len(t)), i - 1)
     }
   }
 
-  def frag_stream(src: Str, pos: Int, len: Int, acc: Str,
-                  ord: Int): Str {
+  // All but the first element of a comma list — the pop half of the
+  // top-first decl stack. The sentinel comma guarantees `upto(",")`
+  // terminates even when the list has one element.
+  def csv_tail(s: Str): Str {
+    let t := s ++ ","
+    let e := t ? (tab(upto(",")) | "")
+    if str_len(e) + 1 >= str_len(t) - 1 then {
+      ""
+    } else {
+      str_slice(t, str_len(e) + 1, str_len(t) - 1)
+    }
+  }
+
+  // `decl\t<canonical>\t<name>\t<depth>` →
+  // `frag\t<ord>\t<canonical>\t<name>\t<parent>`; the decl's own ordinal
+  // becomes `pending` so the next OpenBrace can push it, and its parent
+  // is the top of the open-decl stack ("-" when empty). Parentage comes
+  // from brace tracking, not the depth field — str_to_int can't feed
+  // `??` (the compiler types it Int, the checker Opt<Int>), and the
+  // stack-top answer is what nesting actually means anyway. Two member
+  // calls — csv_nth, frag_stream — well under the per-def budget.
+  def frag_decl(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                line: Str, bd: Int, bflags: Str, stack: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let canon := r1 ? (tab(upto("\t")) | "")
+    let r2 := str_slice(r1, str_len(canon) + 1, str_len(r1))
+    let name := r2 ? (tab(upto("\t")) | "")
+    let parent := if stack == "" then "-" else csv_nth(stack, 0)
+    frag_stream(src, pos, len,
+                acc ++ "frag\t" ++ int_to_str(ord) ++ "\t" ++ canon ++
+                    "\t" ++ name ++ "\t" ++ parent ++ "\n",
+                ord + 1, bd, bflags, ord, stack)
+  }
+
+  // Conditional stack pop — kept out of frag_tok's if-expression so the
+  // member call stays in ordinary call position.
+  def frag_pop(stack: Str, flag: Str): Str {
+    if flag == "1" then csv_tail(stack) else stack
+  }
+
+  // `tok` records: brace kinds move bd/bflags/pending/stack — an
+  // OpenBrace consumes the pending decl marker (>=0 = the decl's frag
+  // ordinal) and pushes it top-first; a CloseBrace pops only when
+  // bflags says this brace was a decl body, so record literals stay
+  // '0' and can't corrupt parentage. pending resets on every other
+  // line: a decl's body brace must be the immediately following tok.
+  def frag_tok(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+               line: Str, bd: Int, bflags: Str, pending: Int,
+               stack: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let kind := r1 ? (tab(upto("\t")) | "")
+    match kind with {
+      "OpenBrace" => {
+        let ch := if pending >= 0 then "1" else "0"
+        let pstr := int_to_str(pending)
+        let ns := if pending >= 0 then {
+          if stack == "" then pstr else pstr ++ "," ++ stack
+        } else {
+          stack
+        }
+        frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd + 1,
+                    bflags ++ ch, -1, ns)
+      }
+      "CloseBrace" => {
+        if bd <= 0 then {
+          frag_stream(src, pos, len, acc ++ line ++ "\n", ord, 0,
+                      bflags, -1, stack)
+        } else {
+          let flag := str_slice(bflags, bd - 1, bd)
+          let nb := str_slice(bflags, 0, bd - 1)
+          let ns := frag_pop(stack, flag)
+          frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd - 1,
+                      nb, -1, ns)
+        }
+      }
+      _ => {
+        frag_stream(src, pos, len, acc ++ line ++ "\n", ord, bd,
+                    bflags, -1, stack)
+      }
+    }
+  }
+
+  def frag_stream(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
+                  bd: Int, bflags: Str, pending: Int,
+                  stack: Str): Str {
     if pos >= len then {
       acc ++ "image\t" ++ int_to_str(ord) ++ "\n"
     } else {
       let rest := str_slice(src, pos, len)
       let line := rest ? (tab(upto("\n")) | "")
       let next := frag_next(pos, str_len(line), len)
-      frag_line(src, next, len, acc, ord, line)
+      let f1 := line ? (tab(upto("\t")) | "")
+      if f1 == "decl" then {
+        frag_decl(src, next, len, acc, ord, line, bd, bflags, stack)
+      } else {
+        if f1 == "tok" then {
+          frag_tok(src, next, len, acc, ord, line, bd, bflags,
+                   pending, stack)
+        } else {
+          frag_stream(src, next, len, acc ++ line ++ "\n", ord, bd,
+                      bflags, -1, stack)
+        }
+      }
     }
   }
 
@@ -165,7 +268,7 @@ agent FragmentAssembler {
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
     let t := zz.text_of(c)
-    let acc := frag_stream(t, 0, str_len(t), "", 0)
+    let acc := frag_stream(t, 0, str_len(t), "", 0, 0, "", -1, "")
     let cell := zz.make_cell(acc ++ "")
     cell
   }

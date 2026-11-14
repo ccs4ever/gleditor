@@ -190,31 +190,41 @@ agent DeclLowerer {
   }
 
   def lower_decl(src: Str, pos: Int, len: Int, acc: Str, canon: Str,
-                 name: Str): Str {
+                 name: Str, depth: Str): Str {
     let disp := decl_disposition(canon)
     if disp == "lower" then {
       lower_stream(src, pos, len,
-                   acc ++ "decl\t" ++ canon ++ "\t" ++ name ++ "\n")
+                   acc ++ "decl\t" ++ canon ++ "\t" ++ name ++ "\t" ++
+                       depth ++ "\n")
     } else {
       if disp == "stub" then {
         lower_stream(src, pos, len,
-                     acc ++ "stub\t" ++ canon ++ "\t" ++ name ++ "\n")
+                     acc ++ "stub\t" ++ canon ++ "\t" ++ name ++ "\t" ++
+                         depth ++ "\n")
       } else {
         lower_stream(src, pos, len,
-                     acc ++ "refuse\t" ++ canon ++ "\t" ++ name ++ "\n")
+                     acc ++ "refuse\t" ++ canon ++ "\t" ++ name ++ "\t" ++
+                         depth ++ "\n")
       }
     }
   }
 
-  // `sym\t<name>\t<kw>` → disposition record; anything else passes.
+  // `sym\t<name>\t<kw>\t<depth>` → disposition record; anything else
+  // passes. kw slices to its tab so the depth field survives intact.
   def lower_sym(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
     let f1 := line ? (tab(upto("\t")) | "")
     let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
     let name := r1 ? (tab(upto("\t")) | "")
-    let kw := str_slice(r1, str_len(name) + 1, str_len(r1))
+    let r2 := str_slice(r1, str_len(name) + 1, str_len(r1))
+    let kw := r2 ? (tab(upto("\t")) | "")
+    let depth := if str_len(kw) + 1 < str_len(r2) then {
+      str_slice(r2, str_len(kw) + 1, str_len(r2))
+    } else {
+      ""
+    }
     let canon := decl_canonical(kw)
     if str_len(canon) > 0 then {
-      lower_decl(src, pos, len, acc, canon, name)
+      lower_decl(src, pos, len, acc, canon, name, depth)
     } else {
       lower_stream(src, pos, len, acc ++ line ++ "\n")
     }

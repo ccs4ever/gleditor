@@ -8521,7 +8521,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
       }
     }
     EXPECT_EQ(imageText,
-              "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\n"
+              "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
               "tok\tKeyword\tlet\ntok\tIdentifier\tx\ntok\tAssign\t:=\n"
               "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
               "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
@@ -8549,15 +8549,15 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // other token — `let` is a statement keyword, not a decl keyword,
   // so the whole body stays flat toks preserving brace nesting.
   EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
-            "decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "decl\tagent\tA\t0\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
             "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tMinus\t-\n"
             "tok\tInteger\t1\ntok\tPlus\t+\ntok\tInteger\t2\n"
             "tok\tIdentifier\tcells\ntok\tString\t\"d.step\"\n"
             "tok\tCloseBrace\t}\n");
   // The resolve stage turned the decl record into a name-keyed symbol
-  // line and passed the tok lines through untouched.
+  // line — depth carried through — and passed the tok lines through.
   EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
             "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tMinus\t-\n"
             "tok\tInteger\t1\ntok\tPlus\t+\ntok\tInteger\t2\n"
             "tok\tIdentifier\tcells\ntok\tString\t\"d.step\"\n"
@@ -8565,7 +8565,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // The expand stage collapsed the adjacent cells+String pair into a
   // desugared CellsPath line and passed everything else through.
   EXPECT_EQ(readStr(passAgents[3], "expand_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
             "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tMinus\t-\n"
             "tok\tInteger\t1\ntok\tPlus\t+\ntok\tInteger\t2\n"
             "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
@@ -8573,7 +8573,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // balanced brackets, no meta-reserved decl names — so the stream
   // passes through byte-identical.
   EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
             "tok\tIdentifier\tx\ntok\tAssign\t:=\ntok\tMinus\t-\n"
             "tok\tInteger\t1\ntok\tPlus\t+\ntok\tInteger\t2\n"
             "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
@@ -8581,7 +8581,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // is operand-expected → #NEG (ordinal 6), `+` after `2` → #ADD
   // (ordinal 0); every other line passes through.
   EXPECT_EQ(readStr(passAgents[5], "emit_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
             "tok\tIdentifier\tx\ntok\tAssign\t:=\nop\t6\t#NEG\t-\n"
             "tok\tInteger\t1\nop\t0\t#ADD\t+\ntok\tInteger\t2\n"
             "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
@@ -8589,17 +8589,19 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // to decl.agent, disposition "lower" rewrites it to a decl record;
   // op/CellsPath/tok lines pass through untouched.
   EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
-            "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
+            "decl\tdecl.agent\tA\t0\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
             "tok\tIdentifier\tx\ntok\tAssign\t:=\nop\t6\t#NEG\t-\n"
             "tok\tInteger\t1\nop\t0\t#ADD\t+\ntok\tInteger\t2\n"
             "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
-  // The assemble stage numbered the decl record into a frag manifest
-  // and appended the image-count trailer; every other record passes.
+  // The assemble stage numbered the decl record into a frag manifest —
+  // top-level decls parent to "-" — and appended the image-count
+  // trailer; every other record passes.
   EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
-            "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\ntok\tKeyword\tlet\n"
-            "tok\tIdentifier\tx\ntok\tAssign\t:=\nop\t6\t#NEG\t-\n"
-            "tok\tInteger\t1\nop\t0\t#ADD\t+\ntok\tInteger\t2\n"
-            "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\nimage\t1\n");
+            "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
+            "tok\tKeyword\tlet\ntok\tIdentifier\tx\ntok\tAssign\t:=\n"
+            "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
+            "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
+            "tok\tCloseBrace\t}\nimage\t1\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A second compile walks the same eight stages with a source that
@@ -8631,7 +8633,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   // keeps its payload, the finding follows it, and the EOF depth
   // residue renders through int_to_str.
   EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
-            "sym\tmake_cell\tagent\nerr\tmeta_reserved\tmake_cell\n"
+            "sym\tmake_cell\tagent\t0\nerr\tmeta_reserved\tmake_cell\n"
             "tok\tOpenBrace\t{\nerr\tunbalanced_depth\t1\n");
   // The checker reported its verdict on the StageCompleted stage
   // field — "check-failed" — so the orchestrator refused at the check
@@ -8677,19 +8679,22 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
         << "third-walk host turn " << i;
   }
   EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
-            "decl\tagent\tA\ntok\tOpenBrace\t{\ndecl\tvar\tx\n"
+            "decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\n"
             "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\nsym\tx\tvar\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\nsym\tx\tvar\t1\n"
             "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(readStr(passAgents[6], "lower_product_text"),
-            "decl\tdecl.agent\tA\ntok\tOpenBrace\t{\ndecl\tdecl.field\tx\n"
-            "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n");
+            "decl\tdecl.agent\tA\t0\ntok\tOpenBrace\t{\n"
+            "decl\tdecl.field\tx\t1\ntok\tColon\t:\ntok\tIdentifier\tInt\n"
+            "tok\tCloseBrace\t}\n");
+  // `var x` sits at brace depth 1 inside agent A's body — the
+  // assembler's parentage reconstruction links frag 1 to frag 0.
   EXPECT_EQ(
       readStr(passAgents[7], "assemble_product_text"),
-      "frag\t0\tdecl.agent\tA\ntok\tOpenBrace\t{\nfrag\t1\tdecl.field\tx\n"
-      "tok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n"
-      "image\t2\n");
+      "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
+      "frag\t1\tdecl.field\tx\t0\ntok\tColon\t:\ntok\tIdentifier\tInt\n"
+      "tok\tCloseBrace\t}\nimage\t2\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 
   // A fourth compile walks the same eight stages with a mismatched
@@ -8718,7 +8723,7 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
         << "fourth-walk host turn " << i;
   }
   EXPECT_EQ(readStr(passAgents[4], "check_product_text"),
-            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseParen\t)\n"
+            "sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseParen\t)\n"
             "err\tunbalanced_close\tCloseParen\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }

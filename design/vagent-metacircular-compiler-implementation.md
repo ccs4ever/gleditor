@@ -1636,11 +1636,14 @@ the lexer's `"kind\ttext\n"` product and emits a flat decl/token serialization. 
 `token_kind`/`token_text`/`line_next` slice one stream line at the tab and advance past the newline
 (every `str_slice` end stays ≤ `str_len`, per the residual above); `decl_head` fuses the
 `Keyword`-kind + decl-keyword test into one call; `decl_tail` reads the name token and emits
-`"decl\t<kw>\t<name>\n"`, then the stream **continues into the body** rather than skipping it —
-`on`/`def`/`var` inside an agent block are decl keywords themselves, so the flat product captures
-every decl at any depth, with brace `tok` lines preserving the nesting signal. Every non-decl token
-emits `"tok\t<kind>\t<text>\n"`. `"agent A {}"` produces
-`decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n`. Two more constraints surfaced:
+`"decl\t<kw>\t<name>\t<depth>\n"` — the depth is the `{}`-brace nesting level *before* the decl's
+own body brace (only braces count; parens/brackets don't, and a stray `}` clamps at zero leaving the
+imbalance report to the checker), then the stream **continues into the body** rather than skipping
+it — `on`/`def`/`var` inside an agent block are decl keywords themselves, so the flat product
+captures every decl at any depth, with brace `tok` lines preserving the nesting signal. Every
+non-decl token emits `"tok\t<kind>\t<text>\n"`. `"agent A { var x: Int }"` produces
+`decl\tagent\tA\t0\ntok\tOpenBrace\t{\ndecl\tvar\tx\t1\ntok\tColon\t:\ntok\tIdentifier\tInt\ntok\tCloseBrace\t}\n`.
+Two more constraints surfaced:
 
 - **~6 member-call sites per fragment body.** A `def` body's compiled fragment affords roughly six
   member-call sites; a seventh faults the turn (observed as a silent `exec` false after seconds of
@@ -1664,10 +1667,10 @@ emits `"tok\t<kind>\t<text>\n"`. `"agent A {}"` produces
   pair collapse), lets for *mechanics* (field slicing).
 
 **Third real stage body — resolve (landed, symbol-table v1):** `ScopeResolver.run_stage` consumes
-the parser's uniform `"f1\tf2\tf3\n"` lines (`line_f1`/`line_f2`/`line_f3` split at the tabs) and
-turns each `decl` record into a name-keyed symbol line `"sym\t<name>\t<kw>\n"` while `tok` lines
-pass through verbatim — `"agent A {}"` yields
-`sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n`. The module's var-based scope table
+the parser's uniform `"f1\tf2\tf3[\tf4]\n"` lines (name/keyword become tab-bounded slices so the
+trailing depth field survives) and turns each `decl` record into a name-keyed symbol line
+`"sym\t<name>\t<kw>\t<depth>\n"` while `tok` lines pass through verbatim — `"agent A {}"` yields
+`sym\tA\tagent\t0\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n`. The module's var-based scope table
 (`s1`–`s8`, `bind_*`/`lookup_*`) models resolution proper but needs mutable agent state scalar
 fragments can't write, so this pass is deliberately the pure stream transform; duplicate detection
 and scope-depth annotation are the documented next increments (brace `tok` lines carry the signal;
@@ -1752,8 +1755,9 @@ emitted stream and adjudicates every `sym` record through the module's existing 
 `decl_canonical` maps the surface keyword to the canonical `decl.*` kind (`agent`→`decl.agent`,
 `def`→`decl.fn`, `on`→`decl.handler`, `var`→`decl.field`, …; `module`/`import` return `""` — program
 structure, not decls), then `decl_disposition` decides the rewrite:
-`lower`→`decl\t<canonical>\t<name>`, `stub`→`stub\t…`, anything else→`refuse\t…`.
-`agent A { + cells"d.step" }` yields `decl\tdecl.agent\tA` followed by the untouched
+`lower`→`decl\t<canonical>\t<name>\t<depth>`, `stub`→`stub\t…`, anything else→`refuse\t…` —
+name/keyword slicing is tab-bounded so the depth field survives the rewrite.
+`agent A { + cells"d.step" }` yields `decl\tdecl.agent\tA\t0` followed by the untouched
 `tok`/`op`/`CellsPath` records. Field extraction is inlined as `let` scan expressions per the
 parser's call-budget lesson — `lower_stream`/`lower_line`/ `lower_sym`/`lower_decl` cost ~3 member
 calls per line. This is *disposition*, not lowering proper: the records name what the fragment stage
@@ -1761,21 +1765,48 @@ should build, but no decl body, signature, or cell graph is materialized yet —
 lowering (member records, `+d.*` dims, clause minting) remains the honest residual. The
 `lower_product_text` audit var keeps the serialization readable from the test.
 
-**Eighth real stage body — assemble (landed, manifest v1):** `FragmentAssembler.run_stage` consumes
-the lowered stream and turns each `decl\t<canonical>\t<name>` record into a numbered
-`frag\t<ordinal>\t<canonical>\t<name>` record, appending `image\t<frag-count>` at end-of-stream —
-`agent A { + cells"d.step" }` finishes the walk as `frag\t0\tdecl.agent\tA … image\t1`.
-`stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through; the fragment ordinal threads as a
-parameter since pure defs can't mutate agent vars, and field slicing is inlined per the call-budget
-discipline. This is *manifest* assembly — the `build_fragment`/`validate`/`register` helpers below
-still await a real spec `Cell`; fragment-graph materialization (the `fragment.cpp` residual) needs
-the decl bodies the flat stream doesn't carry yet. `CompileCompleted.image` now carries the
-assembled manifest itself — the orchestrator unwraps the assemble product with `zz.text_of` and
-emits it as the `image` field (the same let-bound-Str-in-payload pattern as `stage: st`), so the
-completion record is the image rather than a `"vagent.image"` placeholder. The test reads the
-`image` field back off the outbox payload cell's `+d.step` children and diffs the whole manifest.
-With all eight stage bodies real, `StagedCompiler`'s in-language pipeline now produces a complete
-serialized image — the remaining work is fidelity (expression-level parsing, real lowering, real
+**Eighth real stage body — assemble (landed, manifest v1 + parentage):**
+`FragmentAssembler.run_stage` consumes the lowered stream and turns each
+`decl\t<canonical>\t<name>\t<depth>` record into a numbered
+`frag\t<ordinal>\t<canonical>\t<name>\t<parent>` record, appending `image\t<frag-count>` at
+end-of-stream — `agent A { + cells"d.step" }` finishes the walk as
+`frag\t0\tdecl.agent\tA\t- … image\t1`, and `agent A { var x: Int }` links the field to its agent:
+`frag\t1\tdecl.field\tx\t0`. `stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through.
+
+Parentage is reconstructed from **brace tracking, not the depth field**. `frag_decl` emits the frag
+record with parent = the top of a comma-separated stack of open decl ordinals (`"-"` when empty) and
+passes its own ordinal forward as `pending`; the next `tok\tOpenBrace` pushes that ordinal top-first
+and marks its `bflags` slot `'1'`, while every other line resets `pending` to -1 (a decl's body
+brace must be the immediately following tok — `var x: Int` has none, so its pending marker dies on
+the `Colon` tok). A `tok\tCloseBrace` pops the stack only when the closing brace's `bflags` slot is
+`'1'`, so record literals like `Seen{v:1}` open `'0'` slots and can't corrupt decl parentage.
+`bd`/`bflags`/`pending`/`stack` all thread as parameters since pure defs can't mutate agent vars;
+`frag_stream`/`frag_decl`/`frag_tok`/`frag_pop`/ `csv_nth`/`csv_tail` split the dispatch under the
+call-site budget, with field slicing inlined per the usual discipline.
+
+Two runtime constraints this surfaced, both now load-bearing:
+
+- **`str_to_int` can't feed `??`.** The checker types `str_to_int` as `Opt<Int>`
+  (`checker.cpp:1132`) but the compiler's preflight types it as plain `Int` (`compiler.cpp:1543`) —
+  so `str_to_int(s) ?? 0` refuses at compile ("null coalescing requires an Opt left operand") and
+  the whole def silently produces `""`. The `StrToInt` opcode itself backtracks on invalid text
+  rather than returning none, so there is no in-language unwrap anyway. The fix was to never need
+  the conversion: the stack-top parent answer comes from brace tracking, and the depth field rides
+  along as metadata only.
+- **`str_slice` backtracks on inverted ranges.** `csv_tail` on a single-element list computed
+  `str_slice(t, len+1, len-1)` — start past end — which faults the fragment (again surfacing as an
+  empty product, not an error). Every slice whose bounds derive from list shape now guards the
+  empty-rest case first.
+
+This is *manifest* assembly — the `build_fragment`/`validate`/`register` helpers below still await a
+real spec `Cell`; fragment-graph materialization (the `fragment.cpp` residual) needs the decl bodies
+the flat stream doesn't carry yet. `CompileCompleted.image` now carries the assembled manifest
+itself — the orchestrator unwraps the assemble product with `zz.text_of` and emits it as the `image`
+field (the same let-bound-Str-in-payload pattern as `stage: st`), so the completion record is the
+image rather than a `"vagent.image"` placeholder. The test reads the `image` field back off the
+outbox payload cell's `+d.step` children and diffs the whole manifest. With all eight stage bodies
+real, `StagedCompiler`'s in-language pipeline now produces a complete serialized image with real
+decl parentage — the remaining work is fidelity (expression-level parsing, real lowering, real
 fragments), not orchestration.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the

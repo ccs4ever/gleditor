@@ -352,16 +352,26 @@ agent ScopeResolver {
     if np > len then len else np
   }
 
-  // A decl record becomes a resolved symbol line "sym\t<name>\t<kw>" —
-  // fields swapped so the symbol table keys on the name.
+  // A decl record becomes a resolved symbol line
+  // "sym\t<name>\t<kw>\t<depth>" — fields swapped so the symbol table
+  // keys on the name, depth carried through for the assembler's
+  // parentage reconstruction. name/kw slice to their tabs (not
+  // rest-of-line) so the depth field can't be swallowed into kw.
   def resolve_decl(src: Str, pos: Int, len: Int, acc: Str,
                    line: Str): Str {
     let f1 := line ? (tab(upto("\t")) | "")
     let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
     let kw := r1 ? (tab(upto("\t")) | "")
-    let name := str_slice(r1, str_len(kw) + 1, str_len(r1))
+    let r2 := str_slice(r1, str_len(kw) + 1, str_len(r1))
+    let name := r2 ? (tab(upto("\t")) | "")
+    let depth := if str_len(name) + 1 < str_len(r2) then {
+      str_slice(r2, str_len(name) + 1, str_len(r2))
+    } else {
+      ""
+    }
     resolve_stream(src, pos, len,
-                   acc ++ "sym\t" ++ name ++ "\t" ++ kw ++ "\n")
+                   acc ++ "sym\t" ++ name ++ "\t" ++ kw ++ "\t" ++
+                       depth ++ "\n")
   }
 
   def resolve_stream(src: Str, pos: Int, len: Int, acc: Str): Str {

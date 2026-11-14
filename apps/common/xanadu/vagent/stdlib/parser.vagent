@@ -283,10 +283,17 @@ agent AstParser {
   // the flat stream captures every decl at any depth, with brace tok
   // lines preserving the nesting signal for later stages. The name is
   // taken verbatim — a non-Identifier here still emits a decl record
-  // rather than faulting the stream.
-  def decl_tail(src: Str, pos: Int, len: Int, acc: Str, kw: Str): Str {
+  // rather than faulting the stream. The fourth field is the brace
+  // depth at the decl keyword — the assembler reconstructs parentage
+  // from it, so decl records carry their nesting explicitly instead of
+  // making every consumer re-derive it from tok lines.
+  def decl_tail(src: Str, pos: Int, len: Int, acc: Str, kw: Str,
+                depth: Int): Str {
     if pos >= len then {
-      parse_stream(src, pos, len, acc ++ "decl\t" ++ kw ++ "\t?\n")
+      parse_stream(src, pos, len,
+                   acc ++ "decl\t" ++ kw ++ "\t?\t" ++
+                       int_to_str(depth) ++ "\n",
+                   depth)
     } else {
       let nrest := str_slice(src, pos, len)
       let nline := nrest ? (tab(upto("\n")) | "")
@@ -294,15 +301,21 @@ agent AstParser {
       let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
       let nnext := line_next(pos, str_len(nline), len)
       parse_stream(src, nnext, len,
-                   acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\n")
+                   acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++
+                       int_to_str(depth) ++ "\n",
+                   depth)
     }
   }
 
   // Decl-level parse: `Keyword <decl-kw>` + name token emits
-  // "decl\t<kw>\t<name>\n" and continues into the body; every other
-  // token emits "tok\t<kind>\t<text>\n" so module/import lines, brace
-  // markers and stray tokens stay visible in the product.
-  def parse_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+  // "decl\t<kw>\t<name>\t<depth>\n" and continues into the body; every
+  // other token emits "tok\t<kind>\t<text>\n" so module/import lines,
+  // brace markers and stray tokens stay visible in the product. Only
+  // {} move the depth — parens and brackets never contain decls, and
+  // clamping at 0 keeps a stray `}` from sending the depth negative
+  // (the checker is what reports the imbalance).
+  def parse_stream(src: Str, pos: Int, len: Int, acc: Str,
+                   depth: Int): Str {
     if pos >= len then {
       acc
     } else {
@@ -312,11 +325,20 @@ agent AstParser {
       let text := str_slice(line, str_len(kind) + 1, str_len(line))
       let next := line_next(pos, str_len(line), len)
       let head := decl_head(kind, text)
+      let dd := if kind == "OpenBrace" then {
+        depth + 1
+      } else {
+        if kind == "CloseBrace" then {
+          if depth > 0 then depth - 1 else 0
+        } else {
+          depth
+        }
+      }
       if str_len(head) > 0 then {
-        decl_tail(src, next, len, acc, head)
+        decl_tail(src, next, len, acc, head, depth)
       } else {
         parse_stream(src, next, len,
-                     acc ++ "tok\t" ++ kind ++ "\t" ++ text ++ "\n")
+                     acc ++ "tok\t" ++ kind ++ "\t" ++ text ++ "\n", dd)
       }
     }
   }
@@ -327,7 +349,7 @@ agent AstParser {
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
     let t := zz.text_of(c)
-    let acc := parse_stream(t, 0, str_len(t), "")
+    let acc := parse_stream(t, 0, str_len(t), "", 0)
     let cell := zz.make_cell(acc ++ "")
     cell
   }
