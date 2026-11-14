@@ -1470,6 +1470,25 @@ and name-keyed runtime lookups bind to the *first* loaded module's primary agent
 and non-primary agents in later modules sit in their own `directory` — `agentCellOf` only addresses
 the first directory's members, so per-module agent instantiation via turns is its own gap.
 
+**Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
+a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
+calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→
+`#MAP_KEYS`, rank probes). Any **mutating** host op forces a `+d.step` spine body: `std:zigzag`
+cell-graph construction (`make_cell`, `set_text`, `set_value`, `set_link`, `link`, `insert`,
+`follow`, `clone_chain`) — the primitives a stage needs to *build* an AST/token/product — all land
+spine-bodied, as `invoke` confirms (`SpineBody` refusal). `++` is **string concat only** by design
+(`checker.vagent` types it `Str`-only, `emitter.vagent` maps it `#ADD`); it is not a list-concat gap
+— lists build from literals, host-op producers, or cell graphs, never `++`. Spine bodies already
+run: `runSpine` (executor.cpp) walks a `+d.step` root's members — host-verb members through
+`runHostStep`, scalar members through `runFragment` — and the ask/await answer path (executor.cpp
+§5.2) branches on the `+d.entry` discriminator to `runFragment` *or* `runSpine`, returning
+`SpineTail{value, head}`. `runSpine`/`runHostStep` are lambdas inside `VagentExecutor::operator()`'s
+turn context, so a host-side spine-def call needs either that turn context factored out or a
+synthetic turn. The genuine stage entries are `on StageRequest` clauses (compiler.vagent's
+orchestrator already emits all eight); the pass modules must grow them plus the actor dispatch that
+routes each `StageRequest` to its named agent and `StageCompleted{product: Opt<Cell>}` back — the
+in-language pipeline, distinct from the host-side `StagedDriver` stand-in.
+
 ### Stage 5: Emitter-in-Language (Wave 3 — `apps/common/xanadu/vagent/stdlib/emitter.vagent`)
 
 **Goal:** Write the fragment emitter in VAgent (`emitter.vagent`), consuming R1 type-annotated AST
