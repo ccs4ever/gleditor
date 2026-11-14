@@ -6954,6 +6954,95 @@ TEST(VagentExecutorTest, OptCellPayloadRoundTripsThroughEmit) {
   EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StageRequestDispatchRoundTripsProduct) {
+  // The in-language stage-entry pattern compiler.vagent's contract
+  // declares. Static agent decls aren't Agent-typed values, so `for`
+  // can't name them — the contract's stage/module/agent strings are
+  // the dispatch key instead: an untargeted emit broadcasts the
+  // StageRequest to every member, each pass agent self-selects with a
+  // `where` guard on the delivered fields, unwraps the Opt<Cell>
+  // input, and answers StageCompleted the same broadcast way for the
+  // orchestrator's guarded clause to collect. The pass agent forwards
+  // the unwrapped cell as its product — member-def-produced Cell
+  // products are OptCellPayloadRoundTripsThroughEmit's coverage; this
+  // test pins the dispatch loop itself.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower(
+      "module demo\n"
+      "import std:meta\n"
+      "import std:zigzag as zz\n"
+      "event Go\n"
+      "event StageRequest { stage: Str, module: Str, agent: Str,"
+      " input: Opt<Cell> }\n"
+      "event StageCompleted { stage: Str, product: Opt<Cell> }\n"
+      "agent Orchestrator {\n"
+      "  var got_stage: Str := \"\"\n"
+      "  var got_text: Str := \"\"\n"
+      "  def seed(): Cell {\n"
+      "    let c := zz.make_cell(\"source-text\")\n"
+      "    c\n"
+      "  }\n"
+      "  on Go {\n"
+      "    let input := seed()\n"
+      "    emit StageRequest{stage: \"lex\", module: \"m\", agent: \"Pass\","
+      " input: input}\n"
+      "  }\n"
+      "  on StageCompleted as a where a.stage == \"lex\" {\n"
+      "    got_stage := a.stage\n"
+      "    let c := a.product ?? agent_cell()\n"
+      "    got_text := zz.text_of(c)\n"
+      "  }\n"
+      "}\n"
+      "agent PassAgent {\n"
+      "  var saw_stage: Str := \"\"\n"
+      "  var saw_text: Str := \"\"\n"
+      "  var src_cell: Cell := agent_cell()\n"
+      "  on StageRequest as a where a.agent == \"Pass\" {\n"
+      "    saw_stage := a.stage\n"
+      "    let src := a.input ?? agent_cell()\n"
+      "    saw_text := zz.text_of(src)\n"
+      "    src_cell := src\n"
+      "    emit StageCompleted{stage: saw_stage, product: src}\n"
+      "  }\n"
+      "}");
+  ASSERT_TRUE(image);
+  ASSERT_EQ(image->agents.size(), 2u);
+
+  const auto routeDeliver = [&](CellRef from) {
+    const auto outbox =
+        VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, from);
+    for (const auto &e : outbox) {
+      const auto deliveries =
+          VagentExecutor::route(h.ctx.arena, h.ctx.core, h.ctx.core.home(), e);
+      for (const auto &d : deliveries) exec.deliver(h.ctx.arena, h.ctx.core, d);
+    }
+  };
+
+  ASSERT_TRUE(exec(h.execution("Go", 1), h.ctx));
+  routeDeliver(image->agents[0]);
+  ASSERT_TRUE(exec(h.execution("", 2), h.ctx));
+
+  const auto readStr = [&](CellRef agent, std::string_view name) {
+    const auto rec = varsRecord(h.ctx.arena, h.ctx.core, agent, name, false);
+    if (!rec) return std::string{"<no-record>"};
+    const auto val =
+        h.ctx.arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? std::string{h.ctx.arena.textOf(*val)} : std::string{"<none>"};
+  };
+  EXPECT_EQ(readStr(image->agents[1], "saw_stage"), "lex");
+  EXPECT_EQ(readStr(image->agents[1], "saw_text"), "source-text");
+
+  routeDeliver(image->agents[1]);
+  // spawnSequence selects the member by flat directory index — the
+  // orchestrator's second turn reuses sequence 1.
+  const auto t3 = exec(h.execution("", 1), h.ctx);
+  ASSERT_TRUE(t3) << static_cast<int>(t3.error());
+  EXPECT_EQ(readStr(image->agents[0], "got_stage"), "lex");
+  EXPECT_EQ(readStr(image->agents[0], "got_text"), "source-text");
+  EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, ZigzagCellChainStackWalksTree) {
   ExecutorHarness h;
   VagentExecutor exec;

@@ -1531,6 +1531,29 @@ field-carrying emit that still can't marshal degrades to an empty `Unit` segment
 diagnostic), and one holder shared across emits under *different* field names takes the last label —
 the canonical one-product-per-event shape is unaffected.
 
+**Stage-entry dispatch loop (probed):** `VagentExecutorTest.StageRequestDispatchRoundTripsProduct`
+runs the whole in-language contract end to end — orchestrator `on Go` binds `let input := seed()` (a
+member-call result on the vars record) and broadcasts
+`StageRequest{stage, module, agent, input: Opt<Cell>}`; the pass agent's
+`on StageRequest as a where a.agent == "Pass"` self-selects on the delivered fields, unwraps
+`a.input ?? agent_cell()`, reads `zz.text_of`, and broadcasts
+`StageCompleted{stage: saw_stage, product: src}` — `saw_stage` an agent `var` riding the emit-field
+resolver — where the orchestrator's `on StageCompleted as a where a.stage == "lex"` collects
+`a.product ?? agent_cell()` back to `"source-text"`. Two contract facts this pins down. First,
+**static agent decls are not `Agent`-typed values**: the checker's `for`/`recipients` rule accepts
+only `self`/`parent`/`next`/spawn-bound vars, so `emit … for "Name"` refuses and bare decl names are
+unknown — untargeted emit *broadcasts* to every member in every module directory (`route` walks all
+`+d.dirs`), which is exactly why the contract carries `stage`/`module`/`agent` strings: the `where`
+guard on the delivered record is the dispatch. Second, `spawnSequence` in `ActorExecution.pid`
+selects the member by *flat* directory index (`agentCellOf`), so a second turn for the same agent
+reuses its sequence — the test's orchestrator runs seq 1 twice around the pass agent's seq 2.
+Residuals the pass-entry authoring still owes: a member-def `Cell` product computed *inside* an `on`
+clause (`let product := transform()` where the def reads agent vars) arrived empty through the same
+emit path the direct-forward case proves — the def-call/product-binding interaction needs its own
+probe; and state-side names still don't resolve in host-verb *argument* position
+(`zz.text_of(product)` read `""`), the same spineLocal-only resolver class emit fields had before
+`emitIdentResolver`.
+
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
 calls, literals, conditionals, and **read-only** host ops (`1..n`→`#RANGE_LIST`, `m.keys()`→
@@ -1546,9 +1569,11 @@ run: `runSpine` (executor.cpp) walks a `+d.step` root's members — host-verb me
 `SpineTail{value, head}`. `runSpine`/`runHostStep` are lambdas inside `VagentExecutor::operator()`'s
 turn context, so a host-side spine-def call needs either that turn context factored out or a
 synthetic turn. The genuine stage entries are `on StageRequest` clauses (compiler.vagent's
-orchestrator already emits all eight); the pass modules must grow them plus the actor dispatch that
-routes each `StageRequest` to its named agent and `StageCompleted{product: Opt<Cell>}` back — the
-in-language pipeline, distinct from the host-side `StagedDriver` stand-in.
+orchestrator already emits all eight); the actor dispatch is proven — broadcast plus the contract's
+string-field `where` guards routes each `StageRequest` to its pass agent and
+`StageCompleted{product: Opt<Cell>}` back (the "Stage-entry dispatch loop" probe above) — so what
+remains is the pass modules growing the entry clauses and stage defs themselves, the in-language
+pipeline distinct from the host-side `StagedDriver` stand-in.
 
 **Goal-side clause ownership (landed):** `MetaRuntime::selectClause` (`meta.cpp`) collects a goal
 symbol's `clausesOf(host)` into weight-sorted `Candidate{clause, owner, weight}` — `owner` there is
