@@ -8292,6 +8292,76 @@ TEST(VagentExecutorTest, TurnResolvesAgentAcrossModuleDirectories) {
   EXPECT_EQ(h.varInt(imageA->agents[0], "mark"), 0);
 }
 
+TEST(VagentExecutorTest, SameModuleTwoAgentsIsolateOnClauses) {
+  // Two agents in ONE module both write `on Tick`: they share the module's
+  // single Tick symbol, so without per-clause +d.holder ownership both
+  // handlers ran on either agent's turn — each clause's body bound to its
+  // own declaring agent's var holders, so A's turn also fired B's clause
+  // and vice versa. mintClause now stamps each clause's owning agent and
+  // dispatchEvent runs only the receiver's own.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module moda\nevent Tick\n"
+                             "agent A {\n"
+                             "  var mark: Int := 0\n"
+                             "  on Tick { mark := 1 }\n"
+                             "}\n"
+                             "agent B {\n"
+                             "  var mark: Int := 0\n"
+                             "  on Tick { mark := 2 }\n"
+                             "}\n");
+  ASSERT_TRUE(image);
+  ASSERT_EQ(image->agents.size(), 2u);
+  // Flat order [A, B]: A is spawnSequence 1, B is 2. A's turn runs only
+  // A's clause — B's mark must stay 0 (previously B's clause cross-fired
+  // and wrote B's holder from A's turn).
+  ASSERT_TRUE(exec(h.execution("Tick", 1), h.ctx));
+  EXPECT_EQ(h.varInt(image->agents[0], "mark"), 1);
+  EXPECT_EQ(h.varInt(image->agents[1], "mark"), 0);
+  ASSERT_TRUE(exec(h.execution("Tick", 2), h.ctx));
+  EXPECT_EQ(h.varInt(image->agents[0], "mark"), 1);
+  EXPECT_EQ(h.varInt(image->agents[1], "mark"), 2);
+}
+
+TEST(VagentExecutorTest, CrossModuleEmitReachesPeerOnClause) {
+  // The in-language StageRequest shape across module directories: module
+  // A's agent emits an event, the outbox routes it by name across BOTH
+  // directories, and module B's agent runs its `on` clause on the
+  // delivered percept. Both modules declare `event Relay` — same-named
+  // event symbols are module-local, so dispatch must collect every match
+  // and let each clause's +d.holder owner pick its agent, or B's handler
+  // is unreachable behind A's first-match symbol.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto imageA = h.lower("module moda\nevent GoA\nevent Relay\n"
+                              "agent A {\n"
+                              "  on GoA { emit Relay{} }\n"
+                              "}\n");
+  ASSERT_TRUE(imageA);
+  const auto imageB = h.lower("module modb\nevent Relay\nagent B {\n"
+                              "  var mark: Int := 0\n"
+                              "  on Relay { mark := 7 }\n"
+                              "}\n");
+  ASSERT_TRUE(imageB);
+
+  // A's turn stages the emit on its outbox.
+  ASSERT_TRUE(exec(h.execution("GoA", 1), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(h.ctx.arena, h.ctx.core, imageA->agents[0]);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].kind, "emit");
+
+  // Route resolves Relay's broadcast to every member across both
+  // directories; deliver stages the percept on each, then B's turn runs
+  // its on Relay clause.
+  const auto deliveries = VagentExecutor::route(h.ctx.arena, h.ctx.core,
+                                                h.ctx.core.home(), outbox[0]);
+  ASSERT_FALSE(deliveries.empty());
+  for (const auto &d : deliveries) exec.deliver(h.ctx.arena, h.ctx.core, d);
+  ASSERT_TRUE(exec(h.execution("", 2), h.ctx));
+  EXPECT_EQ(h.varInt(imageB->agents[0], "mark"), 7);
+}
+
 // -- Pattern A host driver (missing-features §4.1) ----------------------
 // The StagedDriver holds one WorkerContext into which pass modules lower;
 // each ownModule files on home+stdlib, so symbolNamed/moduleNamed resolve

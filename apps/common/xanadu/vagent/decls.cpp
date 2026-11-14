@@ -283,6 +283,14 @@ struct Lowerer {
             *rec, dims().values, DimVector::POS,
             arena.makeScalarCell(static_cast<std::int64_t>(*priority))));
     }
+    // +d.holder marks the clause's owning agent — the same scalar-int64
+    // channel mintHolder uses on symbols, but stamped per-clause: the
+    // symbol's mark is first-writer-wins, so two agents' `on Relay` in
+    // one module (or two modules' same-named events) need the owner on
+    // the clause itself for dispatch to isolate each declarer.
+    zigzag::expectWritten(arena.link(
+        clause, holderDim(), DimVector::POS,
+        arena.makeScalarCell(static_cast<std::int64_t>(memberAgent()))));
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, host, dims().clause), dims().clause,
                    DimVector::POS, clause));

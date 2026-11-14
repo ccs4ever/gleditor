@@ -77,6 +77,55 @@ eventSymbolNamed(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   return std::nullopt;
 }
 
+/// Every event symbol carrying @p name — one per module that declares
+/// it. Same-named events are module-local symbols, so dispatch collects
+/// across all of them and lets each clause's +d.holder owner decide
+/// which agent it runs for; first-match would silently steal a later
+/// module's handlers.
+[[nodiscard]] std::vector<CellRef>
+eventSymbolsNamed(zigzag::ArenaManifold &arena,
+                  zigzag::vortex::VortexCore &core, CellRef programRoot,
+                  std::string_view name) {
+  std::vector<CellRef> out;
+  for (const CellRef module :
+       zigzag::rankAfter(arena, programRoot, core.dims().stdlib))
+    for (const CellRef sym : zigzag::rankAfter(arena, module, core.dims().vars))
+      if (arena.textOf(sym) == name) out.push_back(sym);
+  return out;
+}
+
+/// A member cell's agent *type*: the first same-named member of its own
+/// directory. Declared agents file during lowering and spawned
+/// incarnations append later on the same `+d.agents` rank, so the head
+/// of a name group is always the declaration every incarnation of that
+/// agent type shares. Clause `+d.holder` ownership names the declaring
+/// agent cell; an incarnation must match it through this type cell or
+/// its `on` clauses would never run on a spawned member's turn.
+[[nodiscard]] std::optional<CellRef>
+agentTypeCellOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+                const ExecutorDims &dims, CellRef member) {
+  const auto nameEdge = arena.linked(member, core.dims().name, DimVector::POS);
+  if (!nameEdge) return std::nullopt;
+  const auto wanted = arena.textOf(*nameEdge);
+  // Find the member's own directory first — a same-named agent in
+  // another module is a different type and must not answer.
+  CellRef home{noCell};
+  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dims.dirs)) {
+    for (const CellRef m : zigzag::rankAfter(arena, dir, dims.agents))
+      if (m == member) {
+        home = dir;
+        break;
+      }
+    if (home != noCell) break;
+  }
+  if (home == noCell) return std::nullopt;
+  for (const CellRef m : zigzag::rankAfter(arena, home, dims.agents)) {
+    const auto ne = arena.linked(m, core.dims().name, DimVector::POS);
+    if (ne && arena.textOf(*ne) == wanted) return m;
+  }
+  return member;
+}
+
 /// The member's durable `pid` record — the rendered mesh pid text the
 /// adapter's noteMemberPid wrote. Empty when the member never took a
 /// wire identity (a shared-image child or an unnamed reference), which
@@ -2291,8 +2340,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // fields then, and its guard arity-refuses — which reads as a
   // failed `where`, not a turn fault.
   auto dispatchEvent = [&](std::string_view name, CellRef seen) -> bool {
-    const auto eventSym = eventSymbolNamed(arena, core, programRoot, name);
-    if (!eventSym) return true;
+    const auto eventSyms = eventSymbolsNamed(arena, core, programRoot, name);
+    if (eventSyms.empty()) return true;
     eventConsumed = false;
     CellRef payload{noCell};
     if (seen != noCell)
@@ -2366,9 +2415,41 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // two mounts of one behavior contribute the same clause cell,
     // so a clause-keyed owner map would bind one instance's fields
     // to every copy's run.
+    // +d.holder names a clause's owning agent — the mark mintClause
+    // stamps per clause, read through the same scalar-int64 channel
+    // mintHolder writes. The host symbol's first-writer-wins mark is
+    // the fallback for clauses minted before the per-clause stamp
+    // existed; a clause with neither mark keeps the legacy broadcast
+    // (learned/grafted/replayed clauses) and runs for every receiver.
+    const auto holderDim   = core.findDimension("d.holder");
+    const auto clauseAgent = [&](CellRef clause,
+                                 CellRef host) -> std::optional<CellRef> {
+      if (!holderDim) return std::nullopt;
+      for (const CellRef cell : {clause, host}) {
+        if (const auto mark = arena.linked(cell, *holderDim, DimVector::POS))
+          if (const auto n = arena.asInt64(*mark))
+            return static_cast<CellRef>(*n);
+      }
+      return std::nullopt;
+    };
     std::vector<std::pair<CellRef, CellRef>> clauses;
-    for (const CellRef clause : meta.clausesOf(*eventSym))
-      clauses.emplace_back(clause, noCell);
+    // The receiver's agent *type*: a spawned incarnation shares its
+    // declaration's +d.name, so owner matching goes through the type
+    // cell — the declared member itself resolves to itself.
+    const auto receiverType = agentTypeCellOf(arena, core, dims, agent);
+    for (const CellRef sym : eventSyms)
+      for (const CellRef clause : meta.clausesOf(sym)) {
+        // Isolate each declarer: a clause owned by a different agent
+        // type never runs on this receiver's turn — same-module
+        // multi-agent and cross-module same-named events both depend
+        // on it, while a spawned member still runs its own type's
+        // clauses.
+        if (const auto owner = clauseAgent(clause, sym);
+            owner && *owner != agent &&
+            (!receiverType || *owner != *receiverType))
+          continue;
+        clauses.emplace_back(clause, noCell);
+      }
     for (const CellRef inst : zigzag::rankAfter(arena, agent, dims.behavior)) {
       const auto rec = varsRecord(arena, core, inst, "behavior", false);
       if (!rec) continue;
