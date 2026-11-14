@@ -2009,10 +2009,15 @@ to the same four-input `Linked` `emitCells` binds (subject, dim-scalar, neg, fol
 scalar values, so fresh cells stand in for the canonical zero/minusOne). Home (`##`) and `$var`
 anchors work — the latter sets `follow` so `Linked` reads through the binding's ref-box — while
 literal-cell anchors (source-arena ids), `%` creation steps and `[{…}]` filters refuse by name.
-Control-flow extents and the verb statements still refuse with named errors. The tests prove
-`def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses cleanly.
-`StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all eight
-`.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
+Control-flow extents and the verb statements still refuse with named errors. A sixth slice deepened
+the type env: `let` annotations (`let q : List < Int > := …`) are captured before the `:=` strip and
+beat inference, bare-identifier RHS aliases inherit the source's type head (`let p := xs; p[0]`
+dispatches like `xs[0]`), and `inferType` learned fixed-result builtins (`str_len`/`str_to_int`/
+`byte_at`→Int, `int_to_str`/`to_lower`/`to_upper`/`trim`/`str_slice`→Str, `bool_not`→Bool) while
+numeric-generic results stay untyped; `let p := x + 1` still refuses `p[0]` as untyped. The tests
+prove `def f(x: Int): Int { return x + 1 }` materializes to a registered head and `h(1)` refuses
+cleanly. `StagedCompilerMaterializesLiveDef` closes the loop end-to-end: `def f(){1}` walks all
+eight `.vagent` stages to a real assemble product, `parseStagedManifest` reads it, and
 `materializeFragment` registers a head — in ~1.7s. Two constraints the live run surfaced: literal
 and identifier cells must be `track()`ed like inlang's `lit.*`/`ident` arms or the spec's `+d.refs`
 wing misses the result slot; and `registerCode`'s closed-world checks (`programCells()` BFS over the

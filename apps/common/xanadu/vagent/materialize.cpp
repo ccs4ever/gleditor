@@ -322,8 +322,22 @@ std::string typeHead(std::string_view type) {
   return std::string{type.substr(0, cut)};
 }
 
+// Builtins whose surface signature pins the result type — the
+// numeric-generic ones (min/max/clamp/abs/head_of) stay "" since their
+// result follows the operand, which the type env doesn't track yet.
+std::string callResultType(std::string_view name) {
+  if (name == "str_len" || name == "str_to_int" || name == "byte_at")
+    return "Int";
+  if (name == "int_to_str" || name == "to_lower" || name == "to_upper" ||
+      name == "trim" || name == "str_slice")
+    return "Str";
+  if (name == "bool_not") return "Bool";
+  return "";
+}
+
 // Literal-kind inference for index dispatch — the same heads the sig
-// spellings produce. Anything non-literal stays "" (untyped).
+// spellings produce. Anything non-literal stays "" (untyped); `let`
+// aliases resolve at the binding site where the types env is visible.
 std::string inferType(const ManifestExpr &e) {
   switch (e.kind) {
   case ManifestExprKind::Literal:
@@ -341,6 +355,10 @@ std::string inferType(const ManifestExpr &e) {
     return "List";
   case ManifestExprKind::Record:
     return "Record";
+  case ManifestExprKind::Call:
+    if (!e.args.empty() && e.args.front().kind == ManifestExprKind::Ident)
+      return callResultType(e.args.front().text);
+    return "";
   default:
     return "";
   }
@@ -641,6 +659,9 @@ struct BodyStmt {
   // expressions; the emitter refuses them by name.
   std::string stmtKeyword;
   std::string name;
+  // `let x: T := …` — the annotation text, space-joined; the declared
+  // type beats RHS inference for index dispatch.
+  std::string annotatedType;
   ExprParse expr;
 };
 
@@ -718,7 +739,17 @@ std::vector<BodyStmt> fragBody(const StagedManifest &manifest,
         const auto assign = std::ranges::find_if(toks, [](const ExprToken &t) {
           return t.kind == "Assign" || t.text == ":=";
         });
-        if (assign != toks.end()) toks.erase(toks.begin(), std::next(assign));
+        if (assign != toks.end()) {
+          // `: T` between the extent head and `:=` is the declared type.
+          if (!toks.empty() && toks.front().kind == "Colon" &&
+              assign != toks.begin() + 1) {
+            for (auto it = toks.begin() + 1; it != assign; ++it) {
+              if (!b.annotatedType.empty()) b.annotatedType += ' ';
+              b.annotatedType += std::string{it->text};
+            }
+          }
+          toks.erase(toks.begin(), std::next(assign));
+        }
       }
       b.expr = parseExpression(toks);
       out.push_back(std::move(b));
@@ -827,10 +858,19 @@ ManifestEmitResult materializeFragment(zigzag::ArenaManifold &arena,
     }
     if (stmt.letBinding) {
       s.env[stmt.name] = slot;
-      // Literal-kind inference feeds index dispatch — a `let xs := [..]`
-      // types as List without needing the annotation the extent dropped.
-      if (const auto t = inferType(stmt.expr.root); !t.empty())
-        s.types[stmt.name] = t;
+      // The declared annotation wins; then literal-kind inference — a
+      // `let xs := [..]` types as List without needing the annotation
+      // the extent dropped. A bare-identifier RHS is an alias: inherit
+      // the source's type head so `let p := xs; p[0]` dispatches like
+      // `xs[0]` would.
+      auto t = !stmt.annotatedType.empty() ? typeHead(stmt.annotatedType)
+                                           : inferType(stmt.expr.root);
+      if (t.empty() && stmt.expr.root.kind == ManifestExprKind::Ident) {
+        if (const auto it = s.types.find(stmt.expr.root.text);
+            it != s.types.end())
+          t = it->second;
+      }
+      if (!t.empty()) s.types[stmt.name] = t;
       if (i + 1 == body.size())
         resultSlot = slot; // trailing let yields its value
     } else {

@@ -9980,8 +9980,9 @@ TEST(VagentExecutorTest, StagedMaterializeIndexExprs) {
 }
 
 TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
-  // `let p := x` binds p to a Resolve slot but infers no type — p[0]
-  // refuses rather than guess between #RANK_AT/#MAP_GET/StrSlice.
+  // `let p := x + 1` binds p to an Add result — Binary roots infer no
+  // type and aren't aliases — so p[0] refuses rather than guess
+  // between #RANK_AT/#MAP_GET/StrSlice.
   ExecutorHarness h;
   auto &arena     = h.ctx.arena;
   const auto host = h.lower("agent Host {}");
@@ -9994,9 +9995,11 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
   const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
                             "sig\tdef\tf\t0\t( x : Int ) : Int\t0\n"
                             "tok\tOpenBrace\t{\n"
-                            "stmt\tlet\tlet\t1\tp\t0\t:= x\n"
+                            "stmt\tlet\tlet\t1\tp\t0\t:= x + 1\n"
                             "tok\tAssign\t:=\n"
                             "tok\tIdentifier\tx\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tInteger\t1\n"
                             "tok\tNewline\t\n"
                             "tok\tIdentifier\tp\n"
                             "tok\tOpenBracket\t[\n"
@@ -10010,6 +10013,55 @@ TEST(VagentExecutorTest, StagedMaterializeRefusesUntypedIndex) {
       materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
   EXPECT_FALSE(result.ok);
   EXPECT_NE(result.error.find("untyped"), std::string::npos) << result.error;
+}
+
+TEST(VagentExecutorTest, StagedMaterializeLetTypePropagation) {
+  // `let p := xs` aliases the param's type head; `let q : List < Int >
+  // := xs` carries the declared annotation. Both feed p[0]/q[1] →
+  // #RANK_AT under #ADD — before this, aliases stayed untyped.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( xs : List < Int > ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "stmt\tlet\tlet\t1\tp\t0\t:= xs\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\txs\n"
+                            "tok\tNewline\t\n"
+                            "stmt\tlet\tlet\t1\tq\t0\t:= xs\n"
+                            "tok\tColon\t:\n"
+                            "tok\tIdentifier\tList\n"
+                            "tok\tLess\t<\n"
+                            "tok\tIdentifier\tInt\n"
+                            "tok\tGreater\t>\n"
+                            "tok\tAssign\t:=\n"
+                            "tok\tIdentifier\txs\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tp\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t0\n"
+                            "tok\tCloseBracket\t]\n"
+                            "op\t0\t#ADD\t+\n"
+                            "tok\tIdentifier\tq\n"
+                            "tok\tOpenBracket\t[\n"
+                            "tok\tInteger\t1\n"
+                            "tok\tCloseBracket\t]\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
 TEST(VagentExecutorTest, StagedMaterializeCellsPath) {
