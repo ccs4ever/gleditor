@@ -1,7 +1,9 @@
 module std:compiler:resolve
 
 import std:meta
+import std:zigzag as zz
 import std:compiler:ast
+import std:goal (tab, upto)
 
 // The staged-pipeline contract, re-declared module-locally — see
 // lexer.vagent for why the percept name is the cross-module channel.
@@ -14,6 +16,7 @@ agent ScopeResolver {
   var resolved_count: Int := 0
   var local_bindings_count: Int := 0
   var external_refs_count: Int := 0
+  var resolve_product_text: Str := ""
 
   // Scope identity, mirroring resolve.cpp's Scope{id, bindings,
   // nextOrdinal}: enter_scope mints a fresh scope_id and resets the
@@ -329,17 +332,99 @@ agent ScopeResolver {
     0
   }
 
-  // Stage-entry stub: echoes the incoming product cell until the real
-  // resolve algorithm lands — dispatch and Opt<Cell> transport proof only.
+  // -------------------------------------------------------------------------
+  // Resolved-stream pass — the parser product is "f1\tf2\tf3\n" per
+  // line: decl records carry f1=="decl" (f2=keyword, f3=name), every
+  // other line f1=="tok". The scope-table defs above model resolution
+  // proper but need mutable agent state, which scalar fragments can't
+  // write; this pass is the honest v1 — decl records become symbol
+  // lines keyed on the name, tok lines pass through with their brace
+  // markers intact. Every str_slice end stays <= str_len (StrSlice
+  // backtracks past the end).
+  // -------------------------------------------------------------------------
+
+  def token_line(src: Str, pos: Int, len: Int): Str {
+    let rest := str_slice(src, pos, len)
+    rest ? (tab(upto("\n")) | "")
+  }
+
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  def line_f1(line: Str): Str {
+    line ? (tab(upto("\t")) | "")
+  }
+
+  // The remainder after the first tab.
+  def line_rest1(line: Str): Str {
+    let f1 := line_f1(line)
+    str_slice(line, str_len(f1) + 1, str_len(line))
+  }
+
+  def line_f2(line: Str): Str {
+    line_rest1(line) ? (tab(upto("\t")) | "")
+  }
+
+  // The remainder after the second tab — "" on a two-field line,
+  // landing on StrSlice's end==start-1 empty case.
+  def line_f3(line: Str): Str {
+    let r1 := line_rest1(line)
+    let f2 := line_f2(line)
+    str_slice(r1, str_len(f2) + 1, str_len(r1))
+  }
+
+  // One fused decl-record test keeps resolve_stream under the
+  // member-call-site budget (~6 per fragment body).
+  def decl_marker(line: Str): Bool {
+    match line_f1(line) with {
+      "decl" => true
+      _ => false
+    }
+  }
+
+  // A decl record becomes a resolved symbol line "sym\t<name>\t<kw>" —
+  // fields swapped so the symbol table keys on the name.
+  def resolve_decl(src: Str, pos: Int, len: Int, acc: Str,
+                   line: Str): Str {
+    let kw := line_f2(line)
+    let name := line_f3(line)
+    resolve_stream(src, pos, len,
+                   acc ++ "sym\t" ++ name ++ "\t" ++ kw ++ "\n")
+  }
+
+  def resolve_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let line := token_line(src, pos, len)
+      let next := line_next(pos, str_len(line), len)
+      if decl_marker(line) then {
+        resolve_decl(src, next, len, acc, line)
+      } else {
+        resolve_stream(src, next, len, acc ++ line ++ "\n")
+      }
+    }
+  }
+
+  // Stage-entry: the resolve stage's real body — turn the parser's
+  // decl records into symbol lines and pass the rest through.
+  // resolve_product_text keeps the serialization on the agent record
+  // for audit.
   def run_stage(c: Cell): Cell {
     let anchor := agent_cell()
-    c
+    let t := zz.text_of(c)
+    let acc := resolve_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
   }
 
   on StageRequest as a where a.agent == "ScopeResolver" {
     let st := a.stage
     let src := a.input ?? agent_cell()
     let product := run_stage(src)
+    resolve_product_text := zz.text_of(product)
     emit StageCompleted{stage: st, product: product}
   }
 }

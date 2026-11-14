@@ -8514,8 +8514,14 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
   EXPECT_EQ(readStr(passAgents[0], "lex_product_text"),
             "Keyword\tagent\nIdentifier\tA\nOpenBrace\t{\nCloseBrace\t}\n");
   // The parse stage consumed the lexer's token stream and emitted the
-  // decl-level product — "agent A {}" is one decl, braces balanced.
-  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"), "decl\tagent\tA\n");
+  // decl record plus the brace tok lines — the flat product preserves
+  // every token and the nesting signal for downstream stages.
+  EXPECT_EQ(readStr(passAgents[1], "parse_product_text"),
+            "decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
+  // The resolve stage turned the decl record into a name-keyed symbol
+  // line and passed the brace tok lines through untouched.
+  EXPECT_EQ(readStr(passAgents[2], "resolve_product_text"),
+            "sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 

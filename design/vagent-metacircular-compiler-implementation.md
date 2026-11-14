@@ -1625,25 +1625,36 @@ opcode **backtracks** (Prolog-style failure, not a fault), killing the whole `el
 which no two-char literal can equal anyway. Worth remembering for the parser: any
 `str_slice(s, a, b)` with `b` possibly past `str_len(s)` backtracks silently.
 
-**Second real stage body — the parser (landed, decl-level):** `AstParser.run_stage` consumes the
-lexer's `"kind\ttext\n"` product and emits a decl-level serialization. `token_line`/`token_kind`/
-`token_text`/`line_next` slice one stream line at the tab and advance past the newline (every
-`str_slice` end stays ≤ `str_len`, per the residual above); `decl_head` fuses the `Keyword`-kind +
-decl-keyword test into one call; `decl_tail` reads the name token; `decl_rest` runs `skip_decl_body`
-→ `skip_block` (balanced `{}`/`()`/`[]` depth) and emits `"decl\t<kw>\t<name>\n"`, while every
-non-decl token emits `"tok\t<kind>\t<text>\n"` so module/import lines stay visible. `"agent A {}"`
-now produces `decl\tagent\tA\n` — the braces are consumed by the balance skip, not re-emitted. Two
-more constraints surfaced:
+**Second real stage body — the parser (landed, decl-level, flat):** `AstParser.run_stage` consumes
+the lexer's `"kind\ttext\n"` product and emits a flat decl/token serialization. `token_line`/
+`token_kind`/`token_text`/`line_next` slice one stream line at the tab and advance past the newline
+(every `str_slice` end stays ≤ `str_len`, per the residual above); `decl_head` fuses the
+`Keyword`-kind + decl-keyword test into one call; `decl_tail` reads the name token and emits
+`"decl\t<kw>\t<name>\n"`, then the stream **continues into the body** rather than skipping it —
+`on`/`def`/`var` inside an agent block are decl keywords themselves, so the flat product captures
+every decl at any depth, with brace `tok` lines preserving the nesting signal. Every non-decl token
+emits `"tok\t<kind>\t<text>\n"`. `"agent A {}"` produces
+`decl\tagent\tA\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n`. Two more constraints surfaced:
 
 - **~6 member-call sites per fragment body.** A `def` body's compiled fragment affords roughly six
   member-call sites; a seventh faults the turn (observed as a silent `exec` false after seconds of
   step burn). `lex_from` uses four. `parse_stream` therefore splits its decl path across mutually
-  recursive defs — `parse_stream` → `decl_tail` → `decl_rest` → `parse_stream` — each body under the
-  limit. Deep algorithms must budget call sites per def, not per algorithm.
+  recursive defs — `parse_stream` → `decl_tail` → `parse_stream` — each body under the limit. Deep
+  algorithms must budget call sites per def, not per algorithm.
 - **`==` on `Str` scalars compares referents, not text.** Str scalars are int64 referents in slots,
   so `kind == "Keyword"` inside a scalar fragment never matches the way `match` does — token-kind
-  checks go through `match`-based classifiers (`is_keyword_kind`, `is_open_kind`, …), the same
-  reason `lexer.vagent` matches kinds rather than comparing them.
+  checks go through `match`-based classifiers (`is_keyword_kind`, …), the same reason `lexer.vagent`
+  matches kinds rather than comparing them.
+
+**Third real stage body — resolve (landed, symbol-table v1):** `ScopeResolver.run_stage` consumes
+the parser's uniform `"f1\tf2\tf3\n"` lines (`line_f1`/`line_f2`/`line_f3` split at the tabs) and
+turns each `decl` record into a name-keyed symbol line `"sym\t<name>\t<kw>\n"` while `tok` lines
+pass through verbatim — `"agent A {}"` yields
+`sym\tA\tagent\ntok\tOpenBrace\t{\ntok\tCloseBrace\t}\n`. The module's var-based scope table
+(`s1`–`s8`, `bind_*`/`lookup_*`) models resolution proper but needs mutable agent state scalar
+fragments can't write, so this pass is deliberately the pure stream transform; duplicate detection
+and scope-depth annotation are the documented next increments (depth wants an Int→Str rendering the
+language doesn't yet have — brace `tok` lines carry the signal for now).
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
