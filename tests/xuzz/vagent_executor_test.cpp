@@ -1993,10 +1993,12 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
   // result_slot its output cell, spin add→Value→Return. runFragment must
   // yield 42, proving operand extraction feeds a runnable op DAG.
   //
-  // emit_binary duplicates emit_value's ~55-let epilogue assembly, so its
-  // spine `let`s carry a `b` prefix: two heavy builders reusing the same
-  // let names collide at run time (the StdMetaEmitNodeDispatchesLitKinds
-  // note). Operator→opcode dispatch ("+"→Add vs "-"→Sub) is the next step.
+  // emit_binary maps the operator symbol to an opcode name via a def-side
+  // match into the bin_opname agent var (mint_op can't see spine lets), so
+  // the same operands under "+" and "-" mint Add vs Sub. Its spine `let`s
+  // carry a `b` prefix because two heavy builders reusing let names collide
+  // at run time (the StdMetaEmitNodeDispatchesLitKinds note). Recursive
+  // operand emission (a binary child feeding a parent op) is the next step.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower("module demo\n"
@@ -2009,13 +2011,23 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
                              "  var lit_text_r: Str := \"\"\n"
                              "  var v_l: Int := 0\n"
                              "  var v_r: Int := 0\n"
+                             "  var bin_opname: Str := \"\"\n"
                              "  var head_bin: Opt<Cell> := none\n"
+                             "  var head_bin2: Opt<Cell> := none\n"
+                             "  var head_cur: Opt<Cell> := none\n"
                              "  var valid_ok: Bool := false\n"
-                             "  def emit_binary(): Opt<Cell> {\n"
+                             "  def emit_binary(op: Str): Opt<Cell> {\n"
+                             "    bin_opname := match op with {\n"
+                             "      \"+\" => \"Add\"\n"
+                             "      \"-\" => \"Sub\"\n"
+                             "      \"*\" => \"Mul\"\n"
+                             "      \"/\" => \"Div\"\n"
+                             "      _ => \"Add\"\n"
+                             "    }\n"
                              "    let blita := make_cell(v_l)\n"
                              "    let blitb := make_cell(v_r)\n"
                              "    let bdst := make_cell(0)\n"
-                             "    let baopt := mint_op(\"Add\")\n"
+                             "    let baopt := mint_op(bin_opname)\n"
                              "    let baop := baopt ?? agent_cell()\n"
                              "    op_bind_in(baop, blita)\n"
                              "    op_bind_in(baop, blitb)\n"
@@ -2088,7 +2100,7 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
                              "    let br18 := make_cell(brop)\n"
                              "    set_link(br17, \"d.step\", br18)\n"
                              "    let bhopt := build_fragment(bspec)\n"
-                             "    head_bin := bhopt\n"
+                             "    head_cur := bhopt\n"
                              "    let bh := bhopt!\n"
                              "    valid_ok := validate(bh)\n"
                              "    register(bh)\n"
@@ -2124,7 +2136,36 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
                              "    lit_text_r := value_of(rpopt!)\n"
                              "    v_l := str_to_int(lit_text_l) ?? 0\n"
                              "    v_r := str_to_int(lit_text_r) ?? 0\n"
-                             "    let bhres := emit_binary()\n"
+                             "    let bhres := emit_binary(bin_op)\n"
+                             "    head_bin := head_cur\n"
+                             // second binary node: identical operands but
+                             // operator \"-\" → Sub must yield 38, proving
+                             // the operator (not just the shape) drives the op.
+                             "    let bn2 := make_cell(\"binary\")\n"
+                             "    let opcell2 := make_cell(\"-\")\n"
+                             "    set_link(bn2, \"d.name\", opcell2)\n"
+                             "    let ln2 := make_cell(\"lit.int\")\n"
+                             "    let ltag2 := make_cell(\"40\")\n"
+                             "    set_link(ln2, \"d.name\", ltag2)\n"
+                             "    let rn2 := make_cell(\"lit.int\")\n"
+                             "    let rtag2 := make_cell(\"2\")\n"
+                             "    set_link(rn2, \"d.name\", rtag2)\n"
+                             "    set_link(bn2, \"d.grab\", ln2)\n"
+                             "    set_link(ln2, \"d.step\", rn2)\n"
+                             "    let opopt2 := link_of(bn2, \"d.name\")\n"
+                             "    bin_op := value_of(opopt2!)\n"
+                             "    let lopt2 := link_of(bn2, \"d.grab\")\n"
+                             "    let lnode2 := lopt2!\n"
+                             "    let lpopt2 := link_of(lnode2, \"d.name\")\n"
+                             "    lit_text_l := value_of(lpopt2!)\n"
+                             "    let ropt2 := link_of(lnode2, \"d.step\")\n"
+                             "    let rnode2 := ropt2!\n"
+                             "    let rpopt2 := link_of(rnode2, \"d.name\")\n"
+                             "    lit_text_r := value_of(rpopt2!)\n"
+                             "    v_l := str_to_int(lit_text_l) ?? 0\n"
+                             "    v_r := str_to_int(lit_text_r) ?? 0\n"
+                             "    let bhres2 := emit_binary(bin_op)\n"
+                             "    head_bin2 := head_cur\n"
                              "  }\n"
                              "}");
   ASSERT_TRUE(image);
@@ -2162,26 +2203,31 @@ TEST(VagentExecutorTest, StdMetaEmitNodeEmitsBinaryFragment) {
     return str ? *str : std::string{};
   };
 
-  // operand extraction read the real AST links: operator "+", payloads
-  // "40" and "2" → v_l=40, v_r=2.
-  EXPECT_EQ(readStrVar("bin_op"), "+");
+  // operand extraction read the real AST links: payloads "40"/"2" feed
+  // v_l/v_r; bin_op ends as the second node's "-" (last write).
+  EXPECT_EQ(readStrVar("bin_op"), "-");
   EXPECT_EQ(readStrVar("lit_text_l"), "40");
   EXPECT_EQ(readStrVar("lit_text_r"), "2");
   EXPECT_TRUE(readBoolVar("valid_ok"));
 
-  const CellRef headBin = readOptCellVar("head_bin");
-  ASSERT_NE(headBin, noCell);
-  ASSERT_NE(headBin, h.ctx.core.noneCell());
   auto binds =
       mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
-  const auto out = meta.runFragment(headBin, {});
-  ASSERT_EQ(out.refusal, MetaRunOutcome::Refusal::None) << out.detail;
-  ASSERT_TRUE(out.result.has_value());
-  const auto *i = std::get_if<std::int64_t>(&*out.result);
-  ASSERT_NE(i, nullptr) << "expected int64 result";
-  EXPECT_EQ(*i, 42);
+  const auto expectInt = [&](const char *var, std::int64_t want) {
+    const CellRef head = readOptCellVar(var);
+    EXPECT_NE(head, noCell);
+    EXPECT_NE(head, h.ctx.core.noneCell());
+    const auto out = meta.runFragment(head, {});
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None) << out.detail;
+    ASSERT_TRUE(out.result.has_value());
+    const auto *i = std::get_if<std::int64_t>(&*out.result);
+    EXPECT_NE(i, nullptr) << "expected int64 result";
+    if (i) EXPECT_EQ(*i, want);
+  };
+  // Same operands, different operator: "+"→Add gives 42, "-"→Sub gives 38.
+  expectInt("head_bin", 42);
+  expectInt("head_bin2", 38);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
