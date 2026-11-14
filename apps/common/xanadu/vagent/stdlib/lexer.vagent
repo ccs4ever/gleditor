@@ -134,8 +134,15 @@ agent Lexer {
       } else {
         // Literal-char dispatch is a match; goal membership tests above
         // can't be patterns, so they lead the chain. Two-char lookahead
-        // nests inside the arm that needs it.
-        let next2 := str_slice(rest, 0, 2)
+        // nests inside the arm that needs it. str_slice backtracks on an
+        // end past the string's length (StrSlice is unclamped), so a
+        // one-char rest must not ask for two — next2 falls back to rest,
+        // which no two-char literal can equal anyway.
+        let next2 := if str_len(rest) >= 2 then {
+          str_slice(rest, 0, 2)
+        } else {
+          rest
+        }
         match c with {
           "\"" => "String"
           "(" => "OpenParen"
@@ -180,8 +187,13 @@ agent Lexer {
         rest ? (tab(many(DIGITS)) | "")
       } else {
         // Same split as next_token_kind: goal tests lead, the literal
-        // multi-char operators dispatch by match on the first char.
-        let next2 := str_slice(rest, 0, 2)
+        // multi-char operators dispatch by match on the first char —
+        // and the same str_slice bounds guard on the two-char lookahead.
+        let next2 := if str_len(rest) >= 2 then {
+          str_slice(rest, 0, 2)
+        } else {
+          rest
+        }
         match c with {
           ":" => if next2 == ":=" then ":=" else ":"
           "+" => if next2 == "++" then "++" else "+"

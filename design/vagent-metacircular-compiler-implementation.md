@@ -1594,8 +1594,9 @@ real algorithm — `lex_all` takes the `Opt<Cell>`-unwrapped input cell, `zz.tex
 source, `lex_from` recurses the host `lexAll` shape (`skip_whitespace_and_comments` →
 `next_token_kind`/`next_token_text` → advance by `str_len`) accumulating `"kind\ttext\n"` lines, and
 `zz.make_cell` wraps the stream as the `StageCompleted` product; `lex_product_text` keeps the
-serialization on the agent record for audit. `"agent A"` produces `Keyword\tagent\nIdentifier\tA\n`
-end to end. Three runtime gaps surfaced and closed on the way:
+serialization on the agent record for audit. `"agent A {}"` produces the full
+`Keyword/Identifier/OpenBrace/CloseBrace` stream end to end. Three runtime gaps surfaced and closed
+on the way:
 
 - **Behavior-member state had no owner.** `memberAgent()` falls back to `image.agentCell`, which is
   `noCell` for a module declaring only `behavior` (the mount target is unknowable at lowering), so
@@ -1616,12 +1617,13 @@ end to end. Three runtime gaps surfaced and closed on the way:
   not a let writeback — `lex_all` therefore keeps `text_of`/`make_cell` as meta-verb lets and routes
   the scalar work through `lex_from`'s member call with `str_len(t)` as a compound arg.
 
-**Residual — punctuation tokens:** `next_token_kind`/`next_token_text` return empty for punctuation
-(`{`, `,`, …), so `"agent A {}"` lexes to `""`. Idents, keywords, integers, and whitespace/comments
-are correct. The suspect is the `str_slice(rest, 0, 2)` lookahead — the VM's `StrSlice` is a 1-based
-closed interval with *unclamped* ends (compiler.cpp notes the spec's clamp is "a subset gap"), so a
-one-char `rest` asks for `[1,2]` out of range; whether that refuses, clamps, or poisons the `match`
-dispatch is the next probe. The test source stays punctuation-free until then.
+**Punctuation residual (closed):** `next_token_kind`/`next_token_text` initially returned empty for
+punctuation (`{`, `,`, …). The cause was `str_slice(rest, 0, 2)` — the VM's `StrSlice` is a 1-based
+closed interval with *unclamped* ends, so a one-char `rest` asks for `[1,2]` out of range and the
+opcode **backtracks** (Prolog-style failure, not a fault), killing the whole `else` branch before
+`match` ran. Both defs now guard the lookahead — `str_len(rest) >= 2` else fall back to `rest`,
+which no two-char literal can equal anyway. Worth remembering for the parser: any
+`str_slice(s, a, b)` with `b` possibly past `str_len(s)` backtracks silently.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member
