@@ -51,11 +51,16 @@ struct ExecutorDims {
 agentCellOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
             const ExecutorDims &dims, std::uint64_t spawnSequence) {
   const auto wanted = spawnSequence < 2 ? std::size_t{0} : spawnSequence - 1;
-  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dims.dirs)) {
-    const auto members = zigzag::rankAfter(arena, dir, dims.agents) |
-                         std::ranges::to<std::vector>();
-    if (wanted < members.size()) return members[wanted];
-  }
+  // Flatten every directory's members in directoryMembers' order — the
+  // adapter's memberIndex encodes spawnSequence as this same global flat
+  // index, so a per-directory read would resolve the wrong member (or
+  // none) once a second module's directory joins home +d.dirs.
+  std::size_t index = 0;
+  for (const CellRef dir : zigzag::rankAfter(arena, core.home(), dims.dirs))
+    for (const CellRef member : zigzag::rankAfter(arena, dir, dims.agents)) {
+      if (index == wanted) return member;
+      ++index;
+    }
   return std::nullopt;
 }
 

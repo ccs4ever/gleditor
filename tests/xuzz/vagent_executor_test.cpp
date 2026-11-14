@@ -8263,6 +8263,35 @@ TEST(VagentExecutorTest, MultiAgentLowersSharedDirectoryAndPerAgentVars) {
   EXPECT_FALSE(h.varInt(image->agents[1], "count").has_value());
 }
 
+TEST(VagentExecutorTest, TurnResolvesAgentAcrossModuleDirectories) {
+  // Each lowerProgram mints its own directory on home+d.dirs, so two
+  // modules leave two directories holding one agent apiece. The adapter's
+  // memberIndex encodes spawnSequence as the flat member index across ALL
+  // directories — agentCellOf must flatten the same way, or the second
+  // module's agent is unreachable by any spawnSequence (the multi-module
+  // metacircular gap).
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto imageA = h.lower("module moda\nevent GoA\nagent A {\n"
+                              "  var mark: Int := 0\n"
+                              "  on GoA { mark := 1 }\n"
+                              "}\n");
+  ASSERT_TRUE(imageA);
+  const auto imageB = h.lower("module modb\nevent GoB\nagent B {\n"
+                              "  var mark: Int := 0\n"
+                              "  on GoB { mark := 2 }\n"
+                              "}\n");
+  ASSERT_TRUE(imageB);
+  ASSERT_EQ(imageA->agents.size(), 1u);
+  ASSERT_EQ(imageB->agents.size(), 1u);
+  ASSERT_NE(imageA->directory, imageB->directory);
+  // Flat member order is [A, B] — B is spawnSequence 2. A turn delivering
+  // GoB must run on B's agent, leaving A untouched.
+  ASSERT_TRUE(exec(h.execution("GoB", 2), h.ctx));
+  EXPECT_EQ(h.varInt(imageB->agents[0], "mark"), 2);
+  EXPECT_EQ(h.varInt(imageA->agents[0], "mark"), 0);
+}
+
 // -- Pattern A host driver (missing-features §4.1) ----------------------
 // The StagedDriver holds one WorkerContext into which pass modules lower;
 // each ownModule files on home+stdlib, so symbolNamed/moduleNamed resolve
