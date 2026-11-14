@@ -403,6 +403,9 @@ struct Lowerer {
         "links_of",
         "set_link",
         "append_link",
+        "mint_op",
+        "op_bind_in",
+        "op_bind_out",
     };
     return kVerbs.contains(name);
   }
@@ -447,14 +450,15 @@ struct Lowerer {
         name == "head_of" || name == "make_cell")
       return cell();
     if (name == "validate" || name == "join_batch" || name == "set_values" ||
-        name == "set_var" || name == "set_link" || name == "append_link")
+        name == "set_var" || name == "set_link" || name == "append_link" ||
+        name == "op_bind_in" || name == "op_bind_out")
       return Type{"Bool", {}};
     if (name == "next_rand") return Type{"Int", {}};
     if (name == "registration") return Type{"Str", {}};
     if (name == "module_named" || name == "symbol_named" ||
         name == "plan_named" || name == "dim_named" || name == "var_of" ||
         name == "build_fragment" || name == "link_of" || name == "grab_of" ||
-        name == "step_of" || name == "values_of")
+        name == "step_of" || name == "values_of" || name == "mint_op")
       return opt(cell());
     if (name == "label_of") return opt(Type{"Str", {}});
     if (name == "weight_of") return opt(Type{"Float", {}});
@@ -702,6 +706,28 @@ struct Lowerer {
                        DimVector::POS, behaviorDesc_));
 
       const auto payload = arena.makeCell(*metaVerb);
+      // Payload args ride fresh "cellref" wrappers, never the arg cells
+      // themselves: +d.step POS is functional, so chaining a *shared*
+      // arg cell — a spine-let's holder, reused by every later verb
+      // call — merges this payload's rank into the holder's, and the
+      // next call's rankTail then rewrites an earlier payload's arg
+      // edge. The wrapper keeps each payload's chain private, and the
+      // arg rides its Int64 content rather than a +d.values edge:
+      // +d.values is functional on *both* ends, so a second wrapper
+      // naming the same shared arg would displace the first wrapper's
+      // negward slot and clear its posward edge. evalMetaArg
+      // dereferences kind=="cellref" through asInt64.
+      const auto linkArg = [&](CellRef argCell) {
+        if (argCell == noCell) return;
+        const auto wrap = arena.makeCell();
+        if (const auto rec = varsRecord(arena, core, wrap, "kind", true))
+          zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
+                                           arena.makeCell("cellref")));
+        writeInt(arena, wrap, static_cast<std::int64_t>(argCell));
+        zigzag::expectWritten(
+            arena.link(zigzag::rankTail(arena, payload, dims().step),
+                       dims().step, DimVector::POS, wrap));
+      };
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
         const auto &child = *expr.children[i];
         if (child.kind == ExprKind::Identifier) {
@@ -712,26 +738,19 @@ struct Lowerer {
           // marshalTermExpr's spineIdentResolver gives term arguments.
           const auto spineLet = spineBindings.find(child.text);
           if (spineLet != spineBindings.end() && spineLet->second.spineLocal) {
-            zigzag::expectWritten(
-                arena.link(zigzag::rankTail(arena, payload, dims().step),
-                           dims().step, DimVector::POS, spineLet->second.cell));
+            linkArg(spineLet->second.cell);
             continue;
           }
           const auto identCell = arena.makeCell(child.text);
           if (const auto rec = varsRecord(arena, core, identCell, "kind", true))
             zigzag::expectWritten(arena.link(
                 *rec, dims().values, DimVector::POS, arena.makeCell("ident")));
-          zigzag::expectWritten(
-              arena.link(zigzag::rankTail(arena, payload, dims().step),
-                         dims().step, DimVector::POS, identCell));
+          linkArg(identCell);
         } else if (child.kind == ExprKind::Code) {
           auto obj = compileFragment(child, context, compiler);
           if (!obj) return std::unexpected(obj.error());
           image.heads.push_back(obj->head);
-          zigzag::expectWritten(arena.link(
-              zigzag::rankTail(arena, payload, dims().step), dims().step,
-              DimVector::POS,
-              arena.makeScalarCell(static_cast<std::int64_t>(obj->head))));
+          linkArg(arena.makeScalarCell(static_cast<std::int64_t>(obj->head)));
         } else if (child.kind == ExprKind::List) {
           const auto listCell = arena.makeCell("List");
           if (const auto rec = varsRecord(arena, core, listCell, "kind", true))
@@ -767,18 +786,14 @@ struct Lowerer {
                              dims().step, DimVector::POS, *m));
             }
           }
-          zigzag::expectWritten(
-              arena.link(zigzag::rankTail(arena, payload, dims().step),
-                         dims().step, DimVector::POS, listCell));
+          linkArg(listCell);
         } else if (child.kind == ExprKind::String ||
                    child.kind == ExprKind::Integer ||
                    child.kind == ExprKind::Float ||
                    child.kind == ExprKind::Boolean) {
           auto marshaled = marshalArg(child);
           if (marshaled) {
-            zigzag::expectWritten(
-                arena.link(zigzag::rankTail(arena, payload, dims().step),
-                           dims().step, DimVector::POS, *marshaled));
+            linkArg(*marshaled);
           } else {
             return std::unexpected(marshaled.error());
           }
@@ -803,15 +818,11 @@ struct Lowerer {
               zigzag::expectWritten(arena.link(*rec, dims().values,
                                                DimVector::POS,
                                                arena.makeCell("subfrag")));
-            zigzag::expectWritten(
-                arena.link(zigzag::rankTail(arena, payload, dims().step),
-                           dims().step, DimVector::POS, headCell));
+            linkArg(headCell);
           } else {
             auto marshaled = marshalArg(child);
             if (marshaled) {
-              zigzag::expectWritten(
-                  arena.link(zigzag::rankTail(arena, payload, dims().step),
-                             dims().step, DimVector::POS, *marshaled));
+              linkArg(*marshaled);
             } else {
               return std::unexpected(head.error());
             }

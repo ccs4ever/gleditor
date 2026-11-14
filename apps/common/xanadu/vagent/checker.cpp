@@ -164,7 +164,8 @@ bool isStdMetaReservedName(std::string_view name) {
          name == "build_fragment" || name == "compile_fragment" ||
          name == "grab_of" || name == "step_of" || name == "values_of" ||
          name == "set_values" || name == "set_var" || name == "link_of" ||
-         name == "links_of" || name == "set_link" || name == "append_link";
+         name == "links_of" || name == "set_link" || name == "append_link" ||
+         name == "mint_op" || name == "op_bind_in" || name == "op_bind_out";
 }
 
 bool directWaitPosition(const Expr &expression) {
@@ -1323,6 +1324,14 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "set_link" || name == "append_link")
       return builtin({named("Cell"), named("Str"), named("Cell")},
                      named("Bool"), false);
+    // Opcode-graph authoring: mint_op takes the ABI label or the
+    // persisted kind int (`any` — the arity table's own dual); the
+    // bind verbs wire one operand through the OpHandle slot protocol.
+    // All three mutate arena state — impure like every cell writer.
+    if (name == "mint_op")
+      return builtin({any}, optional(named("Cell")), false);
+    if (name == "op_bind_in" || name == "op_bind_out")
+      return builtin({named("Cell"), named("Cell")}, named("Bool"), false);
     // §6.1's mutation half (phase 4): the graft verbs, their durable
     // learn_* twins — the "conditional on P16" flag means transport of
     // the patch records is phase 6's seam, while the session machinery

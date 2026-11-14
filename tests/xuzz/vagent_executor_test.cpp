@@ -6704,6 +6704,103 @@ TEST(VagentExecutorTest, StdMetaCellStructureVerbsLowerFromVagentSource) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaOpAuthoringVerbsLowerFromVagentSource) {
+  // mint_op/op_bind_in/op_bind_out — the opcode-graph primitives an
+  // in-language emitter needs: .vagent code mints real opcode cells
+  // (registered in the VM's opcodeMap_, the only channel that names
+  // kinds above the content-decodable ceiling), wires operands through
+  // the OpHandle slot protocol, and spin-links with ordinary set_link.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var add_op: Opt<Cell> := none\n"
+                             "  var scan_op: Opt<Cell> := none\n"
+                             "  var bad_op: Opt<Cell> := none\n"
+                             "  var in_a: Bool := false\n"
+                             "  var in_b: Bool := false\n"
+                             "  var out_c: Bool := false\n"
+                             "  var spin_ok: Bool := false\n"
+                             "  on Probe {\n"
+                             "    let add_opt := mint_op(\"Add\")\n"
+                             "    let scr_opt := mint_op(\"ScanPush\")\n"
+                             "    add_op := add_opt\n"
+                             "    scan_op := scr_opt\n"
+                             "    bad_op := mint_op(\"NoSuchKind\")\n"
+                             "    let add := add_opt ?? agent_cell()\n"
+                             "    let scr := scr_opt ?? agent_cell()\n"
+                             "    let a := make_cell(20)\n"
+                             "    let b := make_cell(22)\n"
+                             "    let c := make_cell(0)\n"
+                             "    in_a := op_bind_in(add, a)\n"
+                             "    in_b := op_bind_in(add, b)\n"
+                             "    out_c := op_bind_out(add, c)\n"
+                             "    spin_ok := set_link(add, \"d.spin\", scr)\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readBoolVar = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return false;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? arena.asBool(*val).value_or(false) : false;
+  };
+
+  const CellRef addOp  = readCellVar("add_op");
+  const CellRef scanOp = readCellVar("scan_op");
+  const CellRef badOp  = readCellVar("bad_op");
+  ASSERT_NE(addOp, noCell);
+  ASSERT_NE(scanOp, noCell);
+  // An unknown ABI label mints nothing — the Opt stays the canonical
+  // noneCell sentinel rather than erroring the whole clause.
+  EXPECT_EQ(badOp, h.ctx.core.noneCell());
+  EXPECT_TRUE(readBoolVar("in_a"));
+  EXPECT_TRUE(readBoolVar("in_b"));
+  EXPECT_TRUE(readBoolVar("out_c"));
+  EXPECT_TRUE(readBoolVar("spin_ok"));
+
+  // The minted cells are real registered opcodes — ScanPush sits above
+  // the content-decodable ceiling, so getOpcodeKind answering it at
+  // all proves mintOpcode's opcodeMap_ registration reached this VM.
+  EXPECT_EQ(h.ctx.vm.getOpcodeKind(addOp),
+            std::optional<OpcodeKind>{OpcodeKind::Add});
+  EXPECT_EQ(h.ctx.vm.getOpcodeKind(scanOp),
+            std::optional<OpcodeKind>{OpcodeKind::ScanPush});
+
+  // op_bind_in/out wired the OpHandle slots: inputsOf/outputsOf resolve
+  // them back to the operand cells (20, 22 in; the 0-valued target out).
+  const auto inputs = h.ctx.core.inputsOf(addOp);
+  ASSERT_EQ(inputs.size(), 2u);
+  EXPECT_EQ(arena.asInt64(inputs[0]).value_or(-1), 20);
+  EXPECT_EQ(arena.asInt64(inputs[1]).value_or(-1), 22);
+  const auto outputs = h.ctx.core.outputsOf(addOp);
+  ASSERT_EQ(outputs.size(), 1u);
+  EXPECT_EQ(arena.asInt64(outputs[0]).value_or(-1), 0);
+
+  // set_link("d.spin") is the ordinary Posward edge the emitter's
+  // opChain uses — no dedicated spin verb needed.
+  EXPECT_EQ(arena.linked(addOp, h.ctx.core.dims().spin, DimVector::POS),
+            std::optional<CellRef>{scanOp});
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, ZigzagOpsExecuteInAgentClause) {
   ExecutorHarness h;
   VagentExecutor exec;

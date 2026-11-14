@@ -8,6 +8,7 @@
 #include "meta.hpp"
 #include "records.hpp"
 
+#include <functional>
 #include <unordered_set>
 
 namespace xanadu::vagent {
@@ -901,8 +902,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                                        arena.makeCell(peerName)));
     };
     if (verb.starts_with("meta:")) {
-      const auto metaVerb    = verb.substr(5);
-      const auto evalMetaArg = [&](CellRef argCell) -> CellValue {
+      const auto metaVerb = verb.substr(5);
+      const std::function<CellValue(CellRef)> evalMetaArg =
+          [&](CellRef argCell) -> CellValue {
         if (argCell == noCell) return CellValue{std::int64_t{0}};
         if (const auto rec = varsRecord(arena, core, argCell, "kind", false)) {
           if (const auto v =
@@ -975,6 +977,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               return CellValue{std::string{varName}};
             } else if (kindStr == "list") {
               return CellValue{static_cast<std::int64_t>(argCell)};
+            } else if (kindStr == "cellref") {
+              // mintHostStep wraps every payload arg so shared arg
+              // cells can't merge the payload's +d.step rank; the
+              // wrapper's Int64 content names the real arg cell (an
+              // edge would lose its negward slot to the next wrapper
+              // naming the same shared arg).
+              if (const auto target = arena.asInt64(argCell))
+                return evalMetaArg(static_cast<CellRef>(*target));
             }
           }
         }
@@ -1321,6 +1331,30 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         bool ok = meta.appendLink(asCell(metaArgs[0]), asStr(metaArgs[1]),
                                   asCell(metaArgs[2]));
         resVal  = CellValue{ok};
+      } else if (metaVerb == "mint_op") {
+        if (metaArgs.empty()) return false;
+        // The kind arrives as an ABI label ("Add", "ScanPush") or the
+        // persisted kind int — the same dual the arity table's cells
+        // carry. An optional second Str arg is the Nop `#`-dispatch
+        // label; every other kind ignores it.
+        std::optional<CellRef> minted;
+        std::string label;
+        if (metaArgs.size() > 1)
+          if (const auto *s = std::get_if<std::string>(&metaArgs[1]))
+            label = *s;
+        if (const auto *i = std::get_if<std::int64_t>(&metaArgs[0])) {
+          minted = meta.mintOpKind(*i, label);
+        } else if (const auto *s = std::get_if<std::string>(&metaArgs[0])) {
+          minted = meta.mintOpNamed(*s, label);
+        }
+        resVal = optCell(minted);
+      } else if (metaVerb == "op_bind_in" || metaVerb == "op_bind_out") {
+        if (metaArgs.size() < 2) return false;
+        const auto op   = asCell(metaArgs[0]);
+        const auto cell = asCell(metaArgs[1]);
+        const bool ok   = metaVerb == "op_bind_in" ? meta.bindOpInput(op, cell)
+                                                   : meta.bindOpOutput(op, cell);
+        resVal          = CellValue{ok};
       } else {
         return false;
       }

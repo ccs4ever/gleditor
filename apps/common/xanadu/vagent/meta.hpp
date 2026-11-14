@@ -705,6 +705,21 @@ public:
   bool setLink(CellRef cell, std::string_view dim, CellRef val);
   bool appendLink(CellRef cell, std::string_view dim, CellRef val);
 
+  /// Opcode-graph authoring — the primitives an in-language emitter
+  /// needs that plain dim links can't express: `mintOp*` registers a
+  /// fresh opcode cell in this VM's opcodeMap_ (the only channel that
+  /// names kinds above the content-decodable ceiling, e.g. the scan
+  /// ops), and `bindOp*` wire operands through the core's OpHandle slot
+  /// protocol (`+d.grab`/`+d.step` rank of relocation-marked slots).
+  /// `bindOp*` refuse cells the arena doesn't contain; spin links stay
+  /// ordinary `setLink(…, "d.spin", …)` edges.
+  [[nodiscard]] std::optional<CellRef> mintOpKind(std::int64_t kind,
+                                                  std::string_view label = {});
+  [[nodiscard]] std::optional<CellRef> mintOpNamed(std::string_view name,
+                                                   std::string_view label = {});
+  bool bindOpInput(CellRef op, CellRef operand);
+  bool bindOpOutput(CellRef op, CellRef target);
+
   /// Append @p head on the agent's `d.code` rank; refuses a second
   ///  head carrying an existing `d.name` label.
   [[nodiscard]] MetaMutation registerHead(CellRef head) const;

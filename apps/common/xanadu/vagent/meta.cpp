@@ -2,6 +2,7 @@
 
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vortex/stdlib_image_format.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -3255,6 +3256,35 @@ bool MetaRuntime::appendLink(CellRef cell, std::string_view dim, CellRef val) {
   return arena()
       .link(zigzag::rankTail(arena(), cell, *d), *d, Posward, val)
       .has_value();
+}
+
+std::optional<CellRef> MetaRuntime::mintOpKind(const std::int64_t kind,
+                                               const std::string_view label) {
+  // isRegistrableOpcode bounds the persisted kind int; mintOpcode then
+  // registers the cell in this VM's opcodeMap_ — required for kinds
+  // above the content-decodable ceiling (the scan ops), which a bare
+  // scalar cell could never decode back.
+  if (!zigzag::vortex::isRegistrableOpcode(kind)) return std::nullopt;
+  return vm_.mintOpcode(static_cast<OpcodeKind>(kind), label);
+}
+
+std::optional<CellRef> MetaRuntime::mintOpNamed(const std::string_view name,
+                                                const std::string_view label) {
+  const auto kind = zigzag::vortex::stdlibImageOpcodeKind(name);
+  if (!kind) return std::nullopt;
+  return mintOpKind(*kind, label);
+}
+
+bool MetaRuntime::bindOpInput(const CellRef op, const CellRef operand) {
+  if (!arena().contains(op) || !arena().contains(operand)) return false;
+  core_.bindInput(op, operand);
+  return true;
+}
+
+bool MetaRuntime::bindOpOutput(const CellRef op, const CellRef target) {
+  if (!arena().contains(op) || !arena().contains(target)) return false;
+  core_.bindOutput(op, target);
+  return true;
 }
 
 std::expected<std::vector<CellRef>, std::string>
