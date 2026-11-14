@@ -1926,10 +1926,14 @@ return type; commas inside `<>` generics don't split), `SigShape::Type` for `: I
 `SigShape::Names` for `implements`/`uses` lists (`:` collapses back to `:` so `std : meta` reads
 `std:meta`), and `SigShape::Other` for handler tails and anything unrecognized — the parse is total,
 malformed input lands in Other with raw text preserved. Type payloads keep the assembler's
-space-joined spelling. The broader pattern this establishes: once the manifest is the contract,
-remaining fidelity — signatures today, record/event fields and expression precedence next — is
-C++-side interpretation with no turn budget, while the `.vagent` stages keep the raw material
-faithful.
+space-joined spelling. The first interpretation pass landed with it: `recordFields(manifest)`
+recovers `name: Type` field declarations from `decl.record`/`decl.event` frag extents — an
+`Identifier` + `Colon` pair starts a field, type tokens run to `Comma`/`Newline`/the frag's own
+close, and member decl frags inside the body are skipped (a `var` member is a `frag`+`sig` pair,
+never a field). Field names must lex as `Identifier`, so keyword-named fields are a documented
+residual. The broader pattern this establishes: once the manifest is the contract, remaining
+fidelity — signatures and record/event fields today, expression precedence next — is C++-side
+interpretation with no turn budget, while the `.vagent` stages keep the raw material faithful.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per

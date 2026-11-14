@@ -9213,6 +9213,49 @@ TEST(VagentExecutorTest, StagedManifestRecordLiteralKeepsStack) {
   EXPECT_EQ(manifest->lines.back().owner, std::nullopt);
 }
 
+TEST(VagentExecutorTest, StagedManifestExtractsRecordFields) {
+  // record/event bodies carry `name: Type` pairs as flat toks — the
+  // reader's owner tags make them recoverable: Identifier+Colon starts
+  // a field, type tokens run to Comma/Newline/close. A nested `var`
+  // member inside the record is a frag+sig pair, not a field.
+  const std::string image = "frag\t0\tdecl.event\tE\t-\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tstage\n"
+                            "tok\tColon\t:\n"
+                            "tok\tIdentifier\tStr\n"
+                            "tok\tComma\t,\n"
+                            "tok\tIdentifier\tproduct\n"
+                            "tok\tColon\t:\n"
+                            "tok\tIdentifier\tOpt\n"
+                            "tok\tLess\t<\n"
+                            "tok\tIdentifier\tCell\n"
+                            "tok\tGreater\t>\n"
+                            "tok\tNewline\t\n"
+                            "tok\tIdentifier\tcount\n"
+                            "tok\tColon\t:\n"
+                            "tok\tIdentifier\tInt\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.record\tR\t-\n"
+                            "tok\tOpenBrace\t{\n"
+                            "frag\t2\tdecl.field\tinner\t1\n"
+                            "sig\tvar\tinner\t2\t: Int\t2\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t3\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto fields = recordFields(*manifest);
+  ASSERT_EQ(fields.size(), 3u);
+  EXPECT_EQ(fields[0].name, "stage");
+  EXPECT_EQ(fields[0].type, "Str");
+  EXPECT_EQ(fields[0].owner, 0u);
+  EXPECT_EQ(fields[1].name, "product");
+  EXPECT_EQ(fields[1].type, "Opt < Cell >");
+  EXPECT_EQ(fields[1].owner, 0u);
+  EXPECT_EQ(fields[2].name, "count");
+  EXPECT_EQ(fields[2].type, "Int");
+  EXPECT_EQ(fields[2].owner, 0u);
+}
+
 TEST(VagentExecutorTest, StagedSignatureParsesShapes) {
   // parseSignatureText reads the sig record's space-joined text into
   // the three shapes the assembler produces: def parameter lists,

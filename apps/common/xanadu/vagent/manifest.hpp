@@ -76,6 +76,19 @@ struct ManifestStmt {
   std::optional<std::string> body;
 };
 
+/// A record/event field recovered from a `decl.record`/`decl.event`
+/// frag's extent — the `name: Type` pairs the flat tok stream carries
+/// implicitly (`Identifier` + `Colon` + type tokens to `Comma`/
+/// `Newline`). `type` keeps the space-joined token spelling, matching
+/// signature.hpp's convention (`Opt < Cell >`). Derived by
+/// recordFields — not a manifest record kind.
+struct ManifestField {
+  std::string name;
+  std::string type;
+  /// The record/event frag ordinal whose extent holds the field.
+  std::uint32_t owner;
+};
+
 /// The parsed assembled image. `lines` is the ordered spine — every
 /// record with its enclosing-frag owner — while the typed vectors index
 /// the structural records for direct lookup.
@@ -98,5 +111,17 @@ struct StagedManifest {
 /// through as Other.
 [[nodiscard]] std::expected<StagedManifest, std::string>
 parseStagedManifest(std::string_view image);
+
+/// Recover record/event field declarations from the manifest's flat
+/// tok stream — the interpretation half of the contract. For every
+/// frag whose canonical kind is `decl.record` or `decl.event`, scans
+/// the extent lines it owns for `Identifier` + `Colon` pairs and
+/// collects the type tokens up to `Comma`/`Newline`/the frag's own
+/// close. Member decls inside the body (frag/sig/stmt records) are not
+/// fields and are skipped; a field name must be an `Identifier` tok —
+/// keyword-named fields are a documented residual. Order follows
+/// stream order.
+[[nodiscard]] std::vector<ManifestField>
+recordFields(const StagedManifest &manifest);
 
 } // namespace xanadu::vagent

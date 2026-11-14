@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <system_error>
+#include <unordered_map>
 
 namespace xanadu::vagent {
 
@@ -250,6 +251,58 @@ parseStagedManifest(std::string_view image) {
                                        .owner = owner,
                                        .raw   = std::string{line}});
     }
+  }
+  return out;
+}
+
+std::vector<ManifestField> recordFields(const StagedManifest &manifest) {
+  // Only record/event frags hold field declarations; other bodies mix
+  // statements and expressions where `name : type` isn't a field.
+  std::unordered_map<std::uint32_t, bool> recordFrags;
+  for (const auto &frag : manifest.frags)
+    if (frag.canonical == "decl.record" || frag.canonical == "decl.event")
+      recordFrags.emplace(frag.ordinal, true);
+  if (recordFrags.empty()) return {};
+
+  std::vector<ManifestField> out;
+  const auto &lines = manifest.lines;
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    const auto &line = lines[i];
+    if (line.kind != ManifestKind::Tok || !line.owner ||
+        !recordFrags.contains(*line.owner))
+      continue;
+    if (boundedField(line.raw, 1) != "Identifier") continue;
+    // The name's `:` may sit after Newline toks — skip them while
+    // staying inside the same frag's extent.
+    std::size_t j = i + 1;
+    while (j < lines.size() && lines[j].owner == line.owner &&
+           lines[j].kind == ManifestKind::Tok &&
+           boundedField(lines[j].raw, 1) == "Newline")
+      ++j;
+    if (j >= lines.size() || lines[j].owner != line.owner ||
+        lines[j].kind != ManifestKind::Tok ||
+        boundedField(lines[j].raw, 1) != "Colon")
+      continue;
+    // Type extent: tok payload texts until a delimiter tok or the
+    // frag boundary — Comma/Newline end a field, OpenBrace/CloseBrace
+    // can't appear inside a type but bound the scan defensively.
+    std::string type;
+    std::size_t k = j + 1;
+    for (; k < lines.size() && lines[k].owner == line.owner &&
+           lines[k].kind == ManifestKind::Tok;
+         ++k) {
+      const auto kk = boundedField(lines[k].raw, 1);
+      if (kk == "Comma" || kk == "Newline" || kk == "OpenBrace" ||
+          kk == "CloseBrace")
+        break;
+      const auto text = restFrom(lines[k].raw, 2);
+      if (!type.empty()) type += ' ';
+      type += text;
+    }
+    out.push_back(ManifestField{.name  = std::string{restFrom(line.raw, 2)},
+                                .type  = std::move(type),
+                                .owner = *line.owner});
+    i = k; // the delimiter at k can't start a field — resume past it
   }
   return out;
 }
