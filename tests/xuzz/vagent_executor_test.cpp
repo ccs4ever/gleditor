@@ -7244,6 +7244,138 @@ TEST(VagentExecutorTest, StdMetaEmitParamFragmentFromVagent) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaEmitConstViaVagentDef) {
+  // The same const-fragment emission, but authored as a `def` method —
+  // the shape real emitter.vagent helpers take. Meta verbs make the body
+  // +d.step spine content, so `emit_const()` in the clause lowers to a
+  // member:call the executor runSpine's; the Opt<Cell> tail binds back
+  // through the value-position result channel. This is the invocation
+  // path AST-driven emitter defs will use until runSpine is public.
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\n"
+                             "import std:meta\n"
+                             "event Probe\n"
+                             "agent A {\n"
+                             "  var head_opt: Opt<Cell> := none\n"
+                             "  var valid_ok: Bool := false\n"
+                             "\n"
+                             "  def emit_const(): Opt<Cell> {\n"
+                             // result literal + epilogue operand cells
+                             "    let lit := make_cell(42)\n"
+                             "    let prod := make_cell(false)\n"
+                             "    let zero := make_cell(0)\n"
+                             "    let mone := make_cell(-1)\n"
+                             "    let tv := make_cell(true)\n"
+                             "    let tsucc := make_cell(0)\n"
+                             // ops: Value first (entry), Return second
+                             "    let vopt := mint_op(\"Value\")\n"
+                             "    let vop := vopt ?? agent_cell()\n"
+                             "    let ropt := mint_op(\"Return\")\n"
+                             "    let rop := ropt ?? agent_cell()\n"
+                             "    op_bind_in(vop, prod)\n"
+                             "    op_bind_in(vop, zero)\n"
+                             "    op_bind_in(vop, mone)\n"
+                             "    op_bind_in(vop, tv)\n"
+                             "    op_bind_out(vop, tsucc)\n"
+                             "    set_link(vop, \"d.spin\", rop)\n"
+                             // spec + boxed +d.vars fields
+                             "    let spec := make_cell(\"frag_const_def\")\n"
+                             "    let eb := make_cell(vop)\n"
+                             "    let rb := make_cell(lit)\n"
+                             "    let pb := make_cell(prod)\n"
+                             "    let tb := make_cell(\"Int\")\n"
+                             "    let ub := make_cell(1)\n"
+                             "    let cb := make_cell(1)\n"
+                             "    set_var(spec, \"entry\", eb)\n"
+                             "    set_var(spec, \"result_slot\", rb)\n"
+                             "    set_var(spec, \"produced_slot\", pb)\n"
+                             "    set_var(spec, \"result_type\", tb)\n"
+                             "    set_var(spec, \"pure\", ub)\n"
+                             "    set_var(spec, \"closed\", cb)\n"
+                             // +d.refs wing — track() order incl. re-tracks
+                             "    let r0 := make_cell(lit)\n"
+                             "    set_link(spec, \"d.refs\", r0)\n"
+                             "    let r1 := make_cell(prod)\n"
+                             "    set_link(r0, \"d.step\", r1)\n"
+                             "    let r2 := make_cell(zero)\n"
+                             "    set_link(r1, \"d.step\", r2)\n"
+                             "    let r3 := make_cell(mone)\n"
+                             "    set_link(r2, \"d.step\", r3)\n"
+                             "    let r4 := make_cell(tv)\n"
+                             "    set_link(r3, \"d.step\", r4)\n"
+                             "    let r5 := make_cell(tsucc)\n"
+                             "    set_link(r4, \"d.step\", r5)\n"
+                             "    let r6 := make_cell(vop)\n"
+                             "    set_link(r5, \"d.step\", r6)\n"
+                             "    let r7 := make_cell(prod)\n"
+                             "    set_link(r6, \"d.step\", r7)\n"
+                             "    let r8 := make_cell(zero)\n"
+                             "    set_link(r7, \"d.step\", r8)\n"
+                             "    let r9 := make_cell(mone)\n"
+                             "    set_link(r8, \"d.step\", r9)\n"
+                             "    let r10 := make_cell(tv)\n"
+                             "    set_link(r9, \"d.step\", r10)\n"
+                             "    let r11 := make_cell(tsucc)\n"
+                             "    set_link(r10, \"d.step\", r11)\n"
+                             "    let r12 := make_cell(rop)\n"
+                             "    set_link(r11, \"d.step\", r12)\n"
+                             // build → validate → register straight-line;
+                             // head_opt is written def-side since the
+                             // member:call tail only carries the last
+                             // scalar segment's value.
+                             "    let hopt := build_fragment(spec)\n"
+                             "    head_opt := hopt\n"
+                             "    let h := hopt!\n"
+                             "    valid_ok := validate(h)\n"
+                             "    register(h)\n"
+                             "    hopt\n"
+                             "  }\n"
+                             "\n"
+                             "  on Probe {\n"
+                             "    emit_const()\n"
+                             "  }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(exec(h.execution("Probe"), h.ctx));
+  auto &arena = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readBoolVar = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return false;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return val ? arena.asBool(*val).value_or(false) : false;
+  };
+
+  EXPECT_TRUE(readBoolVar("valid_ok"));
+  const CellRef head = readOptCellVar("head_opt");
+  ASSERT_NE(head, noCell);
+  ASSERT_NE(head, h.ctx.core.noneCell());
+
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto outcome = meta.runFragment(head, {});
+  ASSERT_EQ(outcome.refusal, MetaRunOutcome::Refusal::None) << outcome.detail;
+  ASSERT_TRUE(outcome.produced);
+  ASSERT_TRUE(outcome.result.has_value());
+  EXPECT_EQ(std::get<std::int64_t>(*outcome.result), 42);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StdMetaEmitCoalesceFragmentFromVagent) {
   // Host-call ops: `def f(x: Opt<Int>): Int { x ?? 7 }`. `??` lowers to
   // a Nop whose `#`-dispatch label is cell text — mint_op("Nop") plus

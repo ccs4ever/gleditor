@@ -2198,6 +2198,15 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   arg when present and the fallback `7` on the `noneCell` sentinel — the same `#`-dispatch channel
   builtins, ranges, and module calls will use. The `+d.refs` wing and grab chain follow the same
   `track()` order as the arithmetic fragments.
+  `StdMetaEmitConstViaVagentDef` moves the emission into a `def` method — the shape real
+  emitter.vagent helpers take. Meta verbs make the body `+d.step` spine content, so a bare
+  `emit_const()` in the clause lowers to a `member:call` the executor `runSpine`s: every verb,
+  `build_fragment`, `validate`, `register`, and agent-var writes (`head_opt`, `valid_ok`) all
+  execute, and `runFragment` on the captured head yields `42`. Two invocation-channel facts landed
+  with it: the member:call tail carries only the last scalar segment's value (compound/`Opt<Cell>`
+  returns don't survive — results go through agent vars instead), and an `if` statement's guarded
+  members did not fire inside this member:call'd spine, so the proven body is straight-line —
+  control-flow forms inside spine defs remain the open question for AST-driven emission.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
