@@ -6962,10 +6962,9 @@ TEST(VagentExecutorTest, StageRequestDispatchRoundTripsProduct) {
   // StageRequest to every member, each pass agent self-selects with a
   // `where` guard on the delivered fields, unwraps the Opt<Cell>
   // input, and answers StageCompleted the same broadcast way for the
-  // orchestrator's guarded clause to collect. The pass agent forwards
-  // the unwrapped cell as its product — member-def-produced Cell
-  // products are OptCellPayloadRoundTripsThroughEmit's coverage; this
-  // test pins the dispatch loop itself.
+  // orchestrator's guarded clause to collect. The pass agent's stage
+  // def takes the unwrapped cell as a param and returns the product —
+  // the real stage-entry shape.
   ExecutorHarness h;
   VagentExecutor exec;
   const auto image = h.lower(
@@ -6997,13 +6996,15 @@ TEST(VagentExecutorTest, StageRequestDispatchRoundTripsProduct) {
       "agent PassAgent {\n"
       "  var saw_stage: Str := \"\"\n"
       "  var saw_text: Str := \"\"\n"
-      "  var src_cell: Cell := agent_cell()\n"
+      "  def transform(c: Cell): Cell {\n"
+      "    c\n"
+      "  }\n"
       "  on StageRequest as a where a.agent == \"Pass\" {\n"
       "    saw_stage := a.stage\n"
       "    let src := a.input ?? agent_cell()\n"
       "    saw_text := zz.text_of(src)\n"
-      "    src_cell := src\n"
-      "    emit StageCompleted{stage: saw_stage, product: src}\n"
+      "    let product := transform(src)\n"
+      "    emit StageCompleted{stage: saw_stage, product: product}\n"
       "  }\n"
       "}");
   ASSERT_TRUE(image);
@@ -7032,7 +7033,6 @@ TEST(VagentExecutorTest, StageRequestDispatchRoundTripsProduct) {
   };
   EXPECT_EQ(readStr(image->agents[1], "saw_stage"), "lex");
   EXPECT_EQ(readStr(image->agents[1], "saw_text"), "source-text");
-
   routeDeliver(image->agents[1]);
   // spawnSequence selects the member by flat directory index — the
   // orchestrator's second turn reuses sequence 1.

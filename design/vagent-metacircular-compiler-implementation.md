@@ -1547,12 +1547,20 @@ unknown — untargeted emit *broadcasts* to every member in every module directo
 guard on the delivered record is the dispatch. Second, `spawnSequence` in `ActorExecution.pid`
 selects the member by *flat* directory index (`agentCellOf`), so a second turn for the same agent
 reuses its sequence — the test's orchestrator runs seq 1 twice around the pass agent's seq 2.
-Residuals the pass-entry authoring still owes: a member-def `Cell` product computed *inside* an `on`
-clause (`let product := transform()` where the def reads agent vars) arrived empty through the same
-emit path the direct-forward case proves — the def-call/product-binding interaction needs its own
-probe; and state-side names still don't resolve in host-verb *argument* position
-(`zz.text_of(product)` read `""`), the same spineLocal-only resolver class emit fields had before
-`emitIdentResolver`.
+**Member-call args take the same live-value channel (landed):** a bare-name arg to a spine-bodied
+member call that scalar subfragments can't bind — a state-side `let`, an agent `var`, a spine-frame
+`let` — marshals as a `kind:"slot"` payload child naming the stable slot cell
+(`spineBindings`/`bindings` `.cell`), and `evalMemberArg`'s new slot arm reads it through
+`MetaRuntime::factValue` at run — the name's *current* value, so `let product := transform(src)`
+inside an `on StageRequest` clause carries the unwrapped `Opt<Cell>` input to the def's `Cell` param
+and its tail back out as the `StageCompleted` product (`StageRequestDispatchRoundTripsProduct`
+drives `def transform(c: Cell): Cell { c }` end to end). Params still take the `subfrag` arm — they
+aren't in either binding map — and agent `Field` members remain unmapped (same residual class). What
+this does *not* cover: state-side names inside host-verb argument *expressions*
+(`zz.make_cell(t ++ "-done")`, `zz.text_of(product)`) — `mintHostStep`'s meta-arg path still wants
+`spineLocal`-only resolution, so a stage def that reads its input through a `let`-bound host-verb
+result and feeds a compound expression to another host verb still stalls there; that is the next
+lowering gap before pass modules can author real stage bodies.
 
 **Scalar-vs-spine boundary (mapped):** the `+d.entry`/`+d.step` split is a *purity* split, not just
 a shape one. Scalar `def`s are pure fragments — arithmetic, string ops, comparisons, sibling member

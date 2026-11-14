@@ -1376,7 +1376,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (const auto rec = varsRecord(arena, core, argCell, "kind", false)) {
           if (const auto v =
                   arena.linked(*rec, core.dims().values, DimVector::POS)) {
-            if (arena.textOf(*v) == "subfrag") {
+            const auto kind = arena.textOf(*v);
+            if (kind == "slot") {
+              // A state-side/spine-frame name marshaled as its stable
+              // slot cell — factValue reads the name's current value,
+              // the same live-value channel event fields use.
+              if (const auto slotRef = arena.asInt64(argCell))
+                return meta.factValue(static_cast<CellRef>(*slotRef));
+            } else if (kind == "subfrag") {
               if (const auto headRef = arena.asInt64(argCell)) {
                 const auto outcome = meta.runFragment(
                     static_cast<CellRef>(*headRef),

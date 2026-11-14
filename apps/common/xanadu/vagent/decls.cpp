@@ -1700,10 +1700,36 @@ struct Lowerer {
     const auto payload = arena.makeCell(callee.text);
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       const auto &arg = *call.children[i];
-      auto head       = emitHead(decl, arg, params,
-                                 std::format("{}:mcall_arg:{}:{}", label(clauseName),
-                                             metaArgSeq_++, i),
-                                 Type{"<any>"});
+      // A bare name bound state-side or in the spine frame can't compile
+      // to a scalar subfragment — the fragment's scope holds params and
+      // scalar lets only, so emitHead refuses it "unbound". Marshal the
+      // stable slot instead: spineBindings/bindings .cell is the frame
+      // slot or vars-record var.slot whose *contents* are the name's
+      // current value, and evalMemberArg's "slot" arm reads it through
+      // factValue at run — the same live-value channel emit fields use.
+      if (arg.kind == ExprKind::Identifier) {
+        CellRef slot = noCell;
+        if (const auto it = spineBindings.find(arg.text);
+            it != spineBindings.end())
+          slot = it->second.cell;
+        else if (const auto it = bindings.find(arg.text); it != bindings.end())
+          slot = it->second.cell;
+        if (slot != noCell) {
+          const auto argCell =
+              arena.makeScalarCell(static_cast<std::int64_t>(slot));
+          if (const auto rec = varsRecord(arena, core, argCell, "kind", true))
+            zigzag::expectWritten(arena.link(
+                *rec, dims().values, DimVector::POS, arena.makeCell("slot")));
+          zigzag::expectWritten(
+              arena.link(zigzag::rankTail(arena, payload, dims().step),
+                         dims().step, DimVector::POS, argCell));
+          continue;
+        }
+      }
+      auto head = emitHead(decl, arg, params,
+                           std::format("{}:mcall_arg:{}:{}", label(clauseName),
+                                       metaArgSeq_++, i),
+                           Type{"<any>"});
       if (head) {
         const auto headCell =
             arena.makeScalarCell(static_cast<std::int64_t>(*head));
