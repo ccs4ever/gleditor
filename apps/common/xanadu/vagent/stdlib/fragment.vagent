@@ -194,11 +194,75 @@ agent FragmentAssembler {
     if flag == "1" then csv_tail(stack) else stack
   }
 
+  // Read-only lookahead over a statement's extent: the tok/op lines
+  // between the stmt head and its terminator, joined into one body
+  // string. Stops at a Newline record, at any non-tok/op record, or
+  // at a CloseBrace when ebd (expression brace depth) is 0 — that `}`
+  // closes the decl body, not the expression; record literals like
+  // `Seen{v:1}` push ebd first so their `}` continues the scan. Only
+  // tok/op lines contribute payload text (tok field 3, op field 4 —
+  // the surface spelling after the #NAME), space-joined without a
+  // trailing separator. ~1 member call per scanned line (the
+  // recursion); all slicing stays inline lets.
+  def frag_body(src: Str, pos: Int, len: Int, acc: Str,
+                ebd: Int): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := frag_next(pos, str_len(line), len)
+      let f1 := line ? (tab(upto("\t")) | "")
+      let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+      let f2 := r1 ? (tab(upto("\t")) | "")
+      if f1 == "op" then {
+        let r2 := str_slice(r1, str_len(f2) + 1, str_len(r1))
+        let n := r2 ? (tab(upto("\t")) | "")
+        let text := str_slice(r2, str_len(n) + 1, str_len(r2))
+        let sep := if str_len(acc) == 0 then "" else " "
+        frag_body(src, next, len, acc ++ sep ++ text, ebd)
+      } else {
+        if f1 == "tok" then {
+          if f2 == "Newline" then {
+            acc
+          } else {
+            if f2 == "CloseBrace" then {
+              if ebd <= 0 then {
+                acc
+              } else {
+                let text := str_slice(r1, str_len(f2) + 1,
+                                      str_len(r1))
+                let sep := if str_len(acc) == 0 then "" else " "
+                frag_body(src, next, len, acc ++ sep ++ text, ebd - 1)
+              }
+            } else {
+              if f2 == "OpenBrace" then {
+                let text := str_slice(r1, str_len(f2) + 1,
+                                      str_len(r1))
+                let sep := if str_len(acc) == 0 then "" else " "
+                frag_body(src, next, len, acc ++ sep ++ text, ebd + 1)
+              } else {
+                let text := str_slice(r1, str_len(f2) + 1,
+                                      str_len(r1))
+                let sep := if str_len(acc) == 0 then "" else " "
+                frag_body(src, next, len, acc ++ sep ++ text, ebd)
+              }
+            }
+          }
+        } else {
+          acc
+        }
+      }
+    }
+  }
+
   // `stmt\t<kw>\t<tag>\t<depth>\t<name>` gains a trailing parent field —
   // the same stack top frag_decl used — so statement records link to
-  // the fragment body they belong to: `stmt\t<kw>\t<tag>\t<depth>\t
-  // <name>\t<parent>`. Field slicing stays inline lets; two member
-  // calls (csv_nth, frag_stream) like frag_decl.
+  // the fragment body they belong to, and a non-empty frag_body
+  // lookahead appends the statement's lowered expression text as a
+  // seventh field: `stmt\t<kw>\t<tag>\t<depth>\t<name>\t<parent>[\t
+  // <body>]`. Field slicing stays inline lets; three member calls
+  // (frag_body, csv_nth, frag_stream) like frag_decl plus the scan.
   def frag_stmt(src: Str, pos: Int, len: Int, acc: Str, ord: Int,
                 line: Str, bd: Int, bflags: Str, stack: Str): Str {
     let f1 := line ? (tab(upto("\t")) | "")
@@ -212,9 +276,11 @@ agent FragmentAssembler {
     // find — so it is the remainder itself, not a tab-bounded scan.
     let name := str_slice(r3, str_len(dep) + 1, str_len(r3))
     let parent := if stack == "" then "-" else csv_nth(stack, 0)
+    let body := frag_body(src, pos, len, "", 0)
+    let tail := if str_len(body) > 0 then "\t" ++ body else ""
     frag_stream(src, pos, len,
                 acc ++ "stmt\t" ++ kw ++ "\t" ++ tag ++ "\t" ++ dep ++
-                    "\t" ++ name ++ "\t" ++ parent ++ "\n",
+                    "\t" ++ name ++ "\t" ++ parent ++ tail ++ "\n",
                 ord, bd, bflags, -1, stack)
   }
 

@@ -1799,9 +1799,13 @@ lowering (member records, `+d.*` dims, clause minting) remains the honest residu
 end-of-stream — `agent A { + cells"d.step" }` finishes the walk as
 `frag\t0\tdecl.agent\tA\t- … image\t1`, and `agent A { var x: Int }` links the field to its agent:
 `frag\t1\tdecl.field\tx\t0`. `stmt` records get the same treatment — `frag_stmt` appends the
-stack-top ordinal as a sixth field (`stmt\t<kw>\t<tag>\t<depth>\t<name>\t<parent>`), so a statement
-inside `agent A`'s body reads `stmt\tlet\tlet\t1\tx\t0` and statement→fragment membership is
-explicit in the manifest. `stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through.
+stack-top ordinal as a sixth field, and a `frag_body` lookahead appends the statement's *lowered*
+expression text as a seventh when non-empty: `let x := -1 + 2 cells"d.step"` inside `agent A`
+assembles as `stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step`. The scan is read-only — extent lines
+still emit as their usual records afterward — joins tok field-3 / op field-4 surface texts
+space-separated, and stops at a `Newline` record, any non-tok/op record, or a `CloseBrace` at
+expression-brace-depth 0 (the decl body's own close; `Seen{v:1}` literals push depth first so their
+`}` continues the scan). `stub`/`refuse`/`sym`/`tok`/`op`/`err` records pass through.
 
 Parentage is reconstructed from **brace tracking, not the depth field**. `frag_decl` emits the frag
 record with parent = the top of a comma-separated stack of open decl ordinals (`"-"` when empty) and

@@ -8522,7 +8522,8 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
     }
     EXPECT_EQ(imageText,
               "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
-              "stmt\tlet\tlet\t1\tx\t0\ntok\tAssign\t:=\n"
+              "stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step\n"
+              "tok\tAssign\t:=\n"
               "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
               "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
               "tok\tCloseBrace\t}\nimage\t1\n");
@@ -8595,11 +8596,12 @@ TEST(VagentExecutorTest, StagedCompilerBehaviorWalksAllEightStages) {
             "tok\tCellsPath\td.step\ntok\tCloseBrace\t}\n");
   // The assemble stage numbered the decl record into a frag manifest —
   // top-level decls parent to "-" — stamped the stmt record with its
-  // enclosing frag ordinal, and appended the image-count trailer;
-  // every other record passes.
+  // enclosing frag ordinal and lowered body text, and appended the
+  // image-count trailer; every other record passes.
   EXPECT_EQ(readStr(passAgents[7], "assemble_product_text"),
             "frag\t0\tdecl.agent\tA\t-\ntok\tOpenBrace\t{\n"
-            "stmt\tlet\tlet\t1\tx\t0\ntok\tAssign\t:=\n"
+            "stmt\tlet\tlet\t1\tx\t0\t:= - 1 + 2 d.step\n"
+            "tok\tAssign\t:=\n"
             "op\t6\t#NEG\t-\ntok\tInteger\t1\nop\t0\t#ADD\t+\n"
             "tok\tInteger\t2\ntok\tCellsPath\td.step\n"
             "tok\tCloseBrace\t}\nimage\t1\n");
