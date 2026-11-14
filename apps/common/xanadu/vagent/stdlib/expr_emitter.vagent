@@ -116,13 +116,27 @@ agent ExprEmitter {
     if nk2 == "unary" & depth < 20 then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
+      // "-" desugars to Sub(0, x); "!"/"not" desugar to Eq(false, x) — the
+      // operand of a logical not is a Bool (a comparison/logical result),
+      // and Eq is symmetric so false==x is x's negation. Both ride the
+      // shared two-input emit_op: opcname picks the opcode and the pushed
+      // constant cell (int 0 vs bool false) is chosen by the same match —
+      // a match expression, not a guard, so it survives the operand's
+      // recursion where a shared agent var would be clobbered.
       opcname := match opname with {
         "-" => "Sub"
+        "!" => "Eq"
+        "not" => "Eq"
         _ => "Sub"
       }
       xo := make_cell(opcname)
       push_result()
-      xo := make_cell(0)
+      xo := match opname with {
+        "-" => make_cell(0)
+        "!" => make_cell(false)
+        "not" => make_cell(false)
+        _ => make_cell(0)
+      }
       push_result()
       let copt := link_of(in_node, "d.grab")
       in_node := copt!

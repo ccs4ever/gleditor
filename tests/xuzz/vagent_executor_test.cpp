@@ -3018,9 +3018,10 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   // now a real stdlib module: stdlib/expr_emitter.vagent's ExprEmitter agent
   // is loaded from disk, fed a parseSourceToR1 AST, and its EmitExpr event
   // must lower it to a runnable fragment. The expression
-  // "((x + 10) * (y - 2)) > 80 and x < y" exercises every covered node kind
-  // at once — word-`and` → And, comparisons → Gt/Lt, arithmetic →
-  // Add/Sub/Mul, and four resolver-bound idents — yielding (90>80)&&(5<8).
+  // "not (x + y > 10) and x < y" exercises the unary arm's logical-not
+  // desugar — Eq(false, operand) through the shared two-input emit_op —
+  // alongside word-`and`, comparisons, arithmetic and four resolver-bound
+  // idents, yielding (not((5+8)>10)) and (5<8) = false and true = false.
   ExecutorHarness h;
   VagentExecutor exec;
 
@@ -3032,8 +3033,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   ASSERT_TRUE(image);
 
   auto r1Root =
-      parseSourceToR1(h.ctx.arena, h.ctx.core,
-                      "((x + 10) * (y - 2)) > 80 and x < y");
+      parseSourceToR1(h.ctx.arena, h.ctx.core, "not (x + y > 10) and x < y");
   ASSERT_TRUE(r1Root.has_value()) << r1Root.error();
   {
     const auto &dims                        = h.ctx.core.dims();
@@ -3108,12 +3108,12 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   const auto *dbgStr = std::get_if<std::string>(&dbgV);
   ASSERT_NE(dbgStr, nullptr);
   EXPECT_EQ(*dbgStr,
-            "binary;binary;binary;binary;ident;lit.int;binary;ident;lit.int;"
-            "lit.int;binary;ident;ident;");
+            "binary;unary;binary;binary;ident;ident;lit.int;binary;ident;"
+            "ident;");
   const auto opV    = readVar("optrace");
   const auto *opStr = std::get_if<std::string>(&opV);
   ASSERT_NE(opStr, nullptr);
-  EXPECT_EQ(*opStr, "Add;Sub;Mul;Gt;Lt;And;");
+  EXPECT_EQ(*opStr, "Add;Gt;Eq;Lt;And;");
 
   const CellRef head = readOptCellVar("xhead");
   ASSERT_NE(head, noCell);
@@ -3127,7 +3127,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterModuleCompilesRealAst) {
   ASSERT_TRUE(out.result.has_value());
   const auto *b = std::get_if<bool>(&*out.result);
   ASSERT_NE(b, nullptr) << "expected bool result";
-  EXPECT_EQ(*b, true);
+  EXPECT_EQ(*b, false);
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
