@@ -10161,6 +10161,139 @@ TEST(VagentExecutorTest, StagedMaterializeRunCallRefusals) {
   EXPECT_NE(r2.error.find("run"), std::string::npos) << r2.error;
 }
 
+TEST(VagentExecutorTest, StagedMaterializeMapMethods) {
+  // `m.set("b", 41)` / `m.len()` — std:map's method surface lowers to
+  // #MAP_SET (with the P39 marks operand) and #MAP_LEN, receiver
+  // prepended. The let-bound Map{…} literal types m as Map.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image =
+      "frag\t0\tdecl.fn\tf\t-\n"
+      "sig\tdef\tf\t0\t( ) : Int\t0\n"
+      "tok\tOpenBrace\t{\n"
+      "stmt\tlet\tlet\t1\tm\t0\t:= Map { \"a\" : 1 }\n"
+      "tok\tAssign\t:=\n"
+      "tok\tIdentifier\tMap\n"
+      "tok\tOpenBrace\t{\n"
+      "tok\tString\t\"a\"\n"
+      "tok\tColon\t:\n"
+      "tok\tInteger\t1\n"
+      "tok\tCloseBrace\t}\n"
+      "tok\tNewline\t\n"
+      "stmt\tlet\tlet\t1\tr\t0\t:= m . set ( \"b\" , 41 )\n"
+      "tok\tAssign\t:=\n"
+      "tok\tIdentifier\tm\n"
+      "tok\tDot\t.\n"
+      "tok\tIdentifier\tset\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tString\t\"b\"\n"
+      "tok\tComma\t,\n"
+      "tok\tInteger\t41\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tNewline\t\n"
+      "tok\tIdentifier\tm\n"
+      "tok\tDot\t.\n"
+      "tok\tIdentifier\tlen\n"
+      "tok\tOpenParen\t(\n"
+      "tok\tCloseParen\t)\n"
+      "tok\tCloseBrace\t}\n"
+      "image\t1\n";
+  const auto manifest = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeBareStdlibCalls) {
+  // Unqualified exports — `len(m)`/`has(m, "a")` lower to #MAP_LEN /
+  // #MAP_HAS like the qualified forms; arity is checked.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( m : Map ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\tlen\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tIdentifier\tm\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "frag\t1\tdecl.fn\tg\t-\n"
+                            "sig\tdef\tg\t1\t( m : Map ) : Bool\t1\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tIdentifier\thas\n"
+                            "tok\tOpenParen\t(\n"
+                            "tok\tIdentifier\tm\n"
+                            "tok\tComma\t,\n"
+                            "tok\tString\t\"a\"\n"
+                            "tok\tCloseParen\t)\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t2\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  for (std::size_t i = 0; i < 2; ++i) {
+    const auto result =
+        materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, i);
+    ASSERT_TRUE(result.ok) << "frag " << i << ": " << result.error;
+    ASSERT_TRUE(result.head.has_value());
+  }
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StagedMaterializeRefusesMapMethodForms) {
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const auto tryImage = [&](std::string_view sig, std::string_view call) {
+    const std::string image =
+        std::string{"frag\t0\tdecl.fn\tf\t-\nsig\tdef\tf\t0\t"} +
+        std::string{sig} + "\t0\ntok\tOpenBrace\t{\n" + std::string{call} +
+        "tok\tCloseBrace\t}\nimage\t1\n";
+    const auto manifest = parseStagedManifest(image);
+    EXPECT_TRUE(manifest) << manifest.error();
+    if (!manifest) return ManifestEmitResult{};
+    return materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  };
+
+  // Method on a non-Map receiver refuses rather than guess dispatch.
+  auto r1 =
+      tryImage("( x : Int ) : Int", "tok\tIdentifier\tx\ntok\tDot\t.\n"
+                                    "tok\tIdentifier\tlen\ntok\tOpenParen\t(\n"
+                                    "tok\tCloseParen\t)\n");
+  EXPECT_FALSE(r1.ok);
+  EXPECT_NE(r1.error.find("Int base"), std::string::npos) << r1.error;
+
+  // Unknown method names keep the member/module refusal.
+  auto r2 =
+      tryImage("( m : Map ) : Int", "tok\tIdentifier\tm\ntok\tDot\t.\n"
+                                    "tok\tIdentifier\tg\ntok\tOpenParen\t(\n"
+                                    "tok\tCloseParen\t)\n");
+  EXPECT_FALSE(r2.ok);
+  EXPECT_NE(r2.error.find("callee"), std::string::npos) << r2.error;
+}
+
 TEST(VagentExecutorTest, StagedMaterializeUserCallRefusals) {
   // With a callTargets map present, a name it doesn't carry still
   // refuses by name — builtins keep precedence, unknowns don't

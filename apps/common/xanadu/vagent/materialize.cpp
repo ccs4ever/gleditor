@@ -370,6 +370,140 @@ CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
   return emitCallOps(s, args[0], argsRankRef, spillMark);
 }
 
+// std:map's method surface — `m.get(k)`/`m.set(k,v)`/`m.has(k)`/
+// `m.keys()`/`m.len()` lower to the #MAP_* host calls with the
+// receiver prepended (compiler.cpp's mapMethod table; userArity counts
+// the method's own args).
+struct MapMethodSpec {
+  std::string_view label;
+  int userArity;
+  std::string_view resultType;
+};
+constexpr std::pair<std::string_view, MapMethodSpec> kMapMethods[] = {
+    {"get", {"#MAP_GET", 1, "Opt"}},  {"set", {"#MAP_SET", 2, "Map"}},
+    {"has", {"#MAP_HAS", 1, "Bool"}}, {"keys", {"#MAP_KEYS", 0, "List"}},
+    {"len", {"#MAP_LEN", 0, "Int"}},
+};
+
+const MapMethodSpec *mapMethodSpec(std::string_view name) {
+  for (const auto &[n, m] : kMapMethods)
+    if (n == name) return &m;
+  return nullptr;
+}
+
+// The unqualified stdlib exports — compiler.cpp's bareStdlibCall
+// table: `import std:map (get)` then `get(m, k)` lowers to the same
+// # host call. `arity` counts all operands (the map ops take the map
+// as arg0 here — no receiver prepend).
+struct StdCallSpec {
+  std::string_view name;
+  std::string_view label;
+  int arity;
+  std::string_view resultType;
+};
+constexpr StdCallSpec kStdCalls[] = {
+    {"get", "#MAP_GET", 2, "Opt"},
+    {"set", "#MAP_SET", 3, "Map"},
+    {"has", "#MAP_HAS", 2, "Bool"},
+    {"keys", "#MAP_KEYS", 1, "List"},
+    {"len", "#MAP_LEN", 1, "Int"},
+    {"create", "#MAP_CREATE", 0, "Map"},
+    {"text_of", "#ZZ_TEXT_OF", 1, "Str"},
+    {"set_text", "#ZZ_SET_TEXT", 2, ""},
+    {"set_value", "#ZZ_SET_VALUE", 2, ""},
+    {"resolve_dim", "#ZZ_RESOLVE_DIM", 1, "Cell"},
+    {"promote", "#ZZ_PROMOTE", 1, "Cell"},
+    {"lca", "#HYPER_LCA", 2, "MicroVersion"},
+    {"path", "#HYPER_PATH", 2, "List"},
+    {"is_ancestor_of", "#HYPER_IS_ANCESTOR_OF", 2, "Bool"},
+    {"depth", "#HYPER_DEPTH", 1, "Int"},
+    {"jump_ancestor", "#HYPER_JUMP_ANCESTOR", 2, "Opt"},
+    {"parent", "#HYPER_PARENT", 1, "Opt"},
+    {"next", "#HYPER_NEXT", 1, "Opt"},
+    {"children", "#HYPER_CHILDREN", 1, "List"},
+    {"branch", "#HYPER_BRANCH", 3, "MicroVersion"},
+    {"branch_letters", "#HYPER_BRANCH_LETTERS", 1, "Str"},
+    {"latest", "#HYPER_LATEST", 1, "MicroVersion"},
+    {"head", "#HYPER_HEAD", 1, "MicroVersion"},
+    {"heads", "#HYPER_HEADS", 0, "List"},
+    {"repoint_head", "#HYPER_REPOINT_HEAD", 2, ""},
+    {"to_str", "#HYPER_TO_STR", 1, "Str"},
+    {"parse", "#HYPER_PARSE", 1, "MicroVersion"},
+};
+
+const StdCallSpec *stdCallSpec(std::string_view name) {
+  for (const auto &c : kStdCalls)
+    if (c.name == name) return &c;
+  return nullptr;
+}
+
+std::string inferType(const ManifestExpr &e);
+
+// payloadMayBeCellRef's type-head approximation: definite scalars
+// don't mark; everything else — cell-ish types, Opt, untyped — marks
+// conservatively like compiler.cpp's Any/Bottom arms.
+bool mayBeCellRef(const ManifestExpr &e, EmitterState &s) {
+  auto t = inferType(e);
+  if (t.empty() && e.kind == ManifestExprKind::Ident) {
+    if (const auto it = s.types.find(e.text); it != s.types.end())
+      t = it->second;
+  }
+  if (t.empty()) return true;
+  return t != "Int" && t != "Float" && t != "Str" && t != "Bool" &&
+         t != "MicroVersion" && t != "Range";
+}
+
+// `recv.method(args…)` — the std:map method surface. The receiver
+// must be a Map-typed binding; the method's own args follow it as
+// host-call operands. `#MAP_SET` gets the P39 marks bitmask appended —
+// compiler-computed, never a user operand.
+CellRef emitMapMethodCall(EmitterState &s, const ExprParse &p,
+                          const ManifestExpr &e, std::string &err) {
+  const auto &callee = e.args.front();
+  const auto &recv   = callee.args.front();
+  const auto *spec   = mapMethodSpec(callee.text);
+  if (!spec) {
+    err = "member/module callees unsupported";
+    return noCell;
+  }
+  const auto arity = e.args.size() - 1;
+  if (static_cast<int>(arity) != spec->userArity) {
+    err = std::format("'{}' takes {} argument{}", callee.text, spec->userArity,
+                      spec->userArity == 1 ? "" : "s");
+    return noCell;
+  }
+  std::string rtype;
+  if (const auto it = s.types.find(recv.text); it != s.types.end())
+    rtype = it->second;
+  if (rtype != "Map") {
+    err = std::format("method '{}' on {} base", callee.text,
+                      rtype.empty() ? "untyped" : rtype);
+    return noCell;
+  }
+  const auto rit = s.env.find(recv.text);
+  if (rit == s.env.end()) {
+    err = std::format("unbound receiver '{}'", recv.text);
+    return noCell;
+  }
+  std::vector<CellRef> operands;
+  operands.reserve(arity + 2);
+  operands.push_back(rit->second);
+  for (std::size_t i = 1; i < e.args.size(); ++i) {
+    const auto slot = emitExpr(s, p, e.args[i], err);
+    if (slot == noCell) return noCell;
+    operands.push_back(slot);
+  }
+  if (spec->label == "#MAP_SET" && operands.size() >= 3) {
+    // bit0: key may be a cell ref; bit1: value ditto — the {map,key,val}
+    // operand order every set form shares.
+    const auto marks = s.track(s.arena.makeScalarCell(
+        static_cast<std::int64_t>((mayBeCellRef(e.args[2], s) ? 1 : 0) |
+                                  (mayBeCellRef(e.args[3], s) ? 2 : 0))));
+    operands.push_back(marks);
+  }
+  return s.hostCall(spec->label, operands);
+}
+
 // `name(args…)` — the builtin-call subset compiler.cpp's
 // emitBuiltinCall lowers to scalar ops and one host call. The callee
 // must be a bare identifier; member/module callees, `run`, the scan
@@ -377,6 +511,11 @@ CellRef emitRunCall(EmitterState &s, const ManifestExpr &e,
 CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                  std::string &err) {
   const auto &callee = e.args.front();
+  // `recv.method(…)` — Access callees get the map-method dispatch
+  // before the bare-identifier path; anything else stays refused.
+  if (callee.kind == ManifestExprKind::Access && !callee.args.empty() &&
+      callee.args.front().kind == ManifestExprKind::Ident)
+    return emitMapMethodCall(s, p, e, err);
   if (callee.kind != ManifestExprKind::Ident) {
     err = "member/module callees unsupported";
     return noCell;
@@ -552,8 +691,24 @@ CellRef emitCall(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   // compiler.cpp's callee dispatch order.
   if (name == "run") return emitRunCall(s, e, args, spillMark, err);
   // Builtins exhausted — a bare name in callTargets is a user `def`
-  // call to an already-registered head.
-  if (s.callTargets) return emitUserCall(s, name, args, spillMark, err);
+  // call to an already-registered head; user defs beat stdlib
+  // exports, matching compiler.cpp's precedence.
+  if (s.callTargets) {
+    if (const auto it = s.callTargets->find(std::string{name});
+        it != s.callTargets->end())
+      return emitUserCall(s, name, args, spillMark, err);
+  }
+  // Unqualified stdlib exports — `get(m, k)`, `len(m)`, the zigzag and
+  // hypertime names — lower to the same # host calls the qualified
+  // forms do.
+  if (const auto *spec = stdCallSpec(name)) {
+    if (static_cast<int>(arity) != spec->arity) {
+      err = std::format("'{}' takes {} argument{}", name, spec->arity,
+                        spec->arity == 1 ? "" : "s");
+      return noCell;
+    }
+    return s.hostCall(spec->label, args);
+  }
   err = std::format("call to '{}' unsupported", name);
   return noCell;
 }
@@ -581,6 +736,9 @@ std::string callResultType(std::string_view name) {
   if (name == "head_of" || name == "make_cell" || name == "program" ||
       name == "agent_cell")
     return "Cell";
+  // Unqualified stdlib exports carry their result head in the table.
+  if (const auto *spec = stdCallSpec(name); spec && !spec->resultType.empty())
+    return std::string{spec->resultType};
   return "";
 }
 
@@ -603,10 +761,20 @@ std::string inferType(const ManifestExpr &e) {
   case ManifestExprKind::List:
     return "List";
   case ManifestExprKind::Record:
-    return "Record";
+    // `Name{…}` construction types as the name — `Map{"a":1}` is a Map.
+    return e.text.empty() ? "Record" : e.text;
   case ManifestExprKind::Call:
-    if (!e.args.empty() && e.args.front().kind == ManifestExprKind::Ident)
-      return callResultType(e.args.front().text);
+    if (!e.args.empty()) {
+      const auto &callee = e.args.front();
+      if (callee.kind == ManifestExprKind::Ident)
+        return callResultType(callee.text);
+      // `recv.method(…)` — the map-method result heads.
+      if (callee.kind == ManifestExprKind::Access && !callee.args.empty() &&
+          callee.args.front().kind == ManifestExprKind::Ident)
+        if (const auto *spec = mapMethodSpec(callee.text);
+            spec && !spec->resultType.empty())
+          return std::string{spec->resultType};
+    }
     return "";
   default:
     return "";

@@ -2064,10 +2064,19 @@ slice added the cell-producing builtins — `make_cell(v)` lowers to `New`(home,
   path with no traversal materializes its ref-boxes as a rank under a fresh head — `$v` with no
   steps `Value`-reads through the binding box first. `New`/`Value` trip the body-impurity flag
   so mutating paths spec `pure=0`, matching the checker's refusal of mutating paths in pure
-  positions. Literal-cell anchors still refuse (source-arena ids). Remaining coverage:
-  `on`/handler bodies, `emit`/side-effect statements, member/module calls (need the module
-  methods/symbols tables), `reify` and other cell-program specials, and control-flow
-  (`if`/`match`/`for`) extents — all still named refusals.
+  positions. Literal-cell anchors still refuse (source-arena ids). A twelfth slice added
+  member/module call lowering: `recv.method(args)` dispatches the std:map method table
+  (`get`/`set`/`has`/`keys`/`len` → `#MAP_*` host calls with the receiver prepended, gated on a
+  `Map`-typed receiver — `Map{…}` literals now type as `Map` so `let m := Map{…}` receivers
+  resolve), `#MAP_SET` appends the P39 marks bitmask computed from a type-head approximation of
+  `payloadMayBeCellRef` (definite scalars don't mark; cell-ish/Opt/untyped mark conservatively),
+  and bare unqualified exports (`len(m)`, `has(m,k)`, the zigzag/hypertime names) lower through a
+  mirrored `bareStdlibCall` table after callTargets so user defs keep precedence. Non-Map
+  receivers and unknown methods stay named refusals. Remaining coverage:
+  `on`/handler bodies, `emit`/side-effect statements, qualified `std:<module>.<export>` callees
+  and member `def`s (need the manifest to carry import aliases and enclosing-decl method tables),
+  `reify` and other cell-program specials, and control-flow (`if`/`match`/`for`) extents — all
+  still named refusals.
 
 **Let-inlining sweep (landed):** resolve, expand, checker, and emitter still carried the
 `token_line`/`line_f1..f3` member-call reader chain — `line_f3` alone nested ~7 invocations per
