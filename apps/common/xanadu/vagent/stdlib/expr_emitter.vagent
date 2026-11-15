@@ -109,6 +109,14 @@ agent ExprEmitter {
   // not the ref identity == needs), so the capture branch never fired
   // and every arm entry stayed agent_cell.
   var garmn: Int := 0
+  // gthenops/gelseops snapshot each detached arm's op count (garmn at
+  // arm end). A literal arm mints none (count 0), leaving gte/gtt at
+  // agent_cell — emit_if_join then falls the Branch entry back to the
+  // arm's Value copy, which is a real op that already reads the arm's
+  // result cell (the literal's const cell) as its in3. Kept as Int, not
+  // Bool: `>=` yields Int here and a Bool var refuses the assignment.
+  var gthenops: Int := 0
+  var gelseops: Int := 0
   var ginner: Bool := false
   var gcn: Cell := agent_cell()
   var gtn: Cell := agent_cell()
@@ -325,9 +333,10 @@ agent ExprEmitter {
     }
     // Deferred mode cannot fold `if`: the condition's result cell is an
     // op output that only exists at fragment run time, so value_of has
-    // nothing concrete to read. Yield unit until runtime Branch/Choice
-    // lowering lands — an `if` inside a fragbuild expression is the one
-    // shape this path deliberately does not yet lower.
+    // nothing concrete to read. The outermost deferred `if` lowers to a
+    // runtime Branch CFG instead (emit_if_f → seal_if → emit_if_join);
+    // only a NESTED `if` still yields unit, since the single g* arm
+    // state isn't re-entrant (ginner guards re-entry below).
     //
     // Deferred-if blueprint (mirrors compiler.cpp emitOptOp / gate):
     // emit cond on the main chain, then build the then/else bodies as
@@ -811,6 +820,7 @@ agent ExprEmitter {
     gte := ghead
     gtt := gtail
     gtr := xstack
+    gthenops := garmn
     xstack := link_or(xstack, "d.step", agent_cell())
     // Else-arm, detached (xifstack.d.spin is the else node).
     ghead := agent_cell()
@@ -821,6 +831,7 @@ agent ExprEmitter {
     gse := ghead
     gst := gtail
     gsr := xstack
+    gelseops := garmn
     xstack := link_or(xstack, "d.step", agent_cell())
     gact := false
     xifstack := link_or(xifstack, "d.spin", agent_cell())
@@ -867,13 +878,27 @@ agent ExprEmitter {
     op_bind_in(gce, gmopt)
     op_bind_in(gce, gsr)
     op_bind_out(gce, gttmp2)
-    // Both arm tails spin into their Value copy, which writes the arm's
-    // result cell into the shared gres. (Arms that mint no ops — a bare
-    // literal — leave gte/gtt at agent_cell and aren't yet handled: the
-    // Branch target would need to fall back to the copy, and choosing
-    // between two cells can't sit inside a guard these verbs lower in.)
-    let gcl1 := set_link(gtt, "d.spin", gcpt)
-    let gcl2 := set_link(gst, "d.spin", gce)
+    // Each arm that minted ops tails its Value copy through a +d.spin
+    // link; the copy writes the arm's result cell into shared gres. An
+    // arm that minted none — a bare literal — leaves gtt/gst at
+    // agent_cell, so its tail link is skipped AND its Branch entry
+    // falls back to the copy: the copy is a real op Branch can target
+    // and it already reads the arm's result cell (the literal's const
+    // cell) as in3. Linking agent_cell would also scribble a spin edge
+    // onto the shared agent cell, so both the link and the entry are
+    // guarded on the g*ops flags.
+    if gthenops >= 1 then {
+      let gcl1 := set_link(gtt, "d.spin", gcpt)
+    }
+    if gelseops >= 1 then {
+      let gcl2 := set_link(gst, "d.spin", gce)
+    }
+    if gthenops == 0 then {
+      gte := gcpt
+    }
+    if gelseops == 0 then {
+      gse := gce
+    }
     // Branch{in0=cond value, in1=then-entry ref, spin→else-entry} spliced
     // at the pre-branch tail. Control targets ride the refCell shape —
     // an int64 scalar naming the op's cell index (materialize.cpp's
@@ -936,6 +961,14 @@ agent ExprEmitter {
     frtin := gje
     track_f()
     frtin := gjref
+    track_f()
+    // A literal arm's result cell is a const cell emit_lit minted with
+    // no track_f — cover it so the copies' in3 stays inside d.refs. For
+    // an op arm gtr/gsr is the tail op's output, already tracked; the
+    // extra ref is a benign duplicate on the rank.
+    frtin := gtr
+    track_f()
+    frtin := gsr
     track_f()
     gproduced := make_cell(true)
     frtresult := gres
@@ -1106,6 +1139,8 @@ agent ExprEmitter {
     ghead := agent_cell()
     gtail := agent_cell()
     garmn := 0
+    gthenops := 0
+    gelseops := 0
     gproduced := agent_cell()
     gdidif := false
     emit_expr()

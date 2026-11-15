@@ -4117,6 +4117,10 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
 
   check("if x > 3 then { x + 10 } else { x * 2 }", "Gt;Add;Mul;", 15);
   check("if x > 9 then { x + 10 } else { x * 2 }", "Gt;Add;Mul;", 10);
+  check("if x > 3 then 10 else 20", "Gt;", 10);
+  check("if x > 9 then 10 else 20", "Gt;", 20);
+  check("if x > 3 then x + 1 else 20", "Gt;Add;", 6);
+  check("if x > 9 then 10 else x * 2", "Gt;Mul;", 10);
 
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
