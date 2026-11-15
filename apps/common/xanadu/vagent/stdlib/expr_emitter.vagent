@@ -118,6 +118,12 @@ agent ExprEmitter {
   // Bool: `>=` yields Int here and a Bool var refuses the assignment.
   var gthenops: Int := 0
   var gelseops: Int := 0
+  // gcondops snapshots fragcount right after the cond emits — for a root
+  // `if` that is exactly the cond's op count (fragcount is 0 beforehand).
+  // An op-less cond — a literal, a bound ident, a unit — leaves no
+  // main-chain op for gpre/frtlast to name, so emit_if_join makes the
+  // Branch itself the fragment entry and skips the d.spin splice.
+  var gcondops: Int := 0
   var gcn: Cell := agent_cell()
   var gtn: Cell := agent_cell()
   var gen: Cell := agent_cell()
@@ -523,11 +529,15 @@ agent ExprEmitter {
       xo := make_cell(payload)
     }
     if lnk == "lit.bool" then {
+      // `ival == 1` was meant to fold to Int 0/1, but `==` marshals its
+      // result through the operand-typed path as a nonzero cell ref —
+      // truthy even for false. Emit the Int directly so Branch's
+      // evaluateTruthiness sees a real 0/1, matching lit.int.
       ival := match payload with {
         "true" => 1
         _ => 0
       }
-      xo := make_cell(ival == 1)
+      xo := make_cell(ival)
     }
     push_result()
   }
@@ -818,6 +828,10 @@ agent ExprEmitter {
     gcond := xstack
     xstack := link_or(xstack, "d.step", agent_cell())
     gpre := frtlast
+    // Snapshot the cond's op count before the arms run — fragcount is 0
+    // for a root `if`, so this is exactly how many main-chain ops the
+    // cond minted (0 for a literal/ident/unit cond).
+    gcondops := fragcount
     // Then-arm, detached. ghead/gtail bracket its op sub-chain; the
     // pushed result is the arm's value cell.
     gact := true
@@ -920,7 +934,16 @@ agent ExprEmitter {
     op_bind_in(gbp, gcond)
     op_bind_in(gbp, gtere)
     let gbr := set_link(gbp, "d.spin", gse)
-    let gsp := set_link(gpre, "d.spin", gbp)
+    // The Branch splices onto the cond's main-chain tail — but only when
+    // the cond minted ops. An op-less cond (literal/ident/unit) leaves
+    // gpre at agent_cell with no tail to splice onto, so the Branch
+    // becomes the fragment entry itself and fraghead names it instead.
+    if gcondops >= 1 then {
+      let gsp := set_link(gpre, "d.spin", gbp)
+    }
+    if gcondops == 0 then {
+      fraghead := gbp
+    }
     // Both copies converge on the shared Return — the run-reachable
     // chains must tail Return as validate requires. A +d.spin link is a
     // single NEGward slot per cell, so two copies cannot spin onto one
@@ -1147,6 +1170,7 @@ agent ExprEmitter {
     garmn := 0
     gthenops := 0
     gelseops := 0
+    gcondops := 0
     gproduced := agent_cell()
     gdidif := false
     emit_expr()

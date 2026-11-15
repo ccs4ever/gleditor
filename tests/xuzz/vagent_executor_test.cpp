@@ -4126,6 +4126,14 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
   // value is discarded as a non-final block stmt and the sibling ops
   // still form one intact fragment.
   check("{ x + 1; if x > 1 then 10 else 20; x * 2 }", "Add;Mul;", 10);
+  // An op-less cond — a Bool literal or a bound ident — mints no
+  // main-chain op, so the Branch itself becomes the fragment entry and
+  // evaluateTruthiness reads the cond cell directly.
+  check("if true then { x + 1 } else { x * 2 }", "Add;Mul;", 6);
+  check("if false then { x + 1 } else { x * 2 }", "Add;Mul;", 10);
+  check("if 0 then { x + 1 } else { x * 2 }", "Add;Mul;", 10);
+  check("if 1 then { x + 1 } else { x * 2 }", "Add;Mul;", 6);
+  check("if x then { x + 1 } else { x * 2 }", "Add;Mul;", 6);
 
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
