@@ -4331,6 +4331,202 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
+  // Deferred safenav (`base?.field`) is value-producing — the some arm
+  // #OPT_UNWRAPs then #FINDs the field, the none arm yields noneCell —
+  // the same two-way shape as deferred `if`, so emit_safenav_f stashes
+  // the g* cursor and seal_if/emit_if_join mint the Branch CFG
+  // unchanged. `t` binds a term (x=42, y="hi", sub→name="deep", and no
+  // "missing" member) and `n` binds noneCell, exactly the bindings
+  // VariableArityBuiltins uses for the eager path. optrace records every
+  // emitted op whether or not its arm runs at fragment time.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  const auto &dims                        = h.ctx.core.dims();
+  std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+    if (node == noCell || !h.ctx.arena.contains(node)) return;
+    if (h.ctx.arena.textOf(node) == "ident") {
+      const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+      const auto name =
+          nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+      const std::int64_t noneV =
+          static_cast<std::int64_t>(h.ctx.core.noneCell());
+      if (name == "t") {
+        const auto term = h.ctx.arena.makeCell("Term");
+        const auto sub  = h.ctx.arena.makeCell("Sub");
+        const auto memX = h.ctx.arena.makeScalarCell(std::int64_t{42});
+        const auto memY = h.ctx.arena.makeCell("hi");
+        const auto memS =
+            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(sub));
+        const auto memN = h.ctx.arena.makeCell("deep");
+        zigzag::expectWritten(h.ctx.arena.link(memX, dims.name, Posward,
+                                               h.ctx.arena.makeCell("x")));
+        zigzag::expectWritten(h.ctx.arena.link(memY, dims.name, Posward,
+                                               h.ctx.arena.makeCell("y")));
+        zigzag::expectWritten(h.ctx.arena.link(memS, dims.name, Posward,
+                                               h.ctx.arena.makeCell("sub")));
+        zigzag::expectWritten(h.ctx.arena.link(memN, dims.name, Posward,
+                                               h.ctx.arena.makeCell("name")));
+        for (const auto m : {memX, memY, memS})
+          zigzag::expectWritten(
+              h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, term, dims.step),
+                               dims.step, Posward, m));
+        zigzag::expectWritten(
+            h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, sub, dims.step),
+                             dims.step, Posward, memN));
+        zigzag::expectWritten(h.ctx.arena.link(
+            node, dims.grab, Posward,
+            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(term))));
+      } else {
+        const std::int64_t v = name == "x"   ? 5
+                               : name == "y" ? 8
+                               : name == "n" ? noneV
+                                             : 0;
+        zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                               h.ctx.arena.makeScalarCell(v)));
+      }
+    }
+    CellRef child = noCell;
+    if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward)) child = *c;
+    while (child != noCell && h.ctx.arena.contains(child)) {
+      bindIdents(child);
+      child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+    }
+  };
+
+  auto first = exec(h.execution("EmitExprFrag"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+  auto &arena      = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return CellValue{std::string{}};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return CellValue{std::string{}};
+    const auto r = h.ctx.core.render(*val);
+    return r ? *r : CellValue{std::string{}};
+  };
+
+  auto check = [&](const char *src, const char *wantOps,
+                   const std::function<void(const CellValue &)> &verify) {
+    auto root = parseSourceToR1(arena, h.ctx.core, src);
+    if (!root) {
+      ADD_FAILURE() << src << ": " << root.error();
+      return;
+    }
+    bindIdents(*root);
+    const auto irec =
+        varsRecord(arena, h.ctx.core, image->agentCell, "in_node", false);
+    if (!irec) {
+      ADD_FAILURE() << src << ": no in_node record";
+      return;
+    }
+    const auto iholder =
+        arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS);
+    if (!iholder) {
+      ADD_FAILURE() << src << ": no in_node holder";
+      return;
+    }
+    if (!h.ctx.core
+             .writeValue(*iholder, 0, std::nullopt,
+                         CellValue{static_cast<std::int64_t>(*root)})
+             .has_value()) {
+      ADD_FAILURE() << src << ": in_node write failed";
+      return;
+    }
+    if (!arena.linked(*iholder, reloc, DimVector::POS))
+      zigzag::expectWritten(
+          arena.link(*iholder, reloc, DimVector::POS, arena.makeCell("cell")));
+    auto outcome = exec(h.execution("EmitExprFrag"), h.ctx);
+    if (!outcome) {
+      ADD_FAILURE() << src
+                    << " exec error=" << static_cast<int>(outcome.error());
+      return;
+    }
+
+    const auto opV    = readVar("optrace");
+    const auto *opStr = std::get_if<std::string>(&opV);
+    ASSERT_NE(opStr, nullptr);
+    EXPECT_EQ(*opStr, wantOps) << src;
+
+    const CellRef head = readOptCellVar("xhead");
+    if (head == noCell || head == h.ctx.core.noneCell()) {
+      ADD_FAILURE() << src << ": no fragment head";
+      return;
+    }
+    auto binds =
+        mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+    if (!binds) {
+      ADD_FAILURE() << src << ": binds failed";
+      return;
+    }
+    MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+    const auto out = meta.runFragment(head, {});
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << out.detail;
+    if (!out.result) {
+      ADD_FAILURE() << src << ": no result";
+      return;
+    }
+    verify(*out.result);
+  };
+
+  // Some path on a real term: `t?.x`/`t?.y` Find their members and
+  // `t?.missing` reads Find's false no-member channel — all through the
+  // #OPT_IS_SOME→#OPT_UNWRAP→Find detached arm. None path: `n?.x` folds
+  // to noneCell through the op-less else arm's Value copy.
+  check("t?.x", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
+    const auto *n = std::get_if<std::int64_t>(&v);
+    ASSERT_NE(n, nullptr) << "expected int result";
+    EXPECT_EQ(*n, 42);
+  });
+  check("t?.y", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
+    const auto *s = std::get_if<std::string>(&v);
+    ASSERT_NE(s, nullptr) << "expected str result";
+    EXPECT_EQ(*s, "hi");
+  });
+  check("t?.missing", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
+    const auto *b = std::get_if<bool>(&v);
+    ASSERT_NE(b, nullptr) << "expected bool result";
+    EXPECT_FALSE(*b);
+  });
+  check("n?.x", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [&](const CellValue &v) {
+    const auto *n = std::get_if<std::int64_t>(&v);
+    ASSERT_NE(n, nullptr) << "expected int64 noneCell ref";
+    EXPECT_EQ(*n, static_cast<std::int64_t>(h.ctx.core.noneCell()));
+  });
+  // A scalar some base Finds nothing: `x?.f` unwraps 5 then Find(5,"f")
+  // hits the unbound-subject false channel.
+  check("x?.f", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
+    const auto *b = std::get_if<bool>(&v);
+    ASSERT_NE(b, nullptr) << "expected bool result";
+    EXPECT_FALSE(*b);
+  });
+
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;

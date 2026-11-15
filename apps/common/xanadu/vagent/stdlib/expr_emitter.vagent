@@ -468,16 +468,22 @@ agent ExprEmitter {
         emit_op()
       }
     }
-    // safenav (`base?.field`) lowers eagerly only for now: the some arm
-    // unwraps+Finds and the none arm yields noneCell — both value
-    // producers, so emit_safenav folds #OPT_IS_SOME like eager `if`.
-    // A deferred safenav needs the Branch-CFG join (goal-directed work)
-    // and yields unit here until that lands — the same limitation a
-    // nested `if` already carries.
+    // safenav (`base?.field`): the some arm unwraps+Finds the field and
+    // the none arm yields noneCell — both value producers, so the eager
+    // path folds #OPT_IS_SOME like `if` folds its condition.
     if nk2 == "safenav" & fragbuild != true & depth < 20 then {
       emit_safenav()
     }
-    if nk2 == "safenav" & fragbuild == true then {
+    // Deferred safenav is a value-producing two-way branch — some Finds
+    // the field, none yields noneCell — the same shape as deferred `if`,
+    // so emit_safenav_f stashes the g* arm state and seal_if/emit_if_join
+    // mint the Branch CFG unchanged. Only the root safenav reaches it
+    // (depth==1, like `if`): a nested one would re-enter emit_safenav_f
+    // and clobber the shared g* cursor mid-arm, so it yields unit.
+    if nk2 == "safenav" & fragbuild == true & depth == 1 then {
+      emit_safenav_f()
+    }
+    if nk2 == "safenav" & fragbuild == true & depth != 1 then {
       xo := make_cell(())
       push_result()
     }
@@ -1245,6 +1251,77 @@ agent ExprEmitter {
     emit_op()
   }
 
+  // Deferred safenav (`base?.field`) for EmitExprFrag — the value-producing
+  // twin of emit_safenav. emit_if_f's shape, minus the arm recursion: the
+  // base emits on the main chain, #OPT_IS_SOME becomes the Branch cond,
+  // the some arm is a DETACHED fixed-op sub-chain (#OPT_UNWRAP then Find,
+  // no sub-expressions to emit), and the none arm is an op-less noneCell
+  // const that emit_if_join's literal-arm fallback already handles. This
+  // def only stashes the g* cursor emit_if_join reads and flags gdidif so
+  // EmitExprFrag seals through seal_if unchanged — the same contract
+  // emit_if_f honors. Only the root safenav (depth==1) reaches it.
+  def emit_safenav_f() {
+    // Park the safenav node on xsnstack across the base recursion so a
+    // nested safenav in the base can't clobber the field name — the same
+    // protection emit_safenav uses for its eager some-arm.
+    set_link(in_node, "d.spin", xsnstack)
+    xsnstack := in_node
+    let sbopt := link_of(in_node, "d.grab")
+    in_node := sbopt!
+    emit_expr()
+    let sn := xsnstack
+    xsnstack := link_or(xsnstack, "d.spin", agent_cell())
+    let nmopt := link_of(sn, "d.name")
+    sn_name := nmopt!
+    sn_base := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    // #OPT_IS_SOME probe on the main chain; its output cell is the Branch
+    // condition, and frtlast right after it is the Branch splice point.
+    lres := sn_base
+    rres := sn_base
+    xres3 := sn_base
+    opcname := "#OPT_IS_SOME"
+    emit_op_f()
+    gcond := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    gpre := frtlast
+    gcondops := fragcount
+    // Some arm, detached (gact): UNWRAP then Find as two fixed host ops.
+    // ghead lands on UNWRAP (the arm entry Branch targets), gtail on Find
+    // (the arm tail emit_if_join spins into the shared Value copy).
+    gact := true
+    ghead := agent_cell()
+    gtail := agent_cell()
+    garmn := 0
+    lres := sn_base
+    rres := sn_base
+    xres3 := sn_base
+    opcname := "#OPT_UNWRAP"
+    emit_op_f()
+    let sinner := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    lres := sinner
+    rres := sn_name
+    xres3 := sinner
+    opcname := "Find"
+    emit_op_f()
+    gte := ghead
+    gtt := gtail
+    gtr := xstack
+    gthenops := garmn
+    xstack := link_or(xstack, "d.step", agent_cell())
+    // None arm is op-less: a noneCell const cell is the arm result and
+    // gelseops=0 makes emit_if_join fall the Branch entry back to the
+    // arm's Value copy — the same literal-arm path `if` uses.
+    let snone := none_cell()
+    gsr := make_cell(snone)
+    gse := agent_cell()
+    gst := agent_cell()
+    gelseops := 0
+    gact := false
+    gdidif := true
+  }
+
   // Appends one cell to the deferred fragment's d.refs inventory — the
   // int64-scalar-cell shape emit_op's inline br0..brx3 chain mints, but
   // accumulated once for the whole parametric fragment. The cell to
@@ -1597,6 +1674,7 @@ agent ExprEmitter {
     xstack := agent_cell()
     xnostack := agent_cell()
     xifstack := agent_cell()
+    xsnstack := agent_cell()
     xblkkeep := agent_cell()
     xblknext := agent_cell()
     blkend := make_cell("END")
@@ -1618,6 +1696,7 @@ agent ExprEmitter {
     xstack := agent_cell()
     xnostack := agent_cell()
     xifstack := agent_cell()
+    xsnstack := agent_cell()
     xblkkeep := agent_cell()
     xblknext := agent_cell()
     blkend := make_cell("END")
