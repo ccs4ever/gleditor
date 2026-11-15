@@ -8,6 +8,8 @@
 #include "meta.hpp"
 #include "records.hpp"
 
+#include <charconv>
+#include <cmath>
 #include <functional>
 #include <unordered_set>
 
@@ -1197,6 +1199,24 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // args[0] against, so a `none` literal can mint it through
         // make_cell rather than needing an Opt-typed binding.
         resVal = CellValue{static_cast<std::int64_t>(core.noneCell())};
+      } else if (metaVerb == "str_to_double") {
+        // Total Float parse for emit_lit's lit.float arm: the R1
+        // payload is the source spelling (underscores included), so
+        // mirror the C++ literal path — strip '_', from_chars the
+        // whole string, require a finite double. lit.float payloads
+        // are pre-validated, so an unparseable arg folds to 0.0 rather
+        // than needing an Opt<Float> the emitter cannot yet unwrap.
+        if (metaArgs.empty()) return false;
+        auto spelling = asStr(metaArgs[0]);
+        std::erase(spelling, '_');
+        double value{};
+        const auto parsed = std::from_chars(
+            spelling.data(), spelling.data() + spelling.size(), value);
+        resVal = CellValue{(parsed.ec == std::errc{} &&
+                            parsed.ptr == spelling.data() + spelling.size() &&
+                            std::isfinite(value))
+                               ? value
+                               : 0.0};
       } else if (metaVerb == "graft_where") {
         if (metaArgs.size() < 2) return false;
         auto m = meta.graftWhere(asCell(metaArgs[0]), asCell(metaArgs[1]));

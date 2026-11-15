@@ -395,6 +395,7 @@ struct Lowerer {
         "program",
         "agent_cell",
         "none_cell",
+        "str_to_double",
         "grab_of",
         "step_of",
         "values_of",
@@ -456,6 +457,7 @@ struct Lowerer {
         name == "op_bind_in" || name == "op_bind_out")
       return Type{"Bool", {}};
     if (name == "next_rand" || name == "none_cell") return Type{"Int", {}};
+    if (name == "str_to_double") return Type{"Float", {}};
     if (name == "registration") return Type{"Str", {}};
     if (name == "module_named" || name == "symbol_named" ||
         name == "plan_named" || name == "dim_named" || name == "var_of" ||

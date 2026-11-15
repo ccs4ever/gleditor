@@ -158,7 +158,7 @@ agent ExprEmitter {
     depth := depth + 1
     dbg := dbg ++ nk ++ ";"
     if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" |
-       nk2 == "lit.unit" then {
+       nk2 == "lit.unit" | nk2 == "lit.float" then {
       emit_lit()
     }
     // `coalesce` (`??`) shares binary's two-operand staging — opt then
@@ -592,7 +592,8 @@ agent ExprEmitter {
     // Yield unit — the visit is already recorded in dbg — until the
     // kind's real lowering lands.
     if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
-       nk2 != "lit.unit" & nk2 != "binary" & nk2 != "coalesce" &
+       nk2 != "lit.unit" & nk2 != "lit.float" & nk2 != "binary" &
+       nk2 != "coalesce" &
        nk2 != "range" & nk2 != "unary" & nk2 != "field" & nk2 != "call" &
        nk2 != "ident" & nk2 != "if" & nk2 != "block" & nk2 != "let" &
        nk2 != "static" then {
@@ -670,6 +671,15 @@ agent ExprEmitter {
       } else {
         xo := make_cell(())
       }
+    }
+    if lnk == "lit.float" then {
+      // payload is the source spelling (underscores included);
+      // str_to_double parses it total — lit.float spellings are
+      // pre-validated finite doubles, so 0.0 only guards a corrupt
+      // payload. make_cell(double) mints the scalar Float cell the
+      // C++ literal path produces.
+      let dv := str_to_double(payload)
+      xo := make_cell(dv)
     }
     push_result()
   }

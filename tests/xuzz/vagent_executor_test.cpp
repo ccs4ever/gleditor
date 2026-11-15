@@ -3470,6 +3470,15 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     ASSERT_NE(b, nullptr) << src << " expected bool result";
     EXPECT_EQ(*b, want) << src;
   };
+  const auto expectDouble = [&](const char *src, const char *ops, double want) {
+    const auto ro = runOne(src);
+    ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
+    EXPECT_EQ(ro.optrace, ops) << src;
+    ASSERT_TRUE(ro.result.has_value()) << src;
+    const auto *d = std::get_if<double>(&*ro.result);
+    ASSERT_NE(d, nullptr) << src << " expected double result";
+    EXPECT_DOUBLE_EQ(*d, want) << src;
+  };
 
   // Non-call baselines through the same harness.
   expectInt("1 + 2", "Add;", 3);
@@ -3514,6 +3523,17 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   // ops, so xhead is never set — the same gap every literal shares.)
   expectInt("none ?? 5", "#OPT_COALESCE;", 5);
   expectInt("(none ?? 3) + 1", "#OPT_COALESCE;Add;", 4);
+
+  // `lit.float` lowers through str_to_double → make_cell(double): the
+  // spelling (underscores stripped, finite-checked) becomes a scalar
+  // Float cell, and arithmetic promotes to double exactly like the C++
+  // path. Bare `1.5` is untested for the same literal-only xhead gap
+  // `none` documents, so each case rides an op — Add/Mul on two floats
+  // and a nested Add·Mul chain.
+  expectDouble("1.5 + 2.5", "Add;", 4.0);
+  expectDouble("2.5 * 4.0", "Mul;", 10.0);
+  expectDouble("(1.5 + 2.5) * 2.0", "Add;Mul;", 8.0);
+  expectDouble("1_000.5 - 0.5", "Sub;", 1000.0);
 
   // `..`/`to` lower to #RANGE_LIST — lo, hi, and a step that fake-fills
   // to a literal 1 on the two-child form, matching the host op's own
