@@ -338,18 +338,21 @@ agent ExprEmitter {
     // re-entrant. Two disjoint single-branch arms, not an if/else: a
     // member:call dispatches from a bare `if` guard (the seal_frag gate
     // proves it) but the if/else form doesn't reach the callee.
-    // Deferred `if` CFG is built but dormant: emit_if_f emits cond +
-    // detached arms into the g* vars and emit_if_join mints the Nop
-    // join/Value copies/Branch — all verified to construct a valid graph
-    // (optrace Gt;Add;Mul;, fragrefs populated). What blocks sealing is
-    // carrying the join OP CELL from emit_if_join to a seal def: op-cell
-    // agent-var writes only survive the spine export from emit_op_f's
-    // depth-2 slot (frtlast/frttail), and every depth-3 write of gjoin
-    // reads back agent_cell() so seal_if's set_link faults. Two leads
-    // for the next pass: (a) call emit_if_join from emit_expr directly
-    // so the join write lands at emit_op_f's depth, or (b) teach
-    // emit_op_f to mint the join so frttail names it. Until then the
-    // fragbuild `if` yields unit like every unlowered kind.
+    // Deferred `if` status (verified by bisect, kept dormant):
+    // emit_if_f→emit_expr mutual recursion through member:call WORKS —
+    // the same shape emit_block_stmt→emit_expr uses for blocks — and a
+    // lone `if fragbuild==true then emit_if_f()` arm emits the whole
+    // expression: optrace Gt;Add;Mul;, fragcount=3, clean exec. What
+    // cannot be placed is emit_if_join, the ~80-line CFG def (4 mint_op,
+    // 8 op_bind, 6 set_link, 13 track_f): member:calling it from
+    // emit_expr's recursion, from emit_if_f's tail, or gating it in
+    // EmitExprFrag each broke that caller's spine lowering (empty
+    // optrace / handler-never-ran). Its CFG construction is verified
+    // correct in isolation; the open problem is giving the spine
+    // lowering a context that can host the fragment verbs at this depth
+    // — likely a C++ change (a dedicated join op minted by emit_op_f, or
+    // a shallower seal entry), not more .vagent reshuffling. Until then
+    // the fragbuild `if` yields unit like every unlowered kind.
     if nk2 == "if" & fragbuild == true then {
       xo := make_cell(())
       push_result()
