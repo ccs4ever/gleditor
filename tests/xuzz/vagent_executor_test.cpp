@@ -3508,7 +3508,12 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   // Two-input byte_at and three-input clamp/str_slice.
   expectInt("byte_at(\"abc\", 2)", "ByteAt;", 98);
   expectInt("clamp(5, 1, 3)", "Clamp;", 3);
-  expectStr("str_slice(\"hello\", 1, 3)", "StrSlice;", "hel");
+  // str_slice is a 0-based end-exclusive slice, not the VM's 1-based
+  // closed interval: the emitter desugars it to Add(start,+1) feeding
+  // StrSlice, so "hello"[1:3) = "el" — never the raw [1,3] "hel".
+  expectStr("str_slice(\"hello\", 1, 3)", "Add;StrSlice;", "el");
+  expectStr("str_slice(\"hello\", 0, 1)", "Add;StrSlice;", "h");
+  expectStr("str_slice(\"hello\", 0, 5)", "Add;StrSlice;", "hello");
 
   // `bool_not` lowers to the #BOOL_NOT host call — a strict {0,1} flip
   // that accepts the int64{0,1} payloads lit.bool mints. A Bool

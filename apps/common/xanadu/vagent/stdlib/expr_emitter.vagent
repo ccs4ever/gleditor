@@ -496,10 +496,27 @@ agent ExprEmitter {
       xstack := link_or(xstack, "d.step", agent_cell())
       opcname := value_of(xstack)
       xstack := link_or(xstack, "d.step", agent_cell())
-      if fragbuild == true then {
-        emit_op_f()
+      // str_slice is the one builtin that is NOT a single VM op: the
+      // source contract is a 0-based end-exclusive slice
+      // (str_slice(src,p,len) is the tail, str_slice(rest,0,1) the head)
+      // while the VM's StrSlice is a 1-based closed interval, so start
+      // shifts +1 and end passes through — [s,e) ≡ [s+1,e]. compiler.cpp
+      // lowers it as Add(start,1) feeding StrSlice(str,·,end); emitting
+      // raw StrSlice would read the 0-based start as 1-based and
+      // mis-slice. Keyed on opcname, not opname: opname is an agent var
+      // the operand emit_expr calls can clobber, while opcname was just
+      // popped fresh and StrSlice only ever comes from str_slice. The
+      // desugar lives in emit_str_slice — operand/opcode var writes must
+      // sit at def-body level for member:calls to see them, which an
+      // if-block's scoped := would hide from emit_op.
+      if opcname == "StrSlice" then {
+        emit_str_slice()
       } else {
-        emit_op()
+        if fragbuild == true then {
+          emit_op_f()
+        } else {
+          emit_op()
+        }
       }
     }
     // Deferred mode cannot fold `if`: the condition's result cell is an
@@ -986,6 +1003,43 @@ agent ExprEmitter {
     }
     xo := zdst
     push_result()
+  }
+
+  // str_slice's desugar: lres/rres/xres3 arrive as str/start/end from the
+  // call arm's three-slot staging. The source contract is 0-based
+  // end-exclusive but the VM's StrSlice is a 1-based closed interval, so
+  // start shifts +1 through an Add and end passes through — [s,e) ≡
+  // [s+1,e], compiler.cpp's lowering. Every operand/opcode write sits at
+  // def-body level: an if-block's scoped := would hide the new
+  // lres/rres/xres3/opcname from the member:calls, which is why this is
+  // its own def and not an arm inside the call's StrSlice guard. The
+  // Add's pushed result is popped so the pair still nets one value.
+  // `ss`-prefixed lets keep stateSide names off the other defs' records.
+  def emit_str_slice() {
+    let ssstr := lres
+    let ssst := rres
+    let ssen := xres3
+    let ssone := make_cell(1)
+    opcname := "Add"
+    lres := ssst
+    rres := ssone
+    xres3 := ssst
+    if fragbuild == true then {
+      emit_op_f()
+    } else {
+      emit_op()
+    }
+    let ssadj := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    opcname := "StrSlice"
+    lres := ssstr
+    rres := ssadj
+    xres3 := ssen
+    if fragbuild == true then {
+      emit_op_f()
+    } else {
+      emit_op()
+    }
   }
 
   // Appends one cell to the deferred fragment's d.refs inventory — the
