@@ -20,7 +20,13 @@ import std:zigzag as zz
 // set_link/link_or on it silently no-op). The if arm stages its then/else
 // pair on a dedicated xifstack head over the same d.spin dim so the
 // condition's own operand traffic on xnostack cannot disturb them. A
-// binary node pushes its
+// block's child chain is walked by emit_block_stmt on two more heads:
+// xblkkeep names the statement to emit, and xblknext carries the NEXT
+// sibling — captured before emit_expr and popped after, so a nested
+// block's own walk cannot clobber this frame's continuation the way a
+// spine-let or post-recursion link_of could. blkend is a text sentinel
+// ("END") marking chain end, since a real sibling is always an AST
+// kind-tag cell. A binary node pushes its
 // op-name cell first, then recurses left then right; post-order pops
 // leave the op-name cell on top for emit_op. Post-recursion members must
 // be guarded only by spine-locals (nk2): `if cond then {…}` lowers each
@@ -53,6 +59,9 @@ agent ExprEmitter {
   var rnode_s: Cell := agent_cell()
   var xres3: Cell := agent_cell()
   var xnode3: Cell := agent_cell()
+  var xblkkeep: Cell := agent_cell()
+  var xblknext: Cell := agent_cell()
+  var blkend: Cell := agent_cell()
   var xhead: Opt<Cell> := none
   var nk: Str := ""
   var opname: Str := ""
@@ -290,6 +299,82 @@ agent ExprEmitter {
       xifstack := link_or(xifstack, "d.spin", agent_cell())
       xifstack := link_or(xifstack, "d.spin", agent_cell())
     }
+    if nk2 == "block" & depth < 60 then {
+      // block children are statements on the d.grab→d.step chain; the
+      // last one's value is the block's result. emit_block_stmt walks
+      // the chain recursively — .vagent has no loop — emitting each
+      // child and discarding every value but the tail's, so a block of
+      // pure expressions yields its final statement's value. An empty
+      // {} yields unit.
+      let bfirst_opt := link_of(in_node, "d.grab")
+      if bfirst_opt != none then {
+        xblkkeep := bfirst_opt!
+        emit_block_stmt()
+      } else {
+        xo := make_cell(())
+        push_result()
+      }
+    }
+    if nk2 == "let" then {
+      // let yields unit. Its value is discarded either way — the bound
+      // name's cell is resolver-static, already sitting in the ident's
+      // d.grab — so the initializer is emitted only so its traversal
+      // still lands in dbg for audit. name-let (`let x := e`) has the
+      // init as its sole d.grab child; pattern-let (`let (a,b) := e`)
+      // leads with the pattern, which is not an expression and lowers
+      // through the catch-all to unit harmlessly. Walking past the
+      // first child via d.step is unreliable one level down (a nested
+      // child's sibling link can alias an ancestor), so only the head
+      // child is visited.
+      let linit_opt := link_of(in_node, "d.grab")
+      in_node := linit_opt ?? agent_cell()
+      emit_expr()
+      xstack := link_or(xstack, "d.step", agent_cell())
+      xo := make_cell(())
+      push_result()
+    }
+    // Catch-all: a node kind emit_expr does not lower yet still owes
+    // the operand stack exactly one value, or a containing block's
+    // discard pop would underflow and a parent op would bind garbage.
+    // Yield unit — the visit is already recorded in dbg — until the
+    // kind's real lowering lands.
+    if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
+       nk2 != "binary" & nk2 != "unary" & nk2 != "call" & nk2 != "ident" &
+       nk2 != "if" & nk2 != "block" & nk2 != "let" then {
+      xo := make_cell(())
+      push_result()
+    }
+  }
+
+  // Recursive block-child walker. The statement to emit rides xblkkeep's
+  // head — an agent var is fine here because it is rewritten from a
+  // surviving source before every use, never read back after a recursion
+  // that could have clobbered it. The harder problem is the CONTINUATION:
+  // which sibling follows the statement being emitted. It is captured
+  // BEFORE emit_expr and preserved as a cell on xblknext — the same
+  // balanced cell-chain discipline xnostack/xifstack use — so a nested
+  // block's own walk pushes and pops its continuations without touching
+  // this frame's. blkend is a text sentinel marking chain end: real
+  // siblings are always AST kind-tag cells, never "END".
+  def emit_block_stmt() {
+    let cur0 := xblkkeep
+    let nxt0_opt := link_of(cur0, "d.step")
+    let cont := nxt0_opt ?? blkend
+    set_link(cont, "d.spin", xblknext)
+    xblknext := cont
+    in_node := cur0
+    emit_expr()
+    // Pop the preserved continuation; nested walks leave it back on top.
+    let nx := xblknext
+    xblknext := link_or(xblknext, "d.spin", agent_cell())
+    let nxtext := zz.text_of(nx)
+    if nxtext != "END" then {
+      // A sibling follows, so this statement's value is not the block's:
+      // discard it and continue with the preserved sibling.
+      xstack := link_or(xstack, "d.step", agent_cell())
+      xblkkeep := nx
+      emit_block_stmt()
+    }
   }
 
   def emit_lit() {
@@ -466,6 +551,9 @@ agent ExprEmitter {
     xstack := agent_cell()
     xnostack := agent_cell()
     xifstack := agent_cell()
+    xblkkeep := agent_cell()
+    xblknext := agent_cell()
+    blkend := make_cell("END")
     xhead := none
     emit_expr()
   }
