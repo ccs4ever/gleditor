@@ -3801,6 +3801,107 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricCallIdents) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaExprEmitterParametricBoolResult) {
+  // Deferred coverage of the Bool result_type arm: (x + y) < 20 lowers
+  // to Add feeding Lt, both through emit_op_f, and frtrt's match must
+  // stamp "Bool" so the sealed fragment's result_slot carries a Bool.
+  // x=5, y=8 → 13 < 20 → true as one deferred graph.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  const auto &dims = h.ctx.core.dims();
+  std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+    if (node == noCell || !h.ctx.arena.contains(node)) return;
+    if (h.ctx.arena.textOf(node) == "ident") {
+      const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+      const auto name =
+          nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+      const std::int64_t v = name == "x" ? 5 : (name == "y" ? 8 : 0);
+      zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                             h.ctx.arena.makeScalarCell(v)));
+    }
+    CellRef child = noCell;
+    if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward))
+      child = *c;
+    while (child != noCell && h.ctx.arena.contains(child)) {
+      bindIdents(child);
+      child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+    }
+  };
+
+  auto first = exec(h.execution("EmitExprFrag"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+
+  auto root = parseSourceToR1(h.ctx.arena, h.ctx.core, "(x + y) < 20");
+  ASSERT_TRUE(root.has_value()) << root.error();
+  bindIdents(*root);
+  const auto irec = varsRecord(h.ctx.arena, h.ctx.core, image->agentCell,
+                               "in_node", false);
+  ASSERT_TRUE(irec.has_value());
+  const auto iholder =
+      h.ctx.arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS);
+  ASSERT_TRUE(iholder.has_value());
+  ASSERT_TRUE(h.ctx.core
+                  .writeValue(*iholder, 0, std::nullopt,
+                              CellValue{static_cast<std::int64_t>(*root)})
+                  .has_value());
+  if (!h.ctx.arena.linked(*iholder, reloc, DimVector::POS))
+    zigzag::expectWritten(h.ctx.arena.link(*iholder, reloc, DimVector::POS,
+                                           h.ctx.arena.makeCell("cell")));
+  auto outcome = exec(h.execution("EmitExprFrag"), h.ctx);
+  ASSERT_TRUE(outcome) << "exec error=" << static_cast<int>(outcome.error());
+  auto &arena = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return CellValue{std::string{}};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return CellValue{std::string{}};
+    const auto r = h.ctx.core.render(*val);
+    return r ? *r : CellValue{std::string{}};
+  };
+
+  const auto opV    = readVar("optrace");
+  const auto *opStr = std::get_if<std::string>(&opV);
+  ASSERT_NE(opStr, nullptr);
+  EXPECT_EQ(*opStr, "Add;Lt;");
+
+  const CellRef head = readOptCellVar("xhead");
+  ASSERT_NE(head, noCell);
+  ASSERT_NE(head, h.ctx.core.noneCell());
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  const auto out = meta.runFragment(head, {});
+  EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None) << out.detail;
+  ASSERT_TRUE(out.result.has_value());
+  const auto *b = std::get_if<bool>(&*out.result);
+  ASSERT_NE(b, nullptr) << "expected bool result";
+  EXPECT_TRUE(*b);
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
