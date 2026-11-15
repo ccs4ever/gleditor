@@ -76,6 +76,18 @@ import std:zigzag as zz
 // the builtins also means lowering `scan` itself and giving emit_op (or
 // a sibling) a multi-op fragment shape that can express a fail edge —
 // the single biggest remaining capability.
+//
+// Two findings that shorten the path. First, the Branch CFG machinery
+// already exists for deferred `if` (emit_if_f → seal_if → emit_if_join
+// mints a Branch op, in0=cond / in1=thenEntry-ref / d.spin=elseEntry,
+// with detached g* sub-chains) — what unwrap.soft/match/scan need is a
+// variant whose false arm seals to a Fail cell instead of an else→Return,
+// plus the per-fragment fail = mint("Fail") ref-box. Second, the unary
+// arm's `!`/`not`→Not and `_`→Sub(0,·) fallback diverge from the checker
+// for the PREFIX forms `!x` (force-unwrap/generation), `*x` (size) and
+// `?x` (soft unwrap) — all latent today because no stdlib module uses
+// prefix `!`/`*`/`?` (only postfix `x!`/`x?`, which are SoftUnwrap/
+// HardUnwrap kinds, not Unary).
 
 event EmitExpr {}
 event EmitExprFrag {}
