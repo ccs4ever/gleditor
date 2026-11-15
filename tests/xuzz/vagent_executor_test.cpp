@@ -3402,6 +3402,29 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     ASSERT_NE(s, nullptr) << src << " expected string result";
     EXPECT_EQ(*s, want) << src;
   };
+  // A host call that yields a List<Int> — #RANGE_LIST — returns the list
+  // head as an int64 cell ref, so the elements are read back off the
+  // step-dim rank rather than compared as a scalar.
+  const auto expectList = [&](const char *src, const char *ops,
+                              const std::vector<std::int64_t> &want) {
+    const auto ro = runOne(src);
+    ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
+    EXPECT_EQ(ro.optrace, ops) << src;
+    ASSERT_TRUE(ro.result.has_value()) << src;
+    const auto *head = std::get_if<std::int64_t>(&*ro.result);
+    ASSERT_NE(head, nullptr) << src << " expected list ref result";
+    const auto step = h.ctx.core.dims().step;
+    std::vector<std::int64_t> got;
+    for (const CellRef cell :
+         zigzag::rank(h.ctx.arena, static_cast<CellRef>(*head), step)) {
+      const auto v = h.ctx.core.render(cell);
+      ASSERT_TRUE(v.has_value()) << src << " unrenderable list element";
+      const auto *iv = std::get_if<std::int64_t>(&*v);
+      ASSERT_NE(iv, nullptr) << src << " non-int list element";
+      got.push_back(*iv);
+    }
+    EXPECT_EQ(got, want) << src;
+  };
 
   // Non-call baselines through the same harness.
   expectInt("1 + 2", "Add;", 3);
@@ -3437,6 +3460,15 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("n ?? 10", "#OPT_COALESCE;", 10);
   expectInt("x ?? 10", "#OPT_COALESCE;", 5);
   expectInt("(n ?? 3) + 1", "#OPT_COALESCE;Add;", 4);
+
+  // `..`/`to` lower to #RANGE_LIST — lo, hi, and a step that fake-fills
+  // to a literal 1 on the two-child form, matching the host op's own
+  // default. The `by` step is the third child. Bounds may be expressions,
+  // so a nested Add inside the range exercises the three-slot staging.
+  expectList("1..3", "#RANGE_LIST;", {1, 2, 3});
+  expectList("1 to 4", "#RANGE_LIST;", {1, 2, 3, 4});
+  expectList("1 to 5 by 2", "#RANGE_LIST;", {1, 3, 5});
+  expectList("(x - 4)..(x + 1)", "Sub;Add;#RANGE_LIST;", {1, 2, 3, 4, 5, 6});
 }
 
 TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {

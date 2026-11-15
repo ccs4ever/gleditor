@@ -219,6 +219,56 @@ agent ExprEmitter {
         emit_op()
       }
     }
+    // `range` (`a..b`, `a to b [by c]`) lowers to the #RANGE_LIST host
+    // call — lo, hi, and an optional step that defaults to a literal 1.
+    // Children chain off d.grab/d.step like binary's, but a `by` step
+    // makes it three operands, so staging mirrors the call arm's
+    // always-three shape: the step slot fake-fills with lit.int(1) when
+    // the node carries only lo/hi, which is exactly #RANGE_LIST's own
+    // default, so no arity branch is needed. The fake node is a `let`,
+    // not an agent var — a nested range's own arm must not re-push it.
+    if nk2 == "range" & depth < 20 then {
+      let lo_opt := link_of(in_node, "d.grab")
+      lnode_s := lo_opt!
+      let hi_opt := link_of(lnode_s, "d.step")
+      rnode_s := hi_opt!
+      let st_opt := link_of(rnode_s, "d.step")
+      let fs := make_cell("lit.int")
+      let fsp := make_cell("1")
+      set_link(fs, "d.name", fsp)
+      xnode3 := st_opt ?? fs
+      opcname := "#RANGE_LIST"
+      xo := make_cell(opcname)
+      push_result()
+      set_link(xnode3, "d.spin", xnostack)
+      xnostack := xnode3
+      set_link(rnode_s, "d.spin", xnostack)
+      xnostack := rnode_s
+      set_link(lnode_s, "d.spin", xnostack)
+      xnostack := lnode_s
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      in_node := xnostack
+      xnostack := link_or(xnostack, "d.spin", agent_cell())
+      emit_expr()
+      xres3 := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      rres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      lres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      opcname := value_of(xstack)
+      xstack := link_or(xstack, "d.step", agent_cell())
+      if fragbuild == true then {
+        emit_op_f()
+      } else {
+        emit_op()
+      }
+    }
     if nk2 == "unary" & depth < 20 then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
@@ -504,9 +554,9 @@ agent ExprEmitter {
     // Yield unit — the visit is already recorded in dbg — until the
     // kind's real lowering lands.
     if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
-       nk2 != "binary" & nk2 != "coalesce" & nk2 != "unary" &
-       nk2 != "call" & nk2 != "ident" & nk2 != "if" & nk2 != "block" &
-       nk2 != "let" & nk2 != "static" then {
+       nk2 != "binary" & nk2 != "coalesce" & nk2 != "range" &
+       nk2 != "unary" & nk2 != "call" & nk2 != "ident" & nk2 != "if" &
+       nk2 != "block" & nk2 != "let" & nk2 != "static" then {
       xo := make_cell(())
       push_result()
     }
@@ -601,6 +651,7 @@ agent ExprEmitter {
       "Not" => 1
       "Clamp" => 3
       "StrSlice" => 3
+      "#RANGE_LIST" => 3
       _ => 2
     }
     // op_bind_in yields Bool, which a bare `if` branch rejects (it must
@@ -651,6 +702,7 @@ agent ExprEmitter {
       "ToLower" => "Str"
       "ToUpper" => "Str"
       "StrSlice" => "Str"
+      "#RANGE_LIST" => "List"
       _ => "Int"
     }
     let btb := make_cell(rt)
@@ -745,6 +797,7 @@ agent ExprEmitter {
       "Not" => 1
       "Clamp" => 3
       "StrSlice" => 3
+      "#RANGE_LIST" => 3
       _ => 2
     }
     if zar >= 1 then {
@@ -806,6 +859,7 @@ agent ExprEmitter {
       "ToLower" => "Str"
       "ToUpper" => "Str"
       "StrSlice" => "Str"
+      "#RANGE_LIST" => "List"
       _ => "Int"
     }
     xo := zdst
