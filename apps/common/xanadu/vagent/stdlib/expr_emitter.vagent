@@ -503,19 +503,24 @@ agent ExprEmitter {
       // shifts +1 and end passes through — [s,e) ≡ [s+1,e]. compiler.cpp
       // lowers it as Add(start,1) feeding StrSlice(str,·,end); emitting
       // raw StrSlice would read the 0-based start as 1-based and
-      // mis-slice. Keyed on opcname, not opname: opname is an agent var
-      // the operand emit_expr calls can clobber, while opcname was just
-      // popped fresh and StrSlice only ever comes from str_slice. The
-      // desugar lives in emit_str_slice — operand/opcode var writes must
-      // sit at def-body level for member:calls to see them, which an
-      // if-block's scoped := would hide from emit_op.
+      // mis-slice. byte_at has the same 0-based→1-based bridge plus a
+      // Max(i,-1) clamp so negatives hit the op's bounds none — emit_byte_at.
+      // Both are keyed on opcname, not opname: opname is an agent var the
+      // operand emit_expr calls can clobber, while opcname was just popped
+      // fresh. The desugars live in their own defs — operand/opcode var
+      // writes must sit at def-body level for member:calls to see them,
+      // which an if-block's scoped := would hide from emit_op.
       if opcname == "StrSlice" then {
         emit_str_slice()
       } else {
-        if fragbuild == true then {
-          emit_op_f()
+        if opcname == "ByteAt" then {
+          emit_byte_at()
         } else {
-          emit_op()
+          if fragbuild == true then {
+            emit_op_f()
+          } else {
+            emit_op()
+          }
         }
       }
     }
@@ -1035,6 +1040,57 @@ agent ExprEmitter {
     lres := ssstr
     rres := ssadj
     xres3 := ssen
+    if fragbuild == true then {
+      emit_op_f()
+    } else {
+      emit_op()
+    }
+  }
+
+  // byte_at's desugar, same shape as emit_str_slice but three ops:
+  // byte_at(s,i) is the 0-based primitive — none outside [0,size) —
+  // while the VM's ByteAt is 1-based and reads negative indices from the
+  // end. compiler.cpp bridges with Max(i,-1) so every negative lands on
+  // the op's own bounds failure, then Add(+1) into the 1-based domain:
+  // Max→Add→ByteAt. That bounds failure is a backtrack, not a noneCell —
+  // the eager isolated-fragment run can't express it, so only in-bounds
+  // reads are meaningful here (the deferred goal-directed path owns OOB).
+  // lres/rres/xres3 arrive as str/index/dummy from the three-slot
+  // staging; the two intermediate results are popped so the triple still
+  // nets one pushed value. Every operand/opcode write sits at def-body
+  // level for the member:calls, and `bb`-prefixed lets keep stateSide
+  // names off the other defs.
+  def emit_byte_at() {
+    let bbs := lres
+    let bbi := rres
+    let bbm1 := make_cell(-1)
+    let bbone := make_cell(1)
+    opcname := "Max"
+    lres := bbi
+    rres := bbm1
+    xres3 := bbi
+    if fragbuild == true then {
+      emit_op_f()
+    } else {
+      emit_op()
+    }
+    let bbclamped := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    opcname := "Add"
+    lres := bbclamped
+    rres := bbone
+    xres3 := bbclamped
+    if fragbuild == true then {
+      emit_op_f()
+    } else {
+      emit_op()
+    }
+    let bbadj := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    opcname := "ByteAt"
+    lres := bbs
+    rres := bbadj
+    xres3 := bbs
     if fragbuild == true then {
       emit_op_f()
     } else {

@@ -3506,7 +3506,14 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectStr("to_upper(\"aBc\")", "ToUpper;", "ABC");
 
   // Two-input byte_at and three-input clamp/str_slice.
-  expectInt("byte_at(\"abc\", 2)", "ByteAt;", 98);
+  // byte_at is the 0-based primitive bridged to the VM's 1-based ByteAt:
+  // Max(i,-1) clamps negatives onto the op's bounds edge and Add(+1)
+  // shifts into the 1-based domain, so "abc"[2]='c'=99. An
+  // out-of-range index backtracks (goal-directed `none`), which the
+  // eager isolated-fragment path can't express — only in-bounds is
+  // asserted here.
+  expectInt("byte_at(\"abc\", 2)", "Max;Add;ByteAt;", 99);
+  expectInt("byte_at(\"abc\", 0)", "Max;Add;ByteAt;", 97);
   expectInt("clamp(5, 1, 3)", "Clamp;", 3);
   // str_slice is a 0-based end-exclusive slice, not the VM's 1-based
   // closed interval: the emitter desugars it to Add(start,+1) feeding
