@@ -3272,12 +3272,48 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
       // bound cell must carry that ref as its payload.
       const std::int64_t noneV =
           static_cast<std::int64_t>(h.ctx.core.noneCell());
-      const std::int64_t v = name == "x"   ? 5
-                             : name == "y" ? 8
-                             : name == "n" ? noneV
-                                           : 0;
-      zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
-                                             h.ctx.arena.makeScalarCell(v)));
+      if (name == "t") {
+        // `t` stands in for a term/record cell: the ident binds a
+        // ref-box scalar holding int64(termCell), so `t.x` lowers to
+        // Find(termCell,"x") walking term's +d.step members for the
+        // +d.name-matched member's rendered value. Members cover an
+        // Int (x=42), a Str (y="hi"), a nested term reached through a
+        // ref-box member (sub → a cell whose own +d.step holds
+        // name="deep"), and leave "missing" absent so Find's false
+        // no-member channel is exercised too.
+        const auto term = h.ctx.arena.makeCell("Term");
+        const auto sub  = h.ctx.arena.makeCell("Sub");
+        const auto memX = h.ctx.arena.makeScalarCell(std::int64_t{42});
+        const auto memY = h.ctx.arena.makeCell("hi");
+        const auto memS =
+            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(sub));
+        const auto memN = h.ctx.arena.makeCell("deep");
+        zigzag::expectWritten(h.ctx.arena.link(memX, dims.name, Posward,
+                                               h.ctx.arena.makeCell("x")));
+        zigzag::expectWritten(h.ctx.arena.link(memY, dims.name, Posward,
+                                               h.ctx.arena.makeCell("y")));
+        zigzag::expectWritten(h.ctx.arena.link(memS, dims.name, Posward,
+                                               h.ctx.arena.makeCell("sub")));
+        zigzag::expectWritten(h.ctx.arena.link(memN, dims.name, Posward,
+                                               h.ctx.arena.makeCell("name")));
+        for (const auto m : {memX, memY, memS})
+          zigzag::expectWritten(
+              h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, term, dims.step),
+                               dims.step, Posward, m));
+        zigzag::expectWritten(
+            h.ctx.arena.link(zigzag::rankTail(h.ctx.arena, sub, dims.step),
+                             dims.step, Posward, memN));
+        zigzag::expectWritten(h.ctx.arena.link(
+            node, dims.grab, Posward,
+            h.ctx.arena.makeScalarCell(static_cast<std::int64_t>(term))));
+      } else {
+        const std::int64_t v = name == "x"   ? 5
+                               : name == "y" ? 8
+                               : name == "n" ? noneV
+                                             : 0;
+        zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                               h.ctx.arena.makeScalarCell(v)));
+      }
     }
     CellRef child = noCell;
     if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward))
@@ -3425,6 +3461,15 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
     }
     EXPECT_EQ(got, want) << src;
   };
+  const auto expectBool = [&](const char *src, const char *ops, bool want) {
+    const auto ro = runOne(src);
+    ASSERT_TRUE(ro.error.empty()) << src << ": " << ro.error;
+    EXPECT_EQ(ro.optrace, ops) << src;
+    ASSERT_TRUE(ro.result.has_value()) << src;
+    const auto *b = std::get_if<bool>(&*ro.result);
+    ASSERT_NE(b, nullptr) << src << " expected bool result";
+    EXPECT_EQ(*b, want) << src;
+  };
 
   // Non-call baselines through the same harness.
   expectInt("1 + 2", "Add;", 3);
@@ -3478,6 +3523,20 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectList("1 to 4", "#RANGE_LIST;", {1, 2, 3, 4});
   expectList("1 to 5 by 2", "#RANGE_LIST;", {1, 3, 5});
   expectList("(x - 4)..(x + 1)", "Sub;Add;#RANGE_LIST;", {1, 2, 3, 4, 5, 6});
+
+  // `base.name` lowers to Find(subject, name): the subject operand's
+  // int names a term cell and the op walks its +d.step rank for the
+  // +d.name-matched member, yielding the member's rendered value — a
+  // missing member reads Find's false channel rather than faulting.
+  // `t` binds a ref-box to a term carrying x=42, y="hi", and a nested
+  // sub-term reached through a ref-box member, so scalar, string,
+  // missing, and nested projection are all exercised. The member name
+  // rides the node's own d.name cell verbatim (no re-mint), which the
+  // optrace can't distinguish — only the Find op count shows.
+  expectInt("t.x", "Find;", 42);
+  expectStr("t.y", "Find;", "hi");
+  expectStr("t.sub.name", "Find;Find;", "deep");
+  expectBool("t.missing", "Find;", false);
 }
 
 TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {

@@ -325,6 +325,43 @@ agent ExprEmitter {
         emit_op()
       }
     }
+    if nk2 == "field" & depth < 20 then {
+      // `base.name` — Find(subject, name): the subject operand's int
+      // names a term cell and the op walks its +d.step rank for the
+      // member whose +d.name matches, yielding the member's rendered
+      // value (a missing member reads false, matching findOp). The
+      // member name rides the node's own d.name cell — marshal writes
+      // expr.text there, the same textCell(field) shape findOp mints —
+      // so it is pushed verbatim as the second input rather than
+      // re-minted. Staging mirrors unary: [Find, name] sit below the
+      // base's result on xstack, the pops yield rres=subject,
+      // lres=name, opcname="Find", and the same arity swap that Neg/Not
+      // use lands subject in lres/in0 and name in rres/in1. A nested
+      // `a.b.c` works because each level's staged cells persist on
+      // xstack across the operand recursion.
+      xo := make_cell("Find")
+      push_result()
+      let fnopt := link_of(in_node, "d.name")
+      xo := fnopt!
+      push_result()
+      let fopt := link_of(in_node, "d.grab")
+      in_node := fopt!
+      emit_expr()
+      rres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      lres := xstack
+      xstack := link_or(xstack, "d.step", agent_cell())
+      opcname := value_of(xstack)
+      xstack := link_or(xstack, "d.step", agent_cell())
+      xres3 := lres
+      lres := rres
+      rres := xres3
+      if fragbuild == true then {
+        emit_op_f()
+      } else {
+        emit_op()
+      }
+    }
     if nk2 == "ident" & depth < 20 then {
       let bopt := link_of(in_node, "d.grab")
       xo := bopt!
@@ -556,8 +593,9 @@ agent ExprEmitter {
     // kind's real lowering lands.
     if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
        nk2 != "lit.unit" & nk2 != "binary" & nk2 != "coalesce" &
-       nk2 != "range" & nk2 != "unary" & nk2 != "call" & nk2 != "ident" &
-       nk2 != "if" & nk2 != "block" & nk2 != "let" & nk2 != "static" then {
+       nk2 != "range" & nk2 != "unary" & nk2 != "field" & nk2 != "call" &
+       nk2 != "ident" & nk2 != "if" & nk2 != "block" & nk2 != "let" &
+       nk2 != "static" then {
       xo := make_cell(())
       push_result()
     }
