@@ -89,6 +89,12 @@ import std:zigzag as zz
 // PREFIX `*x` size form — latent, since no stdlib module uses prefix
 // `!`/`*`/`?` (`!` now lowers to #OPT_UNWRAP_HARD; `?x` prefix is never
 // produced — only postfix `x!`/`x?`, the SoftUnwrap/HardUnwrap kinds).
+// A third boundary the byte_at desugar made concrete: even a "plain"
+// data op's none can be goal-directed — ByteAt out-of-bounds backtracks
+// rather than yielding noneCell, and emit_op's eager isolated-fragment
+// run has no choicepoint to catch it, so OOB reads return garbage there.
+// str_slice/byte_at therefore desugar for the in-bounds domain; their
+// failure edges belong to the deferred goal-directed path, not eager.
 
 event EmitExpr {}
 event EmitExprFrag {}
