@@ -107,6 +107,38 @@ import std:zigzag as zz
 // scan) exists upstream to catch the backtrack. So the ordering is
 // fail-cell + fail-sealing Branch FIRST (proves the edge on a latent
 // consumer), then choicepoints, then s ? / tab / | on top.
+//
+// Substrate confirmed present (no C++ changes needed): mint_op resolves
+// every goal opcode by ABI name — Fail/Choice/ChoiceDepth/Cut/
+// ScanPush/ScanPop/Branch/Jump/Value/Return/Find all sit in
+// kOpcodeAbi (stdlib_image_format.cpp) and carry signature-table
+// arities (meta.cpp), and the VM already runs choicepoints for the
+// bootstrap programs. What remains is purely this emitter's port.
+//
+// unwrap.soft (`x?`) is the simplest fail-edge consumer and the right
+// first target — its two arms are FIXED host ops, not sub-expressions,
+// so it needs no detached-arm emission like emit_if_f does. Deferred
+// CFG (fragbuild=true, root depth==1 like deferred `if`):
+//   [emit base on main chain via emit_expr] -> base_val on xstack
+//   #OPT_IS_SOME(base_val) via emit_op_f -> isSome on chain
+//   Branch{in0=isSome, in1=refCell(thenEntry), d.spin->elseEntry}
+//     thenEntry = detached #OPT_UNWRAP(base_val) -> inner, then
+//                 Value(result_slot,0,-1,inner) -> Jump->Return
+//     elseEntry = Jump -> refCell(failOp);  failOp = mint_op("Fail")
+// The success arm still converges on produced_slot/result_slot +
+// Return exactly like emit_if_join's arms; only the failure arm swaps
+// the shared-Return Jump for a Jump->Fail. Reuse emit_if_join's
+// refCell-target, d.spin-chain, track_f-inventory and gact/ghead/gtail
+// detached-sub-chain patterns; keep every g*-prefixed let unique to
+// the new defs. EmitExprFrag is the test path (eager EmitExpr can't
+// express Fail — no choicepoint in an isolated run).
+//
+// After unwrap.soft proves the edge, choicepoints are the next layer:
+// C++ `a | b` alternation = Choice{bind right-arm entry} + left arm +
+// Value->result + deferred Join->continuation, falsy left spins to
+// Jump(Fail) backtracking into the right alternative; `if` there uses
+// ChoiceDepth+Choice+Cut+gate (NOT the value Branch .vagent uses — a
+// real divergence to reconcile). Then s ? / tab / upto.
 
 event EmitExpr {}
 event EmitExprFrag {}
