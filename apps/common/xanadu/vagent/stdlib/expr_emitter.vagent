@@ -147,6 +147,10 @@ agent ExprEmitter {
   // emit_if_f sets it so the top-level handler seals through seal_if
   // (register only lowers at handler depth, not nested inside emit_expr).
   var gdidif: Bool := false
+  // Scratch Int for the unary arm's arity split — a function var, not a
+  // block `let`, because the nested `if notop >= 1` guard must see the
+  // binding and `let` after emit_expr() does not lower into that scope.
+  var notop: Int := 0
 
   def emit_expr() {
     nk := zz.text_of(in_node)
@@ -211,37 +215,49 @@ agent ExprEmitter {
     if nk2 == "unary" & depth < 20 then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
-      // "-" desugars to Sub(0, x); "!"/"not" desugar to Eq(false, x) — the
-      // operand of a logical not is a Bool (a comparison/logical result),
-      // and Eq is symmetric so false==x is x's negation. Both ride the
-      // shared two-input emit_op: opcname picks the opcode and the pushed
-      // constant cell (int 0 vs bool false) is chosen by the same match —
-      // a match expression, not a guard, so it survives the operand's
-      // recursion where a shared agent var would be clobbered.
+      // "!" / "not" lower to the dedicated Not opcode — its
+      // evaluateTruthiness handles Bool/Int/Str uniformly, where the old
+      // Eq(false,·) desugar compared raw CellValues and mis-negated
+      // non-Bool operands. "-" and unknown unary ops keep the Sub(0,·)
+      // desugar. Not is arity-1, so the staged constant below is a
+      // tracked-but-unbound dummy for it and Sub's real in0 for them.
       opcname := match opname with {
-        "-" => "Sub"
-        "!" => "Eq"
-        "not" => "Eq"
+        "!" => "Not"
+        "not" => "Not"
         _ => "Sub"
       }
       xo := make_cell(opcname)
       push_result()
-      xo := match opname with {
-        "-" => make_cell(0)
-        "!" => make_cell(false)
-        "not" => make_cell(false)
-        _ => make_cell(0)
-      }
+      xo := make_cell(0)
       push_result()
       let copt := link_of(in_node, "d.grab")
       in_node := copt!
       emit_expr()
+      // Pop operand→rres, const→lres, name→opcname in Sub's order.
+      // opcname is re-read off the stack cell, so the operand recursion's
+      // clobbering of the shared var can't skew it — and a flag fixed
+      // before emit_expr couldn't survive a nested unary either.
       rres := xstack
       xstack := link_or(xstack, "d.step", agent_cell())
       lres := xstack
       xstack := link_or(xstack, "d.step", agent_cell())
       opcname := value_of(xstack)
       xstack := link_or(xstack, "d.step", agent_cell())
+      // Not is arity-1: swap the Sub-order staging so the operand lands
+      // in lres/in0 and the staged 0 stays an unbound dummy in rres.
+      // notop is fixed here, after the pops, from that stack-resident
+      // name — reading opcname before emit_expr would see the operand's
+      // own opcode (a nested binary leaves "Gt" there), staging Not as
+      // Sub and binding the 0 constant as in0 → !falsy = true always.
+      notop := match opcname with {
+        "Not" => 1
+        _ => 0
+      }
+      if notop >= 1 then {
+        xres3 := lres
+        lres := rres
+        rres := xres3
+      }
       if fragbuild == true then {
         emit_op_f()
       } else {
@@ -567,6 +583,7 @@ agent ExprEmitter {
       "Trim" => 1
       "ToLower" => 1
       "ToUpper" => 1
+      "Not" => 1
       "Clamp" => 3
       "StrSlice" => 3
       _ => 2
@@ -613,6 +630,7 @@ agent ExprEmitter {
       "Gte" => "Bool"
       "And" => "Bool"
       "Or" => "Bool"
+      "Not" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"
@@ -706,6 +724,7 @@ agent ExprEmitter {
       "Trim" => 1
       "ToLower" => 1
       "ToUpper" => 1
+      "Not" => 1
       "Clamp" => 3
       "StrSlice" => 3
       _ => 2
@@ -763,6 +782,7 @@ agent ExprEmitter {
       "Gte" => "Bool"
       "And" => "Bool"
       "Or" => "Bool"
+      "Not" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"
