@@ -3398,7 +3398,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   // Non-call baselines through the same harness.
   expectInt("1 + 2", "Add;", 3);
   expectInt("x + y", "Add;", 13);
-  expectInt("-x", "Sub;", -5);
+  expectInt("-x", "Neg;", -5);
 
   // One-input builtins → their single-operand opcodes.
   expectInt("abs(3 - 10)", "Sub;Abs;", 7);

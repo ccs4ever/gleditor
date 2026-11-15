@@ -218,10 +218,12 @@ agent ExprEmitter {
       // "!" / "not" lower to the dedicated Not opcode — its
       // evaluateTruthiness handles Bool/Int/Str uniformly, where the old
       // Eq(false,·) desugar compared raw CellValues and mis-negated
-      // non-Bool operands. "-" and unknown unary ops keep the Sub(0,·)
-      // desugar. Not is arity-1, so the staged constant below is a
-      // tracked-but-unbound dummy for it and Sub's real in0 for them.
+      // non-Bool operands. "-" lowers to Neg and unknown unary ops keep
+      // the Sub(0,·) desugar. Neg and Not are arity-1, so the staged
+      // constant below is a tracked-but-unbound dummy for them and Sub's
+      // real in0 for it.
       opcname := match opname with {
+        "-" => "Neg"
         "!" => "Not"
         "not" => "Not"
         _ => "Sub"
@@ -243,13 +245,14 @@ agent ExprEmitter {
       xstack := link_or(xstack, "d.step", agent_cell())
       opcname := value_of(xstack)
       xstack := link_or(xstack, "d.step", agent_cell())
-      // Not is arity-1: swap the Sub-order staging so the operand lands
-      // in lres/in0 and the staged 0 stays an unbound dummy in rres.
-      // notop is fixed here, after the pops, from that stack-resident
-      // name — reading opcname before emit_expr would see the operand's
-      // own opcode (a nested binary leaves "Gt" there), staging Not as
-      // Sub and binding the 0 constant as in0 → !falsy = true always.
+      // Neg/Not are arity-1: swap the Sub-order staging so the operand
+      // lands in lres/in0 and the staged 0 stays an unbound dummy in
+      // rres. notop is fixed here, after the pops, from that
+      // stack-resident name — reading opcname before emit_expr would see
+      // the operand's own opcode (a nested binary leaves "Gt" there),
+      // staging an arity-1 op as Sub and binding the 0 constant as in0.
       notop := match opcname with {
+        "Neg" => 1
         "Not" => 1
         _ => 0
       }
@@ -583,6 +586,7 @@ agent ExprEmitter {
       "Trim" => 1
       "ToLower" => 1
       "ToUpper" => 1
+      "Neg" => 1
       "Not" => 1
       "Clamp" => 3
       "StrSlice" => 3
@@ -724,6 +728,7 @@ agent ExprEmitter {
       "Trim" => 1
       "ToLower" => 1
       "ToUpper" => 1
+      "Neg" => 1
       "Not" => 1
       "Clamp" => 3
       "StrSlice" => 3
