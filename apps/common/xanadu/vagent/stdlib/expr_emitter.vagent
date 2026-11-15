@@ -139,6 +139,30 @@ import std:zigzag as zz
 // Jump(Fail) backtracking into the right alternative; `if` there uses
 // ChoiceDepth+Choice+Cut+gate (NOT the value Branch .vagent uses — a
 // real divergence to reconcile). Then s ? / tab / upto.
+//
+// Status: deferred safenav (44df9707) and deferred unwrap.soft
+// (a5d703fd) are LANDED and verified via the fast EmitExprFrag harness
+// (~4-6min, not the 56min eager monolith). safenav reused
+// seal_if/emit_if_join unchanged — it is value-producing like `if`.
+// unwrap.soft needed the asymmetric sibling emit_unwrap_soft_join (one
+// Value copy on the success arm, Jump->Fail on the none arm) plus
+// seal_su and the gdosu gate; validate already exempts Return/Jump/Fail
+// chain-ends, so no validator change was needed. `n?`/`none?` correctly
+// refuse VmFault — Fail with no choicepoint IS the goal-failure contract.
+//
+// NEW divergence found while scoping `|`: the grammar makes single-char
+// `|`/`&` goal-directed (parser.cpp: Choice ::= Conj {'|' Conj}, Conj
+// ::= Coal {'&' Coal}; logical-or is the separate `or` keyword at prec
+// 6). But the binary arm maps "|"->Or and "&"->And — the LOGICAL ops —
+// so `a | b` today computes a Bool where the grammar specifies
+// value-producing backtracking alternation. Only "||"/"or"/"&&"/"and"
+// are the logical forms. Fixing `|`/`&` is therefore not a mechanical
+// port but a semantic reconciliation: it needs Choice/ChoiceDepth/Cut
+// AND must coexist with (or replace) the value-Branch `if`, since C++
+// lowers if/alternation/conjunction all through the choicepoint gate.
+// That reconciliation — which control model the deferred emitter
+// standardizes on — is the real design decision the next session must
+// make before porting `|`/`&`/`s ?`.
 
 event EmitExpr {}
 event EmitExprFrag {}
