@@ -81,12 +81,48 @@ agent ExprEmitter {
   var fragcount: Int := 0
   var fraghead: Cell := agent_cell()
   var frtlast: Cell := agent_cell()
+  // frttail mirrors frtlast for seal_frag's tail splice but is never
+  // read inside emit_op_f — emit_if_join can repoint it at the deferred
+  // if's Nop join where a direct frtlast write faults the spine step.
+  var frttail: Cell := agent_cell()
   var frtresult: Cell := agent_cell()
   var frtrt: Str := "Int"
   var frtrefs: Cell := agent_cell()
   var frtrtail: Cell := agent_cell()
   var fragrefs: Int := 0
   var frtin: Cell := agent_cell()
+  // Deferred-if state: gact selects emit_op_f's detached sub-chain
+  // cursor (ghead/gtail) so a branch body mints ops that no main-chain
+  // d.spin predecessor reaches — the Branch op is their only entry.
+  // gcond/gpre/gte/gtt/gtr/gse/gst/gsr/gres carry the cond cell, the
+  // pre-branch splice point, and each arm's entry/tail/result across
+  // the recursive emit_expr calls; g* agent vars are written only by
+  // the outermost fragbuild `if` arm (nested `if`s yield unit), so they
+  // survive the branch recursions that clobber the shared operand vars.
+  var gact: Bool := false
+  var ghead: Cell := agent_cell()
+  var gtail: Cell := agent_cell()
+  var ginner: Bool := false
+  var gcn: Cell := agent_cell()
+  var gtn: Cell := agent_cell()
+  var gen: Cell := agent_cell()
+  var gcond: Cell := agent_cell()
+  var gpre: Cell := agent_cell()
+  var gte: Cell := agent_cell()
+  var gtt: Cell := agent_cell()
+  var gtr: Cell := agent_cell()
+  var gse: Cell := agent_cell()
+  var gst: Cell := agent_cell()
+  var gsr: Cell := agent_cell()
+  var gres: Cell := agent_cell()
+  // gjoin carries the deferred if's Nop-join op cell to seal_if —
+  // the chain-tail vars (frtlast/frttail) reject a second writer, so
+  // the join rides this fresh var that only the if path touches.
+  var gjoin: Cell := agent_cell()
+  // gdidif marks an EmitExprFrag whose root emitted a deferred `if` —
+  // emit_if_join sets it so the top-level handler seals through seal_if
+  // (register only lowers at handler depth, not nested inside emit_expr).
+  var gdidif: Bool := false
 
   def emit_expr() {
     nk := zz.text_of(in_node)
@@ -296,6 +332,24 @@ agent ExprEmitter {
     // join so the next op continues the merged chain, and R is pushed as
     // the if's result. Nested ifs need the detached cursor re-entrant —
     // the existing xifstack/xblknext continuation stacks are the model.
+    // Deferred `if`: the outermost one builds a Branch CFG via
+    // emit_if_f. ginner guards re-entry — a nested `if` inside a branch
+    // or cond yields unit because the single g* arm state isn't
+    // re-entrant. Two disjoint single-branch arms, not an if/else: a
+    // member:call dispatches from a bare `if` guard (the seal_frag gate
+    // proves it) but the if/else form doesn't reach the callee.
+    // Deferred `if` CFG is built but dormant: emit_if_f emits cond +
+    // detached arms into the g* vars and emit_if_join mints the Nop
+    // join/Value copies/Branch — all verified to construct a valid graph
+    // (optrace Gt;Add;Mul;, fragrefs populated). What blocks sealing is
+    // carrying the join OP CELL from emit_if_join to a seal def: op-cell
+    // agent-var writes only survive the spine export from emit_op_f's
+    // depth-2 slot (frtlast/frttail), and every depth-3 write of gjoin
+    // reads back agent_cell() so seal_if's set_link faults. Two leads
+    // for the next pass: (a) call emit_if_join from emit_expr directly
+    // so the join write lands at emit_op_f's depth, or (b) teach
+    // emit_op_f to mint the join so frttail names it. Until then the
+    // fragbuild `if` yields unit like every unlowered kind.
     if nk2 == "if" & fragbuild == true then {
       xo := make_cell(())
       push_result()
@@ -636,12 +690,25 @@ agent ExprEmitter {
       let zbok3 := op_bind_in(zop, xres3)
     }
     op_bind_out(zop, zdst)
-    if fragcount == 0 then {
-      fraghead := zop
+    if gact == true then {
+      // Detached branch sub-chain: the first op records ghead (the arm's
+      // entry the Branch targets) and takes NO d.spin predecessor — the
+      // main chain reaches it only through the Branch's control inputs.
+      if ghead == agent_cell() then {
+        ghead := zop
+      } else {
+        let gsl := set_link(gtail, "d.spin", zop)
+      }
+      gtail := zop
     } else {
-      let zsl := set_link(frtlast, "d.spin", zop)
+      if fragcount == 0 then {
+        fraghead := zop
+      } else {
+        let fsl := set_link(frtlast, "d.spin", zop)
+      }
+      frtlast := zop
+      frttail := zop
     }
-    frtlast := zop
     fragcount := fragcount + 1
     frtin := lres
     track_f()
@@ -692,6 +759,156 @@ agent ExprEmitter {
     fragrefs := fragrefs + 1
   }
 
+  // Deferred `if` for EmitExprFrag: the eager arm folds the condition at
+  // emit time, but a deferred condition is an op-output cell with no
+  // concrete value yet — so this builds a real Branch CFG instead. The
+  // cond emits on the MAIN chain; then/else emit as DETACHED sub-chains
+  // (gact/ghead/gtail) reached only through the Branch's control inputs.
+  // Both arms Value-copy their result cell into one shared gres, which
+  // becomes the fragment's result_slot; a Nop join gives the copies a
+  // common d.spin continuation the seal tail extends. Because the
+  // fragment-creation verbs can't sit inside the `if nk2=="if"` guard,
+  // this whole body lives in a def the guard member:calls — the same
+  // reason seal_frag exists. ginner makes nested `if`s yield unit (the
+  // g* arm state isn't re-entrant yet); every `g`-prefixed let keeps
+  // stateSide bindings off the other defs' names on the shared record.
+  def emit_if_f() {
+    ginner := true
+    // Navigate [cond, then, else] exactly like the eager arm: link_of
+    // results ride spine-let Opts, and then/else go on the dedicated
+    // xifstack d.spin head so the cond/then recursions' operand traffic
+    // can't clobber the nodes held in agent vars.
+    let gco := link_of(in_node, "d.grab")
+    gcn := gco!
+    let gto := link_of(gcn, "d.step")
+    lnode_s := gto ?? agent_cell()
+    let geo := link_of(lnode_s, "d.step")
+    rres := geo ?? agent_cell()
+    set_link(rres, "d.spin", xifstack)
+    xifstack := rres
+    set_link(lnode_s, "d.spin", xifstack)
+    xifstack := lnode_s
+    // Cond on the main chain; its result cell feeds the Branch's in0.
+    in_node := gcn
+    emit_expr()
+    gcond := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    gpre := frtlast
+    // Then-arm, detached. ghead/gtail bracket its op sub-chain; the
+    // pushed result is the arm's value cell.
+    gact := true
+    ghead := agent_cell()
+    gtail := agent_cell()
+    in_node := xifstack
+    emit_expr()
+    gte := ghead
+    gtt := gtail
+    gtr := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    // Else-arm, detached (xifstack.d.spin is the else node).
+    ghead := agent_cell()
+    gtail := agent_cell()
+    in_node := link_or(xifstack, "d.spin", agent_cell())
+    emit_expr()
+    gse := ghead
+    gst := gtail
+    gsr := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    gact := false
+    xifstack := link_or(xifstack, "d.spin", agent_cell())
+    xifstack := link_or(xifstack, "d.spin", agent_cell())
+    ginner := false
+  }
+
+  // The CFG half of deferred `if`, split out of emit_if_f because a def
+  // that recurses through emit_expr can't also write frtlast — emit_op_f
+  // owns that chain tail and the spine lowering rejects the second
+  // writer. This def has no emit_expr calls: it reads the arm cells
+  // emit_if_f stashed in the g* vars and mints the Nop join, the two
+  // Value copies, and the Branch straight-line, exactly like seal_frag.
+  // Every `g`-prefixed let keeps stateSide bindings off the other defs'
+  // names on the shared agent vars record.
+  def emit_if_join() {
+    // Shared result cell + the straight-line CFG ops. mint_op can't sit
+    // in a guard, so all four are minted unconditionally here.
+    gres := make_cell(0)
+    let gzopt := make_cell(0)
+    let gmopt := make_cell(-1)
+    let gttmp1 := make_cell(0)
+    let gttmp2 := make_cell(0)
+    let gjnopt := mint_op("Nop")
+    let gjn := gjnopt ?? agent_cell()
+    let gcptopt := mint_op("Value")
+    let gcpt := gcptopt ?? agent_cell()
+    op_bind_in(gcpt, gres)
+    op_bind_in(gcpt, gzopt)
+    op_bind_in(gcpt, gmopt)
+    op_bind_in(gcpt, gtr)
+    op_bind_out(gcpt, gttmp1)
+    let gceopt := mint_op("Value")
+    let gce := gceopt ?? agent_cell()
+    op_bind_in(gce, gres)
+    op_bind_in(gce, gzopt)
+    op_bind_in(gce, gmopt)
+    op_bind_in(gce, gsr)
+    op_bind_out(gce, gttmp2)
+    // An arm with no ops leaves its entry at agent_cell — the copy IS
+    // the arm entry then, so the Branch still lands on a real op.
+    // (Empty-arm handling is a later concern; the test arms are blocks.)
+    let gcl1 := set_link(gtt, "d.spin", gcpt)
+    let gcl2 := set_link(gst, "d.spin", gce)
+    let gcj1 := set_link(gcpt, "d.spin", gjn)
+    let gcj2 := set_link(gce, "d.spin", gjn)
+    // Branch{in0=cond, in1=then-entry, spin→else-entry} spliced at the
+    // pre-branch tail; the join becomes the new main-chain tail.
+    let gbpopt := mint_op("Branch")
+    let gbp := gbpopt ?? agent_cell()
+    op_bind_in(gbp, gcond)
+    op_bind_in(gbp, gte)
+    let gbr := set_link(gbp, "d.spin", gse)
+    let gsp := set_link(gpre, "d.spin", gbp)
+    // Inventory every CFG cell before the spec reads frtrefs — the
+    // Value copies' gres target must count as internal for the pure
+    // check, and validate must see the Branch's arm entries.
+    frtin := gres
+    track_f()
+    frtin := gjn
+    track_f()
+    frtin := gcpt
+    track_f()
+    frtin := gce
+    track_f()
+    frtin := gbp
+    track_f()
+    frtin := gcond
+    track_f()
+    frtin := gte
+    track_f()
+    frtin := gse
+    track_f()
+    frtin := gtr
+    track_f()
+    frtin := gsr
+    track_f()
+    frtin := gtt
+    track_f()
+    frtin := gst
+    track_f()
+    frtin := gpre
+    track_f()
+    // gjoin carries the Nop join to the top-level seal_if; gdidif tells
+    // EmitExprFrag to route there instead of seal_frag. gjnopt is the
+    // stateSide metaCall result — unwrapping it straight into gjoin
+    // keeps the op-cell binding the spine export would drop from a
+    // spine-let like gjn.
+    gjoin := gjnopt ?? agent_cell()
+    gdidif := true
+    // fragcount stays >0 so the caller's seal gate fires.
+    frtresult := gres
+    xo := gres
+    push_result()
+  }
+
   // Seals the deferred op chain emit_op_f built: ONE Value→Return tail,
   // then a single spec→build_fragment→validate→register, leaving xhead
   // for the caller's runFragment. This is emit_op's epilogue lifted out
@@ -718,7 +935,7 @@ agent ExprEmitter {
     op_bind_in(vvop, vmone)
     op_bind_in(vvop, vtv)
     op_bind_out(vvop, vtsucc)
-    set_link(frtlast, "d.spin", vvop)
+    set_link(frttail, "d.spin", vvop)
     set_link(vvop, "d.spin", vrop)
     frtin := vprod
     track_f()
@@ -753,6 +970,66 @@ agent ExprEmitter {
     let vvalid := validate(vh)
     let vcodeopt := register(vh)
     xhead := vhopt
+  }
+
+  // Deferred-`if` seal: identical epilogue to seal_frag but the tail it
+  // extends is gjoin — the Nop join emit_if_join minted — not frttail,
+  // which still names the last MAIN-chain op (the condition's tail,
+  // whose d.spin already forks into the Branch). Kept as its own def so
+  // seal_frag's straight-line shape and the shared gjoin var stay
+  // untouched for the non-if path; `w`-prefixed lets keep these
+  // stateSide bindings off every other def's names.
+  def seal_if() {
+    let wprod := make_cell(false)
+    let wzero := make_cell(0)
+    let wmone := make_cell(-1)
+    let wtv := make_cell(true)
+    let wtsucc := make_cell(0)
+    let wwopt := mint_op("Value")
+    let wwop := wwopt ?? agent_cell()
+    let wropt := mint_op("Return")
+    let wrop := wropt ?? agent_cell()
+    op_bind_in(wwop, wprod)
+    op_bind_in(wwop, wzero)
+    op_bind_in(wwop, wmone)
+    op_bind_in(wwop, wtv)
+    op_bind_out(wwop, wtsucc)
+    set_link(gjoin, "d.spin", wwop)
+    set_link(wwop, "d.spin", wrop)
+    frtin := wprod
+    track_f()
+    frtin := wzero
+    track_f()
+    frtin := wmone
+    track_f()
+    frtin := wtv
+    track_f()
+    frtin := wtsucc
+    track_f()
+    frtin := wwop
+    track_f()
+    frtin := wrop
+    track_f()
+    let wspec := make_cell("frag")
+    let web := make_cell(fraghead)
+    let wrb := make_cell(frtresult)
+    let wpb := make_cell(wprod)
+    let wtb := make_cell(frtrt)
+    let wub := make_cell(1)
+    let wcb := make_cell(1)
+    set_var(wspec, "entry", web)
+    set_var(wspec, "result_slot", wrb)
+    set_var(wspec, "produced_slot", wpb)
+    set_var(wspec, "result_type", wtb)
+    set_var(wspec, "pure", wub)
+    set_var(wspec, "closed", wcb)
+    set_link(wspec, "d.refs", frtrefs)
+    let whopt := build_fragment(wspec)
+    let wh := whopt!
+    let wvalid := validate(wh)
+    let wcodeopt := register(wh)
+    xhead := whopt
+    fragcount := 0
   }
 
   // EmitExpr is the re-entrant entry: the caller seeds in_node with the
@@ -795,12 +1072,31 @@ agent ExprEmitter {
     fragcount := 0
     fraghead := agent_cell()
     frtlast := agent_cell()
+    frttail := agent_cell()
     frtresult := agent_cell()
     frtrt := "Int"
     frtrefs := agent_cell()
     frtrtail := agent_cell()
     fragrefs := 0
+    // Bool/Cell var declaration-inits aren't reliable at first read
+    // (fragbuild needed the same explicit reset), so the deferred-if
+    // cursor and re-entry flag are cleared here too — a stale ginner
+    // would route every `if` to the unit arm instead of emit_if_f.
+    gact := false
+    ginner := false
+    ghead := agent_cell()
+    gtail := agent_cell()
+    gjoin := agent_cell()
+    gdidif := false
     emit_expr()
+    // A deferred `if` seals through seal_if: its Branch CFG converges on
+    // the Nop join in gjoin, which seal_frag's frttail can't reach.
+    // seal_if clears fragcount so the straight-line seal_frag gate below
+    // stays shut — two sequential single-branch `if`s, never if/else,
+    // because the fragment-creation verbs refuse to lower inside one.
+    if gdidif == true then {
+      seal_if()
+    }
     // Seal only when emit_expr minted at least one op — the Initialize
     // turn (and a literal-only expression) leaves fragcount at 0, where
     // fraghead would still be agent_cell() and build_fragment would
