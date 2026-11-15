@@ -45,6 +45,26 @@ import std:zigzag as zz
 // safety bound for now, not a precise limit. dbg/optrace are traversal
 // and opcode-order diagnostics kept for audit.
 
+// Coverage frontier: emit_expr now lowers every scalar literal (lit.int/
+// str/bool/unit/none/float), binary (+ - * / % == != < <= > >= & && | ||
+// or/++), coalesce (?? → #OPT_COALESCE), range (.. / to [by] →
+// #RANGE_LIST), unary (- → Neg, !/not → Not), the twelve data builtins
+// in the call arm, ident (post-resolve), if/block/let/static, and field
+// (base.name → Find). The kinds still on the catch-all are not emitter-
+// arm gaps — each needs a capability the staged pipeline does not yet
+// carry: `index` needs the checker's type channel (emitIndex picks
+// #MAP_GET/StrSlice/#RANK_AT by base type, and the R1 node is untyped);
+// list/tuple/record/map need cell-graph construction (emitSequence's
+// ordered head-grab→step materialization, which the LIFO xstack and
+// loop-free recursion cannot yet express); unwrap.soft/safenav/match/
+// while/assign need Branch/goal-failure composition; unwrap.hard needs a
+// -d.contract precondition (validate refuses contract op-graphs in v1);
+// and the scan builtins (tab/move/upto/any/many/match/pos/subject/find)
+// the parser/lexer modules call need a Fail-op control edge plus ambient
+// scan state — control ops, not the linear op→Value→Return fragment
+// emit_op builds. bool_not (#BOOL_NOT) is the one remaining data-op
+// builtin gap.
+
 event EmitExpr {}
 event EmitExprFrag {}
 
