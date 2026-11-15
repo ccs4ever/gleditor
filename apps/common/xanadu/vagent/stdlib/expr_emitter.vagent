@@ -282,6 +282,20 @@ agent ExprEmitter {
     // nothing concrete to read. Yield unit until runtime Branch/Choice
     // lowering lands — an `if` inside a fragbuild expression is the one
     // shape this path deliberately does not yet lower.
+    //
+    // Deferred-if blueprint (mirrors compiler.cpp emitOptOp / gate):
+    // emit cond on the main chain, then build the then/else bodies as
+    // DETACHED sub-chains off a secondary cursor (emit_op_f needs a
+    // gactive/ghead/gtail mode so a sub-chain's first op takes no
+    // d.spin predecessor and records its own entry). Allocate one shared
+    // result cell R; each arm's tail gets a Value-copy op writing its
+    // result into R (copyValue's [target,0,-1,source] four-in shape),
+    // both copies spin into a shared join. A Branch op splices in at the
+    // pre-branch frtlast: in0=cond, in1=thenEntry (gate's onTrue slot),
+    // d.spin=elseEntry (onFalse fall-through). frtlast then becomes the
+    // join so the next op continues the merged chain, and R is pushed as
+    // the if's result. Nested ifs need the detached cursor re-entrant —
+    // the existing xifstack/xblknext continuation stacks are the model.
     if nk2 == "if" & fragbuild == true then {
       xo := make_cell(())
       push_result()
