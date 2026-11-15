@@ -46,6 +46,7 @@ import std:zigzag as zz
 // and opcode-order diagnostics kept for audit.
 
 event EmitExpr {}
+event EmitExprFrag {}
 
 agent ExprEmitter {
   var in_node: Cell := agent_cell()
@@ -72,6 +73,20 @@ agent ExprEmitter {
   var depth: Int := 0
   var dbg: Str := ""
   var optrace: Str := ""
+  // Parametric-fragment state (EmitExprFrag): fragbuild selects the
+  // deferred emit_op_f path; fraghead/frtlast chain the minted ops on
+  // d.spin; frtresult/frtrt name the last op's output cell and result
+  // type; frtrefs/frtrtail/fragrefs accumulate the d.refs inventory.
+  var fragbuild: Bool := false
+  var fragcount: Int := 0
+  var fraghead: Cell := agent_cell()
+  var frtlast: Cell := agent_cell()
+  var frtresult: Cell := agent_cell()
+  var frtrt: Str := "Int"
+  var frtrefs: Cell := agent_cell()
+  var frtrtail: Cell := agent_cell()
+  var fragrefs: Int := 0
+  var frtin: Cell := agent_cell()
 
   def emit_expr() {
     nk := zz.text_of(in_node)
@@ -127,7 +142,11 @@ agent ExprEmitter {
       xstack := link_or(xstack, "d.step", agent_cell())
       opcname := value_of(xstack)
       xstack := link_or(xstack, "d.step", agent_cell())
-      emit_op()
+      if fragbuild == true then {
+        emit_op_f()
+      } else {
+        emit_op()
+      }
     }
     if nk2 == "unary" & depth < 20 then {
       let oopt := link_of(in_node, "d.name")
@@ -163,7 +182,11 @@ agent ExprEmitter {
       xstack := link_or(xstack, "d.step", agent_cell())
       opcname := value_of(xstack)
       xstack := link_or(xstack, "d.step", agent_cell())
-      emit_op()
+      if fragbuild == true then {
+        emit_op_f()
+      } else {
+        emit_op()
+      }
     }
     if nk2 == "ident" & depth < 20 then {
       let bopt := link_of(in_node, "d.grab")
@@ -248,9 +271,22 @@ agent ExprEmitter {
       xstack := link_or(xstack, "d.step", agent_cell())
       opcname := value_of(xstack)
       xstack := link_or(xstack, "d.step", agent_cell())
-      emit_op()
+      if fragbuild == true then {
+        emit_op_f()
+      } else {
+        emit_op()
+      }
     }
-    if nk2 == "if" & depth < 20 then {
+    // Deferred mode cannot fold `if`: the condition's result cell is an
+    // op output that only exists at fragment run time, so value_of has
+    // nothing concrete to read. Yield unit until runtime Branch/Choice
+    // lowering lands — an `if` inside a fragbuild expression is the one
+    // shape this path deliberately does not yet lower.
+    if nk2 == "if" & fragbuild == true then {
+      xo := make_cell(())
+      push_result()
+    }
+    if nk2 == "if" & fragbuild != true & depth < 20 then {
       // if children are [cond, then, else]. The eager model folds the
       // condition at emit time: emit cond, read the Bool it produced,
       // and emit only the taken branch — the branch's result cell is the
@@ -549,6 +585,162 @@ agent ExprEmitter {
     push_result()
   }
 
+  // Deferred twin of emit_op for EmitExprFrag: the same operand staging,
+  // opcode mint and arity table, but instead of building and running a
+  // one-op fragment it appends the op to the shared d.spin chain the
+  // epilogue seals. Operand cells (lres/rres/xres3) are value-source
+  // cells — const cells for literals/params or a prior op's output —
+  // so op->op data flow is real. Nothing runs here; EmitExprFrag owns
+  // the single build_fragment/register and leaves xhead for runFragment.
+  // Every let is `z`-prefixed: metaCall results bind stateSide on the
+  // shared agent vars record by name, so reusing emit_op's `b*` names
+  // would displace its holders and corrupt the eager path.
+  def emit_op_f() {
+    optrace := optrace ++ opcname ++ ";"
+    let zdst := make_cell(0)
+    let zopt := mint_op(opcname)
+    let zop := zopt ?? agent_cell()
+    let zar := match opcname with {
+      "Abs" => 1
+      "StrLen" => 1
+      "IntToStr" => 1
+      "StrToInt" => 1
+      "Trim" => 1
+      "ToLower" => 1
+      "ToUpper" => 1
+      "Clamp" => 3
+      "StrSlice" => 3
+      _ => 2
+    }
+    if zar >= 1 then {
+      let zbok1 := op_bind_in(zop, lres)
+    }
+    if zar >= 2 then {
+      let zbok2 := op_bind_in(zop, rres)
+    }
+    if zar >= 3 then {
+      let zbok3 := op_bind_in(zop, xres3)
+    }
+    op_bind_out(zop, zdst)
+    if fragcount == 0 then {
+      fraghead := zop
+    } else {
+      let zsl := set_link(frtlast, "d.spin", zop)
+    }
+    frtlast := zop
+    fragcount := fragcount + 1
+    frtin := lres
+    track_f()
+    frtin := rres
+    track_f()
+    frtin := xres3
+    track_f()
+    frtin := zop
+    track_f()
+    frtin := zdst
+    track_f()
+    frtresult := zdst
+    frtrt := match opcname with {
+      "Eq" => "Bool"
+      "Neq" => "Bool"
+      "Lt" => "Bool"
+      "Lte" => "Bool"
+      "Gt" => "Bool"
+      "Gte" => "Bool"
+      "And" => "Bool"
+      "Or" => "Bool"
+      "IntToStr" => "Str"
+      "Trim" => "Str"
+      "ToLower" => "Str"
+      "ToUpper" => "Str"
+      "StrSlice" => "Str"
+      _ => "Int"
+    }
+    xo := zdst
+    push_result()
+  }
+
+  // Appends one cell to the deferred fragment's d.refs inventory — the
+  // int64-scalar-cell shape emit_op's inline br0..brx3 chain mints, but
+  // accumulated once for the whole parametric fragment. The cell to
+  // record rides frtin because this agent's defs are param-less: a
+  // spine-let argument would not survive the member:call the way the
+  // shared traversal vars do.
+  def track_f() {
+    let yref := make_cell(frtin)
+    if fragrefs == 0 then {
+      frtrefs := yref
+      frtrtail := yref
+    } else {
+      let ysl := set_link(frtrtail, "d.step", yref)
+      frtrtail := yref
+    }
+    fragrefs := fragrefs + 1
+  }
+
+  // Seals the deferred op chain emit_op_f built: ONE Value→Return tail,
+  // then a single spec→build_fragment→validate→register, leaving xhead
+  // for the caller's runFragment. This is emit_op's epilogue lifted out
+  // of the per-op loop. It MUST stay straight-line: the fragment-
+  // creation verbs (mint_op/build_fragment/validate/register) refuse to
+  // lower inside an `if` guard — only op_bind/make_cell/set_link/
+  // set_var survive a guard (emit_op's `if xar>=N` binds prove it). The
+  // fragcount gate therefore lives in the caller as a member:call,
+  // which spine lowering dispatches fine. `v`-prefixed lets keep these
+  // stateSide bindings off emit_op's `b*` and emit_op_f's `z*` names on
+  // the shared agent vars record.
+  def seal_frag() {
+    let vprod := make_cell(false)
+    let vzero := make_cell(0)
+    let vmone := make_cell(-1)
+    let vtv := make_cell(true)
+    let vtsucc := make_cell(0)
+    let vvopt := mint_op("Value")
+    let vvop := vvopt ?? agent_cell()
+    let vropt := mint_op("Return")
+    let vrop := vropt ?? agent_cell()
+    op_bind_in(vvop, vprod)
+    op_bind_in(vvop, vzero)
+    op_bind_in(vvop, vmone)
+    op_bind_in(vvop, vtv)
+    op_bind_out(vvop, vtsucc)
+    set_link(frtlast, "d.spin", vvop)
+    set_link(vvop, "d.spin", vrop)
+    frtin := vprod
+    track_f()
+    frtin := vzero
+    track_f()
+    frtin := vmone
+    track_f()
+    frtin := vtv
+    track_f()
+    frtin := vtsucc
+    track_f()
+    frtin := vvop
+    track_f()
+    frtin := vrop
+    track_f()
+    let vspec := make_cell("frag")
+    let veb := make_cell(fraghead)
+    let vrb := make_cell(frtresult)
+    let vpb := make_cell(vprod)
+    let vtb := make_cell(frtrt)
+    let vub := make_cell(1)
+    let vcb := make_cell(1)
+    set_var(vspec, "entry", veb)
+    set_var(vspec, "result_slot", vrb)
+    set_var(vspec, "produced_slot", vpb)
+    set_var(vspec, "result_type", vtb)
+    set_var(vspec, "pure", vub)
+    set_var(vspec, "closed", vcb)
+    set_link(vspec, "d.refs", frtrefs)
+    let vhopt := build_fragment(vspec)
+    let vh := vhopt!
+    let vvalid := validate(vh)
+    let vcodeopt := register(vh)
+    xhead := vhopt
+  }
+
   // EmitExpr is the re-entrant entry: the caller seeds in_node with the
   // R1 expression root, and each invocation resets the traversal
   // diagnostics and both cell stacks so a prior run's leftovers can't
@@ -564,6 +756,46 @@ agent ExprEmitter {
     xblknext := agent_cell()
     blkend := make_cell("END")
     xhead := none
+    fragbuild := false
     emit_expr()
+  }
+
+  // EmitExprFrag is EmitExpr's parametric twin: it resets the same
+  // traversal state, flips fragbuild so emit_expr routes every op
+  // through emit_op_f (deferred, no per-op run), then seals the whole
+  // op chain with ONE Value→Return tail and a single
+  // spec→build_fragment→validate→register. xhead is left for the
+  // caller's runFragment — the deferred graph only evaluates there.
+  on EmitExprFrag {
+    depth := 0
+    dbg := ""
+    optrace := ""
+    xstack := agent_cell()
+    xnostack := agent_cell()
+    xifstack := agent_cell()
+    xblkkeep := agent_cell()
+    xblknext := agent_cell()
+    blkend := make_cell("END")
+    xhead := none
+    fragbuild := true
+    fragcount := 0
+    fraghead := agent_cell()
+    frtlast := agent_cell()
+    frtresult := agent_cell()
+    frtrt := "Int"
+    frtrefs := agent_cell()
+    frtrtail := agent_cell()
+    fragrefs := 0
+    emit_expr()
+    // Seal only when emit_expr minted at least one op — the Initialize
+    // turn (and a literal-only expression) leaves fragcount at 0, where
+    // fraghead would still be agent_cell() and build_fragment would
+    // refuse the non-op entry. The gate is a member:call, not an `if`
+    // around the verbs themselves: fragment-creation verbs don't lower
+    // inside guards (see seal_frag).
+    if fragcount > 0 then {
+      seal_frag()
+    }
+    fragbuild := false
   }
 }
