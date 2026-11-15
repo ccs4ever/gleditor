@@ -1191,6 +1191,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         resVal = CellValue{static_cast<std::int64_t>(meta.program())};
       } else if (metaVerb == "agent_cell") {
         resVal = CellValue{static_cast<std::int64_t>(meta.agentCell())};
+      } else if (metaVerb == "none_cell") {
+        // The canonical Opt-none payload as a bare Int — the same
+        // int64(noneCell()) ref #OPT_* host ops and optCell() compare
+        // args[0] against, so a `none` literal can mint it through
+        // make_cell rather than needing an Opt-typed binding.
+        resVal = CellValue{static_cast<std::int64_t>(core.noneCell())};
       } else if (metaVerb == "graft_where") {
         if (metaArgs.size() < 2) return false;
         auto m = meta.graftWhere(asCell(metaArgs[0]), asCell(metaArgs[1]));

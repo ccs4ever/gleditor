@@ -1562,7 +1562,12 @@ ExprPtr Parser::primary() {
   }
   if (acceptWord("true") || acceptWord("false"))
     return make(ExprKind::Boolean, token.loc, token.text);
-  if (acceptWord("none")) return make(ExprKind::None, token.loc);
+  // Record the spelling like the Boolean branch does: marshalAstToR1
+  // carries expr.text onto the lit.unit node's d.name, and Unit and None
+  // share that kindTag — without "none" here an expression-position none
+  // marshals byte-identical to () and the metacircular emitter cannot
+  // tell them apart (the pattern parser already passes "none").
+  if (acceptWord("none")) return make(ExprKind::None, token.loc, token.text);
   if (acceptWord("if")) {
     auto result = make(ExprKind::If, token.loc);
     result->children.push_back(expression());

@@ -165,7 +165,8 @@ bool isStdMetaReservedName(std::string_view name) {
          name == "grab_of" || name == "step_of" || name == "values_of" ||
          name == "set_values" || name == "set_var" || name == "link_of" ||
          name == "links_of" || name == "set_link" || name == "append_link" ||
-         name == "mint_op" || name == "op_bind_in" || name == "op_bind_out";
+         name == "mint_op" || name == "op_bind_in" || name == "op_bind_out" ||
+         name == "none_cell";
 }
 
 bool directWaitPosition(const Expr &expression) {
@@ -1269,6 +1270,7 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     const auto bodyCode = code(unit);
     if (name == "program" || name == "agent_cell")
       return builtin({}, named("Cell"));
+    if (name == "none_cell") return builtin({}, named("Int"));
     if (name == "module_named")
       return builtin({named("Str")}, optional(named("Cell")));
     if (name == "symbol_named")

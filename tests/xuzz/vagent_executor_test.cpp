@@ -3461,6 +3461,15 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("x ?? 10", "#OPT_COALESCE;", 5);
   expectInt("(n ?? 3) + 1", "#OPT_COALESCE;Add;", 4);
 
+  // `none` shares the lit.unit kindTag with `()` and is split by d.name:
+  // the emitter mints the canonical noneCell payload rather than a unit
+  // cell, so `none ?? x` reads as absent exactly like the bound `n`. Were
+  // it lowered as `()` the coalesce would yield unit, not the fallback.
+  // (A bare `none` is not exercised: a literal-only expression mints no
+  // ops, so xhead is never set — the same gap every literal shares.)
+  expectInt("none ?? 5", "#OPT_COALESCE;", 5);
+  expectInt("(none ?? 3) + 1", "#OPT_COALESCE;Add;", 4);
+
   // `..`/`to` lower to #RANGE_LIST — lo, hi, and a step that fake-fills
   // to a literal 1 on the two-child form, matching the host op's own
   // default. The `by` step is the third child. Bounds may be expressions,

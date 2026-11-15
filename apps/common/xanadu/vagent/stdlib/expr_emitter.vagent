@@ -157,7 +157,8 @@ agent ExprEmitter {
     let nk2 := nk
     depth := depth + 1
     dbg := dbg ++ nk ++ ";"
-    if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" then {
+    if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" |
+       nk2 == "lit.unit" then {
       emit_lit()
     }
     // `coalesce` (`??`) shares binary's two-operand staging — opt then
@@ -554,9 +555,9 @@ agent ExprEmitter {
     // Yield unit — the visit is already recorded in dbg — until the
     // kind's real lowering lands.
     if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
-       nk2 != "binary" & nk2 != "coalesce" & nk2 != "range" &
-       nk2 != "unary" & nk2 != "call" & nk2 != "ident" & nk2 != "if" &
-       nk2 != "block" & nk2 != "let" & nk2 != "static" then {
+       nk2 != "lit.unit" & nk2 != "binary" & nk2 != "coalesce" &
+       nk2 != "range" & nk2 != "unary" & nk2 != "call" & nk2 != "ident" &
+       nk2 != "if" & nk2 != "block" & nk2 != "let" & nk2 != "static" then {
       xo := make_cell(())
       push_result()
     }
@@ -615,6 +616,22 @@ agent ExprEmitter {
         _ => 0
       }
       xo := make_cell(ival)
+    }
+    if lnk == "lit.unit" then {
+      // `()` and `none` share the lit.unit kindTag — expr.text rides
+      // d.name, so payload splits them: "" is unit, "none" is the Opt
+      // payload. none mints the canonical noneCell ref (the same
+      // int64 #OPT_* ops compare args[0] against) so `none ?? x` reads
+      // as absent; () keeps the unit cell the old catch-all yielded.
+      // Str `==` is the same test the lit.int/str/bool dispatch above
+      // relies on, and the none payload is hoisted into a let so the
+      // make_cell arg stays a plain var like every other arm's.
+      let nc := none_cell()
+      if payload == "none" then {
+        xo := make_cell(nc)
+      } else {
+        xo := make_cell(())
+      }
     }
     push_result()
   }
