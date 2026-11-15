@@ -4121,6 +4121,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
   check("if x > 9 then 10 else 20", "Gt;", 20);
   check("if x > 3 then x + 1 else 20", "Gt;Add;", 6);
   check("if x > 9 then 10 else x * 2", "Gt;Mul;", 10);
+  // A non-root `if` (here a block statement, depth != 1) can't drive the
+  // single g* arm state or seal mid-expression, so it yields unit — its
+  // value is discarded as a non-final block stmt and the sibling ops
+  // still form one intact fragment.
+  check("{ x + 1; if x > 1 then 10 else 20; x * 2 }", "Add;Mul;", 10);
 
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }

@@ -97,8 +97,9 @@ agent ExprEmitter {
   // gcond/gpre/gte/gtt/gtr/gse/gst/gsr/gres carry the cond cell, the
   // pre-branch splice point, and each arm's entry/tail/result across
   // the recursive emit_expr calls; g* agent vars are written only by
-  // the outermost fragbuild `if` arm (nested `if`s yield unit), so they
-  // survive the branch recursions that clobber the shared operand vars.
+  // the root fragbuild `if` (non-root `if`s yield unit at the depth==1
+  // gate), so they survive the branch recursions that clobber the
+  // shared operand vars.
   var gact: Bool := false
   var ghead: Cell := agent_cell()
   var gtail: Cell := agent_cell()
@@ -117,7 +118,6 @@ agent ExprEmitter {
   // Bool: `>=` yields Int here and a Bool var refuses the assignment.
   var gthenops: Int := 0
   var gelseops: Int := 0
-  var ginner: Bool := false
   var gcn: Cell := agent_cell()
   var gtn: Cell := agent_cell()
   var gen: Cell := agent_cell()
@@ -333,10 +333,11 @@ agent ExprEmitter {
     }
     // Deferred mode cannot fold `if`: the condition's result cell is an
     // op output that only exists at fragment run time, so value_of has
-    // nothing concrete to read. The outermost deferred `if` lowers to a
-    // runtime Branch CFG instead (emit_if_f → seal_if → emit_if_join);
-    // only a NESTED `if` still yields unit, since the single g* arm
-    // state isn't re-entrant (ginner guards re-entry below).
+    // nothing concrete to read. Only the ROOT deferred `if` (depth == 1)
+    // lowers to a runtime Branch CFG (emit_if_f → seal_if →
+    // emit_if_join); a non-root `if` — nested in an arm, operand, or call
+    // argument — yields unit, since the single g* arm state isn't
+    // re-entrant and seal_if can't run mid-expression.
     //
     // Deferred-if blueprint (mirrors compiler.cpp emitOptOp / gate):
     // emit cond on the main chain, then build the then/else bodies as
@@ -353,18 +354,25 @@ agent ExprEmitter {
     // slot), d.spin=elseEntry (onFalse fall-through). Nested ifs need
     // the detached cursor re-entrant —
     // the existing xifstack/xblknext continuation stacks are the model.
-    // Deferred `if`: the outermost one builds a Branch CFG. ginner
-    // guards re-entry — a nested `if` inside a branch or cond yields
-    // unit because the single g* arm state isn't re-entrant. Two
-    // disjoint single-branch arms, not an if/else: a member:call
-    // dispatches from a bare `if` guard (the seal_frag gate proves it)
-    // but the if/else form doesn't reach the callee. emit_if_f emits the
-    // cond plus detached then/else arms into the g* vars and flags
-    // gdidif; the EmitExprFrag gdidif gate then runs seal_if, which
-    // member:calls emit_if_join for the Branch CFG + copies + Jump→Return
-    // tail and seals the fragment.
-    if nk2 == "if" & fragbuild == true then {
+    // Deferred `if`: only the ROOT expression (depth == 1 — depth counts
+    // emit_expr visits and the root is always the first) builds a Branch
+    // CFG. An `if` anywhere else — nested in an arm, a call argument, a
+    // binary operand, a block statement — would drive the single g* arm
+    // state and seal_if mid-expression, clobbering the enclosing walk;
+    // it yields unit instead until arm state is re-entrant and
+    // in-fragment CFG composition lands. Two disjoint single-branch
+    // arms, not an if/else: a member:call dispatches from a bare `if`
+    // guard (the seal_frag gate proves it) but the if/else form doesn't
+    // reach the callee. emit_if_f emits the cond plus detached then/else
+    // arms into the g* vars and flags gdidif; the EmitExprFrag gdidif
+    // gate then runs seal_if, which member:calls emit_if_join for the
+    // Branch CFG + copies + Jump→Return tail and seals the fragment.
+    if nk2 == "if" & fragbuild == true & depth == 1 then {
       emit_if_f()
+    }
+    if nk2 == "if" & fragbuild == true & depth != 1 then {
+      xo := make_cell(())
+      push_result()
     }
     if nk2 == "if" & fragbuild != true & depth < 20 then {
       // if children are [cond, then, else]. The eager model folds the
@@ -784,11 +792,12 @@ agent ExprEmitter {
   // copies on a shared Return through per-arm Jumps. Because the
   // fragment-creation verbs can't sit inside the `if nk2=="if"` guard,
   // this whole body lives in a def the guard member:calls — the same
-  // reason seal_frag exists. ginner makes nested `if`s yield unit (the
-  // g* arm state isn't re-entrant yet); every `g`-prefixed let keeps
-  // stateSide bindings off the other defs' names on the shared record.
+  // reason seal_frag exists. Only the depth==1 root `if` reaches this
+  // def — non-root `if`s yield unit at the dispatch, so the g* arm
+  // state needs no re-entry guard of its own; every `g`-prefixed let
+  // keeps stateSide bindings off the other defs' names on the shared
+  // record.
   def emit_if_f() {
-    ginner := true
     // Navigate [cond, then, else] exactly like the eager arm: link_of
     // results ride spine-let Opts, and then/else go on the dedicated
     // xifstack d.spin head so the cond/then recursions' operand traffic
@@ -836,7 +845,6 @@ agent ExprEmitter {
     gact := false
     xifstack := link_or(xifstack, "d.spin", agent_cell())
     xifstack := link_or(xifstack, "d.spin", agent_cell())
-    ginner := false
     // Flag EmitExprFrag to seal through seal_if: every g* arm cell is
     // stashed, so the gated handler-depth call can mint the Branch CFG
     // body. emit_if_join stays OUT of this def — it can't lower inside
@@ -1132,10 +1140,8 @@ agent ExprEmitter {
     fragrefs := 0
     // Bool/Cell var declaration-inits aren't reliable at first read
     // (fragbuild needed the same explicit reset), so the deferred-if
-    // cursor and re-entry flag are cleared here too — a stale ginner
-    // would route every `if` to the unit arm instead of emit_if_f.
+    // cursor and arm state are cleared here too.
     gact := false
-    ginner := false
     ghead := agent_cell()
     gtail := agent_cell()
     garmn := 0
