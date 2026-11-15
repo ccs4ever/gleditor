@@ -411,6 +411,7 @@ agent ExprEmitter {
         "byte_at" => "ByteAt"
         "clamp" => "Clamp"
         "str_slice" => "StrSlice"
+        "bool_not" => "#BOOL_NOT"
         _ => "Add"
       }
       // Operand slots are uniform: calls expose arg1/arg2/arg3 on the
@@ -734,6 +735,7 @@ agent ExprEmitter {
       "ToUpper" => 1
       "Neg" => 1
       "Not" => 1
+      "#BOOL_NOT" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
@@ -782,6 +784,7 @@ agent ExprEmitter {
       "And" => "Bool"
       "Or" => "Bool"
       "Not" => "Bool"
+      "#BOOL_NOT" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"
@@ -880,6 +883,7 @@ agent ExprEmitter {
       "ToUpper" => 1
       "Neg" => 1
       "Not" => 1
+      "#BOOL_NOT" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
@@ -939,6 +943,7 @@ agent ExprEmitter {
       "And" => "Bool"
       "Or" => "Bool"
       "Not" => "Bool"
+      "#BOOL_NOT" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"

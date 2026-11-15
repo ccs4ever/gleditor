@@ -3499,6 +3499,13 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("clamp(5, 1, 3)", "Clamp;", 3);
   expectStr("str_slice(\"hello\", 1, 3)", "StrSlice;", "hel");
 
+  // `bool_not` lowers to the #BOOL_NOT host call — a strict {0,1} flip
+  // that accepts the int64{0,1} payloads lit.bool mints. A Bool
+  // comparison operand proves it composes off a non-literal source.
+  expectBool("bool_not(true)", "#BOOL_NOT;", false);
+  expectBool("bool_not(false)", "#BOOL_NOT;", true);
+  expectBool("bool_not(1 == 2)", "Eq;#BOOL_NOT;", true);
+
   // Nested mixed-arity calls: the inner call's operand count differs
   // from the outer's — the uniform three-slot staging must still bind
   // each opcode only its real inputs.
