@@ -243,6 +243,11 @@ agent ExprEmitter {
   // emit_if_f sets it so the top-level handler seals through seal_if
   // (register only lowers at handler depth, not nested inside emit_expr).
   var gdidif: Bool := false
+  // gdosu is gdidif's twin for deferred soft unwrap — emit_unwrap_soft_f
+  // sets it so the handler seals through seal_su, whose join swaps the
+  // else arm's value copy for a Jump→Fail (the goal-failure edge `if`
+  // has no analogue for).
+  var gdosu: Bool := false
   // Scratch Int for the unary arm's arity split — a function var, not a
   // block `let`, because the nested `if notop >= 1` guard must see the
   // binding and `let` after emit_expr() does not lower into that scope.
@@ -484,6 +489,24 @@ agent ExprEmitter {
       emit_safenav_f()
     }
     if nk2 == "safenav" & fragbuild == true & depth != 1 then {
+      xo := make_cell(())
+      push_result()
+    }
+    // unwrap.soft (`base?`) is the goal-directed fail-edge: the some arm
+    // unwraps to the value, the none arm Jumps to the fragment's Fail —
+    // no choicepoint means the run refuses, which IS `none?`'s contract.
+    // Only the deferred root reaches emit_unwrap_soft_f (depth==1, the
+    // g* single-cursor limit); eager has no choicepoint to catch a Fail
+    // and a nested one would clobber the shared cursor, so both yield
+    // unit — the same degradation the other goal-directed kinds carry.
+    if nk2 == "unwrap.soft" & fragbuild != true & depth < 20 then {
+      xo := make_cell(())
+      push_result()
+    }
+    if nk2 == "unwrap.soft" & fragbuild == true & depth == 1 then {
+      emit_unwrap_soft_f()
+    }
+    if nk2 == "unwrap.soft" & fragbuild == true & depth != 1 then {
       xo := make_cell(())
       push_result()
     }
@@ -744,7 +767,7 @@ agent ExprEmitter {
        nk2 != "coalesce" &
        nk2 != "range" & nk2 != "unary" & nk2 != "field" & nk2 != "call" &
        nk2 != "ident" & nk2 != "if" & nk2 != "block" & nk2 != "let" &
-       nk2 != "static" & nk2 != "safenav" then {
+       nk2 != "static" & nk2 != "safenav" & nk2 != "unwrap.soft" then {
       xo := make_cell(())
       push_result()
     }
@@ -1663,6 +1686,186 @@ agent ExprEmitter {
     gdidif := false
   }
 
+  // Deferred soft unwrap (`base?`) for EmitExprFrag — the goal-directed
+  // fail-edge consumer and emit_if_f's asymmetric twin. The base emits
+  // on the main chain and #OPT_IS_SOME becomes the Branch condition,
+  // exactly like emit_safenav_f; but the some arm is a lone detached
+  // #OPT_UNWRAP (no Find — the payload IS the value) and the none arm
+  // mints no ops at all: emit_unwrap_soft_join wires Branch's else edge
+  // to a Jump→Fail instead of a second value copy. Only the root unwrap
+  // (depth==1) reaches this — the shared g* cursor can't survive a
+  // nested re-entry, so a deeper one yields unit at the dispatch.
+  def emit_unwrap_soft_f() {
+    let ubopt := link_of(in_node, "d.grab")
+    in_node := ubopt!
+    emit_expr()
+    let ubase := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    // #OPT_IS_SOME probe on the main chain; its output cell is the
+    // Branch condition and frtlast right after it is the splice point.
+    lres := ubase
+    rres := ubase
+    xres3 := ubase
+    opcname := "#OPT_IS_SOME"
+    emit_op_f()
+    gcond := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    gpre := frtlast
+    gcondops := fragcount
+    // Some arm, detached (gact): a single #OPT_UNWRAP. ghead lands on it
+    // — the Branch then-entry — and since it's the arm's only op gtail
+    // lands there too; its output cell gtr is the value the join's copy
+    // reads. No node stack is needed: unlike safenav there is no field
+    // name to preserve across the base recursion.
+    gact := true
+    ghead := agent_cell()
+    gtail := agent_cell()
+    garmn := 0
+    lres := ubase
+    rres := ubase
+    xres3 := ubase
+    opcname := "#OPT_UNWRAP"
+    emit_op_f()
+    gte := ghead
+    gtt := gtail
+    gtr := xstack
+    gthenops := garmn
+    xstack := link_or(xstack, "d.step", agent_cell())
+    gact := false
+    gdosu := true
+  }
+
+  // The CFG half of deferred soft unwrap — emit_if_join's asymmetric
+  // sibling. `if` converges BOTH arms on a shared gres→Return; `x?`
+  // converges only the success arm (UNWRAP's out → one Value copy →
+  // gres → Jump→Return) while the failure arm is a bare Jump→Fail that
+  // never produces a value — it backtracks out of the goal instead.
+  // mint_op("Fail") resolves the goal-directed opcode through the same
+  // ABI-name path as Branch/Jump/Value/Return; with no Choice on the
+  // stack the VM's Fail returns "no remaining choice points" and
+  // runFragment reports VmFault — `none?`'s contract, not a crash.
+  def emit_unwrap_soft_join() {
+    // Shared result cell + the some arm's Value scaffolding — the same
+    // gres/gzopt/gmopt/gttmp quartet emit_if_join mints, but only ONE
+    // Value copy exists because only the success arm yields a value.
+    gres := make_cell(0)
+    let uzopt := make_cell(0)
+    let umopt := make_cell(-1)
+    let uttmp := make_cell(0)
+    let ucptopt := mint_op("Value")
+    let ucpt := ucptopt ?? agent_cell()
+    op_bind_in(ucpt, gres)
+    op_bind_in(ucpt, uzopt)
+    op_bind_in(ucpt, umopt)
+    op_bind_in(ucpt, gtr)
+    op_bind_out(ucpt, uttmp)
+    // The some arm always minted its UNWRAP op, so gthenops>=1 and its
+    // tail spins straight into the Value copy — no literal-arm fallback.
+    let ucl := set_link(gtt, "d.spin", ucpt)
+    // The none arm is the fail edge: a Jump whose refCell names the
+    // fragment's Fail op. Control targets ride int64 cell indices —
+    // make_cell(ufop) is the refCell shape emit_if_join uses for its
+    // Jump→Return, here aimed at Fail instead.
+    let ufopt := mint_op("Fail")
+    let ufop := ufopt ?? agent_cell()
+    let ufjopt := mint_op("Jump")
+    let ufj := ufjopt ?? agent_cell()
+    let ufref := make_cell(ufop)
+    op_bind_in(ufj, ufref)
+    // Branch{in0=isSome cond, in1=refCell(unwrap entry), spin→failJump}
+    // spliced at the post-cond tail — identical operand shape to
+    // emit_if_join's Branch, with the else edge naming the fail Jump.
+    let ubpopt := mint_op("Branch")
+    let ubp := ubpopt ?? agent_cell()
+    let utere := make_cell(gte)
+    op_bind_in(ubp, gcond)
+    op_bind_in(ubp, utere)
+    let ubr := set_link(ubp, "d.spin", ufj)
+    if gcondops >= 1 then {
+      let usp := set_link(gpre, "d.spin", ubp)
+    }
+    if gcondops == 0 then {
+      fraghead := ubp
+    }
+    // The some arm converges on the shared Return exactly like an if
+    // arm — Value copy → Jump → Return. The fail edge never reaches
+    // Return: Fail unwinds the goal rather than producing a value.
+    let uvropt := mint_op("Return")
+    let uvrop := uvropt ?? agent_cell()
+    let ujropt := mint_op("Jump")
+    let ujt := ujropt ?? agent_cell()
+    let ujref := make_cell(uvrop)
+    op_bind_in(ujt, ujref)
+    let ucj := set_link(ucpt, "d.spin", ujt)
+    // Inventory only the cells THIS def minted or newly references —
+    // the cond/arm ops and operand cells are already in frtrefs via
+    // emit_op_f's per-op track_f. Same discipline as emit_if_join.
+    frtin := gres
+    track_f()
+    frtin := uzopt
+    track_f()
+    frtin := umopt
+    track_f()
+    frtin := uttmp
+    track_f()
+    frtin := ucpt
+    track_f()
+    frtin := ubp
+    track_f()
+    frtin := utere
+    track_f()
+    frtin := uvrop
+    track_f()
+    frtin := ujt
+    track_f()
+    frtin := ujref
+    track_f()
+    frtin := ufop
+    track_f()
+    frtin := ufj
+    track_f()
+    frtin := ufref
+    track_f()
+    frtin := gtr
+    track_f()
+    gproduced := make_cell(true)
+    frtresult := gres
+    xo := gres
+    push_result()
+  }
+
+  // Deferred soft unwrap's seal — seal_if's twin with emit_unwrap_soft_join
+  // in place of emit_if_join. Same spec→build_fragment→validate→register
+  // epilogue; `s`-prefixed lets keep stateSide names off every other
+  // def's records on the shared vars record. pure stays 0 like seal_if:
+  // a fragment carrying a Fail edge is not a pure value producer.
+  def seal_su() {
+    emit_unwrap_soft_join()
+    let sspec := make_cell("frag")
+    let seb := make_cell(fraghead)
+    let srb := make_cell(frtresult)
+    let spb := make_cell(gproduced)
+    let stb := make_cell(frtrt)
+    let sub := make_cell(0)
+    let scb := make_cell(1)
+    set_var(sspec, "entry", seb)
+    set_var(sspec, "result_slot", srb)
+    set_var(sspec, "produced_slot", spb)
+    set_var(sspec, "result_type", stb)
+    set_var(sspec, "pure", sub)
+    set_var(sspec, "closed", scb)
+    set_link(sspec, "d.refs", frtrefs)
+    let shop := build_fragment(sspec)
+    let sh := shop!
+    let svalid := validate(sh)
+    let scodeopt := register(sh)
+    xhead := shop
+    // Own the fragment now — zero fragcount so EmitExprFrag's seal_frag
+    // gate stays shut, and clear gdosu so a re-run starts clean.
+    fragcount := 0
+    gdosu := false
+  }
+
   // EmitExpr is the re-entrant entry: the caller seeds in_node with the
   // R1 expression root, and each invocation resets the traversal
   // diagnostics and both cell stacks so a prior run's leftovers can't
@@ -1723,6 +1926,7 @@ agent ExprEmitter {
     gcondops := 0
     gproduced := agent_cell()
     gdidif := false
+    gdosu := false
     emit_expr()
     // A deferred `if` seals through seal_if at handler depth: emit_expr's
     // fragbuild arm already ran emit_if_f (cond + detached arms stashed
@@ -1733,6 +1937,13 @@ agent ExprEmitter {
     // It clears fragcount so the seal_frag gate below stays shut.
     if gdidif == true then {
       seal_if()
+    }
+    // A deferred soft unwrap seals through seal_su the same way —
+    // emit_unwrap_soft_f flagged gdosu and emit_unwrap_soft_join mints
+    // the asymmetric Branch CFG whose else edge is a Jump→Fail rather
+    // than a second value copy.
+    if gdosu == true then {
+      seal_su()
     }
     // Seal only when emit_expr minted at least one op — the Initialize
     // turn (and a literal-only expression) leaves fragcount at 0, where

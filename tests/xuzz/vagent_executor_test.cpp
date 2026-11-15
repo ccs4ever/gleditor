@@ -4527,6 +4527,157 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaExprEmitterParametricUnwrapSoft) {
+  // Deferred soft unwrap (`base?`) is the goal-directed fail-edge:
+  // emit_unwrap_soft_f emits the base + #OPT_IS_SOME on the main chain
+  // and a lone detached #OPT_UNWRAP as the some arm, then
+  // emit_unwrap_soft_join mints the asymmetric Branch CFG — the success
+  // arm converges Value→gres→Jump→Return exactly like an `if` arm, but
+  // the none arm is a bare Jump→Fail that produces no value. With no
+  // Choice on the stack the VM's Fail reports "no remaining choice
+  // points" and runFragment surfaces VmFault — `none?`'s contract.
+  // `x` binds 5 (some) and `n` binds noneCell; `none` is the canonical
+  // none literal. optrace records both emitted ops whether or not the
+  // runtime takes the arm.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  const auto &dims                        = h.ctx.core.dims();
+  std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+    if (node == noCell || !h.ctx.arena.contains(node)) return;
+    if (h.ctx.arena.textOf(node) == "ident") {
+      const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+      const auto name =
+          nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+      const std::int64_t noneV =
+          static_cast<std::int64_t>(h.ctx.core.noneCell());
+      const std::int64_t v = name == "x" ? 5 : name == "n" ? noneV : 0;
+      zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                             h.ctx.arena.makeScalarCell(v)));
+    }
+    CellRef child = noCell;
+    if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward)) child = *c;
+    while (child != noCell && h.ctx.arena.contains(child)) {
+      bindIdents(child);
+      child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+    }
+  };
+
+  auto first = exec(h.execution("EmitExprFrag"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+  auto &arena      = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return CellValue{std::string{}};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return CellValue{std::string{}};
+    const auto r = h.ctx.core.render(*val);
+    return r ? *r : CellValue{std::string{}};
+  };
+
+  // Runs EmitExprFrag on src and returns the runFragment outcome so each
+  // case can assert either a produced value or the VmFault refusal.
+  auto run = [&](const char *src, const char *wantOps) -> MetaRunOutcome {
+    auto root = parseSourceToR1(arena, h.ctx.core, src);
+    if (!root) {
+      ADD_FAILURE() << src << ": " << root.error();
+      return {};
+    }
+    bindIdents(*root);
+    const auto irec =
+        varsRecord(arena, h.ctx.core, image->agentCell, "in_node", false);
+    const auto iholder =
+        irec ? arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS)
+             : std::nullopt;
+    if (!iholder) {
+      ADD_FAILURE() << src << ": no in_node holder";
+      return {};
+    }
+    if (!h.ctx.core
+             .writeValue(*iholder, 0, std::nullopt,
+                         CellValue{static_cast<std::int64_t>(*root)})
+             .has_value()) {
+      ADD_FAILURE() << src << ": in_node write failed";
+      return {};
+    }
+    if (!arena.linked(*iholder, reloc, DimVector::POS))
+      zigzag::expectWritten(
+          arena.link(*iholder, reloc, DimVector::POS, arena.makeCell("cell")));
+    auto outcome = exec(h.execution("EmitExprFrag"), h.ctx);
+    if (!outcome) {
+      ADD_FAILURE() << src
+                    << " exec error=" << static_cast<int>(outcome.error());
+      return {};
+    }
+
+    const auto opV    = readVar("optrace");
+    const auto *opStr = std::get_if<std::string>(&opV);
+    if (opStr == nullptr) {
+      ADD_FAILURE() << src << ": optrace is not a string";
+      return {};
+    }
+    EXPECT_EQ(*opStr, wantOps) << src;
+
+    const CellRef head = readOptCellVar("xhead");
+    if (head == noCell || head == h.ctx.core.noneCell()) {
+      ADD_FAILURE() << src << ": no fragment head";
+      return {};
+    }
+    auto binds =
+        mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+    if (!binds) {
+      ADD_FAILURE() << src << ": binds failed";
+      return {};
+    }
+    MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+    return meta.runFragment(head, {});
+  };
+
+  // Some path: `x?` unwraps 5 and `5?` unwraps the literal — both reach
+  // the UNWRAP arm, copy its out into gres, and Return the payload.
+  for (const char *src : {"x?", "5?"}) {
+    const auto out = run(src, "#OPT_IS_SOME;#OPT_UNWRAP;");
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << out.detail;
+    ASSERT_TRUE(out.result.has_value()) << src;
+    const auto *v = std::get_if<std::int64_t>(&*out.result);
+    ASSERT_NE(v, nullptr) << src << " expected int result";
+    EXPECT_EQ(*v, 5) << src;
+  }
+  // None path: `n?` and the `none` literal both fold isSome to false, so
+  // Branch takes the else edge — Jump→Fail with no choicepoint to catch
+  // it. runFragment reports VmFault; that IS the goal-failure contract.
+  for (const char *src : {"n?", "none?"}) {
+    const auto out = run(src, "#OPT_IS_SOME;#OPT_UNWRAP;");
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::VmFault)
+        << src << " " << out.detail;
+    EXPECT_FALSE(out.result.has_value()) << src;
+  }
+
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
