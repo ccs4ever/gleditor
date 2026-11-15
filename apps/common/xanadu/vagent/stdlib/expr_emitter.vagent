@@ -119,6 +119,7 @@ agent ExprEmitter {
   var xstack: Cell := agent_cell()
   var xnostack: Cell := agent_cell()
   var xifstack: Cell := agent_cell()
+  var xsnstack: Cell := agent_cell()
   var lnode_s: Cell := agent_cell()
   var rnode_s: Cell := agent_cell()
   var xres3: Cell := agent_cell()
@@ -214,6 +215,11 @@ agent ExprEmitter {
   // block `let`, because the nested `if notop >= 1` guard must see the
   // binding and `let` after emit_expr() does not lower into that scope.
   var notop: Int := 0
+  // safenav's base value cell and field-name cell cross the
+  // emit_safenav → emit_safenav_some member:call boundary, so they ride
+  // agent vars like the operand staging cells rather than def-local lets.
+  var sn_base: Cell := agent_cell()
+  var sn_name: Cell := agent_cell()
 
   def emit_expr() {
     nk := zz.text_of(in_node)
@@ -429,6 +435,19 @@ agent ExprEmitter {
       } else {
         emit_op()
       }
+    }
+    // safenav (`base?.field`) lowers eagerly only for now: the some arm
+    // unwraps+Finds and the none arm yields noneCell — both value
+    // producers, so emit_safenav folds #OPT_IS_SOME like eager `if`.
+    // A deferred safenav needs the Branch-CFG join (goal-directed work)
+    // and yields unit here until that lands — the same limitation a
+    // nested `if` already carries.
+    if nk2 == "safenav" & fragbuild != true & depth < 20 then {
+      emit_safenav()
+    }
+    if nk2 == "safenav" & fragbuild == true then {
+      xo := make_cell(())
+      push_result()
     }
     if nk2 == "ident" & depth < 20 then {
       let bopt := link_of(in_node, "d.grab")
@@ -687,7 +706,7 @@ agent ExprEmitter {
        nk2 != "coalesce" &
        nk2 != "range" & nk2 != "unary" & nk2 != "field" & nk2 != "call" &
        nk2 != "ident" & nk2 != "if" & nk2 != "block" & nk2 != "let" &
-       nk2 != "static" then {
+       nk2 != "static" & nk2 != "safenav" then {
       xo := make_cell(())
       push_result()
     }
@@ -807,6 +826,8 @@ agent ExprEmitter {
       "Not" => 1
       "#BOOL_NOT" => 1
       "#OPT_UNWRAP_HARD" => 1
+      "#OPT_IS_SOME" => 1
+      "#OPT_UNWRAP" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
@@ -856,6 +877,7 @@ agent ExprEmitter {
       "Or" => "Bool"
       "Not" => "Bool"
       "#BOOL_NOT" => "Bool"
+      "#OPT_IS_SOME" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"
@@ -956,6 +978,8 @@ agent ExprEmitter {
       "Not" => 1
       "#BOOL_NOT" => 1
       "#OPT_UNWRAP_HARD" => 1
+      "#OPT_IS_SOME" => 1
+      "#OPT_UNWRAP" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
@@ -1016,6 +1040,7 @@ agent ExprEmitter {
       "Or" => "Bool"
       "Not" => "Bool"
       "#BOOL_NOT" => "Bool"
+      "#OPT_IS_SOME" => "Bool"
       "IntToStr" => "Str"
       "Trim" => "Str"
       "ToLower" => "Str"
@@ -1114,6 +1139,78 @@ agent ExprEmitter {
     } else {
       emit_op()
     }
+  }
+
+  // safenav (`base?.field`) eager lowering. Unlike unwrap.soft — whose
+  // none arm fails the goal and needs the deferred Fail edge — safenav
+  // PROPAGATES none as a value: some unwraps then #FINDs the field,
+  // none yields the canonical noneCell. Both arms produce a value, so
+  // the eager model folds #OPT_IS_SOME at emit time exactly like the
+  // eager `if` folds its condition: emit base, run the is_some probe,
+  // then emit only the taken arm. The deferred Branch-CFG form (the
+  // emit_if_join shape) is the goal-directed increment's job; until it
+  // lands a safenav inside a deferred fragment yields unit at the
+  // dispatch.
+  //
+  // The safenav NODE rides a dedicated xsnstack d.spin head across the
+  // emit_expr(base) recursion — the same reason `if` parks its arms on
+  // xifstack. emit_safenav_some is a member:call, so sn_name/sn_base
+  // cross that boundary as agent vars; but a nested safenav in the base
+  // (`a?.b?.c`) re-enters emit_safenav and would overwrite sn_name
+  // before the outer some-arm reads it. Pushing the node and re-reading
+  // d.name AFTER the base returns makes the field name immune to that
+  // clobbering; sn_base is likewise re-read from xstack post-recursion.
+  // All operand/opcode writes sit at def-body level for the
+  // member:calls.
+  def emit_safenav() {
+    set_link(in_node, "d.spin", xsnstack)
+    xsnstack := in_node
+    let sbopt := link_of(in_node, "d.grab")
+    in_node := sbopt!
+    emit_expr()
+    let sn := xsnstack
+    xsnstack := link_or(xsnstack, "d.spin", agent_cell())
+    let nmopt := link_of(sn, "d.name")
+    sn_name := nmopt!
+    sn_base := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    lres := sn_base
+    rres := sn_base
+    xres3 := sn_base
+    opcname := "#OPT_IS_SOME"
+    emit_op()
+    let sis := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    xbool := value_of(sis)
+    if xbool == true then {
+      emit_safenav_some()
+    } else {
+      let snc := none_cell()
+      xo := make_cell(snc)
+      push_result()
+    }
+  }
+
+  // safenav's some arm, reached only when #OPT_IS_SOME proved the base
+  // non-none: #OPT_UNWRAP hands back the payload cell (some → the arg
+  // itself), then Find walks its +d.step rank for the +d.name-matched
+  // member — the same subject/name operand order the `field` arm lands
+  // after its swap. Def-body level keeps lres/rres/xres3/opcname writes
+  // visible to the member:calls; sn_base/sn_name are the agent vars
+  // emit_safenav staged.
+  def emit_safenav_some() {
+    lres := sn_base
+    rres := sn_base
+    xres3 := sn_base
+    opcname := "#OPT_UNWRAP"
+    emit_op()
+    let sinner := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    lres := sinner
+    rres := sn_name
+    xres3 := sinner
+    opcname := "Find"
+    emit_op()
   }
 
   // Appends one cell to the deferred fragment's d.refs inventory — the

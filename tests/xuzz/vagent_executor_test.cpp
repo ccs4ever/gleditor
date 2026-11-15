@@ -3554,6 +3554,22 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("none ?? 5", "#OPT_COALESCE;", 5);
   expectInt("(none ?? 3) + 1", "#OPT_COALESCE;Add;", 4);
 
+  // `base?.field` (safenav) propagates none as a VALUE rather than
+  // failing the goal like unwrap.soft: #OPT_IS_SOME gates, the some arm
+  // #OPT_UNWRAPs then #FINDs the field, the none arm yields noneCell.
+  // Eager folds the probe like `if` folds its condition. `t` binds a
+  // term with x=42/y="hi"/sub members, so the some arm reads real
+  // fields; `n` binds noneCell so the none arm flows through ??. A
+  // missing member still reads false, and nested `?.` recurses through
+  // emit_expr's base walk.
+  expectInt("t?.x", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", 42);
+  expectStr("t?.y", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", "hi");
+  expectBool("t?.missing", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", false);
+  expectStr("t?.sub?.name",
+            "#OPT_IS_SOME;#OPT_UNWRAP;Find;#OPT_IS_SOME;#OPT_UNWRAP;Find;",
+            "deep");
+  expectInt("(n?.x) ?? 7", "#OPT_IS_SOME;#OPT_COALESCE;", 7);
+
   // `lit.float` lowers through str_to_double → make_cell(double): the
   // spelling (underscores stripped, finite-checked) becomes a scalar
   // Float cell, and arithmetic promotes to double exactly like the C++
