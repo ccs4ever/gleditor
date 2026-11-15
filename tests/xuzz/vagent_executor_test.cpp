@@ -3585,6 +3585,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {
   expectInt("if x > 3 then { x + 10 } else { x * 2 }", "Gt;Add;", 15);
   // The false-cond twin selects the else block's x * 2.
   expectInt("if x > 9 then { x + 10 } else { x * 2 }", "Gt;Mul;", 10);
+  // `static e` folds at stage time — emit_expr already evaluates eagerly,
+  // so the operand's value is the result and no extra opcode is minted.
+  expectInt("static (1 + 2)", "Add;", 3);
 
   EXPECT_EQ(h.ctx.arena.outstandingMarks(), 0u);
 }

@@ -333,6 +333,15 @@ agent ExprEmitter {
       xo := make_cell(())
       push_result()
     }
+    if nk2 == "static" & depth < 20 then {
+      // `static e` asks for e's value at stage time; emit_expr already
+      // evaluates eagerly, so the operand's value IS the static result —
+      // delegate to the single d.grab child and let its push stand as
+      // this node's.
+      let sopt := link_of(in_node, "d.grab")
+      in_node := sopt!
+      emit_expr()
+    }
     // Catch-all: a node kind emit_expr does not lower yet still owes
     // the operand stack exactly one value, or a containing block's
     // discard pop would underflow and a parent op would bind garbage.
@@ -340,7 +349,7 @@ agent ExprEmitter {
     // kind's real lowering lands.
     if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
        nk2 != "binary" & nk2 != "unary" & nk2 != "call" & nk2 != "ident" &
-       nk2 != "if" & nk2 != "block" & nk2 != "let" then {
+       nk2 != "if" & nk2 != "block" & nk2 != "let" & nk2 != "static" then {
       xo := make_cell(())
       push_result()
     }
