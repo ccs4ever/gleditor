@@ -95,6 +95,18 @@ import std:zigzag as zz
 // run has no choicepoint to catch it, so OOB reads return garbage there.
 // str_slice/byte_at therefore desugar for the in-bounds domain; their
 // failure edges belong to the deferred goal-directed path, not eager.
+//
+// The fail-edge delta on emit_if_join, concretely: deferred `if` seals
+// BOTH arms to a shared gres→Return (each arm tails a Value copy into a
+// Jump→shared Return). A goal-directed consumer like unwrap.soft needs
+// only the success arm to produce — the failure arm must Jump→a minted
+// Fail op instead, so reaching it propagates goal-failure to the nearest
+// choicepoint rather than yielding a value. That is not a local seal:
+// produced_slot/result_slot stay meaningful only on the success arm, and
+// the Fail edge is meaningless until a choicepoint (?? / | / match /
+// scan) exists upstream to catch the backtrack. So the ordering is
+// fail-cell + fail-sealing Branch FIRST (proves the edge on a latent
+// consumer), then choicepoints, then s ? / tab / | on top.
 
 event EmitExpr {}
 event EmitExprFrag {}
