@@ -3485,6 +3485,17 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("x + y", "Add;", 13);
   expectInt("-x", "Neg;", -5);
 
+  // Prefix `!` is force-unwrap/generation per the checker — NOT boolean
+  // negation — so it lowers to the #OPT_UNWRAP_HARD host call, matching
+  // compiler.cpp's prefix-`!` arm. The op degrades payload-or-none (the
+  // faulting form is the postfix `x!` HardUnwrap kind, a different R1
+  // node). `!5`/`!x` read the some path: a non-noneCell operand returns
+  // itself. The none path is proven compositionally — `!n` yields the
+  // noneCell payload, which `??` then treats as absent.
+  expectInt("!5", "#OPT_UNWRAP_HARD;", 5);
+  expectInt("!x", "#OPT_UNWRAP_HARD;", 5);
+  expectInt("(!n) ?? 5", "#OPT_UNWRAP_HARD;#OPT_COALESCE;", 5);
+
   // One-input builtins → their single-operand opcodes.
   expectInt("abs(3 - 10)", "Sub;Abs;", 7);
   expectInt("str_len(\"hello\")", "StrLen;", 5);

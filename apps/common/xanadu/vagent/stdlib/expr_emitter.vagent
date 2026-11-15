@@ -48,22 +48,23 @@ import std:zigzag as zz
 // Coverage frontier: emit_expr now lowers every scalar literal (lit.int/
 // str/bool/unit/none/float), binary (+ - * / % == != < <= > >= & && | ||
 // or/++), coalesce (?? → #OPT_COALESCE), range (.. / to [by] →
-// #RANGE_LIST), unary (- → Neg, !/not → Not), the twelve data builtins
-// in the call arm, ident (post-resolve), if/block/let/static, and field
-// (base.name → Find). The kinds still on the catch-all are not emitter-
-// arm gaps — each needs a capability the staged pipeline does not yet
-// carry: `index` needs the checker's type channel (emitIndex picks
-// #MAP_GET/StrSlice/#RANK_AT by base type, and the R1 node is untyped);
-// list/tuple/record/map need cell-graph construction (emitSequence's
-// ordered head-grab→step materialization, which the LIFO xstack and
-// loop-free recursion cannot yet express); unwrap.soft/safenav/match/
-// while/assign need Branch/goal-failure composition; unwrap.hard needs a
-// -d.contract precondition (validate refuses contract op-graphs in v1);
-// and the scan builtins (tab/move/upto/any/many/match/pos/subject/find)
-// the parser/lexer modules call need a Fail-op control edge plus ambient
-// scan state — control ops, not the linear op→Value→Return fragment
-// emit_op builds. bool_not (#BOOL_NOT) is lowered; it was the last pure
-// data-op builtin.
+// #RANGE_LIST), unary (- → Neg, not → Not, ! → #OPT_UNWRAP_HARD), the
+// twelve data builtins in the call arm, ident (post-resolve),
+// if/block/let/static, and field (base.name → Find). The kinds still on
+// the catch-all are not emitter-arm gaps — each needs a capability the
+// staged pipeline does not yet carry: `index` needs the checker's type
+// channel (emitIndex picks #MAP_GET/StrSlice/#RANK_AT by base type, and
+// the R1 node is untyped); list/tuple/record/map need cell-graph
+// construction (emitSequence's ordered head-grab→step materialization,
+// which the LIFO xstack and loop-free recursion cannot yet express);
+// unwrap.soft/safenav/match/while/assign need Branch/goal-failure
+// composition; unwrap.hard needs a -d.contract precondition (validate
+// refuses contract op-graphs in v1); and the scan builtins
+// (tab/move/upto/any/many/match/pos/subject/find) the parser/lexer
+// modules call need a Fail-op control edge plus ambient scan state —
+// control ops, not the linear op→Value→Return fragment emit_op builds.
+// bool_not (#BOOL_NOT) and prefix `!` (#OPT_UNWRAP_HARD) are lowered;
+// they were the last pure data-op builtin and unary-unwrap gaps.
 //
 // The goal-failure capability, concretely: the C++ emitter pre-mints an
 // EmissionCells{zero, minusOne, unit, fail} ambient set per fragment,
@@ -72,10 +73,11 @@ import std:zigzag as zz
 // spin→jump(continuation); on scan failure the VM setCursorOpcodes to
 // the Fail cell and the goal fails. pos/subject carry only the fail
 // ref (zero data args). Ambient scan state is a cursor cell on home's
-// +d.scan rank established by the `scan { … }` construct, so supporting
-// the builtins also means lowering `scan` itself and giving emit_op (or
-// a sibling) a multi-op fragment shape that can express a fail edge —
-// the single biggest remaining capability.
+// +d.scan rank established by the `scan { … }` construct — and the
+// front-end modules actually drive it through the `s ? body` scan
+// operator (Binary "?") plus `tab`/`upto`/`|` alternation inside the
+// body — so supporting the builtins means lowering that whole
+// goal-directed idiom, the single biggest remaining capability.
 //
 // Two findings that shorten the path. First, the Branch CFG machinery
 // already exists for deferred `if` (emit_if_f → seal_if → emit_if_join
@@ -83,11 +85,10 @@ import std:zigzag as zz
 // with detached g* sub-chains) — what unwrap.soft/match/scan need is a
 // variant whose false arm seals to a Fail cell instead of an else→Return,
 // plus the per-fragment fail = mint("Fail") ref-box. Second, the unary
-// arm's `!`/`not`→Not and `_`→Sub(0,·) fallback diverge from the checker
-// for the PREFIX forms `!x` (force-unwrap/generation), `*x` (size) and
-// `?x` (soft unwrap) — all latent today because no stdlib module uses
-// prefix `!`/`*`/`?` (only postfix `x!`/`x?`, which are SoftUnwrap/
-// HardUnwrap kinds, not Unary).
+// arm's `_`→Sub(0,·) fallback still diverges from the checker for the
+// PREFIX `*x` size form — latent, since no stdlib module uses prefix
+// `!`/`*`/`?` (`!` now lowers to #OPT_UNWRAP_HARD; `?x` prefix is never
+// produced — only postfix `x!`/`x?`, the SoftUnwrap/HardUnwrap kinds).
 
 event EmitExpr {}
 event EmitExprFrag {}
@@ -317,16 +318,20 @@ agent ExprEmitter {
     if nk2 == "unary" & depth < 20 then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
-      // "!" / "not" lower to the dedicated Not opcode — its
+      // "not" lowers to the dedicated Not opcode — its
       // evaluateTruthiness handles Bool/Int/Str uniformly, where the old
       // Eq(false,·) desugar compared raw CellValues and mis-negated
-      // non-Bool operands. "-" lowers to Neg and unknown unary ops keep
-      // the Sub(0,·) desugar. Neg and Not are arity-1, so the staged
+      // non-Bool operands. "!" is force-unwrap/generation per the
+      // checker, not boolean negation — it lowers to the #OPT_UNWRAP_HARD
+      // host call (payload-or-none degrade, matching compiler.cpp's
+      // prefix-`!` arm; the faulting form is the postfix HardUnwrap kind).
+      // "-" lowers to Neg and unknown unary ops keep the Sub(0,·)
+      // desugar. Neg, Not and #OPT_UNWRAP_HARD are arity-1, so the staged
       // constant below is a tracked-but-unbound dummy for them and Sub's
       // real in0 for it.
       opcname := match opname with {
         "-" => "Neg"
-        "!" => "Not"
+        "!" => "#OPT_UNWRAP_HARD"
         "not" => "Not"
         _ => "Sub"
       }
@@ -356,6 +361,7 @@ agent ExprEmitter {
       notop := match opcname with {
         "Neg" => 1
         "Not" => 1
+        "#OPT_UNWRAP_HARD" => 1
         _ => 0
       }
       if notop >= 1 then {
@@ -760,6 +766,7 @@ agent ExprEmitter {
       "Neg" => 1
       "Not" => 1
       "#BOOL_NOT" => 1
+      "#OPT_UNWRAP_HARD" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
@@ -908,6 +915,7 @@ agent ExprEmitter {
       "Neg" => 1
       "Not" => 1
       "#BOOL_NOT" => 1
+      "#OPT_UNWRAP_HARD" => 1
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
