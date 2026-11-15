@@ -3267,7 +3267,15 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
       const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
       const auto name =
           nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
-      const std::int64_t v = name == "x" ? 5 : (name == "y" ? 8 : 0);
+      // `n` stands in for an Opt's none arm: #OPT_COALESCE reads the
+      // operand's rendered int64 and compares it to noneCell, so the
+      // bound cell must carry that ref as its payload.
+      const std::int64_t noneV =
+          static_cast<std::int64_t>(h.ctx.core.noneCell());
+      const std::int64_t v = name == "x"   ? 5
+                             : name == "y" ? 8
+                             : name == "n" ? noneV
+                                           : 0;
       zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
                                              h.ctx.arena.makeScalarCell(v)));
     }
@@ -3420,6 +3428,15 @@ TEST(VagentExecutorTest, StdMetaExprEmitterVariableArityBuiltins) {
   expectInt("min(abs(x), y)", "Abs;Min;", 5);
   expectInt("clamp(x, 0, abs(y - 20))", "Sub;Abs;Clamp;", 5);
   expectInt("str_len(to_upper(\"ab\"))", "ToUpper;StrLen;", 2);
+
+  // `??` lowers to the #OPT_COALESCE host call over the same two-operand
+  // staging as binary: the opt cell renders as noneCell's int64 on none
+  // (→ the fallback) or a payload int64 on some (→ the payload). `n`
+  // binds to noneCell, `x` to 5 — the fallback/id arms and a nested use
+  // as an Add operand prove the host op composes like any other.
+  expectInt("n ?? 10", "#OPT_COALESCE;", 10);
+  expectInt("x ?? 10", "#OPT_COALESCE;", 5);
+  expectInt("(n ?? 3) + 1", "#OPT_COALESCE;Add;", 4);
 }
 
 TEST(VagentExecutorTest, StdMetaExprEmitterBlockExpressions) {

@@ -3276,6 +3276,14 @@ std::optional<CellRef> MetaRuntime::mintOpKind(const std::int64_t kind,
 
 std::optional<CellRef> MetaRuntime::mintOpNamed(const std::string_view name,
                                                 const std::string_view label) {
+  // A `#`-prefixed name is a stdlib host call, not an ABI opcode: the
+  // VM's Nop arm dispatches `#`-labels to the registered host-op
+  // handler, so mint Nop carrying the name as its dispatch label. This
+  // lets a single mint_op(name) cover both scalar opcodes and host
+  // calls; an explicit label arg keeps its own meaning and is not
+  // overridden by the `#` convention.
+  if (name.starts_with("#") && label.empty())
+    return mintOpKind(static_cast<std::int64_t>(OpcodeKind::Nop), name);
   const auto kind = zigzag::vortex::stdlibImageOpcodeKind(name);
   if (!kind) return std::nullopt;
   return mintOpKind(*kind, label);

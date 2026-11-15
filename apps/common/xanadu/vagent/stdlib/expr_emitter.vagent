@@ -160,7 +160,11 @@ agent ExprEmitter {
     if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" then {
       emit_lit()
     }
-    if nk2 == "binary" & depth < 20 then {
+    // `coalesce` (`??`) shares binary's two-operand staging — opt then
+    // fallback — but carries no operator text (d.name is empty), so its
+    // kindTag is the selector and it lowers to the #OPT_COALESCE host
+    // call rather than an ABI opcode.
+    if (nk2 == "binary" | nk2 == "coalesce") & depth < 20 then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
       opcname := match opname with {
@@ -183,6 +187,9 @@ agent ExprEmitter {
         "||" => "Or"
         "or" => "Or"
         _ => "Add"
+      }
+      if nk2 == "coalesce" then {
+        opcname := "#OPT_COALESCE"
       }
       xo := make_cell(opcname)
       push_result()
@@ -497,8 +504,9 @@ agent ExprEmitter {
     // Yield unit — the visit is already recorded in dbg — until the
     // kind's real lowering lands.
     if nk2 != "lit.int" & nk2 != "lit.str" & nk2 != "lit.bool" &
-       nk2 != "binary" & nk2 != "unary" & nk2 != "call" & nk2 != "ident" &
-       nk2 != "if" & nk2 != "block" & nk2 != "let" & nk2 != "static" then {
+       nk2 != "binary" & nk2 != "coalesce" & nk2 != "unary" &
+       nk2 != "call" & nk2 != "ident" & nk2 != "if" & nk2 != "block" &
+       nk2 != "let" & nk2 != "static" then {
       xo := make_cell(())
       push_result()
     }
@@ -569,6 +577,9 @@ agent ExprEmitter {
   def emit_op() {
     optrace := optrace ++ opcname ++ ";"
     let bdst := make_cell(0)
+    // A `#`-prefixed opcname is a stdlib host call, not an ABI opcode —
+    // mintOpNamed resolves it to the labeled Nop the VM's host-op
+    // dispatch reads, so the single mint_op call covers both.
     let baopt := mint_op(opcname)
     let baop := baopt ?? agent_cell()
     // The input count is re-derived from the opcode name here — after
@@ -718,6 +729,8 @@ agent ExprEmitter {
   def emit_op_f() {
     optrace := optrace ++ opcname ++ ";"
     let zdst := make_cell(0)
+    // Same `#`-label host-call resolution as emit_op — mintOpNamed maps
+    // the `#` name to its labeled Nop for the deferred fragment too.
     let zopt := mint_op(opcname)
     let zop := zopt ?? agent_cell()
     let zar := match opcname with {
