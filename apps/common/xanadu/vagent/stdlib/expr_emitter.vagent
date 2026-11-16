@@ -209,9 +209,16 @@ import std:zigzag as zz
 //   boolGate-falsy Bool left (`false | 5` -> 5) once (a) lands, or a
 //   left arm carrying an eager fail-edge. Full value-alternation backtrack
 //   waits on the nested-deferred re-entrancy mechanism.
-//   `&` conjunction is the sibling: emitConjunction runs left inline then
-//   right, result=right's value, ChoiceDepth+Choice+Cut commit — same
-//   arm/join machinery, different gate wiring; do `|` first.
+//   `&` conjunction is NOT a choicepoint construct: compiler.cpp's `&`
+//   arm and materialize.cpp's emitConjunction mint no Choice/ChoiceDepth/
+//   Cut. Left runs, then right, and the result is right's value; a
+//   failure on either side propagates to the enclosing choicepoint and
+//   never retries left (Prolog `,`). emit_and_f therefore emits both
+//   operands on the MAIN chain — emit_op_f's frtlast threading already
+//   spins left's tail into right's head — and and_join repoints the
+//   result slot at right's cell. Same boolGate gap as `|` (a falsy Bool
+//   left doesn't fail the sequence yet), and an all-op-less `x & y`
+//   mints no ops, so like a bare literal it seals no fragment.
 //   pendingJoin/nested: C++ leftEndJump binds "next mint after this expr"
 //   — a forward ref resolved by the caller's next mint. Root `|` dodges it
 //   (continuation=fragment Return); a nested `|` needs the same
@@ -336,6 +343,9 @@ agent ExprEmitter {
   // slots emit_if_f fills, since only one deferred construct seals per
   // fragment root.
   var gdoalt: Bool := false
+  // gdoand is gdoalt's twin for a root `a & b`. No seal owns it — the
+  // conjunction rides seal_frag's linear tail — so and_join clears it.
+  var gdoand: Bool := false
   // Scratch Int for the unary arm's arity split — a function var, not a
   // block `let`, because the nested `if notop >= 1` guard must see the
   // binding and `let` after emit_expr() does not lower into that scope.
@@ -365,6 +375,9 @@ agent ExprEmitter {
     if nk2 == "binary" & opname == "|" & fragbuild == true & depth == 1 then {
       emit_alt_f()
     }
+    if nk2 == "binary" & opname == "&" & fragbuild == true & depth == 1 then {
+      emit_and_f()
+    }
     if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" |
        nk2 == "lit.unit" | nk2 == "lit.float" then {
       emit_lit()
@@ -376,7 +389,7 @@ agent ExprEmitter {
     // `!= true`, never `== false`: a comparison yields its right operand
     // on success, so `gdoalt == false` is falsy exactly when it holds.
     if (nk2 == "binary" | nk2 == "coalesce") & depth < 20 &
-       gdoalt != true then {
+       gdoalt != true & gdoand != true then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
       opcname := match opname with {
@@ -2194,6 +2207,42 @@ agent ExprEmitter {
     gdoalt := false
   }
 
+  // Root `a & b`: pure sequencing, no CFG of its own. Both operands go
+  // on the main chain in order; left's value is effect-only (C++ writes
+  // it to a dead temp) so its result cell is popped. The right result is
+  // stashed in gres for and_join — this def recurses through emit_expr,
+  // so it can't also write frtresult, which emit_op_f owns.
+  def emit_and_f() {
+    let anlopt := link_of(in_node, "d.grab")
+    lnode_s := anlopt!
+    let anropt := link_of(lnode_s, "d.step")
+    rnode_s := anropt!
+    // Only one deferred construct claims a fragment root, so `|`'s
+    // parker is free to hold the right operand across the left recursion.
+    set_link(rnode_s, "d.spin", xaltstack)
+    xaltstack := rnode_s
+    in_node := lnode_s
+    emit_expr()
+    xstack := link_or(xstack, "d.step", agent_cell())
+    in_node := xaltstack
+    xaltstack := link_or(xaltstack, "d.spin", agent_cell())
+    emit_expr()
+    gres := xstack
+    // Set last: the operands' own nested binaries must still lower.
+    gdoand := true
+  }
+
+  // An op-ful right already left frtresult on its tail op's output; an
+  // op-less right (literal/ident) didn't, so frtresult would still name
+  // left's tail. Repointing at gres covers both, and the inventory entry
+  // makes a const/bound right cell reachable from the fragment's refs.
+  def and_join() {
+    frtresult := gres
+    frtin := gres
+    track_f()
+    gdoand := false
+  }
+
   // EmitExpr is the re-entrant entry: the caller seeds in_node with the
   // R1 expression root, and each invocation resets the traversal
   // diagnostics and both cell stacks so a prior run's leftovers can't
@@ -2216,6 +2265,7 @@ agent ExprEmitter {
     // reads in BOTH modes — a Frag run faulted inside seal_alt would
     // leave it true and silently suppress every binary arm here.
     gdoalt := false
+    gdoand := false
     emit_expr()
   }
 
@@ -2262,6 +2312,7 @@ agent ExprEmitter {
     gdidif := false
     gdosu := false
     gdoalt := false
+    gdoand := false
     emit_expr()
     // A deferred `if` seals through seal_if at handler depth: emit_expr's
     // fragbuild arm already ran emit_if_f (cond + detached arms stashed
@@ -2286,6 +2337,11 @@ agent ExprEmitter {
     // the left arm first, and each arm converges on gres→Return.
     if gdoalt == true then {
       seal_alt()
+    }
+    // A root `a & b` seals through the plain seal_frag below; and_join
+    // only retargets the result slot at the right operand first.
+    if gdoand == true then {
+      and_join()
     }
     // Seal only when emit_expr minted at least one op — the Initialize
     // turn (and a literal-only expression) leaves fragcount at 0, where
