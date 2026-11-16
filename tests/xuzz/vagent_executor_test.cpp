@@ -4192,9 +4192,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricBlock) {
 TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
   // Deferred `if` is the one expression kind eager evaluation can't do:
   // the condition is an op-output cell with no concrete value at emit
-  // time, so emit_if_f builds a real Branch CFG — cond on the main
-  // chain, then/else as detached sub-chains, both Value-copying their
-  // result into a shared gres the fragment returns. x=5: `x > 3` is
+  // time, so emit_if_f builds a real Branch CFG — cond on the current
+  // chain, then/else on Nop-headed arms, both Value-copying their result
+  // into one cell at the join. x=5: `x > 3` is
   // true so the then arm's x + 10 yields 15; `x > 9` is false so the
   // else arm's x * 2 yields 10. Both branches are emitted (optrace
   // Gt;Add;Mul;) but only the taken one runs at fragment time.
@@ -4304,11 +4304,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
   check("if x > 9 then 10 else 20", "Gt;", 20);
   check("if x > 3 then x + 1 else 20", "Gt;Add;", 6);
   check("if x > 9 then 10 else x * 2", "Gt;Mul;", 10);
-  // A non-root `if` (here a block statement, depth != 1) can't drive the
-  // single g* arm state or seal mid-expression, so it yields unit — its
-  // value is discarded as a non-final block stmt and the sibling ops
-  // still form one intact fragment.
-  check("{ x + 1; if x > 1 then 10 else 20; x * 2 }", "Add;Mul;", 10);
+  // An `if` as a non-final block statement still emits its CFG inline;
+  // its value is discarded and the block yields the last statement.
+  check("{ x + 1; if x > 1 then 10 else 20; x * 2 }", "Add;Gt;Mul;", 10);
   // An op-less cond — a Bool literal or a bound ident — mints no
   // main-chain op, so the Branch itself becomes the fragment entry and
   // evaluateTruthiness reads the cond cell directly.
@@ -4338,9 +4336,8 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
 TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
   // Deferred safenav (`base?.field`) is value-producing — the some arm
   // #OPT_UNWRAPs then #FINDs the field, the none arm yields noneCell —
-  // the same two-way shape as deferred `if`, so emit_safenav_f stashes
-  // the g* cursor and seal_if/emit_if_join mint the Branch CFG
-  // unchanged. `t` binds a term (x=42, y="hi", sub→name="deep", and no
+  // the same two-way shape as deferred `if`, so emit_if_join closes it.
+  // `t` binds a term (x=42, y="hi", sub→name="deep", and no
   // "missing" member) and `n` binds noneCell, exactly the bindings
   // VariableArityBuiltins uses for the eager path. optrace records every
   // emitted op whether or not its arm runs at fragment time.
@@ -4498,7 +4495,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
 
   // Some path on a real term: `t?.x`/`t?.y` Find their members and
   // `t?.missing` reads Find's false no-member channel — all through the
-  // #OPT_IS_SOME→#OPT_UNWRAP→Find detached arm. None path: `n?.x` folds
+  // #OPT_IS_SOME→#OPT_UNWRAP→Find some arm. None path: `n?.x` folds
   // to noneCell through the op-less else arm's Value copy.
   check("t?.x", "#OPT_IS_SOME;#OPT_UNWRAP;Find;", [](const CellValue &v) {
     const auto *n = std::get_if<std::int64_t>(&v);
@@ -4533,11 +4530,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricSafenav) {
 
 TEST(VagentExecutorTest, StdMetaExprEmitterParametricUnwrapSoft) {
   // Deferred soft unwrap (`base?`) is the goal-directed fail-edge:
-  // emit_unwrap_soft_f emits the base + #OPT_IS_SOME on the main chain
-  // and a lone detached #OPT_UNWRAP as the some arm, then
+  // emit_unwrap_soft_f emits the base + #OPT_IS_SOME on the current
+  // chain and a lone #OPT_UNWRAP as the some arm, then
   // emit_unwrap_soft_join mints the asymmetric Branch CFG — the success
-  // arm converges Value→gres→Jump→Return exactly like an `if` arm, but
-  // the none arm is a bare Jump→Fail that produces no value. With no
+  // arm copies its value into the join's result cell like an `if` arm,
+  // but the none arm runs into Fail and produces no value. With no
   // Choice on the stack the VM's Fail reports "no remaining choice
   // points" and runFragment surfaces VmFault — `none?`'s contract.
   // `x` binds 5 (some) and `n` binds noneCell; `none` is the canonical
@@ -4659,7 +4656,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricUnwrapSoft) {
   };
 
   // Some path: `x?` unwraps 5 and `5?` unwraps the literal — both reach
-  // the UNWRAP arm, copy its out into gres, and Return the payload.
+  // the UNWRAP arm, copy its out into the result cell, and Return it.
   for (const char *src : {"x?", "5?"}) {
     const auto out = run(src, "#OPT_IS_SOME;#OPT_UNWRAP;");
     EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
@@ -4684,12 +4681,11 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricUnwrapSoft) {
 
 TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternation) {
   // Deferred `a | b` is goal-directed alternation, not the logical Or the
-  // binary arm maps it to. emit_alt_f emits both arms detached — left
-  // into the gte slot, right into gse — and emit_alt_join mints the
-  // Choice CFG: fraghead=ChoiceDepth→Choice{in0=refCell rightEntry,
-  // d.spin->leftEntry}, each arm a Value copy→Cut→Jump→Return converging
-  // on shared gres; the per-arm Cut commits the alternation's
-  // choicepoint so a completed run leaks no CP/mark onto the shared VM.
+  // binary arm maps it to. emit_alt_f emits each operand on its own
+  // Nop-headed arm and emit_alt_join mints Choice{in0=rightEntry,
+  // d.spin->leftEntry}; both arms copy into one result cell at a Nop
+  // join. The fragment's ChoiceDepth head and closing Cut retire the
+  // choicepoint, so a completed run leaks no CP/mark onto the shared VM.
   // The VM pushes (cursor,rightEntry) then spins into the left arm; with
   // no fail-edge in either arm the left always wins and the right stays
   // unreachable-but-valid. optrace records the arm expression ops in
@@ -4839,12 +4835,172 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternation) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaExprEmitterParametricNested) {
+  // Deferred constructs at any depth: each one splices into the chain it
+  // is emitted on and leaves a join as the new tail, with its pending
+  // cells on the xctx frame stack, so constructs nest inside operands and
+  // inside each other's arms. A `|` choicepoint stays open past its join,
+  // so a failure later in the expression resumes its right arm. `x`=5,
+  // `y`=10, `n` binds the none cell.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  const auto &dims                        = h.ctx.core.dims();
+  std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+    if (node == noCell || !h.ctx.arena.contains(node)) return;
+    if (h.ctx.arena.textOf(node) == "ident") {
+      const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+      const auto name =
+          nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+      const auto noneV     = static_cast<std::int64_t>(h.ctx.core.noneCell());
+      const std::int64_t v = name == "x"   ? 5
+                             : name == "y" ? 10
+                             : name == "n" ? noneV
+                                           : 0;
+      zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                             h.ctx.arena.makeScalarCell(v)));
+    }
+    CellRef child = noCell;
+    if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward)) child = *c;
+    while (child != noCell && h.ctx.arena.contains(child)) {
+      bindIdents(child);
+      child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+    }
+  };
+
+  auto first = exec(h.execution("EmitExprFrag"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+  auto &arena      = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return CellValue{std::string{}};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return CellValue{std::string{}};
+    const auto r = h.ctx.core.render(*val);
+    return r ? *r : CellValue{std::string{}};
+  };
+
+  auto run = [&](const char *src, const char *wantOps,
+                 std::int64_t want) -> MetaRunOutcome {
+    auto root = parseSourceToR1(arena, h.ctx.core, src);
+    if (!root) {
+      ADD_FAILURE() << src << ": " << root.error();
+      return {};
+    }
+    bindIdents(*root);
+    const auto irec =
+        varsRecord(arena, h.ctx.core, image->agentCell, "in_node", false);
+    const auto iholder =
+        irec ? arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS)
+             : std::nullopt;
+    if (!iholder) {
+      ADD_FAILURE() << src << ": no in_node holder";
+      return {};
+    }
+    if (!h.ctx.core
+             .writeValue(*iholder, 0, std::nullopt,
+                         CellValue{static_cast<std::int64_t>(*root)})
+             .has_value()) {
+      ADD_FAILURE() << src << ": in_node write failed";
+      return {};
+    }
+    if (!arena.linked(*iholder, reloc, DimVector::POS))
+      zigzag::expectWritten(
+          arena.link(*iholder, reloc, DimVector::POS, arena.makeCell("cell")));
+    auto outcome = exec(h.execution("EmitExprFrag"), h.ctx);
+    if (!outcome) {
+      ADD_FAILURE() << src
+                    << " exec error=" << static_cast<int>(outcome.error());
+      return {};
+    }
+
+    const auto opV    = readVar("optrace");
+    const auto *opStr = std::get_if<std::string>(&opV);
+    if (opStr == nullptr) {
+      ADD_FAILURE() << src << ": optrace is not a string";
+      return {};
+    }
+    const auto dbgV    = readVar("dbg");
+    const auto *dbgStr = std::get_if<std::string>(&dbgV);
+    EXPECT_EQ(*opStr, wantOps)
+        << src << " dbg=" << (dbgStr != nullptr ? *dbgStr : "?");
+
+    const CellRef head = readOptCellVar("xhead");
+    if (head == noCell || head == h.ctx.core.noneCell()) {
+      ADD_FAILURE() << src << ": no fragment head";
+      return {};
+    }
+    auto binds =
+        mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+    if (!binds) {
+      ADD_FAILURE() << src << ": binds failed";
+      return {};
+    }
+    MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+    auto fragOut = meta.runFragment(head, {});
+    EXPECT_EQ(fragOut.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << fragOut.detail;
+    if (!fragOut.result.has_value()) {
+      ADD_FAILURE() << src << ": no result";
+      return fragOut;
+    }
+    const auto *v = std::get_if<std::int64_t>(&*fragOut.result);
+    if (v == nullptr) {
+      ADD_FAILURE() << src << ": result not int64";
+      return fragOut;
+    }
+    EXPECT_EQ(*v, want) << src;
+    return fragOut;
+  };
+
+  // Constructs as operands.
+  run("(x | 7) + 1", "Add;", 6);
+  run("(if x > 3 then 10 else 20) * 2", "Gt;Mul;", 20);
+  run("(x & y) + 1", "Add;", 11);
+  // Constructs inside arms.
+  run("if x > 3 then (if y > 20 then 1 else 2) else 3", "Gt;Gt;", 2);
+  run("if x > 3 then n? | 4 else 0", "Gt;#OPT_IS_SOME;#OPT_UNWRAP;", 4);
+  run("n? | x", "#OPT_IS_SOME;#OPT_UNWRAP;", 5);
+  run("x | y | 3", "", 5);
+  run("n? | n? | 9", "#OPT_IS_SOME;#OPT_UNWRAP;#OPT_IS_SOME;#OPT_UNWRAP;", 9);
+  // A failure inside an arm backtracks to the enclosing alternative.
+  run("(n? | 7) + 1", "#OPT_IS_SOME;#OPT_UNWRAP;Add;", 8);
+  run("(n? & 3) | 4", "#OPT_IS_SOME;#OPT_UNWRAP;", 4);
+  // A failure AFTER the join resumes the still-open choicepoint: the
+  // left arm yields none, `?` fails on it, and the right arm's 5 is
+  // unwrapped instead.
+  run("(n | x)?", "#OPT_IS_SOME;#OPT_UNWRAP;", 5);
+
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternationBacktrack) {
   // The left-wins cases above never take Choice's backtrack edge. Here
   // the left arm's StrToInt fails at runtime on non-numeric text; the VM
   // backtracks to Choice.in0, so the right arm's value is the result —
-  // proof that rightEntry is wired and that the per-arm Cut still leaves
-  // no choicepoint behind when the right arm is the one that commits.
+  // proof that rightEntry is wired and that the fragment's closing Cut
+  // still leaves no choicepoint behind when the right arm produced it.
   ExecutorHarness h;
   VagentExecutor exec;
 
@@ -4983,9 +5139,9 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternationBacktrack) {
 TEST(VagentExecutorTest, StdMetaExprEmitterParametricConjunction) {
   // Deferred `a & b` is goal-directed conjunction, not the logical And
   // the binary arm maps it to. Unlike `|` it mints no CFG: emit_and_f
-  // emits both operands on the main chain, drops left's result, and
-  // and_join points the seal_frag result slot at right's cell. optrace
-  // therefore lists left's ops before right's. `x`=5, `y`=10 so taking
+  // emits both operands on the current chain and drops left's result,
+  // so right's cell is the fragment result. optrace therefore lists
+  // left's ops before right's. `x`=5, `y`=10 so taking
   // the wrong side is visible in the result.
   ExecutorHarness h;
   VagentExecutor exec;
@@ -5118,8 +5274,7 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricConjunction) {
   // Root `a & b` is sequencing, not logical And: both operands run in
   // order on one chain (optrace shows left's ops before right's) and the
   // fragment yields the RIGHT value — `x + 1 & y` is 10, where `|` would
-  // give 6 and And would give a Bool. No choicepoint is pushed, so marks
-  // stay clean without any Cut.
+  // give 6 and And would give a Bool. No choicepoint is pushed.
   run("x + 1 & y", "Add;", 10);
   run("x & y * 2", "Mul;", 20);
   run("x + 1 & y * 2", "Add;Mul;", 20);
