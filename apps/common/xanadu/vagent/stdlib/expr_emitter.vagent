@@ -1407,13 +1407,13 @@ agent ExprEmitter {
     // protection emit_safenav uses for its eager some-arm.
     set_link(in_node, "d.spin", xsnstack)
     xsnstack := in_node
-    let sbopt := link_of(in_node, "d.grab")
-    in_node := sbopt!
+    let sfbopt := link_of(in_node, "d.grab")
+    in_node := sfbopt!
     emit_expr()
-    let sn := xsnstack
+    let sfn := xsnstack
     xsnstack := link_or(xsnstack, "d.spin", agent_cell())
-    let nmopt := link_of(sn, "d.name")
-    sn_name := nmopt!
+    let sfnmopt := link_of(sfn, "d.name")
+    sn_name := sfnmopt!
     sn_base := xstack
     xstack := link_or(xstack, "d.step", agent_cell())
     // #OPT_IS_SOME probe on the main chain; its output cell is the Branch
@@ -1439,11 +1439,11 @@ agent ExprEmitter {
     xres3 := sn_base
     opcname := "#OPT_UNWRAP"
     emit_op_f()
-    let sinner := xstack
+    let sfinner := xstack
     xstack := link_or(xstack, "d.step", agent_cell())
-    lres := sinner
+    lres := sfinner
     rres := sn_name
-    xres3 := sinner
+    xres3 := sfinner
     opcname := "Find"
     emit_op_f()
     gte := ghead
@@ -1454,8 +1454,8 @@ agent ExprEmitter {
     // None arm is op-less: a noneCell const cell is the arm result and
     // gelseops=0 makes emit_if_join fall the Branch entry back to the
     // arm's Value copy — the same literal-arm path `if` uses.
-    let snone := none_cell()
-    gsr := make_cell(snone)
+    let sfnone := none_cell()
+    gsr := make_cell(sfnone)
     gse := agent_cell()
     gst := agent_cell()
     gelseops := 0
