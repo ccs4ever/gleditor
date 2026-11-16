@@ -4839,6 +4839,147 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternation) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaExprEmitterParametricAlternationBacktrack) {
+  // The left-wins cases above never take Choice's backtrack edge. Here
+  // the left arm's StrToInt fails at runtime on non-numeric text; the VM
+  // backtracks to Choice.in0, so the right arm's value is the result —
+  // proof that rightEntry is wired and that the per-arm Cut still leaves
+  // no choicepoint behind when the right arm is the one that commits.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  const auto &dims                        = h.ctx.core.dims();
+  std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+    if (node == noCell || !h.ctx.arena.contains(node)) return;
+    if (h.ctx.arena.textOf(node) == "ident") {
+      const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+      const auto name =
+          nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+      const std::int64_t v = name == "x" ? 5 : name == "y" ? 10 : 0;
+      zigzag::expectWritten(h.ctx.arena.link(node, dims.grab, Posward,
+                                             h.ctx.arena.makeScalarCell(v)));
+    }
+    CellRef child = noCell;
+    if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward)) child = *c;
+    while (child != noCell && h.ctx.arena.contains(child)) {
+      bindIdents(child);
+      child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+    }
+  };
+
+  auto first = exec(h.execution("EmitExprFrag"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+  auto &arena      = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return CellValue{std::string{}};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return CellValue{std::string{}};
+    const auto r = h.ctx.core.render(*val);
+    return r ? *r : CellValue{std::string{}};
+  };
+
+  auto run = [&](const char *src, const char *wantOps,
+                 std::int64_t want) -> MetaRunOutcome {
+    auto root = parseSourceToR1(arena, h.ctx.core, src);
+    if (!root) {
+      ADD_FAILURE() << src << ": " << root.error();
+      return {};
+    }
+    bindIdents(*root);
+    const auto irec =
+        varsRecord(arena, h.ctx.core, image->agentCell, "in_node", false);
+    const auto iholder =
+        irec ? arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS)
+             : std::nullopt;
+    if (!iholder) {
+      ADD_FAILURE() << src << ": no in_node holder";
+      return {};
+    }
+    if (!h.ctx.core
+             .writeValue(*iholder, 0, std::nullopt,
+                         CellValue{static_cast<std::int64_t>(*root)})
+             .has_value()) {
+      ADD_FAILURE() << src << ": in_node write failed";
+      return {};
+    }
+    if (!arena.linked(*iholder, reloc, DimVector::POS))
+      zigzag::expectWritten(
+          arena.link(*iholder, reloc, DimVector::POS, arena.makeCell("cell")));
+    auto outcome = exec(h.execution("EmitExprFrag"), h.ctx);
+    if (!outcome) {
+      ADD_FAILURE() << src
+                    << " exec error=" << static_cast<int>(outcome.error());
+      return {};
+    }
+
+    const auto opV    = readVar("optrace");
+    const auto *opStr = std::get_if<std::string>(&opV);
+    if (opStr == nullptr) {
+      ADD_FAILURE() << src << ": optrace is not a string";
+      return {};
+    }
+    const auto dbgV    = readVar("dbg");
+    const auto *dbgStr = std::get_if<std::string>(&dbgV);
+    EXPECT_EQ(*opStr, wantOps)
+        << src << " dbg=" << (dbgStr != nullptr ? *dbgStr : "?");
+
+    const CellRef head = readOptCellVar("xhead");
+    if (head == noCell || head == h.ctx.core.noneCell()) {
+      ADD_FAILURE() << src << ": no fragment head";
+      return {};
+    }
+    auto binds =
+        mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+    if (!binds) {
+      ADD_FAILURE() << src << ": binds failed";
+      return {};
+    }
+    MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+    auto fragOut = meta.runFragment(head, {});
+    EXPECT_EQ(fragOut.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << fragOut.detail;
+    if (!fragOut.result.has_value()) {
+      ADD_FAILURE() << src << ": no result";
+      return fragOut;
+    }
+    const auto *v = std::get_if<std::int64_t>(&*fragOut.result);
+    if (v == nullptr) {
+      ADD_FAILURE() << src << ": result not int64";
+      return fragOut;
+    }
+    EXPECT_EQ(*v, want) << src;
+    return fragOut;
+  };
+
+  run("str_to_int(\"abc\") | 7", "StrToInt;", 7);
+  run("str_to_int(\"abc\") | x * 2", "StrToInt;Mul;", 10);
+  run("str_to_int(\"12\") | 7", "StrToInt;", 12);
+
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, StdMetaExprEmitterParametricConjunction) {
   // Deferred `a & b` is goal-directed conjunction, not the logical And
   // the binary arm maps it to. Unlike `|` it mints no CFG: emit_and_f
