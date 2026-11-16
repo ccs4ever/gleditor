@@ -182,14 +182,19 @@ import std:zigzag as zz
 //       gelseops>0: set_link(gst,"d.spin",rightCopy) else rightEntry=rightCopy
 //       leftEntry  = gthenops>0 ? gte : leftCopy
 //       rightEntry = gelseops>0 ? gse  : rightCopy
+//       depthOp = mint_op("ChoiceDepth")   // reads ambient depth D first
 //       choice = mint_op("Choice")
 //       op_bind_in(choice, make_cell(rightEntry))  // in0=int64 altOp —
 //         VM reads inputs[0] as the cell index directly (NOT a refCell
 //         wrapper), and make_cell(op) already yields that int64 index.
 //       set_link(choice,"d.spin",leftEntry)        // spin runs left first
-//       fraghead := choice; each copy -> Jump->refCell(shared Return)
-//         (gcj1/gcj2 twin); result = produced_slot/result_slot — both
-//         arms scatter-write it via the Value copies.
+//       fraghead := depthOp ->spin-> choice; each arm copy -> Cut{in0=D}
+//         -> Jump->refCell(shared Return) (gcj1/gcj2 twin + per-arm
+//         Cut); result = produced_slot/result_slot — both arms
+//         scatter-write it via the Value copies. The Cut pops this
+//         alternation's choicepoint on success — C++ `if`'s scoped
+//         commit — so a completed `a | b` leaks no CP/mark onto the
+//         shared VM.
 //   boolGate GAP: C++ gates Bool-typed arms (falsy->Jump->Fail->backtrack
 //   to Choice.in0) via inferType/s.types — the .vagent emitter has NO type
 //   channel (result_type is an opcode-string label, not inference). First
@@ -225,6 +230,9 @@ agent ExprEmitter {
   var xnostack: Cell := agent_cell()
   var xifstack: Cell := agent_cell()
   var xsnstack: Cell := agent_cell()
+  // xaltstack parks the `|` right operand on d.spin across the left arm's
+  // emit_expr recursion — xifstack's twin for the two-arm alternation nav.
+  var xaltstack: Cell := agent_cell()
   var lnode_s: Cell := agent_cell()
   var rnode_s: Cell := agent_cell()
   var xres3: Cell := agent_cell()
@@ -321,6 +329,13 @@ agent ExprEmitter {
   // else arm's value copy for a Jump→Fail (the goal-failure edge `if`
   // has no analogue for).
   var gdosu: Bool := false
+  // gdoalt is the third seal gate — emit_alt_f sets it for a root `a | b`
+  // so the handler seals through seal_alt, whose join mints a Choice op
+  // (in0=refCell right-entry backtrack alt, d.spin=left-entry) instead of
+  // `if`'s cond Branch. Reuses the same gte/gtt/gtr + gse/gst/gsr arm
+  // slots emit_if_f fills, since only one deferred construct seals per
+  // fragment root.
+  var gdoalt: Bool := false
   // Scratch Int for the unary arm's arity split — a function var, not a
   // block `let`, because the nested `if notop >= 1` guard must see the
   // binding and `let` after emit_expr() does not lower into that scope.
@@ -336,6 +351,20 @@ agent ExprEmitter {
     let nk2 := nk
     depth := depth + 1
     dbg := dbg ++ nk ++ ";"
+    // A deferred root `a | b` is goal-directed alternation, not the
+    // logical Or the binary match lowers it to. The operator text is
+    // read here, ahead of the kind dispatch, so emit_alt_f's member:call
+    // sits in a top-level `if` guard exactly like emit_if_f's — a call
+    // nested inside the binary block's operand staging faults the spine
+    // lowering the way a fragment verb inside a guard would. gdoalt then
+    // tells the binary block below the node is already handled.
+    if nk2 == "binary" then {
+      let boptd := link_of(in_node, "d.name")
+      opname := value_of(boptd!)
+    }
+    if nk2 == "binary" & opname == "|" & fragbuild == true & depth == 1 then {
+      emit_alt_f()
+    }
     if nk2 == "lit.int" | nk2 == "lit.str" | nk2 == "lit.bool" |
        nk2 == "lit.unit" | nk2 == "lit.float" then {
       emit_lit()
@@ -344,7 +373,10 @@ agent ExprEmitter {
     // fallback — but carries no operator text (d.name is empty), so its
     // kindTag is the selector and it lowers to the #OPT_COALESCE host
     // call rather than an ABI opcode.
-    if (nk2 == "binary" | nk2 == "coalesce") & depth < 20 then {
+    // `!= true`, never `== false`: a comparison yields its right operand
+    // on success, so `gdoalt == false` is falsy exactly when it holds.
+    if (nk2 == "binary" | nk2 == "coalesce") & depth < 20 &
+       gdoalt != true then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
       opcname := match opname with {
@@ -1939,6 +1971,229 @@ agent ExprEmitter {
     gdosu := false
   }
 
+  // Deferred `a | b` alternation for EmitExprFrag — the first
+  // choicepoint consumer. Unlike `if` there is no cond: the fragment
+  // entry IS a Choice op whose in0 names the right arm as its backtrack
+  // alternative and whose d.spin runs the left arm first. Both arms
+  // emit detached through emit_if_f's exact two-slot gact pattern —
+  // left into gte/gtt/gtr/gthenops, right into gse/gst/gsr/gelseops —
+  // with the right operand parked on xaltstack across the left
+  // recursion. Only the root `|` (depth==1) reaches this; a nested one
+  // keeps the Or lowering, and C++'s pendingJoin forward-ref has no
+  // analogue until a nested continuation is known.
+  def emit_alt_f() {
+    // binary `|` node children are [left, right]: left on d.grab, right
+    // chained off left's d.step (r1_ast child serialization).
+    let aflopt := link_of(in_node, "d.grab")
+    lnode_s := aflopt!
+    let afropt := link_of(lnode_s, "d.step")
+    rnode_s := afropt!
+    // Park the right operand on xaltstack (d.spin) across the left arm's
+    // emit_expr — xifstack's clobber guard for the two-arm navigation.
+    set_link(rnode_s, "d.spin", xaltstack)
+    xaltstack := rnode_s
+    // LEFT arm, detached — the Choice's spin continuation, runs first.
+    gact := true
+    ghead := agent_cell()
+    gtail := agent_cell()
+    garmn := 0
+    in_node := lnode_s
+    emit_expr()
+    gte := ghead
+    gtt := gtail
+    gtr := xstack
+    gthenops := garmn
+    xstack := link_or(xstack, "d.step", agent_cell())
+    // RIGHT arm, detached — the Choice's backtrack alternative (in0).
+    ghead := agent_cell()
+    gtail := agent_cell()
+    garmn := 0
+    in_node := xaltstack
+    xaltstack := link_or(xaltstack, "d.spin", agent_cell())
+    emit_expr()
+    gse := ghead
+    gst := gtail
+    gsr := xstack
+    gelseops := garmn
+    xstack := link_or(xstack, "d.step", agent_cell())
+    gact := false
+    gdoalt := true
+  }
+
+  // The CFG half of deferred `a | b` — emit_if_join's choicepoint
+  // sibling. `if` splices a cond Branch (in0=cond, in1=then-ref,
+  // d.spin=else); alternation has no cond, so the entry IS a Choice
+  // whose in0 names the right arm as the VM's backtrack alternative —
+  // an int64 cell index, the same shape Branch/Jump targets ride — and
+  // whose d.spin runs the left arm first. Each arm still converges on
+  // the shared gres through a Value copy → Jump→Return, so whichever
+  // arm the choicepoint reaches produces the fragment's value. A Fail
+  // inside the left arm backtracks to rightEntry; with no fail-edge in
+  // either arm the right arm is simply unreachable (dead but valid).
+  def emit_alt_join() {
+    // Shared result cell + the two resultWrite Value copies — the same
+    // gres/gzero/gmone/gttmp scaffolding emit_if_join mints, but each
+    // copy reads its OWN arm's result cell (gtr left, gsr right).
+    gres := make_cell(0)
+    let ajzopt := make_cell(0)
+    let ajmopt := make_cell(-1)
+    let ajttmp1 := make_cell(0)
+    let ajttmp2 := make_cell(0)
+    let ajlcopt := mint_op("Value")
+    let ajlcp := ajlcopt ?? agent_cell()
+    op_bind_in(ajlcp, gres)
+    op_bind_in(ajlcp, ajzopt)
+    op_bind_in(ajlcp, ajmopt)
+    op_bind_in(ajlcp, gtr)
+    op_bind_out(ajlcp, ajttmp1)
+    let ajrcopt := mint_op("Value")
+    let ajrcp := ajrcopt ?? agent_cell()
+    op_bind_in(ajrcp, gres)
+    op_bind_in(ajrcp, ajzopt)
+    op_bind_in(ajrcp, ajmopt)
+    op_bind_in(ajrcp, gsr)
+    op_bind_out(ajrcp, ajttmp2)
+    // Each arm that minted ops tails its Value copy through a +d.spin
+    // link; a 0-op (literal) arm's copy IS its entry and already reads
+    // the const cell as in3 — the gthenops/gelseops fallback emit_if_join
+    // uses, applied to both slots.
+    if gthenops >= 1 then {
+      let ajcl1 := set_link(gtt, "d.spin", ajlcp)
+    }
+    if gelseops >= 1 then {
+      let ajcl2 := set_link(gst, "d.spin", ajrcp)
+    }
+    if gthenops == 0 then {
+      gte := ajlcp
+    }
+    if gelseops == 0 then {
+      gse := ajrcp
+    }
+    // ChoiceDepth runs BEFORE Choice so its output cell holds the
+    // ambient choice depth D. Each arm's trailing Cut{in0=D} then pops
+    // exactly this alternation's choicepoint on success — the scoped
+    // commit `if`/`while`/`?` already emit — so a completed `a | b`
+    // leaves no choicepoint (or its arena mark) behind on the shared
+    // VM for the next run or turn to trip over.
+    let ajcdopt := mint_op("ChoiceDepth")
+    let ajcd := ajcdopt ?? agent_cell()
+    let ajcdout := make_cell(0)
+    op_bind_out(ajcd, ajcdout)
+    // Choice{in0=refCell(rightEntry), d.spin->leftEntry} follows the
+    // depth read — no cond ops, so fraghead names the depth op and its
+    // spin lands on Choice. The VM pushes (cursor, altOp) then spins
+    // into the left arm; a Fail inside it backtracks to rightEntry,
+    // which runs to its own copy→Cut→Return.
+    let ajcopt := mint_op("Choice")
+    let ajcp := ajcopt ?? agent_cell()
+    let ajre := make_cell(gse)
+    op_bind_in(ajcp, ajre)
+    let ajlnk := set_link(ajcp, "d.spin", gte)
+    let ajcdlnk := set_link(ajcd, "d.spin", ajcp)
+    fraghead := ajcd
+    // Both copies converge on the shared Return through their own
+    // Cut→Jump — the gcj1/gcj2 twin extended one op: a +d.spin link is
+    // single-slot so two copies can't share a tail, and each arm needs
+    // its own Cut so whichever completes commits the alternation's CP.
+    let ajvropt := mint_op("Return")
+    let ajvrop := ajvropt ?? agent_cell()
+    let ajjropt := mint_op("Jump")
+    let ajjt := ajjropt ?? agent_cell()
+    let ajjeopt := mint_op("Jump")
+    let ajje := ajjeopt ?? agent_cell()
+    let ajjref := make_cell(ajvrop)
+    op_bind_in(ajjt, ajjref)
+    op_bind_in(ajje, ajjref)
+    let ajclopt := mint_op("Cut")
+    let ajcl := ajclopt ?? agent_cell()
+    op_bind_in(ajcl, ajcdout)
+    let ajcropt := mint_op("Cut")
+    let ajcr := ajcropt ?? agent_cell()
+    op_bind_in(ajcr, ajcdout)
+    let ajcj1 := set_link(ajlcp, "d.spin", ajcl)
+    let ajcj2 := set_link(ajrcp, "d.spin", ajcr)
+    let ajctl := set_link(ajcl, "d.spin", ajjt)
+    let ajctr := set_link(ajcr, "d.spin", ajje)
+    // Inventory only the cells THIS def minted or newly references — the
+    // arm ops and their operand/output cells are already in frtrefs via
+    // emit_op_f's per-op track_f. Same discipline as emit_if_join.
+    frtin := gres
+    track_f()
+    frtin := ajzopt
+    track_f()
+    frtin := ajmopt
+    track_f()
+    frtin := ajttmp1
+    track_f()
+    frtin := ajttmp2
+    track_f()
+    frtin := ajlcp
+    track_f()
+    frtin := ajrcp
+    track_f()
+    frtin := ajcp
+    track_f()
+    frtin := ajre
+    track_f()
+    frtin := ajcd
+    track_f()
+    frtin := ajcdout
+    track_f()
+    frtin := ajcl
+    track_f()
+    frtin := ajcr
+    track_f()
+    frtin := ajvrop
+    track_f()
+    frtin := ajjt
+    track_f()
+    frtin := ajje
+    track_f()
+    frtin := ajjref
+    track_f()
+    frtin := gtr
+    track_f()
+    frtin := gsr
+    track_f()
+    gproduced := make_cell(true)
+    frtresult := gres
+    xo := gres
+    push_result()
+  }
+
+  // Deferred `a | b`'s seal — seal_if/seal_su's twin with emit_alt_join
+  // in place of their joins. Same spec→build_fragment→validate→register
+  // epilogue; `as`-prefixed lets keep stateSide names off every other
+  // def's records on the shared vars record. pure stays 0: a fragment
+  // carrying a Choice backtrack edge is not a pure linear producer, same
+  // conservative call seal_if makes for its Branch CFG.
+  def seal_alt() {
+    emit_alt_join()
+    let asspec := make_cell("frag")
+    let aseb := make_cell(fraghead)
+    let asrb := make_cell(frtresult)
+    let aspb := make_cell(gproduced)
+    let astb := make_cell(frtrt)
+    let asub := make_cell(0)
+    let ascb := make_cell(1)
+    set_var(asspec, "entry", aseb)
+    set_var(asspec, "result_slot", asrb)
+    set_var(asspec, "produced_slot", aspb)
+    set_var(asspec, "result_type", astb)
+    set_var(asspec, "pure", asub)
+    set_var(asspec, "closed", ascb)
+    set_link(asspec, "d.refs", frtrefs)
+    let ashop := build_fragment(asspec)
+    let ash := ashop!
+    let asvalid := validate(ash)
+    let ascodeopt := register(ash)
+    xhead := ashop
+    // Own the fragment now — zero fragcount so EmitExprFrag's seal_frag
+    // gate stays shut, and clear gdoalt so a re-run starts clean.
+    fragcount := 0
+    gdoalt := false
+  }
+
   // EmitExpr is the re-entrant entry: the caller seeds in_node with the
   // R1 expression root, and each invocation resets the traversal
   // diagnostics and both cell stacks so a prior run's leftovers can't
@@ -1951,11 +2206,16 @@ agent ExprEmitter {
     xnostack := agent_cell()
     xifstack := agent_cell()
     xsnstack := agent_cell()
+    xaltstack := agent_cell()
     xblkkeep := agent_cell()
     xblknext := agent_cell()
     blkend := make_cell("END")
     xhead := none
     fragbuild := false
+    // gdoalt is the one seal-gate flag emit_expr's shared binary guard
+    // reads in BOTH modes — a Frag run faulted inside seal_alt would
+    // leave it true and silently suppress every binary arm here.
+    gdoalt := false
     emit_expr()
   }
 
@@ -1973,6 +2233,7 @@ agent ExprEmitter {
     xnostack := agent_cell()
     xifstack := agent_cell()
     xsnstack := agent_cell()
+    xaltstack := agent_cell()
     xblkkeep := agent_cell()
     xblknext := agent_cell()
     blkend := make_cell("END")
@@ -2000,6 +2261,7 @@ agent ExprEmitter {
     gproduced := agent_cell()
     gdidif := false
     gdosu := false
+    gdoalt := false
     emit_expr()
     // A deferred `if` seals through seal_if at handler depth: emit_expr's
     // fragbuild arm already ran emit_if_f (cond + detached arms stashed
@@ -2017,6 +2279,13 @@ agent ExprEmitter {
     // than a second value copy.
     if gdosu == true then {
       seal_su()
+    }
+    // A deferred `a | b` seals through seal_alt the same way —
+    // emit_alt_f flagged gdoalt and emit_alt_join mints the Choice CFG:
+    // in0 names the right arm as the backtrack alternative, d.spin runs
+    // the left arm first, and each arm converges on gres→Return.
+    if gdoalt == true then {
+      seal_alt()
     }
     // Seal only when emit_expr minted at least one op — the Initialize
     // turn (and a literal-only expression) leaves fragcount at 0, where
