@@ -4317,14 +4317,18 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricIf) {
   check("if 0 then { x + 1 } else { x * 2 }", "Add;Mul;", 10);
   check("if 1 then { x + 1 } else { x * 2 }", "Add;Mul;", 6);
   check("if x then { x + 1 } else { x * 2 }", "Add;Mul;", 6);
-  // `not`/`!` as the cond — a unary op, so the cond mints ops and takes
-  // the normal Branch path; lowers to the dedicated Not opcode. The Int
-  // cases are the discriminating ones: Not reads evaluateTruthiness, so
+  // `not` as the cond — a unary op, so the cond mints ops and takes the
+  // normal Branch path; lowers to the dedicated Not opcode. The Int cases
+  // are the discriminating ones: Not reads evaluateTruthiness, so
   // `not 0` is true → then, where the old Eq(false,·) desugar compared a
-  // Bool cell against an Int cell and fell to else.
+  // Bool cell against an Int cell and fell to else. `!` is a different
+  // spelling — force-unwrap per the checker/compiler — so it lowers to
+  // #OPT_UNWRAP_HARD, which returns a non-none operand unchanged: the
+  // Bool `true` passes through and the then-arm runs.
   check("if not (x > 3) then { x + 1 } else { x * 2 }", "Gt;Not;Add;Mul;", 10);
   check("if not (x > 9) then { x + 1 } else { x * 2 }", "Gt;Not;Add;Mul;", 6);
-  check("if !(x > 3) then { x + 1 } else { x * 2 }", "Gt;Not;Add;Mul;", 10);
+  check("if !(x > 3) then { x + 1 } else { x * 2 }",
+        "Gt;#OPT_UNWRAP_HARD;Add;Mul;", 6);
   check("if not 0 then { x + 1 } else { x * 2 }", "Not;Add;Mul;", 6);
   check("if not 1 then { x + 1 } else { x * 2 }", "Not;Add;Mul;", 10);
 
