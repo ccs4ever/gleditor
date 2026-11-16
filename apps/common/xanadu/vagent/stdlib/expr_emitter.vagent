@@ -164,6 +164,55 @@ import std:zigzag as zz
 // standardizes on — is the real design decision the next session must
 // make before porting `|`/`&`/`s ?`.
 
+// `a | b` root-alternation, specced against emit_if_f/emit_if_join (all
+// substrate re-verified this pass — mint_op resolves Choice/ChoiceDepth/
+// Cut/Fail; the VM runs a real choicepoint stack: Choice{in0=int64 altOp}
+// pushes (cursor,altOp), Fail backtracks to altOp, Cut{in0=barrier} pops
+// to depth, ChoiceDepth reads depth — vortex_vm.cpp:2210-2268):
+//   emit_alt_f (fragbuild=true, depth==1): NO cond — the entry IS a
+//   Choice. Walk d.grab=left / d.step=right (verify binary-node operand
+//   links first — `|` serializes like other binary kinds). Emit LEFT arm
+//   detached into the gte/gtt/gtr/gthenops slot and RIGHT arm into
+//   gse/gst/gsr/gelseops — emit_if_f's exact two-slot gact pattern,
+//   minus the cond/gcond/gpre/gcondops stash. Set a new gdoalt gate.
+//   emit_alt_join (seal_alt's depth-2 body, emit_if_join's sibling):
+//       leftCopy  = Value{result,0,-1,gtr}    // resultWrite
+//       rightCopy = Value{result,0,-1,gsr}
+//       gthenops>0: set_link(gtt,"d.spin",leftCopy) else leftEntry=leftCopy
+//       gelseops>0: set_link(gst,"d.spin",rightCopy) else rightEntry=rightCopy
+//       leftEntry  = gthenops>0 ? gte : leftCopy
+//       rightEntry = gelseops>0 ? gse  : rightCopy
+//       choice = mint_op("Choice")
+//       op_bind_in(choice, make_cell(rightEntry))  // in0=int64 altOp —
+//         VM reads inputs[0] as the cell index directly (NOT a refCell
+//         wrapper), and make_cell(op) already yields that int64 index.
+//       set_link(choice,"d.spin",leftEntry)        // spin runs left first
+//       fraghead := choice; each copy -> Jump->refCell(shared Return)
+//         (gcj1/gcj2 twin); result = produced_slot/result_slot — both
+//         arms scatter-write it via the Value copies.
+//   boolGate GAP: C++ gates Bool-typed arms (falsy->Jump->Fail->backtrack
+//   to Choice.in0) via inferType/s.types — the .vagent emitter has NO type
+//   channel (result_type is an opcode-string label, not inference). First
+//   cut options: (a) syntactic gate on arm-root kind — comparison binary,
+//   and/or/not/!, Bool literal — covering the common predicate arms but
+//   NOT Bool idents (no types map); or (b) defer boolGate and prove the
+//   CFG on non-Bool arms. Document whichever ships.
+//   Backtrack proof: a `|` whose left never fails makes the right arm
+//   dead code. `(x?)|d` is the real consumer but x? as an arm is a NESTED
+//   deferred (depth>1 -> unit — the shared g* cursor can't re-enter, same
+//   wall as nested if/safenav). Nearest self-contained proof: a
+//   boolGate-falsy Bool left (`false | 5` -> 5) once (a) lands, or a
+//   left arm carrying an eager fail-edge. Full value-alternation backtrack
+//   waits on the nested-deferred re-entrancy mechanism.
+//   `&` conjunction is the sibling: emitConjunction runs left inline then
+//   right, result=right's value, ChoiceDepth+Choice+Cut commit — same
+//   arm/join machinery, different gate wiring; do `|` first.
+//   pendingJoin/nested: C++ leftEndJump binds "next mint after this expr"
+//   — a forward ref resolved by the caller's next mint. Root `|` dodges it
+//   (continuation=fragment Return); a nested `|` needs the same
+//   forward-ref mechanism C++ pendingJoin provides — out of scope for the
+//   first cut, same as nested deferred if.
+
 event EmitExpr {}
 event EmitExprFrag {}
 
