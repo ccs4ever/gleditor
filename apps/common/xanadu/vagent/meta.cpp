@@ -2447,12 +2447,16 @@ std::set<CellRef> MetaRuntime::programCells() const {
   const auto vocab  = programVocabulary(binds_, core_);
   std::size_t steps = 0;
   const auto bound  = arena().traversalBound();
+  // Only the immediate neighbour per dim: the BFS reaches the rest of a
+  // rank transitively, while expanding each cell to its whole rankAfter
+  // rescans every long chain (vars records, d.refs lists) from every cell
+  // on it — quadratic, and it ran on every verifyClosed.
   while (!frontier.empty() && steps++ < bound) {
     const auto cell = frontier.front();
     frontier.pop_front();
     for (const auto dim : vocab)
-      for (const auto next : zigzag::rankAfter(arena(), cell, dim))
-        if (program.insert(next).second) frontier.push_back(next);
+      if (const auto next = arena().linked(cell, dim, Posward))
+        if (program.insert(*next).second) frontier.push_back(*next);
   }
   return program;
 }
