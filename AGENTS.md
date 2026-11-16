@@ -518,6 +518,20 @@ arises when meaning is hidden in paragraph structure or embedded markup.
   `system://ui`, `system://pouches`), or gleditor's YAML — no naked magic numbers in algorithms; see
   `.agents/rules/architectural_governance.md`.
 
+## Writing `.vagent` stdlib modules
+
+- `.vagent` is goal-directed: a successful comparison yields its right operand. Inside an `&` chain
+  the last comparison's value is what the guard tests, so `flag == false` is falsy exactly when it
+  holds — end chains with `!= true` / `!= 1`. A comparison standing alone as an `if` condition is
+  fine.
+- Within one agent, `let`s bound to a meta-verb result (`link_of`, `make_cell`, `mint_op`, …) are
+  stored by name on the agent's shared vars record. Two defs reusing a name corrupt each other, and
+  `vagent check` does not notice; give each def its own prefix. Plain `let`s (no meta call) are
+  per-frame.
+- `VagentExecutorTest.StdMetaExprEmitter*` drives `stdlib/expr_emitter.vagent`, which the tests read
+  from disk at run time: emitter edits need no rebuild. The whole suite runs in about a minute — if
+  it takes far longer, something has gone quadratic in `MetaRuntime`.
+
 ## Makefile gotchas
 
 - Toggling `GLEDITOR_DISABLE_VULKAN` or `DEBUG` changes every object's flags;
