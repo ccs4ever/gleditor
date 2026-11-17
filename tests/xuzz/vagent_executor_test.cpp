@@ -17260,3 +17260,54 @@ TEST(VagentExecutorTest, StagedDriverExprCellsMatchCppParser) {
         << (at < want.size() ? want[at] : "<end>");
   }
 }
+
+TEST(VagentExecutorTest, StagedDriverExprCellsBlocksMatchCppParser) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "exprparse"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  auto &ctx        = driver.context();
+  const auto &dims = ctx.core.dims();
+  const std::function<void(CellRef, int, std::vector<std::string> &)>
+      walk = [&](CellRef node, int depth, std::vector<std::string> &out) {
+        const auto name = ctx.arena.linked(node, dims.name, Posward);
+        out.push_back(std::to_string(depth) + " " + ctx.arena.textOf(node) +
+                      " " +
+                      (name ? ctx.arena.textOf(*name) : std::string{}));
+        for (auto child = ctx.arena.linked(node, dims.grab, Posward); child;
+             child = ctx.arena.linked(*child, dims.step, Posward))
+          walk(*child, depth + 1, out);
+      };
+
+  for (const char *source :
+       {"{ 1 }", "{ let a := 1\n a + 2 }",
+        "{ let a := 1; let b := a * 2; b }", "if c then { x } else { y }",
+        "{ a\n b\n c }", "f({ 1 + 2 }, 3)", "(1 +\n 2)",
+        "{ let x: Int := 5\n x }", "{ }"}) {
+    SCOPED_TRACE(source);
+    const auto tokens = driver.lexAll(source);
+    ASSERT_TRUE(tokens) << tokens.error().detail;
+    const auto cells = driver.exprCells(*tokens);
+    ASSERT_TRUE(cells) << cells.error();
+    const auto cpp = parseSourceToR1(ctx.arena, ctx.core, source);
+    ASSERT_TRUE(cpp) << cpp.error();
+
+    std::vector<std::string> want, got;
+    walk(*cpp, 0, want);
+    walk(*cells, 0, got);
+    ASSERT_FALSE(got.empty());
+    std::size_t at = 0;
+    while (at < got.size() && at < want.size() && got[at] == want[at]) ++at;
+    EXPECT_TRUE(got == want)
+        << "first difference at " << at << ": got "
+        << (at < got.size() ? got[at] : "<end>") << " / want "
+        << (at < want.size() ? want[at] : "<end>");
+  }
+}

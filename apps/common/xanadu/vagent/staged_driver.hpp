@@ -181,9 +181,10 @@ public:
   astProduct(std::string_view product);
 
   /// The expression-cell product of the exprparse stage: serializes
-  /// @p tokens as `kind\ttext\n` lines — Newline records dropped rather
-  /// than serialized bare, since the expression grammar has no layout —
-  /// runs `parse_stage` in std:compiler:exprparse, and hangs the
+  /// @p tokens as `kind\ttext\n` lines — Newline records kept with an
+  /// empty text field, since blocks make newlines significant and the
+  /// stage's nl flag mirrors Parser::significantNewlines_ — runs
+  /// `parse_stage` in std:compiler:exprparse, and hangs the
   /// returned preorder `kind\ttext\tnkids` records on R1 cells exactly
   /// as marshalAstToR1 lays out an expression: kind tag on the node,
   /// text on +d.name even when empty, first child on +d.grab, siblings

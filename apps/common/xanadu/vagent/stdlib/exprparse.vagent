@@ -3,12 +3,19 @@ module std:compiler:exprparse
 import std:goal (tab, upto)
 
 // Expression parser stage: a Pratt climber over the lexer's token lines
-// ("Kind\ttext\n", no Newline records) that returns the R1 AST as a
+// ("Kind\ttext\n", Newline records included) that returns the R1 AST as a
 // preorder tree — one "kind\ttext\tarity\n" record per node, children
 // following their parent. The host (StagedDriver::exprCells) hangs the
 // records on +d.grab/+d.step cells; building them here would need meta
 // verbs a plain fragment run cannot execute. Precedence and node shapes
-// mirror parser.cpp's Parser::expression/prefix/postfix/primary.
+// mirror parser.cpp's Parser::expression/prefix/postfix/primary/block.
+//
+// Newlines are significant only inside a block: `nl` is the parser's
+// significantNewlines_ flag. 0 (top level, and forced inside parens and
+// call arguments) skips Newline records wherever the C++ layout() does;
+// 1 (block statements) lets a Newline end a statement unless the token
+// after the run continues the expression (expressionLayout /
+// startsContinuation).
 //
 // Every parse def is pure: it returns "<next pos>\u{1}<tree>" instead of
 // advancing shared state, because agent vars and meta lets are shared
@@ -34,7 +41,7 @@ agent ExprParser {
   }
 
   // StrSlice backtracks when end < start, so the EOF (empty) line must not
-  // reach it.
+  // reach it; the textless "Newline\t" record slices to "" on its own.
   def text_of_line(line: Str): Str {
     if str_len(line) == 0 then {
       ""
@@ -64,6 +71,85 @@ agent ExprParser {
 
   def bad(pos: Int, what: Str): Str {
     ok(pos, node("error", what, 0))
+  }
+
+  // layout()'s skip: Newline records are whitespace unless the enclosing
+  // context made them significant (nl == 1).
+  def skip_nl(src: Str, pos: Int, len: Int): Int {
+    let line := line_at(src, pos, len)
+    if kind_of(line) == "Newline" then {
+      skip_nl(src, next_pos(pos, str_len(line), len), len)
+    } else {
+      pos
+    }
+  }
+
+  // expressionLayout()'s continuation test — the token after a newline
+  // run that keeps the expression going (parser.cpp startsContinuation;
+  // the lexer cannot produce DotDot/QuestionDot/DoubleQuestion/Question,
+  // so those kinds are absent).
+  def continuation(kind: Str, text: Str): Bool {
+    match kind with {
+      "Ampersand" => true
+      "Alternation" => true
+      "Concat" => true
+      "Plus" => true
+      "Slash" => true
+      "Percent" => true
+      "Equal" => true
+      "NotEqual" => true
+      "Less" => true
+      "LessEqual" => true
+      "Greater" => true
+      "GreaterEqual" => true
+      "Dot" => true
+      "Scan" => true
+      _ => match text with {
+        "to" => true
+        "by" => true
+        "then" => true
+        "else" => true
+        "do" => true
+        "and" => true
+        "or" => true
+        _ => false
+      }
+    }
+  }
+
+  // expressionLayout(): at a Newline, skip the run only when newlines are
+  // insignificant (nl == 0) or the token after it continues the
+  // expression; otherwise the expression ends before the newline. The
+  // returned position is where the caller should read next — a skipped
+  // run moves it even when no operator follows (that's how `if c\nthen`
+  // finds its 'then').
+  def expr_layout(src: Str, pos: Int, len: Int, nl: Int): Int {
+    let line := line_at(src, pos, len)
+    if kind_of(line) == "Newline" then {
+      let after := skip_nl(src, pos, len)
+      if nl == 0 then {
+        after
+      } else {
+        let aline := line_at(src, after, len)
+        if continuation(kind_of(aline), text_of_line(aline)) then {
+          after
+        } else {
+          pos
+        }
+      }
+    } else {
+      pos
+    }
+  }
+
+  // layout() before an expected token: only insignificant newlines move
+  // the position.
+  def layout_pos(src: Str, pos: Int, len: Int, nl: Int): Int {
+    if nl == 0 then {
+      skip_nl(src, pos, len)
+    } else {
+      pos
+    }
   }
 
   // Binary operator levels from parser.cpp's binaryOperator; 0 is "not a
@@ -108,50 +194,60 @@ agent ExprParser {
     }
   }
 
-  def parse_expr(src: Str, pos: Int, len: Int, minp: Int): Str {
-    let left := parse_prefix(src, pos, len)
-    climb(src, len, minp, left)
+  def parse_expr(src: Str, pos: Int, len: Int, minp: Int, nl: Int): Str {
+    // expression() skips leading Newlines unconditionally, significant or
+    // not — a statement may begin on the line after its separator.
+    let p := skip_nl(src, pos, len)
+    let left := parse_prefix(src, p, len, nl)
+    climb(src, len, minp, nl, left)
   }
 
-  def climb(src: Str, len: Int, minp: Int, left: Str): Str {
+  def climb(src: Str, len: Int, minp: Int, nl: Int, left: Str): Str {
     let pos := rpos(left)
-    let line := line_at(src, pos, len)
+    let epos := expr_layout(src, pos, len, nl)
+    let line := line_at(src, epos, len)
     let kind := kind_of(line)
     let text := text_of_line(line)
     let pr := prec(kind, text)
-    if pr == 0 then {
-      left
-    } else if pr < minp then {
-      left
+    if pr < minp then {
+      // minp is never 0, so pr == 0 lands here too. A skipped newline run
+      // still advanced the position (expressionLayout moved it), so the
+      // result carries epos even though the tree is unchanged.
+      if epos == pos then left else ok(epos, rtree(left))
     } else {
       let step := if pr == 1 then pr else pr + 1
-      let right := parse_expr(src, next_pos(pos, str_len(line), len), len, step)
+      let right := parse_expr(src, next_pos(epos, str_len(line), len), len,
+                             step, nl)
       let tag := if text == ":=" then "assign" else "binary"
-      climb(src, len, minp,
+      climb(src, len, minp, nl,
             ok(rpos(right), node(tag, text, 2) ++ rtree(left) ++ rtree(right)))
     }
   }
 
   // A unary operand binds tighter than every binary operator (13); `not`
   // keeps comparison-level binding (8).
-  def parse_prefix(src: Str, pos: Int, len: Int): Str {
+  def parse_prefix(src: Str, pos: Int, len: Int, nl: Int): Str {
     let line := line_at(src, pos, len)
     let kind := kind_of(line)
     let text := text_of_line(line)
     let np := next_pos(pos, str_len(line), len)
     if kind == "Minus" then {
-      unary(src, np, len, text, 13)
+      unary(src, np, len, text, 13, nl)
     } else if kind == "Bang" then {
-      unary(src, np, len, text, 13)
+      unary(src, np, len, text, 13, nl)
+    } else if kind == "Star" then {
+      // prefix() takes Star as a Unary operand too (`*x` derefs).
+      unary(src, np, len, text, 13, nl)
     } else if text == "not" then {
-      unary(src, np, len, text, 8)
+      unary(src, np, len, text, 8, nl)
     } else {
-      postfix(src, len, parse_primary(src, pos, len))
+      postfix(src, len, parse_primary(src, pos, len, nl), nl)
     }
   }
 
-  def unary(src: Str, pos: Int, len: Int, op: Str, minp: Int): Str {
-    let operand := parse_expr(src, pos, len, minp)
+  def unary(src: Str, pos: Int, len: Int, op: Str, minp: Int,
+            nl: Int): Str {
+    let operand := parse_expr(src, pos, len, minp, nl)
     ok(rpos(operand), node("unary", op, 1) ++ rtree(operand))
   }
 
@@ -162,7 +258,7 @@ agent ExprParser {
     if n >= 2 then str_slice(text, 1, n - 1) else ""
   }
 
-  def parse_primary(src: Str, pos: Int, len: Int): Str {
+  def parse_primary(src: Str, pos: Int, len: Int, nl: Int): Str {
     let line := line_at(src, pos, len)
     let kind := kind_of(line)
     let text := text_of_line(line)
@@ -172,7 +268,9 @@ agent ExprParser {
     } else if kind == "String" then {
       ok(np, node("lit.str", unquote(text), 0))
     } else if kind == "OpenParen" then {
-      parse_paren(src, np, len)
+      parse_paren(src, np, len, nl)
+    } else if kind == "OpenBrace" then {
+      parse_block(src, np, len)
     } else if text == "true" then {
       ok(np, node("lit.bool", text, 0))
     } else if text == "false" then {
@@ -180,7 +278,7 @@ agent ExprParser {
     } else if text == "none" then {
       ok(np, node("lit.unit", text, 0))
     } else if text == "if" then {
-      parse_if(src, np, len)
+      parse_if(src, np, len, nl)
     } else if kind == "Identifier" then {
       ok(np, node("ident", text, 0))
     } else if text == "self" then {
@@ -190,30 +288,35 @@ agent ExprParser {
     }
   }
 
-  def parse_paren(src: Str, pos: Int, len: Int): Str {
-    let line := line_at(src, pos, len)
+  def parse_paren(src: Str, pos: Int, len: Int, nl: Int): Str {
+    // Parens make newlines insignificant (the Parser's Mode inside '('),
+    // so the empty-paren check and the inner expression both skip them.
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
     if kind_of(line) == "CloseParen" then {
-      ok(next_pos(pos, str_len(line), len), node("lit.unit", "", 0))
+      ok(next_pos(p, str_len(line), len), node("lit.unit", "", 0))
     } else {
-      let inner := parse_expr(src, pos, len, 1)
-      let close := expect(src, rpos(inner), len, "CloseParen", "expected ')'")
+      let inner := parse_expr(src, p, len, 1, 0)
+      let close := expect(src, rpos(inner), len, "CloseParen",
+                         "expected ')'")
       if str_len(rtree(close)) > 0 then close
       else ok(rpos(close), rtree(inner))
     }
   }
 
-  def parse_if(src: Str, pos: Int, len: Int): Str {
-    let cond := parse_expr(src, pos, len, 1)
+  def parse_if(src: Str, pos: Int, len: Int, nl: Int): Str {
+    let cond := parse_expr(src, pos, len, 1, nl)
     let tline := line_at(src, rpos(cond), len)
     if text_of_line(tline) != "then" then {
       bad(rpos(cond), "expected 'then'")
     } else {
       let yes := parse_expr(src, next_pos(rpos(cond), str_len(tline), len),
-                            len, 1)
+                            len, 1, nl)
       let eline := line_at(src, rpos(yes), len)
       if text_of_line(eline) == "else" then {
-        let no := parse_expr(src, next_pos(rpos(yes), str_len(eline), len),
-                             len, 1)
+        let no := parse_expr(src,
+                             next_pos(rpos(yes), str_len(eline), len), len,
+                             1, nl)
         ok(rpos(no),
            node("if", "", 3) ++ rtree(cond) ++ rtree(yes) ++ rtree(no))
       } else {
@@ -222,52 +325,205 @@ agent ExprParser {
     }
   }
 
-  // Call arguments up to the closing paren; returns the argument trees and
-  // their count as "<count>\u{2}<trees>" after the position prefix.
-  def parse_args(src: Str, pos: Int, len: Int, count: Int, acc: Str): Str {
-    let line := line_at(src, pos, len)
+  // Call arguments up to the closing paren; returns "<pos>\u{1}<count>\u{2}
+  // <trees>". arguments() runs with insignificant newlines, so callers
+  // pass nl == 0.
+  def parse_args(src: Str, pos: Int, len: Int, count: Int, acc: Str,
+                 nl: Int): Str {
+    let p := layout_pos(src, pos, len, nl)
+    let line := line_at(src, p, len)
     if kind_of(line) == "CloseParen" then {
-      ok(next_pos(pos, str_len(line), len),
+      ok(next_pos(p, str_len(line), len),
          int_to_str(count) ++ "\u{2}" ++ acc)
     } else {
-      let arg := parse_expr(src, pos, len, 1)
-      let after := line_at(src, rpos(arg), len)
-      let sep := if kind_of(after) == "Comma" then {
-        next_pos(rpos(arg), str_len(after), len)
+      let arg := parse_expr(src, p, len, 1, nl)
+      let ap := layout_pos(src, rpos(arg), len, nl)
+      let aline := line_at(src, ap, len)
+      let akind := kind_of(aline)
+      if akind == "Comma" then {
+        let cp := next_pos(ap, str_len(aline), len)
+        // accept(CloseParen) after a comma — `f(a,)` keeps just `a`.
+        let tp := layout_pos(src, cp, len, nl)
+        let tline := line_at(src, tp, len)
+        if kind_of(tline) == "CloseParen" then {
+          ok(next_pos(tp, str_len(tline), len),
+             int_to_str(count + 1) ++ "\u{2}" ++ acc ++ rtree(arg))
+        } else {
+          parse_args(src, cp, len, count + 1, acc ++ rtree(arg), nl)
+        }
+      } else if akind == "CloseParen" then {
+        ok(next_pos(ap, str_len(aline), len),
+           int_to_str(count + 1) ++ "\u{2}" ++ acc ++ rtree(arg))
       } else {
-        rpos(arg)
+        bad(ap, "expected ')' after arguments")
       }
-      parse_args(src, sep, len, count + 1, acc ++ rtree(arg))
     }
   }
 
-  def postfix(src: Str, len: Int, base: Str): Str {
+  def postfix(src: Str, len: Int, base: Str, nl: Int): Str {
     let pos := rpos(base)
-    let line := line_at(src, pos, len)
+    let epos := expr_layout(src, pos, len, nl)
+    let line := line_at(src, epos, len)
     let kind := kind_of(line)
-    let np := next_pos(pos, str_len(line), len)
+    let np := next_pos(epos, str_len(line), len)
     if kind == "OpenParen" then {
-      let args := parse_args(src, np, len, 0, "")
+      let args := parse_args(src, np, len, 0, "", 0)
       let body := rtree(args)
       let count := (str_to_int(body ? (tab(upto("\u{2}")) | "0")) ?? 0)
       let trees := str_slice(body, str_len(int_to_str(count)) + 1,
                              str_len(body))
       postfix(src, len,
               ok(rpos(args),
-                 node("call", "", count + 1) ++ rtree(base) ++ trees))
+                 node("call", "", count + 1) ++ rtree(base) ++ trees),
+              nl)
     } else if kind == "Dot" then {
-      let fline := line_at(src, np, len)
-      let fname := text_of_line(fline)
-      postfix(src, len,
-              ok(next_pos(np, str_len(fline), len),
-                 node("field", fname, 1) ++ rtree(base)))
+      // anyWord() after the dot: a field name is an Identifier or Keyword
+      // word; anything else is the oracle's "expected a field or
+      // module-path word" failure.
+      let fpos := layout_pos(src, np, len, nl)
+      let fline := line_at(src, fpos, len)
+      let fkind := kind_of(fline)
+      if fkind == "Identifier" then {
+        postfix(src, len,
+                ok(next_pos(fpos, str_len(fline), len),
+                   node("field", text_of_line(fline), 1) ++ rtree(base)),
+                nl)
+      } else if fkind == "Keyword" then {
+        postfix(src, len,
+                ok(next_pos(fpos, str_len(fline), len),
+                   node("field", text_of_line(fline), 1) ++ rtree(base)),
+                nl)
+      } else {
+        bad(fpos, "expected a field or module-path word")
+      }
     } else {
       base
     }
   }
 
-  // Stage entry: the whole token stream is one expression.
+  // block()'s separators(): Newline and ';' both separate statements and
+  // are skipped unconditionally — a block owns its newline mode, so there
+  // is no nl check here.
+  def sep_pos(src: Str, pos: Int, len: Int): Int {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    if kind == "Newline" then {
+      sep_pos(src, next_pos(pos, str_len(line), len), len)
+    } else if kind == "Semicolon" then {
+      sep_pos(src, next_pos(pos, str_len(line), len), len)
+    } else {
+      pos
+    }
+  }
+
+  // The type annotation after `let name:` runs to ':=' — the oracle parks
+  // it on +d.values, outside the compared child list, so its tokens are
+  // skipped rather than parsed. Newline, ';', '}' and EOF end the scan so
+  // a missing ':=' still reports where the oracle would.
+  def skip_type(src: Str, pos: Int, len: Int): Int {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    if kind == "Assign" then {
+      pos
+    } else if kind == "Newline" then {
+      pos
+    } else if kind == "Semicolon" then {
+      pos
+    } else if kind == "CloseBrace" then {
+      pos
+    } else if kind == "EOF" then {
+      pos
+    } else {
+      skip_type(src, next_pos(pos, str_len(line), len), len)
+    }
+  }
+
+  // A `let` statement — only reachable inside a block, so newlines are
+  // significant throughout (nl == 1): no layout skipping before the name,
+  // the optional ':' or the ':='. Pattern lets (`let (a, b) := …`,
+  // `let _ := …`, ctor patterns) are not mirrored and report as errors.
+  def parse_let(src: Str, pos: Int, len: Int): Str {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    if kind == "Identifier" then {
+      if text == "_" then {
+        bad(pos, "expected an identifier (reserved words are not names)")
+      } else {
+        let np := next_pos(pos, str_len(line), len)
+        let aline := line_at(src, np, len)
+        let apos := if kind_of(aline) == "Colon" then {
+          skip_type(src, next_pos(np, str_len(aline), len), len)
+        } else {
+          np
+        }
+        let eline := line_at(src, apos, len)
+        if kind_of(eline) == "Assign" then {
+          let rhs := parse_expr(
+              src, next_pos(apos, str_len(eline), len), len, 1, 1)
+          ok(rpos(rhs), node("let", text, 1) ++ rtree(rhs))
+        } else {
+          bad(apos, "':=' after a local declaration")
+        }
+      }
+    } else {
+      bad(pos, "expected an identifier (reserved words are not names)")
+    }
+  }
+
+  // block()'s statement loop: separators() already ran, so `pos` is at a
+  // statement or '}'. Each statement is a `let` declaration or an
+  // expression; like parse_args the result accumulates "<count>\u{2}
+  // <trees>" so parse_block can write the arity. The oracle's else-
+  // recovery clause after a statement is not mirrored — a stray 'else'
+  // reports as a missing separator instead.
+  def parse_block_items(src: Str, pos: Int, len: Int, count: Int,
+                        acc: Str): Str {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    if kind == "CloseBrace" then {
+      ok(next_pos(pos, str_len(line), len),
+         int_to_str(count) ++ "\u{2}" ++ acc)
+    } else if kind == "EOF" then {
+      bad(pos, "unterminated block; expected '}'")
+    } else {
+      let stmt := if text_of_line(line) == "let" then {
+        parse_let(src, next_pos(pos, str_len(line), len), len)
+      } else {
+        parse_expr(src, pos, len, 1, 1)
+      }
+      let spos := rpos(stmt)
+      let sline := line_at(src, spos, len)
+      let skind := kind_of(sline)
+      if skind == "CloseBrace" then {
+        parse_block_items(src, sep_pos(src, spos, len), len, count + 1,
+                          acc ++ rtree(stmt))
+      } else if skind == "Newline" then {
+        parse_block_items(src, sep_pos(src, spos, len), len, count + 1,
+                          acc ++ rtree(stmt))
+      } else if skind == "Semicolon" then {
+        parse_block_items(src, sep_pos(src, spos, len), len, count + 1,
+                          acc ++ rtree(stmt))
+      } else {
+        bad(spos, "expected newline or ';' between statements")
+      }
+    }
+  }
+
+  // '{' statements '}' — the block node carries one child per statement
+  // and no text, matching ExprKind::Block's marshal.
+  def parse_block(src: Str, pos: Int, len: Int): Str {
+    let items := parse_block_items(src, sep_pos(src, pos, len), len, 0, "")
+    let body := rtree(items)
+    let count := (str_to_int(body ? (tab(upto("\u{2}")) | "0")) ?? 0)
+    let trees := str_slice(body, str_len(int_to_str(count)) + 1,
+                           str_len(body))
+    ok(rpos(items), node("block", "", count) ++ trees)
+  }
+
+  // Stage entry: the whole token stream is one expression; top-level
+  // newlines are insignificant.
   def parse_stage(src: Str): Str {
-    parse_expr(src, 0, str_len(src), 1)
+    parse_expr(src, 0, str_len(src), 1, 0)
   }
 }

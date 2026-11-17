@@ -516,13 +516,15 @@ StagedDriver::exprCells(std::span<const LexToken> tokens) {
   auto &arena      = ctx_->arena;
   const auto &dims = ctx_->core.dims();
 
-  // The expression grammar has no layout, so Newline records drop out
-  // of the stream entirely rather than serializing as bare "Newline\t"
-  // lines the stage's line reader would trip over.
+  // Every token serializes, Newline included: the stage's nl flag needs
+  // the records to mirror Parser::significantNewlines_, and blocks make
+  // newlines significant. Newline lines carry an empty text field — the
+  // same "Newline\t\n" convention parseAll and the lexer's own lex_from
+  // use (the LexToken's "\n" text would double the record's terminator).
   std::string stream;
   for (const auto &token : tokens) {
-    if (token.kind == "Newline") continue;
-    stream += token.kind + "\t" + token.text + "\n";
+    const bool newline = token.kind == "Newline";
+    stream += token.kind + "\t" + (newline ? std::string{} : token.text) + "\n";
   }
 
   // invokeScoped's arena mark releases on return; the result is a
