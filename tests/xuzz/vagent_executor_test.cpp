@@ -17085,3 +17085,42 @@ TEST(VagentExecutorTest, StagedDriverExpandResolveChunkedMatchWholeRun) {
   ASSERT_TRUE(resolvedLarge) << resolvedLarge.error().detail;
   EXPECT_EQ(*resolved, *resolvedLarge);
 }
+
+TEST(VagentExecutorTest, StagedDriverCheckAllChunkedCarriesDepth) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "parser", "expand", "resolve", "checker"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  const auto tokens = driver.lexAll(read("ast"));
+  ASSERT_TRUE(tokens) << tokens.error().detail;
+  const auto parsed = driver.parseAll(*tokens);
+  ASSERT_TRUE(parsed) << parsed.error().detail;
+  const auto expanded = driver.expandAll(*parsed);
+  ASSERT_TRUE(expanded) << expanded.error().detail;
+  const auto resolved = driver.resolveAll(*expanded);
+  ASSERT_TRUE(resolved) << resolved.error().detail;
+
+  // A balanced module checks clean however it is cut; chunking must not
+  // invent an unclosed-bracket finding at a chunk boundary.
+  const auto small = driver.checkAll(*resolved, 12);
+  ASSERT_TRUE(small) << small.error().detail;
+  const auto large = driver.checkAll(*resolved, 40);
+  ASSERT_TRUE(large) << large.error().detail;
+  EXPECT_EQ(*small, *large);
+  EXPECT_EQ(small->find("err\t"), std::string::npos);
+
+  // A genuinely unclosed bracket still surfaces from the last chunk.
+  const auto unclosed =
+      driver.checkAll("tok\tOpenBrace\t{\ntok\tIdentifier\tx\n"
+                      "tok\tIdentifier\ty\n",
+                      1);
+  ASSERT_TRUE(unclosed) << unclosed.error().detail;
+  EXPECT_NE(unclosed->find("err\tunbalanced_depth\t1"), std::string::npos);
+}

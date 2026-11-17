@@ -160,6 +160,15 @@ public:
   [[nodiscard]] std::expected<std::string, StageInvoke>
   resolveAll(std::string_view product, std::size_t chunkLines = 24);
 
+  /// The checker stage over a resolve product, chunked like the others.
+  /// `check_stream` carries its packed bracket depth as an argument and
+  /// reports the unclosed residue only at end of input, so the host mirrors
+  /// the depth update across `tok` bracket records to seed the next chunk
+  /// and drops the end-of-input residue record from every chunk but the
+  /// last.
+  [[nodiscard]] std::expected<std::string, StageInvoke>
+  checkAll(std::string_view product, std::size_t chunkLines = 24);
+
   /// The element cells of a sequence product — a `List`/`Tuple` a `def`
   /// returned, surfaced through `StageInvoke::resultCell`. Two producers
   /// lay sequences out differently, the same split

@@ -301,6 +301,87 @@ StagedDriver::resolveAll(std::string_view product, std::size_t chunkLines) {
                       chunkLines);
 }
 
+namespace {
+
+/// checker.vagent's packed-depth radix for a bracket token kind, with the
+/// open/close sign; zero for every other kind.
+std::int64_t bracketSlot(std::string_view kind) {
+  if (kind == "OpenBrace") return 1;
+  if (kind == "OpenParen") return 2;
+  if (kind == "OpenBracket") return 3;
+  if (kind == "CloseBrace") return -1;
+  if (kind == "CloseParen") return -2;
+  if (kind == "CloseBracket") return -3;
+  return 0;
+}
+
+std::int64_t bracketRadix(std::int64_t slot) {
+  switch (slot < 0 ? -slot : slot) {
+  case 1:
+    return 100000000;
+  case 2:
+    return 10000;
+  default:
+    return 1;
+  }
+}
+
+} // namespace
+
+std::expected<std::string, StageInvoke>
+StagedDriver::checkAll(std::string_view product, std::size_t chunkLines) {
+  constexpr std::string_view kResidue = "err\tunbalanced_depth\t";
+  std::string out;
+  std::int64_t depth = 0;
+  std::size_t start  = 0;
+  while (start < product.size()) {
+    std::size_t end = start;
+    for (std::size_t lines = 0; lines < chunkLines && end < product.size();
+         ++lines) {
+      const auto newline = product.find('\n', end);
+      end = newline == std::string_view::npos ? product.size() : newline + 1;
+    }
+    const std::string chunk{product.substr(start, end - start)};
+    const bool last = end >= product.size();
+    auto run        = invoke("std:compiler:checker", "check_stream",
+                             {CellValue{chunk}, CellValue{std::int64_t{0}},
+                              CellValue{static_cast<std::int64_t>(chunk.size())},
+                              CellValue{std::string{}}, CellValue{depth}});
+    if (run.refusal != StageInvoke::Refusal::None)
+      return std::unexpected(std::move(run));
+    auto text = run.result ? asString(*run.result) : std::nullopt;
+    if (!text)
+      return std::unexpected(
+          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                      .detail  = "check_stream: non-str result"});
+    if (!last) {
+      const auto residue = text->rfind(kResidue);
+      if (residue != std::string::npos &&
+          (residue == 0 || (*text)[residue - 1] == '\n'))
+        text->erase(residue);
+      std::string_view rest{chunk};
+      while (!rest.empty()) {
+        const auto newline = rest.find('\n');
+        const auto line    = rest.substr(0, newline);
+        rest = newline == std::string_view::npos ? std::string_view{}
+                                                 : rest.substr(newline + 1);
+        if (!line.starts_with("tok\t")) continue;
+        const auto body = line.substr(4);
+        const auto slot = bracketSlot(body.substr(0, body.find('\t')));
+        if (slot == 0) continue;
+        const auto radix = bracketRadix(slot);
+        if (slot > 0)
+          depth += radix;
+        else if ((depth / radix) % 10000 != 0)
+          depth -= radix;
+      }
+    }
+    out += *text;
+    start = end;
+  }
+  return out;
+}
+
 std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   std::vector<CellRef> elements;
   if (head == zigzag::noCell || !ctx_->arena.contains(head)) return elements;
