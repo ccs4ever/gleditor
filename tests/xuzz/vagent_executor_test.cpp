@@ -17053,3 +17053,35 @@ TEST(VagentExecutorTest, StagedDriverParseAllChunksMatchWholeRun) {
   ASSERT_TRUE(chunked) << chunked.error().detail;
   EXPECT_EQ(*whole, *chunked);
 }
+
+TEST(VagentExecutorTest, StagedDriverExpandResolveChunkedMatchWholeRun) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "parser", "expand", "resolve"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  const auto tokens = driver.lexAll(read("ast"));
+  ASSERT_TRUE(tokens) << tokens.error().detail;
+  const auto parsed = driver.parseAll(*tokens);
+  ASSERT_TRUE(parsed) << parsed.error().detail;
+
+  const auto expanded = driver.expandAll(*parsed, 12);
+  ASSERT_TRUE(expanded) << expanded.error().detail;
+  const auto resolved = driver.resolveAll(*expanded, 12);
+  ASSERT_TRUE(resolved) << resolved.error().detail;
+  EXPECT_FALSE(resolved->empty());
+
+  // Chunk size must not change either product.
+  const auto expandedLarge = driver.expandAll(*parsed, 40);
+  ASSERT_TRUE(expandedLarge) << expandedLarge.error().detail;
+  EXPECT_EQ(*expanded, *expandedLarge);
+  const auto resolvedLarge = driver.resolveAll(*expanded, 40);
+  ASSERT_TRUE(resolvedLarge) << resolvedLarge.error().detail;
+  EXPECT_EQ(*resolved, *resolvedLarge);
+}

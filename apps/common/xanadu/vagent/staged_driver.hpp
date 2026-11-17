@@ -149,6 +149,17 @@ public:
   [[nodiscard]] std::expected<std::string, StageInvoke>
   parseAll(std::span<const LexToken> tokens, std::size_t chunkLines = 24);
 
+  /// The expand and resolve stages over a parse product: both are
+  /// per-line streams, so @p product is cut every @p chunkLines lines and
+  /// each chunk runs `expand_stream` / `resolve_stream` in its own
+  /// fragment run, the outputs concatenated. The checker is not chunked
+  /// here — its packed bracket depth is a result the stream def does not
+  /// return, so a cut would lose it.
+  [[nodiscard]] std::expected<std::string, StageInvoke>
+  expandAll(std::string_view product, std::size_t chunkLines = 24);
+  [[nodiscard]] std::expected<std::string, StageInvoke>
+  resolveAll(std::string_view product, std::size_t chunkLines = 24);
+
   /// The element cells of a sequence product — a `List`/`Tuple` a `def`
   /// returned, surfaced through `StageInvoke::resultCell`. Two producers
   /// lay sequences out differently, the same split
@@ -175,6 +186,10 @@ public:
   [[nodiscard]] std::vector<MapEntry> mapEntries(zigzag::CellRef mapRoot) const;
 
 private:
+  [[nodiscard]] std::expected<std::string, StageInvoke>
+  runLineStage(std::string_view module, std::string_view def,
+               std::string_view product, std::size_t chunkLines);
+
   /// The load-order index of the module declaring @p path, or
   /// modules_.size() when no loaded module matches.
   [[nodiscard]] std::size_t moduleIndex(std::string_view path) const;

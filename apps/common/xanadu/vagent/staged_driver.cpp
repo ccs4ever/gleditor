@@ -259,6 +259,48 @@ StagedDriver::parseAll(std::span<const LexToken> tokens,
   return product;
 }
 
+std::expected<std::string, StageInvoke>
+StagedDriver::runLineStage(std::string_view module, std::string_view def,
+                           std::string_view product, std::size_t chunkLines) {
+  std::string out;
+  std::size_t start = 0;
+  while (start < product.size()) {
+    std::size_t end = start;
+    for (std::size_t lines = 0; lines < chunkLines && end < product.size();
+         ++lines) {
+      const auto newline = product.find('\n', end);
+      end = newline == std::string_view::npos ? product.size() : newline + 1;
+    }
+    const std::string chunk{product.substr(start, end - start)};
+    auto run = invoke(module, def,
+                      {CellValue{chunk}, CellValue{std::int64_t{0}},
+                       CellValue{static_cast<std::int64_t>(chunk.size())},
+                       CellValue{std::string{}}});
+    if (run.refusal != StageInvoke::Refusal::None)
+      return std::unexpected(std::move(run));
+    const auto text = run.result ? asString(*run.result) : std::nullopt;
+    if (!text)
+      return std::unexpected(
+          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                      .detail  = std::string{def} + ": non-str result"});
+    out += *text;
+    start = end;
+  }
+  return out;
+}
+
+std::expected<std::string, StageInvoke>
+StagedDriver::expandAll(std::string_view product, std::size_t chunkLines) {
+  return runLineStage("std:compiler:expand", "expand_stream", product,
+                      chunkLines);
+}
+
+std::expected<std::string, StageInvoke>
+StagedDriver::resolveAll(std::string_view product, std::size_t chunkLines) {
+  return runLineStage("std:compiler:resolve", "resolve_stream", product,
+                      chunkLines);
+}
+
 std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   std::vector<CellRef> elements;
   if (head == zigzag::noCell || !ctx_->arena.contains(head)) return elements;
