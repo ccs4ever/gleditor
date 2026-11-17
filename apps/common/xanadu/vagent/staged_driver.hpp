@@ -169,6 +169,17 @@ public:
   [[nodiscard]] std::expected<std::string, StageInvoke>
   checkAll(std::string_view product, std::size_t chunkLines = 24);
 
+  /// The AST-cell product of the declaration skeleton: builds the R1 cell
+  /// schema (`program` root; `import` and `decl.*` nodes with `+d.name`,
+  /// children on `+d.grab`/`+d.step`) in the shared arena from a parse or
+  /// resolve product's `decl` records, nesting each decl under the nearest
+  /// preceding one of lesser brace depth. Expression bodies are not in the
+  /// text product, so the skeleton stops at declarations; it is the first
+  /// cell-shaped hand-off the later stages can walk instead of text.
+  /// The `module` record names the root.
+  [[nodiscard]] std::expected<zigzag::CellRef, std::string>
+  astProduct(std::string_view product);
+
   /// The element cells of a sequence product — a `List`/`Tuple` a `def`
   /// returned, surfaced through `StageInvoke::resultCell`. Two producers
   /// lay sequences out differently, the same split
@@ -195,6 +206,12 @@ public:
   [[nodiscard]] std::vector<MapEntry> mapEntries(zigzag::CellRef mapRoot) const;
 
 private:
+  /// invoke() inside an arena mark that is released afterwards — for the
+  /// host loops, whose defs are pure and whose results are rendered values.
+  [[nodiscard]] StageInvoke
+  invokeScoped(std::string_view module, std::string_view def,
+               std::vector<zigzag::vortex::CellValue> args);
+
   [[nodiscard]] std::expected<std::string, StageInvoke>
   runLineStage(std::string_view module, std::string_view def,
                std::string_view product, std::size_t chunkLines);

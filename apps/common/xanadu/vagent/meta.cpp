@@ -990,15 +990,21 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 
   vm_.setCursorOpcode(cur, *entry);
   zigzag::vortex::ExecutionResult outcome;
+  // Choicepoints a fragment leaves open (a goal-directed `|` or scan that
+  // succeeded keeps its alternative) belong to this run, not the shared
+  // VM: cut back to the entry depth so their arena marks release.
+  const auto choiceBarrier = vm_.choiceDepth();
   try {
     outcome = vm_.run(cur, maxCycles);
   } catch (...) {
     // A thrown fault (budget exhaustion, an arena invariant) must not
     // strand the pushed frame and bound args on a caller's cursor.
+    vm_.cut(choiceBarrier);
     restore();
     if (spawned) vm_.disposeCursor(cur);
     throw;
   }
+  vm_.cut(choiceBarrier);
   restore();
   // An internally spawned cursor is anonymous — nothing can name it
   // after return, so leaving it on home+d.cursors would grow a dead
@@ -3249,7 +3255,7 @@ std::vector<CellRef> MetaRuntime::linksOf(CellRef cell,
 }
 
 CellRef MetaRuntime::linkOr(CellRef cell, std::string_view dim,
-                           CellRef fallback) const {
+                            CellRef fallback) const {
   if (const auto l = linkOf(cell, dim)) return *l;
   return arena().contains(fallback) ? fallback : core_.noneCell();
 }

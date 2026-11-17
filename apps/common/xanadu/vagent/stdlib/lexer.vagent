@@ -173,20 +173,35 @@ agent Lexer {
     }
   }
 
+  // Index of the closing quote in `s` (the text after the opener),
+  // stepping over backslash escapes; n when the literal is unterminated.
+  def string_close(s: Str, i: Int, n: Int): Int {
+    if i >= n then {
+      n
+    } else {
+      let c := str_slice(s, i, i + 1)
+      if c == "\"" then {
+        i
+      } else if c == "\\" then {
+        string_close(s, i + 2, n)
+      } else {
+        string_close(s, i + 1, n)
+      }
+    }
+  }
+
   // A string literal's full source text, quotes included — without
   // this the interior shatters into identifier/punctuation tokens.
-  // The closing quote is the first `"` after the opener; `\"` escapes
-  // aren't handled yet (residual: an escaped quote truncates the scan).
-  // An unterminated literal runs to end-of-input.
+  // `\"` and `\\` escapes are stepped over. An unterminated literal
+  // runs to end-of-input.
   def string_literal_text(rest: Str): Str {
     let inner := str_slice(rest, 1, str_len(rest))
-    let content := inner ? (tab(upto("\"")) | inner)
-    let after := str_slice(inner, str_len(content), str_len(inner))
-    let c2 := str_slice(after, 0, 1)
-    if c2 == "\"" then {
-      "\"" ++ content ++ "\""
+    let n := str_len(inner)
+    let close := string_close(inner, 0, n)
+    if close < n then {
+      "\"" ++ str_slice(inner, 0, close) ++ "\""
     } else {
-      "\"" ++ content
+      "\"" ++ inner
     }
   }
 
@@ -233,9 +248,13 @@ agent Lexer {
     } else {
       let rest := str_slice(src, p, len)
       let c := str_slice(rest, 0, 1)
+      // `//` is the C++ lexer's line comment; the slice stays inside the
+      // text because StrSlice backtracks past the end.
+      let two := if str_len(rest) >= 2 then str_slice(rest, 0, 2) else ""
+      let is_comment := if c == "#" then true else if two == "//" then true else false
       if c ? is_whitespace() then {
         skip_whitespace_and_comments(src, p + 1, len)
-      } else if c == "#" then {
+      } else if is_comment then {
         let line_rest := rest ? (tab(upto("\n")) | "")
         if str_len(line_rest) > 0 then {
           skip_whitespace_and_comments(src, p + str_len(line_rest), len)

@@ -266,6 +266,37 @@ agent AstParser {
     }
   }
 
+  // Token kinds that cannot start a decl's name — what follows a decl
+  // keyword that is really a field name or operand.
+  def names_no_decl(kind: Str): Bool {
+    match kind with {
+      "Colon" => true
+      "Dot" => true
+      "Comma" => true
+      "Assign" => true
+      "Equal" => true
+      "NotEqual" => true
+      "Less" => true
+      "Greater" => true
+      "LessEqual" => true
+      "GreaterEqual" => true
+      "Plus" => true
+      "Minus" => true
+      "Star" => true
+      "Slash" => true
+      "Percent" => true
+      "Concat" => true
+      "Ampersand" => true
+      "Alternation" => true
+      "Scan" => true
+      "Semicolon" => true
+      "CloseParen" => true
+      "CloseBracket" => true
+      "CloseBrace" => true
+      _ => false
+    }
+  }
+
   def record_parsed_decl(): Int {
     parsed_decl_count := parsed_decl_count + 1
     parsed_decl_count
@@ -417,10 +448,18 @@ agent AstParser {
           let nkind := nline ? (tab(upto("\t")) | "")
           let ntext := str_slice(nline, str_len(nkind) + 1, str_len(nline))
           let nnext := line_next(pos, str_len(nline), len)
-          sig_scan(src, nnext, len,
-                   acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++
-                       int_to_str(depth) ++ "\n",
-                   kw, ntext, depth, "")
+          if names_no_decl(nkind) then {
+            // A decl keyword used as a field name (`agent: Str` in an
+            // event body, `a.agent == x`) is a plain token, not a
+            // declaration: a real decl is followed by its name.
+            parse_stream(src, pos, len,
+                         acc ++ "tok\tKeyword\t" ++ kw ++ "\n", depth)
+          } else {
+            sig_scan(src, nnext, len,
+                     acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++
+                         int_to_str(depth) ++ "\n",
+                     kw, ntext, depth, "")
+          }
         }
       }
     }

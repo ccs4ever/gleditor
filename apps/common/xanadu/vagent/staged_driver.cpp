@@ -1,5 +1,6 @@
 #include "common/xanadu/vagent/staged_driver.hpp"
 
+#include <charconv>
 #include <format>
 
 #include "common/xanadu/zigzag/dim_vector.hpp"
@@ -152,6 +153,22 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
   return out;
 }
 
+StageInvoke StagedDriver::invokeScoped(std::string_view module,
+                                       std::string_view def,
+                                       std::vector<CellValue> args) {
+  // The bind set refuses to mint under outstanding marks, so make sure the
+  // module's runtime exists before the scope opens.
+  if (const auto index = moduleIndex(module); index != modules_.size())
+    (void)metaFor(index);
+  // A host loop drives thousands of pure scalar defs and keeps only the
+  // rendered result; rolling the arena back per call returns the args,
+  // frame and temporaries instead of growing toward the cell limit.
+  const auto scope = ctx_->arena.mark();
+  auto result      = invoke(module, def, std::move(args));
+  ctx_->arena.release(scope);
+  return result;
+}
+
 namespace {
 
 std::optional<std::int64_t> asInt64(const CellValue &value) {
@@ -179,8 +196,8 @@ StagedDriver::lexAll(std::string_view source) {
   // against a helper that ever returns a non-advancing token.
   const std::size_t maxSteps = static_cast<std::size_t>(len) * 4 + 16;
   for (std::size_t step = 0; step < maxSteps; ++step) {
-    auto skip = invoke(kModule, "skip_whitespace_and_comments",
-                       {CellValue{src}, CellValue{pos}, CellValue{len}});
+    auto skip = invokeScoped(kModule, "skip_whitespace_and_comments",
+                             {CellValue{src}, CellValue{pos}, CellValue{len}});
     if (skip.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(skip));
     const auto p = skip.result ? asInt64(*skip.result) : std::nullopt;
@@ -190,8 +207,8 @@ StagedDriver::lexAll(std::string_view source) {
           .detail  = "skip_whitespace_and_comments: non-int result"});
     if (*p >= len) break;
 
-    auto kind = invoke(kModule, "next_token_kind",
-                       {CellValue{src}, CellValue{*p}, CellValue{len}});
+    auto kind = invokeScoped(kModule, "next_token_kind",
+                             {CellValue{src}, CellValue{*p}, CellValue{len}});
     if (kind.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(kind));
     const auto kindText = kind.result ? asString(*kind.result) : std::nullopt;
@@ -200,8 +217,8 @@ StagedDriver::lexAll(std::string_view source) {
           StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
                       .detail  = "next_token_kind: non-str result"});
 
-    auto text = invoke(kModule, "next_token_text",
-                       {CellValue{src}, CellValue{*p}, CellValue{len}});
+    auto text = invokeScoped(kModule, "next_token_text",
+                             {CellValue{src}, CellValue{*p}, CellValue{len}});
     if (text.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(text));
     const auto tokenText = text.result ? asString(*text.result) : std::nullopt;
@@ -224,38 +241,46 @@ std::expected<std::string, StageInvoke>
 StagedDriver::parseAll(std::span<const LexToken> tokens,
                        std::size_t chunkLines) {
   std::string product;
-  std::string chunk;
-  std::size_t lines  = 0;
   std::int64_t depth = 0;
-  const auto flush   = [&]() -> std::optional<StageInvoke> {
-    if (chunk.empty()) return std::nullopt;
-    auto parsed = invoke("std:compiler:parser", "parse_stream",
-                           {CellValue{chunk}, CellValue{std::int64_t{0}},
-                          CellValue{static_cast<std::int64_t>(chunk.size())},
-                          CellValue{std::string{}}, CellValue{depth}});
-    chunk.clear();
-    lines = 0;
-    if (parsed.refusal != StageInvoke::Refusal::None) return parsed;
+  std::size_t start  = 0;
+  std::size_t limit  = std::max<std::size_t>(chunkLines, 1);
+  while (start < tokens.size()) {
+    // Cut at the first Newline record once `limit` records are in, or at
+    // the end of input.
+    std::size_t end         = start;
+    std::int64_t chunkDepth = depth;
+    std::string chunk;
+    for (std::size_t lines = 0; end < tokens.size();) {
+      const auto &token  = tokens[end++];
+      const bool newline = token.kind == "Newline";
+      chunk +=
+          token.kind + "\t" + (newline ? std::string{} : token.text) + "\n";
+      ++lines;
+      if (token.kind == "OpenBrace") ++chunkDepth;
+      if (token.kind == "CloseBrace" && chunkDepth > 0) --chunkDepth;
+      if (newline && lines >= limit) break;
+    }
+    auto parsed =
+        invokeScoped("std:compiler:parser", "parse_stream",
+                     {CellValue{chunk}, CellValue{std::int64_t{0}},
+                      CellValue{static_cast<std::int64_t>(chunk.size())},
+                      CellValue{std::string{}}, CellValue{depth}});
+    if (parsed.refusal == StageInvoke::Refusal::VmFault && limit > 1) {
+      // The chunk outran one fragment's cycle budget: retry it smaller.
+      limit = std::max<std::size_t>(limit / 2, 1);
+      continue;
+    }
+    if (parsed.refusal != StageInvoke::Refusal::None)
+      return std::unexpected(std::move(parsed));
     const auto text = parsed.result ? asString(*parsed.result) : std::nullopt;
     if (!text)
-      return StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
-                           .detail  = "parse_stream: non-str result"};
+      return std::unexpected(
+          StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                      .detail  = "parse_stream: non-str result"});
     product += *text;
-    return std::nullopt;
-  };
-  std::int64_t chunkDepth = 0;
-  for (const auto &token : tokens) {
-    const bool newline = token.kind == "Newline";
-    chunk += token.kind + "\t" + (newline ? std::string{} : token.text) + "\n";
-    ++lines;
-    if (token.kind == "OpenBrace") ++chunkDepth;
-    if (token.kind == "CloseBrace" && chunkDepth > 0) --chunkDepth;
-    if (newline && lines >= chunkLines) {
-      if (auto refused = flush()) return std::unexpected(std::move(*refused));
-      depth = chunkDepth;
-    }
+    depth = chunkDepth;
+    start = end;
   }
-  if (auto refused = flush()) return std::unexpected(std::move(*refused));
   return product;
 }
 
@@ -272,10 +297,10 @@ StagedDriver::runLineStage(std::string_view module, std::string_view def,
       end = newline == std::string_view::npos ? product.size() : newline + 1;
     }
     const std::string chunk{product.substr(start, end - start)};
-    auto run = invoke(module, def,
-                      {CellValue{chunk}, CellValue{std::int64_t{0}},
-                       CellValue{static_cast<std::int64_t>(chunk.size())},
-                       CellValue{std::string{}}});
+    auto run = invokeScoped(module, def,
+                            {CellValue{chunk}, CellValue{std::int64_t{0}},
+                             CellValue{static_cast<std::int64_t>(chunk.size())},
+                             CellValue{std::string{}}});
     if (run.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(run));
     const auto text = run.result ? asString(*run.result) : std::nullopt;
@@ -343,10 +368,10 @@ StagedDriver::checkAll(std::string_view product, std::size_t chunkLines) {
     }
     const std::string chunk{product.substr(start, end - start)};
     const bool last = end >= product.size();
-    auto run        = invoke("std:compiler:checker", "check_stream",
-                             {CellValue{chunk}, CellValue{std::int64_t{0}},
-                              CellValue{static_cast<std::int64_t>(chunk.size())},
-                              CellValue{std::string{}}, CellValue{depth}});
+    auto run        = invokeScoped("std:compiler:checker", "check_stream",
+                                   {CellValue{chunk}, CellValue{std::int64_t{0}},
+                                    CellValue{static_cast<std::int64_t>(chunk.size())},
+                                    CellValue{std::string{}}, CellValue{depth}});
     if (run.refusal != StageInvoke::Refusal::None)
       return std::unexpected(std::move(run));
     auto text = run.result ? asString(*run.result) : std::nullopt;
@@ -380,6 +405,110 @@ StagedDriver::checkAll(std::string_view product, std::size_t chunkLines) {
     start = end;
   }
   return out;
+}
+
+namespace {
+
+/// parser.vagent's classify_decl_kind, as the host-side mirror the cell
+/// product needs; empty for keywords that are not decl.* nodes.
+std::string_view declKindTag(std::string_view keyword) {
+  static constexpr std::pair<std::string_view, std::string_view> kTags[] = {
+      {"agent", "decl.agent"},
+      {"event", "decl.event"},
+      {"record", "decl.record"},
+      {"goal", "decl.goal"},
+      {"plan", "decl.plan"},
+      {"believe", "decl.belief"},
+      {"def", "decl.fn"},
+      {"effect", "decl.fn"},
+      {"answer", "decl.answer"},
+      {"on", "decl.handler"},
+      {"uses", "decl.uses"},
+      {"install", "decl.install"},
+      {"behavior", "decl.behavior"},
+      {"skill", "decl.skill"},
+      {"capacity", "decl.capacity"},
+      {"predicate", "decl.predicate"},
+      {"question", "decl.question"},
+      {"var", "decl.field"},
+  };
+  for (const auto &[word, tag] : kTags)
+    if (word == keyword) return tag;
+  return {};
+}
+
+} // namespace
+
+std::expected<CellRef, std::string>
+StagedDriver::astProduct(std::string_view product) {
+  auto &arena      = ctx_->arena;
+  const auto &dims = ctx_->core.dims();
+  const auto root  = arena.makeCell("program");
+
+  struct Open {
+    std::int64_t depth;
+    CellRef node;
+    CellRef lastChild;
+  };
+  std::vector<Open> stack;
+  CellRef rootLast  = zigzag::noCell;
+  const auto attach = [&](CellRef parent, CellRef &last, CellRef child) {
+    zigzag::expectWritten(
+        last == zigzag::noCell
+            ? arena.link(parent, dims.grab, zigzag::DimVector::POS, child)
+            : arena.link(last, dims.step, zigzag::DimVector::POS, child));
+    last = child;
+  };
+
+  while (!product.empty()) {
+    const auto newline = product.find('\n');
+    const auto line    = product.substr(0, newline);
+    product            = newline == std::string_view::npos ? std::string_view{}
+                                                           : product.substr(newline + 1);
+    if (!line.starts_with("decl\t")) continue;
+    std::vector<std::string_view> fields;
+    for (auto rest = line;;) {
+      const auto tab = rest.find('\t');
+      fields.push_back(rest.substr(0, tab));
+      if (tab == std::string_view::npos) break;
+      rest = rest.substr(tab + 1);
+    }
+    if (fields.size() < 4)
+      return std::unexpected("astProduct: malformed decl record");
+    const auto keyword   = fields[1];
+    const auto name      = fields[2];
+    std::int64_t depth   = 0;
+    const auto [end, ec] = std::from_chars(
+        fields[3].data(), fields[3].data() + fields[3].size(), depth);
+    if (ec != std::errc{}) return std::unexpected("astProduct: bad depth");
+
+    if (keyword == "module") {
+      zigzag::expectWritten(arena.link(root, dims.name, zigzag::DimVector::POS,
+                                       arena.makeCell(name)));
+      continue;
+    }
+    const auto tag =
+        keyword == "import" ? std::string_view{"import"} : declKindTag(keyword);
+    if (tag.empty()) continue;
+    // The parse product keeps an import's token boundaries ("std : zigzag
+    // as zz", "std : goal ( tab , upto )"); the R1 import node carries
+    // just the module path, so cut at the alias/selection and close up.
+    std::string path{name};
+    if (keyword == "import") {
+      path = path.substr(0, std::min(path.find(" as "), path.find(" (")));
+      std::erase(path, ' ');
+    }
+    const auto node = arena.makeCell(tag);
+    zigzag::expectWritten(arena.link(node, dims.name, zigzag::DimVector::POS,
+                                     arena.makeCell(path)));
+    while (!stack.empty() && stack.back().depth >= depth) stack.pop_back();
+    if (stack.empty())
+      attach(root, rootLast, node);
+    else
+      attach(stack.back().node, stack.back().lastChild, node);
+    stack.push_back({depth, node, zigzag::noCell});
+  }
+  return root;
 }
 
 std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {

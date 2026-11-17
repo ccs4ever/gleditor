@@ -17124,3 +17124,85 @@ TEST(VagentExecutorTest, StagedDriverCheckAllChunkedCarriesDepth) {
   ASSERT_TRUE(unclosed) << unclosed.error().detail;
   EXPECT_NE(unclosed->find("err\tunbalanced_depth\t1"), std::string::npos);
 }
+
+TEST(VagentExecutorTest, StagedDriverAstProductMatchesCppDeclSkeleton) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "parser"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  auto &ctx = driver.context();
+  const auto &dims = ctx.core.dims();
+  // Preorder "depth kind name" over the program/import/decl.* nodes — the
+  // part of the R1 schema both producers share (the C++ marshal also
+  // hangs params and expression bodies off decls).
+  const std::function<void(CellRef, int, std::vector<std::string> &)> walk =
+      [&](CellRef node, int depth, std::vector<std::string> &out) {
+        const auto kind = ctx.arena.textOf(node);
+        const bool keep = kind.starts_with("decl.") || kind == "import";
+        if (keep) {
+          const auto name = ctx.arena.linked(node, dims.name, Posward);
+          out.push_back(std::to_string(depth) + " " + kind + " " +
+                        (name ? ctx.arena.textOf(*name) : std::string{}));
+        }
+        if (!keep && kind != "program") return;
+        for (auto child = ctx.arena.linked(node, dims.grab, Posward); child;
+             child = ctx.arena.linked(*child, dims.step, Posward))
+          walk(*child, keep ? depth + 1 : depth, out);
+      };
+
+  for (const char *module : {"ast", "expand", "resolve", "checker", "lexer",
+                             "parser", "fragment", "decls"}) {
+    SCOPED_TRACE(module);
+    const std::string source = read(module);
+    const auto cpp = parseProgramToR1(ctx.arena, ctx.core, source);
+    ASSERT_TRUE(cpp) << cpp.error();
+
+    const auto tokens = driver.lexAll(source);
+    ASSERT_TRUE(tokens) << tokens.error().detail << " refusal="
+                        << static_cast<int>(tokens.error().refusal)
+                        << " cells=" << ctx.arena.cellCount();
+    const auto parsed = driver.parseAll(*tokens);
+    ASSERT_TRUE(parsed) << parsed.error().detail << " refusal="
+                        << static_cast<int>(parsed.error().refusal);
+    const auto cells = driver.astProduct(*parsed);
+    ASSERT_TRUE(cells) << cells.error();
+
+    std::vector<std::string> want, got;
+    walk(*cpp, 0, want);
+    walk(*cells, 0, got);
+    ASSERT_FALSE(got.empty());
+    std::size_t at = 0;
+    while (at < got.size() && at < want.size() && got[at] == want[at]) ++at;
+    EXPECT_TRUE(got == want)
+        << "first difference at " << at << ": got "
+        << (at < got.size() ? got[at] : "<end>") << " / want "
+        << (at < want.size() ? want[at] : "<end>");
+  }
+}
+
+TEST(VagentExecutorTest, StagedDriverLexAllSkipsSlashCommentsAndEscapes) {
+  StagedDriver driver;
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/lexer.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  ASSERT_TRUE(driver.addModule(buffer.str()));
+
+  // `//` is a line comment (its text must not lex as keywords), and an
+  // escaped quote does not end a string literal.
+  const auto tokens = driver.lexAll("// agent record\nlet s := \"a\\\"b\" x");
+  ASSERT_TRUE(tokens) << tokens.error().detail;
+  ASSERT_EQ(tokens->size(), 6u);
+  EXPECT_EQ(tokens->at(0).kind, "Newline");
+  EXPECT_EQ(tokens->at(1).text, "let");
+  EXPECT_EQ(tokens->at(4).kind, "String");
+  EXPECT_EQ(tokens->at(4).text, "\"a\\\"b\"");
+  EXPECT_EQ(tokens->at(5).text, "x");
+}
