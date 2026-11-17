@@ -66,14 +66,15 @@ TEST(VAgentInlangFrontendTest, ParseProgramToR1Module) {
 }
 
 TEST(VAgentInlangFrontendTest, StdlibPassModulesStayDiagnosticsClean) {
-  // P1 gate (design/vagent-stdlib-refactoring-plan.md §8): the eleven
+  // P1 gate (design/vagent-stdlib-refactoring-plan.md §8): the twelve
   // std:compiler pass modules must stay diagnostics-clean through the
   // C++ frontend and parse to R1 through the in-language bridge — the
   // baseline every WS1–WS4 phase is measured against. std:agent modules
   // (mind, arbitration) are covered by VAgentCognitiveTest.
   static const char *kModules[] = {
-      "ast",    "checker",  "compiler", "coordinator", "decls",   "emitter",
-      "expand", "fragment", "lexer",    "parser",      "resolve",
+      "ast",       "checker",  "compiler", "coordinator", "decls",
+      "emitter",   "expand",   "fragment", "lexer",       "parser",
+      "resolve",   "exprparse",
   };
   for (const char *name : kModules) {
     const std::string path =

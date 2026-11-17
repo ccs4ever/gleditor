@@ -16935,7 +16935,7 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // the cognitive suite only parses them to R1. This is the baseline
   // gate: a module that fails to lower can't be a pass agent.
   //
-  // Baseline: all thirteen modules lower cleanly to spawnable images.
+  // Baseline: all fourteen modules lower cleanly to spawnable images.
   // Two former blockers landed:
   //   * fragment's `let x := <meta-call>` bound the agent-var result at
   //     run time yet registered no compile-time binding — fixed by
@@ -16952,9 +16952,9 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
   // knownIncomplete honest rather than deleting the assertion.
   ExecutorHarness h;
   const std::vector<std::string> modules = {
-      "ast",         "lexer",    "parser",      "expand", "resolve",
-      "checker",     "emitter",  "fragment",    "decls",  "mind",
-      "arbitration", "compiler", "coordinator",
+      "ast",         "lexer",    "parser",      "expand",   "resolve",
+      "checker",     "emitter",  "fragment",    "decls",    "mind",
+      "arbitration", "compiler", "coordinator", "exprparse",
   };
   const std::vector<std::string> knownIncomplete = {};
   std::vector<std::string> failed;
@@ -17205,4 +17205,58 @@ TEST(VagentExecutorTest, StagedDriverLexAllSkipsSlashCommentsAndEscapes) {
   EXPECT_EQ(tokens->at(4).kind, "String");
   EXPECT_EQ(tokens->at(4).text, "\"a\\\"b\"");
   EXPECT_EQ(tokens->at(5).text, "x");
+}
+
+TEST(VagentExecutorTest, StagedDriverExprCellsMatchCppParser) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "exprparse"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  auto &ctx        = driver.context();
+  const auto &dims = ctx.core.dims();
+  // Preorder "depth kind name" over every expression node — the R1
+  // schema marshalAstToR1 and exprCells share (kind tag on the node,
+  // payload on +d.name even when empty, children on +d.grab/+d.step).
+  const std::function<void(CellRef, int, std::vector<std::string> &)>
+      walk = [&](CellRef node, int depth, std::vector<std::string> &out) {
+        const auto name = ctx.arena.linked(node, dims.name, Posward);
+        out.push_back(std::to_string(depth) + " " + ctx.arena.textOf(node) +
+                      " " +
+                      (name ? ctx.arena.textOf(*name) : std::string{}));
+        for (auto child = ctx.arena.linked(node, dims.grab, Posward); child;
+             child = ctx.arena.linked(*child, dims.step, Posward))
+          walk(*child, depth + 1, out);
+      };
+
+  for (const char *source :
+       {"1 + 2 * 3", "a - b - c", "f(a, b + 1).x",
+        "if x > 3 then x + 10 else x * 2", "-x * y", "not a == b | c",
+        "a := b := 3", "(1 + 2) * 3", "()", "true & none", "\"hi\" ++ s",
+        "x ? y", "if a then b", "f()"}) {
+    SCOPED_TRACE(source);
+    const auto tokens = driver.lexAll(source);
+    ASSERT_TRUE(tokens) << tokens.error().detail;
+    const auto cells = driver.exprCells(*tokens);
+    ASSERT_TRUE(cells) << cells.error();
+    const auto cpp = parseSourceToR1(ctx.arena, ctx.core, source);
+    ASSERT_TRUE(cpp) << cpp.error();
+
+    std::vector<std::string> want, got;
+    walk(*cpp, 0, want);
+    walk(*cells, 0, got);
+    ASSERT_FALSE(got.empty());
+    std::size_t at = 0;
+    while (at < got.size() && at < want.size() && got[at] == want[at]) ++at;
+    EXPECT_TRUE(got == want)
+        << "first difference at " << at << ": got "
+        << (at < got.size() ? got[at] : "<end>") << " / want "
+        << (at < want.size() ? want[at] : "<end>");
+  }
 }

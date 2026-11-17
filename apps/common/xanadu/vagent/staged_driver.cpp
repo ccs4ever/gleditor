@@ -511,6 +511,128 @@ StagedDriver::astProduct(std::string_view product) {
   return root;
 }
 
+std::expected<CellRef, std::string>
+StagedDriver::exprCells(std::span<const LexToken> tokens) {
+  auto &arena      = ctx_->arena;
+  const auto &dims = ctx_->core.dims();
+
+  // The expression grammar has no layout, so Newline records drop out
+  // of the stream entirely rather than serializing as bare "Newline\t"
+  // lines the stage's line reader would trip over.
+  std::string stream;
+  for (const auto &token : tokens) {
+    if (token.kind == "Newline") continue;
+    stream += token.kind + "\t" + token.text + "\n";
+  }
+
+  // invokeScoped's arena mark releases on return; the result is a
+  // rendered string, so it survives the scope the way lexAll's token
+  // text does.
+  auto run = invokeScoped("std:compiler:exprparse", "parse_stage",
+                          {CellValue{stream}});
+  if (run.refusal != StageInvoke::Refusal::None)
+    return std::unexpected(
+        std::format("exprCells: parse_stage refused ({}): {}",
+                    static_cast<int>(run.refusal), run.detail));
+  const auto rendered = run.result ? asString(*run.result) : std::nullopt;
+  if (!rendered)
+    return std::unexpected("exprCells: parse_stage: non-str result");
+
+  const auto sep = rendered->find('\x01');
+  if (sep == std::string::npos)
+    return std::unexpected("exprCells: parse_stage result has no \\u{1}");
+  const std::string_view posText{rendered->data(), sep};
+  std::string_view tree{rendered->data() + sep + 1, rendered->size() - sep - 1};
+  std::int64_t pos = 0;
+  const auto [posEnd, posEc] =
+      std::from_chars(posText.data(), posText.data() + posText.size(), pos);
+  if (posEc != std::errc{} || posEnd != posText.data() + posText.size())
+    return std::unexpected("exprCells: parse_stage result has bad position");
+  if (pos != static_cast<std::int64_t>(stream.size()))
+    return std::unexpected(
+        std::format("exprCells: parse_stage stopped at {} of {} stream bytes",
+                    pos, stream.size()));
+
+  struct Record {
+    std::string_view kind;
+    std::string_view text;
+    std::int64_t nkids;
+  };
+  std::vector<Record> records;
+  for (std::string_view rest = tree; !rest.empty();) {
+    const auto newline = rest.find('\n');
+    const auto line    = rest.substr(0, newline);
+    rest               = newline == std::string_view::npos ? std::string_view{}
+                                                           : rest.substr(newline + 1);
+    if (line.empty()) continue;
+    // kind is the first field, nkids the last; the text field may itself
+    // carry tabs (a string literal's interior), so it is bounded by the
+    // LAST tab rather than split on every one.
+    const auto firstTab = line.find('\t');
+    const auto lastTab  = line.rfind('\t');
+    if (firstTab == std::string_view::npos || lastTab == firstTab)
+      return std::unexpected("exprCells: malformed tree record");
+    const auto kind = line.substr(0, firstTab);
+    if (kind == "error")
+      return std::unexpected(std::format(
+          "exprCells: {}", line.substr(firstTab + 1, lastTab - firstTab - 1)));
+    const auto countText           = line.substr(lastTab + 1);
+    std::int64_t nkids             = 0;
+    const auto [countEnd, countEc] = std::from_chars(
+        countText.data(), countText.data() + countText.size(), nkids);
+    if (countEc != std::errc{} ||
+        countEnd != countText.data() + countText.size() || nkids < 0)
+      return std::unexpected("exprCells: bad tree record child count");
+    records.push_back(
+        Record{.kind  = kind,
+               .text  = line.substr(firstTab + 1, lastTab - firstTab - 1),
+               .nkids = nkids});
+  }
+
+  // Preorder records rebuild the tree iteratively: each frame counts the
+  // children its node still expects; a node's first child hangs on
+  // +d.grab and later siblings chain off the previous child's +d.step —
+  // the layout marshalAstToR1 writes for expr.children.
+  struct Frame {
+    CellRef node;
+    CellRef lastChild;
+    std::int64_t remaining;
+  };
+  std::vector<Frame> stack;
+  CellRef root = zigzag::noCell;
+  for (const auto &record : records) {
+    while (!stack.empty() && stack.back().remaining == 0) stack.pop_back();
+    const auto node = arena.makeCell(record.kind);
+    zigzag::expectWritten(arena.link(node, dims.name, zigzag::DimVector::POS,
+                                     arena.makeCell(record.text)));
+    if (stack.empty()) {
+      if (root != zigzag::noCell)
+        return std::unexpected(
+            "exprCells: record stream has more than one root");
+      root = node;
+    } else {
+      auto &top = stack.back();
+      zigzag::expectWritten(
+          top.lastChild == zigzag::noCell
+              ? arena.link(top.node, dims.grab, zigzag::DimVector::POS, node)
+              : arena.link(top.lastChild, dims.step, zigzag::DimVector::POS,
+                           node));
+      top.lastChild = node;
+      --top.remaining;
+    }
+    if (record.nkids > 0)
+      stack.push_back(Frame{.node      = node,
+                            .lastChild = zigzag::noCell,
+                            .remaining = record.nkids});
+  }
+  while (!stack.empty() && stack.back().remaining == 0) stack.pop_back();
+  if (!stack.empty())
+    return std::unexpected("exprCells: tree record claims missing children");
+  if (root == zigzag::noCell)
+    return std::unexpected("exprCells: empty tree record stream");
+  return root;
+}
+
 std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   std::vector<CellRef> elements;
   if (head == zigzag::noCell || !ctx_->arena.contains(head)) return elements;

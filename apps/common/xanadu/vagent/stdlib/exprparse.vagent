@@ -1,0 +1,273 @@
+module std:compiler:exprparse
+
+import std:goal (tab, upto)
+
+// Expression parser stage: a Pratt climber over the lexer's token lines
+// ("Kind\ttext\n", no Newline records) that returns the R1 AST as a
+// preorder tree — one "kind\ttext\tarity\n" record per node, children
+// following their parent. The host (StagedDriver::exprCells) hangs the
+// records on +d.grab/+d.step cells; building them here would need meta
+// verbs a plain fragment run cannot execute. Precedence and node shapes
+// mirror parser.cpp's Parser::expression/prefix/postfix/primary.
+//
+// Every parse def is pure: it returns "<next pos>\u{1}<tree>" instead of
+// advancing shared state, because agent vars and meta lets are shared
+// across frames. A malformed construct yields an "error" record, which the
+// host refuses, rather than backtracking the whole stage.
+agent ExprParser {
+  def line_at(src: Str, pos: Int, len: Int): Str {
+    if pos >= len then {
+      ""
+    } else {
+      let rest := str_slice(src, pos, len)
+      rest ? (tab(upto("\n")) | "")
+    }
+  }
+
+  def next_pos(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  def kind_of(line: Str): Str {
+    if str_len(line) == 0 then "EOF" else line ? (tab(upto("\t")) | "")
+  }
+
+  // StrSlice backtracks when end < start, so the EOF (empty) line must not
+  // reach it.
+  def text_of_line(line: Str): Str {
+    if str_len(line) == 0 then {
+      ""
+    } else {
+      let kind := line ? (tab(upto("\t")) | "")
+      str_slice(line, str_len(kind) + 1, str_len(line))
+    }
+  }
+
+  def ok(pos: Int, tree: Str): Str {
+    int_to_str(pos) ++ "\u{1}" ++ tree
+  }
+
+  def rpos(r: Str): Int {
+    let head := r ? (tab(upto("\u{1}")) | "0")
+    (str_to_int(head) ?? 0)
+  }
+
+  def rtree(r: Str): Str {
+    let head := r ? (tab(upto("\u{1}")) | "")
+    str_slice(r, str_len(head) + 1, str_len(r))
+  }
+
+  def node(kind: Str, text: Str, nkids: Int): Str {
+    kind ++ "\t" ++ text ++ "\t" ++ int_to_str(nkids) ++ "\n"
+  }
+
+  def bad(pos: Int, what: Str): Str {
+    ok(pos, node("error", what, 0))
+  }
+
+  // Binary operator levels from parser.cpp's binaryOperator; 0 is "not a
+  // binary operator". Assignment (1) is the one right-associative level.
+  def prec(kind: Str, text: Str): Int {
+    match kind with {
+      "Assign" => 1
+      "RevAssign" => 1
+      "Scan" => 2
+      "Alternation" => 3
+      "Ampersand" => 4
+      "Equal" => 8
+      "NotEqual" => 8
+      "Less" => 8
+      "LessEqual" => 8
+      "Greater" => 8
+      "GreaterEqual" => 8
+      "Concat" => 10
+      "Plus" => 10
+      "Minus" => 10
+      "Star" => 11
+      "Slash" => 11
+      "Percent" => 11
+      "Keyword" => match text with {
+        "or" => 6
+        "and" => 7
+        "to" => 9
+        _ => 0
+      }
+      _ => 0
+    }
+  }
+
+  // Consume the token at `pos` when it is `kind` (and `text`, if given);
+  // otherwise report `want` at that position.
+  def expect(src: Str, pos: Int, len: Int, kind: Str, want: Str): Str {
+    let line := line_at(src, pos, len)
+    if kind_of(line) == kind then {
+      ok(next_pos(pos, str_len(line), len), "")
+    } else {
+      bad(pos, want)
+    }
+  }
+
+  def parse_expr(src: Str, pos: Int, len: Int, minp: Int): Str {
+    let left := parse_prefix(src, pos, len)
+    climb(src, len, minp, left)
+  }
+
+  def climb(src: Str, len: Int, minp: Int, left: Str): Str {
+    let pos := rpos(left)
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    let pr := prec(kind, text)
+    if pr == 0 then {
+      left
+    } else if pr < minp then {
+      left
+    } else {
+      let step := if pr == 1 then pr else pr + 1
+      let right := parse_expr(src, next_pos(pos, str_len(line), len), len, step)
+      let tag := if text == ":=" then "assign" else "binary"
+      climb(src, len, minp,
+            ok(rpos(right), node(tag, text, 2) ++ rtree(left) ++ rtree(right)))
+    }
+  }
+
+  // A unary operand binds tighter than every binary operator (13); `not`
+  // keeps comparison-level binding (8).
+  def parse_prefix(src: Str, pos: Int, len: Int): Str {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    let np := next_pos(pos, str_len(line), len)
+    if kind == "Minus" then {
+      unary(src, np, len, text, 13)
+    } else if kind == "Bang" then {
+      unary(src, np, len, text, 13)
+    } else if text == "not" then {
+      unary(src, np, len, text, 8)
+    } else {
+      postfix(src, len, parse_primary(src, pos, len))
+    }
+  }
+
+  def unary(src: Str, pos: Int, len: Int, op: Str, minp: Int): Str {
+    let operand := parse_expr(src, pos, len, minp)
+    ok(rpos(operand), node("unary", op, 1) ++ rtree(operand))
+  }
+
+  // A literal's source text without its quotes — lexer string tokens keep
+  // them; escapes are not decoded.
+  def unquote(text: Str): Str {
+    let n := str_len(text)
+    if n >= 2 then str_slice(text, 1, n - 1) else ""
+  }
+
+  def parse_primary(src: Str, pos: Int, len: Int): Str {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    let np := next_pos(pos, str_len(line), len)
+    if kind == "Integer" then {
+      ok(np, node("lit.int", text, 0))
+    } else if kind == "String" then {
+      ok(np, node("lit.str", unquote(text), 0))
+    } else if kind == "OpenParen" then {
+      parse_paren(src, np, len)
+    } else if text == "true" then {
+      ok(np, node("lit.bool", text, 0))
+    } else if text == "false" then {
+      ok(np, node("lit.bool", text, 0))
+    } else if text == "none" then {
+      ok(np, node("lit.unit", text, 0))
+    } else if text == "if" then {
+      parse_if(src, np, len)
+    } else if kind == "Identifier" then {
+      ok(np, node("ident", text, 0))
+    } else if text == "self" then {
+      ok(np, node("ident", text, 0))
+    } else {
+      bad(pos, "expected an expression")
+    }
+  }
+
+  def parse_paren(src: Str, pos: Int, len: Int): Str {
+    let line := line_at(src, pos, len)
+    if kind_of(line) == "CloseParen" then {
+      ok(next_pos(pos, str_len(line), len), node("lit.unit", "", 0))
+    } else {
+      let inner := parse_expr(src, pos, len, 1)
+      let close := expect(src, rpos(inner), len, "CloseParen", "expected ')'")
+      if str_len(rtree(close)) > 0 then close
+      else ok(rpos(close), rtree(inner))
+    }
+  }
+
+  def parse_if(src: Str, pos: Int, len: Int): Str {
+    let cond := parse_expr(src, pos, len, 1)
+    let tline := line_at(src, rpos(cond), len)
+    if text_of_line(tline) != "then" then {
+      bad(rpos(cond), "expected 'then'")
+    } else {
+      let yes := parse_expr(src, next_pos(rpos(cond), str_len(tline), len),
+                            len, 1)
+      let eline := line_at(src, rpos(yes), len)
+      if text_of_line(eline) == "else" then {
+        let no := parse_expr(src, next_pos(rpos(yes), str_len(eline), len),
+                             len, 1)
+        ok(rpos(no),
+           node("if", "", 3) ++ rtree(cond) ++ rtree(yes) ++ rtree(no))
+      } else {
+        ok(rpos(yes), node("if", "", 2) ++ rtree(cond) ++ rtree(yes))
+      }
+    }
+  }
+
+  // Call arguments up to the closing paren; returns the argument trees and
+  // their count as "<count>\u{2}<trees>" after the position prefix.
+  def parse_args(src: Str, pos: Int, len: Int, count: Int, acc: Str): Str {
+    let line := line_at(src, pos, len)
+    if kind_of(line) == "CloseParen" then {
+      ok(next_pos(pos, str_len(line), len),
+         int_to_str(count) ++ "\u{2}" ++ acc)
+    } else {
+      let arg := parse_expr(src, pos, len, 1)
+      let after := line_at(src, rpos(arg), len)
+      let sep := if kind_of(after) == "Comma" then {
+        next_pos(rpos(arg), str_len(after), len)
+      } else {
+        rpos(arg)
+      }
+      parse_args(src, sep, len, count + 1, acc ++ rtree(arg))
+    }
+  }
+
+  def postfix(src: Str, len: Int, base: Str): Str {
+    let pos := rpos(base)
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    let np := next_pos(pos, str_len(line), len)
+    if kind == "OpenParen" then {
+      let args := parse_args(src, np, len, 0, "")
+      let body := rtree(args)
+      let count := (str_to_int(body ? (tab(upto("\u{2}")) | "0")) ?? 0)
+      let trees := str_slice(body, str_len(int_to_str(count)) + 1,
+                             str_len(body))
+      postfix(src, len,
+              ok(rpos(args),
+                 node("call", "", count + 1) ++ rtree(base) ++ trees))
+    } else if kind == "Dot" then {
+      let fline := line_at(src, np, len)
+      let fname := text_of_line(fline)
+      postfix(src, len,
+              ok(next_pos(np, str_len(fline), len),
+                 node("field", fname, 1) ++ rtree(base)))
+    } else {
+      base
+    }
+  }
+
+  // Stage entry: the whole token stream is one expression.
+  def parse_stage(src: Str): Str {
+    parse_expr(src, 0, str_len(src), 1)
+  }
+}
