@@ -531,6 +531,14 @@ arises when meaning is hidden in paragraph structure or embedded markup.
 - `VagentExecutorTest.StdMetaExprEmitter*` drives `stdlib/expr_emitter.vagent`, which the tests read
   from disk at run time: emitter edits need no rebuild. The whole suite runs in about a minute — if
   it takes far longer, something has gone quadratic in `MetaRuntime`.
+- A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
+  site. A stream stage over a whole module therefore runs through a `StagedDriver` host loop
+  (`lexAll`, `parseAll`, `expandAll`, `resolveAll`, `checkAll`) that cuts the input into line chunks
+  and carries state between them; `parseAll` halves its chunk on a budget fault. The loops invoke
+  inside an arena mark, so their defs must be pure (no agent `var` writes).
+- The lexer and parser stages are line-oriented text transforms that mirror the C++ lexer and
+  parser; `StagedDriverAstProductMatchesCppDeclSkeleton` is the fidelity oracle against
+  `parseProgramToR1`. Extend it when a stage diverges rather than special-casing the `.vagent`.
 
 ## Makefile gotchas
 
