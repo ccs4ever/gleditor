@@ -179,17 +179,17 @@ rejected.
 
 ### Doc/spec vs implementation divergences (spec-debt)
 
-1. `prelude/meta.vagent:109` declares `make_cell(val: Cell): Cell` while the live checker builtin
-    is `make_cell(any): Cell` (`checker.cpp:1306`). The prelude header admits "Nothing links this
-    yet" (lines 8-9) — declared intent vs live table. Pick one; the `any` version is the real escape
-    hatch and should be what the prelude documents.
+1. `prelude/meta.vagent:109` declares `make_cell(val: Cell): Cell` while the live checker builtin is
+   `make_cell(any): Cell` (`checker.cpp:1306`). The prelude header admits "Nothing links this yet"
+   (lines 8-9) — declared intent vs live table. Pick one; the `any` version is the real escape hatch
+   and should be what the prelude documents.
 
 1. User-guide `Err(...)`/`Ok(...)` constructor examples (`docs/vagent-user-guide.md:589-612`)
-    describe unimplemented `Result` syntax. Either implement or strike.
+   describe unimplemented `Result` syntax. Either implement or strike.
 
 1. `stdlib/checker.vagent` mirrors 24 meta-reserved names vs C++'s 29 (`isStdMetaReservedName`,
-    `checker.cpp:158-170`) — `mint_op`, `op_bind_in/out`, `none_cell`, `str_to_double` unflagged
-    staged-side. Drift in the safety mirror.
+   `checker.cpp:158-170`) — `mint_op`, `op_bind_in/out`, `none_cell`, `str_to_double` unflagged
+   staged-side. Drift in the safety mirror.
 
 ## Proposal
 

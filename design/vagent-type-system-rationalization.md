@@ -13,13 +13,14 @@ implementation disagree, the implementation is truth and the divergence is itsel
 The self-hosting compiler work exposed the type system's fault lines:
 
 - `exprparse.vagent` could not return a parse tree because nothing in the language lets a `def` hand
-  back heterogeneous structure ergonomically — `Cell` looked like `Any` but is not one at the
-  checker.
+  back heterogeneous structure ergonomically — `Cell` looked like an `any` type but is not one at
+  the checker.
 - `stdlib/checker.vagent` had to *reimplement* a checker and could only manage a structural pass,
   because the real `Checker`'s rules (recursive `Type` trees, `compatible()`, `validateType`) have
   no in-language representation.
-- Every stage product is a flat string inside a `Cell` because there is no typed way to say "a tree
-  of nodes".
+- Every stage product is a flat string inside a `Cell` because there is no cheap/ergonomic typed way
+  to say "a tree of nodes" (`Cell`/`List<Cell>` express the shape; per-node `zz.*` construction cost
+  and the `asString` decode were the real blockers).
 
 The type system was designed for the *surface* language — agents, beliefs, events — and the
 metaprogramming substrate (`Cell`, `Code<T>`, `cells"…"`, `run`) grew around it as special cases.
@@ -29,30 +30,32 @@ The result works, but the seams show.
 
 ### 2.1 The grammar
 
-`Type ::= Ident ['<' Type {',' Type} '>'] | '[' Type ']' | '(' [Type {',' Type}] ')'`
-| `'MicroVersion'` (`parser.cpp:461-519`, spec §8.9). `Type{name, arguments[]}` is a recursive
-tree (`ast.hpp:16-20`); `typeName()` renders `List<T>` as `[T]`. Nesting is syntactically
-unbounded.
+```text
+Type ::= Ident ['<' Type {',' Type} '>'] | '[' Type ']' | '(' [Type {',' Type}] ')' | 'MicroVersion'
+```
+
+(`parser.cpp:461-519`, spec §8.9). `Type{name, arguments[]}` is a recursive tree (`ast.hpp:16-20`);
+`typeName()` renders `List<T>` as `[T]`. Nesting is syntactically unbounded.
 
 ### 2.2 What the checker knows
 
 - **Scalars**: `Int`, `Float`, `Str`, `Bool`, `()`, `Duration`, `Time`, `Agent`, `Space`,
   `Intention`, `Timer`, `Cell`, `Event`, `Code`, `MicroVersion`, `CellValue`, `ZigzagError`
   (`checker.cpp:853-856`).
-- **Parameterics**: `List`/`Opt`/`Option` (arity 1), `Map`/`Result` (arity 2), `Tuple` (variable),
+- **Parameterized**: `List`/`Opt`/`Option` (arity 1), `Map`/`Result` (arity 2), `Tuple` (variable),
   `Code` (0-1) (`checker.cpp:857-873`).
 - **User types**: only `record` and `event` decls supply type names (`checker.cpp:857-863`).
-  `agent`/`predicate`/`question`/`skill`/`behavior`/ `capacity` do not — they are not types.
-- **Sentinels** (unspellable): `<bottom>`, `<unknown>`, `<any>` (checker spelling) / `any` (compiler
-  `resultType` spelling — a duality), `<none>` (the `none` literal), `<range>` (vestigial; `Range`
-  now infers `List<Int>`).
+  `agent`/`predicate`/`question`/`skill`/`behavior`/`capacity` do not — they are not types.
+- **Sentinels** (unspellable as type names in source): `<bottom>`, `<unknown>`, `<any>` (checker
+  spelling) / `any` (compiler `resultType` spelling — a duality), `<none>` (reachable via the `none`
+  literal), `<range>` (vestigial; `Range` now infers `List<Int>`).
 - **Subtyping**: exactly one relation — `Event` inheritance
   (`subtype()`→`inherits(…,DeclKind::Event)`, `checker.cpp:729-734`).
 - **Variance**: value positions covariant via pairwise `compatible()` recursion (`List<Int>` fits
-  `List<Opt<Int>>`, `Code<Int>` fits `Code<Opt<Int>>`); declaration signatures **invariant**
-  (`signaturesEquivalent` uses `Type::operator==`).
+  `List<Opt<Int>>`, `Code<Int>` fits `Code<Opt<Int>>`; `checker.cpp:754-788`); declaration
+  signatures **invariant** (`signaturesEquivalent` uses `Type::operator==`, `checker.cpp:144-153`).
 - **Literal inference anchors on the first element/arm**: `[optInt, 1]` → `List<Opt<Int>>` passes;
-  `[1, optInt]` fails `expected Int, got Opt<Int>`.
+  `[1, optInt]` fails `expected Int, got Opt<Int>` (`checker.cpp:2882-2892`).
 
 ### 2.3 What lowers
 
@@ -70,15 +73,20 @@ Every special case found in the investigation, grouped by kind:
 #### A. Alias/dual-spelling traps
 
 - `Option<T>` — checker accepts as `Opt` alias (`isOptType`, `checker.cpp:26-28`) and `compatible()`
-  treats them equal, but `scalarType` matches only `"Opt"` → `Option<Int>` refuses at lowering.
-  Unused in tree; a latent footgun.
+  treats them equal, but `scalarType` matches only `"Opt"` → `Option<Int>` refuses at lowering
+  (reproduced live). No occurrences found in the tree; a latent footgun.
 - `any` vs `<any>` — two spellings of the internal wildcard coexist (checker mints `"<any>"`,
   compiler `resultType` produces `Type{"any"}`); `scalarType` accepts both (`compiler.cpp:78`).
 
 #### B. Return-only / signature-only pseudo-types
 
 - `Result<T,E>` — return types only (`signatureResult` flag, `checker.cpp:884-885`); a user
-  `record Result` may shadow the builtin. Checks, never lowers.
+  `record Result` may shadow the builtin (deliberate, tested — `checker.cpp:860-863`,
+  `vagent_checker_test.cpp:1964-1972`). Checks, never lowers, has no consumption syntax — **but it
+  is designed-deferred, not accretion**: spec §10.4 spells it (`vagent-agent-language.md:2158`), the
+  missing-features doc designs `Result<_, ZigzagError>` returns across the whole `std:zigzag`
+  surface (P27, `vagent-metacircular-missing-features.md:239-284`), and `read_file`/`read_stdin` are
+  designed `Result` consumers (`vagent-agent-language.md:2120-2121`).
 - `Code<T>` — parameterized form never lowers (`scalarType` → nullopt); bare `Code` is the parameter
   wildcard.
 
@@ -87,9 +95,14 @@ Every special case found in the investigation, grouped by kind:
 - `<bottom>`/`<unknown>`/`<none>`/`<range>` — internal sentinels; `<range>` is vestigial since
   `Range` now infers `List<Int>` but `scalarType` still maps it (`compiler.cpp:77`).
 - `CellValue` — closed scalar variant `{Str,Int,Float,Bool}`; admits its members where expected but
-  does not itself fit a scalar slot. Checks, never lowers.
-- `ZigzagError` — appears only as `promote`'s `Result` error parameter; not in the user guide, zero
-  doc presence.
+  does not itself fit a scalar slot. Checks, never lowers; absent from the user guide's type table.
+- `ZigzagError` — appears only as `promote`'s `Result` error parameter; absent from the user guide
+  but spelled in spec §10.4 (`vagent-agent-language.md:2158`) and throughout the missing-features
+  P27 `std:zigzag` `Result` proposal — designed-deferred, not undocumented.
+- `deferredMapValueCategory` — `validateType` refuses `Map` value types `Agent`/`Space`/
+  `Intention`/`Timer`/`Event`/`Result` as deferred (`checker.cpp:835-849`, `887-897`; literal
+  inference `2783-2790`). Deliberate residency restriction; Phase-2 D3 must extend it explicitly for
+  `Cell`-valued maps.
 - `Cell` — the de-facto heterogeneous container at runtime, but an opaque nominal scalar at the
   checker: no literal coerces to it (`expected Cell, got [Str]`). Construction requires `make_cell`,
   `cells"…"`, record/term literals, or `std:meta make_cell(any)`.
@@ -97,25 +110,50 @@ Every special case found in the investigation, grouped by kind:
 #### D. Signature/runtime mismatches
 
 - `std:zigzag promote` — checker: `(Cell, Opt<Int>) → Result<MicroVersion, ZigzagError>`
-  (`checker.cpp:1243-1246`); compiler: `#ZZ_PROMOTE → Cell`, arity 1 (`compiler.cpp:359`).
-  Unresolved. The same verb is spelled three ways across docs/code: `std:zigzag:promote` (user
-  guide), `std:zigzag/promote` (`compiler.cpp:359`), `std:zigzag promote` (this catalog) — pick one.
+  (`checker.cpp:1245-1248`); compiler: `#ZZ_PROMOTE → Cell`, arity 1 (`compiler.cpp:359`, also
+  `compiler.cpp:447`, `materialize.cpp:536`); host impl returns version-string-or-none
+  (`vortex_stdlib.cpp:3159-3169`, bound as `{root, maxOps}` at `:6727-6738`). Uncallable end-to-end.
+  **Resolved by §7.4-Q8: signature becomes `(Cell, Opt<Int>) → Opt<MicroVersion>`** — MicroVersion's
+  runtime representation IS the version string the host returns. The same verb is spelled
+  inconsistently across docs/code: `std:zigzag:promote` (user guide, including a stale four-arg form
+  at `docs/vagent-user-guide.md:1884`), `std:zigzag/promote` (`compiler.cpp:359`),
+  `std:zigzag promote` (this catalog) — pick one.
 - `std:zigzag` coverage asymmetry — the compiler lowers 16 `zz.*` verbs (`compiler.cpp:354-371`) but
   the checker declares only 9 (`checker.cpp:1228-1249`). `step`, `insert`, `unlink`, `link`,
   `delete`, `clone_chain`, `duplicate` are lowerable but not checkable — they fall through to
-  `UnknownName`. The inverse direction of the checked⊋lowerable gap: here the *checker* is narrower
-  than the *lowerer*.
+  `UnknownName`. The inverse direction of the checked-but-not-lowerable gap: here the *checker* is
+  narrower than the *lowerer*. Related drift in the same table family: `parent`/`next`/
+  `jump_ancestor` are non-`Opt` in the checker vs `Opt` in the compiler, and `parse` is `Opt` in the
+  checker vs non-`Opt` in the compiler (vagent-expert).
+- `std:map` coverage asymmetry — the largest instance: six compiler module-call entries
+  (`compiler.cpp:343-352`), six `kBare` names (`compiler.cpp:435-441`), and materialize mirrors
+  implement six map verbs, while the checker has **no** `std:map` anywhere — no signature block and
+  no import-whitelist entry, so `import std:map` is refused at check time. The verbs are reachable
+  only via hand-built staged manifests fed directly to `materializeFragment`
+  (`vagent_executor_test.cpp:14945+`), which bypass `check()`; every real source path runs
+  `compileArtifacts` → `check()` (`frontend.cpp:41` via `staged_driver.cpp:21-38`). Status undecided
+  — dead table vs missing checker surface vs staged-pipeline-internal; Phase-1 rules it
+  staged-internal unless a `.vagent` consumer emerges.
+- Method-surface drift — the checker admits `m.contains`/`m.has` (`checker.cpp:1650`),
+  `opt.unwrap()`/`o.unwrap()` (`checker.cpp:1670-1676`, ~1716-1720), and SafeNav forms
+  `m?.get`/`opt?.unwrap` (`checker.cpp:1686-1720`), but the compiler's `mapMethod` table has only
+  `has` (`compiler.cpp:481-490`) and its call arm requires a `Field` callee
+  (`compiler.cpp:1781-1790`) — check-pass/lower-refuse that feeds `emitDeclHead`'s silent stub.
 - `spawn`/`adopt` — yield bare `Agent`/`Intention`; the `Opt` comment at `checker.cpp:303-307` is
   stale.
 
 #### E. Inference/typing quirks
 
-- Comparisons yield the **right operand's type**, not `Bool` (except MicroVersion comparisons →
-  `Bool`, `checker.cpp:2498-2512`) — this is the goal-directed semantics leaking into the type
-  system. Contested: the VM emits `Bool` unconditionally (`vortex_vm.cpp:714-789`), so the declared
-  type is never validated against the produced value; vortex-codebase argues this is a bug, not a
-  leak. Ruled on in §7.4 (comparison-typing question).
-- `&` → right type (`checker.cpp:2496`), `|` → left-anchored result (`checker.cpp:2484-2491`).
+- Comparisons — **resolved in R2, deliberate**: scalar comparisons produce the right operand on
+  match and `#Fail` on mismatch (`compiler.cpp:3274-3279` gates `copy(output, rightValue)` on the
+  internal `matches` Bool temp — the VM's `Bool` output never reaches the surface value), matching
+  the checker's `return right` (`checker.cpp:2497-2512`) and spec (user guide:492-499,
+  `vagent-agent-language.md:865`). MicroVersion comparisons genuinely produce `Bool`
+  (`compiler.cpp:3263-3273` — `#HYPER_CMP` sign compare, no fail gate), matching the checker's
+  `named("Bool")` arm. Two real defects live next door (Phase-1 items): MV comparisons are ungated
+  in condition positions, and the in-language emitters produce `Bool` where the C++ compiler
+  produces the operand.
+- `&` → right type (`checker.cpp:2496`), `|` → left-anchored result (`checker.cpp:2471-2493`).
 - `++` concatenates `Str` **and** `List` (→ left type, `checker.cpp:2518-2523`).
 - `for` does not peel `Opt` — `List<T>`→`T` directly (`checker.cpp:2986-3000`); `deliveryTarget`
   peels **all** `Opt` layers and accepts `T`, `[T]`, `List<Opt<T>>` shapes (`checker.cpp:796-813`).
@@ -176,9 +214,10 @@ representation. The self-hosted compiler needs to *name* types as data (parse `O
 (`[1, optInt]`); expected-type propagation exists (the same `context.result` channel) but is uneven
 (works for `return []`/`f([])`, not list literals).
 
-**T5. The goal-directed leak.** Comparisons returning the right operand's type is honest about VM
-semantics but surprising; `for`/`deliveryTarget` disagree about `Opt` peeling. A coherent rule
-("`Opt` is peeled exactly at consumption boundaries X, Y, Z") would help.
+**T5. The goal-directed leak.** (Goal-directed = the VM's `#Fail`/backtracking truth semantics, spec
+§8.2.) Comparisons returning the right operand's type is honest about those semantics — resolved
+deliberate in R2 — but surprising; `for`/`deliveryTarget` disagree about `Opt` peeling. A coherent
+rule ("`Opt` is peeled exactly at consumption boundaries X, Y, Z") would help.
 
 **T6. Sum types.** `Opt` and `Result` are hand-rolled sums with dedicated syntax (`?`/`!`/`??`/`?.`,
 `match` exhaustiveness). A general `enum`/union decl kind would subsume them — or the special cases
@@ -187,13 +226,15 @@ could be documented as the *intended* permanent surface (Rust's `Option`/`Result
 ## 4. Rationalization directions (for expert review)
 
 *Tension → direction map:* T1 (heterogeneity) → D3/D4; T2 (checked vs lowerable) → D2; T3 (nominal
-vs structural) → D3 (type-as-cell-data encoding) and Stage 6; T4 (inference anchoring) → D2; T5
+vs structural) → D3 (type-as-cell-data encoding) and Stage 6 of the metacircular-compiler roadmap
+(`design/vagent-metacircular-compiler-implementation.md`); T4 (inference anchoring) → D2; T5
 (`Opt`-peeling rule) → D2; T6 (sum types) → D4/D5.
 
 **D1. Status quo + documentation.** Ratify the current design: nominal types, `Cell` as the blessed
 heterogeneity boundary, `Opt`/`Result` as the only sums, sentinels as an internal implementation
-detail. Fix only the bugs (promote, Option, reserved names, shadow list). Lowest risk; leaves the
-checked/lowerable gap and the in-language type-representation problem.
+detail. Fix only the items adjudicated as bugs (candidates: promote, `Option`, reserved names,
+shadow list). Lowest risk; leaves the checked/lowerable gap and the in-language type-representation
+problem.
 
 **D2. Minimal coherence pass.** D1 plus: unify `any`/`<any>` spelling; resolve `Option` (implement
 in `scalarType` or remove); fix `promote` signature; close or document the `scalarType` subset
@@ -226,30 +267,36 @@ turn boundaries, Spool-Mesh isolation, the `StagedDriver` migration seam).
 
 - `design/projects/vagent-type-system-review/brief-common.md` — shared brief
 - `design/projects/vagent-type-system-review/findings.md` — the verified investigation (§2's source)
-- `design/projects/vagent-type-system-review/r1-*.md` — expert reviews: `vagent-codebase`,
+- `design/projects/vagent-type-system-review/r1-*.md` — round-1 expert reviews: `vagent-codebase`,
   `vortex-codebase`, `vagent-expert`, `technical-writer`, `julia-expert`, `haskell-expert`,
   `rust-expert`, `sarl-expert`
+- `design/projects/vagent-type-system-review/r1-disposition.md` — round-1 rulings
+- `design/projects/vagent-type-system-review/r2-*.md` — round-2 severity critiques (same eight
+  critics, vortex-design-critique format)
+- `design/projects/vagent-type-system-review/r2-disposition.md` — round-2 rulings; §7.4 records the
+  resulting decisions
 
-## 7. Disposition (round 1)
+## 7. Disposition (rounds 1–2)
 
 ### 7.1 Convergence
 
-| Reviewer         | Verdict                                                                           |
-| ---------------- | --------------------------------------------------------------------------------- |
-| vagent-codebase  | D2+D3 hybrid; defer D4; reject D5; checked⊋lowerable = deliberate boundary + debt |
-| vortex-codebase  | D2+D3 hybrid; reject D4/D5                                                        |
-| vagent-expert    | D2 + D3's documentation half; reject D4/D5; cell-encoded `Type` for Stage 6       |
-| technical-writer | publishable as draft; 16 errors fixed in §2.4 renumbering + citations             |
-| julia-expert     | D2 + union/`Any` half of D4 ("D2.5"); reject enum decl-kind, D5                   |
-| haskell-expert   | D2 now + D3 end-state + scoped-D4 later; reject D5; proposes `cast_cell<T>`       |
-| rust-expert      | D2+D3 now, D4-lite (non-parametric enums) scoped; reject D1/D5                    |
-| sarl-expert      | D2 fully + D3 scoped to formalization; reject D4-as-drafted, D5                   |
+| Reviewer         | Verdict                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| vagent-codebase  | D2+D3 hybrid; defer D4; reject D5; checked-superset-of-lowerable = deliberate boundary + debt |
+| vortex-codebase  | D2+D3 hybrid; reject D4/D5                                                                    |
+| vagent-expert    | D2 + D3's documentation half; reject D4/D5; cell-encoded `Type` for Stage 6                   |
+| technical-writer | publishable as draft; 16 errors fixed in §2.4 renumbering + citations                         |
+| julia-expert     | D2 + union/`Any` half of D4 ("D2.5"); reject enum decl-kind, D5                               |
+| haskell-expert   | D2 now + D3 end-state + scoped-D4 later; reject D5; proposes `cast_cell<T>`                   |
+| rust-expert      | D2+D3 now, D4-lite (non-parametric enums) scoped; reject D1/D5                                |
+| sarl-expert      | D2 fully + D3 scoped to formalization; reject D4-as-drafted, D5                               |
 
 **Unanimous**: D5 rejected; D2 endorsed by all eight. **Near-unanimous**: D3 (Cell-formalized) —
 every reviewer endorses it in some scope; Haskell and Rust want it now, others scoped.
 **Contested**: D4 — Haskell allows a scoped version later, Rust a lite version, Julia only the
-union/`Any` half, vagent-expert/vortex/SARL reject or tightly scope it; vagent-codebase defers it
-pending the enum-ready pattern machinery's multi-layer cost.
+union/`Any` half, vagent-expert/vortex/the SARL expert (the agent-language family VAgent descends
+from, spec §8.10) reject or tightly scope it; vagent-codebase defers it pending the enum-ready
+pattern machinery's multi-layer cost.
 
 ### 7.2 Adopted direction: D2 now → D3 → D4-lite only if earned
 
@@ -261,71 +308,116 @@ Bugs to fix (all verified, none debatable):
    (`decls.cpp:250-265`) silently stubs member-def bodies whose types can't lower into
    `image.stubbed` (`decls.hpp:86`), which `vagent run` never reports (`main.cpp:138-147`) — a
    checked program can run with defs silently no-op'd (pinned by
-   `vagent_executor_test.cpp:786-809`). Either surface the stub in `run` output or refuse at check
-   time.
-1. **`promote` three-way mismatch** — checker `(Cell, Opt<Int>) → Result<MicroVersion, ZigzagError>`
-   (`checker.cpp:1245-48`, matches spec), compiler `#ZZ_PROMOTE → Cell` arity 1 (`compiler.cpp:359`,
-   also `compiler.cpp:447`, `materialize.cpp:536`), host impl `Str`-or-none
-   (`vortex_stdlib.cpp:3152-3169`, 2 inputs at :6727-38). **Uncallable end-to-end** — and NOT
-   fixable by table-edit alone: the checker's `Opt<Int>` budget param doesn't match `#ZZ_PROMOTE`'s
-   int64 contract. Align signature, lowering, and host op together.
+   `vagent_executor_test.cpp:786-809`). Feeder evidence (R2): the method-surface drift in §2.4D —
+   `m.contains`/`opt.unwrap()`/SafeNav forms pass check, refuse at lowering, land in the stub.
+   Either surface the stub in `run` output or refuse at check time.
+1. **`promote` three-way mismatch** — resolved signature per §7.4-Q8:
+   `promote(Cell, Opt<Int>) → Opt<MicroVersion>` (was checker
+   `(Cell, Opt<Int>) → Result<MicroVersion, ZigzagError>` at `checker.cpp:1245-48`, compiler
+   `#ZZ_PROMOTE → Cell` arity 1 at `compiler.cpp:359`/`:447`/`materialize.cpp:536`, host impl
+   `Str`-or-none at `vortex_stdlib.cpp:3159-3169`). Align all three tables plus the `Opt<Int>`→int64
+   budget marshal at the `#ZZ_PROMOTE` boundary (`none` must encode the host's unbounded sentinel
+   explicitly — a raw `noneCell` ref would read as `maxOps ≈ 2.1e9`), and sync spec §10.4 + user
+   guide (including the stale four-arg form at `docs/vagent-user-guide.md:1884` and the `Ok(?ver)`
+   examples at `vagent-agent-language.md:3510,3523` → `Some`/`none`).
 1. **Builtin signature drift** (vagent-codebase): builtin signatures are hand-duplicated across ≥5
    sites (checker `function()`, compiler `isBuiltinCall`/`kBare`/module tables, `materialize.cpp`
    `k*Calls`) and have already drifted — `byte_at`→`Int` vs checker's `Opt<Int>`
-   (`compiler.cpp:1508-1516`), `pos` arity, `promote`/`Option` above, and the `std:zigzag`
-   *coverage* asymmetry (§2.4D: 16 lowerable vs 9 checkable verbs). Single-source the signature
-   table or add a consistency test that diffs the two tables.
-1. **Opaque-type tenants** (sarl-expert): the checked⊋lowerable gap is deliberate, but its tenants
-   are accretion — `ZigzagError` is user-spellable with zero doc presence (`checker.cpp:853-856`),
-   `CellValue` is a v4.0 construct absent from the user guide's type table, `Result` is a
-   pseudo-type. Until `promote`'s signature is resolved, `ZigzagError` should be unspellable;
-   `CellValue` should be documented in the user guide or folded into a real enum story (Phase 3).
+   (`compiler.cpp:1508-1516`), `pos` arity, `promote`/`Option` above, the `std:zigzag` *coverage*
+   asymmetry (16 lowerable vs 9 checkable, §2.4D), the `std:map` zero-checker gap, the
+   method-surface drift, and bidirectional hypertime `Opt` drift. Single-source the signature table
+   or add a consistency test that diffs **all** the tables — module-call, `kBare`, `mapMethod`, and
+   the materialize mirrors — or the largest drift farms stay unmeasured.
+1. **`std:map` status ruling** (vagent-codebase, R2): the six map verbs have lowering tables but no
+   checker surface and no reachable import — document them as staged-pipeline-internal (checker
+   whitelist stays closed) unless a `.vagent` consumer emerges, the same standard Phase 3 applies to
+   D4-lite.
+1. **Opaque-type tenants** (revised in R2 — designed-deferred, not accretion): the
+   checked-but-not-lowerable gap is deliberate, and its tenants are *spec'd-but-unimplemented* —
+   `ZigzagError`/`Result` are spelled in spec §10.4 and designed across the P27 `std:zigzag`
+   surface; `CellValue` is a v4.0 construct absent from the user guide's type table. Actions:
+   `CellValue` gets documented in the user guide or folded into a real enum story (Phase 3);
+   `ZigzagError`/`Result` stay spellable per spec — their coherence arrives via the `promote`
+   resolution (Q8) and the P26/P27 `Result` consumers, which is what earns D4-lite's `Result`
+   consumption work.
 1. **`Option` alias trap** — either implement in `scalarType` or remove from `isOptType`.
    `Option<Int>` passes `check`, fails `run` (reproduced live by rust-expert).
-1. **`any`/`<any>` duality** — worse than cosmetic: `Type::operator==` is name-string equality
-   (`ast.hpp:19`), so the two spellings are nominally distinct types that `compatible()` treats
-   asymmetrically (only `"<any>"` wildcards, `checker.cpp:756`). Pick one spelling; recommend
-   `<any>` internally, and decide whether `Any` becomes spellable (see §7.4).
-1. **`builtinTypes` shadow hole** — extend the 15-name guard (`checker.cpp:3793-3799`) to all
-   scalar/builtin names; `record Cell {}` currently passes check and collides with the scalar type
-   name.
+1. **`any`/`<any>` duality** — `Type::operator==` is deep structural equality over
+   `{name, arguments[]}` (`ast.hpp:19`), so the two spellings are nominally distinct types that
+   `compatible()` treats asymmetrically (only `"<any>"` wildcards, `checker.cpp:756`). Pick one
+   spelling; `<any>` internally per §7.4-Q1.
+1. **`builtinTypes`/event-name shadow holes** — extend the 15-name type guard
+   (`checker.cpp:3793-3799`) to all scalar/builtin names **with a carve-out for the deliberate,
+   tested `record Result` shadow** (`checker.cpp:860-863`, pinned
+   `vagent_checker_test.cpp:1964-1972`) and explicit `Option`/`Tuple` decisions (interacts with the
+   `Option` item); cover the sibling event-name guard which has the same hole — `event()`'s builtin
+   list carries `EffectDone` (`checker.cpp:720-723`) but the declaration guard omits it
+   (~`3803-3811`), so `event EffectDone` collides exactly like `record Cell`.
 1. **`checker.vagent` drift** — `is_meta_reserved` 24 vs 29 names; `is_subtype`'s
    `Cell`-admits-anything is inverted vs C++; dead `infer_*` code operates on bare names. Either
    port faithfully (needs the type-as-data encoding, §7.2) or delete the dead defs and document that
    the stage is structural-only.
-1. **`<range>` vestige** — `Range` infers `List<Int>`; remove the `scalarType` mapping and sentinel,
-   or document why it stays.
+1. **`<range>` vestige** — `Range` infers `List<Int>`; remove the `scalarType` mapping
+   (`compiler.cpp:77`) **and** every dead arm: `resultType(Scalar::Range)` (`compiler.cpp:108-109`),
+   `for`-in's `iterable.name == "<range>"` arm (`checker.cpp:~2991`), and the remaining sites
+   (`compiler.cpp:613, 2719`) — or document why it stays.
 1. **`spawn`/`adopt` stale comment** (`checker.cpp:303-307`) — they yield bare `Agent`/`Intention`.
 1. **`Result` has no consumption syntax** — CtorPattern knows only `Some` + record/event names
    (`checker.cpp:2241-2280`); spec examples use `Ok(?v)`/`Err` patterns
-   (`vagent-agent-language.md:3510,3523`) that don't exist; `promote`'s `Result` is uninspectable
-   in-language. Either add `Ok`/`Err` ctor-pattern support for `Result` or restrict `Result` to
-   host-internal signatures.
+   (`vagent-agent-language.md:3510,3523`) that don't exist. Per §7.4-Q3: restrict `Result` to
+   host-internal signatures; after Q8's `Opt` promote it has zero producers. `Ok`/`Err`
+   ctor-patterns return only when P26/P27 land a real `Result` producer — adding patterns for a type
+   nothing can produce recreates the construct/destructure asymmetry in miniature.
 1. **Constructor expressions missing** — `Some(3)`/`Pt(1,2)` → `UnknownName` while the corresponding
    *patterns* work. VAgent destructures sums it cannot construct — even for built-in `Opt`. Minimum
-   fix: `Some(v)` and `none` expressions (needed anyway); record/event ctor expressions are the
-   D4-lite question.
+   fix: `Some(v)` and `none` expressions (needed anyway); record/event ctor expressions are D4a
+   (ungated — see Phase 3).
+1. **MicroVersion comparisons ungated in condition positions** (rust-expert, verified live):
+   `boolGate` (`compiler.cpp:654-658`) excludes all comparisons assuming they self-gate, but the
+   `#HYPER_CMP`→`Lt`→`output` path (`compiler.cpp:3263-3273`) produces a `Bool` with no fail gate —
+   `if @b1 < @a1` (false) took the then-branch and `while @b1 < @a1` spun 5396 iterations. Match
+   guards bypass `Binary` emit entirely and use scalar `Lt` on `"@…"` strings
+   (`compiler.cpp:3541-3550`) — lexical-vs-ordinal wrong answers. Fix: route MV comparisons through
+   the same gate shape scalar comparisons use (or extend `boolGate` to cover them), and give match
+   guards the `#HYPER_CMP` path.
+1. **Emitter `Bool` divergence** (vagent-expert, self-host drift-gate violation): the in-language
+   emitters produce `Bool` for comparisons (`inlang_emitter.cpp:181-202`, pinned
+   `vagent_emitter_test.cpp:100-105`; `expr_emitter.vagent:245-256`;
+   `materialize.cpp:215-220, 288-297`) where the C++ compiler produces the right operand — fix in
+   the emitters, not the checker.
+1. **`let`-promotion verification** (vagent-codebase, new Q9): `compatible()` admits `T → Opt<T>`
+   and the user guide documents it (`docs/vagent-user-guide.md:328-331`), but the compiler `Let` arm
+   `requireSame`-refuses `Int` vs `Opt` (`compiler.cpp:1226-1231`) — a check-pass/ compile-refuse in
+   the `byte_at` class. Verify `Opt<T>`'s runtime representation admits bare-`T` promotion at
+   `let`/`return`/argument positions; if yes relax `requireSame`, if no remove the `compatible()`
+   lift and the guide's claim.
 
 Deliberate — document, don't change:
 
-- Comparisons yield right operand's type; `&`→right, `|`→left-anchored, `++` on Str+List — spec'd
-  goal-directed typing (§8.2, user guide:492-499). Doc fix: one §8.7 line, not semantics.
-- `for` doesn't peel `Opt` vs `deliveryTarget` peeling all — coherent domain difference
-  (element-type vs recipient-shape); document the rule.
+- Scalar comparisons yield the right operand's type (or `#Fail`); MicroVersion comparisons yield
+  `Bool`; `&`→right, `|`→left-anchored, `++` on Str+List — spec'd goal-directed typing (§8.2, user
+  guide:492-499; evidence corrected in R2 — the produced value is the operand by construction,
+  `compiler.cpp:3274-3279`). Doc fix: one §8.7 line, not semantics. The adjacent MV-gating and
+  emitter-Bool defects are Phase-1 items above, not type-system changes.
+- `for` doesn't peel `Opt` vs `deliveryTarget` peeling all — two deliberate rules (element-type
+  strictness vs recipient-shape), documented per §7.4-Q6.
 - `m[k]` read `Opt<V>` / write `V` — exactly `Map.lookup`/`insert`.
-- Signature invariance + value covariance — nominal-faithful (SARL/Java).
+- Signature invariance + value covariance — nominal-faithful (the agent-language family VAgent
+  descends from, spec §8.10, and Java).
 - First-element literal anchoring — improve via expected-type propagation (below), but
   `[optInt,1]`-style anchoring is not a bug per se.
 
 Coherence fixes (the "rationalize" half of D2):
 
 - **`lowerable()` predicate** — expose the `scalarType` subset as a queryable predicate
-  (checker-side `lowerable(Type) -> Bool` mirroring `scalarType`); spec already has the "phantom"
-  marking discipline — align them so check-but-can't-run is *marked*, not discovered at lowering.
-  vagent-codebase's refinement: the gap is **two things** — a deliberate boundary (scalar fragments
-  can't carry agent-runtime handles; those live in the spine/`+d.step` regime) plus accumulated debt
-  inside it. The predicate should encode the deliberate part; the debt is what Phase-1 bug fixes
-  remove.
+  (checker-side `lowerable(Type) -> Bool` single-sourced *with* `scalarType` per §7.4-Q4 — two
+  hand-maintained definitions are how the drift happened); spec already has the "phantom" marking
+  discipline — align them so check-but-can't-run is *marked*, not discovered at lowering. Mark/warn,
+  not refuse: check-but-can't-run is legal — it is the deliberate boundary between scalar fragments
+  and the spine/host-step regime. **Caveat (vagent-codebase):** `scalarType` is head-only for
+  parameterized types, so `Opt<CellValue>` or `List<Agent>` report lowerable while nested arguments
+  degrade at preflight — `lowerable()` predicts fragment-head lowering, not full type fidelity, and
+  must say so or it lies.
 - **Expected-type propagation for literals** — `[1, optInt]` should infer `List<Opt<Int>>` via
   pairwise join (julia/rust experts independently proposed); `List<<any>>` already does this for
   `[]`. Bounded change in `checker.cpp` list-literal inference.
@@ -333,11 +425,15 @@ Coherence fixes (the "rationalize" half of D2):
   lowering specialization.
 - **`Code<T>` invariance comment** (`checker.cpp:776-780`) is stale — `compatible()` recurses
   covariantly; fix comment.
-- **Type-as-data encoding** — for Stage 6 (in-language checker), encode `Type` trees as cells:
-  either bless `typeName()` strings round-tripped through `parseTypeString` (`r1_ast.cpp:24-57`), or
-  a canonical cell schema (`name` + `args` children). Decide before checker.vagent grows real
-  inference — vagent-expert's G21-drift warning applies: every type-surface feature must be
-  mirrorable in-language.
+- **Type-as-data encoding** — for Stage 6 of the metacircular-compiler roadmap (the
+  checker-in-language work, `design/vagent-metacircular-compiler-implementation.md`), encode `Type`
+  trees as cells. **Ruled in §7.4-Q5: canonical cell schema** (a `name` atom plus ordered argument
+  children on the R1 `+d.name`/`+d.grab`/`+d.step` conventions) — `typeName()` strings round-tripped
+  through `parseTypeString` (`r1_ast.cpp:24-57`) lose exactly what an in-language checker needs:
+  `<…>` sentinels misparsing (`"<any>"` → `Type{"",{any}}`), `(T1,T2)` tuple syntax unparseable,
+  `<unknown>`/`<bottom>` unspellable while inference mints them pervasively. Strings remain
+  acceptable only as an interim debug encoding. The self-host drift gate applies: every type-surface
+  feature must be mirrorable in-language.
 
 ### Phase 2 — D3 Cell-formalized (the end-state)
 
@@ -354,25 +450,31 @@ Unanimous-ish endorsement. Formalize `Cell` as the blessed heterogeneity boundar
 - **Lifetime rules documented**: `invokeScoped` mark+release dangles returned cells — `invoke` is
   required for cell-returning staged defs; `promote()` is the only ephemeral→persistent road; refs
   never cross Spool-Mesh. Session-locality already documented; tighten it.
-- **`cast_cell<T>(c): Opt<T>`** (haskell-expert proposal): the checked narrowing path —
-  `fromDynamic` analog — gives `Cell` a typed read discipline without coercion. Evaluate in Phase 2
-  design.
-- **Spellable `Any`?** (julia-expert): `<any>` is a bidirectional gradual wildcard, not a proper top
-  type. If `Any` becomes spellable it must be the *same* sentinel — one name, documented boundaries
-  (run args, `value_of`, map values). SARL-expert cautions: no spellable `any`/`Object`/union beyond
-  what's sanctioned — decide deliberately, not by accretion.
+- **`cast_cell<T>(c): Opt<T>`** (haskell-expert proposal, shaped by §7.4-Q2): the checked narrowing
+  path — `fromDynamic` analog — gives `Cell` a typed read discipline without coercion. Deferred to
+  Phase-2 design evaluation; if adopted it must return `Opt<T>` (never `#Fail` — a failed narrowing
+  is ordinary data, per the `int_of`/`follow` precedent), cover only the closed `CellValue` member
+  set plus `Cell` refs, and enter signatures through the single-sourced table Phase 1 creates.
+- **Spellable `Any`?** — ruled in §7.4-Q1: keep `<any>` internal and unspellable. `<any>` is a
+  bidirectional gradual wildcard, not a proper top type; spelling it would reintroduce the
+  sentinels-banished discipline as a first-class escape hatch, and no consumer exists
+  (`value_of(Cell)→<any>` and `run`'s arg list already cover the sanctioned uses).
 
-### Phase 3 — D4-lite, only if earned
+### Phase 3 — D4-lite, gated per option
 
 The strongest argument (rust/haskell experts): VAgent **destructures sums it cannot construct** —
 `Some(?v)`/`Pt(?a,?b)` patterns work, `Some(3)`/`Pt(1,2)` expressions don't; spec promises
-`Ok`/`Err` that don't exist. Two scoped options, pick after Phase 1-2:
+`Ok`/`Err` that don't exist. Two scoped options (R2 refined the gating):
 
 - **D4a — constructor expressions only**: `Some(v)`, record/event ctor expressions `Point{x:1,y:2}`
-  — closes the construct/destructure asymmetry without new type machinery. Small, clearly needed.
+  — closes the construct/destructure asymmetry without new type machinery. **Ungated**
+  (haskell/rust): it fixes an existing inconsistency, not a new feature — schedule with Phase 1's
+  constructor-expression item.
 - **D4b — non-parametric closed enums** (rust-lite): `enum` decl kind, cell-graph-lowered,
-  `match`-exhaustive, no `?`-unwrap sugar (that stays `Opt`-only→`#Fail`). Only if a real consumer
-  emerges (`Result` value position is the candidate). Parametric ADTs (D5) remain rejected —
+  `match`-exhaustive, payloads-or-constants decided at design time (the exact axis SARL harmony —
+  faithfulness to the agent-language family's nominal model — turns on), no `?`-unwrap sugar (that
+  stays `Opt`-only→`#Fail`). Only if a real consumer emerges — P26/P27's `Result`-returning
+  `std:io`/`std:zigzag` verbs are the named candidates. Parametric ADTs (D5) remain rejected —
   unanimous.
 
 ### 7.3 Invariants (all reviewers concur)
@@ -381,28 +483,53 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
 - Goal-directed `#Fail`/`ContractViolation` unwrap semantics unchanged; `?` stays `Opt`-only.
 - Metamodel decls (`agent`/`capacity`/`skill`/etc.) never become types.
 - Signature invariance stays; value-position covariance stays as-is.
-- Every type-surface addition must be mirrorable by the self-hosted pipeline (G21 drift bound).
-- Phantom/deferred discipline (§1 status table) stays the marking mechanism for
+- Every type-surface addition must be mirrorable by the self-hosted pipeline (the self-host drift
+  gate: no surface feature the in-language compiler cannot implement).
+- Phantom/deferred discipline (the spec §1 status table) stays the marking mechanism for
   check-but-unimplemented.
 - Spool-Mesh isolation: cell refs never cross arenas; `Cell` values are session-local.
 
-### 7.4 Open questions for round 2 / implementation
+### 7.4 Round-2 rulings (all eight questions decided; dispositions in `r2-disposition.md`)
 
-1. Spellable `Any`: yes-as-sentinel-alias, or keep `<any>` internal? (julia vs sarl split)
-1. `cast_cell<T>`: worth the surface, or is `Opt`-returning `follow`-style verbs enough?
-1. `Result`: promote to full sum (D4b) or restrict to host signatures + add `Ok`/`Err` ctor-patterns
-   only?
-1. Does `lowerable()` belong in the checker API or as a spec-marked attribute on signatures?
-1. Type-as-data: `typeName` strings vs canonical cell schema — decide before Stage 6
-   checker-in-language work begins.
-1. `for`/`deliveryTarget` `Opt`-peeling: one documented rule or two deliberate ones?
-1. Comparison operand typing (contested): §2.4E records comparisons yielding the right operand's
-   type as deliberate goal-directed semantics — but the VM emits `Bool` unconditionally
-   (`vortex_vm.cpp:714-789`), so the declared type is never validated against the produced value.
-   vortex-codebase leans bug ("gate/condition-only by rule, or `return right` is a leak"); R2 must
-   rule: keep-and-document, refuse comparisons in value position, or change inference to `Bool`.
-1. `promote` coherent signature (contested): three candidates on the table — spec's
-   `(Cell, Opt<Int>) → Result<MicroVersion, ZigzagError>` (requires D4-lite `Result` consumption to
-   be useful), vortex-codebase's `promote(Cell, Opt<Int>) → Opt<Str>` (host impl already returns
-   string-or-none), vagent-codebase's `(Cell, Int): MicroVersion` with failure via `#Fail`. R2 must
-   pick the direction Phase 1 implements.
+1. **Spellable `Any` — keep `<any>` internal and unspellable.** It is a bidirectional gradual
+   wildcard, not a proper top type; spelling it reintroduces the sentinels-banished discipline as a
+   first-class escape hatch, and no consumer exists. Both spellings are already unspellable in
+   source; Phase-1 unifies the internal spelling first. Revisit only if D4-lite or the type-as-data
+   encoding creates a consumer.
+1. **`cast_cell<T>` — defer to Phase-2 design evaluation.** If adopted: `cast_cell<T>(c): Opt<T>`,
+   Cell→typed direction only, closed `CellValue` codomain (a five-name union, not real
+   parametricity), `Opt` never `#Fail`, signatures through the single-sourced table.
+1. **`Result` — restrict to host-internal signatures.** With Q8's `Opt` promote it has zero
+   producers; it becomes unspellable until P26/P27 land real `Result` consumers. `Ok`/`Err`
+   ctor-patterns return only then — patterns for an unproducible type recreate the
+   construct/destructure asymmetry. Full sum promotion is D4b, gated.
+1. **`lowerable()` — checker-side predicate single-sourced WITH `scalarType`.** Mark/warn, not
+   refuse. Caveat recorded: it predicts fragment-head lowering, not full type fidelity
+   (`Opt<CellValue>` reports lowerable while arguments degrade at preflight).
+1. **Type-as-data — canonical cell schema** (name atom + ordered argument children on R1
+   conventions). `typeName()` strings lose `<…>` sentinels and cannot parse `(T1,T2)` —
+   disqualifying for an in-language checker; strings remain an interim debug encoding only.
+1. **`Opt`-peeling — two deliberate rules, documented.** `for` refuses `Opt` iterables (no
+   none-semantics for iteration); `deliveryTarget` peels all `Opt` layers (absent recipient =
+   deliver nowhere). One rule cannot state both without inventing semantics.
+1. **Comparison operand typing — keep-and-document.** R2 corrected the evidence: scalar comparisons
+   produce the right operand by construction (`compiler.cpp:3274-3279`), MicroVersion comparisons
+   produce `Bool` — both spec'd. "Infer `Bool`" mistypes the produced value; "refuse in value
+   position" breaks goal-directed `if`/`while`/`&`/`|` and the `condition()` Bool-gate idiom
+   (`checker.cpp:1899-1904`). The real defects (MV-comparison gating, emitter `Bool` divergence,
+   match-guard path) are Phase-1 items.
+1. **`promote` signature — `(Cell, Opt<Int>) → Opt<MicroVersion>`.** The host returns
+   version-string-or-none and a MicroVersion's runtime representation IS that string — payload-
+   exact, keeps `std:hypertime` verbs applicable, and `Opt` provides both failure disciplines
+   (`?`→`#Fail`, `??`/`!= none`→value). Refused: spec's `Result` (host produces no `ZigzagError`
+   value — `zzPromote` discards the promote error — and `Result` has no consumption syntax);
+   vortex's `Opt<Str>` (loses MicroVersion typing for zero gain); vagent-codebase's R1
+   `(Cell,Int)`+`#Fail` (converts routine absence into goal backtracking); the missing-features
+   doc's `Result<Str,ZigzagError>` variant. Budget stays `Opt<Int>` per spec §10.4 with explicit
+   none→unbounded marshal at the boundary; vagent-codebase's `(Cell,Int)` alternative (≤0 =
+   unbounded, matching `toInt64(args[1])>0`) is recorded if spec churn is preferred. Spec §10.4,
+   user guide (incl. the stale four-arg form), and the `Ok(?ver)` examples amend in the same change.
+1. **`let`-promotion — verify before assuming.** `compatible()` admits `T → Opt<T>` and the guide
+   documents it, but the compiler `Let` arm `requireSame`-refuses (`compiler.cpp:1226-1231`).
+   Phase-1 item: verify `Opt<T>`'s runtime representation admits bare-`T` promotion; relax
+   `requireSame` or remove the lift and the guide claim.
