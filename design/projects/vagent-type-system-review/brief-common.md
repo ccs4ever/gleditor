@@ -1,50 +1,109 @@
-# Shared brief — VAgent type-system rationalization review (round 1)
+# Review Brief — `design/vagent-type-system-rationalization.md`
 
-You are reviewing a draft design document:
+- **Repo root:** `/data/git/gleditor-restore/.worktrees/metacircular-compiler`
+- **Target document under review:** `design/vagent-type-system-rationalization.md`
+- **Review directory:** `design/projects/vagent-type-system-review/`
+- **Round 1 records:** `findings.md` (verified investigation), `r1-*.md` (eight expert reviews),
+  `r1-disposition.md` (orchestrator rulings → doc §7).
 
-**`design/vagent-type-system-rationalization.md`** (in worktree
-`/data/git/gleditor-restore/.worktrees/metacircular-compiler`)
+## Context
 
-Supporting material:
+The target document takes a whole-system look at the VAgent type system: a verified inventory of the
+grammar, checker knowledge, lowering subset, and a 27-item carve-out catalog (§2.4); six design
+tensions (§3); five rationalization directions D1–D5 (§4); and a round-1 disposition (§7) adopting
+**D2 minimal coherence now → D3 Cell-formalized end-state → D4-lite only if earned; D5 rejected**.
 
-- `design/projects/vagent-type-system-review/findings.md` — the verified investigation this draft is
-  built on (type inventory, carve-outs, checker/compiler citations).
-- `~/.agents/skills/vagent-expert/SKILL.md` — distilled VAgent expert knowledge (docs + verified
-  code facts).
-- Canonical docs: `docs/vagent-user-guide.md`, `design/vagent-agent-language.md` (§8.7 Types, §8.9
-  Grammar, §1 status table), `design/vagent-metaprogramming.md`.
-- Code: `apps/common/xanadu/vagent/` (`checker`, `compiler`, `parser`, `ast`,
-  `r1_ast`, `meta`, `executor`, `staged_driver`, `marshal` `.cpp`/`.hpp`),
-  `stdlib/*.vagent`, `prelude/meta.vagent`.
+Your job in rounds 2+ is to critique the *document as it stands*: are its factual claims true, are
+its dispositions sound, does the adopted direction actually rationalize the carve-outs it catalogs,
+and are §7.4's open questions resolved correctly for your domain.
 
-## The question
+## Companion documents
 
-VAgent's type system has accreted special cases: `Option` alias that fails at lowering, `Result`
-return-only, `CellValue`/`ZigzagError` opaque types, internal `<any>`/`<bottom>`/`<none>`/`<range>`
-sentinels with an `any`/`<any>` spelling duality, a checked-set ⊋ lowerable-set gap,
-`run`/`reify`/`static` special forms, first-element literal inference anchoring, signature
-invariance vs value covariance, `promote` checker/compiler signature mismatch, `for` vs
-`deliveryTarget` `Opt`-peeling disagreement, `m[k]` read/write asymmetry, comparisons yielding the
-right operand's type, and a structural-only self-hosted checker.
+- `design/projects/vagent-type-system-review/findings.md` — the verified codebase investigation that
+  §2 summarizes; the primary evidence base.
+- `design/vagent-agent-language.md` — canonical spec (§8.7 types, §8.9 grammar, §1 status table).
+- `design/vagent-metaprogramming.md`, `design/vagent-runtime-grounding.md`,
+  `design/vagent-self-hosting-migration.md`.
+- `docs/vagent-user-guide.md`.
+- `~/.agents/skills/vagent-expert/SKILL.md` — distilled VAgent expert knowledge.
+- Code: `apps/common/xanadu/vagent/` (`checker.cpp/.hpp`, `compiler.cpp`, `parser.cpp/.hpp`,
+  `ast.hpp`, `r1_ast.cpp/.hpp`, `meta.cpp/.hpp`, `executor.cpp`, `staged_driver.cpp/.hpp`,
+  `materialize.cpp`, `decls.cpp/.hpp`, `marshal.hpp`, `prelude/meta.vagent`), `stdlib/*.vagent`, and
+  the ZigZag substrate `apps/common/xanadu/zigzag/` (`arena_manifold`, `manifold`, `cell_views`,
+  `dimension_registry`) plus `apps/common/xanadu/vortex/` (`vortex_vm`, `vortex_stdlib`,
+  `mesh_actor`).
 
-The draft proposes five rationalization directions (D1 status quo, D2 minimal coherence, D3
-Cell-formalized, D4 real sum types, D5 full ADT) and asks whether the system should change and how.
+## The eight critics
 
-## Your task
+| Role               | Lane                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------ |
+| `vagent-codebase`  | `checker.cpp`/`compiler.cpp`/`parser.cpp`/`decls.cpp`/`materialize.cpp` ground truth; cost |
+|                    | and risk of each Phase-1 fix; hunt for carve-outs §2.4 missed                              |
+| `vortex-codebase`  | VM/arena substrate: what the cell graph can express, turn-boundary/choicepoint/arena       |
+|                    | invariants the type model must respect                                                     |
+| `vagent-expert`    | documented design intent, SARL harmony, phantom-surface discipline, self-hosting needs     |
+| `technical-writer` | clarity, structure, citation accuracy (`file:line`), cross-reference correctness           |
+| `julia-expert`     | `Union`/`Any`/parametrics — the closest living relative; expected-type propagation         |
+| `haskell-expert`   | ADTs done right; bottoms, options, opaque references; `cast_cell<T>`                       |
+| `rust-expert`      | enums-as-only-heterogeneity, no-implicit-conversion discipline, `Result`/`Option`          |
+| `sarl-expert`      | agent-language harmonization; nominal `Object`/`Cell` analogy, actor isolation             |
 
-1. Read the draft and enough supporting material to judge it from YOUR expertise lens (specified in
-   your task prompt).
-1. Write your review to `design/projects/vagent-type-system-review/r1-<yourname>.md` in the
-   worktree, using this structure:
-   - **Verdict**: which direction(s) you endorse and why, in 3-6 sentences.
-   - **Carve-out adjudication**: for the catalog items relevant to your lens, bug vs deliberate —
-     with reasoning.
-   - **Proposal**: your concrete recommended end-state (or amendments to the draft's directions),
-     specific enough to implement.
-   - **Invariants**: what must not change.
-   - **Objections**: where you disagree with the draft or other likely positions.
-1. Return a ≤15-line summary of your verdict + the file path.
+## Severity definitions
 
-Rules: cite file:line for code claims; distinguish doc-spec vs implementation vs your own inference;
-be willing to say the draft is wrong. This is a design review, not an implementation task — do not
-modify any file other than your review file.
+- **`BLOCKING`**: The document cannot be implemented as specified, asserts something false about the
+  code, violates a hard invariant (goal-directed truth semantics, 2-degree ZigZag rank, arena/turn
+  boundaries, Spool-Mesh isolation), or the adopted direction contradicts the carve-out evidence it
+  catalogs.
+- **`MAJOR`**: An implementer would build the wrong thing, hit an unspecified failure/edge case, or
+  be blocked; a Phase-1 "fix" would itself introduce incoherence; an open question in §7.4 is
+  resolved wrongly for the domain; a carve-out is misclassified as bug-vs-deliberate.
+- **`MINOR`**: Wording polish, table/formatting issues, minor redundancy, non-blocking
+  clarifications.
+
+## Output format — `r<N>-<role>.md`
+
+```markdown
+# Round <N> critique: <Role Name> (<doc-filename>)
+
+Paths below are relative to the repo root.
+Tally: <B> BLOCKING, <M> MAJOR, <m> MINOR.
+
+## Status of previous BLOCKING/MAJOR findings (Rounds 2+ only)
+
+- R<prev>.<k> (<short title>): RESOLVED | PARTLY | OPEN — <one-line reason>
+
+## BLOCKING
+
+### 1. (§X.Y, line L) <Short title under 80 chars>
+
+Full title: <Full descriptive title if shortened above>
+
+**Problem:** <Precise statement of the defect or contradiction.>
+
+**Evidence:** <Exact quotes from the doc + `file:line` citations from the repository.>
+
+**Fix:** <Concrete replacement wording, design change, or ruling.>
+
+## MAJOR
+...
+
+## MINOR
+...
+
+VERDICT: CONVERGED | NOT CONVERGED
+```
+
+## Standing rules
+
+- **Argued, not asserted:** every finding cites `file:line` evidence; every proposed fix states what
+  it costs and what alternative it refuses.
+- **Invariants that may not be traded away** (doc §7.3): no implicit coercion into `Cell`; goal-
+  directed `#Fail`/`ContractViolation` unwrap semantics; metamodel decls never become types;
+  signature invariance + value covariance as-is; every type-surface addition mirrorable in-language
+  (G21 drift bound); phantom/deferred marking discipline; Spool-Mesh isolation.
+- **Round 2+ focus:** verify the §7 dispositions actually landed in the document text; rule on the
+  six open questions in §7.4 from your domain's perspective (one paragraph each, under
+  `## Open-question rulings`); report only `BLOCKING`/`MAJOR` plus at most 5 `MINOR` bullets.
+- **Convergence gate:** `VERDICT: CONVERGED` requires 0 `BLOCKING` and 0 `MAJOR`. Do not upgrade
+  minor polish to keep the review alive; do not re-litigate a `Refused` disposition in
+  `r1-disposition.md` without new evidence.
