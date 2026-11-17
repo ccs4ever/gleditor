@@ -2327,6 +2327,10 @@ private:
         own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
     wing(op, slot, false);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
+    opReads_[op].push_back(operand);
+    if (const auto target = refTargets_.find(operand);
+        target != refTargets_.end())
+      opEdges_[op].push_back(target->second);
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
@@ -2351,6 +2355,7 @@ private:
     zigzag::expectWritten(core_.arena().link(tail, core_.dims().clone,
                                              zigzag::DimVector::POS, slot));
     wing(op, slot, false);
+    opReads_[op].push_back(binding);
     if (body_) body_->captures.push_back({slot, binding});
     return slot;
   }
@@ -2379,6 +2384,9 @@ private:
     const auto op = own(vm_.mintOpcode(kind, "vagent.scalar"));
     recLiteral(op, static_cast<std::int64_t>(kind));
     if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
+    if (kind == OpcodeKind::Return || kind == OpcodeKind::Halt ||
+        kind == OpcodeKind::Fail)
+      terminalOps_.insert(op);
     return op;
   }
   // mint() with a caller-chosen content label — the `#`-dispatch name a
@@ -2422,6 +2430,7 @@ private:
     const auto cell =
         own(core_.arena().makeScalarCell(static_cast<std::int64_t>(target)));
     recRef(cell, classify(target), static_cast<std::int64_t>(target));
+    refTargets_[cell] = target;
     return cell;
   }
   // A head-valued convention cell — the operand slot that stays
@@ -2446,6 +2455,7 @@ private:
     return cell;
   }
   void spin(CellRef from, CellRef to) {
+    opSucc_[from] = to;
     recLink(from, core_.dims().spin, false, to);
     zigzag::expectWritten(core_.arena().link(from, core_.dims().spin,
                                              zigzag::DimVector::POS, to));
@@ -2550,12 +2560,42 @@ private:
   // — the cell the call's result lands in, which a restore must not
   // overwrite. Snapshotted at the callsite's entry so the call's own
   // arg/result temps, minted afterward, stay out of the spill.
-  std::vector<CellRef> spillSet(CellRef output) const {
+  //
+  // Only cells the code after the call can still read need saving: the
+  // continuation chain is already built (emission is continuation-first),
+  // so a forward walk over it yields its read set. Pinned cells — locals,
+  // spine lets and the fragment result, which callers read from outside
+  // the chain — always stay. A chain still holding an unlinked forward
+  // edge (a loop head linked after its body) falls back to the full set.
+  std::vector<CellRef> spillSet(CellRef output, CellRef continuation) const {
+    const auto reads = readsAfter(continuation);
     std::vector<CellRef> live;
-    live.reserve(temps_.size());
     for (const auto cell : temps_)
-      if (cell != output) live.push_back(cell);
+      if (cell != output &&
+          (!reads || pinned_.contains(cell) || reads->contains(cell)))
+        live.push_back(cell);
     return live;
+  }
+  std::optional<std::unordered_set<CellRef>> readsAfter(CellRef entry) const {
+    std::unordered_set<CellRef> reads, seen{entry};
+    std::vector<CellRef> work{entry};
+    while (!work.empty()) {
+      const auto op = work.back();
+      work.pop_back();
+      const auto push = [&](CellRef next) {
+        if (seen.insert(next).second) work.push_back(next);
+      };
+      if (const auto in = opReads_.find(op); in != opReads_.end())
+        reads.insert(in->second.begin(), in->second.end());
+      const auto edges = opEdges_.find(op);
+      if (edges != opEdges_.end())
+        for (const auto next : edges->second) push(next);
+      if (const auto next = opSucc_.find(op); next != opSucc_.end())
+        push(next->second);
+      else if (edges == opEdges_.end() && !terminalOps_.contains(op))
+        return std::nullopt;
+    }
+    return reads;
   }
   // #BIND each live cell's current value under its spill name, chained
   // to fall into `tail` (the RunCall). Built in reverse so execution
@@ -3880,7 +3920,8 @@ private:
     localCells_.reserve(localCount_);
     for (std::size_t i = 0; i < localCount_; ++i)
       localCells_.push_back(temporary());
-    const auto output   = temporary();
+    const auto output = temporary();
+    pinned_.insert(temps_.begin(), temps_.end());
     const auto produced = scalar(false);
     const auto entry    = emitWrapped(
         expression, output, produced, [&] { return mint(OpcodeKind::Halt); },
@@ -3912,7 +3953,8 @@ private:
     localCells_.reserve(localCount_);
     for (std::size_t i = 0; i < localCount_; ++i)
       localCells_.push_back(temporary());
-    const auto output   = temporary();
+    const auto output = temporary();
+    pinned_.insert(temps_.begin(), temps_.end());
     const auto produced = scalar(false);
     const auto entry    = emitWrapped(
         body, output, produced, [&] { return mint(OpcodeKind::Return); },
@@ -3998,7 +4040,7 @@ private:
     // call back into this one, so spill the live working set onto the
     // per-invocation vars chain around RunCall.
     const auto site = saveSite_++;
-    const auto live = spillSet(output);
+    const auto live = spillSet(output, continuation);
 
     const auto runResume = mint(OpcodeKind::RunResume);
     const auto box = namedRef(object->head, fragmentLabel(operandExpr), "run");
@@ -4047,7 +4089,7 @@ private:
     // a fragment that calls back into this one, so the live working set
     // spills onto the per-invocation vars chain around RunCall.
     const auto site = saveSite_++;
-    const auto live = spillSet(output);
+    const auto live = spillSet(output, continuation);
 
     const auto runResume = mint(OpcodeKind::RunResume);
     const auto box       = temporary();
@@ -4101,7 +4143,7 @@ private:
     // recursive (or mutually recursive) callee can't clobber the
     // caller's operand and local cells.
     const auto site = saveSite_++;
-    const auto live = spillSet(output);
+    const auto live = spillSet(output, continuation);
 
     const auto runResume = mint(OpcodeKind::RunResume);
     const auto box       = reference(target.sym);
@@ -4656,6 +4698,11 @@ private:
   // vector is the fragment's whole mutable working set — the caller-save
   // set §5.2's RunCall sites spill onto the per-invocation vars chain.
   std::vector<CellRef> temps_;
+  // Per-op operand reads and control edges, recorded as the chain is built
+  // so spillSet can ask what the code after a call still reads.
+  std::unordered_map<CellRef, std::vector<CellRef>> opReads_, opEdges_;
+  std::unordered_map<CellRef, CellRef> opSucc_, refTargets_;
+  std::unordered_set<CellRef> terminalOps_, pinned_;
   // Monotonic callsite id for caller-save binding names — keeps sibling
   // and nested calls' spills from aliasing on the vars chain.
   std::size_t saveSite_{0};

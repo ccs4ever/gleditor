@@ -16650,6 +16650,26 @@ TEST(VagentExecutorTest, StagedDriverLexAllComposesLexerStage) {
   EXPECT_EQ(newline->at(0).kind, "Newline");
 }
 
+TEST(VagentExecutorTest, StagedDriverLexAllScalesPastSpillBudget) {
+  StagedDriver driver;
+  const std::string path = "apps/common/xanadu/vagent/stdlib/lexer.vagent";
+  std::ifstream input(path);
+  ASSERT_TRUE(input.is_open()) << path;
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  ASSERT_TRUE(driver.addModule(buffer.str()));
+
+  // Every member-call site spills the caller's working set, so the
+  // recursive lex_from used to exhaust the per-fragment cycle budget at
+  // about a dozen tokens; spilling only what the continuation reads keeps
+  // the per-token cost small enough for real source.
+  std::string source;
+  for (int i = 0; i < 12; ++i) source += "let x := 42 ";
+  const auto tokens = driver.lexAll(source);
+  ASSERT_TRUE(tokens) << tokens.error().detail;
+  EXPECT_EQ(tokens->size(), 48u);
+}
+
 TEST(VagentExecutorTest, StagedDriverRunsRecursiveComposedDefs) {
   // Stage entry-point defs will look like this: a `def` that calls sibling
   // member defs and recurses, staying scalar (+d.entry) so runFragment runs
