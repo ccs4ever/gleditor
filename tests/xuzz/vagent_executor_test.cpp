@@ -16980,3 +16980,42 @@ TEST(VagentExecutorTest, StdlibPassModulesLowerToImages) {
 }
 
 } // namespace
+
+TEST(VagentExecutorTest, StagedDriverParsesRealModuleThroughStages) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "parser"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  // lex -> serialize -> parse over a whole stdlib module: before the
+  // liveness-pruned spill, the parser's per-line recursion exhausted the
+  // fragment cycle budget within a few dozen tokens. The lexer serializes a
+  // Newline as a bare record, so the host does the same.
+  // A whole module still exceeds one fragment's cycle budget, so the
+  // chunking of parse work across turns is the next step; a leading slice
+  // of the real source covers the module/import/decl shapes.
+  const auto source = read("ast");
+  std::size_t cut   = 0;
+  for (int lines = 0; lines < 15 && cut != std::string::npos; ++lines)
+    cut = source.find('\n', cut == 0 ? 0 : cut + 1);
+  const auto tokens = driver.lexAll(source.substr(0, cut));
+  ASSERT_TRUE(tokens) << tokens.error().detail;
+  std::string stream;
+  for (const auto &token : *tokens)
+    stream += token.kind + "\t" +
+              (token.kind == "Newline" ? std::string{} : token.text) + "\n";
+  const auto parsed =
+      driver.invoke("std:compiler:parser", "parse_stream",
+                    {CellValue(stream), CellValue(std::int64_t{0}),
+                     CellValue(static_cast<std::int64_t>(stream.size())),
+                     CellValue(std::string{}), CellValue(std::int64_t{0})});
+  ASSERT_EQ(parsed.refusal, StageInvoke::Refusal::None) << parsed.detail;
+  ASSERT_TRUE(parsed.result.has_value());
+  EXPECT_FALSE(std::get<std::string>(*parsed.result).empty());
+}

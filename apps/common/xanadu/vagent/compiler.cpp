@@ -2327,15 +2327,19 @@ private:
         own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
     wing(op, slot, false);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
-    opReads_[op].push_back(operand);
+    if (valueOps_.contains(op) && !opWrites_.contains(op))
+      opWrites_[op].push_back(operand);
+    else
+      opReads_[op].push_back(operand);
     if (const auto target = refTargets_.find(operand);
-        target != refTargets_.end())
+        target != refTargets_.end() && ops_.contains(target->second))
       opEdges_[op].push_back(target->second);
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
     const auto slot =
         own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
+    opWrites_[op].push_back(operand);
     wing(op, slot, true);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
     return slot;
@@ -2384,6 +2388,8 @@ private:
     const auto op = own(vm_.mintOpcode(kind, "vagent.scalar"));
     recLiteral(op, static_cast<std::int64_t>(kind));
     if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
+    ops_.insert(op);
+    if (kind == OpcodeKind::Value) valueOps_.insert(op);
     if (kind == OpcodeKind::Return || kind == OpcodeKind::Halt ||
         kind == OpcodeKind::Fail)
       terminalOps_.insert(op);
@@ -2393,6 +2399,7 @@ private:
   // host-call Nop carries so VortexStdLib::call keys on it.
   CellRef mintNamed(OpcodeKind kind, std::string_view label) {
     const auto op = own(vm_.mintOpcode(kind, label));
+    ops_.insert(op);
     recLiteral(op, static_cast<std::int64_t>(kind));
     if (recordOps_ && compiler_) compiler_->recordProgramOp(op);
     return op;
@@ -2568,7 +2575,7 @@ private:
   // the chain — always stay. A chain still holding an unlinked forward
   // edge (a loop head linked after its body) falls back to the full set.
   std::vector<CellRef> spillSet(CellRef output, CellRef continuation) const {
-    const auto reads = readsAfter(continuation);
+    const auto *reads = liveInto(continuation);
     std::vector<CellRef> live;
     for (const auto cell : temps_)
       if (cell != output &&
@@ -2576,26 +2583,38 @@ private:
         live.push_back(cell);
     return live;
   }
-  std::optional<std::unordered_set<CellRef>> readsAfter(CellRef entry) const {
-    std::unordered_set<CellRef> reads, seen{entry};
-    std::vector<CellRef> work{entry};
-    while (!work.empty()) {
-      const auto op = work.back();
-      work.pop_back();
-      const auto push = [&](CellRef next) {
-        if (seen.insert(next).second) work.push_back(next);
-      };
-      if (const auto in = opReads_.find(op); in != opReads_.end())
-        reads.insert(in->second.begin(), in->second.end());
-      const auto edges = opEdges_.find(op);
-      if (edges != opEdges_.end())
-        for (const auto next : edges->second) push(next);
-      if (const auto next = opSucc_.find(op); next != opSucc_.end())
-        push(next->second);
-      else if (edges == opEdges_.end() && !terminalOps_.contains(op))
-        return std::nullopt;
-    }
-    return reads;
+  // Backward liveness over the recorded chain: a cell is live into an op
+  // if the op reads it, or a successor does and the op does not rewrite it
+  // first. Memoised per op — an op's successors never change once linked.
+  // Nullopt when the walk meets an op whose successor is not linked yet
+  // or a cycle, so the caller falls back to spilling everything.
+  const std::unordered_set<CellRef> *liveInto(CellRef op) const {
+    if (const auto done = liveInto_.find(op); done != liveInto_.end())
+      return &done->second;
+    if (!visiting_.insert(op).second) return nullptr;
+    std::unordered_set<CellRef> live;
+    bool complete    = true;
+    const auto merge = [&](CellRef next) {
+      if (const auto *in = liveInto(next))
+        live.insert(in->begin(), in->end());
+      else
+        complete = false;
+    };
+    const auto edges = opEdges_.find(op);
+    const auto succ  = opSucc_.find(op);
+    if (edges != opEdges_.end())
+      for (const auto next : edges->second) merge(next);
+    if (succ != opSucc_.end())
+      merge(succ->second);
+    else if (edges == opEdges_.end() && !terminalOps_.contains(op))
+      complete = false;
+    visiting_.erase(op);
+    if (!complete) return nullptr;
+    if (const auto out = opWrites_.find(op); out != opWrites_.end())
+      for (const auto cell : out->second) live.erase(cell);
+    if (const auto in = opReads_.find(op); in != opReads_.end())
+      live.insert(in->second.begin(), in->second.end());
+    return &liveInto_.emplace(op, std::move(live)).first->second;
   }
   // #BIND each live cell's current value under its spill name, chained
   // to fall into `tail` (the RunCall). Built in reverse so execution
@@ -3954,7 +3973,14 @@ private:
     for (std::size_t i = 0; i < localCount_; ++i)
       localCells_.push_back(temporary());
     const auto output = temporary();
-    pinned_.insert(temps_.begin(), temps_.end());
+    // Locals are read from outside the chain only when a spine exports
+    // them to the next segment; a plain def's are dead once the code
+    // after a call stops reading them, which is what makes a tail call
+    // spill nothing.
+    if (spine_)
+      pinned_.insert(temps_.begin(), temps_.end());
+    else
+      pinned_.insert(output);
     const auto produced = scalar(false);
     const auto entry    = emitWrapped(
         body, output, produced, [&] { return mint(OpcodeKind::Return); },
@@ -4702,7 +4728,10 @@ private:
   // so spillSet can ask what the code after a call still reads.
   std::unordered_map<CellRef, std::vector<CellRef>> opReads_, opEdges_;
   std::unordered_map<CellRef, CellRef> opSucc_, refTargets_;
-  std::unordered_set<CellRef> terminalOps_, pinned_;
+  std::unordered_map<CellRef, std::vector<CellRef>> opWrites_;
+  std::unordered_set<CellRef> ops_, valueOps_, terminalOps_, pinned_;
+  mutable std::unordered_map<CellRef, std::unordered_set<CellRef>> liveInto_;
+  mutable std::unordered_set<CellRef> visiting_;
   // Monotonic callsite id for caller-save binding names — keeps sibling
   // and nested calls' spills from aliasing on the vars chain.
   std::size_t saveSite_{0};
