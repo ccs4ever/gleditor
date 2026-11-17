@@ -30,6 +30,7 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -138,6 +139,15 @@ public:
   /// source.
   [[nodiscard]] std::expected<std::vector<LexToken>, StageInvoke>
   lexAll(std::string_view source);
+
+  /// The parse stage over @p tokens: serializes them the way the lexer
+  /// stage does, then runs `parse_stream` in chunks of @p chunkLines
+  /// stream lines, each cut at a Newline record so the
+  /// recursion fits one fragment's cycle budget. Depth is carried across
+  /// chunks host-side — the same host-orchestrated seam as `lexAll`.
+  /// The parser module must already be loaded via `addModule`.
+  [[nodiscard]] std::expected<std::string, StageInvoke>
+  parseAll(std::span<const LexToken> tokens, std::size_t chunkLines = 24);
 
   /// The element cells of a sequence product — a `List`/`Tuple` a `def`
   /// returned, surfaced through `StageInvoke::resultCell`. Two producers

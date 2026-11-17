@@ -220,6 +220,45 @@ StagedDriver::lexAll(std::string_view source) {
   return tokens;
 }
 
+std::expected<std::string, StageInvoke>
+StagedDriver::parseAll(std::span<const LexToken> tokens,
+                       std::size_t chunkLines) {
+  std::string product;
+  std::string chunk;
+  std::size_t lines  = 0;
+  std::int64_t depth = 0;
+  const auto flush   = [&]() -> std::optional<StageInvoke> {
+    if (chunk.empty()) return std::nullopt;
+    auto parsed = invoke("std:compiler:parser", "parse_stream",
+                           {CellValue{chunk}, CellValue{std::int64_t{0}},
+                          CellValue{static_cast<std::int64_t>(chunk.size())},
+                          CellValue{std::string{}}, CellValue{depth}});
+    chunk.clear();
+    lines = 0;
+    if (parsed.refusal != StageInvoke::Refusal::None) return parsed;
+    const auto text = parsed.result ? asString(*parsed.result) : std::nullopt;
+    if (!text)
+      return StageInvoke{.refusal = StageInvoke::Refusal::SoftFail,
+                           .detail  = "parse_stream: non-str result"};
+    product += *text;
+    return std::nullopt;
+  };
+  std::int64_t chunkDepth = 0;
+  for (const auto &token : tokens) {
+    const bool newline = token.kind == "Newline";
+    chunk += token.kind + "\t" + (newline ? std::string{} : token.text) + "\n";
+    ++lines;
+    if (token.kind == "OpenBrace") ++chunkDepth;
+    if (token.kind == "CloseBrace" && chunkDepth > 0) --chunkDepth;
+    if (newline && lines >= chunkLines) {
+      if (auto refused = flush()) return std::unexpected(std::move(*refused));
+      depth = chunkDepth;
+    }
+  }
+  if (auto refused = flush()) return std::unexpected(std::move(*refused));
+  return product;
+}
+
 std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {
   std::vector<CellRef> elements;
   if (head == zigzag::noCell || !ctx_->arena.contains(head)) return elements;

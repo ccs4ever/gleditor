@@ -17019,3 +17019,37 @@ TEST(VagentExecutorTest, StagedDriverParsesRealModuleThroughStages) {
   ASSERT_TRUE(parsed.result.has_value());
   EXPECT_FALSE(std::get<std::string>(*parsed.result).empty());
 }
+
+TEST(VagentExecutorTest, StagedDriverParseAllChunksMatchWholeRun) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "parser"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  const auto source = read("ast");
+  const auto tokens = driver.lexAll(source);
+  ASSERT_TRUE(tokens) << tokens.error().detail;
+
+  // Chunk size must not change the product, and the whole module — which
+  // overflows one fragment's budget — parses once it is chunked.
+  const auto small = driver.parseAll(*tokens, 12);
+  ASSERT_TRUE(small) << small.error().detail;
+  const auto large = driver.parseAll(*tokens, 40);
+  ASSERT_TRUE(large) << large.error().detail;
+  EXPECT_FALSE(small->empty());
+  EXPECT_EQ(*small, *large);
+
+  // A prefix small enough for one fragment run is the unchunked oracle.
+  const std::span<const LexToken> prefix{tokens->data(), 60};
+  const auto whole   = driver.parseAll(prefix, 1000);
+  const auto chunked = driver.parseAll(prefix, 4);
+  ASSERT_TRUE(whole) << whole.error().detail;
+  ASSERT_TRUE(chunked) << chunked.error().detail;
+  EXPECT_EQ(*whole, *chunked);
+}
