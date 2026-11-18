@@ -1881,7 +1881,8 @@ flowchart TD
   end
 ```
 
-When an agent executes `std:zigzag:promote(store, parent, arena, root)`:
+When an agent executes `std:zigzag.promote(root, budget)` (the host binds the store, parent and
+arena):
 
 - Reachable cells from the in-memory `ArenaManifold` are walked and committed as 64-byte
   `CompactOpNode` records in `SegmentedOpsSpool`.
@@ -1889,6 +1890,8 @@ When an agent executes `std:zigzag:promote(store, parent, arena, root)`:
 - The commit is sealed with an immutable `MicroversionId` and cryptographically signed with Ed25519
   keys and X.509 delegation certificates in `AUTHORSHIP.tsv`.
 - The store's working head advances to the new microversion via `repoint_head()`.
+- The call yields `Opt<MicroVersion>`: the sealed version, or `none` when the promote fails. A
+  `none` budget means unbounded.
 
 ### Hypertime navigation with std:hypertime
 

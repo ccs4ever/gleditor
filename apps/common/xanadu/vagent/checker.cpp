@@ -1243,9 +1243,8 @@ std::optional<Function> Checker::function(const Expr &callee, const Decl *owner,
     if (name == "int_of")
       return builtin({named("Cell")}, optional(named("Int")), false);
     if (name == "promote")
-      return builtin(
-          {named("Cell"), optional(named("Int"))},
-          Type{"Result", {named("MicroVersion"), named("ZigzagError")}}, false);
+      return builtin({named("Cell"), optional(named("Int"))},
+                     optional(named("MicroVersion")), false);
   }
   // §6.1's read surface: the reflect family plus the value reads, keyed
   // by the std:meta import exactly like std:goal's member rows.

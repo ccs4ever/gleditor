@@ -1913,8 +1913,13 @@ TEST(VagentCheckerTest, ResultTypeIsAdmittedOnlyAsSignatureResult) {
   const auto valid = diagnostics(R"(
     import std:zigzag as zz
     agent A {
-      def seal(c: Cell): Result<MicroVersion, ZigzagError> {
+      def seal(c: Cell): Opt<MicroVersion> {
         zz.promote(c, none)
+      }
+      // Result has no producer (Q3), so the signature is admitted over a
+      // self-call rather than a constructor.
+      def sealed_result(c: Cell): Result<MicroVersion, ZigzagError> {
+        sealed_result(c)
       }
     }
   )");
@@ -1986,8 +1991,13 @@ TEST(VagentCheckerTest, ZigzagSurfaceIsQualifierKeyedAndImportGated) {
         let sealed_budget := zz.promote(made, 100)
         1
       }
-      def seal(c: Cell): Result<MicroVersion, ZigzagError> {
+      def seal(c: Cell): Opt<MicroVersion> {
         zz.promote(c, none)
+      }
+      // Result has no producer (Q3), so the signature is admitted over a
+      // self-call rather than a constructor.
+      def sealed_result(c: Cell): Result<MicroVersion, ZigzagError> {
+        sealed_result(c)
       }
     }
   )");

@@ -17364,3 +17364,28 @@ agent P {
   ASSERT_TRUE(none.result);
   EXPECT_EQ(std::get<std::int64_t>(*none.result), 9);
 }
+
+TEST(VagentExecutorTest, ZigzagPromoteLowersAsOptMicroVersion) {
+  // checker, compiler and materializer agree on promote(Cell, Opt<Int>) ->
+  // Opt<MicroVersion>; a `none` budget must read as unbounded, and a
+  // failed promote (no bound store here) is `none`, not a fault.
+  StagedDriver driver;
+  ASSERT_TRUE(driver.addModule(R"vagent(
+module std:test:promoteopt
+
+import std:zigzag as zz
+
+agent P {
+  def sealed(c: Cell): Str {
+    let v: Opt<MicroVersion> := zz.promote(c, none)
+    if v != none then "sealed" else "none"
+  }
+}
+)vagent"));
+  const auto cell = driver.context().arena.makeCell("x");
+  const auto run  = driver.invoke("std:test:promoteopt", "sealed",
+                                  {CellValue{static_cast<std::int64_t>(cell)}});
+  ASSERT_EQ(run.refusal, StageInvoke::Refusal::None) << run.detail;
+  ASSERT_TRUE(run.result);
+  EXPECT_TRUE(std::holds_alternative<std::string>(*run.result));
+}

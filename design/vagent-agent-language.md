@@ -2155,15 +2155,16 @@ def text_of(cell: Cell): Str
 def set_text(cell: Cell, text: Str): ()
 def set_value(cell: Cell, value: CellValue): ()
 def resolve_dim(name: Str): Cell
-def promote(root: Cell, budget: Opt<Int>): Result<MicroVersion, ZigzagError>
+def promote(root: Cell, budget: Opt<Int>): Opt<MicroVersion>
 ```
 
 - `make_cell` allocates an isolated cell in the agent's arena.
 - `text_of` reads cell text directly without sentinel comparisons.
 - `set_text` and `set_value` update cell contents, automatically trailed within the active turn.
 - `resolve_dim` resolves a dimension name along `d.dims`, minting it if absent.
-- `promote` commits the manifold rooted at `root` into an immutable OSMIC store microversion. The
-  checker-registered signature is the two-argument form above; the `extraRoots` and
+- `promote` commits the manifold rooted at `root` into an immutable OSMIC store microversion, or
+  yields `none` when the promote fails (no error value exists to carry); a `none` budget is
+  unbounded. The checker-registered signature is the two-argument form above; the `extraRoots` and
   `repointCurrentVersion` options described here are aspirational extensions, not parameters the
   signature admits today.
 
@@ -3507,7 +3508,7 @@ agent Worker {
   plan compile for CompileUnit {
     // Ingestion and AST lowered into arena manifold; image promoted to store
     let image_root := parse_and_emit(source)
-    let Ok(?ver) := promote(image_root, none) else {
+    let Some(?ver) := promote(image_root, none) else {
       eprint("Promotion failed for " ++ path)
       fail
     }

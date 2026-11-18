@@ -3160,12 +3160,16 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       CellRef root =
           args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
       std::optional<std::size_t> maxOps;
-      if (args.size() > 1 && toInt64(args[1]) > 0) {
+      // The budget is Opt<Int>: `none` arrives as the noneCell ref, a
+      // mint-order-dependent arena index that must read as unbounded, not
+      // as a small or large op count.
+      if (args.size() > 1 && toInt64(args[1]) > 0 &&
+          toInt64(args[1]) != static_cast<std::int64_t>(core_.noneCell())) {
         maxOps = static_cast<std::size_t>(toInt64(args[1]));
       }
       auto ver = zzPromote(root, maxOps);
       if (ver) return {*ver};
-      return {};
+      return {static_cast<std::int64_t>(core_.noneCell())};
     }
     if (opName == "#ZZ_FOLLOW") {
       // `zz.follow(cell, "d.name")` — the .vagent-facing single-link read.
