@@ -16,7 +16,7 @@ fold itself* — verified against code before disposition; both accepted and fol
 
 ## Accepted and folded
 
-### vagent-codebase MAJOR-1 — "spec §10.6 is the oracle" was wrong; the hypertime disagreement is five-way
+### vagent-codebase MAJOR-1 — "spec §10.6 is the oracle" was wrong; hypertime is five-way
 
 Verified: spec §10.6 (`vagent-agent-language.md:2205-2230`) specifies a different API —
 `path(from,to)`, `head(branch: Str)`, `repoint_head(branch, target)`, `heads()→Map<Str,MV>`,
