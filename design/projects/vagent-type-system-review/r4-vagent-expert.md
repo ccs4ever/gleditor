@@ -60,7 +60,7 @@ expects the sigil.
 
 ## MINOR
 
-1. **§7.2 item 15 / §7.4-Q8 — `"bare `str()`"` is undefined for `@HEAD`/`@head`, the one MV literal
+1. **§7.2 item 15 / §7.4-Q8 — bare-`str()` canonical form is undefined for `@HEAD`/`@head`, the one MV literal
    with no static `str()`.** The lexer special-cases them (`lexer.cpp:383-386`: `tok.text` keeps the
    source slice `"@HEAD"`, `stringValue="HEAD"`), `MicroversionId::parse("HEAD")` throws
    (`microversion.cpp:143-167` — letters then no digits), and they are spec'd first-class literals
