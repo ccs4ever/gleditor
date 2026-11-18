@@ -1,12 +1,12 @@
 # VAgent type-system rationalization
 
-| field     | value                                                                                                                                                                                                                                                        |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| version   | 1.0 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                                |
-| status    | revised post-review — five-round multi-expert review converged: every critic's final verdict is CONVERGED with zero BLOCKING/MAJOR findings (`design/projects/vagent-type-system-review/README.md`, `r5-disposition.md`)                                     |
-| companion | `design/projects/vagent-type-system-review/` (review archive: brief, findings, r1–r5 reports and dispositions), `design/vagent-metacircular-missing-features.md`, `design/vagent-metacircular-compiler-implementation.md`, `design/vagent-agent-language.md` |
-| baseline  | verified code state §2 cites — `apps/common/xanadu/vagent/{checker,compiler,parser}.cpp`, `apps/common/xanadu/vagent/stdlib/*.vagent` (plus the `decls`/`materialize`/VM lowering sites referenced inline)                                                   |
-| scope     | whole-system type-system rationalization: the carve-out catalog (§2.4), the design tensions (§3), directions D1–D5 (§4), and the phased disposition plan (§7)                                                                                                |
+| field     | value                                                                                                                                                                                                                                                                           |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| version   | 1.1 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                                                   |
+| status    | revised post-review — five-round multi-expert review converged: every critic's final verdict is CONVERGED with zero BLOCKING/MAJOR findings (`design/projects/vagent-type-system-review/README.md`, `r5-disposition.md`); §7.5 records a post-convergence wire-format amendment |
+| companion | `design/projects/vagent-type-system-review/` (review archive: brief, findings, r1–r5 reports and dispositions), `design/vagent-metacircular-missing-features.md`, `design/vagent-metacircular-compiler-implementation.md`, `design/vagent-agent-language.md`                    |
+| baseline  | verified code state §2 cites — `apps/common/xanadu/vagent/{checker,compiler,parser}.cpp`, `apps/common/xanadu/vagent/stdlib/*.vagent` (plus the `decls`/`materialize`/VM lowering sites referenced inline)                                                                      |
+| scope     | whole-system type-system rationalization: the carve-out catalog (§2.4), the design tensions (§3), directions D1–D5 (§4), the phased disposition plan (§7), and the §7.5 wire-value amendment                                                                                    |
 
 This document takes a whole-system look at VAgent's type system: what exists, where the special
 cases and carve-outs are, and what a more coherent design would look like. It builds on the verified
@@ -653,6 +653,51 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
    Phase-1 item: verify `Opt<T>`'s runtime representation admits bare-`T` promotion; relax
    `requireSame` or remove the lift and the guide claim.
 
+### 7.5 Post-convergence amendment — structured wire values (bencode)
+
+Recorded after the review gate closed, by owner direction; it interacts with §7.4-Q5 (canonical cell
+schema) and Phase 2's one-schema-per-product-kind rule closely enough to live here.
+
+**Decision.** `ActorMessage.value` carries a **bencode-encoded payload** — `libtorrent::entry`, the
+same format `actor_wire.cpp` already uses for the envelope itself — in place of the `Name{f: v}`
+text codec in `percept_codec.hpp`. No legacy compatibility is required (pre-production); the text
+codec and its parser are replaced outright.
+
+**Why bencode.** The wire envelope is already a bencode dictionary; `value` is an opaque byte string
+bounded only by size (32 KiB — `boundedText` does not apply to it), so a bencode payload needs no
+changes to `actor_wire`, `isValid`, `mesh_actor`, or the identity layer. String parsing is
+antithetical to Xanadu; JSON was rejected on the same grounds. Ad-hoc serde libraries were also
+rejected: they would create a second type universe parallel to cells and still could not carry cell
+topology.
+
+**Wire data algebra.** Native bencode gives `{bytes, int, list, dict}`. The two leaves bencode lacks
+— `Float` and `Bool` — ride as minimal tag conventions (single-key dicts such as `{"~f64": "…"}` /
+`{"~bool": "…"}`), the only schema the format needs. Everything else is structural: nested lists,
+maps, tuples, and record-shaped dicts all cross natively, ending the current codec's scalar-only
+limit and its `unmarshalable` refusal of `+d.marshal`-marked compound children
+(`adapter.cpp:649-672`). Unnamed/positional term args can ride as lists.
+
+**Decode discipline — the "no cells over the wire" rule holds.** The payload is *data*, not
+topology. The receiver decodes into fresh cells in its own arena — the same thing `injectPercept`
+does today (`executor.cpp:4236-4280`), with a deeper algebra. No dimension translation, no manifold
+serialization, no return to a pre-OSMIC slice representation. Cell-graph payloads — real marks,
+relocation markers, arena topology — still refuse on send; `publishValue`/`infoHash` remains their
+channel, and the 32 KiB cap keeps `infoHash` the overflow for anything larger.
+
+**Decode target.** The bencode→cell decode mints the same cell shapes the language's own
+`List`/`Map`/`Tuple`/record literals produce: dict → named-field record/term shape, list →
+step-chain shape, scalars → dual-channel literal cells (typed bits + text, per `marshalTermExpr`'s
+convention). This applies §7.4-Q5's canonical cell schema at the wire boundary and is the first
+concrete consumer of Phase 2's specified-schema rule — `r.field`, `#FIND`, and sequence reads then
+work uniformly whether data arrived as a literal or off the wire.
+
+**Implementation surface.** `percept_codec.hpp` becomes a bencode codec; `PerceptSpec` and
+`injectPercept`'s `CellValue` field model become a recursive wire value; the adapter's send-side
+child walk admits nested *data* terms while still refusing true topology; `Delivery.payloadCell` on
+receive is built by the decoder rather than the flat `perceptField` loop. The metacircular
+compiler's agent *messages* (job requests, status percepts) benefit immediately; its AST *products*
+remain cell graphs and stay on the `infoHash`/`publishValue` channel.
+
 ______________________________________________________________________
 
 ## Appendix: Versioning and Change History
@@ -668,5 +713,12 @@ critic's final verdict (`design/projects/vagent-type-system-review/README.md`, `
 The review adopted D2 minimal coherence now → D3 Cell-formalized end-state → D4-lite only if earned,
 rejected D5, and produced the 16-item Phase-1 bug list, the Phase-2 plan, and the gated Phase-3
 options recorded in §7.
+
+**1.1 — Post-convergence amendment: structured wire values.** Added §7.5 recording the
+owner-directed decision to replace the `Name{f: v}` percept text codec with a bencode payload in
+`ActorMessage.value` — native `{bytes,int,list,dict}` plus leaf tags for `Float`/`Bool`, decoded
+into fresh local cells matching the canonical literal shapes, with cell topology still excluded from
+the wire (`publishValue`/`infoHash` remains the channel for cell graphs and bulk data). Metadata
+version/status/scope updated to match.
 
 [toc-01]: #4-rationalization-directions-for-expert-review
