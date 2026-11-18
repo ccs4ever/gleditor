@@ -16,7 +16,8 @@ Paths below are relative to the repo root (the `metacircular-compiler` worktree,
 - R2 MINOR landings (for the record): Q1 scope — substance landed (unions ride the D4b consumer
   gate); deliberate-list cross-reference — landed (§2.4E ↔ §7.2 ↔ §7.4-Q7); Phase-2 boundary list —
   landed (`List<<any>>` named at the coherence item); `Type::operator==` phrasing — corrected to
-  "deep structural equality over `{name, arguments[]}`" (`ast.hpp:19` verified defaulted memberwise).
+  "deep structural equality over `{name, arguments[]}`" (`ast.hpp:19` verified defaulted
+  memberwise).
 
 **Q8 concession (task-requested):** I no longer disagree with `Opt<MicroVersion>` over my R2
 `Opt<Str>` — the consensus is strictly better and I verified why below under Open-question rulings.
@@ -39,17 +40,17 @@ None.
 
 Full title: Phase-1 item 5 and the Q3 ruling give opposite actions on `Result` source-spellability
 
-**Problem:** The revised doc carries both halves of an unresolved r2-disposition tension.
-Phase-1 item 5 ("Opaque-type tenants") instructs: "`ZigzagError`/`Result` stay spellable per
-spec — their coherence arrives via the `promote` resolution (Q8) and the P26/P27 `Result`
-consumers." §7.4-Q3 rules the opposite: "`Result` — restrict to host-internal signatures. With Q8's
-`Opt` promote it has zero producers; **it becomes unspellable** until P26/P27 land real `Result`
-consumers." Phase-1 item 12 repeats the Q3 side ("restrict `Result` to host-internal signatures").
-"Spellable"/"unspellable" are defined terms in this document — §2.2 "Sentinels (unspellable as type
-names in source)", §7.4-1 "unspellable in source" — meaning writable in user source, not merely
-"present in the vocabulary". Keeping `Result` in `validateType`'s admitted set (item 5) and removing
-it to host-internal signature tables only (Q3/item 12) are opposite Phase-1 edits; an implementer
-cannot do both, and the choice changes what users may write (`def f(): Result<…>` annotations).
+**Problem:** The revised doc carries both halves of an unresolved r2-disposition tension. Phase-1
+item 5 ("Opaque-type tenants") instructs: "`ZigzagError`/`Result` stay spellable per spec — their
+coherence arrives via the `promote` resolution (Q8) and the P26/P27 `Result` consumers." §7.4-Q3
+rules the opposite: "`Result` — restrict to host-internal signatures. With Q8's `Opt` promote it has
+zero producers; **it becomes unspellable** until P26/P27 land real `Result` consumers." Phase-1 item
+12 repeats the Q3 side ("restrict `Result` to host-internal signatures"). "Spellable"/"unspellable"
+are defined terms in this document — §2.2 "Sentinels (unspellable as type names in source)", §7.4-1
+"unspellable in source" — meaning writable in user source, not merely "present in the vocabulary".
+Keeping `Result` in `validateType`'s admitted set (item 5) and removing it to host-internal
+signature tables only (Q3/item 12) are opposite Phase-1 edits; an implementer cannot do both, and
+the choice changes what users may write (`def f(): Result<…>` annotations).
 
 **Evidence:** doc §7.2 item 5 ("stay spellable per spec") vs §7.4-3 + §7.2 item 12 ("becomes
 unspellable until P26/P27", "restrict `Result` to host-internal signatures"). Code ground truth for
@@ -59,8 +60,8 @@ internal signatures" implies dropping that admission for user source entirely. T
 inherited verbatim: `r2-disposition.md` Theme B says "keep spellable per spec" while its own §4 Q3
 row says "→ unspellable until P26/P27"; the revision copied both without reconciling.
 
-**Fix:** Pick the Q3 ruling as authoritative (it is the later, more specific decision and matches
-my R2 Q3 reasoning) and reword item 5, e.g.: "`ZigzagError`/`Result` stay in the type vocabulary and
+**Fix:** Pick the Q3 ruling as authoritative (it is the later, more specific decision and matches my
+R2 Q3 reasoning) and reword item 5, e.g.: "`ZigzagError`/`Result` stay in the type vocabulary and
 spec as designed-deferred; per §7.4-Q3 `Result` becomes unspellable in user source — host-internal
 signatures only — until P26/P27 land a real producer." While there, state `ZigzagError`'s status
 explicitly: it loses its only signature reference when `promote` → `Opt<MicroVersion>` (its sole
@@ -79,8 +80,8 @@ line. Cost: wording only; refuses: nothing — the Q3 ruling already stands.
    (`vortex_stdlib.cpp:3163`), so a `none` budget reads as a (possibly tiny) `maxOps` rather than
    unbounded. The prescribed fix — encode `none` explicitly at the `#ZZ_PROMOTE` boundary — is
    correct; just replace the figure with "a positive arena index (mint-order-dependent)".
-1. **§7.2 coherence "Expected-type propagation for literals"** — the pairwise-join rule does not
-   say what happens when no join exists (`[1, "a"]`: `Int` and `Str` share no supertype under
+1. **§7.2 coherence "Expected-type propagation for literals"** — the pairwise-join rule does not say
+   what happens when no join exists (`[1, "a"]`: `Int` and `Str` share no supertype under
    `compatible()`, `checker.cpp:754-788`). Specify the fallback: keep today's first-element
    `expectType` error, or infer `List<<any>>` — the internal wildcard already minted for `[]`
    (`checker.cpp:2883`) and the Julia-analogous answer (`[1,"a"] → Vector{Any}`). The choice is
@@ -118,9 +119,8 @@ contradiction between §7.2 item 5 and this ruling.
 **Q4 — `lowerable()`: concur (checker-side, single-sourced with `scalarType`).** Julia's version of
 the rule: check/lower agreement must be mechanical, not documentary. The head-only-fidelity caveat
 (`Opt<CellValue>` reports lowerable while args degrade) is exactly right — VAgent parametrics are
-phantom at runtime (`scalarType` collapses any compound to its head `Scalar`,
-`compiler.cpp:57-80`), so the predicate predicts fragment-head lowering, and saying so is what keeps
-it honest.
+phantom at runtime (`scalarType` collapses any compound to its head `Scalar`, `compiler.cpp:57-80`),
+so the predicate predicts fragment-head lowering, and saying so is what keeps it honest.
 
 **Q5 — Type-as-data: concur (canonical cell schema).** `Expr`-as-structured-data over stringified
 code; `parseTypeString` (`r1_ast.cpp:24-57`) losing `<…>` sentinels and `(T1,T2)` is disqualifying
@@ -133,26 +133,26 @@ list is the right deliverable.
 
 **Q7 — Comparison typing: concur (keep-and-document).** Verified independently in R2; the produced
 value is the right operand (scalar gate) or `Bool` (MV total predicate), both spec'd. "Infer `Bool`"
-would mistype the produced value; "refuse in value position" breaks goal-directed `if`/`while`/`&`/`|`
-and the `condition()` idiom (`checker.cpp:1899-1904` verified — comparisons are exempt from the
-bare-Bool refusal precisely because they self-gate).
+would mistype the produced value; "refuse in value position" breaks goal-directed
+`if`/`while`/`&`/`|` and the `condition()` idiom (`checker.cpp:1899-1904` verified — comparisons are
+exempt from the bare-Bool refusal precisely because they self-gate).
 
 **Q8 — `promote` signature: CONCUR with `Opt<MicroVersion>` — my R2 `Opt<Str>` is withdrawn.** The
 decisive fact I underweighted: a `MicroVersion` value's runtime representation *is* the version
 string. Literals store the canonical `"@…"` text (`compiler.cpp:2101-2108`); `#HYPER_PARSE`,
 `#HYPER_CMP`, `#HYPER_LCA`, `#HYPER_TO_STR` all take `strArg` and return `->str()`
 (`vortex_stdlib.cpp:3583-3599`, `:8432-8445`); `tryParseMv` strips an optional `@` and parses the
-bare `str()` form op outputs already use (`vortex_stdlib.cpp:8241-8252` — "Op outputs already
-return bare str()"). `zzPromote` returns `promoted->version.str()` (`vortex_stdlib.cpp:8037`) —
+bare `str()` form op outputs already use (`vortex_stdlib.cpp:8241-8252` — "Op outputs already return
+bare str()"). `zzPromote` returns `promoted->version.str()` (`vortex_stdlib.cpp:8037`) —
 byte-identical in kind to every other hypertime op's output. So `Opt<MicroVersion>` is
 payload-exact, not merely compatible: `Opt`'s engaged payload is that string, `none` is `noneCell`
 (`vortex_vm.cpp:2285-2290`), giving both `?`→`#Fail` and `??`/`!= none` for free. It is strictly
 more precise than `Opt<Str>`: the result feeds `std:hypertime` verbs (`parent`, `next`, `lca`,
-`depth`, comparisons via `#HYPER_CMP`) and MV-`Bool` typing directly; `Opt<Str>` would force a
-lossy `parse(Str) → Opt<MicroVersion>` round-trip (`checker.cpp:1209-1210`) that can itself return
-`none`. The budget-marshal caveat (none→unbounded must be explicit; raw `noneCell` reads positive
-under `toInt64(args[1]) > 0`, `vortex_stdlib.cpp:3162-3165`) is correct and needed — see MINOR-1 for
-the magnitude detail.
+`depth`, comparisons via `#HYPER_CMP`) and MV-`Bool` typing directly; `Opt<Str>` would force a lossy
+`parse(Str) → Opt<MicroVersion>` round-trip (`checker.cpp:1209-1210`) that can itself return `none`.
+The budget-marshal caveat (none→unbounded must be explicit; raw `noneCell` reads positive under
+`toInt64(args[1]) > 0`, `vortex_stdlib.cpp:3162-3165`) is correct and needed — see MINOR-1 for the
+magnitude detail.
 
 **Q9 — `let`-promotion: concur (verify before assuming).** This is the Julia `Union` promotion
 question exactly: if `Opt<T>`'s runtime rep is payload-or-`noneCell` (which the `#ZZ_FOLLOW`

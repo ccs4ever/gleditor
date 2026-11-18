@@ -46,9 +46,10 @@ Type ::= Ident ['<' Type {',' Type} '>'] | '[' Type ']' | '(' [Type {',' Type}] 
   `Code` (0-1) (`checker.cpp:857-873`).
 - **User types**: only `record` and `event` decls supply type names (`checker.cpp:857-863`).
   `agent`/`predicate`/`question`/`skill`/`behavior`/`capacity` do not — they are not types.
-- **Sentinels** (unspellable as type names in source): `<bottom>`, `<unknown>`, `<any>` (checker
-  spelling) / `any` (compiler `resultType` spelling — a duality), `<none>` (reachable via the `none`
-  literal), `<range>` (vestigial; `Range` now infers `List<Int>`).
+- **Sentinels** (unspellable as type names in source; minted at `checker.cpp:73-76`): `<bottom>`,
+  `<unknown>`, `<any>` (checker spelling) / `any` (compiler `resultType` spelling — a duality),
+  `<none>` (reachable via the `none` literal), `<range>` (vestigial; `Range` now infers
+  `List<Int>`).
 - **Subtyping**: exactly one relation — `Event` inheritance
   (`subtype()`→`inherits(…,DeclKind::Event)`, `checker.cpp:729-734`).
 - **Variance**: value positions covariant via pairwise `compatible()` recursion (`List<Int>` fits
@@ -64,7 +65,11 @@ plus bare scalars (`Int Float Str Bool () Cell MicroVersion <any> <range>`). Eve
 `Code<T>`, `Result`, `CellValue`, `ZigzagError`, `Duration`, `Time`, `Agent`, `Space`, `Intention`,
 `Timer`, `Event`, all user record/event names — **checks but refuses at fragment lowering**
 ("outside the scalar lowering subset", `compiler.cpp:200-205` and siblings). The checked set is
-strictly larger than the executable set.
+strictly larger than the executable set. Two routing notes: `<any>`/`any` is admitted as a bare
+scalar head in *both* spellings — the checker's `<any>` and the compiler's `any` are distinct `Type`
+values (`ast.hpp:19` deep equality) that happen to share one lowering slot; and `List<Cell>` alone
+gets a lowering specialization (`Scalar::CellList`) — every other parameterized head lowers
+generically or not at all.
 
 ### 2.4 The carve-out catalog
 
@@ -104,9 +109,9 @@ Every special case found in the investigation, grouped by kind:
   inference `2783-2790`). Deliberate residency restriction; Phase-2 D3 must extend it explicitly for
   `Cell`-valued maps.
 - `Cell` — the de-facto heterogeneous container at runtime, but an opaque nominal scalar at the
-  checker: no literal coerces to it (`expected Cell, got [Str]`). Construction requires `make_cell`,
-  record/term literals, or `std:meta make_cell(any)` (`cells"…"` yields `List<Cell>`, not `Cell` —
-  §2.4F).
+  checker: no literal coerces to it (`expected Cell, got [Str]`). Construction requires `make_cell`
+  (`checker.cpp:1306`), record/term literals, or `std:meta make_cell(any)` (`cells"…"` yields
+  `List<Cell>`, not `Cell` — §2.4F).
 
 #### D. Signature/runtime mismatches
 
@@ -127,7 +132,11 @@ Every special case found in the investigation, grouped by kind:
   mismatches: `parent`/`next`/`jump_ancestor` are non-`Opt` in the checker vs `Opt` in the compiler
   and `parse` is `Opt` in the checker vs non-`Opt` in the compiler (vagent-expert), and several
   verbs disagree on **arity** — `path` 1-vs-2, `branch` 2-vs-3, `latest`/`head` 0-vs-1,
-  `repoint_head` 1-vs-2 (checker `checker.cpp:1186-1210` vs compiler `compiler.cpp:373-400`).
+  `repoint_head` 1-vs-2 (checker `checker.cpp:1186-1210` vs compiler `compiler.cpp:373-400` vs
+  materialize `materialize.cpp:490-502,549-561`). Worse, the VM `regN` counts match the *checker*
+  (`vortex_stdlib.cpp:8474-8486`), so both lowering tables are wrong in both directions — `path(mv)`
+  check-passes/compile-refuses while `path(mv,x)` check-refuses/lowers, the promote-class mismatch.
+  Spec §10.6 is the oracle for the intended arities.
 - `std:map` coverage asymmetry — the largest instance: six compiler module-call entries
   (`compiler.cpp:343-352`), six `kBare` names (`compiler.cpp:435-441`), and materialize mirrors
   implement six map verbs, while the checker has **no** `std:map` anywhere — no signature block and
@@ -155,7 +164,8 @@ Every special case found in the investigation, grouped by kind:
   `vagent-agent-language.md:865`). MicroVersion comparisons genuinely produce `Bool`
   (`compiler.cpp:3263-3273` — `#HYPER_CMP` sign compare, no fail gate), matching the checker's
   `named("Bool")` arm. Two real defects live next door (Phase-1 items): MV comparisons are ungated
-  in condition positions, and the in-language emitters produce `Bool` where the C++ compiler
+  in condition positions, and the emitters — in-language (`inlang_emitter.cpp`,
+  `expr_emitter.vagent`) and host-side (`materialize.cpp`) — produce `Bool` where the C++ compiler
   produces the operand.
 - `&` → right type (`checker.cpp:2496`), `|` → left-anchored result (`checker.cpp:2471-2493`).
 - `++` concatenates `Str` **and** `List` (→ left type, `checker.cpp:2518-2523`).
@@ -265,7 +275,8 @@ Each reviewer addresses: (a) which direction (D1–D5) or hybrid is right for VA
 semantics* — goal-directed evaluation, arena cells, the metaprogramming surface, the self-hosting
 goal; (b) concrete carve-outs in §2.4 that are bugs vs deliberate; (c) what a coherent end-state
 type system looks like; (d) what must NOT change (invariants: goal-directed truth, cell topology,
-turn boundaries, Spool-Mesh isolation, the `StagedDriver` migration seam).
+turn boundaries, Spool-Mesh isolation, the `StagedDriver` migration seam — the host loop that runs
+self-hosted compiler fragments turn-by-turn while the C++ compiler remains canonical).
 
 ## 6. Review records
 
@@ -357,8 +368,9 @@ Bugs to fix (all verified, none debatable):
    tested `record Result` shadow** (`checker.cpp:860-863`, pinned
    `vagent_checker_test.cpp:1964-1972`) and explicit `Option`/`Tuple` decisions (interacts with the
    `Option` item); cover the sibling event-name guard which has the same hole — `event()`'s builtin
-   list carries `EffectDone` (`checker.cpp:720-723`) but the declaration guard omits it
-   (~`3803-3811`), so `event EffectDone` collides exactly like `record Cell`.
+   list carries `EffectDone` (`checker.cpp:720-723`; the meta reserved-name list is
+   `isStdMetaReservedName` at `:158-170`) but the declaration guard omits it (~`3803-3811`), so
+   `event EffectDone` collides exactly like `record Cell`.
 1. **`checker.vagent` drift** — `is_meta_reserved` 24 vs 29 names; `is_subtype`'s
    `Cell`-admits-anything is inverted vs C++; dead `infer_*` code operates on bare names. Either
    port faithfully (needs the type-as-data encoding, §7.2) or delete the dead defs and document that
@@ -366,7 +378,8 @@ Bugs to fix (all verified, none debatable):
 1. **`<range>` vestige** — `Range` infers `List<Int>`; remove the `scalarType` mapping
    (`compiler.cpp:77`) **and** every dead arm: `resultType(Scalar::Range)` (`compiler.cpp:108-109`),
    `for`-in's `iterable.name == "<range>"` arm (`checker.cpp:~2991`), and the remaining sites
-   (`compiler.cpp:613, 2719`) — or document why it stays.
+   (`compiler.cpp:613, 2719`, plus `materialize.cpp:621`'s `"Range"` in `mayBeCellRef`'s
+   definite-scalar list) — or document why it stays.
 1. **`spawn`/`adopt` stale comment** (`checker.cpp:303-307`) — they yield bare `Agent`/`Intention`.
 1. **`Result` has no consumption syntax** — CtorPattern knows only `Some` + record/event names
    (`checker.cpp:2241-2280`); spec examples use `Ok(?v)`/`Err` patterns
@@ -376,17 +389,19 @@ Bugs to fix (all verified, none debatable):
    adding patterns for a type nothing can produce recreates the construct/destructure asymmetry in
    miniature.
 1. **Constructor expressions missing** — `Some(3)`/`Pt(1,2)` → `UnknownName` while the corresponding
-   *patterns* work. VAgent destructures sums it cannot construct — even for built-in `Opt`. Minimum
-   fix: `Some(v)` and `none` expressions (needed anyway); record/event ctor expressions are D4a
-   (ungated — see Phase 3).
+   *patterns* work (`none` already parses as `ExprKind::None`, `parser.cpp:1070-1071`; the real gap
+   is positional ctor-calls). VAgent destructures sums it cannot construct — even for built-in
+   `Opt`. Minimum fix: constructor-call expressions for `Some` and records/events (needed anyway);
+   full record/event ctor expressions are D4a (ungated — see Phase 3).
 1. **MicroVersion comparisons ungated in condition positions** (rust-expert, verified live):
    `boolGate` (`compiler.cpp:654-658`) excludes all comparisons assuming they self-gate, but the
    `#HYPER_CMP`→`Lt`→`output` path (`compiler.cpp:3263-3273`) produces a `Bool` with no fail gate —
    `if @b1 < @a1` (false) took the then-branch and `while @b1 < @a1` spun 5396 iterations. Match
    guards bypass `Binary` emit entirely and use scalar `Lt` on `"@…"` strings
-   (`compiler.cpp:3541-3550`) — lexical-vs-ordinal wrong answers. Fix: route MV comparisons through
-   the same gate shape scalar comparisons use (or extend `boolGate` to cover them), and give match
-   guards the `#HYPER_CMP` path.
+   (`compiler.cpp:3541-3550`) — lexical-vs-ordinal wrong answers. Fix: extend `boolGate`
+   (`compiler.cpp:654-658`) to cover MV comparisons in condition positions only — do **not** change
+   MV's value-position `Bool` result (Q7 keep-and-document) — and give match guards the `#HYPER_CMP`
+   path.
 1. **Emitter `Bool` divergence** (vagent-expert, self-host drift-gate violation): the in-language
    emitters produce `Bool` for comparisons (`inlang_emitter.cpp:181-202`, pinned
    `vagent_emitter_test.cpp:100-105`; `expr_emitter.vagent:245-256`;
@@ -395,9 +410,11 @@ Bugs to fix (all verified, none debatable):
 1. **`let`-promotion verification** (vagent-codebase, new Q9): `compatible()` admits `T → Opt<T>`
    and the user guide documents it (`docs/vagent-user-guide.md:328-331`), but the compiler `Let` arm
    `requireSame`-refuses `Int` vs `Opt` (`compiler.cpp:1226-1231`) — a check-pass/ compile-refuse in
-   the `byte_at` class. Verify `Opt<T>`'s runtime representation admits bare-`T` promotion at
-   `let`/`return`/argument positions; if yes relax `requireSame`, if no remove the `compatible()`
-   lift and the guide's claim.
+   the `byte_at` class. Evidence pre-answer (rust-expert): `Opt`'s runtime rep is payload-identity
+   (`vortex_stdlib.cpp:3361-3381`), so `requireSame` relaxation is the likely fix — with a
+   `noneCell`-collision caveat to check (a bare `T` payload vs the `none` sentinel must stay
+   distinguishable). If payload-identity fails, remove the `compatible()` lift and the guide's
+   claim.
 
 Deliberate — document, don't change:
 
