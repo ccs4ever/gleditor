@@ -774,8 +774,9 @@ bool Checker::compatible(const Type &actual, const Type &expected) const {
            actual.name == "CellValue";
   }
   // Bare Code is the §6.1 parameterized wildcard: it accepts a fragment of
-  // any result type, while Code<T> stays invariant in T (§5.2 — a
-  // Code<Int> never fits a Str slot or a Code<Str>).
+  // any result type. Code<T> is covariant in T through the pairwise
+  // compatible() recursion below (Code<Int> fits Code<Opt<Int>>), though a
+  // Code<Int> still never fits a Str slot or a Code<Str>.
   if (expected.name == "Code" && expected.arguments.empty() &&
       actual.name == "Code")
     return true;

@@ -28,7 +28,7 @@ agent AstChecker {
     }
   }
 
-  // The 24-name isStdMetaReservedName oracle (checker.cpp:158–168).
+  // The 29-name isStdMetaReservedName oracle (checker.cpp); keep in step.
   // "reify"/"validate" were extra arms — not in the oracle (validate is a
   // builtin signature, reify a kVerbs member; neither is shadow-refused).
   def is_meta_reserved(name: Str): Bool {
@@ -57,6 +57,11 @@ agent AstChecker {
       "links_of" => true
       "set_link" => true
       "append_link" => true
+      "mint_op" => true
+      "op_bind_in" => true
+      "op_bind_out" => true
+      "none_cell" => true
+      "str_to_double" => true
       _ => false
     }
   }
@@ -137,7 +142,6 @@ agent AstChecker {
 
   def is_subtype(actual: Str, expected: Str): Bool {
     if actual == expected then true
-    else if expected == "Cell" then true
     else if actual == "Bottom" then true
     else false
   }
