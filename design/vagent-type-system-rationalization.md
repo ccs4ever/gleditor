@@ -109,9 +109,9 @@ Every special case found in the investigation, grouped by kind:
   inference `2783-2790`). Deliberate residency restriction; Phase-2 D3 must extend it explicitly for
   `Cell`-valued maps.
 - `Cell` — the de-facto heterogeneous container at runtime, but an opaque nominal scalar at the
-  checker: no literal coerces to it (`expected Cell, got [Str]`). Construction requires `make_cell`
-  (`checker.cpp:1306`), record/term literals, or `std:meta make_cell(any)` (`cells"…"` yields
-  `List<Cell>`, not `Cell` — §2.4F).
+  checker: no literal coerces to it (`expected Cell, got [Str]`). Construction requires
+  `zz.make_cell` (`checker.cpp:1229-1230`), record/term literals, or `std:meta make_cell(any)`
+  (`checker.cpp:1306`; `cells"…"` yields `List<Cell>`, not `Cell` — §2.4F).
 
 #### D. Signature/runtime mismatches
 
@@ -138,7 +138,7 @@ Every special case found in the investigation, grouped by kind:
   check-passes/compile-refuses while `path(mv,x)` check-refuses/lowers, the promote-class mismatch.
   Spec §10.6 is the oracle for the intended arities.
 - `std:map` coverage asymmetry — the largest instance: six compiler module-call entries
-  (`compiler.cpp:343-352`), six `kBare` names (`compiler.cpp:435-441`), and materialize mirrors
+  (`compiler.cpp:343-352`), six `kBare` names (`compiler.cpp:435-442`), and materialize mirrors
   implement six map verbs, while the checker has **no** `std:map` anywhere — no signature block and
   no import-whitelist entry, so `import std:map` is refused at check time. The verbs are reachable
   only via hand-built staged manifests fed directly to `materializeFragment`
@@ -184,22 +184,25 @@ Every special case found in the investigation, grouped by kind:
   here and only here"; `run` result is `T` of `Code<T>`, `unknown` for bare `Code`.
 - `static` — compile-time eval restricted to literal-expressible scalars `Int|Float|Str|Bool|()`
   plus closed/pure gates (`checker.cpp:3351-3356`).
-- `code"…"` literal → `Code<T>` where `T` = body's inferred result; diverging body → `Code<()>`.
-- `cells"…"` path → `List<Cell>`; creation (`%`) steps are impure.
+- `code"…"` literal → `Code<T>` where `T` = body's inferred result; diverging body → `Code<()>`
+  (`checker.cpp:3226-3321`).
+- `cells"…"` path → `List<Cell>` (`checker.cpp:2893-2910`); creation (`%`) steps are impure.
 - Tuple pattern-let with all-irrefutable subpatterns needs no `else`; patterns containing refutable
   subpatterns DO require a diverging `else` (`checker.cpp:41-57`, `2660-2680`).
 
 #### G. Meta/checker drift
 
-- `stdlib/checker.vagent` is structural-only (bracket balance + reserved names); its
-  `is_meta_reserved` mirrors 24 names vs C++'s 29; its `is_subtype` treats `expected=="Cell"` as
-  admit-anything — the opposite of C++. The real type checker has no in-language port.
+- `stdlib/checker.vagent` is structural-only (bracket balance + reserved names, vs C++'s
+  `isStdMetaReservedName` 29-name list at `checker.cpp:158-170`); its `is_meta_reserved` mirrors 24
+  names vs C++'s 29; its `is_subtype` treats `expected=="Cell"` as admit-anything — the opposite of
+  C++. The real type checker has no in-language port.
 - `builtinTypes` shadow list guards only 15 names (`checker.cpp:3793-3799`) —
   `record Cell {…}`/`record Tuple {…}` are declarable and collide with scalar type names (likely
   accidental).
 - `marshalTermExpr` (`marshal.hpp:60-130`) whitelists child kinds — List/Tuple/Map/Cells/Code
-  children refused in record literals; expression-position record literals pass no resolver →
-  ground-terms only (literals with no identifier/expression children, `compiler.cpp:1390`).
+  children refused in record literals (it does recurse Record/Term structure, `marshal.hpp:94-117`);
+  expression-position record literals pass no resolver → ground-terms only (literals with no
+  identifier/expression children, `compiler.cpp:1390`).
 - Phantom/deferred surfaces: `tab_end`, `bal`, `for believes`, belief queries in condition
   positions, actor-executor integration — checker- admitted, compiler-refused, spec-marked.
 - `CellList` — `List<Cell>` collapses to a dedicated `Scalar::CellList` (`compiler.cpp:58-60`), a
@@ -321,9 +324,9 @@ Bugs to fix (all verified, none debatable):
 
 1. **Silent stubbing of unlowerable defs** (vagent-codebase, most serious): `emitDeclHead`
    (`decls.cpp:250-265`) silently stubs member-def bodies whose types can't lower into
-   `image.stubbed` (`decls.hpp:86`), which `vagent run` never reports (`main.cpp:138-147`) — a
-   checked program can run with defs silently no-op'd (pinned by
-   `vagent_executor_test.cpp:786-809`). Feeder evidence (R2): the method-surface drift in §2.4D —
+   `image.stubbed` (`decls.hpp:86`), which `vagent run` never reports
+   (`apps/vagent/main.cpp:138-147`) — a checked program can run with defs silently no-op'd (pinned
+   by `vagent_executor_test.cpp:786-809`). Feeder evidence (R2): the method-surface drift in §2.4D —
    `m.contains`/`opt.unwrap()`/SafeNav forms pass check, refuse at lowering, land in the stub.
    Either surface the stub in `run` output or refuse at check time.
 1. **`promote` three-way mismatch** — resolved signature per §7.4-Q8:
@@ -334,16 +337,18 @@ Bugs to fix (all verified, none debatable):
    budget marshal at the `#ZZ_PROMOTE` boundary (`none` must encode the host's unbounded sentinel
    explicitly — a raw `noneCell` ref is a lazily-minted arena slot index, mint-order-dependent, so
    as an int64 budget it reads as an arbitrary small-or-large op count), and sync spec §10.4 + user
-   guide (including the stale four-arg form at `docs/vagent-user-guide.md:1884` and the `Ok(?ver)`
-   examples at `vagent-agent-language.md:3510,3523` → `Some`/`none`).
+   guide (including the stale four-arg form at `docs/vagent-user-guide.md:1884` and the promote
+   `Ok(?ver)` example at `vagent-agent-language.md:3510` → `Some`/`none`; `:3523`'s `read_file`
+   `Ok(?src)` stays `Result` under Q3).
 1. **Builtin signature drift** (vagent-codebase): builtin signatures are hand-duplicated across ≥5
    sites (checker `function()`, compiler `isBuiltinCall`/`kBare`/module tables, `materialize.cpp`
    `k*Calls`) and have already drifted — `byte_at`→`Int` vs checker's `Opt<Int>`
    (`compiler.cpp:1508-1516`), `pos` arity, `promote`/`Option` above, the `std:zigzag` *coverage*
    asymmetry (16 lowerable vs 9 checkable, §2.4D), the `std:map` zero-checker gap, the
-   method-surface drift, and bidirectional hypertime `Opt` drift. Single-source the signature table
-   or add a consistency test that diffs **all** the tables — module-call, `kBare`, `mapMethod`, and
-   the materialize mirrors — or the largest drift farms stay unmeasured.
+   method-surface drift, and bidirectional hypertime drift (`Opt` results and arity — §2.4D).
+   Single-source the signature table or add a consistency test that diffs **all** the tables —
+   module-call, `kBare`, `mapMethod`, and the materialize mirrors — or the largest drift farms stay
+   unmeasured.
 1. **`std:map` status ruling** (vagent-codebase, R2): the six map verbs have lowering tables but no
    checker surface and no reachable import — document them as staged-pipeline-internal (checker
    whitelist stays closed) unless a `.vagent` consumer emerges, the same standard Phase 3 applies to
@@ -398,10 +403,16 @@ Bugs to fix (all verified, none debatable):
    `#HYPER_CMP`→`Lt`→`output` path (`compiler.cpp:3263-3273`) produces a `Bool` with no fail gate —
    `if @b1 < @a1` (false) took the then-branch and `while @b1 < @a1` spun 5396 iterations. Match
    guards bypass `Binary` emit entirely and use scalar `Lt` on `"@…"` strings
-   (`compiler.cpp:3541-3550`) — lexical-vs-ordinal wrong answers. Fix: extend `boolGate`
-   (`compiler.cpp:654-658`) to cover MV comparisons in condition positions only — do **not** change
-   MV's value-position `Bool` result (Q7 keep-and-document) — and give match guards the `#HYPER_CMP`
-   path.
+   (`compiler.cpp:3541-3550`) — lexical-vs-ordinal wrong answers. Same root cause one level down
+   (vagent-expert, verified): `emitPatternTest`'s `MicroVersionLiteral` arm
+   (`compiler.cpp:2879-2884`) emits scalar `Eq` against the `"@…"`-sigil literal cell minted at
+   `compiler.cpp:2106`, while every `#HYPER_*` op produces bare `MicroversionId::str()`
+   (`vortex_stdlib.cpp:7797,8037,8362`) — checked-legal `match`/refutable-let patterns
+   (`compiler.cpp:3551,3356`) silently never match, and even `==` fails across provenance. Fix:
+   canonicalize `literals_` to bare `str()` at mint (keep `@` as source-only sigil — pin the
+   canonical form in Q8), extend `boolGate` (`compiler.cpp:654-658`) to cover MV comparisons in
+   condition positions only — do **not** change MV's value-position `Bool` result (Q7
+   keep-and-document) — and give match guards + pattern tests the `#HYPER_CMP`/canonical-form path.
 1. **Emitter `Bool` divergence** (vagent-expert, self-host drift-gate violation): the in-language
    emitters produce `Bool` for comparisons (`inlang_emitter.cpp:181-202`, pinned
    `vagent_emitter_test.cpp:100-105`; `expr_emitter.vagent:245-256`;
@@ -455,10 +466,12 @@ Coherence fixes (the "rationalize" half of D2):
   trees as cells. **Ruled in §7.4-Q5: canonical cell schema** (a `name` atom plus ordered argument
   children on the R1 `+d.name`/`+d.grab`/`+d.step` conventions) — `typeName()` strings round-tripped
   through `parseTypeString` (`r1_ast.cpp:24-57`) lose exactly what an in-language checker needs:
-  `<…>` sentinels misparsing (`"<any>"` → `Type{"",{any}}`), `(T1,T2)` tuple syntax unparseable,
-  `<unknown>`/`<bottom>` unspellable while inference mints them pervasively. Strings remain
-  acceptable only as an interim debug encoding. The self-host drift gate applies: every type-surface
-  feature must be mirrorable in-language.
+  `<…>` sentinels misparsing (`"<any>"` → `Type{"",{any}}`) and `<unknown>`/`<bottom>` unspellable
+  while inference mints them pervasively. (`(T1,T2)` source spelling is also unparseable, but
+  harmless while producers emit `typeName()`'s `Tuple<…>` rendering — `ast.hpp:21-34` — and blocking
+  only if raw source spellings ever ride the channel.) Strings remain acceptable only as an interim
+  debug encoding. The self-host drift gate applies: every type-surface feature must be mirrorable
+  in-language.
 
 ### Phase 2 — D3 Cell-formalized (the end-state)
 
@@ -535,8 +548,9 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
    refuse. Caveat recorded: it predicts fragment-head lowering, not full type fidelity
    (`Opt<CellValue>` reports lowerable while arguments degrade at preflight).
 1. **Type-as-data — canonical cell schema** (name atom + ordered argument children on R1
-   conventions). `typeName()` strings lose `<…>` sentinels and cannot parse `(T1,T2)` —
-   disqualifying for an in-language checker; strings remain an interim debug encoding only.
+   conventions). `typeName()` strings lose `<…>` sentinels (`"<any>"` → `Type{"",{any}}`) —
+   disqualifying on their own; `(T1,T2)` source spelling is unparseable too but only bites if raw
+   source text rides the channel (producers emit `typeName()`'s `Tuple<…>` form).
 1. **`Opt`-peeling — two deliberate rules, documented.** `for` refuses `Opt` iterables (no
    none-semantics for iteration); `deliveryTarget` peels all `Opt` layers (absent recipient =
    deliver nowhere). One rule cannot state both without inventing semantics.
@@ -549,15 +563,17 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
 1. **`promote` signature — `(Cell, Opt<Int>) → Opt<MicroVersion>`.** The host returns
    version-string-or-none and a MicroVersion's runtime representation IS that string — payload-
    exact, keeps `std:hypertime` verbs applicable, and `Opt` provides both failure disciplines
-   (`?`→`#Fail`, `??`/`!= none`→value). Refused: spec's `Result` (promote failure is value-or-none —
-   `zigzag::promote` returns `optional<Promoted>` with no error value, so no `ZigzagError` can be
-   produced — and `Result` has no consumption syntax); vortex's `Opt<Str>` (loses MicroVersion
-   typing for zero gain); vagent-codebase's R1 `(Cell,Int)`+`#Fail` (converts routine absence into
-   goal backtracking); the missing-features doc's `Result<Str,ZigzagError>` variant. Budget stays
-   `Opt<Int>` per spec §10.4 with explicit none→unbounded marshal at the boundary; vagent-codebase's
-   `(Cell,Int)` alternative (≤0 = unbounded, matching `toInt64(args[1])>0`) is recorded if spec
-   churn is preferred. Spec §10.4, user guide (incl. the stale four-arg form), and the `Ok(?ver)`
-   examples amend in the same change.
+   (`?`→`#Fail`, `??`/`!= none`→value). Canonical form pinned: bare `MicroversionId::str()` — the
+   `"@…"` sigil is source syntax only (this is also the Phase-1 pattern-test fix's other half).
+   Refused: spec's `Result` (promote failure is value-or-none — `zigzag::promote` returns
+   `optional<Promoted>` with no error value, so no `ZigzagError` can be produced — and `Result` has
+   no consumption syntax); vortex's `Opt<Str>` (loses MicroVersion typing for zero gain);
+   vagent-codebase's R1 `(Cell,Int)`+`#Fail` (converts routine absence into goal backtracking); the
+   missing-features doc's `Result<Str,ZigzagError>` variant. Budget stays `Opt<Int>` per spec §10.4
+   with explicit none→unbounded marshal at the boundary; vagent-codebase's `(Cell,Int)` alternative
+   (≤0 = unbounded, matching `toInt64(args[1])>0`) is recorded if spec churn is preferred. Spec
+   §10.4, user guide (incl. the stale four-arg form), and the `Ok(?ver)` examples amend in the same
+   change.
 1. **`let`-promotion — verify before assuming.** `compatible()` admits `T → Opt<T>` and the guide
    documents it, but the compiler `Let` arm `requireSame`-refuses (`compiler.cpp:1226-1231`).
    Phase-1 item: verify `Opt<T>`'s runtime representation admits bare-`T` promotion; relax
