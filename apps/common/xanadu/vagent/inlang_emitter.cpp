@@ -41,6 +41,18 @@ struct EmitterState {
     return op;
   }
 
+  // A jump/backtrack target: minted into the chain but never spun to —
+  // control reaches it by reference only.
+  CellRef mintRawOp(zigzag::vortex::OpcodeKind kind) {
+    const auto op = track(vm.mintOpcode(kind));
+    opChain.push_back(op);
+    return op;
+  }
+
+  CellRef refCell(CellRef target) {
+    return track(arena.makeScalarCell(static_cast<std::int64_t>(target)));
+  }
+
   void bindIn(CellRef op, CellRef inCell) {
     core.bindInput(op, inCell);
     track(inCell);
@@ -199,7 +211,29 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       s.bindIn(op, leftSlot);
       s.bindIn(op, rightSlot);
       s.bindOut(op, outSlot);
-      return outSlot;
+      const bool comparison =
+          tag == "==" || tag == "!=" || tag == "<" || tag == "<=" ||
+          tag == ">" || tag == ">=";
+      if (!comparison) return outSlot;
+
+      // A comparison is a goal check — its right operand or failure, never
+      // a Bool (compiler.cpp's comparison arm). The compare op's Bool only
+      // steers a Branch: truthy reaches the raw-minted Value that copies
+      // the right operand into the result, falsy falls into Jump(Fail).
+      const auto resultSlot = s.track(arena.makeCell());
+      const auto branch     = s.mintOp(zigzag::vortex::OpcodeKind::Branch);
+      s.bindIn(branch, outSlot);
+      const auto failOp = s.track(s.vm.mintOpcode(zigzag::vortex::OpcodeKind::Fail));
+      const auto failJump = s.mintOp(zigzag::vortex::OpcodeKind::Jump);
+      s.bindIn(failJump, s.refCell(failOp));
+      const auto write = s.mintRawOp(zigzag::vortex::OpcodeKind::Value);
+      s.bindIn(write, resultSlot);
+      s.bindIn(write, s.track(arena.makeScalarCell(std::int64_t{0})));
+      s.bindIn(write, s.track(arena.makeScalarCell(std::int64_t{-1})));
+      s.bindIn(write, rightSlot);
+      s.bindOut(write, s.track(arena.makeCell()));
+      s.bindIn(branch, s.refCell(write));
+      return resultSlot;
     }
     return noCell;
   };
