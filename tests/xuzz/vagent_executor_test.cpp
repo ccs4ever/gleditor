@@ -17389,3 +17389,67 @@ agent P {
   ASSERT_TRUE(run.result);
   EXPECT_TRUE(std::holds_alternative<std::string>(*run.result));
 }
+
+TEST(VagentExecutorTest, MicroVersionComparisonsGateConditionsAndPatterns) {
+  // A MicroVersion comparison yields a plain Bool through #HYPER_CMP, so a
+  // condition must gate on it (`if @b1 < @a1` once took the then-branch),
+  // and pattern tests compare the canonical bare form the #HYPER ops
+  // produce rather than the '@' source sigil.
+  StagedDriver driver;
+  ASSERT_TRUE(driver.addModule(R"vagent(
+module std:test:mvgate
+
+import std:hypertime (lca)
+
+agent M {
+  def less(): Int {
+    if @b1 < @a1 then 1 else 0
+  }
+  def greater(): Int {
+    if @b1 > @a1 then 1 else 0
+  }
+  def loops(): Int {
+    let n := 0
+    while @b1 < @a1 do { n := n + 1 }
+    n
+  }
+  def guarded(v: MicroVersion): Int {
+    match 1 with {
+      1 where v > @a1 => 1
+      _ => 0
+    }
+  }
+  def matched(v: MicroVersion): Int {
+    match v with {
+      @a1 => 1
+      _ => 0
+    }
+  }
+}
+)vagent"));
+  const auto value = [&](const char *def) {
+    const auto run = driver.invoke("std:test:mvgate", def, {});
+    EXPECT_EQ(run.refusal, StageInvoke::Refusal::None) << def << run.detail;
+    return run.result ? std::get<std::int64_t>(*run.result) : -1;
+  };
+  EXPECT_EQ(value("less"), 0);
+  EXPECT_EQ(value("greater"), 1);
+  EXPECT_EQ(value("loops"), 0);
+  // The #HYPER ops produce the bare str() form; a pattern must meet it.
+  const auto hit = driver.invoke("std:test:mvgate", "matched",
+                                 {CellValue{std::string{"a1"}}});
+  ASSERT_EQ(hit.refusal, StageInvoke::Refusal::None) << hit.detail;
+  EXPECT_EQ(std::get<std::int64_t>(*hit.result), 1);
+  const auto miss = driver.invoke("std:test:mvgate", "matched",
+                                  {CellValue{std::string{"b1"}}});
+  ASSERT_EQ(miss.refusal, StageInvoke::Refusal::None) << miss.detail;
+  EXPECT_EQ(std::get<std::int64_t>(*miss.result), 0);
+  // Guards order versions through #HYPER_CMP, not by comparing strings.
+  for (const auto &[text, want] : std::vector<std::pair<std::string, int>>{
+           {"b1", 1}, {"a1", 0}}) {
+    const auto run = driver.invoke("std:test:mvgate", "guarded",
+                                   {CellValue{text}});
+    ASSERT_EQ(run.refusal, StageInvoke::Refusal::None) << run.detail;
+    EXPECT_EQ(std::get<std::int64_t>(*run.result), want) << text;
+  }
+}

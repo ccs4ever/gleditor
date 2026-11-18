@@ -1,6 +1,7 @@
 #include "common/xanadu/vagent/compiler.hpp"
 
 #include "common/xanadu/foreign_op_handle.hpp"
+#include "common/xanadu/microversion.hpp"
 #include "common/xanadu/vagent/bootstrap.hpp"
 #include "common/xanadu/vagent/cell_path.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
@@ -53,6 +54,17 @@ enum class Scalar : std::uint8_t {
   Any,
   Bottom
 };
+
+std::string canonicalMicroVersion(const std::string &literal) {
+  std::string_view bare = literal;
+  bare.remove_prefix(1);
+  if (bare == "HEAD" || bare == "head") return literal;
+  try {
+    return MicroversionId::parse(bare).str();
+  } catch (...) {
+    return literal;
+  }
+}
 
 std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "List" && type.arguments.size() == 1 &&
@@ -657,9 +669,16 @@ private:
   // explicit requirement until their fragment bodies grow the gate.
   bool boolGate(const Expr &expression) const {
     const auto found = types_.find(&expression);
-    return found != types_.end() && found->second == Scalar::Bool &&
-           !(expression.kind == ExprKind::Binary &&
-             comparison(expression.text));
+    if (found == types_.end() || found->second != Scalar::Bool) return false;
+    if (expression.kind != ExprKind::Binary || !comparison(expression.text))
+      return true;
+    // Scalar comparisons self-gate (they fail or yield the right operand);
+    // a MicroVersion comparison is the one that produces a plain Bool via
+    // #HYPER_CMP, so a condition must gate on its truthiness too.
+    return std::ranges::any_of(expression.children, [&](const auto &child) {
+      const auto operand = types_.find(child.get());
+      return operand != types_.end() && operand->second == Scalar::MicroVersion;
+    });
   }
 
   // The record/event declaration a positional constructor pattern
@@ -2114,7 +2133,12 @@ private:
       if (!expression.text.starts_with('@'))
         refuse(expression, DiagnosticCode::TypeMismatch,
                "MicroVersion literal must be a canonical '@…' path");
-      literals_[&expression]    = expression.text;
+      // Every #HYPER_* op yields the bare MicroversionId::str(), so a
+      // static version's cell holds that canonical form — a pattern's
+      // scalar Eq then meets what the ops produce. The '@' is source
+      // sigil only; @HEAD/@head are dynamic and keep their text for
+      // resolveMvArg to resolve at run time.
+      literals_[&expression]    = canonicalMicroVersion(expression.text);
       resultTypes_[&expression] = Type{"MicroVersion", {}};
       type                      = Scalar::MicroVersion;
       break;
@@ -3554,10 +3578,27 @@ private:
           const auto left   = temporary();
           const auto right  = temporary();
           const auto holds  = temporary();
-          entry             = emit(*guard.children[0], left,
-                                   emit(*guard.children[1], right,
-                                        arithmetic(operation(guard.text), left, right,
-                                                   holds, gate(holds, entry, next))));
+          // MicroVersion strings are not order-preserving, so a guard over
+          // them compares #HYPER_CMP's sign against 0 like a condition.
+          const auto isMv = [&](const Expr &operand) {
+            const auto found = types_.find(&operand);
+            return found != types_.end() &&
+                   found->second == Scalar::MicroVersion;
+          };
+          if (isMv(*guard.children[0]) || isMv(*guard.children[1])) {
+            const auto sign = temporary();
+            entry = emit(*guard.children[0], left,
+                         emit(*guard.children[1], right,
+                              hostCall("#HYPER_CMP", {left, right}, sign,
+                                       arithmetic(operation(guard.text), sign,
+                                                  cells_->zero, holds,
+                                                  gate(holds, entry, next)))));
+          } else {
+            entry = emit(*guard.children[0], left,
+                         emit(*guard.children[1], right,
+                              arithmetic(operation(guard.text), left, right,
+                                         holds, gate(holds, entry, next))));
+          }
         }
         entry = emitPatternTest(pattern, subject, entry, next);
         next  = entry;
