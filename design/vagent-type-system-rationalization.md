@@ -46,10 +46,10 @@ Type ::= Ident ['<' Type {',' Type} '>'] | '[' Type ']' | '(' [Type {',' Type}] 
   `Code` (0-1) (`checker.cpp:857-873`).
 - **User types**: only `record` and `event` decls supply type names (`checker.cpp:857-863`).
   `agent`/`predicate`/`question`/`skill`/`behavior`/`capacity` do not — they are not types.
-- **Sentinels** (unspellable as type names in source; minted at `checker.cpp:73-76`): `<bottom>`,
-  `<unknown>`, `<any>` (checker spelling) / `any` (compiler `resultType` spelling — a duality),
-  `<none>` (reachable via the `none` literal), `<range>` (vestigial; `Range` now infers
-  `List<Int>`).
+- **Sentinels** (unspellable as type names in source; `<bottom>`/`<unknown>`/`<any>`/`<none>` minted
+  at `checker.cpp:73-76` — `<range>` has no mint site, read-only vestige): `<bottom>`, `<unknown>`,
+  `<any>` (checker spelling) / `any` (compiler `resultType` spelling — a duality), `<none>`
+  (reachable via the `none` literal), `<range>` (vestigial; `Range` now infers `List<Int>`).
 - **Subtyping**: exactly one relation — `Event` inheritance
   (`subtype()`→`inherits(…,DeclKind::Event)`, `checker.cpp:729-734`).
 - **Variance**: value positions covariant via pairwise `compatible()` recursion (`List<Int>` fits
@@ -128,15 +128,24 @@ Every special case found in the investigation, grouped by kind:
   the checker declares only 9 (`checker.cpp:1228-1249`). `step`, `insert`, `unlink`, `link`,
   `delete`, `clone_chain`, `duplicate` are lowerable but not checkable — they fall through to
   `UnknownName`. The inverse direction of the checked-but-not-lowerable gap: here the *checker* is
-  narrower than the *lowerer*. Related drift in the same table family is worse than `Opt`
-  mismatches: `parent`/`next`/`jump_ancestor` are non-`Opt` in the checker vs `Opt` in the compiler
-  and `parse` is `Opt` in the checker vs non-`Opt` in the compiler (vagent-expert), and several
-  verbs disagree on **arity** — `path` 1-vs-2, `branch` 2-vs-3, `latest`/`head` 0-vs-1,
-  `repoint_head` 1-vs-2 (checker `checker.cpp:1186-1210` vs compiler `compiler.cpp:373-400` vs
-  materialize `materialize.cpp:490-502,549-561`). Worse, the VM `regN` counts match the *checker*
-  (`vortex_stdlib.cpp:8474-8486`), so both lowering tables are wrong in both directions — `path(mv)`
-  check-passes/compile-refuses while `path(mv,x)` check-refuses/lowers, the promote-class mismatch.
-  Spec §10.6 is the oracle for the intended arities.
+  narrower than the *lowerer*. Related drift in the same table family is the worst in the system —
+  `std:hypertime` has **five declaration sites that disagree**: checker (`checker.cpp:1186-1210`),
+  compiler module-call (`compiler.cpp:373-400`), compiler `kBare` duplicates
+  (`compiler.cpp:448-468`), materialize mirrors (`materialize.cpp:490-502,549-561`), and VM `regN`
+  bindings (`vortex_stdlib.cpp:8473-8488`, which match the *checker* arities). On top of that, spec
+  §10.6 (`vagent-agent-language.md:2205-2230`) specifies a **different API** — `path(from,to)`,
+  `head(branch: Str)`, `repoint_head(branch, target)`, `heads()→Map<Str,MV>`, `branch(v)→Str` —
+  agreeing with the lowering arities on only 3 of 5 disputed verbs and matching no site's semantics.
+  There is no oracle: an owner ruling must pick the intended API before any consistency test can
+  adjudicate (Phase-1 item 3). The `Opt` drift is bidirectional — `parent`/`next`/ `jump_ancestor`
+  non-`Opt` in checker vs `Opt` in compiler+spec (checker is the outlier), `parse` `Opt` in
+  checker+spec vs non-`Opt` in compiler. And a third drift class sits underneath: eleven VM handlers
+  return `{}`→`noneCell` for non-member versions (`vortex_stdlib.cpp:3509-3598`), so `lca`, `depth`,
+  `children`, `to_str`, `latest`, `head`, `branch` are typed non-`Opt` in *both* checker and
+  compiler yet yield `none` — spec §10.6's own prose documents the none-yield while its signatures
+  type non-`Opt`, so the spec is internally inconsistent here too. `repoint_head`'s VM handler
+  returns `Bool` under a declared `()` (`vortex_stdlib.cpp:3590-3592`), and `heads` is `List` in all
+  code vs `Map` in spec.
 - `std:map` coverage asymmetry — the largest instance: six compiler module-call entries
   (`compiler.cpp:343-352`), six `kBare` names (`compiler.cpp:435-442`), and materialize mirrors
   implement six map verbs, while the checker has **no** `std:map` anywhere — no signature block and
@@ -163,10 +172,9 @@ Every special case found in the investigation, grouped by kind:
   the checker's `return right` (`checker.cpp:2497-2512`) and spec (user guide:492-499,
   `vagent-agent-language.md:865`). MicroVersion comparisons genuinely produce `Bool`
   (`compiler.cpp:3263-3273` — `#HYPER_CMP` sign compare, no fail gate), matching the checker's
-  `named("Bool")` arm. Two real defects live next door (Phase-1 items): MV comparisons are ungated
-  in condition positions, and the emitters — in-language (`inlang_emitter.cpp`,
-  `expr_emitter.vagent`) and host-side (`materialize.cpp`) — produce `Bool` where the C++ compiler
-  produces the operand.
+  `named("Bool")` arm. Real defects live next door (Phase-1): three MicroVersion surface-form
+  families — ungated condition comparisons, match guards on `"@…"` strings, pattern tests comparing
+  sigil literals to bare-`str()` outputs (item 15) — plus the emitter `Bool` divergence (item 16).
 - `&` → right type (`checker.cpp:2496`), `|` → left-anchored result (`checker.cpp:2471-2493`).
 - `++` concatenates `Str` **and** `List` (→ left type, `checker.cpp:2518-2523`).
 - `for` does not peel `Opt` — `List<T>`→`T` directly (`checker.cpp:2986-3000`); `deliveryTarget`
@@ -345,10 +353,15 @@ Bugs to fix (all verified, none debatable):
    `k*Calls`) and have already drifted — `byte_at`→`Int` vs checker's `Opt<Int>`
    (`compiler.cpp:1508-1516`), `pos` arity, `promote`/`Option` above, the `std:zigzag` *coverage*
    asymmetry (16 lowerable vs 9 checkable, §2.4D), the `std:map` zero-checker gap, the
-   method-surface drift, and bidirectional hypertime drift (`Opt` results and arity — §2.4D).
-   Single-source the signature table or add a consistency test that diffs **all** the tables —
-   module-call, `kBare`, `mapMethod`, and the materialize mirrors — or the largest drift farms stay
-   unmeasured.
+   method-surface drift, and the five-site `std:hypertime` divergence (§2.4D — checker, module-call,
+   `kBare`, materialize, VM `regN`, plus a spec §10.6 that specifies a different API). Prerequisite:
+   an owner ruling on the intended hypertime API (spec §10.6's store-aware surface vs the
+   implemented name-arithmetic one) — the consistency test cannot adjudicate semantics. Scope must
+   also cover the VM `regN` binding table and the none-yield class (eleven handlers return
+   `noneCell`; seven verbs typed non-`Opt` in both checker and compiler; `repoint_head` returns
+   `Bool` under `()`). Single-source the signature table or add a consistency test that diffs
+   **all** the tables — module-call, `kBare`, `mapMethod`, materialize mirrors, VM `regN`, and
+   declared-types-vs-none-yield — or the largest drift farms stay unmeasured.
 1. **`std:map` status ruling** (vagent-codebase, R2): the six map verbs have lowering tables but no
    checker surface and no reachable import — document them as staged-pipeline-internal (checker
    whitelist stays closed) unless a `.vagent` consumer emerges, the same standard Phase 3 applies to
@@ -398,7 +411,7 @@ Bugs to fix (all verified, none debatable):
    is positional ctor-calls). VAgent destructures sums it cannot construct — even for built-in
    `Opt`. Minimum fix: constructor-call expressions for `Some` and records/events (needed anyway);
    full record/event ctor expressions are D4a (ungated — see Phase 3).
-1. **MicroVersion comparisons ungated in condition positions** (rust-expert, verified live):
+1. **MicroVersion surface-form defects** (rust-expert verified live; vagent-expert extended):
    `boolGate` (`compiler.cpp:654-658`) excludes all comparisons assuming they self-gate, but the
    `#HYPER_CMP`→`Lt`→`output` path (`compiler.cpp:3263-3273`) produces a `Bool` with no fail gate —
    `if @b1 < @a1` (false) took the then-branch and `while @b1 < @a1` spun 5396 iterations. Match
@@ -413,16 +426,18 @@ Bugs to fix (all verified, none debatable):
    bare `str()` at mint for static versions (keep `@` as source-only sigil — pin the canonical form
    in Q8); the dynamic sentinels `@HEAD`/`@head` (`lexer.cpp:383-386`) have no static
    `MicroversionId` — `MicroversionId::parse("HEAD")` throws — so they keep their sentinel text and
-   resolve via `tryParseMv` at runtime (dynamic-HEAD matching is already open owner decision U-MV).
-   Extend `boolGate` (`compiler.cpp:654-658`) to cover MV comparisons in condition positions only —
-   do **not** change MV's value-position `Bool` result (Q7 keep-and-document) — give match guards
-   the `#HYPER_CMP` path, and keep pattern tests on scalar `Eq` over canonical forms (the pinned
-   store-less `ScalarHarness` tests require it — `#HYPER_CMP` needs a bound store).
-1. **Emitter `Bool` divergence** (vagent-expert, self-host drift-gate violation): the in-language
-   emitters produce `Bool` for comparisons (`inlang_emitter.cpp:181-202`, pinned
-   `vagent_emitter_test.cpp:100-105`; `expr_emitter.vagent:245-256`;
-   `materialize.cpp:215-220, 288-297`) where the C++ compiler produces the right operand — fix in
-   the emitters, not the checker.
+   resolve via `resolveMvArg` at runtime (`vortex_stdlib.cpp:8256-8266`; dynamic-HEAD matching is
+   already open owner decision U-MV). Extend `boolGate` (`compiler.cpp:654-658`) to cover MV
+   comparisons in condition positions only — do **not** change MV's value-position `Bool` result (Q7
+   keep-and-document) — give match guards the `#HYPER_CMP` path, and keep pattern tests on scalar
+   `Eq` over canonical forms (the pinned store-less `ScalarHarness` tests lack a `#`-op handler
+   entirely — `vagent_compiler_test.cpp:26-62`; `hyperCmp` itself needs `boundStore_` only for
+   `HEAD` args).
+1. **Emitter `Bool` divergence** (vagent-expert, self-host drift-gate violation): the emitters —
+   in-language (`inlang_emitter.cpp:181-202`, pinned `vagent_emitter_test.cpp:100-105`;
+   `expr_emitter.vagent:245-256`) and host-side (`materialize.cpp:215-220, 288-297`) — produce
+   `Bool` for comparisons where the C++ compiler produces the right operand — fix in the emitters,
+   not the checker.
 1. **`let`-promotion verification** (vagent-codebase, new Q9): `compatible()` admits `T → Opt<T>`
    and the user guide documents it (`docs/vagent-user-guide.md:328-331`), but the compiler `Let` arm
    `requireSame`-refuses `Int` vs `Opt` (`compiler.cpp:1226-1231`) — a check-pass/ compile-refuse in
@@ -544,11 +559,14 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
    passthrough (not real parametricity), `Opt` never `#Fail`, signatures through the single-sourced
    table.
 1. **`Result` — spellable but producerless; host-internal signature use until P26/P27.** With Q8's
-   `Opt` promote it has zero producers; it stays spellable as a type name per spec §10.4 (and
-   `ZigzagError` likewise — its only signature reference, `promote`, moves to `Opt<MicroVersion>`)
-   but admits no constructors, patterns, or new user signature uses until then. `Ok`/`Err`
-   ctor-patterns return only when a real `Result` producer lands — patterns for an unproducible type
-   recreate the construct/destructure asymmetry. Full sum promotion is D4b, gated.
+   `Opt` promote it has zero producers; it stays spellable as a type name per spec §10.4 —
+   `validateType` keeps admitting it (`checker.cpp:884-885`; builtins bypass `validateType` via
+   `builtin()`, `checker.cpp:1105`, so "host-internal signature use" means builtin tables only, not
+   a literal gate that would make `Result` de-facto unspellable) — and `ZigzagError` likewise (its
+   only signature reference, `promote`, moves to `Opt<MicroVersion>`) but admits no constructors,
+   patterns, or new user signature uses until then. `Ok`/`Err` ctor-patterns return only when a real
+   `Result` producer lands — patterns for an unproducible type recreate the construct/destructure
+   asymmetry. Full sum promotion is D4b, gated.
 1. **`lowerable()` — checker-side predicate single-sourced WITH `scalarType`.** Mark/warn, not
    refuse. Caveat recorded: it predicts fragment-head lowering, not full type fidelity
    (`Opt<CellValue>` reports lowerable while arguments degrade at preflight).
@@ -570,7 +588,7 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
    exact, keeps `std:hypertime` verbs applicable, and `Opt` provides both failure disciplines
    (`?`→`#Fail`, `??`/`!= none`→value). Canonical form pinned: bare `MicroversionId::str()` for
    static versions — the `"@…"` sigil is source syntax only; dynamic sentinels (`@HEAD`/`@head`)
-   keep their sentinel text and resolve via `tryParseMv` (this is also the Phase-1 pattern-test
+   keep their sentinel text and resolve via `resolveMvArg` (this is also the Phase-1 pattern-test
    fix's other half). Refused: spec's `Result` (promote failure is value-or-none — `zigzag::promote`
    returns `optional<Promoted>` with no error value, so no `ZigzagError` can be produced — and
    `Result` has no consumption syntax); vortex's `Opt<Str>` (loses MicroVersion typing for zero
