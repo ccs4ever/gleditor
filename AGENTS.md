@@ -539,6 +539,12 @@ arises when meaning is hidden in paragraph structure or embedded markup.
 - The lexer and parser stages are line-oriented text transforms that mirror the C++ lexer and
   parser; `StagedDriverAstProductMatchesCppDeclSkeleton` is the fidelity oracle against
   `parseProgramToR1`. Extend it when a stage diverges rather than special-casing the `.vagent`.
+- A stage whose product is a cell tree (`exprparse.vagent`) returns `(Int, Cell)` from scalar defs
+  and the host runs it with `invoke` (not `invokeScoped`, whose release would dangle the result).
+  A def with a top-level `let x := zz.*(...)` is spine-bodied and `invoke` refuses it: put cell
+  writes in a helper behind an `if`. A Bool-returning def as an `if` condition succeeds for
+  `false` too — return an `Int` and compare `== 1`; read cell text through a helper def and a `let`,
+  not inline in a condition.
 
 ## Makefile gotchas
 

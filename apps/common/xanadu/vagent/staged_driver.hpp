@@ -184,13 +184,14 @@ public:
   /// @p tokens as `kind\ttext\n` lines — Newline records kept with an
   /// empty text field, since blocks make newlines significant and the
   /// stage's nl flag mirrors Parser::significantNewlines_ — runs
-  /// `parse_stage` in std:compiler:exprparse, and hangs the
-  /// returned preorder `kind\ttext\tnkids` records on R1 cells exactly
-  /// as marshalAstToR1 lays out an expression: kind tag on the node,
-  /// text on +d.name even when empty, first child on +d.grab, siblings
-  /// chained on +d.step. Refuses when the call refuses, an "error"
-  /// record appears, the reported position stops short of the stream's
-  /// end, or the record tree is malformed. The exprparse module must
+  /// `parse_stage` in std:compiler:exprparse, which returns a
+  /// (next position, root cell) pair whose tree is already laid out as
+  /// marshalAstToR1 lays out an expression: kind tag on the node, text
+  /// on +d.name even when empty, first child on +d.grab, siblings
+  /// chained on +d.step. Refuses when the call refuses, an "error" node
+  /// appears anywhere in the tree, or the reported position stops short
+  /// of the stream's end. Runs unscoped (the product is the arena
+  /// cells), so its temporaries stay in the arena. The exprparse module must
   /// already be loaded via `addModule`.
   [[nodiscard]] std::expected<zigzag::CellRef, std::string>
   exprCells(std::span<const LexToken> tokens);

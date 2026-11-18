@@ -17311,3 +17311,27 @@ TEST(VagentExecutorTest, StagedDriverExprCellsBlocksMatchCppParser) {
         << (at < want.size() ? want[at] : "<end>");
   }
 }
+
+TEST(VagentExecutorTest, StagedDriverExprCellsReportsErrorNodes) {
+  StagedDriver driver;
+  const auto read = [](const char *name) {
+    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
+                        name + ".vagent");
+    std::stringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+  };
+  for (const char *name : {"lexer", "exprparse"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+
+  // An error node deep in the tree (the call's argument list) is found
+  // and its message reported, not swallowed.
+  for (const char *source : {"f(1 + )", "(1 + 2", "if a b"}) {
+    SCOPED_TRACE(source);
+    const auto tokens = driver.lexAll(source);
+    ASSERT_TRUE(tokens) << tokens.error().detail;
+    const auto cells = driver.exprCells(*tokens);
+    ASSERT_FALSE(cells);
+    EXPECT_NE(cells.error().find("exprCells:"), std::string::npos);
+  }
+}
