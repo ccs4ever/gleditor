@@ -17453,3 +17453,41 @@ agent M {
     EXPECT_EQ(std::get<std::int64_t>(*run.result), want) << text;
   }
 }
+
+TEST(VagentExecutorTest, StagedMaterializeComparisonIsAGoalCheck) {
+  // A comparison yields its right operand or fails — never a Bool — the
+  // same as compiler.cpp's comparison arm, so `if`/`while`/guards need no
+  // Bool gate of their own.
+  ExecutorHarness h;
+  auto &arena     = h.ctx.arena;
+  const auto host = h.lower("agent Host {}");
+  ASSERT_TRUE(host);
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), host->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+
+  const std::string image = "frag\t0\tdecl.fn\tf\t-\n"
+                            "sig\tdef\tf\t0\t( x : Int ) : Int\t0\n"
+                            "tok\tOpenBrace\t{\n"
+                            "tok\tKeyword\treturn\n"
+                            "tok\tIdentifier\tx\n"
+                            "op\t0\t#GT\t>\n"
+                            "tok\tInteger\t3\n"
+                            "tok\tCloseBrace\t}\n"
+                            "image\t1\n";
+  const auto manifest     = parseStagedManifest(image);
+  ASSERT_TRUE(manifest) << manifest.error();
+  const auto result =
+      materializeFragment(arena, h.ctx.core, h.ctx.vm, meta, *manifest, 0);
+  ASSERT_TRUE(result.ok) << result.error;
+  ASSERT_TRUE(result.head.has_value());
+  std::ignore = meta.drainPendingRegisters();
+
+  const auto holds = meta.runFragment(*result.head, {std::int64_t{5}});
+  EXPECT_TRUE(holds.produced);
+  ASSERT_TRUE(holds.result.has_value());
+  EXPECT_EQ(std::get<std::int64_t>(*holds.result), 3);
+  const auto fails = meta.runFragment(*result.head, {std::int64_t{1}});
+  EXPECT_FALSE(fails.produced);
+}

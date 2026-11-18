@@ -244,6 +244,14 @@ CellRef emitUnary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   return out;
 }
 
+bool isComparison(OpcodeKind kind) {
+  return kind == OpcodeKind::Eq || kind == OpcodeKind::Neq ||
+         kind == OpcodeKind::Lt || kind == OpcodeKind::Lte ||
+         kind == OpcodeKind::Gt || kind == OpcodeKind::Gte;
+}
+
+CellRef resultWrite(EmitterState &s, CellRef result, CellRef val);
+
 CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
                    std::string &err) {
   // Goal operators before the scalar table: `|`/`&` are ordered
@@ -294,7 +302,25 @@ CellRef emitBinary(EmitterState &s, const ExprParse &p, const ManifestExpr &e,
   s.bindIn(op, left);
   s.bindIn(op, right);
   s.bindOut(op, out);
-  return out;
+  if (!isComparison(kind)) return out;
+  // A comparison is a goal check, not a Bool producer: it yields its
+  // right operand or fails (compiler.cpp's comparison arm). The Bool
+  // from the compare op only steers a Branch — truthy writes the right
+  // operand to the result, falsy spins to Jump(Fail). Everything that
+  // consumes a comparison (`if`, `while`, guards, `&`) then needs no
+  // Bool gate of its own, which boolGate's comparison carve-out assumes.
+  const auto result = s.track(s.arena.makeCell());
+  const auto branch = s.mintOp(OpcodeKind::Branch);
+  s.bindIn(branch, out);
+  const auto failJump = s.mintOp(OpcodeKind::Jump);
+  s.bindIn(failJump, s.refCell(s.failOp()));
+  CellRef writeEntry = noCell;
+  s.rawNextMint      = true;
+  s.mintCapture      = &writeEntry;
+  resultWrite(s, result, right);
+  if (writeEntry == noCell) writeEntry = s.opChain.back();
+  s.bindIn(branch, s.refCell(writeEntry));
+  return result;
 }
 
 CellRef emitLiteral(EmitterState &s, const ManifestExpr &e, std::string &err) {
