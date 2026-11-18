@@ -1,12 +1,33 @@
 # VAgent type-system rationalization
 
-**Status: DRAFT — under multi-expert review** (`design/projects/vagent-type-system-review/`)
+| field     | value                                                                                                                                                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| version   | 1.0 (see [Appendix](#appendix-versioning-and-change-history))                                                                                                                                                                                                |
+| status    | revised post-review — five-round multi-expert review converged: every critic's final verdict is CONVERGED with zero BLOCKING/MAJOR findings (`design/projects/vagent-type-system-review/README.md`, `r5-disposition.md`)                                     |
+| companion | `design/projects/vagent-type-system-review/` (review archive: brief, findings, r1–r5 reports and dispositions), `design/vagent-metacircular-missing-features.md`, `design/vagent-metacircular-compiler-implementation.md`, `design/vagent-agent-language.md` |
+| baseline  | verified code state §2 cites — `apps/common/xanadu/vagent/{checker,compiler,parser}.cpp`, `apps/common/xanadu/vagent/stdlib/*.vagent` (plus the `decls`/`materialize`/VM lowering sites referenced inline)                                                   |
+| scope     | whole-system type-system rationalization: the carve-out catalog (§2.4), the design tensions (§3), directions D1–D5 (§4), and the phased disposition plan (§7)                                                                                                |
 
 This document takes a whole-system look at VAgent's type system: what exists, where the special
 cases and carve-outs are, and what a more coherent design would look like. It builds on the verified
 investigation in the review brief (`design/projects/vagent-type-system-review/brief-common.md`) and
 the code it cites. Where the spec (`vagent-agent-language.md`), the user guide, and the
 implementation disagree, the implementation is truth and the divergence is itself a finding.
+
+______________________________________________________________________
+
+## Contents
+
+- [1. Why now](#1-why-now)
+- [2. Current inventory (verified against code)](#2-current-inventory-verified-against-code)
+- [3. The design tensions](#3-the-design-tensions)
+- [4. Rationalization directions (for expert review)][toc-01]
+- [5. What the experts are asked](#5-what-the-experts-are-asked)
+- [6. Review records](#6-review-records)
+- [7. Disposition (rounds 1–5, converged)](#7-disposition-rounds-15-converged)
+- [Appendix: Versioning and Change History](#appendix-versioning-and-change-history)
+
+______________________________________________________________________
 
 ## 1. Why now
 
@@ -25,6 +46,8 @@ The self-hosting compiler work exposed the type system's fault lines:
 The type system was designed for the *surface* language — agents, beliefs, events — and the
 metaprogramming substrate (`Cell`, `Code<T>`, `cells"…"`, `run`) grew around it as special cases.
 The result works, but the seams show.
+
+______________________________________________________________________
 
 ## 2. Current inventory (verified against code)
 
@@ -219,6 +242,8 @@ Every special case found in the investigation, grouped by kind:
 - Stale `Code<T>`-invariance comment (`checker.cpp:776-780`) — actual `compatible()` recurses
   covariantly on `Code` arguments too.
 
+______________________________________________________________________
+
 ## 3. The design tensions
 
 **T1. Where does heterogeneity live?** At runtime it lives in the cell graph — untyped, total. At
@@ -248,6 +273,8 @@ rule ("`Opt` is peeled exactly at consumption boundaries X, Y, Z") would help.
 **T6. Sum types.** `Opt` and `Result` are hand-rolled sums with dedicated syntax (`?`/`!`/`??`/`?.`,
 `match` exhaustiveness). A general `enum`/union decl kind would subsume them — or the special cases
 could be documented as the *intended* permanent surface (Rust's `Option`/`Result` precedent).
+
+______________________________________________________________________
 
 ## 4. Rationalization directions (for expert review)
 
@@ -281,6 +308,8 @@ not just pattern matching).
 **D5. Full ADT (Haskell-style).** Parametric ADTs with type-class-like dispatch. Almost certainly
 too large; listed for completeness — experts should say why not if they disagree.
 
+______________________________________________________________________
+
 ## 5. What the experts are asked
 
 Each reviewer addresses: (a) which direction (D1–D5) or hybrid is right for VAgent *given its actual
@@ -290,7 +319,12 @@ type system looks like; (d) what must NOT change (invariants: goal-directed trut
 turn boundaries, Spool-Mesh isolation, the `StagedDriver` migration seam — the host loop that runs
 self-hosted compiler fragments turn-by-turn while the C++ compiler remains canonical).
 
+______________________________________________________________________
+
 ## 6. Review records
+
+The archive lives in `design/projects/vagent-type-system-review/`; its `README.md` indexes the
+panel, each round's scope and verdicts, and the outcome.
 
 - `design/projects/vagent-type-system-review/brief-common.md` — shared brief
 - `design/projects/vagent-type-system-review/findings.md` — the verified investigation (§2's source)
@@ -302,8 +336,22 @@ self-hosted compiler fragments turn-by-turn while the C++ compiler remains canon
   critics, vortex-design-critique format)
 - `design/projects/vagent-type-system-review/r2-disposition.md` — round-2 rulings; §7.4 records the
   resulting decisions
+- `design/projects/vagent-type-system-review/r3-*.md` — round-3 verification of the R2 folds, all
+  eight critics
+- `design/projects/vagent-type-system-review/r3-disposition.md` — round-3 rulings (five critics
+  converged; every MAJOR folded)
+- `design/projects/vagent-type-system-review/r4-*.md` — round-4 re-review of the three non-converged
+  critics (`julia-expert`, `vagent-codebase`, `vagent-expert`)
+- `design/projects/vagent-type-system-review/r4-disposition.md` — round-4 rulings (two converged;
+  the `std:hypertime` five-site divergence and the none-yield class folded)
+- `design/projects/vagent-type-system-review/r5-vagent-codebase.md` — round-5 re-review of the last
+  non-converged critic
+- `design/projects/vagent-type-system-review/r5-disposition.md` — round-5 rulings; **CONVERGED —
+  gate met**: every critic's final verdict is zero BLOCKING + zero MAJOR
 
-## 7. Disposition (rounds 1–2)
+______________________________________________________________________
+
+## 7. Disposition (rounds 1–5, converged)
 
 ### 7.1 Convergence
 
@@ -604,3 +652,21 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
    documents it, but the compiler `Let` arm `requireSame`-refuses (`compiler.cpp:1226-1231`).
    Phase-1 item: verify `Opt<T>`'s runtime representation admits bare-`T` promotion; relax
    `requireSame` or remove the lift and the guide claim.
+
+______________________________________________________________________
+
+## Appendix: Versioning and Change History
+
+**1.0 — Initial draft; five-round review converged.** Initial draft from the verified investigation
+in `design/projects/vagent-type-system-review/` (`brief-common.md`, `findings.md`): the §2 code
+inventory, the §2.4 carve-out catalog, the §3 design tensions, the D1–D5 rationalization directions
+(§4), and the expert-review questions (§5). Revised through five rounds of multi-expert review —
+eight critics (`vagent-codebase`, `vortex-codebase`, `vagent-expert`, `technical-writer`,
+`julia-expert`, `haskell-expert`, `rust-expert`, `sarl-expert`), tapering to the non-converged
+critics in rounds 4–5 — ending CONVERGED with zero BLOCKING and zero MAJOR findings in every
+critic's final verdict (`design/projects/vagent-type-system-review/README.md`, `r5-disposition.md`).
+The review adopted D2 minimal coherence now → D3 Cell-formalized end-state → D4-lite only if earned,
+rejected D5, and produced the 16-item Phase-1 bug list, the Phase-2 plan, and the gated Phase-3
+options recorded in §7.
+
+[toc-01]: #4-rationalization-directions-for-expert-review
