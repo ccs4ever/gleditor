@@ -87,8 +87,8 @@ Every special case found in the investigation, grouped by kind:
   missing-features doc designs `Result<_, ZigzagError>` returns across the whole `std:zigzag`
   surface (P27, `vagent-metacircular-missing-features.md:239-284`), and `read_file`/`read_stdin` are
   designed `Result` consumers (`vagent-agent-language.md:2120-2121`).
-- `Code<T>` — parameterized form never lowers (`scalarType` → nullopt); bare `Code` is the parameter
-  wildcard.
+- `Code<T>` — neither form lowers (`scalarType` → nullopt for parameterized and bare `Code` alike);
+  bare `Code` is the parameter wildcard at the checker.
 
 #### C. Opaque/internal types
 
@@ -105,7 +105,8 @@ Every special case found in the investigation, grouped by kind:
   `Cell`-valued maps.
 - `Cell` — the de-facto heterogeneous container at runtime, but an opaque nominal scalar at the
   checker: no literal coerces to it (`expected Cell, got [Str]`). Construction requires `make_cell`,
-  `cells"…"`, record/term literals, or `std:meta make_cell(any)`.
+  record/term literals, or `std:meta make_cell(any)` (`cells"…"` yields `List<Cell>`, not `Cell` —
+  §2.4F).
 
 #### D. Signature/runtime mismatches
 
@@ -320,7 +321,8 @@ Bugs to fix (all verified, none debatable):
    `#ZZ_PROMOTE → Cell` arity 1 at `compiler.cpp:359`/`:447`/`materialize.cpp:536`, host impl
    `Str`-or-none at `vortex_stdlib.cpp:3159-3169`). Align all three tables plus the `Opt<Int>`→int64
    budget marshal at the `#ZZ_PROMOTE` boundary (`none` must encode the host's unbounded sentinel
-   explicitly — a raw `noneCell` ref would read as `maxOps ≈ 2.1e9`), and sync spec §10.4 + user
+   explicitly — a raw `noneCell` ref is a lazily-minted arena slot index, mint-order-dependent, so
+   as an int64 budget it reads as an arbitrary small-or-large op count), and sync spec §10.4 + user
    guide (including the stale four-arg form at `docs/vagent-user-guide.md:1884` and the `Ok(?ver)`
    examples at `vagent-agent-language.md:3510,3523` → `Some`/`none`).
 1. **Builtin signature drift** (vagent-codebase): builtin signatures are hand-duplicated across ≥5
@@ -340,9 +342,10 @@ Bugs to fix (all verified, none debatable):
    `ZigzagError`/`Result` are spelled in spec §10.4 and designed across the P27 `std:zigzag`
    surface; `CellValue` is a v4.0 construct absent from the user guide's type table. Actions:
    `CellValue` gets documented in the user guide or folded into a real enum story (Phase 3);
-   `ZigzagError`/`Result` stay spellable per spec — their coherence arrives via the `promote`
-   resolution (Q8) and the P26/P27 `Result` consumers, which is what earns D4-lite's `Result`
-   consumption work.
+   `ZigzagError`/`Result` stay spellable as type names per spec §10.4 (unspellable would create
+   spec/code divergence) but admit no constructors, patterns, or new user signature uses until
+   P26/P27 land real `Result` producers — their coherence arrives via the `promote` resolution (Q8),
+   which is what earns D4-lite's `Result` consumption work.
 1. **`Option` alias trap** — either implement in `scalarType` or remove from `isOptType`.
    `Option<Int>` passes `check`, fails `run` (reproduced live by rust-expert).
 1. **`any`/`<any>` duality** — `Type::operator==` is deep structural equality over
@@ -367,10 +370,11 @@ Bugs to fix (all verified, none debatable):
 1. **`spawn`/`adopt` stale comment** (`checker.cpp:303-307`) — they yield bare `Agent`/`Intention`.
 1. **`Result` has no consumption syntax** — CtorPattern knows only `Some` + record/event names
    (`checker.cpp:2241-2280`); spec examples use `Ok(?v)`/`Err` patterns
-   (`vagent-agent-language.md:3510,3523`) that don't exist. Per §7.4-Q3: restrict `Result` to
-   host-internal signatures; after Q8's `Opt` promote it has zero producers. `Ok`/`Err`
-   ctor-patterns return only when P26/P27 land a real `Result` producer — adding patterns for a type
-   nothing can produce recreates the construct/destructure asymmetry in miniature.
+   (`vagent-agent-language.md:3510,3523`) that don't exist. Per §7.4-Q3: `Result` stays spellable as
+   a type name but is restricted to host-internal signature use — after Q8's `Opt` promote it has
+   zero producers. `Ok`/`Err` ctor-patterns return only when P26/P27 land a real `Result` producer —
+   adding patterns for a type nothing can produce recreates the construct/destructure asymmetry in
+   miniature.
 1. **Constructor expressions missing** — `Some(3)`/`Pt(1,2)` → `UnknownName` while the corresponding
    *patterns* work. VAgent destructures sums it cannot construct — even for built-in `Opt`. Minimum
    fix: `Some(v)` and `none` expressions (needed anyway); record/event ctor expressions are D4a
@@ -423,7 +427,8 @@ Coherence fixes (the "rationalize" half of D2):
   must say so or it lies.
 - **Expected-type propagation for literals** — `[1, optInt]` should infer `List<Opt<Int>>` via
   pairwise join (julia/rust experts independently proposed); `List<<any>>` already does this for
-  `[]`. Bounded change in `checker.cpp` list-literal inference.
+  `[]`. Elements with no common supertype (`[1, "a"]`) join to `<any>` — the same gradual fallback
+  the empty list already takes. Bounded change in `checker.cpp` list-literal inference.
 - **`CellList` special case** — document `List<Cell>`→`Scalar::CellList` as the one typed-list
   lowering specialization.
 - **`Code<T>` invariance comment** (`checker.cpp:776-780`) is stale — `compatible()` recurses
@@ -500,13 +505,15 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
    source; Phase-1 unifies the internal spelling first. Revisit only if D4-lite or the type-as-data
    encoding creates a consumer.
 1. **`cast_cell<T>` — defer to Phase-2 design evaluation.** If adopted: `cast_cell<T>(c): Opt<T>`,
-   Cell→typed direction only, closed `CellValue` codomain (a five-name union, not real
-   parametricity), `Opt` never `#Fail`, signatures through the single-sourced table.
-1. **`Result` — restrict to host-internal signatures.** With Q8's `Opt` promote it has zero
-   producers; it stays spellable per spec (P26/P27 `Result` consumers are designed) but admits no
-   new user spellings until then. `Ok`/`Err` ctor-patterns return only when a real `Result` producer
-   lands — patterns for an unproducible type recreate the construct/destructure asymmetry. Full sum
-   promotion is D4b, gated.
+   Cell→typed direction only, closed codomain of the four `CellValue` scalars plus `Cell`
+   passthrough (not real parametricity), `Opt` never `#Fail`, signatures through the single-sourced
+   table.
+1. **`Result` — spellable but producerless; host-internal signature use until P26/P27.** With Q8's
+   `Opt` promote it has zero producers; it stays spellable as a type name per spec §10.4 (and
+   `ZigzagError` likewise — its only signature reference, `promote`, moves to `Opt<MicroVersion>`)
+   but admits no constructors, patterns, or new user signature uses until then. `Ok`/`Err`
+   ctor-patterns return only when a real `Result` producer lands — patterns for an unproducible type
+   recreate the construct/destructure asymmetry. Full sum promotion is D4b, gated.
 1. **`lowerable()` — checker-side predicate single-sourced WITH `scalarType`.** Mark/warn, not
    refuse. Caveat recorded: it predicts fragment-head lowering, not full type fidelity
    (`Opt<CellValue>` reports lowerable while arguments degrade at preflight).
