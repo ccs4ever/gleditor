@@ -129,22 +129,23 @@ Every special case found in the investigation, grouped by kind:
   `delete`, `clone_chain`, `duplicate` are lowerable but not checkable — they fall through to
   `UnknownName`. The inverse direction of the checked-but-not-lowerable gap: here the *checker* is
   narrower than the *lowerer*. Related drift in the same table family is the worst in the system —
-  `std:hypertime` has **five declaration sites that disagree**: checker (`checker.cpp:1186-1210`),
+  `std:hypertime` has **five declaration sites that disagree**: checker (`checker.cpp:1182-1211`),
   compiler module-call (`compiler.cpp:373-400`), compiler `kBare` duplicates
-  (`compiler.cpp:448-468`), materialize mirrors (`materialize.cpp:490-502,549-561`), and VM `regN`
+  (`compiler.cpp:448-468`), materialize mirrors (`materialize.cpp:489-504,548-563`), and VM `regN`
   bindings (`vortex_stdlib.cpp:8473-8488`, which match the *checker* arities). On top of that, spec
-  §10.6 (`vagent-agent-language.md:2205-2230`) specifies a **different API** — `path(from,to)`,
+  §10.6 (`vagent-agent-language.md:2205-2238`) specifies a **different API** — `path(from,to)`,
   `head(branch: Str)`, `repoint_head(branch, target)`, `heads()→Map<Str,MV>`, `branch(v)→Str` —
-  agreeing with the lowering arities on only 3 of 5 disputed verbs and matching no site's semantics.
-  There is no oracle: an owner ruling must pick the intended API before any consistency test can
-  adjudicate (Phase-1 item 3). The `Opt` drift is bidirectional — `parent`/`next`/ `jump_ancestor`
-  non-`Opt` in checker vs `Opt` in compiler+spec (checker is the outlier), `parse` `Opt` in
-  checker+spec vs non-`Opt` in compiler. And a third drift class sits underneath: eleven VM handlers
-  return `{}`→`noneCell` for non-member versions (`vortex_stdlib.cpp:3509-3598`), so `lca`, `depth`,
+  agreeing with the lowering arities on only 3 of 5 disputed verbs and matching none of their
+  semantics (it does agree with checker+VM on the ~7 uncontested verbs). There is no oracle: an
+  owner ruling must pick the intended API before any consistency test can adjudicate (Phase-1 item
+  3). The `Opt` drift is bidirectional — `parent`/`next`/`jump_ancestor` non-`Opt` in checker vs
+  `Opt` in compiler+spec (checker is the outlier), `parse` `Opt` in checker+spec vs non-`Opt` in
+  compiler. And a third drift class sits underneath: eleven VM handlers return `{}`→`noneCell` for
+  versions the bound store doesn't contain (`vortex_stdlib.cpp:3509-3598`), so `lca`, `depth`,
   `children`, `to_str`, `latest`, `head`, `branch` are typed non-`Opt` in *both* checker and
   compiler yet yield `none` — spec §10.6's own prose documents the none-yield while its signatures
   type non-`Opt`, so the spec is internally inconsistent here too. `repoint_head`'s VM handler
-  returns `Bool` under a declared `()` (`vortex_stdlib.cpp:3590-3592`), and `heads` is `List` in all
+  returns `Bool` under a declared `()` (`vortex_stdlib.cpp:3580-3582`), and `heads` is `List` in all
   code vs `Map` in spec.
 - `std:map` coverage asymmetry — the largest instance: six compiler module-call entries
   (`compiler.cpp:343-352`), six `kBare` names (`compiler.cpp:435-442`), and materialize mirrors
@@ -174,7 +175,7 @@ Every special case found in the investigation, grouped by kind:
   (`compiler.cpp:3263-3273` — `#HYPER_CMP` sign compare, no fail gate), matching the checker's
   `named("Bool")` arm. Real defects live next door (Phase-1): three MicroVersion surface-form
   families — ungated condition comparisons, match guards on `"@…"` strings, pattern tests comparing
-  sigil literals to bare-`str()` outputs (item 15) — plus the emitter `Bool` divergence (item 16).
+  sigil literals to bare-`str()` outputs (item 14) — plus the emitter `Bool` divergence (item 15).
 - `&` → right type (`checker.cpp:2496`), `|` → left-anchored result (`checker.cpp:2471-2493`).
 - `++` concatenates `Str` **and** `List` (→ left type, `checker.cpp:2518-2523`).
 - `for` does not peel `Opt` — `List<T>`→`T` directly (`checker.cpp:2986-3000`); `deliveryTarget`
@@ -355,13 +356,14 @@ Bugs to fix (all verified, none debatable):
    asymmetry (16 lowerable vs 9 checkable, §2.4D), the `std:map` zero-checker gap, the
    method-surface drift, and the five-site `std:hypertime` divergence (§2.4D — checker, module-call,
    `kBare`, materialize, VM `regN`, plus a spec §10.6 that specifies a different API). Prerequisite:
-   an owner ruling on the intended hypertime API (spec §10.6's store-aware surface vs the
-   implemented name-arithmetic one) — the consistency test cannot adjudicate semantics. Scope must
-   also cover the VM `regN` binding table and the none-yield class (eleven handlers return
-   `noneCell`; seven verbs typed non-`Opt` in both checker and compiler; `repoint_head` returns
-   `Bool` under `()`). Single-source the signature table or add a consistency test that diffs
-   **all** the tables — module-call, `kBare`, `mapMethod`, materialize mirrors, VM `regN`, and
-   declared-types-vs-none-yield — or the largest drift farms stay unmeasured.
+   an owner ruling on the intended hypertime API (spec §10.6's branch-name/path/heads API shape vs
+   the implemented name-arithmetic surface — implemented hypertime is itself store-aware for the
+   membership verbs, so the axis is API shape, not store-awareness) — the consistency test cannot
+   adjudicate semantics. Scope must also cover the VM `regN` binding table and the none-yield class
+   (eleven handlers return `noneCell`; seven verbs typed non-`Opt` in both checker and compiler;
+   `repoint_head` returns `Bool` under `()`). Single-source the signature table or add a consistency
+   test that diffs **all** the tables — module-call, `kBare`, `mapMethod`, materialize mirrors, VM
+   `regN`, and declared-types-vs-none-yield — or the largest drift farms stay unmeasured.
 1. **`std:map` status ruling** (vagent-codebase, R2): the six map verbs have lowering tables but no
    checker surface and no reachable import — document them as staged-pipeline-internal (checker
    whitelist stays closed) unless a `.vagent` consumer emerges, the same standard Phase 3 applies to
