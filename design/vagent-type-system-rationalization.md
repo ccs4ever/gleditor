@@ -122,9 +122,11 @@ Every special case found in the investigation, grouped by kind:
   the checker declares only 9 (`checker.cpp:1228-1249`). `step`, `insert`, `unlink`, `link`,
   `delete`, `clone_chain`, `duplicate` are lowerable but not checkable — they fall through to
   `UnknownName`. The inverse direction of the checked-but-not-lowerable gap: here the *checker* is
-  narrower than the *lowerer*. Related drift in the same table family: `parent`/`next`/
-  `jump_ancestor` are non-`Opt` in the checker vs `Opt` in the compiler, and `parse` is `Opt` in the
-  checker vs non-`Opt` in the compiler (vagent-expert).
+  narrower than the *lowerer*. Related drift in the same table family is worse than `Opt`
+  mismatches: `parent`/`next`/`jump_ancestor` are non-`Opt` in the checker vs `Opt` in the compiler
+  and `parse` is `Opt` in the checker vs non-`Opt` in the compiler (vagent-expert), and several
+  verbs disagree on **arity** — `path` 1-vs-2, `branch` 2-vs-3, `latest`/`head` 0-vs-1,
+  `repoint_head` 1-vs-2 (checker `checker.cpp:1186-1210` vs compiler `compiler.cpp:373-400`).
 - `std:map` coverage asymmetry — the largest instance: six compiler module-call entries
   (`compiler.cpp:343-352`), six `kBare` names (`compiler.cpp:435-441`), and materialize mirrors
   implement six map verbs, while the checker has **no** `std:map` anywhere — no signature block and
@@ -136,9 +138,10 @@ Every special case found in the investigation, grouped by kind:
   staged-internal unless a `.vagent` consumer emerges.
 - Method-surface drift — the checker admits `m.contains`/`m.has` (`checker.cpp:1650`),
   `opt.unwrap()`/`o.unwrap()` (`checker.cpp:1670-1676`, ~1716-1720), and SafeNav forms
-  `m?.get`/`opt?.unwrap` (`checker.cpp:1686-1720`), but the compiler's `mapMethod` table has only
-  `has` (`compiler.cpp:481-490`) and its call arm requires a `Field` callee
-  (`compiler.cpp:1781-1790`) — check-pass/lower-refuse that feeds `emitDeclHead`'s silent stub.
+  `m?.get`/`opt?.unwrap` (`checker.cpp:1686-1720`), but the compiler's `mapMethod` table carries
+  only `get`/`set`/`has`/`keys`/`len` (`compiler.cpp:481-490`) — no `contains`, no `unwrap` — and
+  its call arm requires a `Field` callee (`compiler.cpp:1781-1790`) — check-pass/lower-refuse that
+  feeds `emitDeclHead`'s silent stub.
 - `spawn`/`adopt` — yield bare `Agent`/`Intention`; the `Opt` comment at `checker.cpp:303-307` is
   stale.
 
@@ -489,7 +492,7 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
   check-but-unimplemented.
 - Spool-Mesh isolation: cell refs never cross arenas; `Cell` values are session-local.
 
-### 7.4 Round-2 rulings (all eight questions decided; dispositions in `r2-disposition.md`)
+### 7.4 Round-2 rulings (all nine questions decided; dispositions in `r2-disposition.md`)
 
 1. **Spellable `Any` — keep `<any>` internal and unspellable.** It is a bidirectional gradual
    wildcard, not a proper top type; spelling it reintroduces the sentinels-banished discipline as a
@@ -500,9 +503,10 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
    Cell→typed direction only, closed `CellValue` codomain (a five-name union, not real
    parametricity), `Opt` never `#Fail`, signatures through the single-sourced table.
 1. **`Result` — restrict to host-internal signatures.** With Q8's `Opt` promote it has zero
-   producers; it becomes unspellable until P26/P27 land real `Result` consumers. `Ok`/`Err`
-   ctor-patterns return only then — patterns for an unproducible type recreate the
-   construct/destructure asymmetry. Full sum promotion is D4b, gated.
+   producers; it stays spellable per spec (P26/P27 `Result` consumers are designed) but admits no
+   new user spellings until then. `Ok`/`Err` ctor-patterns return only when a real `Result` producer
+   lands — patterns for an unproducible type recreate the construct/destructure asymmetry. Full sum
+   promotion is D4b, gated.
 1. **`lowerable()` — checker-side predicate single-sourced WITH `scalarType`.** Mark/warn, not
    refuse. Caveat recorded: it predicts fragment-head lowering, not full type fidelity
    (`Opt<CellValue>` reports lowerable while arguments degrade at preflight).
@@ -521,14 +525,15 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
 1. **`promote` signature — `(Cell, Opt<Int>) → Opt<MicroVersion>`.** The host returns
    version-string-or-none and a MicroVersion's runtime representation IS that string — payload-
    exact, keeps `std:hypertime` verbs applicable, and `Opt` provides both failure disciplines
-   (`?`→`#Fail`, `??`/`!= none`→value). Refused: spec's `Result` (host produces no `ZigzagError`
-   value — `zzPromote` discards the promote error — and `Result` has no consumption syntax);
-   vortex's `Opt<Str>` (loses MicroVersion typing for zero gain); vagent-codebase's R1
-   `(Cell,Int)`+`#Fail` (converts routine absence into goal backtracking); the missing-features
-   doc's `Result<Str,ZigzagError>` variant. Budget stays `Opt<Int>` per spec §10.4 with explicit
-   none→unbounded marshal at the boundary; vagent-codebase's `(Cell,Int)` alternative (≤0 =
-   unbounded, matching `toInt64(args[1])>0`) is recorded if spec churn is preferred. Spec §10.4,
-   user guide (incl. the stale four-arg form), and the `Ok(?ver)` examples amend in the same change.
+   (`?`→`#Fail`, `??`/`!= none`→value). Refused: spec's `Result` (promote failure is value-or-none —
+   `zigzag::promote` returns `optional<Promoted>` with no error value, so no `ZigzagError` can be
+   produced — and `Result` has no consumption syntax); vortex's `Opt<Str>` (loses MicroVersion
+   typing for zero gain); vagent-codebase's R1 `(Cell,Int)`+`#Fail` (converts routine absence into
+   goal backtracking); the missing-features doc's `Result<Str,ZigzagError>` variant. Budget stays
+   `Opt<Int>` per spec §10.4 with explicit none→unbounded marshal at the boundary; vagent-codebase's
+   `(Cell,Int)` alternative (≤0 = unbounded, matching `toInt64(args[1])>0`) is recorded if spec
+   churn is preferred. Spec §10.4, user guide (incl. the stale four-arg form), and the `Ok(?ver)`
+   examples amend in the same change.
 1. **`let`-promotion — verify before assuming.** `compatible()` admits `T → Opt<T>` and the guide
    documents it, but the compiler `Let` arm `requireSame`-refuses (`compiler.cpp:1226-1231`).
    Phase-1 item: verify `Opt<T>`'s runtime representation admits bare-`T` promotion; relax
