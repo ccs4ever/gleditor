@@ -75,7 +75,7 @@ std::optional<Scalar> scalarType(const Type &type) {
   if (type.name == "Cell") return Scalar::Cell;
   if (type.name == "MicroVersion") return Scalar::MicroVersion;
   if (type.name == "<range>") return Scalar::Range;
-  if (type.name == "any" || type.name == "<any>") return Scalar::Any;
+  if (type.name == "<any>") return Scalar::Any;
   return std::nullopt;
 }
 
@@ -96,19 +96,19 @@ std::optional<Type> resultType(Scalar type) {
   case Scalar::CellList:
     return Type{"List", {Type{"Cell", {}}}};
   case Scalar::Opt:
-    return Type{"Opt", {Type{"any", {}}}};
+    return Type{"Opt", {Type{"<any>", {}}}};
   case Scalar::Map:
-    return Type{"Map", {Type{"any", {}}, Type{"any", {}}}};
+    return Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}};
   case Scalar::Tuple:
     return Type{"Tuple", {}};
   case Scalar::List:
-    return Type{"List", {Type{"any", {}}}};
+    return Type{"List", {Type{"<any>", {}}}};
   case Scalar::MicroVersion:
     return Type{"MicroVersion", {}};
   case Scalar::Range:
     return Type{"<range>", {}};
   case Scalar::Any:
-    return Type{"any", {}};
+    return Type{"<any>", {}};
   case Scalar::Bottom:
     return std::nullopt;
   }
@@ -343,12 +343,12 @@ private:
         // std:map — the P37/P39 tree map. get→Opt<V>, set mutates and
         // returns the root, has/keys/len are the read probes.
         {"std:map/create",
-         {"#MAP_CREATE", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 0}},
-        {"std:map/get", {"#MAP_GET", Type{"Opt", {Type{"any", {}}}}, 2}},
+         {"#MAP_CREATE", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 0}},
+        {"std:map/get", {"#MAP_GET", Type{"Opt", {Type{"<any>", {}}}}, 2}},
         {"std:map/set",
-         {"#MAP_SET", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 3}},
+         {"#MAP_SET", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 3}},
         {"std:map/has", {"#MAP_HAS", Type{"Bool", {}}, 2}},
-        {"std:map/keys", {"#MAP_KEYS", Type{"List", {Type{"any", {}}}}, 1}},
+        {"std:map/keys", {"#MAP_KEYS", Type{"List", {Type{"<any>", {}}}}, 1}},
         {"std:map/len", {"#MAP_LEN", Type{"Int", {}}, 1}},
         // std:zigzag — the cell-space primitives.
         {"std:zigzag/make_cell", {"#ZZ_MAKE_CELL", Type{"Cell", {}}, 1}},
@@ -432,14 +432,14 @@ private:
   // that are already builtins (make_cell, head_of, …) stay builtins.
   static const ModuleCall *bareStdlibCall(std::string_view name) {
     static const std::unordered_map<std::string_view, ModuleCall> kBare{
-        {"get", {"#MAP_GET", Type{"Opt", {Type{"any", {}}}}, 2}},
+        {"get", {"#MAP_GET", Type{"Opt", {Type{"<any>", {}}}}, 2}},
         {"set",
-         {"#MAP_SET", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 3}},
+         {"#MAP_SET", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 3}},
         {"has", {"#MAP_HAS", Type{"Bool", {}}, 2}},
-        {"keys", {"#MAP_KEYS", Type{"List", {Type{"any", {}}}}, 1}},
+        {"keys", {"#MAP_KEYS", Type{"List", {Type{"<any>", {}}}}, 1}},
         {"len", {"#MAP_LEN", Type{"Int", {}}, 1}},
         {"create",
-         {"#MAP_CREATE", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 0}},
+         {"#MAP_CREATE", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 0}},
         {"text_of", {"#ZZ_TEXT_OF", Type{"Str", {}}, 1}},
         {"set_text", {"#ZZ_SET_TEXT", Type{"()", {}}, 2}},
         {"set_value", {"#ZZ_SET_VALUE", Type{"()", {}}, 2}},
@@ -480,11 +480,11 @@ private:
   };
   static const MapMethod *mapMethod(std::string_view method) {
     static const std::unordered_map<std::string_view, MapMethod> kMethods{
-        {"get", {"#MAP_GET", Type{"Opt", {Type{"any", {}}}}, 1}},
+        {"get", {"#MAP_GET", Type{"Opt", {Type{"<any>", {}}}}, 1}},
         {"set",
-         {"#MAP_SET", Type{"Map", {Type{"any", {}}, Type{"any", {}}}}, 2}},
+         {"#MAP_SET", Type{"Map", {Type{"<any>", {}}, Type{"<any>", {}}}}, 2}},
         {"has", {"#MAP_HAS", Type{"Bool", {}}, 1}},
-        {"keys", {"#MAP_KEYS", Type{"List", {Type{"any", {}}}}, 0}},
+        {"keys", {"#MAP_KEYS", Type{"List", {Type{"<any>", {}}}}, 0}},
         {"len", {"#MAP_LEN", Type{"Int", {}}, 0}},
     };
     const auto it = kMethods.find(method);
@@ -1948,7 +1948,7 @@ private:
           baseRich != resultTypes_.end() ? baseRich->second : Type{};
       const auto elemOf = [&](const Type &container) -> Type {
         return !container.arguments.empty() ? container.arguments.front()
-                                            : Type{"any", {}};
+                                            : Type{"<any>", {}};
       };
       if (baseTypeName.name == "Map" && baseTypeName.arguments.size() == 2) {
         if (indexType != Scalar::Bottom &&
@@ -1976,7 +1976,7 @@ private:
         resultTypes_[&expression] = Type{"Str", {}};
         type                      = Scalar::Str;
       } else if (baseType == Scalar::Map) {
-        resultTypes_[&expression] = Type{"Opt", {Type{"any", {}}}};
+        resultTypes_[&expression] = Type{"Opt", {Type{"<any>", {}}}};
         type                      = Scalar::Opt;
       } else {
         refuse(expression, DiagnosticCode::TypeMismatch,
@@ -1990,8 +1990,8 @@ private:
       if (expression.children.size() % 2 != 0)
         refuse(expression, DiagnosticCode::InvalidDeclaration,
                "map literal entries must be key/value pairs");
-      Type keyType{"any", {}};
-      Type valType{"any", {}};
+      Type keyType{"<any>", {}};
+      Type valType{"<any>", {}};
       for (std::size_t i = 0; i + 1 < expression.children.size(); i += 2) {
         const auto k =
             preflight(*expression.children[i], false, depth + 1, pure);
@@ -2000,10 +2000,10 @@ private:
         (void)k;
         (void)v;
         if (const auto kt = resultTypes_.find(expression.children[i].get());
-            kt != resultTypes_.end() && keyType.name == "any")
+            kt != resultTypes_.end() && keyType.name == "<any>")
           keyType = kt->second;
         if (const auto vt = resultTypes_.find(expression.children[i + 1].get());
-            vt != resultTypes_.end() && valType.name == "any")
+            vt != resultTypes_.end() && valType.name == "<any>")
           valType = vt->second;
       }
       resultTypes_[&expression] = Type{"Map", {keyType, valType}};
@@ -2028,7 +2028,7 @@ private:
       // A `[…]` literal — homogeneous element type per the checker.
       // List<Cell> is the cells-rank shape; anything else is a
       // materialized value list the module layer carries.
-      Type element{"any", {}};
+      Type element{"<any>", {}};
       Scalar elementScalar = Scalar::Bottom;
       for (const auto &child : expression.children) {
         const auto childType = preflight(*child, false, depth + 1, pure);
@@ -2037,7 +2037,7 @@ private:
         else if (childType != Scalar::Bottom && childType != elementScalar)
           refuse(*child, DiagnosticCode::TypeMismatch,
                  "list literal elements require a common type");
-        if (element.name == "any") {
+        if (element.name == "<any>") {
           if (const auto found = resultTypes_.find(child.get());
               found != resultTypes_.end())
             element = found->second;
@@ -2045,7 +2045,7 @@ private:
             element = *rt;
         }
       }
-      if (expression.children.empty()) element = Type{"any", {}};
+      if (expression.children.empty()) element = Type{"<any>", {}};
       if (elementScalar == Scalar::Cell || element.name == "Cell") {
         type                      = Scalar::CellList;
         resultTypes_[&expression] = Type{"List", {Type{"Cell", {}}}};
@@ -2057,7 +2057,7 @@ private:
     }
     case ExprKind::None: {
       arity(0);
-      resultTypes_[&expression] = Type{"Opt", {Type{"any", {}}}};
+      resultTypes_[&expression] = Type{"Opt", {Type{"<any>", {}}}};
       type                      = Scalar::Opt;
       break;
     }
@@ -2066,7 +2066,7 @@ private:
       arity(1);
       const auto baseType =
           preflight(*expression.children.front(), false, depth + 1, pure);
-      Type inner = baseType == Scalar::Opt ? Type{"any", {}} : Type{};
+      Type inner = baseType == Scalar::Opt ? Type{"<any>", {}} : Type{};
       if (const auto found =
               resultTypes_.find(expression.children.front().get());
           found != resultTypes_.end() && found->second.name == "Opt" &&
@@ -4004,7 +4004,7 @@ private:
     if (spine_ && spine_->exportLets && spine_->bindings)
       for (const auto &[name, local] : pendingSpineExports_) {
         const auto type = local.rich.value_or(
-            resultType(local.type).value_or(Type{"any", {}}));
+            resultType(local.type).value_or(Type{"<any>", {}}));
         (*spine_->bindings)[name] =
             CompilerBinding{localCells_.at(local.index), type,
                             /*stateSide=*/false, /*spineLocal=*/true};

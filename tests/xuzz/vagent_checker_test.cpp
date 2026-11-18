@@ -1642,17 +1642,13 @@ TEST(VagentCheckerTest, CanonicalOptionAndUnwrapSemantics) {
   )",
       DiagnosticCode::TypeMismatch);
 
-  // Legacy Option<T> unifies with Opt<T>
-  const auto unifies = diagnostics(R"(
+  // `Option<T>` is not a type name: it would check but fail to lower.
+  rejects(R"(
     agent A {
-      def f(a: Option<Int>): Opt<Int> {
-        let b: Opt<Int> := a
-        let c: Option<Int> := b
-        c
-      }
+      def f(a: Option<Int>): Opt<Int> { a }
     }
-  )");
-  EXPECT_TRUE(unifies.empty()) << describe(unifies);
+  )",
+          DiagnosticCode::UnknownName);
 }
 
 TEST(VagentCheckerTest, SafeNavigationAndNullCoalescing) {
@@ -2306,3 +2302,12 @@ TEST(VagentCheckerTest, StdlibCompilerModulesCheckClean) {
 }
 
 } // namespace
+
+TEST(VagentCheckerTest, DeclarationsMayNotShadowBuiltinTypesOrEvents) {
+  for (const char *name : {"Cell", "MicroVersion", "CellValue", "ZigzagError"})
+    rejects(std::string("record ") + name + " { x: Int }\n",
+            DiagnosticCode::DuplicateName);
+  rejects("event EffectDone\n", DiagnosticCode::DuplicateName);
+  // The deliberate, pinned shadow stays legal.
+  EXPECT_TRUE(diagnostics("record Result { x: Int }\n").empty());
+}

@@ -23,9 +23,9 @@ namespace {
 Type named(std::string name) { return {std::move(name), {}}; }
 Type list(Type element) { return {"List", {std::move(element)}}; }
 Type optional(Type element) { return {"Opt", {std::move(element)}}; }
-inline bool isOptType(std::string_view name) noexcept {
-  return name == "Opt" || name == "Option";
-}
+// `Option<T>` is not a spelling: the compiler's scalarType lowers only
+// "Opt", so an alias that checked would refuse at lowering.
+inline bool isOptType(std::string_view name) noexcept { return name == "Opt"; }
 inline bool isLiteralZero(const Expr &expr) noexcept {
   if (expr.kind != ExprKind::Integer) return false;
   auto text = expr.text;
@@ -3790,10 +3790,13 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
                                             : program_.declarations.front().loc)
                                      : program_.imports.front().loc);
   }
+  // Every builtin type name except `Result`, which a user `record Result`
+  // may deliberately shadow (validateType's builtinResult carve-out).
   static const std::set<std::string_view> builtinTypes{
-      "Int",   "Float", "Str",   "Bool",      "Duration",
-      "Time",  "Agent", "Space", "Intention", "Timer",
-      "Event", "List",  "Map",   "Opt",       "Code"};
+      "Int",       "Float",        "Str",       "Bool",        "Duration",
+      "Time",      "Agent",        "Space",     "Intention",   "Timer",
+      "Event",     "List",         "Map",       "Opt",         "Code",
+      "Cell",      "MicroVersion", "CellValue", "ZigzagError", "Tuple"};
   for (const auto &decl : program_.declarations) {
     require(!builtinTypes.contains(decl.name), DiagnosticCode::DuplicateName,
             "declaration shadows built-in type '" + decl.name + "'", decl.loc);
@@ -3802,7 +3805,7 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
             "duplicate declaration '" + decl.name + "'", decl.loc);
     if (decl.kind == DeclKind::Event)
       require(decl.name != "Event" && decl.name != "Initialize" &&
-                  decl.name != "Destroy" && decl.name != "GoalAchieved" &&
+                  decl.name != "EffectDone" && decl.name != "Destroy" && decl.name != "GoalAchieved" &&
                   decl.name != "GoalFailed" && decl.name != "GoalDropped" &&
                   decl.name != "PlanFailed" && decl.name != "EffectFailed" &&
                   decl.name != "ConditionFault" && decl.name != "ChildDown" &&
