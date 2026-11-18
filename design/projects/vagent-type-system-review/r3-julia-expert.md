@@ -36,7 +36,7 @@ None.
 
 ## MAJOR
 
-### 1. (§7.2 Phase-1 item 5 vs §7.4-Q3 / Phase-1 item 12) `Result` "stay spellable" contradicts "becomes unspellable"
+### 1. `Result` "stay spellable" contradicts "becomes unspellable"
 
 Full title: Phase-1 item 5 and the Q3 ruling give opposite actions on `Result` source-spellability
 
