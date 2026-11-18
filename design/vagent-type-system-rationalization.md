@@ -91,7 +91,7 @@ Every special case found in the investigation, grouped by kind:
   is designed-deferred, not accretion**: spec §10.4 spells it (`vagent-agent-language.md:2158`), the
   missing-features doc designs `Result<_, ZigzagError>` returns across the whole `std:zigzag`
   surface (P27, `vagent-metacircular-missing-features.md:239-284`), and `read_file`/`read_stdin` are
-  designed `Result` consumers (`vagent-agent-language.md:2120-2121`).
+  designed `Result`-producing ops (`vagent-agent-language.md:2120-2121`).
 - `Code<T>` — neither form lowers (`scalarType` → nullopt for parameterized and bare `Code` alike);
   bare `Code` is the parameter wildcard at the checker.
 
@@ -408,11 +408,16 @@ Bugs to fix (all verified, none debatable):
    (`compiler.cpp:2879-2884`) emits scalar `Eq` against the `"@…"`-sigil literal cell minted at
    `compiler.cpp:2106`, while every `#HYPER_*` op produces bare `MicroversionId::str()`
    (`vortex_stdlib.cpp:7797,8037,8362`) — checked-legal `match`/refutable-let patterns
-   (`compiler.cpp:3551,3356`) silently never match, and even `==` fails across provenance. Fix:
-   canonicalize `literals_` to bare `str()` at mint (keep `@` as source-only sigil — pin the
-   canonical form in Q8), extend `boolGate` (`compiler.cpp:654-658`) to cover MV comparisons in
-   condition positions only — do **not** change MV's value-position `Bool` result (Q7
-   keep-and-document) — and give match guards + pattern tests the `#HYPER_CMP`/canonical-form path.
+   (`compiler.cpp:3551,3356`) silently never match (the `==` operator itself is fine — it routes
+   through `#HYPER_CMP`; only pattern tests and match guards fail). Fix: canonicalize `literals_` to
+   bare `str()` at mint for static versions (keep `@` as source-only sigil — pin the canonical form
+   in Q8); the dynamic sentinels `@HEAD`/`@head` (`lexer.cpp:383-386`) have no static
+   `MicroversionId` — `MicroversionId::parse("HEAD")` throws — so they keep their sentinel text and
+   resolve via `tryParseMv` at runtime (dynamic-HEAD matching is already open owner decision U-MV).
+   Extend `boolGate` (`compiler.cpp:654-658`) to cover MV comparisons in condition positions only —
+   do **not** change MV's value-position `Bool` result (Q7 keep-and-document) — give match guards
+   the `#HYPER_CMP` path, and keep pattern tests on scalar `Eq` over canonical forms (the pinned
+   store-less `ScalarHarness` tests require it — `#HYPER_CMP` needs a bound store).
 1. **Emitter `Bool` divergence** (vagent-expert, self-host drift-gate violation): the in-language
    emitters produce `Bool` for comparisons (`inlang_emitter.cpp:181-202`, pinned
    `vagent_emitter_test.cpp:100-105`; `expr_emitter.vagent:245-256`;
@@ -563,17 +568,18 @@ The strongest argument (rust/haskell experts): VAgent **destructures sums it can
 1. **`promote` signature — `(Cell, Opt<Int>) → Opt<MicroVersion>`.** The host returns
    version-string-or-none and a MicroVersion's runtime representation IS that string — payload-
    exact, keeps `std:hypertime` verbs applicable, and `Opt` provides both failure disciplines
-   (`?`→`#Fail`, `??`/`!= none`→value). Canonical form pinned: bare `MicroversionId::str()` — the
-   `"@…"` sigil is source syntax only (this is also the Phase-1 pattern-test fix's other half).
-   Refused: spec's `Result` (promote failure is value-or-none — `zigzag::promote` returns
-   `optional<Promoted>` with no error value, so no `ZigzagError` can be produced — and `Result` has
-   no consumption syntax); vortex's `Opt<Str>` (loses MicroVersion typing for zero gain);
-   vagent-codebase's R1 `(Cell,Int)`+`#Fail` (converts routine absence into goal backtracking); the
-   missing-features doc's `Result<Str,ZigzagError>` variant. Budget stays `Opt<Int>` per spec §10.4
-   with explicit none→unbounded marshal at the boundary; vagent-codebase's `(Cell,Int)` alternative
-   (≤0 = unbounded, matching `toInt64(args[1])>0`) is recorded if spec churn is preferred. Spec
-   §10.4, user guide (incl. the stale four-arg form), and the `Ok(?ver)` examples amend in the same
-   change.
+   (`?`→`#Fail`, `??`/`!= none`→value). Canonical form pinned: bare `MicroversionId::str()` for
+   static versions — the `"@…"` sigil is source syntax only; dynamic sentinels (`@HEAD`/`@head`)
+   keep their sentinel text and resolve via `tryParseMv` (this is also the Phase-1 pattern-test
+   fix's other half). Refused: spec's `Result` (promote failure is value-or-none — `zigzag::promote`
+   returns `optional<Promoted>` with no error value, so no `ZigzagError` can be produced — and
+   `Result` has no consumption syntax); vortex's `Opt<Str>` (loses MicroVersion typing for zero
+   gain); vagent-codebase's R1 `(Cell,Int)`+`#Fail` (converts routine absence into goal
+   backtracking); the missing-features doc's `Result<Str,ZigzagError>` variant. Budget stays
+   `Opt<Int>` per spec §10.4 with explicit none→unbounded marshal at the boundary; vagent-codebase's
+   `(Cell,Int)` alternative (≤0 = unbounded, matching `toInt64(args[1])>0`) is recorded if spec
+   churn is preferred. Spec §10.4, user guide (incl. the stale four-arg form), and the `Ok(?ver)`
+   examples amend in the same change.
 1. **`let`-promotion — verify before assuming.** `compatible()` admits `T → Opt<T>` and the guide
    documents it, but the compiler `Let` arm `requireSame`-refuses (`compiler.cpp:1226-1231`).
    Phase-1 item: verify `Opt<T>`'s runtime representation admits bare-`T` promotion; relax
