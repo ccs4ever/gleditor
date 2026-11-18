@@ -1222,12 +1222,18 @@ private:
                "scalar local names must be snake_case and cannot be '_'");
       auto value =
           preflight(*expression.children.front(), false, depth + 1, pure);
+      bool promotedToOpt = false;
       if (expression.annotation) {
         const auto annotated = scalarType(*expression.annotation);
         if (!annotated)
           refuse(expression, DiagnosticCode::InvalidDeclaration,
                  "scalar local annotation is unsupported");
-        requireSame(expression, value, *annotated);
+        // compatible() lifts T to Opt<T> and Opt's runtime form is the
+        // payload itself (Some(v) lowers to v), so a bare scalar under an
+        // Opt annotation needs no conversion — only the static type moves.
+        promotedToOpt = *annotated == Scalar::Opt && value != Scalar::Opt &&
+                        value != Scalar::Bottom && value != Scalar::Any;
+        if (!promotedToOpt) requireSame(expression, value, *annotated);
         value = *annotated;
       }
       if (scopes_.back().contains(expression.text))
@@ -1241,6 +1247,7 @@ private:
                 resultTypes_.find(expression.children.front().get());
             rich != resultTypes_.end())
           local.rich = rich->second;
+        if (promotedToOpt) local.rich = *expression.annotation;
         scopes_.back().emplace(expression.text, local);
         // A spine segment's top-level `let` exports name→{cell,type} so
         // later segments resolve it through the accumulated bindings —

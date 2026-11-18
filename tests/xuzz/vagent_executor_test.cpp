@@ -17335,3 +17335,32 @@ TEST(VagentExecutorTest, StagedDriverExprCellsReportsErrorNodes) {
     EXPECT_NE(cells.error().find("exprCells:"), std::string::npos);
   }
 }
+
+TEST(VagentExecutorTest, LetAnnotationPromotesBareValueToOpt) {
+  // compatible() lifts T to Opt<T>; the Let arm used to refuse it at
+  // lowering. Opt's runtime form is the payload, so the value survives
+  // and `none` stays distinguishable.
+  StagedDriver driver;
+  ASSERT_TRUE(driver.addModule(R"vagent(
+module std:test:letpromote
+
+agent P {
+  def some_val(): Int {
+    let x: Opt<Int> := 3
+    x ?? 0
+  }
+  def none_val(): Int {
+    let y: Opt<Int> := none
+    y ?? 9
+  }
+}
+)vagent"));
+  const auto some = driver.invoke("std:test:letpromote", "some_val", {});
+  ASSERT_EQ(some.refusal, StageInvoke::Refusal::None) << some.detail;
+  ASSERT_TRUE(some.result);
+  EXPECT_EQ(std::get<std::int64_t>(*some.result), 3);
+  const auto none = driver.invoke("std:test:letpromote", "none_val", {});
+  ASSERT_EQ(none.refusal, StageInvoke::Refusal::None) << none.detail;
+  ASSERT_TRUE(none.result);
+  EXPECT_EQ(std::get<std::int64_t>(*none.result), 9);
+}
