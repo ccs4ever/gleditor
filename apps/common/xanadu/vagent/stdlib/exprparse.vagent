@@ -1,6 +1,6 @@
 module std:compiler:exprparse
 
-import std:goal (tab, upto)
+import std:goal (tab, upto, any)
 import std:zigzag as zz
 
 // Expression parser stage: a Pratt climber over the lexer's token lines
@@ -81,6 +81,46 @@ agent ExprParser {
     kid
   }
 
+  def set_values_cell(n: Cell, vcell: Cell): Cell {
+    let v_ok := if true then {
+      zz.set_link(n, "d.values", vcell)
+    } else {
+      false
+    }
+    n
+  }
+
+  def set_values(n: Cell, val: Str): Cell {
+    set_values_cell(n, zz.make_cell(val))
+  }
+
+  def link_var_rec(tail: Cell, rec: Cell, val: Cell): Cell {
+    let v_ok := if true then {
+      zz.set_link(tail, "d.vars", rec)
+    } else {
+      false
+    }
+    let vv_ok := if true then {
+      zz.set_link(rec, "d.values", val)
+    } else {
+      false
+    }
+    rec
+  }
+
+  def link_var(tail: Cell, vkey: Str, val: Cell): Cell {
+    link_var_rec(tail, zz.make_cell(vkey), val)
+  }
+
+  def is_pascal(s: Str): Bool {
+    if str_len(s) > 0 then {
+      let c := str_slice(s, 0, 1)
+      if c ? any("ABCDEFGHIJKLMNOPQRSTUVWXYZ") then true else false
+    } else {
+      false
+    }
+  }
+
   // 1 for an error node (kind "error"), else 0. Callers compare
   // `err_flag(c) == 1`: a Bool-returning def used as a condition succeeds
   // for `false` too (truth is success, not value), and a zz call inside a
@@ -117,9 +157,7 @@ agent ExprParser {
   }
 
   // expressionLayout()'s continuation test — the token after a newline
-  // run that keeps the expression going (parser.cpp startsContinuation;
-  // the lexer cannot produce DotDot/QuestionDot/DoubleQuestion/Question,
-  // so those kinds are absent).
+  // run that keeps the expression going (parser.cpp startsContinuation).
   def continuation(kind: Str, text: Str): Bool {
     match kind with {
       "Ampersand" => true
@@ -135,7 +173,11 @@ agent ExprParser {
       "Greater" => true
       "GreaterEqual" => true
       "Dot" => true
+      "DotDot" => true
+      "QuestionDot" => true
+      "DoubleQuestion" => true
       "Scan" => true
+      "Question" => true
       _ => match text with {
         "to" => true
         "by" => true
@@ -144,6 +186,85 @@ agent ExprParser {
         "do" => true
         "and" => true
         "or" => true
+        _ => false
+      }
+    }
+  }
+
+  // parser.cpp startsOperand: disambiguates postfix `?` (soft unwrap)
+  // from infix `?` (scan operator).
+  def starts_operand(kind: Str, text: Str): Bool {
+    match kind with {
+      "Integer" => true
+      "Float" => true
+      "String" => true
+      "Duration" => true
+      "MicroVersion" => true
+      "LogicVariable" => true
+      "Identifier" => true
+      "OpenBrace" => true
+      "OpenBracket" => true
+      "OpenParen" => true
+      "Minus" => true
+      "Bang" => true
+      "Star" => true
+      "Keyword" => match text with {
+        "Map" => true
+        "match" => true
+        "true" => true
+        "false" => true
+        "none" => true
+        "if" => true
+        "while" => true
+        "for" => true
+        "believes" => true
+        "findall" => true
+        "splice" => true
+        "static" => true
+        "not" => true
+        "scan" => true
+        "self" => true
+        "terminate" => true
+        "yield" => true
+        "consume" => true
+        "fail" => true
+        "return" => true
+        "emit" => true
+        "tell" => true
+        "untell" => true
+        "believe" => true
+        "forget" => true
+        "revise" => true
+        "spawn" => true
+        "adopt" => true
+        "achieve" => true
+        "ask" => true
+        "await" => true
+        "drop" => true
+        "stop" => true
+        "install" => true
+        "uninstall" => true
+        "mount" => true
+        "unmount" => true
+        _ => false
+      }
+      _ => false
+    }
+  }
+
+  def expr_ends_here(kind: Str, text: Str): Bool {
+    match kind with {
+      "Newline" => true
+      "Semicolon" => true
+      "CloseBrace" => true
+      "CloseParen" => true
+      "CloseBracket" => true
+      "Comma" => true
+      "EOF" => true
+      _ => match text with {
+        "else" => true
+        "then" => true
+        "do" => true
         _ => false
       }
     }
@@ -191,14 +312,17 @@ agent ExprParser {
       "Assign" => 1
       "RevAssign" => 1
       "Scan" => 2
+      "Question" => 2
       "Alternation" => 3
       "Ampersand" => 4
+      "DoubleQuestion" => 5
       "Equal" => 8
       "NotEqual" => 8
       "Less" => 8
       "LessEqual" => 8
       "Greater" => 8
       "GreaterEqual" => 8
+      "DotDot" => 9
       "Concat" => 10
       "Plus" => 10
       "Minus" => 10
@@ -235,6 +359,36 @@ agent ExprParser {
     climb(src, len, minp, nl, lp, lc)
   }
 
+  def is_nonassoc(pr: Int): Bool {
+    if pr == 2 then true
+    else if pr == 8 then true
+    else if pr == 9 then true
+    else false
+  }
+
+  def bin_tag(kind: Str, text: Str): Str {
+    if text == ":=" then "assign"
+    else if kind == "DoubleQuestion" then "coalesce"
+    else if kind == "DotDot" then "range"
+    else if text == "to" then "range"
+    else "binary"
+  }
+
+  def climb_tail(src: Str, len: Int, minp: Int, nl: Int, pr: Int,
+                 op_text: Str, rp: Int, bin: Cell): (Int, Cell) {
+    if is_nonassoc(pr) == true then {
+      let ne := expr_layout(src, rp, len, nl)
+      let nline := line_at(src, ne, len)
+      if prec(kind_of(nline), text_of_line(nline)) == pr then {
+        bad(ne, "operator '" ++ op_text ++ "' does not chain; use parentheses or '&'")
+      } else {
+        climb(src, len, minp, nl, rp, bin)
+      }
+    } else {
+      climb(src, len, minp, nl, rp, bin)
+    }
+  }
+
   def climb(src: Str, len: Int, minp: Int, nl: Int, pos: Int,
             left: Cell): (Int, Cell) {
     let epos := expr_layout(src, pos, len, nl)
@@ -251,11 +405,24 @@ agent ExprParser {
       let step := if pr == 1 then pr else pr + 1
       let (rp, rc) := parse_expr(src, next_pos(epos, str_len(line), len), len,
                                  step, nl)
-      let tag := if text == ":=" then "assign" else "binary"
-      let bin := mk(tag, text)
+      let tag := bin_tag(kind, text)
+      let bname := if kind == "DoubleQuestion" then "" else text
+      let bin := mk(tag, bname)
       let bin_l := link_kid(bin, bin, left)
       let bin_r := link_kid(bin, bin_l, rc)
-      climb(src, len, minp, nl, rp, bin)
+      if text == "to" then {
+        let bline := line_at(src, rp, len)
+        if text_of_line(bline) == "by" then {
+          let (sp, sc) := parse_expr(src, next_pos(rp, str_len(bline), len),
+                                     len, 10, nl)
+          let bin_s := link_kid(bin, bin_r, sc)
+          climb_tail(src, len, minp, nl, pr, text, sp, bin)
+        } else {
+          climb_tail(src, len, minp, nl, pr, text, rp, bin)
+        }
+      } else {
+        climb_tail(src, len, minp, nl, pr, text, rp, bin)
+      }
     }
   }
 
@@ -289,11 +456,125 @@ agent ExprParser {
     (op_pos, un)
   }
 
-  // A literal's source text without its quotes — lexer string tokens keep
-  // them; escapes are not decoded.
-  def unquote(text: Str): Str {
+  def decode_u_hex(hex: Str): Str {
+    match hex with {
+      "09" => "\t"
+      "9" => "\t"
+      "0a" => "\n"
+      "0A" => "\n"
+      "a" => "\n"
+      "A" => "\n"
+      "0b" => "\u{0b}"
+      "0B" => "\u{0b}"
+      "0c" => "\u{0c}"
+      "0C" => "\u{0c}"
+      "0d" => "\u{0d}"
+      "0D" => "\u{0d}"
+      "d" => "\u{0d}"
+      "D" => "\u{0d}"
+      "20" => " "
+      "22" => "\""
+      "5c" => "\\"
+      "5C" => "\\"
+      _ => "\\u{" ++ hex ++ "}"
+    }
+  }
+
+  def decode_escape(c: Str): Str {
+    match c with {
+      "n" => "\n"
+      "t" => "\t"
+      "\"" => "\""
+      "\\" => "\\"
+      _ => "\\" ++ c
+    }
+  }
+
+  def decode_inner(s: Str, acc: Str): Str {
+    let slen := str_len(s)
+    if slen == 0 then {
+      acc
+    } else {
+      let chunk := s ? (tab(upto("\\")) | "")
+      let clen := str_len(chunk)
+      if clen >= slen then {
+        acc ++ s
+      } else if str_slice(s, clen, clen + 1) != "\\" then {
+        acc ++ s
+      } else if clen + 1 >= slen then {
+        acc ++ s
+      } else {
+        let esc := str_slice(s, clen + 1, clen + 2)
+        if esc == "u" then {
+          if clen + 3 < slen then {
+            if str_slice(s, clen + 2, clen + 3) == "{" then {
+              let utail := str_slice(s, clen + 3, slen)
+              let hex := utail ? (tab(upto("}")) | "")
+              let hlen := str_len(hex)
+              if hlen > 0 & hlen < str_len(utail) then {
+                let rest := str_slice(utail, hlen + 1, str_len(utail))
+                decode_inner(rest, acc ++ chunk ++ decode_u_hex(hex))
+              } else {
+                acc ++ s
+              }
+            } else {
+              let rest := str_slice(s, clen + 2, slen)
+              decode_inner(rest, acc ++ chunk ++ "\\u")
+            }
+          } else {
+            acc ++ s
+          }
+        } else {
+          let rest := str_slice(s, clen + 2, slen)
+          decode_inner(rest, acc ++ chunk ++ decode_escape(esc))
+        }
+      }
+    }
+  }
+
+  def decode_string(text: Str): Str {
     let n := str_len(text)
-    if n >= 2 then str_slice(text, 1, n - 1) else ""
+    if n >= 2 then {
+      decode_inner(str_slice(text, 1, n - 1), "")
+    } else {
+      ""
+    }
+  }
+
+  def parse_ident_or_record(src: Str, np: Int, len: Int, name: Str,
+                            nl: Int): (Int, Cell) {
+    if is_pascal(name) == true then {
+      let lp := layout_pos(src, np, len, nl)
+      let lline := line_at(src, lp, len)
+      if kind_of(lline) == "OpenBrace" then {
+        parse_record(src, next_pos(lp, str_len(lline), len), len, name)
+      } else {
+        (np, mk("ident", name))
+      }
+    } else {
+      (np, mk("ident", name))
+    }
+  }
+
+  def parse_kw_primary(src: Str, pos: Int, np: Int, len: Int, text: Str,
+                       nl: Int): (Int, Cell) {
+    match text with {
+      "true" => (np, mk("lit.bool", text))
+      "false" => (np, mk("lit.bool", text))
+      "none" => (np, mk("lit.unit", text))
+      "self" => (np, mk("ident", text))
+      "if" => parse_if(src, np, len, nl)
+      "while" => parse_while(src, np, len, nl)
+      "for" => parse_for(src, np, len, nl)
+      "match" => parse_match(src, np, len, nl)
+      "Map" => parse_map_or_ident(src, np, len)
+      "fail" => (np, mk("fail", ""))
+      "terminate" => (np, mk("terminate", ""))
+      "yield" => (np, mk("yield", ""))
+      "consume" => (np, mk("consume", ""))
+      "return" => parse_return(src, np, len, nl)
+      _ => bad(pos, "expected an expression")
+    }
   }
 
   def parse_primary(src: Str, pos: Int, len: Int, nl: Int): (Int, Cell) {
@@ -303,26 +584,50 @@ agent ExprParser {
     let np := next_pos(pos, str_len(line), len)
     if kind == "Integer" then {
       (np, mk("lit.int", text))
+    } else if kind == "Float" then {
+      (np, mk("lit.float", text))
+    } else if kind == "Duration" then {
+      (np, mk("lit.duration", text))
+    } else if kind == "MicroVersion" then {
+      (np, mk("lit.microversion", text))
+    } else if kind == "LogicVariable" then {
+      (np, mk("ident", str_slice(text, 1, str_len(text))))
     } else if kind == "String" then {
-      (np, mk("lit.str", unquote(text)))
+      (np, mk("lit.str", decode_string(text)))
     } else if kind == "OpenParen" then {
       parse_paren(src, np, len, nl)
+    } else if kind == "OpenBracket" then {
+      parse_list(src, np, len)
     } else if kind == "OpenBrace" then {
       parse_block(src, np, len)
-    } else if text == "true" then {
-      (np, mk("lit.bool", text))
-    } else if text == "false" then {
-      (np, mk("lit.bool", text))
-    } else if text == "none" then {
-      (np, mk("lit.unit", text))
-    } else if text == "if" then {
-      parse_if(src, np, len, nl)
     } else if kind == "Identifier" then {
-      (np, mk("ident", text))
-    } else if text == "self" then {
-      (np, mk("ident", text))
+      parse_ident_or_record(src, np, len, text, nl)
+    } else if kind == "Keyword" then {
+      parse_kw_primary(src, pos, np, len, text, nl)
     } else {
       bad(pos, "expected an expression")
+    }
+  }
+
+  def parse_tuple_rest(src: Str, pos: Int, len: Int, tup: Cell,
+                       last: Cell): (Int, Cell) {
+    let (ep, ex) := parse_expr(src, pos, len, 1, 0)
+    let ek := link_kid(tup, last, ex)
+    let p := skip_nl(src, ep, len)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    if kind == "Comma" then {
+      let cp := skip_nl(src, next_pos(p, str_len(line), len), len)
+      let cline := line_at(src, cp, len)
+      if kind_of(cline) == "CloseParen" then {
+        (next_pos(cp, str_len(cline), len), tup)
+      } else {
+        parse_tuple_rest(src, cp, len, tup, ek)
+      }
+    } else if kind == "CloseParen" then {
+      (next_pos(p, str_len(line), len), tup)
+    } else {
+      bad(p, "expected ')' after tuple elements")
     }
   }
 
@@ -335,8 +640,262 @@ agent ExprParser {
       (next_pos(p, str_len(line), len), mk("lit.unit", ""))
     } else {
       let (ip, ic) := parse_expr(src, p, len, 1, 0)
-      let (cp, cc) := expect(src, ip, len, "CloseParen", "expected ')'")
-      (cp, first_err(cc, ic))
+      let ap := skip_nl(src, ip, len)
+      let aline := line_at(src, ap, len)
+      if kind_of(aline) == "Comma" then {
+        let tup := mk("tuple", "")
+        let tk := link_kid(tup, tup, ic)
+        let cp := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+        let cline := line_at(src, cp, len)
+        if kind_of(cline) == "CloseParen" then {
+          (next_pos(cp, str_len(cline), len), tup)
+        } else {
+          parse_tuple_rest(src, cp, len, tup, tk)
+        }
+      } else {
+        let (cp, cc) := expect(src, ap, len, "CloseParen", "expected ')'")
+        (cp, first_err(cc, ic))
+      }
+    }
+  }
+
+  def parse_list_items(src: Str, pos: Int, len: Int, node: Cell,
+                       last: Cell): (Int, Cell) {
+    let line := line_at(src, pos, len)
+    let (ep, item) := if kind_of(line) == "Ellipsis" then {
+      let (sp, sx) := parse_expr(src, next_pos(pos, str_len(line), len), len,
+                                 1, 0)
+      let u := mk("unary", "...")
+      let uk := link_kid(u, u, sx)
+      (sp, u)
+    } else {
+      parse_expr(src, pos, len, 1, 0)
+    }
+    let ik := link_kid(node, last, item)
+    let ap := skip_nl(src, ep, len)
+    let aline := line_at(src, ap, len)
+    let akind := kind_of(aline)
+    if akind == "Comma" then {
+      let cp := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+      let cline := line_at(src, cp, len)
+      if kind_of(cline) == "CloseBracket" then {
+        (next_pos(cp, str_len(cline), len), node)
+      } else {
+        parse_list_items(src, cp, len, node, ik)
+      }
+    } else if akind == "CloseBracket" then {
+      (next_pos(ap, str_len(aline), len), node)
+    } else {
+      bad(ap, "expected ']' after a list")
+    }
+  }
+
+  def parse_list(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let node := mk("list", "")
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "CloseBracket" then {
+      (next_pos(p, str_len(line), len), node)
+    } else {
+      parse_list_items(src, p, len, node, node)
+    }
+  }
+
+  def parse_map_items(src: Str, pos: Int, len: Int, node: Cell,
+                      last: Cell): (Int, Cell) {
+    let p := sep_pos(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "CloseBrace" then {
+      (next_pos(p, str_len(line), len), node)
+    } else {
+      let (kp, kcell) := parse_expr(src, p, len, 1, 0)
+      let kk := link_kid(node, last, kcell)
+      let cp := skip_nl(src, kp, len)
+      let cline := line_at(src, cp, len)
+      if kind_of(cline) != "Colon" then {
+        bad(cp, "expected ':' after map key")
+      } else {
+        let (vp, vcell) := parse_expr(src, next_pos(cp, str_len(cline), len),
+                                      len, 1, 0)
+        let vk := link_kid(node, kk, vcell)
+        let ap := skip_nl(src, vp, len)
+        let aline := line_at(src, ap, len)
+        let akind := kind_of(aline)
+        if akind == "Comma" then {
+          let np := sep_pos(src, next_pos(ap, str_len(aline), len), len)
+          let nline := line_at(src, np, len)
+          if kind_of(nline) == "CloseBrace" then {
+            (next_pos(np, str_len(nline), len), node)
+          } else {
+            parse_map_items(src, np, len, node, vk)
+          }
+        } else if akind == "CloseBrace" then {
+          (next_pos(ap, str_len(aline), len), node)
+        } else {
+          bad(ap, "expected '}' after map entries")
+        }
+      }
+    }
+  }
+
+  def parse_map_or_ident(src: Str, np: Int, len: Int): (Int, Cell) {
+    let line := line_at(src, np, len)
+    if kind_of(line) == "OpenBrace" then {
+      let node := mk("map", "")
+      parse_map_items(src, sep_pos(src, next_pos(np, str_len(line), len), len),
+                    len, node, node)
+    } else {
+      (np, mk("ident", "Map"))
+    }
+  }
+
+  def parse_record_val(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    if kind == "LogicVariable" then {
+      (next_pos(p, str_len(line), len),
+       mk("ident", str_slice(text, 1, str_len(text))))
+    } else {
+      parse_expr(src, p, len, 1, 0)
+    }
+  }
+
+  def parse_record_fields(src: Str, pos: Int, len: Int, node: Cell,
+                          last: Cell, vtail: Cell, idx: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    if kind == "CloseBrace" then {
+      (next_pos(p, str_len(line), len), node)
+    } else {
+      let is_w := if kind == "Identifier" then true else if kind == "Keyword" then true else false
+      if is_w != true then {
+        bad(p, "expected a field or module-path word")
+      } else {
+        let cp := skip_nl(src, next_pos(p, str_len(line), len), len)
+        let cline := line_at(src, cp, len)
+        if kind_of(cline) != "Colon" then {
+          bad(cp, "expected ':' after a record field name")
+        } else {
+          let vt2 := link_var(vtail, "name." ++ int_to_str(idx),
+                              zz.make_cell(text))
+          let (vp, vcell) := parse_record_val(
+              src, next_pos(cp, str_len(cline), len), len)
+          let vk := link_kid(node, last, vcell)
+          let ap := skip_nl(src, vp, len)
+          let aline := line_at(src, ap, len)
+          let akind := kind_of(aline)
+          if akind == "Comma" then {
+            let np := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+            let nline := line_at(src, np, len)
+            if kind_of(nline) == "CloseBrace" then {
+              (next_pos(np, str_len(nline), len), node)
+            } else {
+              parse_record_fields(src, np, len, node, vk, vt2, idx + 1)
+            }
+          } else if akind == "CloseBrace" then {
+            (next_pos(ap, str_len(aline), len), node)
+          } else {
+            bad(ap, "expected '}' after record fields")
+          }
+        }
+      }
+    }
+  }
+
+  def parse_record(src: Str, pos: Int, len: Int, name: Str): (Int, Cell) {
+    let node := mk("record", name)
+    parse_record_fields(src, pos, len, node, node, node, 0)
+  }
+
+  def parse_return(src: Str, np: Int, len: Int, nl: Int): (Int, Cell) {
+    let line := line_at(src, np, len)
+    if expr_ends_here(kind_of(line), text_of_line(line)) == true then {
+      (np, mk("return", ""))
+    } else {
+      let (vp, vcell) := parse_expr(src, np, len, 1, nl)
+      let node := mk("return", "")
+      let rk := link_kid(node, node, vcell)
+      (vp, node)
+    }
+  }
+
+  def parse_while(src: Str, pos: Int, len: Int, nl: Int): (Int, Cell) {
+    let (cp, cond) := parse_expr(src, pos, len, 1, nl)
+    let dline := line_at(src, cp, len)
+    if text_of_line(dline) != "do" then {
+      bad(cp, "expected 'do'")
+    } else {
+      let (bp, body) := parse_expr(src, next_pos(cp, str_len(dline), len),
+                                   len, 1, nl)
+      let node := mk("while", "")
+      let wc := link_kid(node, node, cond)
+      let wb := link_kid(node, wc, body)
+      (bp, node)
+    }
+  }
+
+  def parse_for_body(src: Str, pos: Int, len: Int, nl: Int,
+                     node: Cell): (Int, Cell) {
+    let ip := layout_pos(src, pos, len, nl)
+    let iline := line_at(src, ip, len)
+    if text_of_line(iline) != "in" then {
+      bad(ip, "expected 'in'")
+    } else {
+      let (cp, coll) := parse_expr(src, next_pos(ip, str_len(iline), len),
+                                   len, 1, nl)
+      let dline := line_at(src, cp, len)
+      if text_of_line(dline) != "do" then {
+        bad(cp, "expected 'do'")
+      } else {
+        let (bp, body) := parse_expr(src, next_pos(cp, str_len(dline), len),
+                                     len, 1, nl)
+        let fk1 := link_kid(node, node, coll)
+        let fk2 := link_kid(node, fk1, body)
+        (bp, node)
+      }
+    }
+  }
+
+  def parse_for(src: Str, pos: Int, len: Int, nl: Int): (Int, Cell) {
+    let p := layout_pos(src, pos, len, nl)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    if kind == "OpenParen" then {
+      let p1 := skip_nl(src, next_pos(p, str_len(line), len), len)
+      let l1 := line_at(src, p1, len)
+      let cp := skip_nl(src, next_pos(p1, str_len(l1), len), len)
+      let cl := line_at(src, cp, len)
+      if kind_of(l1) != "Identifier" then {
+        bad(p1, "expected an identifier (reserved words are not names)")
+      } else if kind_of(cl) != "Comma" then {
+        bad(cp, "expected ',' in destructuring for")
+      } else {
+        let p2 := skip_nl(src, next_pos(cp, str_len(cl), len), len)
+        let l2 := line_at(src, p2, len)
+        let ep := skip_nl(src, next_pos(p2, str_len(l2), len), len)
+        let el := line_at(src, ep, len)
+        if kind_of(l2) != "Identifier" then {
+          bad(p2, "expected an identifier (reserved words are not names)")
+        } else if kind_of(el) != "CloseParen" then {
+          bad(ep, "expected ')' after 'for' destructuring names")
+        } else {
+          let node := mk("for", "")
+          let vt := link_var(node, "name.0", zz.make_cell(text_of_line(l1)))
+          let vt2 := link_var(vt, "name.1", zz.make_cell(text_of_line(l2)))
+          parse_for_body(src, next_pos(ep, str_len(el), len), len, nl, node)
+        }
+      }
+    } else if kind == "Identifier" then {
+      let node := mk("for", "")
+      let vt := link_var(node, "binding", zz.make_cell(text))
+      parse_for_body(src, next_pos(p, str_len(line), len), len, nl, node)
+    } else {
+      bad(p, "expected an identifier (reserved words are not names)")
     }
   }
 
@@ -396,11 +955,38 @@ agent ExprParser {
     }
   }
 
-  def field_node(src: Str, len: Int, fline: Str, fpos: Int, base: Cell,
-                 nl: Int): (Int, Cell) {
-    let fnode := mk("field", text_of_line(fline))
-    let field_k := link_kid(fnode, fnode, base)
-    postfix(src, len, next_pos(fpos, str_len(fline), len), fnode, nl)
+  def postfix_member(src: Str, len: Int, np: Int, base: Cell, nl: Int,
+                     tag: Str): (Int, Cell) {
+    let fpos := layout_pos(src, np, len, nl)
+    let fline := line_at(src, fpos, len)
+    let fkind := kind_of(fline)
+    if fkind == "Identifier" then {
+      let fnode := mk(tag, text_of_line(fline))
+      let fk := link_kid(fnode, fnode, base)
+      postfix(src, len, next_pos(fpos, str_len(fline), len), fnode, nl)
+    } else if fkind == "Keyword" then {
+      let fnode := mk(tag, text_of_line(fline))
+      let fk := link_kid(fnode, fnode, base)
+      postfix(src, len, next_pos(fpos, str_len(fline), len), fnode, nl)
+    } else {
+      bad(fpos, "expected a field or module-path word")
+    }
+  }
+
+  def postfix_index(src: Str, len: Int, np: Int, base: Cell,
+                    nl: Int): (Int, Cell) {
+    let (ip, idx) := parse_expr(src, np, len, 1, 0)
+    let cp0 := skip_nl(src, ip, len)
+    let (cp, cc) := expect(src, cp0, len, "CloseBracket",
+                           "expected ']' after index")
+    if err_flag(cc) == 1 then {
+      (cp, cc)
+    } else {
+      let inode := mk("index", "")
+      let ik1 := link_kid(inode, inode, base)
+      let ik2 := link_kid(inode, ik1, idx)
+      postfix(src, len, cp, inode, nl)
+    }
   }
 
   def postfix(src: Str, len: Int, pos: Int, base: Cell,
@@ -415,19 +1001,33 @@ agent ExprParser {
       let (ap, ac) := parse_args(src, np, len, call, call_f, 0)
       let args_node := first_err(ac, call)
       if err_flag(ac) == 1 then (ap, args_node) else postfix(src, len, ap, call, nl)
+    } else if kind == "OpenBracket" then {
+      postfix_index(src, len, np, base, nl)
     } else if kind == "Dot" then {
-      // anyWord() after the dot: a field name is an Identifier or Keyword
-      // word; anything else is the oracle's "expected a field or
-      // module-path word" failure.
-      let fpos := layout_pos(src, np, len, nl)
-      let fline := line_at(src, fpos, len)
-      let fkind := kind_of(fline)
-      if fkind == "Identifier" then {
-        field_node(src, len, fline, fpos, base, nl)
-      } else if fkind == "Keyword" then {
-        field_node(src, len, fline, fpos, base, nl)
+      postfix_member(src, len, np, base, nl, "field")
+    } else if kind == "QuestionDot" then {
+      postfix_member(src, len, np, base, nl, "safenav")
+    } else if kind == "Bang" then {
+      let un := mk("unwrap.hard", "!")
+      let uk := link_kid(un, un, base)
+      postfix(src, len, np, un, nl)
+    } else if kind == "Scan" then {
+      let nline := line_at(src, np, len)
+      if starts_operand(kind_of(nline), text_of_line(nline)) != true then {
+        let un := mk("unwrap.soft", "?")
+        let uk := link_kid(un, un, base)
+        postfix(src, len, np, un, nl)
       } else {
-        bad(fpos, "expected a field or module-path word")
+        (pos, base)
+      }
+    } else if kind == "Question" then {
+      let nline := line_at(src, np, len)
+      if starts_operand(kind_of(nline), text_of_line(nline)) != true then {
+        let un := mk("unwrap.soft", "?")
+        let uk := link_kid(un, un, base)
+        postfix(src, len, np, un, nl)
+      } else {
+        (pos, base)
       }
     } else {
       (pos, base)
@@ -449,58 +1049,521 @@ agent ExprParser {
     }
   }
 
-  // The type annotation after `let name:` runs to ':=' — the oracle parks
-  // it on +d.values, outside the compared child list, so its tokens are
-  // skipped rather than parsed. Newline, ';', '}' and EOF end the scan so
-  // a missing ':=' still reports where the oracle would.
-  def skip_type(src: Str, pos: Int, len: Int): Int {
-    let line := line_at(src, pos, len)
-    let kind := kind_of(line)
-    if kind == "Assign" then {
-      pos
-    } else if kind == "Newline" then {
-      pos
-    } else if kind == "Semicolon" then {
-      pos
-    } else if kind == "CloseBrace" then {
-      pos
-    } else if kind == "EOF" then {
-      pos
+  // Pattern & match parsing (parser.cpp pattern() and match()).
+  def parse_tuple_pat_rest(src: Str, pos: Int, len: Int, pat: Cell,
+                           last: Cell): (Int, Cell) {
+    let (pp, item) := parse_pattern(src, pos, len)
+    let pk := link_kid(pat, last, item)
+    let ap := skip_nl(src, pp, len)
+    let aline := line_at(src, ap, len)
+    let akind := kind_of(aline)
+    if akind == "Comma" then {
+      let cp := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+      let cline := line_at(src, cp, len)
+      if kind_of(cline) == "CloseParen" then {
+        (next_pos(cp, str_len(cline), len), pat)
+      } else {
+        parse_tuple_pat_rest(src, cp, len, pat, pk)
+      }
+    } else if akind == "CloseParen" then {
+      (next_pos(ap, str_len(aline), len), pat)
     } else {
-      skip_type(src, next_pos(pos, str_len(line), len), len)
+      bad(ap, "expected ')' after tuple pattern")
     }
   }
 
-  // A `let` statement — only reachable inside a block, so newlines are
-  // significant throughout (nl == 1): no layout skipping before the name,
-  // the optional ':' or the ':='. Pattern lets (`let (a, b) := …`,
-  // `let _ := …`, ctor patterns) are not mirrored and report as errors.
-  def parse_let(src: Str, pos: Int, len: Int): (Int, Cell) {
+  def parse_tuple_pattern(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "CloseParen" then {
+      (next_pos(p, str_len(line), len), mk("lit.unit", ""))
+    } else {
+      let pat := mk("pattern.tuple", "")
+      parse_tuple_pat_rest(src, p, len, pat, pat)
+    }
+  }
+
+  def parse_list_pat_items(src: Str, pos: Int, len: Int, pat: Cell,
+                           last: Cell): (Int, Cell) {
     let line := line_at(src, pos, len)
+    let (pp, item) := if kind_of(line) == "Ellipsis" then {
+      let (sp, inner) := parse_pattern(src, next_pos(pos, str_len(line), len),
+                                       len)
+      let u := mk("unary", "...")
+      let uk := link_kid(u, u, inner)
+      (sp, u)
+    } else {
+      parse_pattern(src, pos, len)
+    }
+    let pk := link_kid(pat, last, item)
+    let ap := skip_nl(src, pp, len)
+    let aline := line_at(src, ap, len)
+    let akind := kind_of(aline)
+    if akind == "Comma" then {
+      let cp := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+      let cline := line_at(src, cp, len)
+      if kind_of(cline) == "CloseBracket" then {
+        (next_pos(cp, str_len(cline), len), pat)
+      } else {
+        parse_list_pat_items(src, cp, len, pat, pk)
+      }
+    } else if akind == "CloseBracket" then {
+      (next_pos(ap, str_len(aline), len), pat)
+    } else {
+      bad(ap, "expected ']' after list pattern")
+    }
+  }
+
+  def parse_list_pattern(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let pat := mk("pattern.list", "")
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "CloseBracket" then {
+      (next_pos(p, str_len(line), len), pat)
+    } else {
+      parse_list_pat_items(src, p, len, pat, pat)
+    }
+  }
+
+  def parse_ctor_pat_args(src: Str, pos: Int, len: Int, pat: Cell,
+                          last: Cell): (Int, Cell) {
+    let (pp, arg) := parse_pattern(src, pos, len)
+    let pk := link_kid(pat, last, arg)
+    let ap := skip_nl(src, pp, len)
+    let aline := line_at(src, ap, len)
+    let akind := kind_of(aline)
+    if akind == "Comma" then {
+      let cp := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+      let cline := line_at(src, cp, len)
+      if kind_of(cline) == "CloseParen" then {
+        (next_pos(cp, str_len(cline), len), pat)
+      } else {
+        parse_ctor_pat_args(src, cp, len, pat, pk)
+      }
+    } else if akind == "CloseParen" then {
+      (next_pos(ap, str_len(aline), len), pat)
+    } else {
+      bad(ap, "expected ')' after constructor pattern arguments")
+    }
+  }
+
+  def parse_rec_pat_fields(src: Str, pos: Int, len: Int, pat: Cell,
+                           last: Cell, vtail: Cell, idx: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
     let kind := kind_of(line)
     let text := text_of_line(line)
-    if kind == "Identifier" then {
-      if text == "_" then {
-        bad(pos, "expected an identifier (reserved words are not names)")
+    if kind == "CloseBrace" then {
+      (next_pos(p, str_len(line), len), pat)
+    } else if kind == "LogicVariable" then {
+      let vname := str_slice(text, 1, str_len(text))
+      let vt2 := link_var(vtail, "name." ++ int_to_str(idx),
+                          zz.make_cell(vname))
+      let pk := link_kid(pat, last, mk("ident", vname))
+      let ap := skip_nl(src, next_pos(p, str_len(line), len), len)
+      let aline := line_at(src, ap, len)
+      let akind := kind_of(aline)
+      if akind == "Comma" then {
+        let np := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+        let nline := line_at(src, np, len)
+        if kind_of(nline) == "CloseBrace" then {
+          (next_pos(np, str_len(nline), len), pat)
+        } else {
+          parse_rec_pat_fields(src, np, len, pat, pk, vt2, idx + 1)
+        }
+      } else if akind == "CloseBrace" then {
+        (next_pos(ap, str_len(aline), len), pat)
+      } else {
+        bad(ap, "expected '}' after record pattern")
+      }
+    } else {
+      let is_w := if kind == "Identifier" then true else if kind == "Keyword" then true else false
+      if is_w != true then {
+        bad(p, "expected a field or module-path word")
+      } else {
+        let cp := skip_nl(src, next_pos(p, str_len(line), len), len)
+        let cline := line_at(src, cp, len)
+        if kind_of(cline) != "Colon" then {
+          bad(cp, "expected ':' after field in record pattern")
+        } else {
+          let vt2 := link_var(vtail, "name." ++ int_to_str(idx),
+                              zz.make_cell(text))
+          let (fp, fpat) := parse_pattern(
+              src, next_pos(cp, str_len(cline), len), len)
+          let pk := link_kid(pat, last, fpat)
+          let ap := skip_nl(src, fp, len)
+          let aline := line_at(src, ap, len)
+          let akind := kind_of(aline)
+          if akind == "Comma" then {
+            let np := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+            let nline := line_at(src, np, len)
+            if kind_of(nline) == "CloseBrace" then {
+              (next_pos(np, str_len(nline), len), pat)
+            } else {
+              parse_rec_pat_fields(src, np, len, pat, pk, vt2, idx + 1)
+            }
+          } else if akind == "CloseBrace" then {
+            (next_pos(ap, str_len(aline), len), pat)
+          } else {
+            bad(ap, "expected '}' after record pattern")
+          }
+        }
+      }
+    }
+  }
+
+  def parse_word_pattern(src: Str, np: Int, len: Int, text: Str): (Int, Cell) {
+    if is_pascal(text) == true then {
+      let q := skip_nl(src, np, len)
+      let qline := line_at(src, q, len)
+      let qkind := kind_of(qline)
+      if qkind == "OpenBrace" then {
+        let pat := mk("pattern.record", text)
+        parse_rec_pat_fields(src, next_pos(q, str_len(qline), len), len, pat,
+                             pat, pat, 0)
+      } else if qkind == "OpenParen" then {
+        let pat := mk("pattern.ctor", text)
+        let a0 := skip_nl(src, next_pos(q, str_len(qline), len), len)
+        let aline := line_at(src, a0, len)
+        if kind_of(aline) == "CloseParen" then {
+          (next_pos(a0, str_len(aline), len), pat)
+        } else {
+          parse_ctor_pat_args(src, a0, len, pat, pat)
+        }
+      } else {
+        (np, mk("pattern.ctor", text))
+      }
+    } else {
+      (np, mk("ident", text))
+    }
+  }
+
+  def parse_pattern(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    let np := next_pos(p, str_len(line), len)
+    if text == "_" then {
+      (np, mk("pattern.wildcard", "_"))
+    } else if kind == "LogicVariable" then {
+      (np, mk("ident", str_slice(text, 1, str_len(text))))
+    } else if kind == "Integer" then {
+      (np, mk("lit.int", text))
+    } else if kind == "Float" then {
+      (np, mk("lit.float", text))
+    } else if kind == "MicroVersion" then {
+      (np, mk("lit.microversion", text))
+    } else if kind == "String" then {
+      (np, mk("lit.str", decode_string(text)))
+    } else if kind == "OpenParen" then {
+      parse_tuple_pattern(src, np, len)
+    } else if kind == "OpenBracket" then {
+      parse_list_pattern(src, np, len)
+    } else if text == "true" then {
+      (np, mk("lit.bool", text))
+    } else if text == "false" then {
+      (np, mk("lit.bool", text))
+    } else if text == "none" then {
+      (np, mk("lit.unit", "none"))
+    } else if kind == "Identifier" then {
+      parse_word_pattern(src, np, len, text)
+    } else if kind == "Keyword" then {
+      parse_word_pattern(src, np, len, text)
+    } else {
+      bad(p, "expected a pattern")
+    }
+  }
+
+  def scan_parens(src: Str, pos: Int, len: Int, depth: Int): Int {
+    if depth <= 0 then {
+      pos
+    } else {
+      let line := line_at(src, pos, len)
+      let kind := kind_of(line)
+      if kind == "EOF" then {
+        pos
       } else {
         let np := next_pos(pos, str_len(line), len)
-        let aline := line_at(src, np, len)
-        let apos := if kind_of(aline) == "Colon" then {
-          skip_type(src, next_pos(np, str_len(aline), len), len)
+        if kind == "OpenParen" then {
+          scan_parens(src, np, len, depth + 1)
+        } else if kind == "CloseParen" then {
+          scan_parens(src, np, len, depth - 1)
         } else {
-          np
+          scan_parens(src, np, len, depth)
         }
+      }
+    }
+  }
+
+  def match_is_call(src: Str, np: Int, len: Int): Bool {
+    let line := line_at(src, np, len)
+    if kind_of(line) != "OpenParen" then {
+      false
+    } else {
+      let after_p := scan_parens(src, next_pos(np, str_len(line), len), len, 1)
+      let after := skip_nl(src, after_p, len)
+      if text_of_line(line_at(src, after, len)) != "with" then true else false
+    }
+  }
+
+  def parse_match_arm_body(src: Str, pos: Int, len: Int, arm: Cell,
+                           pk: Cell): (Int, Cell) {
+    let fp := skip_nl(src, pos, len)
+    let fline := line_at(src, fp, len)
+    if kind_of(fline) != "FatArrow" then {
+      bad(fp, "expected '=>' after match pattern")
+    } else {
+      let bp := skip_nl(src, next_pos(fp, str_len(fline), len), len)
+      let bline := line_at(src, bp, len)
+      let (ep, body) := if kind_of(bline) == "OpenBrace" then {
+        parse_block(src, next_pos(bp, str_len(bline), len), len)
+      } else {
+        parse_expr(src, bp, len, 1, 0)
+      }
+      let bk := link_kid(arm, pk, body)
+      (ep, arm)
+    }
+  }
+
+  def parse_match_arm(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let (pp, pat) := parse_pattern(src, pos, len)
+    let arm := mk("match.arm", "")
+    let pk := link_kid(arm, arm, pat)
+    let gp := skip_nl(src, pp, len)
+    let gline := line_at(src, gp, len)
+    if text_of_line(gline) == "where" then {
+      let (gp2, gexpr) := parse_expr(src, next_pos(gp, str_len(gline), len),
+                                     len, 1, 0)
+      let gv := link_var(arm, "guard", gexpr)
+      parse_match_arm_body(src, gp2, len, arm, pk)
+    } else {
+      parse_match_arm_body(src, gp, len, arm, pk)
+    }
+  }
+
+  def parse_match_arms(src: Str, pos: Int, len: Int, node: Cell,
+                       last: Cell): (Int, Cell) {
+    let p := sep_pos(src, pos, len)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    if kind == "CloseBrace" then {
+      (next_pos(p, str_len(line), len), node)
+    } else if kind == "EOF" then {
+      bad(p, "expected '}' after match arms")
+    } else {
+      let (ap, arm) := parse_match_arm(src, p, len)
+      let ak := link_kid(node, last, arm)
+      if err_flag(arm) == 1 then {
+        (ap, arm)
+      } else {
+        parse_match_arms(src, sep_pos(src, ap, len), len, node, ak)
+      }
+    }
+  }
+
+  def parse_match(src: Str, np: Int, len: Int, nl: Int): (Int, Cell) {
+    if match_is_call(src, np, len) == true then {
+      (np, mk("ident", "match"))
+    } else {
+      let (sp, subj) := parse_expr(src, np, len, 1, nl)
+      let wp := layout_pos(src, sp, len, nl)
+      let wline := line_at(src, wp, len)
+      if text_of_line(wline) != "with" then {
+        bad(wp, "expected 'with'")
+      } else {
+        let bp := layout_pos(src, next_pos(wp, str_len(wline), len), len, nl)
+        let bline := line_at(src, bp, len)
+        if kind_of(bline) != "OpenBrace" then {
+          bad(bp, "expected '{' after 'with'")
+        } else {
+          let node := mk("match", "")
+          let sk := link_kid(node, node, subj)
+          parse_match_arms(src,
+                           sep_pos(src, next_pos(bp, str_len(bline), len), len),
+                           len, node, sk)
+        }
+      }
+    }
+  }
+
+  // Type annotation parser (parser.cpp type() + ast.hpp typeName()).
+  def parse_type_args(src: Str, pos: Int, len: Int, nl: Int,
+                      acc: Str): (Int, Cell) {
+    let (tp, tcell) := parse_type(src, pos, len, nl)
+    let tstr := kind_text(tcell)
+    if tstr == "" then {
+      (tp, mk("", ""))
+    } else {
+      let joined := if acc == "" then tstr else acc ++ ", " ++ tstr
+      let p := layout_pos(src, tp, len, nl)
+      let line := line_at(src, p, len)
+      let kind := kind_of(line)
+      if kind == "Comma" then {
+        parse_type_args(src, next_pos(p, str_len(line), len), len, nl, joined)
+      } else if kind == "Greater" then {
+        (next_pos(p, str_len(line), len), zz.make_cell(joined))
+      } else {
+        (p, mk("", ""))
+      }
+    }
+  }
+
+  def parse_tuple_type(src: Str, pos: Int, len: Int, nl: Int, acc: Str,
+                       count: Int): (Int, Cell) {
+    let (tp, tcell) := parse_type(src, pos, len, nl)
+    let tstr := kind_text(tcell)
+    if tstr == "" then {
+      (tp, mk("", ""))
+    } else {
+      let joined := if acc == "" then tstr else acc ++ ", " ++ tstr
+      let p := layout_pos(src, tp, len, nl)
+      let line := line_at(src, p, len)
+      let kind := kind_of(line)
+      if kind == "Comma" then {
+        let q := layout_pos(src, next_pos(p, str_len(line), len), len, nl)
+        let qline := line_at(src, q, len)
+        if kind_of(qline) == "CloseParen" then {
+          (next_pos(q, str_len(qline), len),
+           zz.make_cell("Tuple<" ++ joined ++ ">"))
+        } else {
+          parse_tuple_type(src, q, len, nl, joined, count + 1)
+        }
+      } else if kind == "CloseParen" then {
+        let out := if count == 1 then joined else "Tuple<" ++ joined ++ ">"
+        (next_pos(p, str_len(line), len), zz.make_cell(out))
+      } else {
+        (p, mk("", ""))
+      }
+    }
+  }
+
+  def parse_type(src: Str, pos: Int, len: Int, nl: Int): (Int, Cell) {
+    let p := layout_pos(src, pos, len, nl)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    let np := next_pos(p, str_len(line), len)
+    if kind == "OpenBracket" then {
+      let (ip, icell) := parse_type(src, np, len, nl)
+      let inner := kind_text(icell)
+      let cp := layout_pos(src, ip, len, nl)
+      let cline := line_at(src, cp, len)
+      if inner == "" then {
+        (ip, mk("", ""))
+      } else if kind_of(cline) == "CloseBracket" then {
+        (next_pos(cp, str_len(cline), len), zz.make_cell("[" ++ inner ++ "]"))
+      } else {
+        (cp, mk("", ""))
+      }
+    } else if kind == "OpenParen" then {
+      let q := layout_pos(src, np, len, nl)
+      let qline := line_at(src, q, len)
+      if kind_of(qline) == "CloseParen" then {
+        (next_pos(q, str_len(qline), len), zz.make_cell("()"))
+      } else {
+        parse_tuple_type(src, q, len, nl, "", 1)
+      }
+    } else if kind == "Identifier" then {
+      let q := layout_pos(src, np, len, nl)
+      let qline := line_at(src, q, len)
+      if kind_of(qline) == "Less" then {
+        let (ap, acell) := parse_type_args(
+            src, next_pos(q, str_len(qline), len), len, nl, "")
+        let args := kind_text(acell)
+        if args == "" then (ap, mk("", ""))
+        else (ap, zz.make_cell(text ++ "<" ++ args ++ ">"))
+      } else {
+        (np, zz.make_cell(text))
+      }
+    } else if text == "Map" then {
+      let q := layout_pos(src, np, len, nl)
+      let qline := line_at(src, q, len)
+      if kind_of(qline) == "Less" then {
+        let (ap, acell) := parse_type_args(
+            src, next_pos(q, str_len(qline), len), len, nl, "")
+        let args := kind_text(acell)
+        if args == "" then (ap, mk("", ""))
+        else (ap, zz.make_cell("Map<" ++ args ++ ">"))
+      } else {
+        (np, zz.make_cell("Map"))
+      }
+    } else {
+      (p, mk("", ""))
+    }
+  }
+
+  def is_pat_let(src: Str, np: Int, len: Int, kind: Str, text: Str): Bool {
+    if text == "_" then true
+    else if kind == "LogicVariable" then true
+    else if kind == "OpenParen" then true
+    else if kind == "OpenBracket" then true
+    else if is_pascal(text) == true then {
+      let nkind := kind_of(line_at(src, np, len))
+      if nkind == "OpenParen" then true
+      else if nkind == "OpenBrace" then true
+      else false
+    } else false
+  }
+
+  def parse_let_ident(src: Str, np: Int, len: Int, text: Str): (Int, Cell) {
+    let aline := line_at(src, np, len)
+    if kind_of(aline) == "Colon" then {
+      let (apos, tcell) := parse_type(src, next_pos(np, str_len(aline), len),
+                                     len, 1)
+      let tstr := kind_text(tcell)
+      if tstr == "" then {
+        bad(apos, "expected a type annotation")
+      } else {
         let eline := line_at(src, apos, len)
         if kind_of(eline) == "Assign" then {
           let (rp, rhs) := parse_expr(
               src, next_pos(apos, str_len(eline), len), len, 1, 1)
           let node := mk("let", text)
+          let tv := set_values_cell(node, tcell)
           let let_k := link_kid(node, node, rhs)
           (rp, node)
         } else {
           bad(apos, "':=' after a local declaration")
         }
       }
+    } else {
+      if kind_of(aline) == "Assign" then {
+        let (rp, rhs) := parse_expr(
+            src, next_pos(np, str_len(aline), len), len, 1, 1)
+        let node := mk("let", text)
+        let let_k := link_kid(node, node, rhs)
+        (rp, node)
+      } else {
+        bad(np, "':=' after a local declaration")
+      }
+    }
+  }
+
+  def parse_let(src: Str, pos: Int, len: Int): (Int, Cell) {
+    let line := line_at(src, pos, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    let np := next_pos(pos, str_len(line), len)
+    if is_pat_let(src, np, len, kind, text) == true then {
+      let (pp, pat) := parse_pattern(src, pos, len)
+      if err_flag(pat) == 1 then {
+        (pp, pat)
+      } else {
+        let eline := line_at(src, pp, len)
+        if kind_of(eline) == "Assign" then {
+          let (rp, rhs) := parse_expr(
+              src, next_pos(pp, str_len(eline), len), len, 1, 1)
+          let node := mk("let", "")
+          let pk := link_kid(node, node, pat)
+          let rk := link_kid(node, pk, rhs)
+          (rp, node)
+        } else {
+          bad(pp, "':=' after a local declaration")
+        }
+      }
+    } else if kind == "Identifier" then {
+      parse_let_ident(src, np, len, text)
     } else {
       bad(pos, "expected an identifier (reserved words are not names)")
     }

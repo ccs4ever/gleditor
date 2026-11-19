@@ -40,6 +40,188 @@ agent Lexer {
     src ? (tab(many(HEX_DIGITS)) | "")
   }
 
+  // Scan decimal digits (with `_` separators between digits) from `i`.
+  def scan_dec_end(s: Str, i: Int, n: Int): Int {
+    if i >= n then {
+      n
+    } else {
+      let tail := str_slice(s, i, n)
+      let seg := tail ? (tab(many(DIGITS)) | "")
+      let rlen := str_len(seg)
+      if rlen == 0 then {
+        i
+      } else {
+        let j := i + rlen
+        if j + 1 < n then {
+          if str_slice(s, j, j + 1) == "_" then {
+            if str_slice(s, j + 1, j + 2) ? is_digit() then {
+              scan_dec_end(s, j + 1, n)
+            } else {
+              j
+            }
+          } else {
+            j
+          }
+        } else {
+          j
+        }
+      }
+    }
+  }
+
+  // Scan hex digits (with `_` separators between digits) from `i`.
+  def scan_hex_end(s: Str, i: Int, n: Int): Int {
+    if i >= n then {
+      n
+    } else {
+      let tail := str_slice(s, i, n)
+      let seg := tail ? (tab(many(HEX_DIGITS)) | "")
+      let rlen := str_len(seg)
+      if rlen == 0 then {
+        i
+      } else {
+        let j := i + rlen
+        if j + 1 < n then {
+          if str_slice(s, j, j + 1) == "_" then {
+            if str_slice(s, j + 1, j + 2) ? is_hex_digit() then {
+              scan_hex_end(s, j + 1, n)
+            } else {
+              j
+            }
+          } else {
+            j
+          }
+        } else {
+          j
+        }
+      }
+    }
+  }
+
+  def scan_exponent_end(s: Str, i: Int, n: Int): Int {
+    if i >= n then {
+      i
+    } else {
+      let ch := str_slice(s, i, i + 1)
+      let exp := if ch == "e" then true else if ch == "E" then true else false
+      if exp then {
+        let j := if i + 1 < n then {
+          let sgn := str_slice(s, i + 1, i + 2)
+          if sgn == "+" then i + 2 else if sgn == "-" then i + 2 else i + 1
+        } else {
+          i + 1
+        }
+        if j < n then {
+          if str_slice(s, j, j + 1) ? is_digit() then {
+            scan_dec_end(s, j, n)
+          } else {
+            i
+          }
+        } else {
+          i
+        }
+      } else {
+        i
+      }
+    }
+  }
+
+  def scan_number(rest: Str): Str {
+    let n := str_len(rest)
+    let p2 := if n >= 2 then str_slice(rest, 0, 2) else ""
+    let is_hex := if p2 == "0x" then true else if p2 == "0X" then true else false
+    if is_hex then {
+      if n >= 3 then {
+        if str_slice(rest, 2, 3) ? is_hex_digit() then {
+          str_slice(rest, 0, scan_hex_end(rest, 2, n))
+        } else {
+          str_slice(rest, 0, scan_dec_end(rest, 0, n))
+        }
+      } else {
+        str_slice(rest, 0, scan_dec_end(rest, 0, n))
+      }
+    } else {
+      let i1 := scan_dec_end(rest, 0, n)
+      let i2 := if i1 + 1 < n then {
+        if str_slice(rest, i1, i1 + 1) == "." then {
+          if str_slice(rest, i1 + 1, i1 + 2) ? is_digit() then {
+            scan_dec_end(rest, i1 + 1, n)
+          } else {
+            i1
+          }
+        } else {
+          i1
+        }
+      } else {
+        i1
+      }
+      let i3 := scan_exponent_end(rest, i2, n)
+      str_slice(rest, 0, i3)
+    }
+  }
+
+  def number_kind(tok: Str): Str {
+    let n := str_len(tok)
+    let p2 := if n >= 2 then str_slice(tok, 0, 2) else ""
+    let is_hex := if p2 == "0x" then true else if p2 == "0X" then true else false
+    if is_hex then {
+      "Integer"
+    } else {
+      let pre := tok ? (tab(upto(".eE")) | tok)
+      if str_len(pre) < n then "Float" else "Integer"
+    }
+  }
+
+  def qmark_kind(rest: Str, next2: Str): Str {
+    if next2 == "??" then {
+      "DoubleQuestion"
+    } else if next2 == "?." then {
+      "QuestionDot"
+    } else if str_len(rest) >= 2 then {
+      if str_slice(rest, 1, 2) ? is_ident_start() then "LogicVariable" else "Scan"
+    } else {
+      "Scan"
+    }
+  }
+
+  def qmark_text(rest: Str, next2: Str): Str {
+    if next2 == "??" then {
+      "??"
+    } else if next2 == "?." then {
+      "?."
+    } else if str_len(rest) >= 2 then {
+      if str_slice(rest, 1, 2) ? is_ident_start() then {
+        let tail := str_slice(rest, 1, str_len(rest))
+        "?" ++ (tail ? (tab(many(IDENT_PART_CHARS)) | ""))
+      } else {
+        "?"
+      }
+    } else {
+      "?"
+    }
+  }
+
+  def at_kind(rest: Str): Str {
+    if str_len(rest) >= 2 then {
+      if str_slice(rest, 1, 2) ? is_ident_part() then "MicroVersion" else "At"
+    } else {
+      "At"
+    }
+  }
+
+  def at_text(rest: Str): Str {
+    if str_len(rest) >= 2 then {
+      if str_slice(rest, 1, 2) ? is_ident_part() then {
+        let tail := str_slice(rest, 1, str_len(rest))
+        "@" ++ (tail ? (tab(many(IDENT_PART_CHARS)) | ""))
+      } else {
+        "@"
+      }
+    } else {
+      "@"
+    }
+  }
+
   // The 69-word isReservedWord oracle (token.cpp:9–79) — the stale
   // 30-disjunct table omitted goal/predicate/believe/for/in/with and
   // the decl keywords; match keeps the dispatch deterministic.
@@ -118,6 +300,52 @@ agent Lexer {
     }
   }
 
+  def punct_kind(c: Str, rest: Str, next2: Str, next3: Str): Str {
+    match c with {
+      "\"" => "String"
+      "(" => "OpenParen"
+      ")" => "CloseParen"
+      "[" => "OpenBracket"
+      "]" => "CloseBracket"
+      "{" => "OpenBrace"
+      "}" => "CloseBrace"
+      "," => "Comma"
+      ":" => if next2 == ":=" then "Assign" else "Colon"
+      ";" => "Semicolon"
+      "." => if next3 == "..." then "Ellipsis" else if next2 == ".." then "DotDot" else "Dot"
+      "+" => if next2 == "++" then "Concat" else "Plus"
+      "-" => if next2 == "->" then "Arrow" else "Minus"
+      "*" => "Star"
+      "/" => "Slash"
+      "%" => "Percent"
+      "=" => if next2 == "==" then "Equal" else if next2 == "=>" then "FatArrow" else "Assign"
+      "!" => if next2 == "!=" then "NotEqual" else "Bang"
+      "<" => if next2 == "<=" then "LessEqual" else if next2 == "<-" then "RevAssign" else "Less"
+      ">" => if next2 == ">=" then "GreaterEqual" else "Greater"
+      "&" => "Ampersand"
+      "|" => "Alternation"
+      "?" => qmark_kind(rest, next2)
+      "@" => at_kind(rest)
+      _ => "Unknown"
+    }
+  }
+
+  def punct_text(c: Str, rest: Str, next2: Str, next3: Str): Str {
+    match c with {
+      ":" => if next2 == ":=" then ":=" else ":"
+      "." => if next3 == "..." then "..." else if next2 == ".." then ".." else "."
+      "+" => if next2 == "++" then "++" else "+"
+      "-" => if next2 == "->" then "->" else "-"
+      "=" => if next2 == "==" then "==" else if next2 == "=>" then "=>" else "="
+      "!" => if next2 == "!=" then "!=" else "!"
+      "<" => if next2 == "<=" then "<=" else if next2 == "<-" then "<-" else "<"
+      ">" => if next2 == ">=" then ">=" else ">"
+      "?" => qmark_text(rest, next2)
+      "@" => at_text(rest)
+      _ => c
+    }
+  }
+
   def next_token_kind(src: Str, p: Int, len: Int): Str {
     if p >= len then {
       "EOF"
@@ -130,45 +358,12 @@ agent Lexer {
         let id := rest ? (tab(many(IDENT_PART_CHARS)) | "")
         if is_keyword(id) == true then "Keyword" else "Identifier"
       } else if c ? is_digit() then {
-        "Integer"
+        number_kind(scan_number(rest))
       } else {
-        // Literal-char dispatch is a match; goal membership tests above
-        // can't be patterns, so they lead the chain. Two-char lookahead
-        // nests inside the arm that needs it. str_slice backtracks on an
-        // end past the string's length (StrSlice is unclamped), so a
-        // one-char rest must not ask for two — next2 falls back to rest,
-        // which no two-char literal can equal anyway.
-        let next2 := if str_len(rest) >= 2 then {
-          str_slice(rest, 0, 2)
-        } else {
-          rest
-        }
-        match c with {
-          "\"" => "String"
-          "(" => "OpenParen"
-          ")" => "CloseParen"
-          "[" => "OpenBracket"
-          "]" => "CloseBracket"
-          "{" => "OpenBrace"
-          "}" => "CloseBrace"
-          "," => "Comma"
-          ":" => if next2 == ":=" then "Assign" else "Colon"
-          ";" => "Semicolon"
-          "." => "Dot"
-          "+" => if next2 == "++" then "Concat" else "Plus"
-          "-" => if next2 == "->" then "Arrow" else "Minus"
-          "*" => "Star"
-          "/" => "Slash"
-          "%" => "Percent"
-          "=" => if next2 == "==" then "Equal" else "Assign"
-          "!" => if next2 == "!=" then "NotEqual" else "Bang"
-          "<" => if next2 == "<=" then "LessEqual" else if next2 == "<-" then "RevAssign" else "Less"
-          ">" => if next2 == ">=" then "GreaterEqual" else "Greater"
-          "&" => "Ampersand"
-          "|" => "Alternation"
-          "?" => "Scan"
-          _ => "Unknown"
-        }
+        let rlen := str_len(rest)
+        let next2 := if rlen >= 2 then str_slice(rest, 0, 2) else rest
+        let next3 := if rlen >= 3 then str_slice(rest, 0, 3) else rest
+        punct_kind(c, rest, next2, next3)
       }
     }
   }
@@ -218,26 +413,12 @@ agent Lexer {
       } else if c ? is_ident_start() then {
         rest ? (tab(many(IDENT_PART_CHARS)) | "")
       } else if c ? is_digit() then {
-        rest ? (tab(many(DIGITS)) | "")
+        scan_number(rest)
       } else {
-        // Same split as next_token_kind: goal tests lead, the literal
-        // multi-char operators dispatch by match on the first char —
-        // and the same str_slice bounds guard on the two-char lookahead.
-        let next2 := if str_len(rest) >= 2 then {
-          str_slice(rest, 0, 2)
-        } else {
-          rest
-        }
-        match c with {
-          ":" => if next2 == ":=" then ":=" else ":"
-          "+" => if next2 == "++" then "++" else "+"
-          "-" => if next2 == "->" then "->" else "-"
-          "=" => if next2 == "==" then "==" else "="
-          "!" => if next2 == "!=" then "!=" else "!"
-          "<" => if next2 == "<=" then "<=" else if next2 == "<-" then "<-" else "<"
-          ">" => if next2 == ">=" then ">=" else ">"
-          _ => c
-        }
+        let rlen := str_len(rest)
+        let next2 := if rlen >= 2 then str_slice(rest, 0, 2) else rest
+        let next3 := if rlen >= 3 then str_slice(rest, 0, 3) else rest
+        punct_text(c, rest, next2, next3)
       }
     }
   }

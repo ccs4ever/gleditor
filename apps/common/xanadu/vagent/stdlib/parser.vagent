@@ -293,6 +293,17 @@ agent AstParser {
       "CloseParen" => true
       "CloseBracket" => true
       "CloseBrace" => true
+      "OpenParen" => true
+      "OpenBracket" => true
+      "OpenBrace" => true
+      "FatArrow" => true
+      "DoubleQuestion" => true
+      "QuestionDot" => true
+      "DotDot" => true
+      "Ellipsis" => true
+      "RevAssign" => true
+      "Bang" => true
+      "Newline" => true
       _ => false
     }
   }
@@ -363,6 +374,8 @@ agent AstParser {
         let s := classify_statement_kind(text)
         if str_len(s) > 0 then "s\t" ++ s else ""
       }
+    } else if kind == "Identifier" then {
+      if text == "module" then "d\tmodule" else ""
     } else {
       ""
     }
@@ -434,6 +447,13 @@ agent AstParser {
                    acc ++ "decl\t" ++ kw ++ "\t?\t" ++
                        int_to_str(depth) ++ "\n",
                    depth)
+    } else if kw == "module" then {
+      if depth != 0 then {
+        parse_stream(src, pos, len,
+                     acc ++ "tok\tIdentifier\tmodule\n", depth)
+      } else {
+        import_scan(src, pos, len, acc, kw, depth, "")
+      }
     } else {
       if kw == "import" then {
         import_scan(src, pos, len, acc, kw, depth, "")
@@ -454,6 +474,9 @@ agent AstParser {
             // declaration: a real decl is followed by its name.
             parse_stream(src, pos, len,
                          acc ++ "tok\tKeyword\t" ++ kw ++ "\n", depth)
+          } else if kw == "effect" & nkind == "Keyword" then {
+            parse_stream(src, pos, len,
+                         acc ++ "tok\tKeyword\teffect\n", depth)
           } else {
             sig_scan(src, nnext, len,
                      acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++

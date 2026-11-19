@@ -487,8 +487,10 @@ StagedDriver::astProduct(std::string_view product) {
                                        arena.makeCell(name)));
       continue;
     }
-    const auto tag =
-        keyword == "import" ? std::string_view{"import"} : declKindTag(keyword);
+    const auto tag = keyword == "import" ? std::string_view{"import"}
+                     : (keyword == "behavior" && depth > 0)
+                         ? std::string_view{"decl.behavioruse"}
+                         : declKindTag(keyword);
     if (tag.empty()) continue;
     // The parse product keeps an import's token boundaries ("std : zigzag
     // as zz", "std : goal ( tab , upto )"); the R1 import node carries
