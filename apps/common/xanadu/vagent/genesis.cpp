@@ -10,6 +10,7 @@
 
 #include <bit>
 #include <format>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -403,6 +404,34 @@ rebindDimRecords(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
   return count;
 }
 
+/// Pre-verification pass for `(b½)` durable `d.kind-registered` heads:
+/// rehydrate P16-promoted `OpHandle` ordinary ref-record slots back to
+/// `Int64(*handleTarget)` so `collectCoveredOps`, `validate`, and
+/// `verifyClosed` read persistent positions before `(d)`/`(e)`. Name-records
+/// (`+d.name`) and non-position faults remain deferred to `(e)`.
+[[nodiscard]] std::expected<std::size_t, std::string>
+rehydrateOpHandleRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena,
+                      CellRef head, const std::set<CellRef> &dimHandled) {
+  const auto &dims   = meta.core().dims();
+  const auto refsDim = meta.binds().dims.refs;
+  const auto refDim  = meta.binds().dims.ref;
+  std::size_t refs   = 0;
+  for (const auto record : stepChain(arena, head, refsDim, dims.step)) {
+    const auto marked = arena.linked(record, refDim, Posward);
+    if (!marked || !arena.contains(*marked))
+      return std::unexpected("genesis (b½): +d.refs record has no +d.ref cell");
+    if (dimHandled.contains(*marked)) continue;
+    if (arena.linked(record, dims.name, Posward)) continue;
+    if (arena.valueKindOf(*marked) == xanadu::ValueKind::OpHandle) {
+      if (const auto target = arena.handleTarget(*marked)) {
+        writeInt(arena, *marked, static_cast<std::int64_t>(*target));
+        ++refs;
+      }
+    }
+  }
+  return refs;
+}
+
 /// One head's `+d.refs` records: name-records rebind by role, ordinary
 /// ref-records stay kind-guarded.
 [[nodiscard]] std::expected<std::pair<std::size_t, std::size_t>, std::string>
@@ -425,7 +454,15 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
       const auto roleCell = arena.linked(record, dims.grab, Posward);
       const auto role     = roleCell ? arena.textOf(*roleCell) : std::string{};
       std::optional<CellRef> endpoint;
-      if (role == "call") {
+      if (role == "sentinel") {
+        // Core-minted ephemeral sentinels (`none` / `[]`) land at a fresh
+        // arena position per VortexCore instance and must rebind in (e).
+        if (label == "$none") {
+          endpoint = meta.core().noneCell();
+        } else if (label == "$empty_list") {
+          endpoint = meta.core().emptyListCell();
+        }
+      } else if (role == "call") {
         // module:Owner.name → module d.vars → +d.values → the
         // op-or-head hop: a rebind that only resolves *after* (d)'s
         // installs, which is why (e) runs last.
@@ -559,8 +596,10 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   MetaRuntime meta(core, vm, *binds);
 
   // (b½) — durable d.kind-registered heads rehydration before (d):
-  // walk agentCell +d.kind-registered, re-verify each head, re-bind opcodes in
-  // vm, ensure presence on d.code, and trip the circuit breaker on failures.
+  // walk agentCell +d.kind-registered, rehydrate dim records and P16-promoted
+  // OpHandle ref-records on each head, re-verify, re-bind opcodes in vm,
+  // ensure presence on d.code, and trip the circuit breaker on failures.
+  std::map<CellRef, std::set<CellRef>> preReboundDims;
   if (out.binds.dims.kindRegistered != noCell &&
       arena.contains(roots.agentCell)) {
     std::vector<CellRef> kindRegHeads;
@@ -595,42 +634,63 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
         continue;
       }
 
-      // Re-verify head.
+      // Rebind dim records and convert P16-promoted OpHandle ref-record slots
+      // back to Int64 before collectCoveredOps/validate/verifyClosed read them.
+      std::set<CellRef> dimHandled;
+      const auto dimsDone = rebindDimRecords(meta, arena, head,
+                                             out.binds.dims.recipe, dimHandled);
+      if (!dimsDone) return std::unexpected(dimsDone.error());
+
       std::string failureReason;
-      const auto coveredOps = meta.collectCoveredOps(head);
-      if (!coveredOps) {
-        failureReason = coveredOps.error();
+      std::size_t refsCount = 0;
+      if (const auto refsDone =
+              rehydrateOpHandleRefs(meta, arena, head, dimHandled);
+          !refsDone) {
+        failureReason = refsDone.error();
       } else {
-        const auto entryOp = arena.linked(head, out.binds.dims.entry, Posward);
-        if (!entryOp || !arena.contains(*entryOp)) {
-          failureReason = "missing entry op";
+        refsCount = *refsDone;
+      }
+
+      // Re-verify head.
+      std::expected<std::vector<CellRef>, std::string> coveredOps =
+          std::unexpected(failureReason);
+      if (failureReason.empty()) {
+        coveredOps = meta.collectCoveredOps(head);
+        if (!coveredOps) {
+          failureReason = coveredOps.error();
         } else {
-          bool expectPure = false;
-          if (const auto descriptor =
-                  arena.linked(head, core.dims().values, Posward)) {
-            if (arena.contains(*descriptor)) {
-              for (const auto rec :
-                   zigzag::rankAfter(arena, *descriptor, core.dims().vars)) {
-                if (arena.textOf(rec) == "pure") {
-                  if (const auto flag =
-                          arena.linked(rec, core.dims().values, Posward)) {
-                    expectPure = arena.asBool(*flag).value_or(false) ||
-                                 arena.asInt64(*flag).value_or(0) != 0;
+          const auto entryOp =
+              arena.linked(head, out.binds.dims.entry, Posward);
+          if (!entryOp || !arena.contains(*entryOp)) {
+            failureReason = "missing entry op";
+          } else {
+            bool expectPure = false;
+            if (const auto descriptor =
+                    arena.linked(head, core.dims().values, Posward)) {
+              if (arena.contains(*descriptor)) {
+                for (const auto rec :
+                     zigzag::rankAfter(arena, *descriptor, core.dims().vars)) {
+                  if (arena.textOf(rec) == "pure") {
+                    if (const auto flag =
+                            arena.linked(rec, core.dims().values, Posward)) {
+                      expectPure = arena.asBool(*flag).value_or(false) ||
+                                   arena.asInt64(*flag).value_or(0) != 0;
+                    }
+                    break;
                   }
-                  break;
                 }
               }
             }
-          }
-          const auto report = meta.validate(
-              *entryOp, MetaValidateOptions{.runReachable = true,
-                                            .expectPure   = expectPure});
-          if (!report.ok) {
-            failureReason = report.detail;
-          } else {
-            const auto closedReport = meta.verifyClosed(head);
-            if (!closedReport.closed) {
-              failureReason = closedReport.detail;
+            const auto report = meta.validate(
+                *entryOp, MetaValidateOptions{.runReachable = true,
+                                              .expectPure   = expectPure});
+            if (!report.ok) {
+              failureReason = report.detail;
+            } else {
+              const auto closedReport = meta.verifyClosed(head);
+              if (!closedReport.closed) {
+                failureReason = closedReport.detail;
+              }
             }
           }
         }
@@ -649,6 +709,9 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
         out.faults.push_back(
             std::format("kind-registered '{}': {}", label, failureReason));
       } else {
+        preReboundDims.emplace(head, std::move(dimHandled));
+        out.dimRecordsRebound += *dimsDone;
+        out.refRecordsRebound += refsCount;
         for (const auto op : *coveredOps) {
           if (const auto kind = arena.asInt64(op)) {
             vm.setOpcodeKind(op, static_cast<OpcodeKind>(*kind));
@@ -739,10 +802,14 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   }
   for (const auto head : sweep) {
     std::set<CellRef> dimHandled;
-    const auto dimsDone =
-        rebindDimRecords(meta, arena, head, binds->dims.recipe, dimHandled);
-    if (!dimsDone) return std::unexpected(dimsDone.error());
-    out.dimRecordsRebound += *dimsDone;
+    if (const auto it = preReboundDims.find(head); it != preReboundDims.end()) {
+      dimHandled = it->second;
+    } else {
+      const auto dimsDone =
+          rebindDimRecords(meta, arena, head, binds->dims.recipe, dimHandled);
+      if (!dimsDone) return std::unexpected(dimsDone.error());
+      out.dimRecordsRebound += *dimsDone;
+    }
     const auto refs = rebindRefs(meta, arena, head, dimHandled, out.faults);
     if (!refs) return std::unexpected(refs.error());
     out.nameRecordsRebound += refs->first;

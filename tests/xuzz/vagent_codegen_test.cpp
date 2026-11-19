@@ -106,19 +106,17 @@ TEST(VAgentCodegenTest, LowerRelationalLogicToExecutableFragment) {
 
   std::ignore = h.rt().drainPendingRegisters();
 
-  // Case 1: a = 10, b = 5 -> true && true -> true
+  // Case 1: a = 10, b = 5 -> goal-check comparisons yield right operand (0)
   auto outcome1 =
       h.rt().runFragment(*emitRes.head, {std::int64_t{10}, std::int64_t{5}});
   EXPECT_TRUE(outcome1.produced);
   ASSERT_TRUE(outcome1.result.has_value());
-  EXPECT_EQ(std::get<bool>(*outcome1.result), true);
+  EXPECT_EQ(std::get<std::int64_t>(*outcome1.result), 0);
 
-  // Case 2: a = 2, b = 5 -> false && true -> false
+  // Case 2: a = 2, b = 5 -> 2 >= 5 fails the goal check
   auto outcome2 =
       h.rt().runFragment(*emitRes.head, {std::int64_t{2}, std::int64_t{5}});
-  EXPECT_TRUE(outcome2.produced);
-  ASSERT_TRUE(outcome2.result.has_value());
-  EXPECT_EQ(std::get<bool>(*outcome2.result), false);
+  EXPECT_FALSE(outcome2.produced);
 }
 
 } // namespace

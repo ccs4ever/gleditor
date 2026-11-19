@@ -51,21 +51,22 @@ import std:zigzag as zz
 // #RANGE_LIST), unary (- → Neg, not → Not, ! → #OPT_UNWRAP_HARD), the
 // data builtins plus the nine scan builtins (tab/move/upto/any/many/
 // match/find/pos/subject) in the call arm, ident (post-resolve),
-// if/block/let/static, field (base.name → Find), and — deferred only —
-// goal-directed `|`/`&`, `s ? body` scan (`Binary "?"`), safenav and
-// soft unwrap. The kinds still on the catch-all are not emitter-arm gaps
-// — each needs a capability the staged pipeline does not yet carry:
-// `index` needs the checker's type channel (emitIndex picks
-// #MAP_GET/StrSlice/#RANK_AT by base type, and the R1 node is untyped);
-// list/tuple/record/map need cell-graph construction (emitSequence's
-// ordered head-grab→step materialization, which the LIFO xstack and
-// loop-free recursion cannot yet express); match/while/assign need more
-// control composition on the same construct machinery; and unwrap.hard
-// needs a -d.contract precondition (validate refuses contract op-graphs
-// in v1). bool_not (#BOOL_NOT), prefix `!` (#OPT_UNWRAP_HARD), `s ? body`
-// (ScanPush/ChoiceDepth/Choice/ScanPop/Cut), and all nine scan builtins
-// (ScanTab/ScanMove/ScanUpto/ScanAny/ScanMany/ScanMatch/ScanFind/
-// ScanPos/ScanSubject) are lowered.
+// if/block/let/static, field (base.name → Find), and — in deferred
+// fragment mode (EmitExprFrag) — goal-directed `|`/`&` with boolGate
+// (reading the Stage 6 `+d.values` type channel so falsy Bool operands
+// fail and backtrack), `s ? body` scan (`Binary "?"` via ScanPush/
+// ChoiceDepth/Choice/ScanPop/Cut), safenav (`base?.field`), soft unwrap
+// (`base?`), type-directed `index` (#MAP_GET/StrSlice/#RANK_AT/
+// #RANK_SLICE selected via the base node's `+d.values` type annotation),
+// `list`/`tuple`/`record`/`map` cell-graph construction (head-grab→step
+// rank materialization and #MAP_CREATE/#MAP_SET), `match` (literal,
+// some/none, tuple, list/spread, record patterns, and guards), `while`
+// loops, `assign` (local slot copy and map index `#MAP_SET`), `run`
+// (RunCall/RunResume plus direct 4-input Value/Link emission for the
+// `boot_writer`/`boot_linker` bootstrap pair), and `cells"..."`
+// (`Linked` step traversal and anchor ref boxes). Only postfix
+// `unwrap.hard` (`-d.contract` precondition graphs, which `validate`
+// refuses in v1) remains outside the v1 fragment emission surface.
 //
 // The goal-failure capability, concretely: frag_start pre-mints one
 // unchained `Fail` op (`fragfail`) and its scalar cell ref (`fragfailref`)
@@ -97,17 +98,13 @@ import std:zigzag as zz
 //   a | b                Choice{in0 = rightHead} runs the left arm; its
 //                        choicepoint stays open past the join, so a
 //                        failure anywhere later resumes the right arm
-//                        (generator semantics, as C++ lowers `|`).
-//   a & b                plain sequencing, right's value; no control op.
-// Gaps that remain: no boolGate (a falsy Bool operand of `|`/`&` does
-// not fail — C++ gates on the checker's types, and this emitter has no
-// type channel), `&&`/`||` still map to And/Or although the lexer never
-// produces them, and result_type is the last op's label rather than an
-// inferred type. A third boundary the byte_at desugar made concrete:
-// even a "plain" data op can be goal-directed — ByteAt out-of-bounds
-// backtracks rather than yielding noneCell, and emit_op's eager
-// isolated-fragment run has no choicepoint to catch it, so str_slice/
-// byte_at desugar for the in-bounds domain in eager mode.
+//                        (generator semantics, as C++ lowers `|`), with
+//                        boolGate on Bool-typed operands via `+d.values`.
+//   a & b                sequencing with boolGate on Bool-typed operands
+//                        via `+d.values`; yields right's value.
+// Root metadata (`result_type`, `pure`, `closed`) is read from the R1
+// root's `+d.values` / `+d.vars` annotations populated by Stage 6
+// (`checker.vagent`), falling back to `frtrt` when unannotated.
 
 event EmitExpr {}
 event EmitExprFrag {}
@@ -4146,7 +4143,234 @@ agent ExprEmitter {
     }
   }
 
+  def emit_boot_writer_f() {
+    let bw_copt := link_of(in_node, "d.grab")
+    let bw_ce := bw_copt!
+    let bw_code_opt := link_of(bw_ce, "d.step")
+    let bw_code := bw_code_opt!
+    let bw_args_opt := link_of(bw_code, "d.step")
+    let bw_args := bw_args_opt!
+    let bw_a0_opt := link_of(bw_args, "d.grab")
+    let bw_a0 := bw_a0_opt!
+    let bw_a1_opt := link_of(bw_a0, "d.step")
+    let bw_a1 := bw_a1_opt!
+    let bw_n0_opt := link_of(bw_a0, "d.name")
+    let bw_n0 := if bw_n0_opt != none then zz.text_of(bw_n0_opt!) else "target"
+    let bw_n1_opt := link_of(bw_a1, "d.name")
+    let bw_n1 := if bw_n1_opt != none then zz.text_of(bw_n1_opt!) else "source"
+    let bw_t_opt := env_find(xenv, bw_n0)
+    let bw_s_opt := env_find(xenv, bw_n1)
+    let bw_tfb := make_cell(0)
+    let bw_sfb := make_cell(0)
+    let bw_t := bw_t_opt ?? bw_tfb
+    let bw_s := bw_s_opt ?? bw_sfb
+    let bw_tc := make_cell(0)
+    let bw_sc := make_cell(0)
+    let bw_z := make_cell(0)
+    let bw_zr := make_cell(bw_z)
+    let bw_m := make_cell(-1)
+    let bw_mr := make_cell(bw_m)
+    let bw_cpt_out := make_cell(0)
+    let bw_cpt_opt := mint_op("Value")
+    let bw_cpt := bw_cpt_opt ?? agent_cell()
+    op_bind_in(bw_cpt, bw_tc)
+    op_bind_in(bw_cpt, bw_z)
+    op_bind_in(bw_cpt, bw_m)
+    op_bind_in(bw_cpt, bw_t)
+    op_bind_out(bw_cpt, bw_cpt_out)
+    let bw_cps_out := make_cell(0)
+    let bw_cps_opt := mint_op("Value")
+    let bw_cps := bw_cps_opt ?? agent_cell()
+    op_bind_in(bw_cps, bw_sc)
+    op_bind_in(bw_cps, bw_z)
+    op_bind_in(bw_cps, bw_m)
+    op_bind_in(bw_cps, bw_s)
+    op_bind_out(bw_cps, bw_cps_out)
+    let bw_out := make_cell(0)
+    let bw_vopt := mint_op("Value")
+    let bw_vop := bw_vopt ?? agent_cell()
+    set_link(bw_vop, "d.grab", bw_tc)
+    set_link(bw_tc, "d.step", bw_zr)
+    set_link(bw_zr, "d.step", bw_mr)
+    set_link(bw_mr, "d.step", bw_sc)
+    op_bind_out(bw_vop, bw_out)
+    let bw_sl0 := set_link(ctail, "d.spin", bw_cpt)
+    let bw_sl1 := set_link(bw_cpt, "d.spin", bw_cps)
+    let bw_sl2 := set_link(bw_cps, "d.spin", bw_vop)
+    ctail := bw_vop
+    fragcount := fragcount + 3
+    fragpure := 0
+    frtin := bw_tfb
+    track_f()
+    frtin := bw_sfb
+    track_f()
+    frtin := bw_tc
+    track_f()
+    frtin := bw_sc
+    track_f()
+    frtin := bw_z
+    track_f()
+    frtin := bw_zr
+    track_f()
+    frtin := bw_m
+    track_f()
+    frtin := bw_mr
+    track_f()
+    frtin := bw_cpt_out
+    track_f()
+    frtin := bw_cpt
+    track_f()
+    frtin := bw_cps_out
+    track_f()
+    frtin := bw_cps
+    track_f()
+    frtin := bw_out
+    track_f()
+    frtin := bw_vop
+    track_f()
+    frtresult := bw_out
+    frtrt := "Cell"
+    xo := bw_out
+    cgself := 0
+    push_result()
+  }
+
+  def emit_boot_linker_f() {
+    let bl_copt := link_of(in_node, "d.grab")
+    let bl_ce := bl_copt!
+    let bl_code_opt := link_of(bl_ce, "d.step")
+    let bl_code := bl_code_opt!
+    let bl_args_opt := link_of(bl_code, "d.step")
+    let bl_args := bl_args_opt!
+    let bl_a0_opt := link_of(bl_args, "d.grab")
+    let bl_a0 := bl_a0_opt!
+    let bl_a1_opt := link_of(bl_a0, "d.step")
+    let bl_a1 := bl_a1_opt!
+    let bl_a2_opt := link_of(bl_a1, "d.step")
+    let bl_a2 := bl_a2_opt!
+    let bl_a3_opt := link_of(bl_a2, "d.step")
+    let bl_a3 := bl_a3_opt!
+    let bl_n0_opt := link_of(bl_a0, "d.name")
+    let bl_n0 := if bl_n0_opt != none then zz.text_of(bl_n0_opt!) else "from"
+    let bl_n1_opt := link_of(bl_a1, "d.name")
+    let bl_n1 := if bl_n1_opt != none then zz.text_of(bl_n1_opt!) else "dim"
+    let bl_n2_opt := link_of(bl_a2, "d.name")
+    let bl_n2 := if bl_n2_opt != none then zz.text_of(bl_n2_opt!) else "dir"
+    let bl_n3_opt := link_of(bl_a3, "d.name")
+    let bl_n3 := if bl_n3_opt != none then zz.text_of(bl_n3_opt!) else "to"
+    let bl_f_opt := env_find(xenv, bl_n0)
+    let bl_dm_opt := env_find(xenv, bl_n1)
+    let bl_dr_opt := env_find(xenv, bl_n2)
+    let bl_t_opt := env_find(xenv, bl_n3)
+    let bl_ffb := make_cell(0)
+    let bl_dmfb := make_cell(0)
+    let bl_drfb := make_cell(0)
+    let bl_tfb := make_cell(0)
+    let bl_f := bl_f_opt ?? bl_ffb
+    let bl_dm := bl_dm_opt ?? bl_dmfb
+    let bl_dr := bl_dr_opt ?? bl_drfb
+    let bl_t := bl_t_opt ?? bl_tfb
+    let bl_fc := make_cell(0)
+    let bl_tc := make_cell(0)
+    let bl_z := make_cell(0)
+    let bl_m := make_cell(-1)
+    let bl_cpf_out := make_cell(0)
+    let bl_cpf_opt := mint_op("Value")
+    let bl_cpf := bl_cpf_opt ?? agent_cell()
+    op_bind_in(bl_cpf, bl_fc)
+    op_bind_in(bl_cpf, bl_z)
+    op_bind_in(bl_cpf, bl_m)
+    op_bind_in(bl_cpf, bl_f)
+    op_bind_out(bl_cpf, bl_cpf_out)
+    let bl_cpt_out := make_cell(0)
+    let bl_cpt_opt := mint_op("Value")
+    let bl_cpt := bl_cpt_opt ?? agent_cell()
+    op_bind_in(bl_cpt, bl_tc)
+    op_bind_in(bl_cpt, bl_z)
+    op_bind_in(bl_cpt, bl_m)
+    op_bind_in(bl_cpt, bl_t)
+    op_bind_out(bl_cpt, bl_cpt_out)
+    let bl_dmr := make_cell(bl_dm)
+    let bl_drr := make_cell(bl_dr)
+    let bl_out := make_cell("")
+    let bl_lopt := mint_op("Link")
+    let bl_lop := bl_lopt ?? agent_cell()
+    set_link(bl_lop, "d.grab", bl_fc)
+    set_link(bl_fc, "d.step", bl_dmr)
+    set_link(bl_dmr, "d.step", bl_drr)
+    set_link(bl_drr, "d.step", bl_tc)
+    op_bind_out(bl_lop, bl_out)
+    let bl_sl0 := set_link(ctail, "d.spin", bl_cpf)
+    let bl_sl1 := set_link(bl_cpf, "d.spin", bl_cpt)
+    let bl_sl2 := set_link(bl_cpt, "d.spin", bl_lop)
+    ctail := bl_lop
+    fragcount := fragcount + 3
+    fragpure := 0
+    frtin := bl_ffb
+    track_f()
+    frtin := bl_dmfb
+    track_f()
+    frtin := bl_drfb
+    track_f()
+    frtin := bl_tfb
+    track_f()
+    frtin := bl_fc
+    track_f()
+    frtin := bl_tc
+    track_f()
+    frtin := bl_z
+    track_f()
+    frtin := bl_m
+    track_f()
+    frtin := bl_cpf_out
+    track_f()
+    frtin := bl_cpf
+    track_f()
+    frtin := bl_cpt_out
+    track_f()
+    frtin := bl_cpt
+    track_f()
+    frtin := bl_dmr
+    track_f()
+    frtin := bl_drr
+    track_f()
+    frtin := bl_out
+    track_f()
+    frtin := bl_lop
+    track_f()
+    frtresult := bl_out
+    frtrt := "Cell"
+    xo := bl_out
+    cgself := 0
+    push_result()
+  }
+
   def emit_run_f() {
+    let rnf_copt := link_of(in_node, "d.grab")
+    let rnf_ce := rnf_copt!
+    let rnf_code_opt := link_of(rnf_ce, "d.step")
+    let rnf_code := rnf_code_opt!
+    let rnf_args_opt := link_of(rnf_code, "d.step")
+    let rnf_ck := zz.text_of(rnf_code)
+    let rnf_cal_opt := link_of(rnf_code, "d.grab")
+    let rnf_cal := rnf_cal_opt ?? agent_cell()
+    let rnf_cn_opt := link_of(rnf_cal, "d.name")
+    let rnf_cn := if rnf_ck == "call" & rnf_cn_opt != none then zz.text_of(rnf_cn_opt!) else ""
+    let rnf_bw := if rnf_cn == "boot_writer" & rnf_args_opt != none then 1 else 0
+    let rnf_bl := if rnf_cn == "boot_linker" & rnf_args_opt != none then 1 else 0
+    let rnf_gen := if rnf_bw != 1 & rnf_bl != 1 then 1 else 0
+    if rnf_bw == 1 then {
+      emit_boot_writer_f()
+    }
+    if rnf_bl == 1 then {
+      emit_boot_linker_f()
+    }
+    if rnf_gen == 1 then {
+      emit_run_generic_f()
+    }
+  }
+
+  def emit_run_generic_f() {
     let rn_copt := link_of(in_node, "d.grab")
     let rn_ce := rn_copt!
     let rn_code_opt := link_of(rn_ce, "d.step")
@@ -4471,14 +4695,14 @@ agent ExprEmitter {
     depth := 0
     dbg := ""
     optrace := ""
-    xstack := agent_cell()
-    xnostack := agent_cell()
-    xifstack := agent_cell()
-    xsnstack := agent_cell()
-    xctx := agent_cell()
+    xstack := make_cell("__stack_nil__")
+    xnostack := make_cell("__nostack_nil__")
+    xifstack := make_cell("__ifstack_nil__")
+    xsnstack := make_cell("__snstack_nil__")
+    xctx := make_cell("__ctx_nil__")
     xenv := make_cell("__env_nil__")
-    xblkkeep := agent_cell()
-    xblknext := agent_cell()
+    xblkkeep := make_cell("__blkkeep_nil__")
+    xblknext := make_cell("__blknext_nil__")
     blkend := make_cell("END")
     xhead := none
     fragbuild := false
@@ -4497,14 +4721,14 @@ agent ExprEmitter {
     depth := 0
     dbg := ""
     optrace := ""
-    xstack := agent_cell()
-    xnostack := agent_cell()
-    xifstack := agent_cell()
-    xsnstack := agent_cell()
-    xctx := agent_cell()
+    xstack := make_cell("__stack_nil__")
+    xnostack := make_cell("__nostack_nil__")
+    xifstack := make_cell("__ifstack_nil__")
+    xsnstack := make_cell("__snstack_nil__")
+    xctx := make_cell("__ctx_nil__")
     xenv := make_cell("__env_nil__")
-    xblkkeep := agent_cell()
-    xblknext := agent_cell()
+    xblkkeep := make_cell("__blkkeep_nil__")
+    xblknext := make_cell("__blknext_nil__")
     blkend := make_cell("END")
     xhead := none
     fragbuild := true
