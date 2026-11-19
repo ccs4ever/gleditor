@@ -19,6 +19,8 @@
 #include "../../apps/common/xanadu/vagent/executor.hpp"
 #include "../../apps/common/xanadu/vagent/expr.hpp"
 #include "../../apps/common/xanadu/vagent/frontend.hpp"
+#include "../../apps/common/xanadu/vagent/inlang_checker.hpp"
+#include "../../apps/common/xanadu/vagent/inlang_emitter.hpp"
 #include "../../apps/common/xanadu/vagent/inlang_parser.hpp"
 #include "../../apps/common/xanadu/vagent/manifest.hpp"
 #include "../../apps/common/xanadu/vagent/materialize.hpp"
@@ -5945,6 +5947,406 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
   expectInt("(sh ? match(\"hello\")) | 99", "ScanMatch;", 6);
 
   EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+TEST(VagentExecutorTest, StdMetaExprEmitterTypeDirectedIndexAndBoolGate) {
+  WorkerContext ctx;
+  auto &arena      = ctx.arena;
+  auto &core       = ctx.core;
+  auto &vm         = ctx.vm;
+  const auto &dims = core.dims();
+
+  const CellRef progRoot  = core.home();
+  const CellRef agentCell = arena.makeCell();
+  auto binds              = mintMetaBindSet(arena, core, progRoot, agentCell);
+  ASSERT_TRUE(binds.has_value()) << binds.error();
+  MetaRuntime meta(core, vm, *binds);
+
+  const auto makeParam = [&](std::string_view name, std::string_view type) {
+    const CellRef p = arena.makeCell(std::string(name));
+    zigzag::expectWritten(
+        arena.link(p, dims.values, Posward, arena.makeCell(std::string(type))));
+    return p;
+  };
+  const auto hasNamedOp = [&](CellRef head, std::string_view label) {
+    for (const CellRef m :
+         stepChain(arena, head, binds->dims.recipe, dims.step)) {
+      const auto pos = arena.asInt64(m);
+      if (!pos || *pos == 1 || *pos == -1) continue;
+      const CellRef op = static_cast<CellRef>(*pos);
+      if (!arena.contains(op)) continue;
+      if (arena.textOf(op) == label) return true;
+    }
+    return false;
+  };
+  const auto hasOpcode = [&](CellRef head, OpcodeKind kind) {
+    for (const CellRef m :
+         stepChain(arena, head, binds->dims.recipe, dims.step)) {
+      const auto pos = arena.asInt64(m);
+      if (!pos || *pos == 1 || *pos == -1) continue;
+      const CellRef op = static_cast<CellRef>(*pos);
+      if (!arena.contains(op)) continue;
+      if (const auto k = arena.asInt64(op);
+          k && *k == static_cast<std::int64_t>(kind)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto descResultType = [&](CellRef head) -> std::string {
+    const auto desc = arena.linked(head, dims.values, Posward);
+    if (!desc) return {};
+    const auto rec = varsRecord(arena, core, *desc, "result", false);
+    if (!rec) return {};
+    const auto rtCell = arena.linked(*rec, dims.name, Posward);
+    return rtCell ? std::string(arena.textOf(*rtCell)) : std::string{};
+  };
+  const auto descInt = [&](CellRef head, std::string_view key) -> std::int64_t {
+    const auto desc = arena.linked(head, dims.values, Posward);
+    if (!desc) return -1;
+    const auto rec = varsRecord(arena, core, *desc, key, false);
+    if (!rec) return -1;
+    const auto val = arena.linked(*rec, dims.values, Posward);
+    return val ? arena.asInt64(*val).value_or(-1) : -1;
+  };
+
+  // 1. Type-directed `index`: Str -> StrSlice, List<Int> -> #RANK_AT /
+  // #RANK_SLICE, Map<Str, Int> -> #MAP_GET, plus descriptor metadata.
+  {
+    const CellRef pS = makeParam("s", "Str");
+    auto r1          = parseSourceToR1(arena, core, "s[2]");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, pS, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+
+    auto em = runInlangEmitter(arena, core, vm, meta, "td:str_idx", *r1, pS);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_TRUE(hasOpcode(*em.head, OpcodeKind::StrSlice));
+    EXPECT_EQ(descResultType(*em.head), "Str");
+    EXPECT_EQ(descInt(*em.head, "pure"), 1);
+    EXPECT_EQ(descInt(*em.head, "closed"), 1);
+
+    auto out = meta.runFragment(*em.head, {std::string("hello")});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(std::get<std::string>(*out.result), "e");
+  }
+  {
+    const CellRef pS = makeParam("s", "Str");
+    auto r1          = parseSourceToR1(arena, core, "s[2..4]");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, pS, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+
+    auto em = runInlangEmitter(arena, core, vm, meta, "td:str_slice", *r1, pS);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_TRUE(hasOpcode(*em.head, OpcodeKind::StrSlice));
+    EXPECT_EQ(descResultType(*em.head), "Str");
+
+    auto out = meta.runFragment(*em.head, {std::string("hello")});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(std::get<std::string>(*out.result), "ell");
+  }
+  {
+    auto r1 = parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[2] }");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+
+    auto em = runInlangEmitter(arena, core, vm, meta, "td:list_idx", *r1);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_TRUE(hasNamedOp(*em.head, "#RANK_AT"));
+    EXPECT_EQ(descResultType(*em.head), "Int");
+
+    auto out = meta.runFragment(*em.head, {});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*out.result), 20);
+  }
+  {
+    auto r1 =
+        parseSourceToR1(arena, core, "{ let xs := [10, 20, 30]; xs[2..3] }");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+
+    auto em = runInlangEmitter(arena, core, vm, meta, "td:list_slice", *r1);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_TRUE(hasNamedOp(*em.head, "#RANK_SLICE"));
+    EXPECT_EQ(descResultType(*em.head), "List<Int>");
+
+    auto out = meta.runFragment(*em.head, {});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    const auto listHead =
+        static_cast<CellRef>(std::get<std::int64_t>(*out.result));
+    const auto elems = zigzag::rank(arena, listHead, dims.step) |
+                       std::ranges::to<std::vector>();
+    ASSERT_EQ(elems.size(), 2u);
+    EXPECT_EQ(arena.asInt64(elems[0]), 20);
+    EXPECT_EQ(arena.asInt64(elems[1]), 30);
+  }
+  {
+    auto r1 = parseSourceToR1(arena, core,
+                              "{ let m := Map { \"k\": 7 }; m[\"k\"] ?? 0 }");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+
+    auto em = runInlangEmitter(arena, core, vm, meta, "td:map_idx", *r1);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_TRUE(hasNamedOp(*em.head, "#MAP_GET"));
+    EXPECT_EQ(descResultType(*em.head), "Int");
+
+    auto out = meta.runFragment(*em.head, {});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*out.result), 7);
+  }
+
+  // 2. `boolGate` on `&` and `|` when operands have `+d.values == "Bool"`.
+  {
+    const CellRef pB = makeParam("b", "Bool");
+    auto r1And       = parseSourceToR1(arena, core, "b & 42");
+    ASSERT_TRUE(r1And.has_value()) << r1And.error();
+    auto chkAnd = runInlangChecker(arena, core, vm, meta, *r1And, pB, true);
+    ASSERT_TRUE(chkAnd.ok) << chkAnd.error;
+
+    auto emAnd = runInlangEmitter(arena, core, vm, meta, "bg:and", *r1And, pB);
+    ASSERT_TRUE(emAnd.ok) << emAnd.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_EQ(descResultType(*emAnd.head), "Int");
+    EXPECT_EQ(descInt(*emAnd.head, "pure"), 0);
+
+    auto okTrue = meta.runFragment(*emAnd.head, {true});
+    EXPECT_TRUE(okTrue.produced);
+    ASSERT_TRUE(okTrue.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*okTrue.result), 42);
+
+    auto failFalse = meta.runFragment(*emAnd.head, {false});
+    EXPECT_FALSE(failFalse.produced);
+
+    const CellRef pB1 = makeParam("b1", "Bool");
+    const CellRef pB2 = makeParam("b2", "Bool");
+    zigzag::expectWritten(arena.link(pB1, dims.step, Posward, pB2));
+    auto r1Alt = parseSourceToR1(arena, core, "b1 | b2");
+    ASSERT_TRUE(r1Alt.has_value()) << r1Alt.error();
+    auto chkAlt = runInlangChecker(arena, core, vm, meta, *r1Alt, pB1, true);
+    ASSERT_TRUE(chkAlt.ok) << chkAlt.error;
+
+    auto emAlt = runInlangEmitter(arena, core, vm, meta, "bg:alt", *r1Alt, pB1);
+    ASSERT_TRUE(emAlt.ok) << emAlt.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_EQ(descResultType(*emAlt.head), "Bool");
+    EXPECT_EQ(descInt(*emAlt.head, "pure"), 0);
+
+    auto altTrue = meta.runFragment(*emAlt.head, {true, false});
+    EXPECT_TRUE(altTrue.produced);
+    ASSERT_TRUE(altTrue.result.has_value());
+    EXPECT_EQ(std::get<bool>(*altTrue.result), true);
+
+    auto altFallback = meta.runFragment(*emAlt.head, {false, true});
+    EXPECT_TRUE(altFallback.produced);
+    ASSERT_TRUE(altFallback.result.has_value());
+    EXPECT_EQ(std::get<bool>(*altFallback.result), true);
+
+    auto altBothFalse = meta.runFragment(*emAlt.head, {false, false});
+    EXPECT_FALSE(altBothFalse.produced);
+  }
+
+  // 3. Open capture sets `closed == 0` on the emitted descriptor.
+  {
+    const CellRef pX = makeParam("x", "Int");
+    auto r1          = parseSourceToR1(arena, core, "x + captured_ext");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, pX, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    EXPECT_FALSE(chk.closed);
+
+    auto em = runInlangEmitter(arena, core, vm, meta, "meta:open_cap", *r1, pX);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_EQ(descInt(*em.head, "closed"), 0);
+  }
+}
+
+TEST(VagentExecutorTest, StdMetaExprEmitterStage5AggregatesControlAndMeta) {
+  WorkerContext ctx;
+  auto &arena      = ctx.arena;
+  auto &core       = ctx.core;
+  auto &vm         = ctx.vm;
+  const auto &dims = core.dims();
+
+  const CellRef progRoot  = core.home();
+  const CellRef agentCell = arena.makeCell();
+  auto binds              = mintMetaBindSet(arena, core, progRoot, agentCell);
+  ASSERT_TRUE(binds.has_value()) << binds.error();
+  MetaRuntime meta(core, vm, *binds);
+
+  const auto makeParam = [&](std::string_view name, std::string_view type) {
+    const CellRef p = arena.makeCell(std::string(name));
+    zigzag::expectWritten(
+        arena.link(p, dims.values, Posward, arena.makeCell(std::string(type))));
+    return p;
+  };
+
+  // 1. Parameterized fragment with Resolve prologue (`p * 10 + q`) + `run`.
+  CellRef subHead = noCell;
+  {
+    const CellRef pP = makeParam("p", "Int");
+    const CellRef pQ = makeParam("q", "Int");
+    zigzag::expectWritten(arena.link(pP, dims.step, Posward, pQ));
+    auto r1 = parseSourceToR1(arena, core, "p * 10 + q");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, pP, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    auto em = runInlangEmitter(arena, core, vm, meta, "s5:sub", *r1, pP);
+    ASSERT_TRUE(em.ok) << em.error;
+    subHead     = *em.head;
+    std::ignore = meta.drainPendingRegisters();
+
+    auto out = meta.runFragment(subHead, {std::int64_t{3}, std::int64_t{4}});
+    EXPECT_TRUE(out.produced);
+    EXPECT_EQ(std::get<std::int64_t>(*out.result), 34);
+  }
+  {
+    const CellRef pH = makeParam("h", "Cell");
+    auto r1          = parseSourceToR1(arena, core, "run(h, [3, 4])");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, pH, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    auto em = runInlangEmitter(arena, core, vm, meta, "s5:run", *r1, pH);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    auto out = meta.runFragment(*em.head, {static_cast<std::int64_t>(subHead)});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*out.result), 34);
+  }
+
+  // 2. `while` loop + `let` + `assign`.
+  {
+    const CellRef pN = makeParam("n", "Int");
+    auto r1          = parseSourceToR1(arena, core,
+                                       "{ let i := 0; let acc := 0; "
+                                                "while i < n do { i := i + 1; acc := acc + i }; "
+                                                "acc }");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, pN, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    auto em = runInlangEmitter(arena, core, vm, meta, "s5:while", *r1, pN);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    auto out = meta.runFragment(*em.head, {std::int64_t{5}});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(std::get<std::int64_t>(*out.result), 15);
+  }
+
+  // 3. Aggregates: tuple, map + map assign, record + match.
+  {
+    auto r1 = parseSourceToR1(
+        arena, core,
+        "{ let m := Map { \"a\": 10, \"b\": 20 }; "
+        "m[\"a\"] := 99; "
+        "let t := (1, 2); "
+        "let p := Pair { fst: 3, snd: 4 }; "
+        "(m[\"a\"] ?? 0) + (m[\"b\"] ?? 0) + "
+        "(match t with { (a, b) => a * 10 + b; _ => 0 }) + "
+        "(match p with { Pair { fst: x, snd: y } => x + y; _ => 0 }) }");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    auto em = runInlangEmitter(arena, core, vm, meta, "s5:aggr", *r1);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    auto out = meta.runFragment(*em.head, {});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    // 99 + 20 + 12 + 7 = 138
+    EXPECT_EQ(std::get<std::int64_t>(*out.result), 138);
+  }
+
+  // 4. `match` with literal, `where` guard, `Some`/`none`, and list spread.
+  {
+    const CellRef pN = makeParam("n", "Int");
+    auto r1          = parseSourceToR1(arena, core,
+                                       "match n with { 1 => 100; "
+                                                "k where k > 5 => k * 2; _ => 0 }");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, pN, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    auto em =
+        runInlangEmitter(arena, core, vm, meta, "s5:match_guard", *r1, pN);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    EXPECT_EQ(std::get<std::int64_t>(
+                  *meta.runFragment(*em.head, {std::int64_t{1}}).result),
+              100);
+    EXPECT_EQ(std::get<std::int64_t>(
+                  *meta.runFragment(*em.head, {std::int64_t{7}}).result),
+              14);
+    EXPECT_EQ(std::get<std::int64_t>(
+                  *meta.runFragment(*em.head, {std::int64_t{3}}).result),
+              0);
+  }
+  {
+    auto r1 = parseSourceToR1(
+        arena, core,
+        "{ let xs := [10, 20, 30]; "
+        "let m := Map { \"x\": 41 }; "
+        "(match xs with { [a, ...rest] => a + rest[1]; _ => 0 }) + "
+        "(match m[\"x\"] with { Some(v) => v + 1; none => -1 }) + "
+        "(match m[\"missing\"] with { Some(v) => v + 1; none => -1 }) }");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    auto em = runInlangEmitter(arena, core, vm, meta, "s5:match_pat", *r1);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    auto out = meta.runFragment(*em.head, {});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    // (10 + 20) + (41 + 1) + (-1) = 71
+    EXPECT_EQ(std::get<std::int64_t>(*out.result), 71);
+  }
+
+  // 5. `cells` literal path anchored at home (`List<Cell>` indexed at 1).
+  {
+    auto r1 = parseSourceToR1(arena, core, "(cells\"home +d.stdlib\")[1]");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    auto chk = runInlangChecker(arena, core, vm, meta, *r1, std::nullopt, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    auto em = runInlangEmitter(arena, core, vm, meta, "s5:cells", *r1);
+    ASSERT_TRUE(em.ok) << em.error;
+    std::ignore = meta.drainPendingRegisters();
+
+    auto out = meta.runFragment(*em.head, {});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    const auto got = static_cast<CellRef>(std::get<std::int64_t>(*out.result));
+    EXPECT_NE(got, noCell);
+    EXPECT_EQ(got, *arena.linked(core.home(), dims.stdlib, Posward));
+  }
 }
 
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
