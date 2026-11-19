@@ -49,36 +49,32 @@ import std:zigzag as zz
 // str/bool/unit/none/float), binary (+ - * / % == != < <= > >= & && | ||
 // or/++), coalesce (?? → #OPT_COALESCE), range (.. / to [by] →
 // #RANGE_LIST), unary (- → Neg, not → Not, ! → #OPT_UNWRAP_HARD), the
-// twelve data builtins in the call arm, ident (post-resolve),
+// data builtins plus the nine scan builtins (tab/move/upto/any/many/
+// match/find/pos/subject) in the call arm, ident (post-resolve),
 // if/block/let/static, field (base.name → Find), and — deferred only —
-// goal-directed `|`/`&`, safenav and soft unwrap. The kinds still on
-// the catch-all are not emitter-arm gaps — each needs a capability the
-// staged pipeline does not yet carry: `index` needs the checker's type
-// channel (emitIndex picks #MAP_GET/StrSlice/#RANK_AT by base type, and
-// the R1 node is untyped); list/tuple/record/map need cell-graph
-// construction (emitSequence's ordered head-grab→step materialization,
-// which the LIFO xstack and loop-free recursion cannot yet express);
-// match/while/assign need more control composition on the same
-// construct machinery; unwrap.hard needs a -d.contract precondition (validate
-// refuses contract op-graphs in v1); and the scan builtins
-// (tab/move/upto/any/many/match/pos/subject/find) the parser/lexer
-// modules call need ambient scan state on top of the Fail edge and
-// choicepoints the deferred constructs already mint.
-// bool_not (#BOOL_NOT) and prefix `!` (#OPT_UNWRAP_HARD) are lowered;
-// they were the last pure data-op builtin and unary-unwrap gaps.
+// goal-directed `|`/`&`, `s ? body` scan (`Binary "?"`), safenav and
+// soft unwrap. The kinds still on the catch-all are not emitter-arm gaps
+// — each needs a capability the staged pipeline does not yet carry:
+// `index` needs the checker's type channel (emitIndex picks
+// #MAP_GET/StrSlice/#RANK_AT by base type, and the R1 node is untyped);
+// list/tuple/record/map need cell-graph construction (emitSequence's
+// ordered head-grab→step materialization, which the LIFO xstack and
+// loop-free recursion cannot yet express); match/while/assign need more
+// control composition on the same construct machinery; and unwrap.hard
+// needs a -d.contract precondition (validate refuses contract op-graphs
+// in v1). bool_not (#BOOL_NOT), prefix `!` (#OPT_UNWRAP_HARD), `s ? body`
+// (ScanPush/ChoiceDepth/Choice/ScanPop/Cut), and all nine scan builtins
+// (ScanTab/ScanMove/ScanUpto/ScanAny/ScanMany/ScanMatch/ScanFind/
+// ScanPos/ScanSubject) are lowered.
 //
-// The goal-failure capability, concretely: the C++ emitter pre-mints an
-// EmissionCells{zero, minusOne, unit, fail} ambient set per fragment,
-// where fail = mint(OpcodeKind::Fail). Scan ops bind in0=arg and
-// in1=reference(fail) — a ref-box scalar naming the Fail op — then
-// spin→jump(continuation); on scan failure the VM setCursorOpcodes to
-// the Fail cell and the goal fails. pos/subject carry only the fail
-// ref (zero data args). Ambient scan state is a cursor cell on home's
-// +d.scan rank established by the `scan { … }` construct — and the
-// front-end modules actually drive it through the `s ? body` scan
-// operator (Binary "?") plus `tab`/`upto`/`|` alternation inside the
-// body — so supporting the builtins means lowering that whole
-// goal-directed idiom, the single biggest remaining capability.
+// The goal-failure capability, concretely: frag_start pre-mints one
+// unchained `Fail` op (`fragfail`) and its scalar cell ref (`fragfailref`)
+// per deferred fragment. Scan ops bind their arg (if any) and
+// `fragfailref` (last input), then spin to the continuation; on scan
+// failure the VM jumps to `fragfail` and backtracks. `s ? body` plants a
+// cursor on home's `+d.scan` rank via ScanPush, opens a ChoiceDepth +
+// Choice pointing to a fail-side ScanPop → Jump(fragfail), runs `body`,
+// and on success runs ScanPop → Cut → Value copy into a join Nop.
 //
 // Deferred goal-directed control (EmitExprFrag). The fragment starts
 // with ChoiceDepth and ends Cut{that depth} → Value(produced) → Return,
@@ -189,6 +185,9 @@ agent ExprEmitter {
   // before Return, so choicepoints `|` leaves open for later backtracking
   // inside the expression never outlive the run (C++ emitWrapped).
   var fragdepth: Cell := agent_cell()
+  // Shared unchained Fail op and its reference cell for scan ops / jumps.
+  var fragfail: Cell := agent_cell()
+  var fragfailref: Cell := agent_cell()
   // fragpure drops to 0 once a construct mints Branch/Choice control.
   var fragpure: Int := 1
   // Scratch Int for the unary arm's arity split — a function var, not a
@@ -233,17 +232,21 @@ agent ExprEmitter {
       let uoptd := link_of(in_node, "d.name")
       opname := value_of(uoptd!)
     }
-    // kalt/kand/knot are spine-locals fixed before any recursion: opname is an
-    // agent var the operands overwrite, so a later guard reading it could
-    // re-dispatch on a nested node's operator.
+    // kalt/kand/kscan/knot are spine-locals fixed before any recursion: opname
+    // is an agent var the operands overwrite, so a later guard reading it
+    // could re-dispatch on a nested node's operator.
     let kalt := if nk2 == "binary" & opname == "|" & fragbuild == true then 1 else 0
     let kand := if nk2 == "binary" & opname == "&" & fragbuild == true then 1 else 0
+    let kscan := if nk2 == "binary" & opname == "?" & fragbuild == true then 1 else 0
     let knot := if nk2 == "unary" & opname == "not" & fragbuild == true then 1 else 0
     if kalt == 1 then {
       emit_alt_f()
     }
     if kand == 1 then {
       emit_and_f()
+    }
+    if kscan == 1 then {
+      emit_scan_f()
     }
     if knot == 1 then {
       emit_not_f()
@@ -260,7 +263,7 @@ agent ExprEmitter {
     // yields its right operand on success, so `kalt == 0` is falsy
     // exactly when it holds.
     if (nk2 == "binary" | nk2 == "coalesce") & depth < 60 &
-       kalt != 1 & kand != 1 then {
+       kalt != 1 & kand != 1 & kscan != 1 then {
       let oopt := link_of(in_node, "d.name")
       opname := value_of(oopt!)
       opcname := match opname with {
@@ -523,6 +526,7 @@ agent ExprEmitter {
       let callee_opt := link_of(in_node, "d.grab")
       let name_opt := link_of(callee_opt!, "d.name")
       opname := value_of(name_opt!)
+      let a1_opt := link_of(callee_opt!, "d.step")
       opcname := match opname with {
         "min" => "Min"
         "max" => "Max"
@@ -537,33 +541,44 @@ agent ExprEmitter {
         "clamp" => "Clamp"
         "str_slice" => "StrSlice"
         "bool_not" => "#BOOL_NOT"
+        "tab" => "ScanTab"
+        "move" => "ScanMove"
+        "upto" => "ScanUpto"
+        "any" => "ScanAny"
+        "many" => "ScanMany"
+        "match" => "ScanMatch"
+        "find" => "ScanFind"
+        "pos" => if a1_opt != none then "ScanPos" else "ScanPos0"
+        "subject" => "ScanSubject"
         _ => "Add"
       }
       // Operand slots are uniform: calls expose arg1/arg2/arg3 on the
       // callee's d.step chain and every supported builtin takes at most
       // three, so the arm always stages THREE nodes — missing slots
-      // fake-fill with f2/f3, lit.int(0) nodes the lit arm emits as
+      // fake-fill with f1/f2/f3, lit.int(0) nodes the lit arm emits as
       // plain 0 cells (no opcode, so optrace stays clean). The dummies
       // are minted per call frame as spine-lets: an agent-var dummy
       // would be re-pushed by a nested call and d.spin-self-loop the
       // node stack, and two slots can't share one cell for the same
-      // reason — hence two distinct mints. Emitting all three
-      // unconditionally keeps every statement outside an
-      // agent-var-guarded block: a nested call's own arity writes
+      // reason — hence three distinct mints (needed for 0-arg calls).
+      // Emitting all three unconditionally keeps every statement outside
+      // an agent-var-guarded block: a nested call's own arity writes
       // can't re-fail these members the way an `if xarity == N` guard
       // would (the re-guard hazard the header warns about). emit_op
       // re-derives the real bind count from opcname, so the dummy
       // results a short call leaves in rres/xres3 are never bound.
+      let f1 := make_cell("lit.int")
       let f2 := make_cell("lit.int")
       let f3 := make_cell("lit.int")
+      let fp1 := make_cell("0")
       let fp2 := make_cell("0")
       let fp3 := make_cell("0")
+      set_link(f1, "d.name", fp1)
       set_link(f2, "d.name", fp2)
       set_link(f3, "d.name", fp3)
       xo := make_cell(opcname)
       push_result()
-      let a1_opt := link_of(callee_opt!, "d.step")
-      lnode_s := a1_opt ?? f3
+      lnode_s := a1_opt ?? f1
       let a2_opt := link_of(lnode_s, "d.step")
       rnode_s := a2_opt ?? f2
       let a3_opt := link_of(rnode_s, "d.step")
@@ -690,6 +705,7 @@ agent ExprEmitter {
         emit_block_stmt()
       } else {
         xo := make_cell(())
+        cgself := 0
         push_result()
       }
     }
@@ -709,6 +725,7 @@ agent ExprEmitter {
       emit_expr()
       xstack := link_or(xstack, "d.step", agent_cell())
       xo := make_cell(())
+      cgself := 0
       push_result()
     }
     if nk2 == "static" & depth < 60 then {
@@ -991,11 +1008,12 @@ agent ExprEmitter {
   // shared agent vars record by name, so reusing emit_op's `b*` names
   // would displace its holders and corrupt the eager path.
   def emit_op_f() {
-    optrace := optrace ++ opcname ++ ";"
+    let zname := if opcname == "ScanPos0" then "ScanPos" else opcname
+    optrace := optrace ++ zname ++ ";"
     let zdst := make_cell(0)
     // Same `#`-label host-call resolution as emit_op — mintOpNamed maps
     // the `#` name to its labeled Nop for the deferred fragment too.
-    let zopt := mint_op(opcname)
+    let zopt := mint_op(zname)
     let zop := zopt ?? agent_cell()
     let zar := match opcname with {
       "Abs" => 1
@@ -1014,7 +1032,30 @@ agent ExprEmitter {
       "Clamp" => 3
       "StrSlice" => 3
       "#RANGE_LIST" => 3
+      "ScanTab" => 0
+      "ScanMove" => 0
+      "ScanUpto" => 0
+      "ScanAny" => 0
+      "ScanMany" => 0
+      "ScanMatch" => 0
+      "ScanFind" => 0
+      "ScanPos" => 0
+      "ScanPos0" => 0
+      "ScanSubject" => 0
       _ => 2
+    }
+    let zsc := match opcname with {
+      "ScanTab" => 1
+      "ScanMove" => 1
+      "ScanUpto" => 1
+      "ScanAny" => 1
+      "ScanMany" => 1
+      "ScanMatch" => 1
+      "ScanFind" => 1
+      "ScanPos" => 1
+      "ScanPos0" => 2
+      "ScanSubject" => 2
+      _ => 0
     }
     if zar >= 1 then {
       let zbok1 := op_bind_in(zop, lres)
@@ -1025,10 +1066,25 @@ agent ExprEmitter {
     if zar >= 3 then {
       let zbok3 := op_bind_in(zop, xres3)
     }
+    if zsc == 1 then {
+      let zsok1 := op_bind_in(zop, lres)
+      let zsok2 := op_bind_in(zop, fragfailref)
+    }
+    if zsc == 2 then {
+      let zsok3 := op_bind_in(zop, fragfailref)
+    }
     op_bind_out(zop, zdst)
     let zsl := set_link(ctail, "d.spin", zop)
     ctail := zop
     fragcount := fragcount + 1
+    let zimp := match opcname with {
+      "ScanTab" => 1
+      "ScanMove" => 1
+      _ => 0
+    }
+    if zimp == 1 then {
+      fragpure := 0
+    }
     frtin := lres
     track_f()
     frtin := rres
@@ -1042,7 +1098,7 @@ agent ExprEmitter {
     frtresult := zdst
     // A comparison keeps frtrt: its value is the right operand, emitted
     // last (emit_cmp_goal_f), so the type it left is the result's.
-    frtrt := match opcname with {
+    frtrt := match zname with {
       "Eq" => frtrt
       "Neq" => frtrt
       "Lt" => frtrt
@@ -1059,10 +1115,13 @@ agent ExprEmitter {
       "ToLower" => "Str"
       "ToUpper" => "Str"
       "StrSlice" => "Str"
+      "ScanTab" => "Str"
+      "ScanMove" => "Str"
+      "ScanSubject" => "Str"
       "#RANGE_LIST" => "List"
       _ => "Int"
     }
-    cgself := 0
+    cgself := if zsc >= 1 then 1 else 0
     xo := zdst
     push_result()
   }
@@ -1388,16 +1447,25 @@ agent ExprEmitter {
 
   // The fragment head: ChoiceDepth records the ambient choicepoint depth
   // so seal_frag's Cut can discard whatever `|` choicepoints are still
-  // open when the expression completes.
+  // open when the expression completes. Also pre-mints one unchained
+  // Fail op (`fragfail`) and its scalar ref cell (`fragfailref`) shared
+  // by scan ops and fail-side jumps.
   def frag_start() {
     let fsopt := mint_op("ChoiceDepth")
     fraghead := fsopt ?? agent_cell()
     fragdepth := make_cell(0)
     op_bind_out(fraghead, fragdepth)
+    let fsfopt := mint_op("Fail")
+    fragfail := fsfopt ?? agent_cell()
+    fragfailref := make_cell(fragfail)
     ctail := fraghead
     frtin := fraghead
     track_f()
     frtin := fragdepth
+    track_f()
+    frtin := fragfail
+    track_f()
+    frtin := fragfailref
     track_f()
   }
 
@@ -1688,7 +1756,7 @@ agent ExprEmitter {
 
   // Deferred safenav (`base?.field`): #OPT_IS_SOME on the base gates a
   // some arm (#OPT_UNWRAP then Find) against a none arm whose value is
-  // the none cell — the two-way value shape, so emit_if_join closes it.
+  // the none cell — the two-way value shape, so emit_sn_join closes it.
   // The node rides xsnstack across the base recursion for its field name.
   def emit_safenav_f() {
     set_link(in_node, "d.spin", xsnstack)
@@ -2120,6 +2188,135 @@ agent ExprEmitter {
     in_node := xnostack
     xnostack := link_or(xnostack, "d.spin", agent_cell())
     emit_expr()
+  }
+
+  // Deferred `s ? body` (`Binary "?"`): evaluates subject `s`, plants a
+  // cursor on home's `+d.scan` rank via ScanPush, snapshots ChoiceDepth
+  // and opens Choice targeting a fail-side ScanPop → Jump(fragfail),
+  // then evaluates `body`. On success, emit_scan_join pops the cursor,
+  // Cuts back to the pre-scan ChoiceDepth, and copies `body`'s result
+  // into `sqres` before a join Nop.
+  def emit_scan_f() {
+    let sclopt := link_of(in_node, "d.grab")
+    let sclnode := sclopt!
+    let scropt := link_of(sclnode, "d.step")
+    let scrnode := scropt!
+    set_link(scrnode, "d.spin", xnostack)
+    xnostack := scrnode
+    in_node := sclnode
+    emit_expr()
+    let scsubj := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    let scpushopt := mint_op("ScanPush")
+    let scpush := scpushopt ?? agent_cell()
+    let sccur := make_cell(0)
+    op_bind_in(scpush, scsubj)
+    op_bind_out(scpush, sccur)
+    let scdpopt := mint_op("ChoiceDepth")
+    let scdp := scdpopt ?? agent_cell()
+    let scdc := make_cell(0)
+    op_bind_out(scdp, scdc)
+    let scpfopt := mint_op("ScanPop")
+    let scpf := scpfopt ?? agent_cell()
+    op_bind_in(scpf, sccur)
+    let scfjopt := mint_op("Jump")
+    let scfj := scfjopt ?? agent_cell()
+    op_bind_in(scfj, fragfailref)
+    let scchopt := mint_op("Choice")
+    let scch := scchopt ?? agent_cell()
+    let scchref := make_cell(scpf)
+    op_bind_in(scch, scchref)
+    set_link(ctail, "d.spin", scpush)
+    set_link(scpush, "d.spin", scdp)
+    set_link(scdp, "d.spin", scch)
+    set_link(scpf, "d.spin", scfj)
+    ctail := scch
+    fragcount := fragcount + 1
+    fragpure := 0
+    frtin := scsubj
+    track_f()
+    frtin := scpush
+    track_f()
+    frtin := sccur
+    track_f()
+    frtin := scdp
+    track_f()
+    frtin := scdc
+    track_f()
+    frtin := scpf
+    track_f()
+    frtin := scfj
+    track_f()
+    frtin := scch
+    track_f()
+    frtin := scchref
+    track_f()
+    ctxv := sccur
+    ctx_push()
+    ctxv := scdc
+    ctx_push()
+    in_node := xnostack
+    xnostack := link_or(xnostack, "d.spin", agent_cell())
+    emit_expr()
+    let scbcg := cgself
+    ctx_pop()
+    jdepth := ctxv
+    ctx_pop()
+    jcond := ctxv
+    ifflag := scbcg
+    emit_scan_join()
+  }
+
+  def emit_scan_join() {
+    let sqbr := xstack
+    xstack := link_or(xstack, "d.step", agent_cell())
+    let sqpopopt := mint_op("ScanPop")
+    let sqpop := sqpopopt ?? agent_cell()
+    op_bind_in(sqpop, jcond)
+    let sqcutopt := mint_op("Cut")
+    let sqcut := sqcutopt ?? agent_cell()
+    op_bind_in(sqcut, jdepth)
+    let sqres := make_cell(0)
+    let sqz := make_cell(0)
+    let sqm := make_cell(-1)
+    let sqt := make_cell(0)
+    let sqcpopt := mint_op("Value")
+    let sqcp := sqcpopt ?? agent_cell()
+    op_bind_in(sqcp, sqres)
+    op_bind_in(sqcp, sqz)
+    op_bind_in(sqcp, sqm)
+    op_bind_in(sqcp, sqbr)
+    op_bind_out(sqcp, sqt)
+    let sqjnopt := mint_op("Nop")
+    let sqjn := sqjnopt ?? agent_cell()
+    set_link(ctail, "d.spin", sqpop)
+    set_link(sqpop, "d.spin", sqcut)
+    set_link(sqcut, "d.spin", sqcp)
+    set_link(sqcp, "d.spin", sqjn)
+    frtin := sqbr
+    track_f()
+    frtin := sqpop
+    track_f()
+    frtin := sqcut
+    track_f()
+    frtin := sqres
+    track_f()
+    frtin := sqz
+    track_f()
+    frtin := sqm
+    track_f()
+    frtin := sqt
+    track_f()
+    frtin := sqcp
+    track_f()
+    frtin := sqjn
+    track_f()
+    ctail := sqjn
+    fragcount := fragcount + 1
+    fragpure := 0
+    cgself := if ifflag != 1 then (if frtrt == "Bool" then 0 else 1) else 1
+    xo := sqres
+    push_result()
   }
 
   // The result slot is whatever the root expression left on top of the

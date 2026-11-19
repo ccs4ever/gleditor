@@ -5745,6 +5745,208 @@ TEST(VagentExecutorTest, StdMetaExprEmitterParametricNestedComparisons) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+TEST(VagentExecutorTest, StdMetaExprEmitterParametricScan) {
+  // Deferred `s ? body` (Binary "?") and the nine scan builtins
+  // (tab/move/upto/any/many/match/find/pos/subject) in EmitExprFrag.
+  ExecutorHarness h;
+  VagentExecutor exec;
+
+  std::ifstream input("apps/common/xanadu/vagent/stdlib/expr_emitter.vagent");
+  ASSERT_TRUE(input.is_open());
+  std::stringstream buffer;
+  buffer << input.rdbuf();
+  const auto image = h.lower(buffer.str());
+  ASSERT_TRUE(image);
+
+  const auto &dims                        = h.ctx.core.dims();
+  std::function<void(CellRef)> bindIdents = [&](CellRef node) {
+    if (node == noCell || !h.ctx.arena.contains(node)) return;
+    if (h.ctx.arena.textOf(node) == "ident") {
+      const auto nameCell = h.ctx.arena.linked(node, dims.name, Posward);
+      const auto name =
+          nameCell ? h.ctx.arena.textOf(*nameCell) : std::string{};
+      const std::string sv = name == "sh"   ? "hello world"
+                             : name == "st" ? "left\tright"
+                             : name == "sn" ? "plain"
+                             : name == "sk" ? "key:value"
+                             : name == "sa" ? "a123"
+                             : name == "se" ? ""
+                             : name == "sx" ? "xyz"
+                                            : "";
+      zigzag::expectWritten(
+          h.ctx.arena.link(node, dims.grab, Posward, h.ctx.arena.makeCell(sv)));
+    }
+    CellRef child = noCell;
+    if (const auto c = h.ctx.arena.linked(node, dims.grab, Posward)) child = *c;
+    while (child != noCell && h.ctx.arena.contains(child)) {
+      bindIdents(child);
+      child = h.ctx.arena.linked(child, dims.step, Posward).value_or(noCell);
+    }
+  };
+
+  auto first = exec(h.execution("EmitExprFrag"), h.ctx);
+  ASSERT_TRUE(first) << "init exec error=" << static_cast<int>(first.error());
+  const auto reloc = h.ctx.core.findOrMintDimension("d.mesh.relocation");
+  auto &arena      = h.ctx.arena;
+
+  const auto readOptCellVar = [&](std::string_view name) -> CellRef {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return noCell;
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return noCell;
+    const auto pos = arena.asInt64(*val);
+    return pos ? static_cast<CellRef>(*pos) : noCell;
+  };
+  const auto readVar = [&](const char *name) -> CellValue {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return CellValue{std::string{}};
+    const auto val =
+        arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    if (!val) return CellValue{std::string{}};
+    const auto r = h.ctx.core.render(*val);
+    return r ? *r : CellValue{std::string{}};
+  };
+
+  auto runExpr = [&](const char *src, const char *wantOps) -> MetaRunOutcome {
+    auto root = parseSourceToR1(arena, h.ctx.core, src);
+    if (!root) {
+      ADD_FAILURE() << src << ": " << root.error();
+      return {};
+    }
+    bindIdents(*root);
+    const auto irec =
+        varsRecord(arena, h.ctx.core, image->agentCell, "in_node", false);
+    const auto iholder =
+        irec ? arena.linked(*irec, h.ctx.core.dims().values, DimVector::POS)
+             : std::nullopt;
+    if (!iholder) {
+      ADD_FAILURE() << src << ": no in_node holder";
+      return {};
+    }
+    if (!h.ctx.core
+             .writeValue(*iholder, 0, std::nullopt,
+                         CellValue{static_cast<std::int64_t>(*root)})
+             .has_value()) {
+      ADD_FAILURE() << src << ": in_node write failed";
+      return {};
+    }
+    if (!arena.linked(*iholder, reloc, DimVector::POS))
+      zigzag::expectWritten(
+          arena.link(*iholder, reloc, DimVector::POS, arena.makeCell("cell")));
+    auto outcome = exec(h.execution("EmitExprFrag"), h.ctx);
+    if (!outcome) {
+      ADD_FAILURE() << src
+                    << " exec error=" << static_cast<int>(outcome.error());
+      return {};
+    }
+    if (wantOps != nullptr) {
+      const auto opV    = readVar("optrace");
+      const auto *opStr = std::get_if<std::string>(&opV);
+      if (opStr == nullptr) {
+        ADD_FAILURE() << src << ": optrace is not a string";
+        return {};
+      }
+      EXPECT_EQ(*opStr, wantOps) << src;
+    }
+
+    const CellRef head = readOptCellVar("xhead");
+    if (head == noCell || head == h.ctx.core.noneCell()) {
+      ADD_FAILURE() << src << ": no fragment head";
+      return {};
+    }
+    auto binds =
+        mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+    if (!binds) {
+      ADD_FAILURE() << src << ": binds failed";
+      return {};
+    }
+    MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+    const auto out = meta.runFragment(head, {});
+    EXPECT_FALSE(
+        arena.linked(h.ctx.core.home(), dims.scan, DimVector::POS).has_value())
+        << src << " leaked cursor on d.scan";
+    return out;
+  };
+
+  auto expectInt = [&](const char *src, const char *ops, std::int64_t want) {
+    const auto out = runExpr(src, ops);
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << out.detail;
+    EXPECT_TRUE(out.produced) << src;
+    ASSERT_TRUE(out.result.has_value()) << src;
+    const auto *v = std::get_if<std::int64_t>(&*out.result);
+    ASSERT_NE(v, nullptr) << src << " expected int64";
+    EXPECT_EQ(*v, want) << src;
+  };
+  auto expectStr = [&](const char *src, const char *ops,
+                       std::string_view want) {
+    const auto out = runExpr(src, ops);
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::None)
+        << src << " " << out.detail;
+    EXPECT_TRUE(out.produced) << src;
+    ASSERT_TRUE(out.result.has_value()) << src;
+    const auto *v = std::get_if<std::string>(&*out.result);
+    ASSERT_NE(v, nullptr) << src << " expected string";
+    EXPECT_EQ(*v, want) << src;
+  };
+  auto expectFail = [&](const char *src, const char *ops) {
+    const auto out = runExpr(src, ops);
+    EXPECT_EQ(out.refusal, MetaRunOutcome::Refusal::VmFault) << src;
+    EXPECT_FALSE(out.produced) << src;
+    EXPECT_FALSE(out.result.has_value()) << src;
+  };
+
+  // Basic match, move, tab (success and failure/backtracking).
+  expectInt("sh ? match(\"hello\")", "ScanMatch;", 6);
+  expectFail("sh ? match(\"world\")", "ScanMatch;");
+  expectStr("sh ? move(5)", "ScanMove;", "hello");
+  expectFail("sh ? move(99)", "ScanMove;");
+  expectStr("sh ? tab(6)", "ScanTab;", "hello");
+  expectFail("sh ? tab(99)", "ScanTab;");
+
+  // Front-end idiom: s ? (tab(upto("\t")) | "").
+  expectStr("st ? (tab(upto(\"\\t\")) | \"\")", "ScanUpto;ScanTab;", "left");
+  expectStr("sn ? (tab(upto(\"\\t\")) | \"\")", "ScanUpto;ScanTab;", "");
+
+  // any + many (both direct position combination and extracted string concat).
+  expectStr("sa ? (tab(any(\"abc\")) ++ tab(many(\"0123456789\")))",
+            "ScanAny;ScanTab;ScanMany;ScanTab;Add;", "a123");
+  expectFail("sn ? (tab(any(\"abc\")) ++ tab(many(\"0123456789\")))", nullptr);
+  expectInt("sa ? (any(\"abc\") & many(\"a123\"))", "ScanAny;ScanMany;", 5);
+
+  // find, pos (0-arg and 1-arg), and subject.
+  expectInt("sk ? find(\":\")", "ScanFind;", 4);
+  expectFail("sn ? find(\":\")", "ScanFind;");
+  expectInt("sk ? (move(2) & pos())", "ScanMove;ScanPos;", 3);
+  expectInt("sk ? (move(2) & pos(3))", "ScanMove;ScanPos;", 3);
+  expectFail("sk ? (move(2) & pos(1))", "ScanMove;ScanPos;");
+  expectStr("sk ? subject()", "ScanSubject;", "key:value");
+  expectStr("se ? subject()", "ScanSubject;", "");
+
+  // Chained and nested scans.
+  expectStr("sk ? (tab(upto(\":\")) & move(1) & tab(0))",
+            "ScanUpto;ScanTab;ScanMove;ScanTab;", "value");
+  expectStr("sk ? (tab(upto(\":\")) & (sx ? match(\"xy\")) & move(1) & tab(0))",
+            nullptr, "value");
+  expectFail(
+      "sk ? (tab(upto(\":\")) & (sn ? match(\"xy\")) & move(1) & tab(0))",
+      nullptr);
+
+  // Scan inside `if` and `|` (including empty-string success self-gating).
+  expectInt("if (sh ? match(\"hello\")) then 10 else 20", "ScanMatch;", 10);
+  expectInt("if (sn ? match(\"hello\")) then 10 else 20", "ScanMatch;", 20);
+  expectInt("if (sn ? (tab(upto(\"\\t\")) | \"\")) then 10 else 20", nullptr,
+            10);
+  expectInt("if (se ? subject()) then 10 else 20", "ScanSubject;", 10);
+  expectInt("(sn ? match(\"hello\")) | 99", "ScanMatch;", 99);
+  expectInt("(sh ? match(\"hello\")) | 99", "ScanMatch;", 6);
+
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, MemberDefSpineLetFlowsAcrossSegments) {
   ExecutorHarness h;
   VagentExecutor exec;
