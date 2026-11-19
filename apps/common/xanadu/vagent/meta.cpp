@@ -2174,16 +2174,25 @@ MetaRuntime::MetaMutation MetaRuntime::graftable(CellRef head,
 MetaRuntime::MetaMutation MetaRuntime::learnGate(CellRef head,
                                                  bool pureRequired,
                                                  std::string_view role) const {
-  // No validate arm: the durable twin's gate is closedness, and a
-  // run-role record this session cannot resolve is §6.6's
-  // fail-until-resume class — admitted here, judged at genesis.
   if (const auto ok = headShape(head, pureRequired, role); !ok) return ok;
   if (installed(head))
     return std::unexpected(std::format(
         "learn {}: head is already installed — an installed head is "
         "consumed (M14)",
         role));
-  return learnable(head);
+  if (const auto ok = learnable(head); !ok) return ok;
+  // Structural validate arm (P8): rejects malformed op graphs, bad wing
+  // arities, bogus control targets, contract graphs, and impure ops smuggled
+  // behind a pure=1 descriptor. `runReachable` stays false so minimal
+  // non-Return store-fixture heads remain admissible; `validate` never
+  // inspects +d.refs run-role records, so §6.6 fail-until-resume graphs stay
+  // admitted here and judged at genesis.
+  const auto report =
+      validate(head, MetaValidateOptions{.runReachable = false,
+                                         .expectPure   = pureRequired});
+  if (!report.ok)
+    return std::unexpected(std::format("learn {}: {}", role, report.detail));
+  return {};
 }
 
 MetaRuntime::MetaSignature MetaRuntime::clauseFormals(CellRef host) const {
