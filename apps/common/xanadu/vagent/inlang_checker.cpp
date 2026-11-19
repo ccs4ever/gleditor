@@ -305,16 +305,37 @@ std::optional<CellRef> findCheckerModule(zigzag::ArenaManifold &arena,
   return std::nullopt;
 }
 
+bool isLiveCheckerHead(const zigzag::ArenaManifold &arena,
+                       const zigzag::vortex::VortexCore &core,
+                       const zigzag::vortex::VortexVM &vm, CellRef head) {
+  if (head == noCell || !arena.contains(head)) return false;
+  const auto entryDim = core.findDimension("d.entry");
+  if (!entryDim) return false;
+  const auto entry = arena.linked(head, *entryDim, Posward);
+  return entry && arena.contains(*entry) && vm.hasOpcodeKind(*entry);
+}
+
 std::expected<CheckerEnsureResult, std::string>
 ensureCheckerR1Head(zigzag::ArenaManifold &arena,
                     zigzag::vortex::VortexCore &core,
                     zigzag::vortex::VortexVM &vm) {
   if (const auto existing = findCheckerSym(arena, core, "check_r1")) {
-    return CheckerEnsureResult{
-        .head           = *existing,
-        .mod            = findCheckerModule(arena, core).value_or(noCell),
-        .freshlyLowered = false,
-    };
+    const auto probe = findCheckerSym(arena, core, "r1_probe_host");
+    if (isLiveCheckerHead(arena, core, vm, *existing) &&
+        (!probe || isLiveCheckerHead(arena, core, vm, *probe))) {
+      return CheckerEnsureResult{
+          .head           = *existing,
+          .mod            = findCheckerModule(arena, core).value_or(noCell),
+          .freshlyLowered = false,
+      };
+    }
+  }
+  // If a stale std:compiler:checker shell remains on core.home() + d.stdlib
+  // (for example, promoted across a P16 turn boundary without its opcodes
+  // registered in this VM's opcodeMap_), unlink it before re-lowering so
+  // getOrCreateModule("std:compiler:checker") builds a fresh live module.
+  if (const auto staleMod = findCheckerModule(arena, core)) {
+    unlinkRank(arena, *staleMod, core.dims().stdlib);
   }
   const auto source = loadCheckerSource();
   if (!source) return std::unexpected(source.error());
@@ -426,7 +447,8 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
 
   if (hadStdlib && hostOpGuard.vm == nullptr && arena.liveMarks() == 0) {
     bool hostOpActive = false;
-    if (const auto probeHead = findCheckerSym(arena, core, "r1_probe_host")) {
+    if (const auto probeHead = findCheckerSym(arena, core, "r1_probe_host");
+        probeHead && isLiveCheckerHead(arena, core, vm, *probeHead)) {
       const auto probe = meta.runFragment(*probeHead, {});
       hostOpActive     = probe.refusal == MetaRunOutcome::Refusal::None &&
                      probe.produced && probe.result.has_value() &&
