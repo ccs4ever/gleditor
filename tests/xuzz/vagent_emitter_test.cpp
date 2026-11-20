@@ -1,9 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -1287,6 +1290,201 @@ TEST(VAgentEmitterTest, EmitsBoolLiteralAsNativeBool) {
   const auto eqFalse = h.rt().runFragment(*emEq.head, {false});
   EXPECT_TRUE(eqFalse.produced);
   EXPECT_EQ(eqFalse.result, CellValue{std::int64_t{0}});
+}
+
+TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
+  const auto readStdlibSource = [](std::string_view stem) -> std::string {
+    const std::string rel =
+        "apps/common/xanadu/vagent/stdlib/" + std::string{stem} + ".vagent";
+    for (const std::string &path : {rel, "../" + rel, "../../" + rel}) {
+      if (!std::filesystem::exists(path)) continue;
+      std::ifstream in(path);
+      if (!in.is_open()) continue;
+      std::ostringstream ss;
+      ss << in.rdbuf();
+      return ss.str();
+    }
+    return {};
+  };
+
+  struct ExtractedR1Def {
+    CellRef bodyRoot{noCell};
+    CellRef paramChain{noCell};
+    std::string returnType;
+  };
+
+  const auto extractFnFromStdlib =
+      [&](ArenaManifold &arena, VortexCore &core, std::string_view stem,
+          std::string_view fnName) -> std::optional<ExtractedR1Def> {
+    const std::string src = readStdlibSource(stem);
+    EXPECT_FALSE(src.empty()) << stem;
+    if (src.empty()) return std::nullopt;
+    auto parsed = Parser(src).parseProgram();
+    EXPECT_TRUE(parsed.has_value())
+        << stem << ": "
+        << (parsed ? std::string{} : formatDiagnostic(parsed.error()));
+    if (!parsed) return std::nullopt;
+    auto progR1 = marshalProgramToR1(arena, core, *parsed);
+    EXPECT_TRUE(progR1.has_value())
+        << stem << ": " << (progR1 ? std::string{} : progR1.error());
+    if (!progR1) return std::nullopt;
+
+    const auto &dims = core.dims();
+    for (auto top = arena.linked(*progR1, dims.grab, Posward);
+         top && arena.contains(*top);
+         top = arena.linked(*top, dims.step, Posward)) {
+      if (arena.textOf(*top) != "decl.agent") continue;
+      for (auto mem = arena.linked(*top, dims.grab, Posward);
+           mem && arena.contains(*mem);
+           mem = arena.linked(*mem, dims.step, Posward)) {
+        if (arena.textOf(*mem) != "decl.fn") continue;
+        const auto nameCell = arena.linked(*mem, dims.name, Posward);
+        if (!nameCell || arena.textOf(*nameCell) != fnName) continue;
+
+        ExtractedR1Def def;
+        if (const auto retCell = arena.linked(*mem, dims.values, Posward)) {
+          def.returnType = arena.textOf(*retCell);
+        }
+        std::vector<std::pair<std::string, std::string>> paramsOwned;
+        for (auto ch = arena.linked(*mem, dims.grab, Posward);
+             ch && arena.contains(*ch);
+             ch = arena.linked(*ch, dims.step, Posward)) {
+          const std::string ck = arena.textOf(*ch);
+          if (ck == "param") {
+            const auto pName = arena.linked(*ch, dims.name, Posward);
+            const auto pType = arena.linked(*ch, dims.values, Posward);
+            paramsOwned.emplace_back(
+                pName ? arena.textOf(*pName) : std::string{},
+                pType ? arena.textOf(*pType) : std::string{});
+          } else if (ck != "contract") {
+            def.bodyRoot = *ch;
+          }
+        }
+        std::vector<std::pair<std::string_view, std::string_view>> paramsView;
+        paramsView.reserve(paramsOwned.size());
+        for (const auto &[n, t] : paramsOwned) {
+          paramsView.emplace_back(n, t);
+        }
+        def.paramChain = buildParamChain(arena, core, paramsView);
+        return def;
+      }
+    }
+    return std::nullopt;
+  };
+
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  const CellRef programRoot = arena.makeCell();
+  const CellRef agentCell   = arena.makeCell();
+  auto binds = mintMetaBindSet(arena, core, programRoot, agentCell);
+  ASSERT_TRUE(binds.has_value()) << binds.error();
+  binds->limits.maxRegisterOps = 4096;
+  MetaRuntime meta{core, vm, *binds};
+
+  // 1. ast:kind_tag_id (91-arm match ending in `_ => -1`, well past 60 AST
+  //    nodes — verifies the wildcard arm emits `-1`, never `"__stack_nil__"`).
+  {
+    const auto def = extractFnFromStdlib(arena, core, "ast", "kind_tag_id");
+    ASSERT_TRUE(def.has_value()) << "ast:kind_tag_id not found";
+    ASSERT_NE(def->bodyRoot, noCell);
+    ASSERT_NE(def->paramChain, noCell);
+
+    const auto chk = runInlangChecker(arena, core, vm, meta, def->bodyRoot,
+                                      def->paramChain, true);
+    ASSERT_TRUE(chk.ok) << "ast:kind_tag_id check: " << chk.error;
+    EXPECT_EQ(chk.resultType, "Int");
+
+    const auto em =
+        runInlangEmitter(arena, core, vm, meta, "stdlib:ast:kind_tag_id",
+                         def->bodyRoot, def->paramChain);
+    ASSERT_TRUE(em.ok) << "ast:kind_tag_id emit: " << em.error;
+    ASSERT_TRUE(em.head.has_value());
+
+    const auto val = meta.validate(*em.head);
+    EXPECT_TRUE(val.ok) << "ast:kind_tag_id validate: " << val.detail;
+    std::ignore = meta.drainPendingRegisters();
+    EXPECT_EQ(meta.registration(*em.head), "committed");
+
+    const std::vector<std::pair<std::string, std::int64_t>> cases = {
+        {"lit.int", 0},      {"ident", 7},    {"for.believes", 30},
+        {"splice", 54},      {"program", 85}, {"goalclause", 90},
+        {"unknown_tag", -1},
+    };
+    for (const auto &[tag, expected] : cases) {
+      SCOPED_TRACE(tag);
+      const auto out = meta.runFragment(*em.head, {tag});
+      EXPECT_TRUE(out.produced);
+      ASSERT_TRUE(out.result.has_value());
+      EXPECT_EQ(*out.result, CellValue{expected});
+    }
+  }
+
+  // 2. expand:is_cells_ident (sequential `?` scan lets + 3-level nested `if`
+  //    blocks — verifies op-chain validation and execution on true/false rows).
+  {
+    const auto def =
+        extractFnFromStdlib(arena, core, "expand", "is_cells_ident");
+    ASSERT_TRUE(def.has_value()) << "expand:is_cells_ident not found";
+    ASSERT_NE(def->bodyRoot, noCell);
+    ASSERT_NE(def->paramChain, noCell);
+
+    const auto chk = runInlangChecker(arena, core, vm, meta, def->bodyRoot,
+                                      def->paramChain, true);
+    ASSERT_TRUE(chk.ok) << "expand:is_cells_ident check: " << chk.error;
+    EXPECT_EQ(chk.resultType, "Bool");
+
+    const auto em =
+        runInlangEmitter(arena, core, vm, meta, "stdlib:expand:is_cells_ident",
+                         def->bodyRoot, def->paramChain);
+    ASSERT_TRUE(em.ok) << "expand:is_cells_ident emit: " << em.error;
+    ASSERT_TRUE(em.head.has_value());
+
+    const auto val = meta.validate(*em.head);
+    EXPECT_TRUE(val.ok) << "expand:is_cells_ident validate: " << val.detail;
+    std::ignore = meta.drainPendingRegisters();
+    EXPECT_EQ(meta.registration(*em.head), "committed");
+
+    const std::vector<std::pair<std::string, bool>> cases = {
+        {"tok\tIdentifier\tcells", true}, {"tok\tIdentifier\tother", false},
+        {"tok\tKeyword\tcells", false},   {"err\tIdentifier\tcells", false},
+        {"tok\tNewline\t", false},
+    };
+    for (const auto &[line, expected] : cases) {
+      SCOPED_TRACE(line);
+      const auto out = meta.runFragment(*em.head, {line});
+      EXPECT_TRUE(out.produced);
+      ASSERT_TRUE(out.result.has_value());
+      ASSERT_TRUE(std::holds_alternative<bool>(*out.result))
+          << "expected native Bool";
+      EXPECT_EQ(std::get<bool>(*out.result), expected);
+    }
+  }
+
+  // 3. Repeated-variable operand aliasing (`x * x + x`, `str_slice(s, 0,
+  //    str_len(s))`) — verifies xstack wrapper cells prevent d.step aliasing
+  //    when the same variable slot is pushed multiple times before popping.
+  {
+    static constexpr std::pair<std::string_view, std::string_view> kParams[] = {
+        {"x", "Int"},
+    };
+    const CellRef pChain = buildParamChain(arena, core, kParams);
+    auto r1              = parseSourceToR1(arena, core, "x * x + x");
+    ASSERT_TRUE(r1.has_value()) << r1.error();
+    const auto chk = runInlangChecker(arena, core, vm, meta, *r1, pChain, true);
+    ASSERT_TRUE(chk.ok) << chk.error;
+    const auto em = runInlangEmitter(arena, core, vm, meta, "alias:repeat_var",
+                                     *r1, pChain);
+    ASSERT_TRUE(em.ok) << em.error;
+    ASSERT_TRUE(em.head.has_value());
+    EXPECT_TRUE(meta.validate(*em.head).ok);
+    std::ignore = meta.drainPendingRegisters();
+    EXPECT_EQ(meta.registration(*em.head), "committed");
+    const auto out = meta.runFragment(*em.head, {std::int64_t{7}});
+    EXPECT_TRUE(out.produced);
+    ASSERT_TRUE(out.result.has_value());
+    EXPECT_EQ(*out.result, CellValue{std::int64_t{56}});
+  }
 }
 
 } // namespace
