@@ -2020,14 +2020,7 @@ bool isStandaloneLeafExprR1(const ArenaManifold &arena, const VortexCore &core,
   };
   if (kDisallowedKinds.contains(tag)) return false;
 
-  if (tag == "if") {
-    // Stage 6 checker.vagent:912 currently rejects a bare Bool identifier in
-    // condition position (`if flag then ...`), requiring `flag == true`.
-    // Exclude such bodies from Stage 6 checking until checker.vagent relaxes
-    // r1_infer_ident's in_cond guard (e.g. lexer:number_kind).
-    const auto cond = arena.linked(node, dims.grab, Posward);
-    if (cond && arena.textOf(*cond) == "ident") return false;
-  } else if (tag == "ident") {
+  if (tag == "ident") {
     const auto nameCell = arena.linked(node, dims.name, Posward);
     const std::string n = nameCell ? arena.textOf(*nameCell) : std::string{};
     if (agentFields.contains(n) || n == "self" || n == "agent_cell") {
@@ -2152,7 +2145,8 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   // Step 1: Bootstrap I_1 (C++ Stage 3 compiles Stage 7 frontend modules)
   // -------------------------------------------------------------------------
   StagedDriver driver;
-  for (const char *stageMod : {"lexer", "parser", "exprparse"}) {
+  for (const char *stageMod :
+       {"ast", "lexer", "parser", "expand", "exprparse"}) {
     const std::string src = readStdlibFile(stageMod);
     ASSERT_FALSE(src.empty()) << stageMod;
     auto modRes = driver.addModule(src);
@@ -2170,10 +2164,10 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   const CellRef agentCell = arena.makeCell("quine_full_module_agent");
   auto binds = mintMetaBindSet(arena, core, core.home(), agentCell);
   ASSERT_TRUE(binds.has_value()) << binds.error();
-  // Large real compiler match tables (e.g. 69-arm lexer:is_keyword) approach
-  // or exceed the 512-op default registration cap, so raise it explicitly for
-  // full-module self-compilation.
-  binds->limits.maxRegisterOps = 2048;
+  // Large real compiler match tables (e.g. 91-arm ast:kind_tag_id and 69-arm
+  // lexer:is_keyword) exceed the 512-op default registration cap, so raise it
+  // explicitly for full-module self-compilation.
+  binds->limits.maxRegisterOps = 4096;
   MetaRuntime meta(core, vm, *binds);
 
   // Bootstrap-lower Stage 6 (checker.vagent) and Stage 5 (expr_emitter.vagent)
@@ -2198,7 +2192,8 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   // Feed entire live compiler .vagent module files directly into Stage 7's
   // StagedDriver::programCells(source) — zero host-side def-body extraction or
   // brace scanning.
-  const std::vector<std::string> targetModules = {"lexer", "parser"};
+  const std::vector<std::string> targetModules = {"ast", "lexer", "parser",
+                                                  "expand"};
   std::vector<std::pair<std::string, std::string>> moduleSources;
   moduleSources.reserve(targetModules.size());
   for (const auto &modName : targetModules) {
@@ -2207,17 +2202,83 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
     moduleSources.emplace_back(modName, src);
   }
 
-  // Real execution vectors for every standalone leaf def across lexer.vagent
-  // and parser.vagent — verified with strict native ValueKind equality
-  // (including ValueKind::Bool) across I_1, I_2, and I_3.
+  // Real execution vectors for every standalone leaf def across ast.vagent,
+  // lexer.vagent, parser.vagent, and expand.vagent — verified with strict
+  // native ValueKind equality (including ValueKind::Bool) across I_1, I_2, and
+  // I_3.
   const std::unordered_map<std::string, std::vector<TestVector>> vectorsByDef =
       {
+          {"std:compiler:ast:is_literal",
+           {
+               {{std::string{"lit.int"}}, true, CellValue{true}},
+               {{std::string{"lit.duration"}}, true, CellValue{true}},
+               {{std::string{"ident"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:ast:is_expr",
+           {
+               {{std::string{"lit.int"}}, true, CellValue{true}},
+               {{std::string{"match"}}, true, CellValue{true}},
+               {{std::string{"unwrap.hard"}}, true, CellValue{true}},
+               {{std::string{"decl.agent"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:ast:is_stmt",
+           {
+               {{std::string{"let"}}, true, CellValue{true}},
+               {{std::string{"terminate"}}, true, CellValue{true}},
+               {{std::string{"if"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:ast:is_decl",
+           {
+               {{std::string{"decl.agent"}}, true, CellValue{true}},
+               {{std::string{"decl.lifecycle"}}, true, CellValue{true}},
+               {{std::string{"program"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:ast:is_control_flow",
+           {
+               {{std::string{"if"}}, true, CellValue{true}},
+               {{std::string{"match"}}, true, CellValue{true}},
+               {{std::string{"let"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:ast:is_meta_expr",
+           {
+               {{std::string{"static"}}, true, CellValue{true}},
+               {{std::string{"code"}}, true, CellValue{true}},
+               {{std::string{"call"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:ast:is_container_node",
+           {
+               {{std::string{"program"}}, true, CellValue{true}},
+               {{std::string{"map"}}, true, CellValue{true}},
+               {{std::string{"ident"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:ast:kind_tag_id",
+           {
+               {{std::string{"lit.int"}}, true, CellValue{std::int64_t{0}}},
+               {{std::string{"await.term"}}, true, CellValue{std::int64_t{45}}},
+               {{std::string{"goalclause"}}, true, CellValue{std::int64_t{90}}},
+               {{std::string{"unknown.tag"}},
+                true,
+                CellValue{std::int64_t{-1}}},
+           }},
           {"std:compiler:lexer:is_duration_suffix",
            {
                {{std::string{"ms"}}, true, CellValue{true}},
                {{std::string{"s"}}, true, CellValue{true}},
                {{std::string{"min"}}, true, CellValue{true}},
                {{std::string{"hr"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:lexer:number_kind",
+           {
+               {{std::string{"0xFF"}}, true, CellValue{std::string{"Integer"}}},
+               {{std::string{"500ms"}},
+                true,
+                CellValue{std::string{"Duration"}}},
+               {{std::string{"2min"}},
+                true,
+                CellValue{std::string{"Duration"}}},
+               {{std::string{"3.14"}}, true, CellValue{std::string{"Float"}}},
+               {{std::string{"1e5"}}, true, CellValue{std::string{"Float"}}},
+               {{std::string{"42"}}, true, CellValue{std::string{"Integer"}}},
            }},
           {"std:compiler:lexer:is_keyword",
            {
@@ -2293,6 +2354,75 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
                {{std::int64_t{95}, std::int64_t{8}, std::int64_t{100}},
                 true,
                 CellValue{std::int64_t{100}}},
+           }},
+          {"std:compiler:expand:is_static_node",
+           {
+               {{std::string{"static"}}, true, CellValue{true}},
+               {{std::string{"splice"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:expand:is_splice_node",
+           {
+               {{std::string{"splice"}}, true, CellValue{true}},
+               {{std::string{"static"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:expand:is_cells_node",
+           {
+               {{std::string{"cells"}}, true, CellValue{true}},
+               {{std::string{"record"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:expand:parse_path_head",
+           {
+               {{std::string{""}}, true, CellValue{std::string{""}}},
+               {{std::string{"d.values"}},
+                true,
+                CellValue{std::string{"d.values"}}},
+               {{std::string{"d.spin"}},
+                true,
+                CellValue{std::string{"d.spin"}}},
+               {{std::string{"d.custom"}},
+                true,
+                CellValue{std::string{"d.custom"}}},
+           }},
+          {"std:compiler:expand:can_peel_splice",
+           {
+               {{std::string{"call"}}, true, CellValue{true}},
+               {{std::string{"ident"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:expand:line_next",
+           {
+               {{std::int64_t{10}, std::int64_t{5}, std::int64_t{100}},
+                true,
+                CellValue{std::int64_t{16}}},
+               {{std::int64_t{95}, std::int64_t{8}, std::int64_t{100}},
+                true,
+                CellValue{std::int64_t{100}}},
+           }},
+          {"std:compiler:expand:is_cells_ident",
+           {
+               {{std::string{"tok\tIdentifier\tcells"}}, true, CellValue{true}},
+               {{std::string{"tok\tIdentifier\tother"}},
+                true,
+                CellValue{false}},
+               {{std::string{"tok\tKeyword\tcells"}}, true, CellValue{false}},
+               {{std::string{"decl\tdef\tcells"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:expand:is_string_tok",
+           {
+               {{std::string{"tok\tString\t\"d.values\""}},
+                true,
+                CellValue{true}},
+               {{std::string{"tok\tIdentifier\tcells"}},
+                true,
+                CellValue{false}},
+               {{std::string{"decl\tString\tfoo"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:expand:strip_quotes",
+           {
+               {{std::string{"\"d.values\""}},
+                true,
+                CellValue{std::string{"d.values"}}},
+               {{std::string{"\"\""}}, true, CellValue{std::string{""}}},
+               {{std::string{"\""}}, true, CellValue{std::string{"\""}}},
            }},
       };
 
@@ -2446,23 +2576,45 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
   // Confirm long multi-helper defs were parsed cleanly by programCells's 2M
   // cycle budget + scoped arena reclamation.
   for (const char *mustParse : {
+           "std:compiler:ast:kind_tag_id",
+           "std:compiler:ast:is_expr",
            "std:compiler:lexer:number_kind",
            "std:compiler:lexer:punct_kind",
            "std:compiler:lexer:scan_number",
            "std:compiler:lexer:is_keyword",
            "std:compiler:parser:names_no_decl",
            "std:compiler:parser:parse_stream",
+           "std:compiler:expand:is_cells_ident",
+           "std:compiler:expand:expand_stream",
        }) {
     EXPECT_TRUE(gen2.allParsedFnKeys.contains(mustParse))
         << "Expected Stage 7 programCells to parse " << mustParse;
   }
 
-  // Confirm every standalone leaf def across both modules was discovered and
+  // Confirm every standalone leaf def across all 4 modules was discovered and
   // self-compiled directly from the Stage 7 programCells R1 cell trees, with
   // zero silent skips or duplicates.
   const std::set<std::string> expectedDiscoveredDefs = {
+      "std:compiler:ast:is_container_node",
+      "std:compiler:ast:is_control_flow",
+      "std:compiler:ast:is_decl",
+      "std:compiler:ast:is_expr",
+      "std:compiler:ast:is_literal",
+      "std:compiler:ast:is_meta_expr",
+      "std:compiler:ast:is_stmt",
+      "std:compiler:ast:kind_tag_id",
+      "std:compiler:expand:can_peel_splice",
+      "std:compiler:expand:is_cells_ident",
+      "std:compiler:expand:is_cells_node",
+      "std:compiler:expand:is_splice_node",
+      "std:compiler:expand:is_static_node",
+      "std:compiler:expand:is_string_tok",
+      "std:compiler:expand:line_next",
+      "std:compiler:expand:parse_path_head",
+      "std:compiler:expand:strip_quotes",
       "std:compiler:lexer:is_duration_suffix",
       "std:compiler:lexer:is_keyword",
+      "std:compiler:lexer:number_kind",
       "std:compiler:parser:classify_decl_kind",
       "std:compiler:parser:classify_statement_kind",
       "std:compiler:parser:is_decl_keyword",
@@ -2540,8 +2692,8 @@ TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
       ++totalVectorsChecked;
     }
   }
-  EXPECT_EQ(totalVectorsChecked, 37u);
-  EXPECT_EQ(nativeBoolChecks, 21u);
+  EXPECT_EQ(totalVectorsChecked, 93u);
+  EXPECT_EQ(nativeBoolChecks, 58u);
 }
 
 } // namespace
