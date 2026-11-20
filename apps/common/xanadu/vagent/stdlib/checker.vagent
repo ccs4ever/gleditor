@@ -545,16 +545,6 @@ agent AstChecker {
     }
   }
 
-  def r1_norm_type(s: Str): Str {
-    let t := r1_trim(s)
-    let lt := str_len(t)
-    if lt >= 2 & str_slice(t, 0, 1) == "[" & str_slice(t, lt - 1, lt) == "]" then {
-      "List<" ++ r1_norm_type(str_slice(t, 1, lt - 1)) ++ ">"
-    } else {
-      t
-    }
-  }
-
   def r1_find_comma(s: Str, pos: Int, len: Int, depth: Int): Int {
     if pos >= len then {
       -1
@@ -567,11 +557,50 @@ agent AstChecker {
           r1_find_comma(s, pos + 1, len, depth)
         }
       } else {
-        let nd := if ch == "<" then depth + 1
-                  else if ch == ">" then depth - 1
+        let nd := if ch == "<" | ch == "[" | ch == "(" then depth + 1
+                  else if ch == ">" | ch == "]" | ch == ")" then depth - 1
                   else depth
         r1_find_comma(s, pos + 1, len, nd)
       }
+    }
+  }
+
+  def r1_norm_type_list(s: Str): Str {
+    let len := str_len(s)
+    let cpos := r1_find_comma(s, 0, len, 0)
+    if cpos == -1 then {
+      r1_norm_type(s)
+    } else {
+      let head := r1_norm_type(str_slice(s, 0, cpos))
+      let tail := if cpos + 1 < len then r1_norm_type_list(str_slice(s, cpos + 1, len)) else ""
+      if tail != "" then head ++ ", " ++ tail else head
+    }
+  }
+
+  def r1_norm_type(s: Str): Str {
+    let t := r1_trim(s)
+    let lt := str_len(t)
+    if lt >= 2 & str_slice(t, 0, 1) == "[" & str_slice(t, lt - 1, lt) == "]" then {
+      "List<" ++ r1_norm_type(str_slice(t, 1, lt - 1)) ++ ">"
+    } else if r1_starts_with(t, "Opt<") & r1_ends_with(t, ">") then {
+      "Opt<" ++ r1_norm_type(r1_strip_wrap(t, "Opt<")) ++ ">"
+    } else if r1_starts_with(t, "List<") & r1_ends_with(t, ">") then {
+      "List<" ++ r1_norm_type(r1_strip_wrap(t, "List<")) ++ ">"
+    } else if r1_starts_with(t, "Code<") & r1_ends_with(t, ">") then {
+      "Code<" ++ r1_norm_type(r1_strip_wrap(t, "Code<")) ++ ">"
+    } else if r1_starts_with(t, "Map<") & r1_ends_with(t, ">") then {
+      "Map<" ++ r1_norm_type_list(r1_strip_wrap(t, "Map<")) ++ ">"
+    } else if r1_starts_with(t, "Tuple<") & r1_ends_with(t, ">") then {
+      "Tuple<" ++ r1_norm_type_list(r1_strip_wrap(t, "Tuple<")) ++ ">"
+    } else if lt > 2 & str_slice(t, 0, 1) == "(" & str_slice(t, lt - 1, lt) == ")" then {
+      let inner := str_slice(t, 1, lt - 1)
+      if r1_find_comma(inner, 0, str_len(inner), 0) != -1 then {
+        "Tuple<" ++ r1_norm_type_list(inner) ++ ">"
+      } else {
+        r1_norm_type(inner)
+      }
+    } else {
+      t
     }
   }
 
@@ -636,6 +665,28 @@ agent AstChecker {
     }
   }
 
+  def r1_tuple_compat(a: Str, b: Str): Bool {
+    let la := str_len(a)
+    let lb := str_len(b)
+    let ca := r1_find_comma(a, 0, la, 0)
+    let cb := r1_find_comma(b, 0, lb, 0)
+    if ca == -1 & cb == -1 then {
+      r1_is_compatible(r1_trim(a), r1_trim(b))
+    } else if ca != -1 & cb != -1 then {
+      let ha := r1_trim(str_slice(a, 0, ca))
+      let hb := r1_trim(str_slice(b, 0, cb))
+      if r1_is_compatible(ha, hb) == true then {
+        let ta := if ca + 1 < la then str_slice(a, ca + 1, la) else ""
+        let tb := if cb + 1 < lb then str_slice(b, cb + 1, lb) else ""
+        r1_tuple_compat(ta, tb)
+      } else {
+        false
+      }
+    } else {
+      false
+    }
+  }
+
   def r1_is_compatible(actual: Str, expected: Str): Bool {
     if actual == expected then true
     else if actual == "<bottom>" | actual == "<unknown>" |
@@ -660,6 +711,14 @@ agent AstChecker {
       } else {
         false
       }
+    } else if r1_starts_with(actual, "Tuple<") &
+              r1_starts_with(expected, "Tuple<") then {
+      r1_tuple_compat(r1_strip_wrap(actual, "Tuple<"),
+                      r1_strip_wrap(expected, "Tuple<"))
+    } else if r1_starts_with(actual, "Code<") &
+              r1_starts_with(expected, "Code<") then {
+      r1_is_compatible(r1_strip_wrap(actual, "Code<"),
+                       r1_strip_wrap(expected, "Code<"))
     } else if expected == "Code" then {
       r1_starts_with(actual, "Code<")
     } else if expected == "CellValue" then {
@@ -1546,15 +1605,18 @@ agent AstChecker {
     let pk := zz.text_of(pat)
     let ptag := r1_tag(pat)
     if pk == "pattern.wildcard" then {
+      r1_set_type(pat, tt)
       env
     } else if pk == "ident" then {
       if ptag == "_" | ptag == "" then {
+        r1_set_type(pat, tt)
         env
       } else if is_reserved_param(ptag) == true |
                 (im == true & is_meta_reserved(ptag) == true) then {
         let e := r1_err(st, "pattern binding '" ++ ptag ++ "' is reserved")
         env
       } else {
+        r1_set_type(pat, tt)
         r1_env_push(env, ptag, tt, "let")
       }
     } else if pk == "lit.int" | pk == "lit.float" | pk == "lit.str" |
@@ -1571,15 +1633,18 @@ agent AstChecker {
         let e := r1_err(st, "none pattern requires Opt target, got " ++ tt)
         env
       } else {
+        r1_set_type(pat, tt)
         env
       }
     } else if pk == "pattern.ctor" then {
       if ptag == "Some" then {
         if r1_starts_with(tt, "Opt<") == true then {
+          r1_set_type(pat, tt)
           let inner := r1_strip_wrap(tt, "Opt<")
           let c_opt := zz.follow(pat, "d.grab")
           if c_opt != none then r1_bind_pattern(c_opt!, inner, env, st, im) else env
         } else if tt == "Cell" then {
+          r1_set_type(pat, tt)
           let c_opt := zz.follow(pat, "d.grab")
           if c_opt != none then r1_bind_pattern(c_opt!, "Cell", env, st, im) else env
         } else {
@@ -1587,9 +1652,11 @@ agent AstChecker {
           env
         }
       } else {
+        r1_set_type(pat, tt)
         env
       }
     } else {
+      r1_set_type(pat, tt)
       env
     }
   }
@@ -2088,6 +2155,12 @@ agent AstChecker {
     }
   }
 
+  def r1_wrap_opt(t: Str): Str {
+    if t == "" then ""
+    else if r1_starts_with(t, "Opt<") then t
+    else "Opt<" ++ t ++ ">"
+  }
+
   def r1_infer_call(node: Cell, env: Cell, st: Cell, im: Bool): Str {
     let callee_opt := zz.follow(node, "d.grab")
     if callee_opt == none then {
@@ -2115,16 +2188,42 @@ agent AstChecker {
             let btag := r1_tag(base_opt!)
             if bk == "ident" & r1_is_known_qual(btag) == true then {
               let res := r1_check_qualified_call(btag, mname, a1, a2, a3, argc, st, im)
+              if res != "" then {
+                r1_set_type(base_opt!, "Module")
+                ()
+              }
+              r1_set_type(callee, res)
               r1_set_type(node, res)
             } else {
               let rt := r1_infer(base_opt!, env, st, 0, im)
               if rt == "" then ""
-              else r1_set_type(node, r1_check_method_call(rt, mname, a1, a2, argc, st))
+              else {
+                let res := r1_check_method_call(rt, mname, a1, a2, argc, st)
+                r1_set_type(callee, res)
+                r1_set_type(node, res)
+              }
+            }
+          }
+        } else if ck == "safenav" then {
+          let mname := r1_tag(callee)
+          let base_opt := zz.follow(callee, "d.grab")
+          if base_opt == none then {
+            r1_err(st, "safe navigation call missing base")
+          } else {
+            let rt := r1_infer(base_opt!, env, st, 0, im)
+            if rt == "" then ""
+            else {
+              let inner := if r1_starts_with(rt, "Opt<") then r1_strip_wrap(rt, "Opt<") else rt
+              let raw := r1_check_method_call(inner, mname, a1, a2, argc, st)
+              let res := r1_wrap_opt(raw)
+              r1_set_type(callee, res)
+              r1_set_type(node, res)
             }
           }
         } else {
           let cname := r1_tag(callee)
           let res := r1_check_unqualified_call(cname, a1, a2, a3, argc, st, im)
+          r1_set_type(callee, res)
           r1_set_type(node, res)
         }
       }

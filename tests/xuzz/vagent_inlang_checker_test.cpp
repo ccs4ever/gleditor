@@ -584,4 +584,219 @@ TEST(VAgentInlangCheckerTest,
   EXPECT_TRUE(std::holds_alternative<std::int64_t>(*probeOut.result));
 }
 
+TEST(VAgentInlangCheckerTest, RecursiveNestedBracketTypeNormalization) {
+  CheckerHarness h;
+
+  // Opt<[Int]> -> Opt<List<Int>>
+  const auto optListParam = h.checkExpr("x", {{"x", "Opt<[Int]>"}});
+  EXPECT_TRUE(optListParam.ok) << optListParam.error;
+  EXPECT_EQ(optListParam.resultType, "Opt<List<Int>>");
+
+  const auto optListLet = h.checkExpr(R"({
+    let x: Opt<[Int]> := [1, 2]
+    let y: Opt<[Int]> := none
+    x ?? (y ?? [3])
+  })");
+  EXPECT_TRUE(optListLet.ok) << optListLet.error;
+  EXPECT_EQ(optListLet.resultType, "List<Int>");
+
+  // Map<Str, [Int]> -> Map<Str, List<Int>>
+  const auto mapListParam = h.checkExpr("m[\"k\"]", {{"m", "Map<Str, [Int]>"}});
+  EXPECT_TRUE(mapListParam.ok) << mapListParam.error;
+  EXPECT_EQ(mapListParam.resultType, "Opt<List<Int>>");
+
+  const auto mapListLet = h.checkExpr(R"({
+    let m: Map<Str, [Int]> := Map { "a": [1, 2], "b": [] }
+    m
+  })");
+  EXPECT_TRUE(mapListLet.ok) << mapListLet.error;
+  EXPECT_EQ(mapListLet.resultType, "Map<Str, List<Int>>");
+
+  // [[Int]] and [ [Int] ] -> List<List<Int>>
+  const auto nestedListParam = h.checkExpr("xss", {{"xss", "[ [Int] ]"}});
+  EXPECT_TRUE(nestedListParam.ok) << nestedListParam.error;
+  EXPECT_EQ(nestedListParam.resultType, "List<List<Int>>");
+
+  const auto nestedListLet = h.checkExpr(R"({
+    let xss: [[Int]] := [[1, 2], [3]]
+    xss[1]
+  })");
+  EXPECT_TRUE(nestedListLet.ok) << nestedListLet.error;
+  EXPECT_EQ(nestedListLet.resultType, "List<Int>");
+
+  // Code<[Int]> -> Code<List<Int>>
+  const auto codeList = h.checkExpr("run(c)", {{"c", "Code<[Int]>"}});
+  EXPECT_TRUE(codeList.ok) << codeList.error;
+  EXPECT_EQ(codeList.resultType, "List<Int>");
+
+  // Tuple types ([Int], Opt<[Str]>) and Tuple<[Int], [Str]>
+  const auto tupleParam = h.checkExpr("p", {{"p", "([Int], Opt<[Str]>)"}});
+  EXPECT_TRUE(tupleParam.ok) << tupleParam.error;
+  EXPECT_EQ(tupleParam.resultType, "Tuple<List<Int>, Opt<List<Str>>>");
+
+  const auto tupleLet = h.checkExpr(R"({
+    let p: ([Int], Str) := ([], "ok")
+    p
+  })");
+  EXPECT_TRUE(tupleLet.ok) << tupleLet.error;
+  EXPECT_EQ(tupleLet.resultType, "Tuple<List<Int>, Str>");
+
+  // Deep nesting: Opt<Map<Str, [[Int]]>>
+  const auto deepParam = h.checkExpr("d", {{"d", "Opt<Map<Str, [[Int]]>>"}});
+  EXPECT_TRUE(deepParam.ok) << deepParam.error;
+  EXPECT_EQ(deepParam.resultType, "Opt<Map<Str, List<List<Int>>>>");
+}
+
+TEST(VAgentInlangCheckerTest, SafeNavMethodCallsLiftWithoutDoubleWrapping) {
+  CheckerHarness h;
+  auto &arena      = h.arena;
+  const auto &dims = h.core.dims();
+
+  // m?.get("k") on Opt<Map<Str, Int>> -> Opt<Int> (no Opt<Opt<Int>>)
+  CellRef getRoot  = noCell;
+  const auto snGet = h.checkExpr("m?.get(\"k\")", {{"m", "Opt<Map<Str, Int>>"}},
+                                 true, &getRoot);
+  EXPECT_TRUE(snGet.ok) << snGet.error;
+  EXPECT_EQ(snGet.resultType, "Opt<Int>");
+  const auto getCallee = arena.linked(getRoot, dims.grab, Posward);
+  ASSERT_TRUE(getCallee.has_value());
+  EXPECT_EQ(arena.textOf(*getCallee), "safenav");
+  const auto getCalleeTy = arena.linked(*getCallee, dims.values, Posward);
+  ASSERT_TRUE(getCalleeTy.has_value());
+  EXPECT_EQ(arena.textOf(*getCalleeTy), "Opt<Int>");
+
+  // Non-Opt Map receiver also lifts cleanly
+  const auto snGetRaw =
+      h.checkExpr("m?.get(\"k\")", {{"m", "Map<Str, [Int]>"}});
+  EXPECT_TRUE(snGetRaw.ok) << snGetRaw.error;
+  EXPECT_EQ(snGetRaw.resultType, "Opt<List<Int>>");
+
+  // m?.len(), m?.has("k"), m?.contains("k"), m?.keys()
+  CellRef lenRoot = noCell;
+  const auto snLen =
+      h.checkExpr("m?.len()", {{"m", "Opt<Map<Str, Int>>"}}, true, &lenRoot);
+  EXPECT_TRUE(snLen.ok) << snLen.error;
+  EXPECT_EQ(snLen.resultType, "Opt<Int>");
+  const auto lenCallee = arena.linked(lenRoot, dims.grab, Posward);
+  ASSERT_TRUE(lenCallee.has_value());
+  const auto lenCalleeTy = arena.linked(*lenCallee, dims.values, Posward);
+  ASSERT_TRUE(lenCalleeTy.has_value());
+  EXPECT_EQ(arena.textOf(*lenCalleeTy), "Opt<Int>");
+
+  const auto snHas =
+      h.checkExpr("m?.has(\"k\")", {{"m", "Opt<Map<Str, Int>>"}});
+  EXPECT_TRUE(snHas.ok) << snHas.error;
+  EXPECT_EQ(snHas.resultType, "Opt<Bool>");
+
+  const auto snContains =
+      h.checkExpr("m?.contains(\"k\")", {{"m", "Opt<Map<Str, Int>>"}});
+  EXPECT_TRUE(snContains.ok) << snContains.error;
+  EXPECT_EQ(snContains.resultType, "Opt<Bool>");
+
+  const auto snKeys = h.checkExpr("m?.keys()", {{"m", "Opt<Map<Str, Int>>"}});
+  EXPECT_TRUE(snKeys.ok) << snKeys.error;
+  EXPECT_EQ(snKeys.resultType, "Opt<List<Str>>");
+
+  const auto snUnwrap = h.checkExpr("o?.unwrap()", {{"o", "Opt<Opt<Int>>"}});
+  EXPECT_TRUE(snUnwrap.ok) << snUnwrap.error;
+  EXPECT_EQ(snUnwrap.resultType, "Opt<Int>");
+
+  // Mismatched key type, wrong arity, and unknown method are refused
+  h.expectRefused("m?.get(123)", {{"m", "Opt<Map<Str, Int>>"}});
+  h.expectRefused("m?.len(1)", {{"m", "Opt<Map<Str, Int>>"}});
+  h.expectRefused("m?.missing()", {{"m", "Opt<Map<Str, Int>>"}});
+}
+
+TEST(VAgentInlangCheckerTest, CalleeAndPatternNodesCarryTypeAnnotations) {
+  CheckerHarness h;
+  auto &arena      = h.arena;
+  const auto &dims = h.core.dims();
+
+  // 1. Pattern nodes in match arms (pattern.ctor, ident ?v, lit.unit none,
+  //    pattern.wildcard _) all carry +d.values annotations.
+  CellRef matchRoot = noCell;
+  const auto mRes   = h.checkExpr(R"(
+    match x with {
+      Some(?v) where v > 0 => v + 1
+      none => 0
+      _ => -1
+    }
+  )",
+                                  {{"x", "Opt<Int>"}}, true, &matchRoot);
+  ASSERT_TRUE(mRes.ok) << mRes.error;
+  EXPECT_EQ(mRes.resultType, "Int");
+
+  const auto target = arena.linked(matchRoot, dims.grab, Posward);
+  ASSERT_TRUE(target.has_value());
+  const auto arm1 = arena.linked(*target, dims.step, Posward);
+  ASSERT_TRUE(arm1.has_value());
+  const auto pat1 = arena.linked(*arm1, dims.grab, Posward);
+  ASSERT_TRUE(pat1.has_value());
+  EXPECT_EQ(arena.textOf(*pat1), "pattern.ctor");
+  const auto pat1Ty = arena.linked(*pat1, dims.values, Posward);
+  ASSERT_TRUE(pat1Ty.has_value());
+  EXPECT_EQ(arena.textOf(*pat1Ty), "Opt<Int>");
+
+  const auto pat1Inner = arena.linked(*pat1, dims.grab, Posward);
+  ASSERT_TRUE(pat1Inner.has_value());
+  EXPECT_EQ(arena.textOf(*pat1Inner), "ident");
+  const auto pat1InnerTy = arena.linked(*pat1Inner, dims.values, Posward);
+  ASSERT_TRUE(pat1InnerTy.has_value());
+  EXPECT_EQ(arena.textOf(*pat1InnerTy), "Int");
+
+  const auto arm2 = arena.linked(*arm1, dims.step, Posward);
+  ASSERT_TRUE(arm2.has_value());
+  const auto pat2 = arena.linked(*arm2, dims.grab, Posward);
+  ASSERT_TRUE(pat2.has_value());
+  const auto pat2Ty = arena.linked(*pat2, dims.values, Posward);
+  ASSERT_TRUE(pat2Ty.has_value());
+  EXPECT_EQ(arena.textOf(*pat2Ty), "Opt<Int>");
+
+  const auto arm3 = arena.linked(*arm2, dims.step, Posward);
+  ASSERT_TRUE(arm3.has_value());
+  const auto pat3 = arena.linked(*arm3, dims.grab, Posward);
+  ASSERT_TRUE(pat3.has_value());
+  EXPECT_EQ(arena.textOf(*pat3), "pattern.wildcard");
+  const auto pat3Ty = arena.linked(*pat3, dims.values, Posward);
+  ASSERT_TRUE(pat3Ty.has_value());
+  EXPECT_EQ(arena.textOf(*pat3Ty), "Opt<Int>");
+
+  // 2. Callee ident and field nodes carry +d.values annotations across
+  //    unqualified, qualified, and method calls.
+  CellRef callUnqRoot = noCell;
+  const auto unqRes =
+      h.checkExpr("str_len(s)", {{"s", "Str"}}, true, &callUnqRoot);
+  ASSERT_TRUE(unqRes.ok) << unqRes.error;
+  const auto unqCallee = arena.linked(callUnqRoot, dims.grab, Posward);
+  ASSERT_TRUE(unqCallee.has_value());
+  const auto unqCalleeTy = arena.linked(*unqCallee, dims.values, Posward);
+  ASSERT_TRUE(unqCalleeTy.has_value());
+  EXPECT_EQ(arena.textOf(*unqCalleeTy), "Int");
+
+  CellRef callQualRoot = noCell;
+  const auto qualRes =
+      h.checkExpr("zz.text_of(c)", {{"c", "Cell"}}, true, &callQualRoot);
+  ASSERT_TRUE(qualRes.ok) << qualRes.error;
+  const auto qualCallee = arena.linked(callQualRoot, dims.grab, Posward);
+  ASSERT_TRUE(qualCallee.has_value());
+  const auto qualCalleeTy = arena.linked(*qualCallee, dims.values, Posward);
+  ASSERT_TRUE(qualCalleeTy.has_value());
+  EXPECT_EQ(arena.textOf(*qualCalleeTy), "Str");
+  const auto qualBase = arena.linked(*qualCallee, dims.grab, Posward);
+  ASSERT_TRUE(qualBase.has_value());
+  const auto qualBaseTy = arena.linked(*qualBase, dims.values, Posward);
+  ASSERT_TRUE(qualBaseTy.has_value());
+  EXPECT_EQ(arena.textOf(*qualBaseTy), "Module");
+
+  CellRef callMethRoot = noCell;
+  const auto methRes   = h.checkExpr("m.get(\"k\")", {{"m", "Map<Str, Int>"}},
+                                     true, &callMethRoot);
+  ASSERT_TRUE(methRes.ok) << methRes.error;
+  const auto methCallee = arena.linked(callMethRoot, dims.grab, Posward);
+  ASSERT_TRUE(methCallee.has_value());
+  const auto methCalleeTy = arena.linked(*methCallee, dims.values, Posward);
+  ASSERT_TRUE(methCalleeTy.has_value());
+  EXPECT_EQ(arena.textOf(*methCalleeTy), "Opt<Int>");
+}
+
 } // namespace

@@ -962,15 +962,11 @@ agent ExprEmitter {
       frtrt := "Str"
     }
     if lnk == "lit.bool" then {
-      // `ival == 1` was meant to fold to Int 0/1, but `==` marshals its
-      // result through the operand-typed path as a nonzero cell ref —
-      // truthy even for false. Emit the Int directly so Branch's
-      // evaluateTruthiness sees a real 0/1, matching lit.int.
-      ival := match payload with {
-        "true" => 1
-        _ => 0
+      xbool := match payload with {
+        "true" => true
+        _ => false
       }
-      xo := make_cell(ival)
+      xo := make_cell(xbool)
       frtrt := "Bool"
     }
     if lnk == "lit.unit" then {
@@ -3699,7 +3695,7 @@ agent ExprEmitter {
     let ptl_nopt := link_of(pt_node, "d.name")
     let ptl_s := if ptl_nopt != none then zz.text_of(ptl_nopt!) else ""
     let ptl_iv := make_cell(str_to_int(ptl_s) ?? 0)
-    let ptl_bv := make_cell(if ptl_s == "true" then 1 else 0)
+    let ptl_bv := make_cell(if ptl_s == "true" then true else false)
     let ptl_fnum := str_to_double(ptl_s)
     let ptl_fv := make_cell(ptl_fnum)
     let ptl_sv := make_cell(ptl_s)

@@ -1205,4 +1205,88 @@ TEST(VAgentEmitterTest, CheckerAndEmitterPreserveUnrelatedRelocationMarkers) {
   }
 }
 
+TEST(VAgentEmitterTest, EmitsBoolLiteralAsNativeBool) {
+  EmitterHarness h;
+  auto &arena      = h.arena;
+  const auto &dims = h.core.dims();
+
+  // 1. Bare bool literals `true` / `false` and conditional bool result.
+  const auto pX = arena.makeCell("x");
+  zigzag::expectWritten(
+      arena.link(pX, dims.values, Posward, arena.makeCell("Int")));
+
+  auto r1Cond = parseSourceToR1(arena, h.core, "if x > 0 then true else false");
+  ASSERT_TRUE(r1Cond.has_value()) << r1Cond.error();
+  auto chkCond =
+      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Cond, pX, true);
+  ASSERT_TRUE(chkCond.ok) << chkCond.error;
+  EXPECT_EQ(chkCond.resultType, "Bool");
+
+  auto emCond =
+      runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:cond", *r1Cond, pX);
+  ASSERT_TRUE(emCond.ok) << emCond.error;
+  ASSERT_TRUE(emCond.head.has_value());
+  std::ignore = h.rt().drainPendingRegisters();
+
+  const auto outPos = h.rt().runFragment(*emCond.head, {std::int64_t{5}});
+  EXPECT_TRUE(outPos.produced);
+  ASSERT_TRUE(outPos.result.has_value());
+  ASSERT_TRUE(std::holds_alternative<bool>(*outPos.result))
+      << "expected native ValueKind::Bool for true literal";
+  EXPECT_TRUE(std::get<bool>(*outPos.result));
+
+  const auto outNeg = h.rt().runFragment(*emCond.head, {std::int64_t{-2}});
+  EXPECT_TRUE(outNeg.produced);
+  ASSERT_TRUE(outNeg.result.has_value());
+  ASSERT_TRUE(std::holds_alternative<bool>(*outNeg.result))
+      << "expected native ValueKind::Bool for false literal";
+  EXPECT_FALSE(std::get<bool>(*outNeg.result));
+
+  // 2. Comparing a Bool parameter against `true`/`false` and matching bool
+  //    literals requires native ValueKind::Bool parity (Eq uses CellValue ==).
+  const auto pFlag = arena.makeCell("flag");
+  zigzag::expectWritten(
+      arena.link(pFlag, dims.values, Posward, arena.makeCell("Bool")));
+
+  auto r1Match = parseSourceToR1(arena, h.core,
+                                 "match flag with { true => 10; false => 20 }");
+  ASSERT_TRUE(r1Match.has_value()) << r1Match.error();
+  auto chkMatch =
+      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Match, pFlag, true);
+  ASSERT_TRUE(chkMatch.ok) << chkMatch.error;
+  auto emMatch = runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:match",
+                                  *r1Match, pFlag);
+  ASSERT_TRUE(emMatch.ok) << emMatch.error;
+  ASSERT_TRUE(emMatch.head.has_value());
+  std::ignore = h.rt().drainPendingRegisters();
+
+  const auto mTrue = h.rt().runFragment(*emMatch.head, {true});
+  EXPECT_TRUE(mTrue.produced);
+  ASSERT_TRUE(mTrue.result.has_value());
+  EXPECT_EQ(*mTrue.result, CellValue{std::int64_t{10}});
+
+  const auto mFalse = h.rt().runFragment(*emMatch.head, {false});
+  EXPECT_TRUE(mFalse.produced);
+  ASSERT_TRUE(mFalse.result.has_value());
+  EXPECT_EQ(*mFalse.result, CellValue{std::int64_t{20}});
+
+  auto r1Eq = parseSourceToR1(arena, h.core, "if flag == true then 1 else 0");
+  ASSERT_TRUE(r1Eq.has_value()) << r1Eq.error();
+  auto chkEq =
+      runInlangChecker(arena, h.core, h.vm, h.rt(), *r1Eq, pFlag, true);
+  ASSERT_TRUE(chkEq.ok) << chkEq.error;
+  auto emEq =
+      runInlangEmitter(arena, h.core, h.vm, h.rt(), "bool:eq", *r1Eq, pFlag);
+  ASSERT_TRUE(emEq.ok) << emEq.error;
+  ASSERT_TRUE(emEq.head.has_value());
+  std::ignore = h.rt().drainPendingRegisters();
+
+  const auto eqTrue = h.rt().runFragment(*emEq.head, {true});
+  EXPECT_TRUE(eqTrue.produced);
+  EXPECT_EQ(eqTrue.result, CellValue{std::int64_t{1}});
+  const auto eqFalse = h.rt().runFragment(*emEq.head, {false});
+  EXPECT_TRUE(eqFalse.produced);
+  EXPECT_EQ(eqFalse.result, CellValue{std::int64_t{0}});
+}
+
 } // namespace
