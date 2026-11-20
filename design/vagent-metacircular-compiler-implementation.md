@@ -11,18 +11,25 @@ the canonical stdlib vocabulary (its Appendix A) — coordinate before diverging
 (`design: metacircular compiler critique r4-r6 — atomic register surface`).
 
 **Status note:** written against `9d91bfdc`; the tree has since advanced through `00c28af5`,
-`8dc08319` (P8 `learnGate` validation), and `c90fe13d` (Stage 7 terminal metacircular quine fixpoint
-gate + `isLiveCheckerHead` post-P16 fix in `inlang_checker.cpp`). Stages 0–7 have all landed: band
-predicates, `Scan*` opcodes, the `std:meta` clause-body and member-`def` spine emit/dispatch
-surface, `register`/`register_all`/carrier/drain machinery, the 91-tag `kR1AstKinds`,
+`8dc08319` (P8 `learnGate` validation), `c90fe13d` (Stage 7 terminal metacircular quine fixpoint
+gate + `isLiveCheckerHead` post-P16 fix in `inlang_checker.cpp`), Wave 4 (`b694ce93` scoped P16
+relocation harvesting in `lineage.cpp`, `5166b2ef` recursive nested `[T]` + `safenav` callees +
+native `ValueKind::Bool` literals, `5fe96d4e` parameterized Stage 7 cycle budget + full-module
+`StagedDriver::programCells` + duration/effect-preempts parity), and Wave 5 (subgraph-scoped
+`EngineP16Ceremony::markedCells()` in `p16.cpp` + simplified `ScopedCheckerCleanup`/
+`ScopedEmitterCursorCleanup` in `inlang_checker.cpp`/`inlang_emitter.cpp`). Stages 0–7 have all
+landed: band predicates, `Scan*` opcodes, the `std:meta` clause-body and member-`def` spine
+emit/dispatch surface, `register`/`register_all`/carrier/drain machinery, the 91-tag `kR1AstKinds`,
 `bootstrap.cpp`/`r1_ast.cpp`/`host_compile.cpp`, Stage 5 (`expr_emitter.vagent` +
 `inlang_emitter.cpp` + P16 `genesis.cpp` `(b½)` `OpHandle` rehydration: `87b7e0a4`, `840b17ba`,
-`6290a43a`, `00c28af5`), Stage 6 (`checker.vagent` + `inlang_checker.cpp`: `7ef04b97`, `00c28af5`,
-`c90fe13d`), Stage 7 (`lexer.vagent` + `parser.vagent` + `exprparse.vagent` R1 fidelity across all
-13 compiler modules and 57-expression round-trip: `ec76a18f`, and the terminal metacircular quine
-fixpoint gate in `tests/xuzz/vagent_metacircular_quine_test.cpp`: `c90fe13d`), and P8's `learnGate`
-structural `validate` arm (`meta.cpp:2174-2196`, `8dc08319`). Sections below mark landed items
-inline; legacy line cites from earlier commits may drift — re-verify at implementation time.
+`6290a43a`, `00c28af5`, `5166b2ef`), Stage 6 (`checker.vagent` + `inlang_checker.cpp`: `7ef04b97`,
+`00c28af5`, `c90fe13d`, `5166b2ef`), Stage 7 (`lexer.vagent` + `parser.vagent` + `exprparse.vagent`
+R1 fidelity across all 13 compiler modules and 57-expression round-trip: `ec76a18f`, full-module
+`StagedDriver::programCells` + parameterized cycle budget + duration/effect-preempts parity:
+`5fe96d4e`, and the terminal metacircular quine fixpoint gate in
+`tests/xuzz/vagent_metacircular_quine_test.cpp`: `c90fe13d`), and P8's `learnGate` structural
+`validate` arm (`meta.cpp:2174-2196`, `8dc08319`). Sections below mark landed items inline; legacy
+line cites from earlier commits may drift — re-verify at implementation time.
 
 ______________________________________________________________________
 
@@ -1226,10 +1233,17 @@ Stage 2 runs in parallel across **Track A**, **Track B**, and **Track D** (with 
        graph that fails op enumeration during genesis, increment `$replay_failures` on the head's
        `d.vars`; when `$replay_failures >= N` (default `1`, `vagent.max_register_replay_failures`),
        unlink the head from `d.kind-registered` and write `fault:<label>` on `roots.agentCell`.
-1. **P16 Checkpoint Relocation Inventory (`apps/common/xanadu/vagent/p16.cpp:63-70, 155-184`):**
+1. **P16 Checkpoint Relocation Inventory (`apps/common/xanadu/vagent/p16.cpp`, `lineage.cpp`):**
    - Pass `binds.dims.kindRegistered` into `EngineP16Ceremony` and include
-     `zigzag::rankAfter(arena_, agentCell_, kindRegistered_)` in `markedCells()` (`p16.cpp:161-165`)
+     `zigzag::rankAfter(arena_, agentCell_, kindRegistered_)` in `refRecordCells()`/`markedCells()`
      using the existing `std::unordered_set<CellRef> seen` deduplication.
+   - **Subgraph-scoped harvesting (Wave 4 `b694ce93` + Wave 5):** both `harvestAgentRelocation()`
+     (`lineage.cpp`) and `EngineP16Ceremony::markedCells()` (`p16.cpp`) replace arena-wide
+     `markedRelocationSlots(arena)` scans with a fixed-point BFS seeded from
+     `{agentCell_} ∪ installedCopies_ ∪ stateSideShadows` (excluding VM-global `home`/base-dim
+     anchors and skipping `d.lineage`/`d.dims`), so P39 recordless/shadowed agent slots re-kind and
+     restate cleanly while detached subgraphs (`VortexStdLib`, compiler scratch, sibling agents)
+     remain `ValueKind::Int64` even during the P16 flagged window and never enter `promote()`.
 1. **OR-Parallel Worker Opcode Memoization & Ephemeral Guard
    (`apps/common/xanadu/vortex/or_parallel.cpp:351-359`):**
    - Build a per-incarnation memoized vector `std::vector<std::pair<CellRef, OpcodeKind>>`
@@ -2332,7 +2346,7 @@ its own `let` first.
    - Every emitted head must pass `validate(h)`, commit through `register(h)`, survive a P16
      checkpoint + `runGenesis` round-trip, and produce identical results under `run(c, args)`.
 
-**Stage 5 — LANDED (`87b7e0a4`, `840b17ba`, `6290a43a`, `00c28af5`):**
+**Stage 5 — LANDED (`87b7e0a4`, `840b17ba`, `6290a43a`, `00c28af5`, `5166b2ef`):**
 
 - **In-language expression emitter (`apps/common/xanadu/vagent/stdlib/expr_emitter.vagent` +
   `apps/common/xanadu/vagent/inlang_emitter.cpp`):** `runInlangEmitter` now drives
@@ -2348,6 +2362,11 @@ its own `let` first.
     `Str` → `StrSlice`, `List`/`Tuple` → `#RANK_AT`/`#RANK_SLICE`), `boolGate`, `result_type`,
     `pure`, and `closed`; added lowering for aggregates (`list`, `tuple`, `map`, `record`), `match`,
     `while`, `assign`, `run`, and `cells"..."`.
+  - **Wave 4 (`5166b2ef`) & Wave 5 cleanup:** `expr_emitter.vagent` emits boolean literals as native
+    `ValueKind::Bool` cells (`EmitsBoolLiteralAsNativeBool`), and with both `lineage.cpp`
+    (`b694ce93`) and `p16.cpp` (Wave 5) scoping relocation harvesting to the agent subgraph,
+    `inlang_emitter.cpp` simplifies its RAII guard to `ScopedEmitterCursorCleanup` (unconditional
+    transient `d.cursors` disposal without arena-wide `markedRelocationSlots` stripping).
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted
@@ -2395,7 +2414,7 @@ untyped R1 ASTs are validated and annotated entirely in-language before Stage 5 
 from `tests/xuzz/vagent_checker_test.cpp`, confirming identical accept/refuse decisions and
 identical descriptor metadata (`pure`, `closed`, `arity`, `result`) to C++ `checker.cpp`.
 
-**Stage 6 — LANDED (`7ef04b97`, `00c28af5`, `c90fe13d`):**
+**Stage 6 — LANDED (`7ef04b97`, `00c28af5`, `c90fe13d`, `5166b2ef`):**
 
 - `apps/common/xanadu/vagent/stdlib/checker.vagent` (`check_r1`) and
   `apps/common/xanadu/vagent/inlang_checker.cpp` (`runInlangChecker`) implement all three R1 AST
@@ -2405,17 +2424,22 @@ identical descriptor metadata (`pure`, `closed`, `arity`, `result`) to C++ `chec
     reserved `std:meta` identifiers (`5f9b3a25`).
   - **Pass 2:** bidirectional type inference minting fresh `+d.values` type-name cells across every
     R1 AST node (scalars, optionals/coalesce/unwrap/safe-nav, blocks/`let` promotion, `if`/`while`/
-    `match`, aggregates, builtins/scan/meta/ZigZag) plus condition-position validation.
+    `match`, aggregates, builtins/scan/meta/ZigZag) plus condition-position validation; Wave 4
+    (`5166b2ef`) adds recursive nested `[T]` bracket-type normalization, `safenav` method-call
+    lifting without double-wrapping, and callee/pattern node annotations.
   - **Pass 3:** `pure`, `closed`, and `arity` computation plus `cap$N` capture synthesis for free
     outer variables.
-- Preserves unrelated relocation markers (`00c28af5`), keeps `WorkerContext`'s `HostOpHandler`
-  intact across invocations, and guards post-P16 `std:compiler:checker` reuse with
-  `isLiveCheckerHead` (`apps/common/xanadu/vagent/inlang_checker.cpp:308-339, :450-457`,
-  `c90fe13d`), unlinking and re-lowering any promoted checker module whose entry opcodes are not
-  registered in the active VM's `opcodeMap_`.
-- **Exit Gate — PASSED:** verified by `tests/xuzz/vagent_inlang_checker_test.cpp` (13 tests
-  including `FullMultiNodeAnnotationWalkIsExhaustive` and
-  `PreservesWorkerContextHostOpHandlerAndCoexistsWithStreamPass`).
+- Preserves unrelated relocation markers (`00c28af5`, simplified to `ScopedCheckerCleanup` in Wave 5
+  with symbol parking + unconditional transient `d.cursors` disposal once `lineage.cpp` `b694ce93`
+  and `p16.cpp` scoped relocation harvesting), keeps `WorkerContext`'s `HostOpHandler` intact across
+  invocations, and guards post-P16 `std:compiler:checker` reuse with `isLiveCheckerHead`
+  (`apps/common/xanadu/vagent/inlang_checker.cpp`, `c90fe13d`), unlinking and re-lowering any
+  promoted checker module whose entry opcodes are not registered in the active VM's `opcodeMap_`.
+- **Exit Gate — PASSED:** verified by `tests/xuzz/vagent_inlang_checker_test.cpp` (16 tests
+  including `FullMultiNodeAnnotationWalkIsExhaustive`,
+  `PreservesWorkerContextHostOpHandlerAndCoexistsWithStreamPass`,
+  `RecursiveNestedBracketTypeNormalization`, `SafeNavMethodCallsLiftWithoutDoubleWrapping`, and
+  `CalleeAndPatternNodesCarryTypeAnnotations`).
 
 ______________________________________________________________________
 
@@ -2452,11 +2476,14 @@ Pratt/recursive-descent parser in VAgent using `P12`'s string/byte primitives an
      and identical `+d.refs` relocation chains modulo base cell offsets and serial suffixes) and
      that every head in $I_2$ and $I_3$ reports `registration(h) == "committed"`.
 
-**Stage 7 — LANDED (`ec76a18f`, `c90fe13d`):**
+**Stage 7 — LANDED (`ec76a18f`, `c90fe13d`, `5fe96d4e`):**
 
 - **In-language R1 frontend (`apps/common/xanadu/vagent/stdlib/lexer.vagent`, `parser.vagent`,
-  `exprparse.vagent`, `staged_driver.cpp` — `ec76a18f`):** closed all R1 declaration-skeleton and
-  expression-tree fidelity gaps against the C++ frontend.
+  `exprparse.vagent`, `staged_driver.{hpp,cpp}` — `ec76a18f`, `5fe96d4e`):** closed all R1
+  declaration-skeleton and expression-tree fidelity gaps against the C++ frontend; Wave 4
+  (`5fe96d4e`) parameterized Stage 7's per-call VM cycle budget, added full-module
+  `StagedDriver::programCells` (assembling full R1 `program` trees across declarations and
+  expressions), and closed duration-literal and `effect`/`preempts` clause parity.
   - `tests/xuzz/vagent_inlang_frontend_test.cpp` passes
     `StagedDriverDeclSkeletonMatchesCppAcrossAllCompilerModules` (exact R1 declaration-skeleton
     parity across all 13 compiler modules: `ast`, `expand`, `resolve`, `checker`, `lexer`, `parser`,

@@ -511,12 +511,20 @@ TEST(VagentP16Test, InstalledCopiesJoinTheSweep) {
   registerHead(ar, s.binds, head, codeTail);
   const auto copy = arenaHead(ar, s.binds, f.opB);
 
-  const auto ref0     = ar.makeCell();
-  const auto onHead   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(ref0));
-  const auto ref1     = ar.makeCell();
-  const auto onCopy   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(ref1));
+  const auto ref0       = ar.makeCell();
+  const auto onHead     = markCell(ar, s.binds.dims.meshRelocation,
+                                   static_cast<std::int64_t>(ref0));
+  const auto ref1       = ar.makeCell();
+  const auto onCopy     = markCell(ar, s.binds.dims.meshRelocation,
+                                   static_cast<std::int64_t>(ref1));
+  const auto refP39     = ar.makeCell();
+  const auto p39Payload = markCell(ar, s.binds.dims.meshRelocation,
+                                   static_cast<std::int64_t>(refP39));
+  const auto p39Var     = ar.makeCell("p39-payload");
+  zigzag::expectWritten(ar.link(p39Var, co.dims().values, Posward, p39Payload));
+  zigzag::expectWritten(
+      ar.link(zigzag::rankTail(ar, s.agentCell, co.dims().vars), co.dims().vars,
+              Posward, p39Var));
   const auto ref2     = ar.makeCell();
   const auto unlisted = markCell(ar, s.binds.dims.meshRelocation,
                                  static_cast<std::int64_t>(ref2));
@@ -527,12 +535,10 @@ TEST(VagentP16Test, InstalledCopiesJoinTheSweep) {
   tail.reset();
   pushRefRecord(ar, s.binds, co.dims().step, copy, tail,
                 refRecord(ar, s.binds, onCopy));
-  // A third head's record stays outside the +d.refs inventory entirely —
-  // no +d.code registration, not in installedCopies. P39's marker scan is
-  // dimension-agnostic, though: `unlisted` still carries its own
-  // d.mesh.relocation edge, so the widened sweep re-kinds it exactly like
-  // the record-listed cells — the marker, not the chain, is the
-  // declaration.
+  // A third head's record stays outside the agent's reachable subgraph and
+  // outside installedCopies: the subgraph-scoped marker scan reaches
+  // agent-owned recordless P39 slots (`p39Payload`) while leaving detached
+  // subgraphs (`stray`/`unlisted`) untouched as Int64 during the window.
   const auto stray = arenaHead(ar, s.binds, f.opA);
   tail.reset();
   pushRefRecord(ar, s.binds, co.dims().step, stray, tail,
@@ -545,13 +551,18 @@ TEST(VagentP16Test, InstalledCopiesJoinTheSweep) {
   EXPECT_EQ(ar.valueKindOf(onHead), xanadu::ValueKind::OpHandle);
   EXPECT_EQ(ar.valueKindOf(onCopy), xanadu::ValueKind::OpHandle)
       << "the installed copy's inventory is the sweep's second half";
-  EXPECT_EQ(ar.valueKindOf(unlisted), xanadu::ValueKind::OpHandle)
-      << "the marker scan reaches what no enumerated record chain names";
+  EXPECT_EQ(ar.valueKindOf(p39Payload), xanadu::ValueKind::OpHandle)
+      << "the subgraph-scoped marker scan reaches agent-owned recordless slots";
+  EXPECT_EQ(ar.valueKindOf(unlisted), xanadu::ValueKind::Int64)
+      << "detached marked cells outside agentCell/installedCopies stay Int64";
 
-  // The window's restore is verbatim for the widened cell too: it was
-  // never in refRecordCells, so only the re-kind ledger can bring it
+  // The window's restore is verbatim for the recordless agent-owned slot too:
+  // it was never in refRecordCells, so only the re-kind ledger brings it
   // back — and it does, to the same Int64 position.
   ASSERT_TRUE(c->onFlaggedTurnEnd().has_value());
+  EXPECT_EQ(ar.valueKindOf(p39Payload), xanadu::ValueKind::Int64);
+  EXPECT_EQ(ar.asInt64(p39Payload).value_or(-1),
+            static_cast<std::int64_t>(refP39));
   EXPECT_EQ(ar.valueKindOf(unlisted), xanadu::ValueKind::Int64);
   EXPECT_EQ(ar.asInt64(unlisted).value_or(-1), static_cast<std::int64_t>(ref2));
 }
@@ -795,26 +806,55 @@ TEST(VagentP16Test, CheckpointPromotesAgentSubgraphWithoutDetachedMarkedCells) {
   const auto detachedSlot = markCell(a0, s0.binds.dims.meshRelocation,
                                      static_cast<std::int64_t>(detachedRoot));
 
+  // Collect agent-owned marked ephemeral slots so we can verify they flip to
+  // OpHandle during the P16 window while detachedSlot stays Int64 throughout.
+  std::vector<CellRef> agentEphemeralSlots;
+  for (const auto head :
+       zigzag::rankAfter(a0, s0.agentCell, s0.binds.dims.code))
+    for (const auto marked : markedOnHead(a0, s0.binds, co0, head))
+      if (const auto v = a0.asInt64(marked);
+          v && zigzag::isEphemeral(static_cast<CellRef>(*v)))
+        agentEphemeralSlots.push_back(marked);
+  ASSERT_FALSE(agentEphemeralSlots.empty());
+
   constexpr std::uint32_t kTightBudget = 160;
   std::optional<RegenesisResult> cycle;
-  auto c1 = makeP16Ceremony(
+  xanadu::ValueKind detachedKindAtPublish = xanadu::ValueKind::OpHandle;
+  auto c1                                 = makeP16Ceremony(
       a0, co0, s0.binds, [&](void) -> std::expected<void, std::string> {
+        detachedKindAtPublish = a0.valueKindOf(detachedSlot);
         auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent,
-                                kTightBudget);
+                                                                kTightBudget);
         if (!c) return std::unexpected(c.error());
         cycle = std::move(*c);
         return {};
       });
   ASSERT_TRUE(c1->onFlagged());
+  // During the flagged window (before onFlaggedTurnEnd), detached marked cells
+  // outside agentCell must stay Int64, while agent-owned marked slots stand as
+  // OpHandle.
+  EXPECT_EQ(a0.valueKindOf(detachedSlot), xanadu::ValueKind::Int64)
+      << "detached marked slot must never transiently convert to OpHandle";
+  EXPECT_EQ(a0.asInt64(detachedSlot).value_or(-1),
+            static_cast<std::int64_t>(detachedRoot));
+  for (const auto slot : agentEphemeralSlots) {
+    EXPECT_EQ(a0.valueKindOf(slot), xanadu::ValueKind::OpHandle)
+        << "agent-owned marked slot must re-kind during P16 window";
+  }
+
   const auto ended = c1->onFlaggedTurnEnd();
   ASSERT_TRUE(ended.has_value()) << (ended ? "" : ended.error());
   ASSERT_TRUE(cycle.has_value());
+  EXPECT_EQ(detachedKindAtPublish, xanadu::ValueKind::Int64);
 
-  // The detached slot is restored to Int64 on the live arena and none of its
-  // targets leaked into the promoted fold.
+  // The detached slot remained Int64 and agent-owned slots restored to Int64;
+  // none of the detached subgraph leaked into the promoted fold.
   EXPECT_EQ(a0.valueKindOf(detachedSlot), xanadu::ValueKind::Int64);
   EXPECT_EQ(a0.asInt64(detachedSlot).value_or(-1),
             static_cast<std::int64_t>(detachedRoot));
+  for (const auto slot : agentEphemeralSlots) {
+    EXPECT_EQ(a0.valueKindOf(slot), xanadu::ValueKind::Int64);
+  }
   const auto opCount = static_cast<CellRef>(f.store.segmentedOps().size());
   for (CellRef ref = 0; ref < opCount; ++ref) {
     if (!cycle->fold->contains(ref)) continue;
@@ -838,6 +878,115 @@ TEST(VagentP16Test, CheckpointPromotesAgentSubgraphWithoutDetachedMarkedCells) {
   EXPECT_EQ(out1->patchesReplayed, 1U);
   EXPECT_EQ(out1->patchesDropped, 0U);
   EXPECT_GT(out1->refRecordsRebound, 0U);
+}
+
+TEST(VagentP16Test, P16WindowLeavesDetachedMarkedSlotsUntouchedAsInt64) {
+  Image f;
+  buildImage(f);
+
+  auto s0   = makeSession(f);
+  auto &a0  = s0.arena();
+  auto &co0 = s0.core();
+
+  // Multi-hop agent-owned P39 chain: agentCell +d.vars -> rec -> hop1Slot ->
+  // midCell +d.step -> hop2Slot -> leafCell. Both hop1Slot and hop2Slot must
+  // re-kind during the P16 window and restore afterward.
+  const auto leafCell = a0.makeCell("agent-leaf");
+  const auto hop2Slot = markCell(a0, s0.binds.dims.meshRelocation,
+                                 static_cast<std::int64_t>(leafCell));
+  const auto midCell  = a0.makeCell("agent-mid");
+  zigzag::expectWritten(a0.link(midCell, co0.dims().step, Posward, hop2Slot));
+  const auto hop1Slot = markCell(a0, s0.binds.dims.meshRelocation,
+                                 static_cast<std::int64_t>(midCell));
+  const auto varRec   = a0.makeCell("state-ref");
+  zigzag::expectWritten(a0.link(varRec, co0.dims().values, Posward, hop1Slot));
+  zigzag::expectWritten(
+      a0.link(zigzag::rankTail(a0, s0.agentCell, co0.dims().vars),
+              co0.dims().vars, Posward, varRec));
+
+  // Detached sibling/compiler marked slots outside agentCell's closure.
+  const auto detachedTarget = a0.makeCell("detached-compiler-target");
+  const auto detachedSlot   = markCell(a0, s0.binds.dims.meshRelocation,
+                                       static_cast<std::int64_t>(detachedTarget));
+
+  std::optional<RegenesisResult> cycle1;
+  auto c1 = makeP16Ceremony(
+      a0, co0, s0.binds, [&](void) -> std::expected<void, std::string> {
+        EXPECT_EQ(a0.valueKindOf(hop1Slot), xanadu::ValueKind::OpHandle);
+        EXPECT_EQ(a0.valueKindOf(hop2Slot), xanadu::ValueKind::OpHandle);
+        EXPECT_EQ(a0.valueKindOf(detachedSlot), xanadu::ValueKind::Int64);
+        auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent);
+        if (!c) return std::unexpected(c.error());
+        cycle1 = std::move(*c);
+        return {};
+      });
+  ASSERT_TRUE(c1->onFlagged());
+  EXPECT_EQ(a0.valueKindOf(hop1Slot), xanadu::ValueKind::OpHandle);
+  EXPECT_EQ(a0.valueKindOf(hop2Slot), xanadu::ValueKind::OpHandle);
+  EXPECT_EQ(a0.valueKindOf(detachedSlot), xanadu::ValueKind::Int64)
+      << "detached marked slot must stay Int64 during onFlagged window";
+  ASSERT_TRUE(c1->onFlaggedTurnEnd().has_value());
+  ASSERT_TRUE(cycle1.has_value());
+  EXPECT_EQ(a0.valueKindOf(hop1Slot), xanadu::ValueKind::Int64);
+  EXPECT_EQ(a0.asInt64(hop1Slot).value_or(-1),
+            static_cast<std::int64_t>(midCell));
+  EXPECT_EQ(a0.valueKindOf(hop2Slot), xanadu::ValueKind::Int64);
+  EXPECT_EQ(a0.asInt64(hop2Slot).value_or(-1),
+            static_cast<std::int64_t>(leafCell));
+  EXPECT_EQ(a0.valueKindOf(detachedSlot), xanadu::ValueKind::Int64);
+  EXPECT_EQ(a0.asInt64(detachedSlot).value_or(-1),
+            static_cast<std::int64_t>(detachedTarget));
+
+  // Cycle 2: overwrite the promoted persistent hop1Slot (depth >= 2 behind
+  // unshadowed base `varRec`) with a fresh ephemeral target — proving
+  // state-side shadow seeding reaches P39 shadowed slots while a new detached
+  // marked slot remains Int64.
+  auto &a1    = cycle1->context->arena;
+  auto &co1   = cycle1->context->core;
+  auto binds1 = mintMetaBindSet(a1, co1, f.programRoot, cycle1->agentCell);
+  ASSERT_TRUE(binds1.has_value()) << (binds1 ? "" : binds1.error());
+  binds1->ownModule = f.sysModule;
+  binds1->lineage   = MetaLineage{
+        .programRef  = f.programRoot,
+        .imageExtent = f.imageExtent,
+  };
+  CellRef persistentSlot = noCell;
+  for (const auto rec :
+       zigzag::rankAfter(a1, cycle1->agentCell, co1.dims().vars)) {
+    if (a1.textOf(rec) == "state-ref") {
+      persistentSlot =
+          a1.linked(rec, co1.dims().values, Posward).value_or(noCell);
+    }
+  }
+  ASSERT_NE(persistentSlot, noCell);
+  ASSERT_FALSE(zigzag::isEphemeral(persistentSlot));
+
+  const auto freshEphemeral = a1.makeCell("cycle2-fresh-ephemeral");
+  zigzag::expectWritten(a1.setValueBits(
+      persistentSlot, xanadu::ValueKind::Int64,
+      static_cast<std::uint64_t>(static_cast<std::int64_t>(freshEphemeral))));
+  const auto detachedTarget2 = a1.makeCell("cycle2-detached-target");
+  const auto detachedSlot2 =
+      markCell(a1, binds1->dims.meshRelocation,
+               static_cast<std::int64_t>(detachedTarget2));
+
+  auto c2 = makeP16Ceremony(
+      a1, co1, *binds1, [&](void) -> std::expected<void, std::string> {
+        EXPECT_EQ(a1.valueKindOf(persistentSlot), xanadu::ValueKind::OpHandle);
+        EXPECT_EQ(a1.valueKindOf(detachedSlot2), xanadu::ValueKind::Int64);
+        return {};
+      });
+  ASSERT_TRUE(c2->onFlagged());
+  EXPECT_EQ(a1.valueKindOf(persistentSlot), xanadu::ValueKind::OpHandle)
+      << "shadowed persistent P39 slot must re-kind during cycle 2 window";
+  EXPECT_EQ(a1.handleTarget(persistentSlot).value_or(noCell), freshEphemeral);
+  EXPECT_EQ(a1.valueKindOf(detachedSlot2), xanadu::ValueKind::Int64)
+      << "detached ephemeral marked slot must stay Int64 in cycle 2 window";
+  ASSERT_TRUE(c2->onFlaggedTurnEnd().has_value());
+  EXPECT_EQ(a1.valueKindOf(persistentSlot), xanadu::ValueKind::Int64);
+  EXPECT_EQ(a1.asInt64(persistentSlot).value_or(-1),
+            static_cast<std::int64_t>(freshEphemeral));
+  EXPECT_EQ(a1.valueKindOf(detachedSlot2), xanadu::ValueKind::Int64);
 }
 
 } // namespace

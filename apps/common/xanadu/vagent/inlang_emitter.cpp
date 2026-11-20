@@ -230,23 +230,15 @@ struct SavedHomeImageRecords {
   }
 };
 
-struct ScopedEmitterRelocCleanup {
+struct ScopedEmitterCursorCleanup {
   zigzag::ArenaManifold &arena;
   VortexCore &core;
   VortexVM &vm;
-  const MetaRuntime &meta;
-  DimRef reloc;
-  std::unordered_set<CellRef> preExisting;
   std::unordered_set<CellRef> preExistingCursors;
-  CellRef moduleCell{noCell};
-  CellRef agentCell{noCell};
-  CellRef emittedHead{noCell};
 
-  ScopedEmitterRelocCleanup(zigzag::ArenaManifold &a, VortexCore &c,
-                            VortexVM &v, const MetaRuntime &m, DimRef r)
-      : arena(a), core(c), vm(v), meta(m), reloc(r) {
-    const auto slots = xanadu::markedRelocationSlots(arena);
-    preExisting.insert(slots.begin(), slots.end());
+  ScopedEmitterCursorCleanup(zigzag::ArenaManifold &a, VortexCore &c,
+                             VortexVM &v)
+      : arena(a), core(c), vm(v) {
     if (core.home() != noCell && core.dims().cursors != noCell) {
       for (const CellRef cur :
            zigzag::rankAfter(arena, core.home(), core.dims().cursors)) {
@@ -255,75 +247,7 @@ struct ScopedEmitterRelocCleanup {
     }
   }
 
-  ~ScopedEmitterRelocCleanup() {
-    if (reloc == noCell) return;
-    std::unordered_set<CellRef> keep;
-    if (emittedHead != noCell && arena.contains(emittedHead)) {
-      const auto &dims       = core.dims();
-      const DimRef refsDim   = meta.binds().dims.refs;
-      const DimRef refDim    = meta.binds().dims.ref;
-      const DimRef recipeDim = meta.binds().dims.recipe;
-      std::vector<CellRef> queue;
-      const auto enqueue = [&](CellRef c) {
-        if (c == noCell || !arena.contains(c) || arena.isProvenanceCell(c)) {
-          return;
-        }
-        if (c == core.home() || c == moduleCell || c == agentCell ||
-            c == meta.binds().agentCell) {
-          return;
-        }
-        if (keep.insert(c).second) {
-          queue.push_back(c);
-        }
-      };
-      enqueue(emittedHead);
-      for (std::size_t qi = 0; qi < queue.size(); ++qi) {
-        const CellRef cur = queue[qi];
-        if (!zigzag::isEphemeral(cur) && !arena.holdsOwn(cur)) continue;
-        if (const auto target = xanadu::relocationTarget(arena, cur)) {
-          enqueue(*target);
-        }
-        if (refsDim != noCell && refDim != noCell) {
-          if (const auto rfFirst = arena.linked(cur, refsDim, Posward)) {
-            for (const auto rec : zigzag::rank(arena, *rfFirst, dims.step)) {
-              enqueue(rec);
-              if (const auto marked = arena.linked(rec, refDim, Posward)) {
-                enqueue(*marked);
-              }
-            }
-          }
-        }
-        if (recipeDim != noCell) {
-          if (const auto rFirst = arena.linked(cur, recipeDim, Posward)) {
-            for (const auto m : zigzag::rank(arena, *rFirst, dims.step)) {
-              enqueue(m);
-              if (const auto pos = arena.asInt64(m);
-                  pos && *pos != 1 && *pos != -1) {
-                if (const auto target = toCellRef(*pos)) {
-                  enqueue(*target);
-                }
-              }
-            }
-          }
-        }
-        for (const auto &edge : arena.dimensionsOf(cur)) {
-          const auto dimName = arena.textOf(edge.dim);
-          if (dimName == "d.lineage" || dimName == "d.dims" ||
-              dimName == "d.stdlib" || dimName == "d.dirs" ||
-              dimName == "d.agents" || dimName == "d.cursors" ||
-              dimName == "d.pinning-cursors") {
-            continue;
-          }
-          enqueue(edge.pos);
-          enqueue(edge.neg);
-        }
-      }
-    }
-    for (const CellRef slot : xanadu::markedRelocationSlots(arena)) {
-      if (!zigzag::isEphemeral(slot)) continue;
-      if (preExisting.contains(slot) || keep.contains(slot)) continue;
-      zigzag::expectWritten(arena.unlink(slot, reloc, Posward));
-    }
+  ~ScopedEmitterCursorCleanup() {
     if (core.home() != noCell && core.dims().cursors != noCell) {
       std::vector<CellRef> dispose;
       for (const CellRef cur :
@@ -336,11 +260,11 @@ struct ScopedEmitterRelocCleanup {
     }
   }
 
-  ScopedEmitterRelocCleanup(const ScopedEmitterRelocCleanup &) = delete;
-  ScopedEmitterRelocCleanup &
-  operator=(const ScopedEmitterRelocCleanup &)                       = delete;
-  ScopedEmitterRelocCleanup(ScopedEmitterRelocCleanup &&)            = delete;
-  ScopedEmitterRelocCleanup &operator=(ScopedEmitterRelocCleanup &&) = delete;
+  ScopedEmitterCursorCleanup(const ScopedEmitterCursorCleanup &) = delete;
+  ScopedEmitterCursorCleanup &
+  operator=(const ScopedEmitterCursorCleanup &)                        = delete;
+  ScopedEmitterCursorCleanup(ScopedEmitterCursorCleanup &&)            = delete;
+  ScopedEmitterCursorCleanup &operator=(ScopedEmitterCursorCleanup &&) = delete;
 };
 
 std::expected<EmitterImage, std::string>
@@ -439,18 +363,17 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     hostOpGuard.activate(core, vm);
   }
 
-  // Snapshot pre-existing relocation marks before lowering or running
-  // expr_emitter.vagent so only newly created compiler-internal marks (outside
-  // the emitted fragment's subgraph) are stripped on exit.
-  ScopedEmitterRelocCleanup relocCleanup(arena, core, vm, meta, reloc);
+  // Dispose transient cursors created while lowering or running
+  // expr_emitter.vagent. Relocation marks on parked compiler modules are left
+  // untouched because lineage.cpp and p16.cpp scope relocation harvesting
+  // strictly to each agent's reachable subgraph.
+  ScopedEmitterCursorCleanup cursorCleanup(arena, core, vm);
 
   const auto image = ensureExprEmitter(arena, core, vm);
   if (!image) {
     result.error = image.error();
     return result;
   }
-  relocCleanup.moduleCell = image->moduleCell;
-  relocCleanup.agentCell  = image->agentCell;
 
   if (hadStdlib && hostOpGuard.vm == nullptr && arena.liveMarks() == 0) {
     bool hostOpActive = false;
@@ -1101,9 +1024,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     return result;
   }
 
-  relocCleanup.emittedHead = head;
-  result.ok                = true;
-  result.head              = head;
+  result.ok   = true;
+  result.head = head;
   return result;
 }
 

@@ -37,17 +37,23 @@
 // The marked inventory is the union of two enumerations: genesis (e)'s
 // `+d.refs` ref-record chains — a record carrying `+d.name` is a
 // name-record: no marker, never re-kinded, the name/dim arms own its
-// rebind — over every `+d.code`-registered head plus the session's
-// installed copies, and the dimension-agnostic `markedRelocationSlots`
-// scan, which reaches P39 payload marks (a map's key/value cells, a
-// staged entry) that carry the manifest with no record chain to find
-// them by. The marker edge itself (`d.mesh.relocation → "cell"`, minted
-// per ref cell at emission/reify/mapSet) is what promote's
+// rebind — over every `+d.code`/`+d.kind-registered` head plus the
+// session's installed copies, and a subgraph-scoped fixed-point walk
+// seeded from `{agentCell_} ∪ installedCopies_ ∪ stateSideShadows`
+// (mirroring `lineage.cpp`'s `harvestAgentRelocation`), which reaches
+// agent-owned P39 payload marks (a map's key/value cells, a staged
+// entry, a shadowed state-side base slot) that carry the manifest with
+// no record chain to find them by while leaving detached subgraphs
+// (VortexStdLib, compiler/checker scratch, sibling agents) untouched.
+// The marker edge itself (`d.mesh.relocation → "cell"`, minted per ref
+// cell at emission/reify/mapSet) is what promote's
 // `isCellRelocationHandle` gate reads.
 #include "common/xanadu/vagent/p16.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <cstdint>
+#include <optional>
 #include <set>
 #include <unordered_set>
 #include <utility>
@@ -66,12 +72,14 @@ using zigzag::Posward;
 class EngineP16Ceremony final : public P16Ceremony {
 public:
   EngineP16Ceremony(zigzag::ArenaManifold &arena, CellRef agentCell,
-                    DimRef code, DimRef kindRegistered, DimRef refs, DimRef ref,
-                    DimRef name, DimRef step,
-                    std::vector<CellRef> installedCopies, P16Publish publish)
-      : arena_(arena), agentCell_(agentCell), code_(code),
-        kindRegistered_(kindRegistered), refs_(refs), ref_(ref), name_(name),
-        step_(step), installedCopies_(std::move(installedCopies)),
+                    CellRef homeCell, std::uint32_t imageExtent, DimRef code,
+                    DimRef kindRegistered, DimRef refs, DimRef ref, DimRef name,
+                    DimRef step, std::vector<CellRef> installedCopies,
+                    P16Publish publish)
+      : arena_(arena), agentCell_(agentCell), homeCell_(homeCell),
+        imageExtent_(imageExtent), code_(code), kindRegistered_(kindRegistered),
+        refs_(refs), ref_(ref), name_(name), step_(step),
+        installedCopies_(std::move(installedCopies)),
         publish_(std::move(publish)) {}
 
   bool onFlagged() override {
@@ -203,19 +211,122 @@ private:
     return out;
   }
 
-  /// Every cell the re-kind may touch: the record inventory unioned
-  /// with the dimension-agnostic marked-slot scan. P39 payload slots —
-  /// a map's key/value cells, a staged entry — carry the same manifest
-  /// with no record chain to enumerate them by, yet promote must
-  /// translate them identically. Name-records carry no marker, so the
-  /// scan cannot re-admit them.
+  /// Every cell the re-kind may touch: the `+d.refs` record inventory
+  /// unioned with a subgraph-scoped fixed-point walk seeded from
+  /// `{agentCell_} ∪ installedCopies_ ∪ stateSideShadows` (mirroring
+  /// `lineage.cpp`'s `harvestAgentRelocation`). P39 payload slots — a
+  /// map's key/value cells, a staged entry, a shadowed state-side base
+  /// slot — carry the same manifest with no record chain to enumerate
+  /// them by, yet promote must translate them identically. Name-records
+  /// carry no marker, so the walk cannot re-admit them. Detached
+  /// subgraphs outside the agent's closure (VortexStdLib, compiler
+  /// scratch, sibling agents) never enter the walk and remain untouched.
   std::vector<CellRef> markedCells(std::size_t *malformed = nullptr) const {
-    auto cells       = refRecordCells(malformed);
-    auto seen        = std::unordered_set<CellRef>(cells.begin(), cells.end());
-    const auto slots = xanadu::markedRelocationSlots(arena_);
-    cells.reserve(cells.size() + slots.size());
-    for (const auto cell : slots)
-      if (seen.insert(cell).second) cells.push_back(cell);
+    auto cells = refRecordCells(malformed);
+    auto seen  = std::unordered_set<CellRef>(cells.begin(), cells.end());
+
+    std::unordered_set<CellRef> seeds;
+    std::unordered_set<CellRef> queued;
+    std::vector<CellRef> frontier;
+
+    const auto enqueue = [&](const CellRef cell) {
+      if (cell == zigzag::noCell || !arena_.contains(cell) ||
+          arena_.isProvenanceCell(cell)) {
+        return;
+      }
+      if (queued.insert(cell).second) {
+        frontier.push_back(cell);
+      }
+    };
+    const auto seed = [&](const CellRef cell) {
+      if (cell == zigzag::noCell || !arena_.contains(cell) ||
+          arena_.isProvenanceCell(cell)) {
+        return;
+      }
+      seeds.insert(cell);
+      enqueue(cell);
+    };
+
+    seed(agentCell_);
+    for (const auto copy : installedCopies_) {
+      seed(copy);
+    }
+
+    // Mirror lineage.cpp's state-side shadow seeding so a shadowed
+    // persistent P39 slot behind unshadowed base records at depth >= 2
+    // joins the P16 window alongside promote()'s own extraRoots, while
+    // VM-global home/dim anchors stay excluded.
+    std::unordered_set<CellRef> baseDims;
+    std::optional<CellRef> baseHome;
+    if (arena_.base() != nullptr) {
+      baseHome = arena_.base()->home();
+      for (const auto dim : arena_.base()->dimensions()) {
+        baseDims.insert(dim);
+      }
+    }
+    const auto isGlobalAnchor = [&](const CellRef cell) {
+      return (homeCell_ != zigzag::noCell && cell == homeCell_) ||
+             (baseHome && cell == *baseHome) || baseDims.contains(cell);
+    };
+    for (const CellRef ref : arena_.shadowOrder()) {
+      if (!zigzag::isEphemeral(ref) && ref > imageExtent_ &&
+          !isGlobalAnchor(ref) && arena_.contains(ref) &&
+          !arena_.isProvenanceCell(ref) && arena_.holdsOwn(ref)) {
+        enqueue(ref);
+      }
+    }
+
+    // Seed enumerated ref-record slots so any marked slots nested behind
+    // their ephemeral referents also reach fixed point.
+    for (const auto cell : cells) {
+      enqueue(cell);
+    }
+
+    for (std::size_t i = 0; i < frontier.size(); ++i) {
+      const auto current = frontier[i];
+      if (!seeds.contains(current) &&
+          (isGlobalAnchor(current) ||
+           (!zigzag::isEphemeral(current) && !arena_.holdsOwn(current)))) {
+        continue;
+      }
+      if (arena_.isProxy(current)) {
+        continue;
+      }
+
+      bool hasRelocMark = false;
+      for (const auto &edge : arena_.dimensionsOf(current)) {
+        const auto dimName = arena_.textOf(edge.dim);
+        if (edge.pos != zigzag::noCell &&
+            dimName == xanadu::cellRelocationDimension &&
+            arena_.textOf(edge.pos) == xanadu::cellRelocationMarker) {
+          hasRelocMark = true;
+        }
+        if (dimName == "d.lineage" || dimName == "d.dims") {
+          continue;
+        }
+        enqueue(edge.pos);
+        enqueue(edge.neg);
+      }
+
+      if (hasRelocMark) {
+        if (arena_.holdsOwn(current) && seen.insert(current).second) {
+          cells.push_back(current);
+        }
+        const auto kind = arena_.valueKindOf(current);
+        if (kind == xanadu::ValueKind::OpHandle) {
+          if (const auto target = arena_.handleTarget(current)) {
+            enqueue(*target);
+          }
+        } else if (kind == xanadu::ValueKind::Int64 &&
+                   arena_.holdsOwn(current)) {
+          if (const auto target = xanadu::relocationTarget(arena_, current);
+              target && zigzag::isEphemeral(*target) &&
+              !arena_.isProvenanceCell(*target)) {
+            enqueue(*target);
+          }
+        }
+      }
+    }
     return cells;
   }
 
@@ -247,6 +358,8 @@ private:
 
   zigzag::ArenaManifold &arena_;
   CellRef agentCell_;
+  CellRef homeCell_;
+  std::uint32_t imageExtent_;
   DimRef code_, kindRegistered_, refs_, ref_, name_, step_;
   std::vector<CellRef> installedCopies_;
   P16Publish publish_;
@@ -260,10 +373,13 @@ std::unique_ptr<P16Ceremony>
 makeP16Ceremony(zigzag::ArenaManifold &arena, VortexCore &core,
                 const MetaBindSet &binds, P16Publish publish,
                 std::vector<CellRef> installedCopies) {
+  const std::uint32_t imageExtent =
+      binds.lineage ? binds.lineage->imageExtent : 0U;
   return std::make_unique<EngineP16Ceremony>(
-      arena, binds.agentCell, binds.dims.code, binds.dims.kindRegistered,
-      binds.dims.refs, binds.dims.ref, core.dims().name, core.dims().step,
-      std::move(installedCopies), std::move(publish));
+      arena, binds.agentCell, core.home(), imageExtent, binds.dims.code,
+      binds.dims.kindRegistered, binds.dims.refs, binds.dims.ref,
+      core.dims().name, core.dims().step, std::move(installedCopies),
+      std::move(publish));
 }
 
 } // namespace xanadu::vagent

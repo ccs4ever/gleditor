@@ -579,22 +579,32 @@ TEST(VagentMarksTest, P16WindowRekindsAndRestoresRecordlessMarkedSlots) {
   auto binds         = mintMetaBindSet(arena, core, program, agent);
   ASSERT_TRUE(binds.has_value()) << (binds ? "" : binds.error());
 
-  // A marked Int64 slot with no +d.refs record anywhere — the P39 payload
-  // shape the widened inventory exists to reach.
+  // A marked Int64 slot with no +d.refs record anywhere, attached to the
+  // agent's own state subgraph — the P39 payload shape the subgraph-scoped
+  // marker scan exists to reach.
   const auto referent = arena.makeCell("referent");
   const auto slot = arena.makeScalarCell(static_cast<std::int64_t>(referent));
   zigzag::expectWritten(arena.link(slot, binds->dims.meshRelocation, Posward,
                                    arena.makeCell("cell")));
+  const auto slotVar = arena.makeCell("p39-slot");
+  zigzag::expectWritten(arena.link(slotVar, core.dims().values, Posward, slot));
+  zigzag::expectWritten(arena.link(agent, core.dims().vars, Posward, slotVar));
 
-  // A native OpHandle binding carrying the same marker — the shape
-  // bindInput/bindOutput mint by the thousand. The widened scan sees it;
-  // it was never Int64 and must keep its kind through the whole window.
+  // A native OpHandle binding carrying the same marker inside the agent's
+  // subgraph — the shape bindInput/bindOutput mint by the thousand. The
+  // scoped scan sees it; it was never Int64 and must keep its kind through
+  // the whole window.
   const auto operand = arena.makeCell("operand");
   const auto binding = arena.makeCell();
   zigzag::expectWritten(arena.setValueBits(
       binding, ValueKind::OpHandle, static_cast<std::uint64_t>(operand)));
   zigzag::expectWritten(arena.link(binding, binds->dims.meshRelocation, Posward,
                                    arena.makeCell("cell")));
+  const auto bindingVar = arena.makeCell("p39-binding");
+  zigzag::expectWritten(
+      arena.link(bindingVar, core.dims().values, Posward, binding));
+  zigzag::expectWritten(
+      arena.link(slotVar, core.dims().vars, Posward, bindingVar));
 
   const auto slots = markedRelocationSlots(arena);
   EXPECT_NE(std::find(slots.begin(), slots.end(), slot), slots.end());

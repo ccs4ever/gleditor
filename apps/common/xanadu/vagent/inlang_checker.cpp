@@ -13,7 +13,6 @@
 #include <variant>
 #include <vector>
 
-#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
@@ -176,22 +175,17 @@ struct SavedHomeImageRecords {
   }
 };
 
-struct ScopedCheckerRelocCleanup {
+struct ScopedCheckerCleanup {
   zigzag::ArenaManifold &arena;
   zigzag::vortex::VortexCore &core;
   zigzag::vortex::VortexVM &vm;
-  std::unordered_set<CellRef> preExisting;
   std::unordered_set<CellRef> preExistingCursors;
   CellRef checkerMod{noCell};
-  std::vector<CellRef> keepRoots;
   bool manageParking{false};
 
-  ScopedCheckerRelocCleanup(zigzag::ArenaManifold &a,
-                            zigzag::vortex::VortexCore &c,
-                            zigzag::vortex::VortexVM &v)
+  ScopedCheckerCleanup(zigzag::ArenaManifold &a, zigzag::vortex::VortexCore &c,
+                       zigzag::vortex::VortexVM &v)
       : arena(a), core(c), vm(v) {
-    const auto slots = xanadu::markedRelocationSlots(arena);
-    preExisting.insert(slots.begin(), slots.end());
     if (core.home() != noCell && core.dims().cursors != noCell) {
       for (const CellRef cur :
            zigzag::rankAfter(arena, core.home(), core.dims().cursors)) {
@@ -221,7 +215,7 @@ struct ScopedCheckerRelocCleanup {
     }
   }
 
-  ~ScopedCheckerRelocCleanup() {
+  ~ScopedCheckerCleanup() {
     if (manageParking && checkerMod != noCell && arena.contains(checkerMod)) {
       const auto &dims      = core.dims();
       const auto lineageDim = core.findOrMintDimension("d.lineage");
@@ -233,42 +227,6 @@ struct ScopedCheckerRelocCleanup {
           zigzag::expectWritten(arena.link(sym, lineageDim, Posward, *val));
         }
       }
-    }
-    const auto relocDim = xanadu::findDimensionByName(
-        arena, xanadu::cellRelocationDimension, &core);
-    if (!relocDim) return;
-    std::unordered_set<CellRef> keep;
-    std::vector<CellRef> queue;
-    for (const CellRef root : keepRoots) {
-      if (root != noCell && arena.contains(root) && keep.insert(root).second) {
-        queue.push_back(root);
-      }
-    }
-    for (std::size_t qi = 0; qi < queue.size(); ++qi) {
-      const CellRef cur = queue[qi];
-      if (!zigzag::isEphemeral(cur) && !arena.holdsOwn(cur)) continue;
-      if (const auto target = xanadu::relocationTarget(arena, cur);
-          target && arena.contains(*target) && keep.insert(*target).second) {
-        queue.push_back(*target);
-      }
-      for (const auto &edge : arena.dimensionsOf(cur)) {
-        const auto dn = arena.textOf(edge.dim);
-        if (dn == "d.lineage" || dn == "d.dims" || dn == "d.stdlib" ||
-            dn == "d.dirs" || dn == "d.vars") {
-          continue;
-        }
-        for (const auto nxt : {edge.pos, edge.neg}) {
-          if (nxt != noCell && arena.contains(nxt) &&
-              !arena.isProvenanceCell(nxt) && keep.insert(nxt).second) {
-            queue.push_back(nxt);
-          }
-        }
-      }
-    }
-    for (const CellRef slot : xanadu::markedRelocationSlots(arena)) {
-      if (!zigzag::isEphemeral(slot)) continue;
-      if (preExisting.contains(slot) || keep.contains(slot)) continue;
-      zigzag::expectWritten(arena.unlink(slot, *relocDim, Posward));
     }
     if (core.home() != noCell && core.dims().cursors != noCell) {
       std::vector<CellRef> dispose;
@@ -282,11 +240,10 @@ struct ScopedCheckerRelocCleanup {
     }
   }
 
-  ScopedCheckerRelocCleanup(const ScopedCheckerRelocCleanup &) = delete;
-  ScopedCheckerRelocCleanup &
-  operator=(const ScopedCheckerRelocCleanup &)                       = delete;
-  ScopedCheckerRelocCleanup(ScopedCheckerRelocCleanup &&)            = delete;
-  ScopedCheckerRelocCleanup &operator=(ScopedCheckerRelocCleanup &&) = delete;
+  ScopedCheckerCleanup(const ScopedCheckerCleanup &)            = delete;
+  ScopedCheckerCleanup &operator=(const ScopedCheckerCleanup &) = delete;
+  ScopedCheckerCleanup(ScopedCheckerCleanup &&)                 = delete;
+  ScopedCheckerCleanup &operator=(ScopedCheckerCleanup &&)      = delete;
 };
 
 struct CheckerEnsureResult {
@@ -377,7 +334,7 @@ ensureCheckerR1Head(zigzag::ArenaManifold &arena,
   if (const auto head = findCheckerSym(arena, core, "check_r1")) {
     // Park AstChecker's directory off core.home() + d.dirs onto d.lineage
     // (which promote() skips); symbol def bodies are parked on d.lineage by
-    // ScopedCheckerRelocCleanup after check_r1 finishes executing.
+    // ScopedCheckerCleanup after check_r1 finishes executing.
     const auto lineageDim = core.findOrMintDimension("d.lineage");
     const auto dirsDim    = core.findOrMintDimension("d.dirs");
     if (image->directory != noCell && arena.contains(image->directory)) {
@@ -422,9 +379,11 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
     hostOpGuard.activate(core, vm);
   }
 
-  // Snapshot pre-existing relocation marks before lowering or running
-  // checker.vagent so only newly created compiler-internal marks are stripped.
-  ScopedCheckerRelocCleanup relocCleanup(arena, core, vm);
+  // Park checker.vagent symbol bodies on d.lineage and dispose transient
+  // cursors on exit. Relocation marks inside detached compiler modules are
+  // left untouched because lineage.cpp and p16.cpp scope relocation harvesting
+  // strictly to each agent's reachable subgraph.
+  ScopedCheckerCleanup checkerCleanup(arena, core, vm);
 
   const auto ensured = ensureCheckerR1Head(arena, core, vm);
   if (!ensured) {
@@ -433,16 +392,10 @@ InlangCheckResult runInlangChecker(zigzag::ArenaManifold &arena,
   }
   const CellRef head = ensured->head;
   if (ensured->freshlyLowered) {
-    relocCleanup.checkerMod    = ensured->mod;
-    relocCleanup.manageParking = true;
+    checkerCleanup.checkerMod    = ensured->mod;
+    checkerCleanup.manageParking = true;
   } else {
-    relocCleanup.unparkModuleSymbols(ensured->mod);
-  }
-  if (const auto probeHead = findCheckerSym(arena, core, "r1_probe_host")) {
-    relocCleanup.keepRoots.push_back(*probeHead);
-  }
-  if (const auto idHead = findCheckerSym(arena, core, "r1_id_cell")) {
-    relocCleanup.keepRoots.push_back(*idHead);
+    checkerCleanup.unparkModuleSymbols(ensured->mod);
   }
 
   if (hadStdlib && hostOpGuard.vm == nullptr && arena.liveMarks() == 0) {
