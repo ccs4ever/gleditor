@@ -404,15 +404,36 @@ TEST(VAgentInlangCheckerTest, ControlFlowWhileMatchAndAggregates) {
 TEST(VAgentInlangCheckerTest, ConditionPositionValidation) {
   CheckerHarness h;
 
-  // Bare Bool literal / bare Bool ident / non-Bool in condition are rejected
-  h.expectRefused("if true then 1 else 2");
-  h.expectRefused("if flag then 1 else 2", {{"flag", "Bool"}});
-  h.expectRefused("if 1 then 1 else 2");
-  h.expectRefused("while true do { () }");
-  h.expectRefused("match x with {\n  ?n where flag => n\n  _ => 0\n}",
-                  {{"x", "Int"}, {"flag", "Bool"}});
+  // Expression-level conditions (`if` / `while`) accept bare Bool literals,
+  // bare Bool identifiers, comparisons, negated Bool, & chains, and
+  // goal-directed tests (matching checker.cpp's `allowBareBool = true`).
+  const auto ifTrue = h.checkExpr("if true then 1 else 2");
+  EXPECT_TRUE(ifTrue.ok) << ifTrue.error;
+  EXPECT_EQ(ifTrue.resultType, "Int");
 
-  // Valid comparisons, negated Bool, and & chains pass
+  const auto ifFalse = h.checkExpr("if false then 1 else 2");
+  EXPECT_TRUE(ifFalse.ok) << ifFalse.error;
+  EXPECT_EQ(ifFalse.resultType, "Int");
+
+  const auto ifFlag = h.checkExpr("if flag then 1 else 2", {{"flag", "Bool"}});
+  EXPECT_TRUE(ifFlag.ok) << ifFlag.error;
+  EXPECT_EQ(ifFlag.resultType, "Int");
+
+  const auto whileTrue = h.checkExpr("while true do { () }");
+  EXPECT_TRUE(whileTrue.ok) << whileTrue.error;
+  EXPECT_EQ(whileTrue.resultType, "()");
+
+  const auto whileFlag =
+      h.checkExpr("while running do { () }", {{"running", "Bool"}});
+  EXPECT_TRUE(whileFlag.ok) << whileFlag.error;
+  EXPECT_EQ(whileFlag.resultType, "()");
+
+  EXPECT_TRUE(h.checkExpr("if flag & other then 1 else 2",
+                          {{"flag", "Bool"}, {"other", "Bool"}})
+                  .ok);
+  EXPECT_TRUE(h.checkExpr("if flag | other then 1 else 2",
+                          {{"flag", "Bool"}, {"other", "Bool"}})
+                  .ok);
   EXPECT_TRUE(h.checkExpr("if a > 0 then 1 else 2", {{"a", "Int"}}).ok);
   EXPECT_TRUE(
       h.checkExpr("if flag == true then 1 else 2", {{"flag", "Bool"}}).ok);
@@ -421,6 +442,97 @@ TEST(VAgentInlangCheckerTest, ConditionPositionValidation) {
                           {{"a", "Int"}, {"b", "Int"}})
                   .ok);
   EXPECT_TRUE(h.checkExpr("while i < 10 do { () }", {{"i", "Int"}}).ok);
+
+  // Goal-directed conditions (`?` scan and soft unwrap `x?`) pass in if/while.
+  const auto ifScan =
+      h.checkExpr("if s ? any(\"0123456789\") then 1 else 2", {{"s", "Str"}});
+  EXPECT_TRUE(ifScan.ok) << ifScan.error;
+  EXPECT_EQ(ifScan.resultType, "Int");
+
+  const auto ifSoft = h.checkExpr("if x? then 1 else 2", {{"x", "Opt<Int>"}});
+  EXPECT_TRUE(ifSoft.ok) << ifSoft.error;
+  EXPECT_EQ(ifSoft.resultType, "Int");
+
+  // Direct bare Bool parameter chain and exact `lexer:number_kind` body.
+  const auto numKindShort = h.checkExpr(
+      "if is_hex then \"Integer\" else if is_dur then \"Duration\" else "
+      "\"Float\"",
+      {{"is_hex", "Bool"}, {"is_dur", "Bool"}});
+  EXPECT_TRUE(numKindShort.ok) << numKindShort.error;
+  EXPECT_EQ(numKindShort.resultType, "Str");
+
+  const auto numKindFull = h.checkExpr(R"({
+    let n := str_len(tok)
+    let p2 := if n >= 2 then str_slice(tok, 0, 2) else ""
+    let is_hex := if p2 == "0x" then true else if p2 == "0X" then true else false
+    if is_hex then {
+      "Integer"
+    } else {
+      let tail1 := if n >= 1 then str_slice(tok, n - 1, n) else ""
+      let tail3 := if n >= 3 then str_slice(tok, n - 3, n) else ""
+      let is_dur := if tail1 == "s" then true else if tail3 == "min" then true else false
+      if is_dur then {
+        "Duration"
+      } else {
+        let pre := tok ? (tab(upto(".eE")) | tok)
+        if str_len(pre) < n then "Float" else "Integer"
+      }
+    }
+  })",
+                                       {{"tok", "Str"}});
+  EXPECT_TRUE(numKindFull.ok) << numKindFull.error;
+  EXPECT_EQ(numKindFull.resultType, "Str");
+  EXPECT_TRUE(numKindFull.pure);
+  EXPECT_TRUE(numKindFull.closed);
+  EXPECT_EQ(numKindFull.arity, 1u);
+
+  // Non-Bool bare literals, identifiers, and non-goal expressions are refused
+  // in `if` and `while` conditions.
+  h.expectRefused("if 42 then 1 else 2");
+  h.expectRefused("if 1 then 1 else 2");
+  h.expectRefused("if \"abc\" then 1 else 2");
+  h.expectRefused("if n then 1 else 2", {{"n", "Int"}});
+  h.expectRefused("if 1 + 2 then 1 else 2");
+  h.expectRefused("while 42 do { () }");
+  h.expectRefused("while n do { () }", {{"n", "Int"}});
+
+  // `match ... where` guards keep the strict Bool gate (matching
+  // checker.cpp's `RejectsBareBoolMatchGuardsAndContracts`): bare Bool
+  // identifiers and literals are refused, while comparisons and predicates
+  // are accepted.
+  h.expectRefused("match x with {\n  ?n where flag => n\n  _ => 0\n}",
+                  {{"x", "Int"}, {"flag", "Bool"}});
+  h.expectRefused("match x with {\n  ?n where true => n\n  _ => 0\n}",
+                  {{"x", "Int"}});
+  h.expectRefused("match x with {\n  ?n where false => n\n  _ => 0\n}",
+                  {{"x", "Int"}});
+  h.expectRefused("match x with {\n  ?n where 1 => n\n  _ => 0\n}",
+                  {{"x", "Int"}});
+  h.expectRefused("match x with {\n  ?n where (n > 0) & flag => n\n  _ => 0\n}",
+                  {{"x", "Int"}, {"flag", "Bool"}});
+
+  const auto matchEq =
+      h.checkExpr("match x with {\n  ?n where flag == true => n\n  _ => 0\n}",
+                  {{"x", "Int"}, {"flag", "Bool"}});
+  EXPECT_TRUE(matchEq.ok) << matchEq.error;
+  EXPECT_EQ(matchEq.resultType, "Int");
+
+  const auto matchCmp = h.checkExpr(
+      "match x with {\n  ?n where n > 0 => n\n  _ => 0\n}", {{"x", "Int"}});
+  EXPECT_TRUE(matchCmp.ok) << matchCmp.error;
+  EXPECT_EQ(matchCmp.resultType, "Int");
+
+  const auto matchChain = h.checkExpr(
+      "match x with {\n  ?n where (n > 0) & (flag == true) => n\n  _ => 0\n}",
+      {{"x", "Int"}, {"flag", "Bool"}});
+  EXPECT_TRUE(matchChain.ok) << matchChain.error;
+  EXPECT_EQ(matchChain.resultType, "Int");
+
+  const auto matchPred =
+      h.checkExpr("match x with {\n  ?n where bool_not(flag) => n\n  _ => 0\n}",
+                  {{"x", "Int"}, {"flag", "Bool"}});
+  EXPECT_TRUE(matchPred.ok) << matchPred.error;
+  EXPECT_EQ(matchPred.resultType, "Int");
 }
 
 TEST(VAgentInlangCheckerTest, BuiltinsScanMetaAndZigZagPurity) {

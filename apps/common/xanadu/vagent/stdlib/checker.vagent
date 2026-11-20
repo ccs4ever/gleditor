@@ -1154,6 +1154,90 @@ agent AstChecker {
     }
   }
 
+  def r1_is_scan_builtin_name(name: Str): Bool {
+    match name with {
+      "any" => true
+      "many" => true
+      "upto" => true
+      "match" => true
+      "find" => true
+      "move" => true
+      "tab" => true
+      "bal" => true
+      _ => false
+    }
+  }
+
+  def r1_node_type(node: Cell): Str {
+    let v := zz.follow(node, "d.values")
+    if v != none then zz.text_of(v!) else ""
+  }
+
+  // Expression-level conditions (`if` / `while`) accept any `Bool` expression
+  // (including bare Bool literals and identifiers, matching checker.cpp's
+  // `allowBareBool = true`) as well as goal-directed expressions (`?` scan,
+  // soft unwrap `x?`, `fail`, scan builtins, and `&`/`|` over valid
+  // conditions). Non-Bool bare expressions like `if 42 then ...` are rejected.
+  def r1_is_valid_expr_cond(node: Cell, t: Str): Bool {
+    if t == "Bool" | t == "<bottom>" then {
+      true
+    } else {
+      let kind := zz.text_of(node)
+      if kind == "unwrap.soft" | kind == "fail" then {
+        true
+      } else if kind == "binary" then {
+        let op := r1_tag(node)
+        if op == "?" then {
+          true
+        } else if op == "&" | op == "|" then {
+          let l_opt := zz.follow(node, "d.grab")
+          if l_opt != none then {
+            let r_opt := zz.follow(l_opt!, "d.step")
+            if r_opt != none then {
+              let lok := r1_is_valid_expr_cond(l_opt!, r1_node_type(l_opt!))
+              if lok == true then {
+                r1_is_valid_expr_cond(r_opt!, r1_node_type(r_opt!))
+              } else {
+                false
+              }
+            } else {
+              false
+            }
+          } else {
+            false
+          }
+        } else {
+          false
+        }
+      } else if kind == "call" then {
+        let callee_opt := zz.follow(node, "d.grab")
+        if callee_opt != none then {
+          let ck := zz.text_of(callee_opt!)
+          if ck == "ident" then {
+            r1_is_scan_builtin_name(r1_tag(callee_opt!))
+          } else if ck == "field" then {
+            let base_opt := zz.follow(callee_opt!, "d.grab")
+            if base_opt != none then {
+              if r1_tag(base_opt!) == "std:goal" then {
+                r1_is_scan_builtin_name(r1_tag(callee_opt!))
+              } else {
+                false
+              }
+            } else {
+              false
+            }
+          } else {
+            false
+          }
+        } else {
+          false
+        }
+      } else {
+        false
+      }
+    }
+  }
+
   def r1_infer_if(node: Cell, env: Cell, st: Cell, im: Bool): Str {
     let c_opt := zz.follow(node, "d.grab")
     if c_opt == none then {
@@ -1163,8 +1247,10 @@ agent AstChecker {
       if th_opt == none then {
         r1_err(st, "if missing then branch")
       } else {
-        let tc := r1_infer(c_opt!, env, st, 1, im)
-        if tc != "Bool" then {
+        let tc := r1_infer(c_opt!, env, st, 0, im)
+        if tc == "" then {
+          ""
+        } else if r1_is_valid_expr_cond(c_opt!, tc) != true then {
           let e := if r1_has_err(st) != true then {
             r1_err(st, "if condition must have Bool type")
           } else {
@@ -1681,6 +1767,8 @@ agent AstChecker {
         } else {
           let gd := r1_arm_guard(arm)
           if gd != none then {
+            // Match guards enforce the strict Bool gate (in_cond == 1),
+            // matching checker.cpp's `allowBareBool = false`.
             let tg := r1_infer(gd!, arm_env, st, 1, im)
             if tg != "Bool" then {
               let e := if r1_has_err(st) != true then {
@@ -1739,8 +1827,10 @@ agent AstChecker {
     if c_opt == none then {
       r1_err(st, "while missing condition")
     } else {
-      let tc := r1_infer(c_opt!, env, st, 1, im)
-      if tc != "Bool" then {
+      let tc := r1_infer(c_opt!, env, st, 0, im)
+      if tc == "" then {
+        ""
+      } else if r1_is_valid_expr_cond(c_opt!, tc) != true then {
         if r1_has_err(st) != true then r1_err(st, "while condition must be Bool")
         else ""
       } else {
