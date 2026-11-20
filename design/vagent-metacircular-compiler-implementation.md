@@ -10,18 +10,19 @@ the canonical stdlib vocabulary (its Appendix A) — coordinate before diverging
 **Baseline commit:** `9d91bfdc`
 (`design: metacircular compiler critique r4-r6 — atomic register surface`).
 
-**Status note:** written against `9d91bfdc`; the tree has since advanced through `00c28af5` (plus
-the P8 `learnGate` audit and fix). Stages 0–7 have all landed: band predicates, `Scan*` opcodes, the
-`std:meta` clause-body and member-`def` spine emit/dispatch surface, `register`/`register_all`/
-carrier/drain machinery, the 91-tag `kR1AstKinds`, `bootstrap.cpp`/`r1_ast.cpp`/`host_compile.cpp`,
-Stage 5 (`expr_emitter.vagent` + `inlang_emitter.cpp` + P16 `genesis.cpp` `(b½)` `OpHandle`
-rehydration: `87b7e0a4`, `840b17ba`, `6290a43a`, `00c28af5`), Stage 6 (`checker.vagent` +
-`inlang_checker.cpp`: `7ef04b97`, `00c28af5`), Stage 7 (`lexer.vagent` + `parser.vagent` +
-`exprparse.vagent` R1 fidelity across all 13 compiler modules and 57-expression round-trip:
-`ec76a18f`, plus the terminal quine fixpoint gate in
-`tests/xuzz/vagent_metacircular_quine_test.cpp`), and P8's `learnGate` structural `validate` arm
-(`meta.cpp:2174-2196`). Sections below mark landed items inline; legacy line cites from earlier
-commits may drift — re-verify at implementation time.
+**Status note:** written against `9d91bfdc`; the tree has since advanced through `00c28af5`,
+`8dc08319` (P8 `learnGate` validation), and `c90fe13d` (Stage 7 terminal metacircular quine fixpoint
+gate + `isLiveCheckerHead` post-P16 fix in `inlang_checker.cpp`). Stages 0–7 have all landed: band
+predicates, `Scan*` opcodes, the `std:meta` clause-body and member-`def` spine emit/dispatch
+surface, `register`/`register_all`/carrier/drain machinery, the 91-tag `kR1AstKinds`,
+`bootstrap.cpp`/`r1_ast.cpp`/`host_compile.cpp`, Stage 5 (`expr_emitter.vagent` +
+`inlang_emitter.cpp` + P16 `genesis.cpp` `(b½)` `OpHandle` rehydration: `87b7e0a4`, `840b17ba`,
+`6290a43a`, `00c28af5`), Stage 6 (`checker.vagent` + `inlang_checker.cpp`: `7ef04b97`, `00c28af5`,
+`c90fe13d`), Stage 7 (`lexer.vagent` + `parser.vagent` + `exprparse.vagent` R1 fidelity across all
+13 compiler modules and 57-expression round-trip: `ec76a18f`, and the terminal metacircular quine
+fixpoint gate in `tests/xuzz/vagent_metacircular_quine_test.cpp`: `c90fe13d`), and P8's `learnGate`
+structural `validate` arm (`meta.cpp:2174-2196`, `8dc08319`). Sections below mark landed items
+inline; legacy line cites from earlier commits may drift — re-verify at implementation time.
 
 ______________________________________________________________________
 
@@ -2394,7 +2395,7 @@ untyped R1 ASTs are validated and annotated entirely in-language before Stage 5 
 from `tests/xuzz/vagent_checker_test.cpp`, confirming identical accept/refuse decisions and
 identical descriptor metadata (`pure`, `closed`, `arity`, `result`) to C++ `checker.cpp`.
 
-**Stage 6 — LANDED (`7ef04b97`, `00c28af5`):**
+**Stage 6 — LANDED (`7ef04b97`, `00c28af5`, `c90fe13d`):**
 
 - `apps/common/xanadu/vagent/stdlib/checker.vagent` (`check_r1`) and
   `apps/common/xanadu/vagent/inlang_checker.cpp` (`runInlangChecker`) implement all three R1 AST
@@ -2407,8 +2408,11 @@ identical descriptor metadata (`pure`, `closed`, `arity`, `result`) to C++ `chec
     `match`, aggregates, builtins/scan/meta/ZigZag) plus condition-position validation.
   - **Pass 3:** `pure`, `closed`, and `arity` computation plus `cap$N` capture synthesis for free
     outer variables.
-- Preserves unrelated relocation markers (`00c28af5`) and keeps `WorkerContext`'s `HostOpHandler`
-  intact across invocations.
+- Preserves unrelated relocation markers (`00c28af5`), keeps `WorkerContext`'s `HostOpHandler`
+  intact across invocations, and guards post-P16 `std:compiler:checker` reuse with
+  `isLiveCheckerHead` (`apps/common/xanadu/vagent/inlang_checker.cpp:308-339, :450-457`,
+  `c90fe13d`), unlinking and re-lowering any promoted checker module whose entry opcodes are not
+  registered in the active VM's `opcodeMap_`.
 - **Exit Gate — PASSED:** verified by `tests/xuzz/vagent_inlang_checker_test.cpp` (13 tests
   including `FullMultiNodeAnnotationWalkIsExhaustive` and
   `PreservesWorkerContextHostOpHandlerAndCoexistsWithStreamPass`).
@@ -2448,7 +2452,7 @@ Pratt/recursive-descent parser in VAgent using `P12`'s string/byte primitives an
      and identical `+d.refs` relocation chains modulo base cell offsets and serial suffixes) and
      that every head in $I_2$ and $I_3$ reports `registration(h) == "committed"`.
 
-**Stage 7 — R1 Frontend Fidelity LANDED (`ec76a18f`) & Terminal Quine Gate:**
+**Stage 7 — LANDED (`ec76a18f`, `c90fe13d`):**
 
 - **In-language R1 frontend (`apps/common/xanadu/vagent/stdlib/lexer.vagent`, `parser.vagent`,
   `exprparse.vagent`, `staged_driver.cpp` — `ec76a18f`):** closed all R1 declaration-skeleton and
@@ -2459,10 +2463,18 @@ Pratt/recursive-descent parser in VAgent using `P12`'s string/byte primitives an
     `fragment`, `decls`, `emitter`, `expr_emitter`, `exprparse`, `compiler`, `coordinator`) and
     `StagedDriverExprCellsFullGrammarParityAndUnmarshalRoundTrip` (full 57-expression grammar parity
     and `unmarshalR1ToAst` round-trip equivalence).
-- **Terminal Quine Fixpoint Gate (`tests/xuzz/vagent_metacircular_quine_test.cpp`):** drives the
-  Stage 7 + Stage 6 + Stage 5 in-language pipeline (`StagedDriver` → `runInlangChecker` →
-  `runInlangEmitter` → `registerAll`) and asserts structural graph isomorphism and
-  `registration(h) == "committed"` across self-compile generations ($I_1 \to I_2 \to I_3$).
+- **Terminal Quine Fixpoint Gate — PASSED (`tests/xuzz/vagent_metacircular_quine_test.cpp`,
+  `c90fe13d`):** drives the Stage 7 + Stage 6 + Stage 5 in-language pipeline (`StagedDriver` →
+  `runInlangChecker` → `runInlangEmitter` → `registerAll`) and verifies structural graph isomorphism
+  and `registration(h) == "committed"` across self-compile generations ($I_1 \to I_2 \to I_3$):
+  - `TwoGenerationMetacircularFixpointIsomorphic` and `BooleanLogicQuineFixpointIsomorphic` verify
+    two-generation fixpoint convergence on pure arithmetic and boolean-logic self-compile kernels.
+  - `FullStage7ToStage5MetacircularQuineFixpoint` drives 14 live compiler `def`s through the full
+    Stage 7 → Stage 6 → Stage 5 pipeline under explicit `D6` `maxCells` arena discipline, asserting
+    full wing-topology, `+d.recipe`, `+d.refs`, and descriptor graph isomorphism ($I_2 \cong I_3$).
+  - `MetacircularQuineSurvivesP16TurnBoundary` confirms that registered metacircular heads and
+    subsequent self-compilation survive a P16 `promote()` + `genesis()` turn boundary (exercising
+    `isLiveCheckerHead` post-P16 `std:compiler:checker` re-lowering).
 
 ______________________________________________________________________
 
