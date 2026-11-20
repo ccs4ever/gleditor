@@ -1676,17 +1676,13 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
     }
     EXPECT_EQ(cursorPos, streamLen);
 
-    // expr_emitter.vagent lowers lit.bool to Int64(1)/Int64(0) for Branch
-    // truthiness (expr_emitter.vagent:964-972), whereas C++ compiler.cpp emits
-    // Bool(true)/Bool(false). Compare I_2 against I_1 / expected vectors under
-    // that representation while keeping strict variant equality for I_2 == I_3.
+    // expr_emitter.vagent emits native ValueKind::Bool for lit.bool and bool
+    // match patterns, matching C++ compiler.cpp directly — assert strict
+    // variant + value equality across I_1, I_2, and expected vectors.
     const auto expectEmittedValueMatches = [&](const CellValue &actual,
                                                const CellValue &expected) {
-      if (const auto *wantBool = std::get_if<bool>(&expected)) {
-        if (const auto *gotInt = std::get_if<std::int64_t>(&actual)) {
-          EXPECT_EQ(*gotInt, *wantBool ? 1 : 0);
-          return;
-        }
+      if (std::holds_alternative<bool>(expected)) {
+        EXPECT_TRUE(std::holds_alternative<bool>(actual));
       }
       EXPECT_EQ(actual, expected);
     };
@@ -1706,6 +1702,7 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
                                           sliceSpec[i].defName, vec.args);
           EXPECT_EQ(out1.refusal, StageInvoke::Refusal::None) << out1.detail;
           ASSERT_TRUE(out1.result.has_value());
+          ASSERT_TRUE(out2.result.has_value());
           expectEmittedValueMatches(*out2.result, *out1.result);
         }
       }
@@ -1735,22 +1732,21 @@ TEST(VAgentMetacircularQuineTest, FullStage7ToStage5MetacircularQuineFixpoint) {
     EXPECT_TRUE(meta.validate(gen3.heads[i]).ok);
 
     // Identical execution results under runFragment(h_2, args) vs
-    // runFragment(h_3, args) — strict variant + value equality.
+    // runFragment(h_3, args) — strict native variant + value equality.
     for (const auto &vec : item.vectors) {
       const auto out2 = meta.runFragment(gen2.heads[i], vec.args);
       const auto out3 = meta.runFragment(gen3.heads[i], vec.args);
       EXPECT_EQ(out2.produced, out3.produced) << item.defName;
       EXPECT_EQ(out2.result, out3.result) << item.defName;
       if (vec.expectProduced && vec.expectedResult) {
+        ASSERT_TRUE(out2.result.has_value()) << item.defName;
         ASSERT_TRUE(out3.result.has_value()) << item.defName;
-        if (const auto *wantBool = std::get_if<bool>(&*vec.expectedResult)) {
-          ASSERT_TRUE(std::holds_alternative<std::int64_t>(*out3.result))
+        EXPECT_EQ(*out2.result, *out3.result) << item.defName;
+        if (std::holds_alternative<bool>(*vec.expectedResult)) {
+          EXPECT_TRUE(std::holds_alternative<bool>(*out3.result))
               << item.defName;
-          EXPECT_EQ(std::get<std::int64_t>(*out3.result), *wantBool ? 1 : 0)
-              << item.defName;
-        } else {
-          EXPECT_EQ(*out3.result, *vec.expectedResult) << item.defName;
         }
+        EXPECT_EQ(*out3.result, *vec.expectedResult) << item.defName;
       }
     }
   }
@@ -1985,6 +1981,567 @@ TEST(VAgentMetacircularQuineTest, MetacircularQuineSurvivesP16TurnBoundary) {
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// R1 Program-Tree Standalone-Leaf Discovery (Zero Host-Side Source Slicing)
+// ---------------------------------------------------------------------------
+
+struct DiscoveredR1Def {
+  std::string modulePath;
+  std::string name;
+  std::vector<std::pair<std::string, std::string>> params;
+  std::string returnType;
+  CellRef bodyRoot{noCell};
+
+  std::string qualifiedKey() const { return modulePath + ":" + name; }
+};
+
+bool isScalarLeafType(std::string_view t) {
+  return t == "Str" || t == "Int" || t == "Float" || t == "Bool";
+}
+
+bool isStandaloneLeafExprR1(const ArenaManifold &arena, const VortexCore &core,
+                            CellRef node,
+                            const std::unordered_set<std::string> &agentFields,
+                            const std::unordered_set<std::string> &agentDefs) {
+  if (node == noCell || !arena.contains(node)) return false;
+  const auto &dims      = core.dims();
+  const std::string tag = arena.textOf(node);
+
+  static const std::unordered_set<std::string_view> kDisallowedKinds = {
+      "assign",    "field",     "safenav",      "emit",        "return",
+      "while",     "for",       "for.believes", "spawn",       "tell",
+      "untell",    "believe",   "forget",       "revise",      "adopt",
+      "achieve",   "ask",       "await.term",   "await.event", "drop",
+      "install",   "uninstall", "mount",        "unmount",     "stop",
+      "terminate", "yield",     "consume",      "fail",        "static",
+      "splice",    "code",      "error",
+  };
+  if (kDisallowedKinds.contains(tag)) return false;
+
+  if (tag == "if") {
+    // Stage 6 checker.vagent:912 currently rejects a bare Bool identifier in
+    // condition position (`if flag then ...`), requiring `flag == true`.
+    // Exclude such bodies from Stage 6 checking until checker.vagent relaxes
+    // r1_infer_ident's in_cond guard (e.g. lexer:number_kind).
+    const auto cond = arena.linked(node, dims.grab, Posward);
+    if (cond && arena.textOf(*cond) == "ident") return false;
+  } else if (tag == "ident") {
+    const auto nameCell = arena.linked(node, dims.name, Posward);
+    const std::string n = nameCell ? arena.textOf(*nameCell) : std::string{};
+    if (agentFields.contains(n) || n == "self" || n == "agent_cell") {
+      return false;
+    }
+  } else if (tag == "call") {
+    const auto callee = arena.linked(node, dims.grab, Posward);
+    if (!callee || arena.textOf(*callee) != "ident") return false;
+    const auto calleeNameCell = arena.linked(*callee, dims.name, Posward);
+    const std::string calleeName =
+        calleeNameCell ? arena.textOf(*calleeNameCell) : std::string{};
+    if (calleeName.empty() || agentDefs.contains(calleeName)) return false;
+  }
+
+  for (const CellRef rec : zigzag::rankAfter(arena, node, dims.vars)) {
+    const std::string rk = arena.textOf(rec);
+    if (rk == "guard" || rk == "initializer" || rk == "deadline") {
+      if (const auto sub = arena.linked(rec, dims.values, Posward)) {
+        if (!isStandaloneLeafExprR1(arena, core, *sub, agentFields,
+                                    agentDefs)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  for (auto child = arena.linked(node, dims.grab, Posward);
+       child && arena.contains(*child);
+       child = arena.linked(*child, dims.step, Posward)) {
+    if (!isStandaloneLeafExprR1(arena, core, *child, agentFields, agentDefs)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::vector<DiscoveredR1Def> discoverStandaloneLeafDefsFromProgramR1(
+    const ArenaManifold &arena, const VortexCore &core, CellRef programRoot) {
+  std::vector<DiscoveredR1Def> out;
+  const auto &dims    = core.dims();
+  const auto modNameC = arena.linked(programRoot, dims.name, Posward);
+  const std::string modPath =
+      modNameC ? arena.textOf(*modNameC) : std::string{};
+
+  for (auto top = arena.linked(programRoot, dims.grab, Posward);
+       top && arena.contains(*top);
+       top = arena.linked(*top, dims.step, Posward)) {
+    if (arena.textOf(*top) != "decl.agent") continue;
+
+    std::unordered_set<std::string> agentFields;
+    std::unordered_set<std::string> agentDefs;
+    for (auto mem = arena.linked(*top, dims.grab, Posward);
+         mem && arena.contains(*mem);
+         mem = arena.linked(*mem, dims.step, Posward)) {
+      const std::string mk = arena.textOf(*mem);
+      const auto nCell     = arena.linked(*mem, dims.name, Posward);
+      if (!nCell) continue;
+      if (mk == "decl.field") {
+        agentFields.insert(arena.textOf(*nCell));
+      } else if (mk == "decl.fn" || mk == "decl.answer") {
+        agentDefs.insert(arena.textOf(*nCell));
+      }
+    }
+
+    for (auto mem = arena.linked(*top, dims.grab, Posward);
+         mem && arena.contains(*mem);
+         mem = arena.linked(*mem, dims.step, Posward)) {
+      if (arena.textOf(*mem) != "decl.fn") continue;
+      const auto nameCell = arena.linked(*mem, dims.name, Posward);
+      if (!nameCell) continue;
+      const std::string fnName = arena.textOf(*nameCell);
+
+      const auto retCell = arena.linked(*mem, dims.values, Posward);
+      const std::string retType =
+          retCell ? arena.textOf(*retCell) : std::string{"()"};
+      if (!isScalarLeafType(retType)) continue;
+
+      std::vector<std::pair<std::string, std::string>> params;
+      CellRef bodyRoot     = noCell;
+      bool allParamsScalar = true;
+      for (auto child = arena.linked(*mem, dims.grab, Posward);
+           child && arena.contains(*child);
+           child = arena.linked(*child, dims.step, Posward)) {
+        const std::string ck = arena.textOf(*child);
+        if (ck == "param") {
+          const auto pNameC = arena.linked(*child, dims.name, Posward);
+          const auto pTypeC = arena.linked(*child, dims.values, Posward);
+          const std::string pName =
+              pNameC ? arena.textOf(*pNameC) : std::string{};
+          const std::string pType =
+              pTypeC ? arena.textOf(*pTypeC) : std::string{};
+          if (pName.empty() || !isScalarLeafType(pType)) {
+            allParamsScalar = false;
+            break;
+          }
+          params.emplace_back(pName, pType);
+        } else if (ck != "contract") {
+          bodyRoot = *child;
+        }
+      }
+
+      if (!allParamsScalar || params.empty() || bodyRoot == noCell) continue;
+      if (!isStandaloneLeafExprR1(arena, core, bodyRoot, agentFields,
+                                  agentDefs)) {
+        continue;
+      }
+
+      out.push_back(DiscoveredR1Def{
+          .modulePath = modPath,
+          .name       = fnName,
+          .params     = std::move(params),
+          .returnType = retType,
+          .bodyRoot   = bodyRoot,
+      });
+    }
+  }
+  return out;
+}
+
+TEST(VAgentMetacircularQuineTest, FullModuleSelfHostingQuineViaProgramCells) {
+  // -------------------------------------------------------------------------
+  // Step 1: Bootstrap I_1 (C++ Stage 3 compiles Stage 7 frontend modules)
+  // -------------------------------------------------------------------------
+  StagedDriver driver;
+  for (const char *stageMod : {"lexer", "parser", "exprparse"}) {
+    const std::string src = readStdlibFile(stageMod);
+    ASSERT_FALSE(src.empty()) << stageMod;
+    auto modRes = driver.addModule(src);
+    if (!modRes) {
+      std::string detail;
+      for (const auto &d : modRes.error()) detail += formatDiagnostic(d) + '\n';
+      FAIL() << stageMod << ":\n" << detail;
+    }
+  }
+
+  auto &ctx               = driver.context();
+  auto &arena             = ctx.arena;
+  auto &core              = ctx.core;
+  auto &vm                = ctx.vm;
+  const CellRef agentCell = arena.makeCell("quine_full_module_agent");
+  auto binds = mintMetaBindSet(arena, core, core.home(), agentCell);
+  ASSERT_TRUE(binds.has_value()) << binds.error();
+  // Large real compiler match tables (e.g. 69-arm lexer:is_keyword) approach
+  // or exceed the 512-op default registration cap, so raise it explicitly for
+  // full-module self-compilation.
+  binds->limits.maxRegisterOps = 2048;
+  MetaRuntime meta(core, vm, *binds);
+
+  // Bootstrap-lower Stage 6 (checker.vagent) and Stage 5 (expr_emitter.vagent)
+  // once at marks == 0 so both compiler modules are resident in the shared
+  // arena before the D6-budgeted self-compilation turns begin.
+  {
+    const auto bootToks = driver.lexAll("1 + 2");
+    ASSERT_TRUE(bootToks.has_value()) << bootToks.error().detail;
+    const auto bootR1 = driver.exprCells(*bootToks);
+    ASSERT_TRUE(bootR1.has_value()) << bootR1.error();
+    const auto bootChk =
+        runInlangChecker(arena, core, vm, meta, *bootR1, std::nullopt, true);
+    ASSERT_TRUE(bootChk.ok) << bootChk.error;
+    const auto bootEmit = runInlangEmitter(
+        arena, core, vm, meta, "quine:progcells:boot", *bootR1, std::nullopt);
+    ASSERT_TRUE(bootEmit.ok) << bootEmit.error;
+    ASSERT_TRUE(bootEmit.head.has_value());
+    std::ignore = meta.drainPendingRegisters();
+    EXPECT_EQ(meta.registration(*bootEmit.head), "committed");
+  }
+
+  // Feed entire live compiler .vagent module files directly into Stage 7's
+  // StagedDriver::programCells(source) — zero host-side def-body extraction or
+  // brace scanning.
+  const std::vector<std::string> targetModules = {"lexer", "parser"};
+  std::vector<std::pair<std::string, std::string>> moduleSources;
+  moduleSources.reserve(targetModules.size());
+  for (const auto &modName : targetModules) {
+    const std::string src = readStdlibFile(modName);
+    ASSERT_FALSE(src.empty()) << modName;
+    moduleSources.emplace_back(modName, src);
+  }
+
+  // Real execution vectors for every standalone leaf def across lexer.vagent
+  // and parser.vagent — verified with strict native ValueKind equality
+  // (including ValueKind::Bool) across I_1, I_2, and I_3.
+  const std::unordered_map<std::string, std::vector<TestVector>> vectorsByDef =
+      {
+          {"std:compiler:lexer:is_duration_suffix",
+           {
+               {{std::string{"ms"}}, true, CellValue{true}},
+               {{std::string{"s"}}, true, CellValue{true}},
+               {{std::string{"min"}}, true, CellValue{true}},
+               {{std::string{"hr"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:lexer:is_keyword",
+           {
+               {{std::string{"agent"}}, true, CellValue{true}},
+               {{std::string{"match"}}, true, CellValue{true}},
+               {{std::string{"false"}}, true, CellValue{true}},
+               {{std::string{"foo_bar"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:parser:scan_identifier",
+           {
+               {{std::string{"operator_precedence(x)"}},
+                true,
+                CellValue{std::string{"operator_precedence"}}},
+               {{std::string{"!bad"}}, true, CellValue{std::string{""}}},
+           }},
+          {"std:compiler:parser:is_decl_keyword",
+           {
+               {{std::string{"agent"}}, true, CellValue{true}},
+               {{std::string{"var"}}, true, CellValue{true}},
+               {{std::string{"let"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:parser:is_stmt_keyword",
+           {
+               {{std::string{"emit"}}, true, CellValue{true}},
+               {{std::string{"return"}}, true, CellValue{true}},
+               {{std::string{"agent"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:parser:operator_precedence",
+           {
+               {{std::string{":="}}, true, CellValue{std::int64_t{1}}},
+               {{std::string{"?"}}, true, CellValue{std::int64_t{2}}},
+               {{std::string{"+"}}, true, CellValue{std::int64_t{10}}},
+               {{std::string{"*"}}, true, CellValue{std::int64_t{11}}},
+               {{std::string{"@@"}}, true, CellValue{std::int64_t{0}}},
+           }},
+          {"std:compiler:parser:is_unary_operator",
+           {
+               {{std::string{"-"}}, true, CellValue{true}},
+               {{std::string{"!"}}, true, CellValue{true}},
+               {{std::string{"not"}}, true, CellValue{true}},
+               {{std::string{"+"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:parser:classify_statement_kind",
+           {
+               {{std::string{"await"}},
+                true,
+                CellValue{std::string{"await.term"}}},
+               {{std::string{"let"}}, true, CellValue{std::string{"let"}}},
+               {{std::string{"other"}}, true, CellValue{std::string{""}}},
+           }},
+          {"std:compiler:parser:classify_decl_kind",
+           {
+               {{std::string{"def"}}, true, CellValue{std::string{"decl.fn"}}},
+               {{std::string{"effect"}},
+                true,
+                CellValue{std::string{"decl.fn"}}},
+               {{std::string{"var"}},
+                true,
+                CellValue{std::string{"decl.field"}}},
+               {{std::string{"nope"}}, true, CellValue{std::string{""}}},
+           }},
+          {"std:compiler:parser:names_no_decl",
+           {
+               {{std::string{"Colon"}}, true, CellValue{true}},
+               {{std::string{"Newline"}}, true, CellValue{true}},
+               {{std::string{"Identifier"}}, true, CellValue{false}},
+           }},
+          {"std:compiler:parser:line_next",
+           {
+               {{std::int64_t{10}, std::int64_t{5}, std::int64_t{100}},
+                true,
+                CellValue{std::int64_t{16}}},
+               {{std::int64_t{95}, std::int64_t{8}, std::int64_t{100}},
+                true,
+                CellValue{std::int64_t{100}}},
+           }},
+      };
+
+  struct ModuleGeneration {
+    std::unordered_set<std::string> allParsedFnKeys;
+    std::vector<DiscoveredR1Def> defs;
+    std::vector<CellRef> heads;
+    std::vector<FragmentStructure> snapshots;
+    std::size_t totalAstNodes{0};
+    std::size_t totalEmittedOps{0};
+    std::size_t cellsSpent{0};
+  };
+
+  const auto compileFullModulesGeneration =
+      [&](std::string_view genTag,
+          std::uint32_t d6TurnCellAllowance) -> ModuleGeneration {
+    ModuleGeneration gen;
+    const std::size_t startCells = arena.liveCells();
+    const auto turnMaxCells =
+        static_cast<std::uint32_t>(startCells + d6TurnCellAllowance);
+    arena.setAllocationLimitForTesting(turnMaxCells);
+
+    struct PreparedModuleDef {
+      CellRef bodyRoot{noCell};
+      std::optional<CellRef> paramChain;
+      std::string label;
+    };
+    std::vector<PreparedModuleDef> prepared;
+
+    // Phase A: Full-module Stage 7 StagedDriver::programCells -> walk R1
+    // decl.fn cells -> Stage 6 checker.vagent.
+    for (const auto &[modName, modSrc] : moduleSources) {
+      SCOPED_TRACE(std::format("{}:programCells({})", genTag, modName));
+      const auto progRoot = driver.programCells(modSrc);
+      EXPECT_TRUE(progRoot.has_value())
+          << (progRoot ? std::string{} : progRoot.error());
+      if (!progRoot) return gen;
+
+      // Record every decl.fn materialized by programCells (including long
+      // multi-helper defs such as lexer:number_kind and lexer:punct_kind).
+      const auto &dims    = core.dims();
+      const auto modNameC = arena.linked(*progRoot, dims.name, Posward);
+      const std::string modPath =
+          modNameC ? arena.textOf(*modNameC) : std::string{};
+      for (auto top = arena.linked(*progRoot, dims.grab, Posward);
+           top && arena.contains(*top);
+           top = arena.linked(*top, dims.step, Posward)) {
+        if (arena.textOf(*top) != "decl.agent") continue;
+        for (auto mem = arena.linked(*top, dims.grab, Posward);
+             mem && arena.contains(*mem);
+             mem = arena.linked(*mem, dims.step, Posward)) {
+          if (arena.textOf(*mem) != "decl.fn") continue;
+          if (const auto nC = arena.linked(*mem, dims.name, Posward)) {
+            gen.allParsedFnKeys.insert(modPath + ":" + arena.textOf(*nC));
+          }
+        }
+      }
+
+      auto discovered =
+          discoverStandaloneLeafDefsFromProgramR1(arena, core, *progRoot);
+      EXPECT_FALSE(discovered.empty()) << modName;
+
+      for (auto &def : discovered) {
+        SCOPED_TRACE(std::format("{}:{}", genTag, def.qualifiedKey()));
+        gen.totalAstNodes += countR1Nodes(arena, core, def.bodyRoot);
+
+        const CellRef pChain = buildParamChain(arena, core, def.params);
+        const std::optional<CellRef> pOpt =
+            pChain == noCell ? std::nullopt : std::optional<CellRef>{pChain};
+
+        const auto chk =
+            runInlangChecker(arena, core, vm, meta, def.bodyRoot, pOpt, true);
+        EXPECT_TRUE(chk.ok) << def.qualifiedKey() << ": " << chk.error;
+        EXPECT_TRUE(chk.pure) << def.qualifiedKey();
+        EXPECT_TRUE(chk.closed) << def.qualifiedKey();
+        EXPECT_EQ(chk.arity, def.params.size()) << def.qualifiedKey();
+        EXPECT_EQ(chk.resultType, def.returnType) << def.qualifiedKey();
+
+        prepared.push_back(PreparedModuleDef{
+            .bodyRoot   = def.bodyRoot,
+            .paramChain = pOpt,
+            .label = std::format("quine:mod:{}:{}:{}", genTag, def.modulePath,
+                                 def.name),
+        });
+        gen.defs.push_back(std::move(def));
+      }
+    }
+
+    // Phase B: Stage 5 expr_emitter.vagent under a turn mark so every head
+    // queues on +d.pending-reg for atomic turn-end registration.
+    const auto turnMark = arena.mark();
+    for (const auto &p : prepared) {
+      SCOPED_TRACE(p.label);
+      const auto emitRes = runInlangEmitter(arena, core, vm, meta, p.label,
+                                            p.bodyRoot, p.paramChain);
+      EXPECT_TRUE(emitRes.ok) << p.label << ": " << emitRes.error;
+      EXPECT_TRUE(emitRes.head.has_value()) << p.label;
+      if (!emitRes.ok || !emitRes.head) {
+        arena.discard(turnMark);
+        return gen;
+      }
+      EXPECT_EQ(meta.registration(*emitRes.head), "pending") << p.label;
+      gen.heads.push_back(*emitRes.head);
+    }
+
+    arena.discard(turnMark);
+    const auto regAll = meta.registerAll(gen.heads);
+    EXPECT_TRUE(regAll.has_value()) << (regAll ? "" : regAll.error());
+    const std::size_t drained = meta.drainPendingRegisters();
+    EXPECT_EQ(drained, gen.heads.size());
+
+    gen.snapshots.reserve(gen.heads.size());
+    for (std::size_t i = 0; i < gen.heads.size(); ++i) {
+      const CellRef head = gen.heads[i];
+      EXPECT_EQ(meta.registration(head), "committed") << prepared[i].label;
+      EXPECT_TRUE(meta.kindRegistered(head)) << prepared[i].label;
+      const auto val = meta.validate(head);
+      EXPECT_TRUE(val.ok) << prepared[i].label << ": " << val.detail;
+      EXPECT_EQ(meta.codeNamed(prepared[i].label),
+                std::optional<CellRef>{head});
+
+      auto snap = snapshotFragment(arena, core, vm, meta, head);
+      gen.totalEmittedOps += snap.opKinds.size();
+      gen.snapshots.push_back(std::move(snap));
+    }
+
+    gen.cellsSpent = arena.liveCells() - startCells;
+    EXPECT_LE(arena.liveCells(), turnMaxCells)
+        << "D6 arena budget exceeded in " << genTag;
+    return gen;
+  };
+
+  // Explicit D6 per-turn arena grant covering full-module programCells
+  // (reclaimed per-declaration via scoped marks), Stage 6 checking, and
+  // Stage 5 emission across all discovered module defs.
+  constexpr std::uint32_t kD6FullModuleTurnGrant = 3'000'000;
+
+  // -------------------------------------------------------------------------
+  // Step 2: Self-Compile 1 -> Image I_2 via StagedDriver::programCells
+  // -------------------------------------------------------------------------
+  const auto gen2 =
+      compileFullModulesGeneration("gen2", kD6FullModuleTurnGrant);
+  ASSERT_FALSE(gen2.defs.empty());
+  ASSERT_EQ(gen2.heads.size(), gen2.defs.size());
+  ASSERT_EQ(gen2.snapshots.size(), gen2.defs.size());
+  EXPECT_GT(gen2.totalAstNodes, 500u);
+  EXPECT_GT(gen2.totalEmittedOps, 1000u);
+  EXPECT_GT(gen2.cellsSpent, 0u);
+  EXPECT_LT(gen2.cellsSpent, kD6FullModuleTurnGrant);
+
+  // Confirm long multi-helper defs were parsed cleanly by programCells's 2M
+  // cycle budget + scoped arena reclamation.
+  for (const char *mustParse : {
+           "std:compiler:lexer:number_kind",
+           "std:compiler:lexer:punct_kind",
+           "std:compiler:lexer:scan_number",
+           "std:compiler:lexer:is_keyword",
+           "std:compiler:parser:names_no_decl",
+           "std:compiler:parser:parse_stream",
+       }) {
+    EXPECT_TRUE(gen2.allParsedFnKeys.contains(mustParse))
+        << "Expected Stage 7 programCells to parse " << mustParse;
+  }
+
+  // Confirm every standalone leaf def across both modules was discovered and
+  // self-compiled directly from the Stage 7 programCells R1 cell trees, with
+  // zero silent skips or duplicates.
+  const std::set<std::string> expectedDiscoveredDefs = {
+      "std:compiler:lexer:is_duration_suffix",
+      "std:compiler:lexer:is_keyword",
+      "std:compiler:parser:classify_decl_kind",
+      "std:compiler:parser:classify_statement_kind",
+      "std:compiler:parser:is_decl_keyword",
+      "std:compiler:parser:is_stmt_keyword",
+      "std:compiler:parser:is_unary_operator",
+      "std:compiler:parser:line_next",
+      "std:compiler:parser:names_no_decl",
+      "std:compiler:parser:operator_precedence",
+      "std:compiler:parser:scan_identifier",
+  };
+  std::set<std::string> discoveredKeys;
+  for (const auto &def : gen2.defs) discoveredKeys.insert(def.qualifiedKey());
+  ASSERT_EQ(gen2.defs.size(), expectedDiscoveredDefs.size());
+  EXPECT_EQ(discoveredKeys, expectedDiscoveredDefs);
+
+  // -------------------------------------------------------------------------
+  // Step 3: Self-Compile 2 -> Image I_3 via StagedDriver::programCells
+  // -------------------------------------------------------------------------
+  const auto gen3 =
+      compileFullModulesGeneration("gen3", kD6FullModuleTurnGrant);
+  ASSERT_EQ(gen3.defs.size(), gen2.defs.size());
+  ASSERT_EQ(gen3.heads.size(), gen2.heads.size());
+  ASSERT_EQ(gen3.snapshots.size(), gen2.snapshots.size());
+  EXPECT_EQ(gen3.totalAstNodes, gen2.totalAstNodes);
+  EXPECT_EQ(gen3.totalEmittedOps, gen2.totalEmittedOps);
+  EXPECT_LT(gen3.cellsSpent, kD6FullModuleTurnGrant);
+
+  // -------------------------------------------------------------------------
+  // Terminal Fixpoint Assertion: I_2 ≅ I_3 Isomorphism + I_1 == I_2 == I_3
+  // Strict Execution Parity (including native ValueKind::Bool)
+  // -------------------------------------------------------------------------
+  std::size_t totalVectorsChecked = 0;
+  std::size_t nativeBoolChecks    = 0;
+  for (std::size_t i = 0; i < gen2.defs.size(); ++i) {
+    const auto &def = gen2.defs[i];
+    const auto key  = def.qualifiedKey();
+    SCOPED_TRACE(key);
+
+    EXPECT_EQ(gen3.defs[i].qualifiedKey(), key);
+    EXPECT_EQ(meta.registration(gen2.heads[i]), "committed");
+    EXPECT_EQ(meta.registration(gen3.heads[i]), "committed");
+    EXPECT_TRUE(meta.validate(gen2.heads[i]).ok);
+    EXPECT_TRUE(meta.validate(gen3.heads[i]).ok);
+    expectFragmentsIsomorphic(gen2.snapshots[i], gen3.snapshots[i], key);
+
+    const auto vecIt = vectorsByDef.find(key);
+    ASSERT_NE(vecIt, vectorsByDef.end())
+        << "Missing execution vectors for discovered leaf def " << key;
+
+    for (const auto &vec : vecIt->second) {
+      const auto out1 = driver.invoke(def.modulePath, def.name, vec.args);
+      EXPECT_EQ(out1.refusal, StageInvoke::Refusal::None) << out1.detail;
+      ASSERT_TRUE(out1.result.has_value());
+
+      const auto out2 = meta.runFragment(gen2.heads[i], vec.args);
+      const auto out3 = meta.runFragment(gen3.heads[i], vec.args);
+      EXPECT_EQ(out2.produced, vec.expectProduced);
+      EXPECT_EQ(out3.produced, vec.expectProduced);
+      ASSERT_TRUE(out2.result.has_value());
+      ASSERT_TRUE(out3.result.has_value());
+
+      // Strict variant + value equality across I_1, I_2, I_3, and expected.
+      EXPECT_EQ(*out2.result, *out1.result);
+      EXPECT_EQ(*out3.result, *out1.result);
+      EXPECT_EQ(*out2.result, *out3.result);
+      if (vec.expectedResult) {
+        if (std::holds_alternative<bool>(*vec.expectedResult)) {
+          EXPECT_TRUE(std::holds_alternative<bool>(*out1.result));
+          EXPECT_TRUE(std::holds_alternative<bool>(*out2.result));
+          EXPECT_TRUE(std::holds_alternative<bool>(*out3.result));
+          ++nativeBoolChecks;
+        }
+        EXPECT_EQ(*out3.result, *vec.expectedResult);
+      }
+      ++totalVectorsChecked;
+    }
+  }
+  EXPECT_EQ(totalVectorsChecked, 37u);
+  EXPECT_EQ(nativeBoolChecks, 21u);
 }
 
 } // namespace
