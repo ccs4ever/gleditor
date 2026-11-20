@@ -477,6 +477,13 @@ agent AstParser {
           } else if kw == "effect" & nkind == "Keyword" then {
             parse_stream(src, pos, len,
                          acc ++ "tok\tKeyword\teffect\n", depth)
+          } else if kw == "effect" & ntext == "preempts" then {
+            // `preempts` lexes as Identifier (contextual modifier), so
+            // `effect preempts def` / `effect preempts answer` must also
+            // emit `effect` as a prefix token and let `def`/`answer` own
+            // the decl record.
+            parse_stream(src, pos, len,
+                         acc ++ "tok\tKeyword\teffect\n", depth)
           } else {
             sig_scan(src, nnext, len,
                      acc ++ "decl\t" ++ kw ++ "\t" ++ ntext ++ "\t" ++

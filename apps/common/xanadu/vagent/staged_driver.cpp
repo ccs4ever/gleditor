@@ -1,7 +1,10 @@
 #include "common/xanadu/vagent/staged_driver.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <format>
+#include <functional>
+#include <limits>
 
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -79,7 +82,8 @@ std::optional<MetaRuntime> &StagedDriver::metaFor(std::size_t index) {
 }
 
 StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
-                                 std::vector<CellValue> args) {
+                                 std::vector<CellValue> args,
+                                 std::uint64_t maxCycles) {
   const auto index = moduleIndex(module);
   if (index == modules_.size())
     return StageInvoke{.refusal = StageInvoke::Refusal::ModuleNotFound,
@@ -116,7 +120,11 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
                        .detail =
                            std::format("{}:{} is spine-bodied", module, def)};
 
-  const auto outcome = meta.runFragment(*head, args);
+  const auto clampedCycles = static_cast<std::size_t>(std::min<std::uint64_t>(
+      maxCycles,
+      static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())));
+  const auto outcome =
+      meta.runFragment(*head, args, std::nullopt, clampedCycles);
   switch (outcome.refusal) {
   case MetaRunOutcome::Refusal::None:
     break;
@@ -155,7 +163,8 @@ StageInvoke StagedDriver::invoke(std::string_view module, std::string_view def,
 
 StageInvoke StagedDriver::invokeScoped(std::string_view module,
                                        std::string_view def,
-                                       std::vector<CellValue> args) {
+                                       std::vector<CellValue> args,
+                                       std::uint64_t maxCycles) {
   // The bind set refuses to mint under outstanding marks, so make sure the
   // module's runtime exists before the scope opens.
   if (const auto index = moduleIndex(module); index != modules_.size())
@@ -164,7 +173,7 @@ StageInvoke StagedDriver::invokeScoped(std::string_view module,
   // rendered result; rolling the arena back per call returns the args,
   // frame and temporaries instead of growing toward the cell limit.
   const auto scope = ctx_->arena.mark();
-  auto result      = invoke(module, def, std::move(args));
+  auto result      = invoke(module, def, std::move(args), maxCycles);
   ctx_->arena.release(scope);
   return result;
 }
@@ -513,60 +522,257 @@ StagedDriver::astProduct(std::string_view product) {
   return root;
 }
 
-std::expected<CellRef, std::string>
-StagedDriver::exprCells(std::span<const LexToken> tokens) {
+namespace {
+
+std::string serializeTokens(std::span<const LexToken> tokens) {
+  std::string stream;
+  for (const auto &token : tokens) {
+    const bool newline = token.kind == "Newline";
+    stream += token.kind + "\t" + (newline ? std::string{} : token.text) + "\n";
+  }
+  return stream;
+}
+
+std::size_t tokensForBytes(std::span<const LexToken> tokens,
+                           std::int64_t bytes) {
+  std::int64_t acc = 0;
+  std::size_t idx  = 0;
+  while (idx < tokens.size() && acc < bytes) {
+    const auto &tok    = tokens[idx++];
+    const bool newline = tok.kind == "Newline";
+    acc += static_cast<std::int64_t>(tok.kind.size() + 1 +
+                                     (newline ? 0 : tok.text.size()) + 1);
+  }
+  return idx;
+}
+
+void skipLayout(std::span<const LexToken> tokens, std::size_t &i) {
+  while (i < tokens.size() &&
+         (tokens[i].kind == "Newline" || tokens[i].kind == "Semicolon"))
+    ++i;
+}
+
+void skipBalanced(std::span<const LexToken> tokens, std::size_t &i,
+                  std::string_view openKind, std::string_view closeKind) {
+  std::size_t depth = 0;
+  while (i < tokens.size()) {
+    if (tokens[i].kind == openKind) {
+      ++depth;
+      ++i;
+    } else if (tokens[i].kind == closeKind) {
+      if (depth > 0) --depth;
+      ++i;
+      if (depth == 0) break;
+    } else {
+      ++i;
+    }
+  }
+}
+
+void skipToLineEnd(std::span<const LexToken> tokens, std::size_t &i) {
+  int paren   = 0;
+  int bracket = 0;
+  int brace   = 0;
+  while (i < tokens.size()) {
+    const auto &k = tokens[i].kind;
+    if (paren == 0 && bracket == 0 && brace == 0 &&
+        (k == "Newline" || k == "Semicolon" || k == "CloseBrace"))
+      break;
+    if (k == "OpenParen")
+      ++paren;
+    else if (k == "CloseParen" && paren > 0)
+      --paren;
+    else if (k == "OpenBracket")
+      ++bracket;
+    else if (k == "CloseBracket" && bracket > 0)
+      --bracket;
+    else if (k == "OpenBrace")
+      ++brace;
+    else if (k == "CloseBrace" && brace > 0)
+      --brace;
+    ++i;
+  }
+}
+
+bool isMemberDeclHead(std::string_view kw) {
+  return kw == "var" || kw == "def" || kw == "effect" || kw == "answer" ||
+         kw == "on" || kw == "uses" || kw == "install" || kw == "behavior" ||
+         kw == "believe" || kw == "goal" || kw == "plan";
+}
+
+bool isAstVarsSlot(std::string_view key) {
+  return key == "initializer" || key == "guard" || key == "deadline" ||
+         key == "recovery" || key == "scope" || key == "recipients" ||
+         key == "trigger" || key == "goalPattern";
+}
+
+struct R1NodeSnapshot {
+  std::string text;
+  std::optional<std::string> name;
+  std::optional<std::string> values;
+  struct VarEntry {
+    std::string key;
+    std::optional<std::string> scalarText;
+    std::unique_ptr<R1NodeSnapshot> subtree;
+  };
+  std::vector<VarEntry> vars;
+  std::vector<R1NodeSnapshot> children;
+};
+
+R1NodeSnapshot snapshotR1(const zigzag::ArenaManifold &arena,
+                          const zigzag::vortex::VortexCore &core,
+                          CellRef root) {
+  const auto &dims = core.dims();
+  R1NodeSnapshot out;
+  out.text = arena.textOf(root);
+  if (const auto n = arena.linked(root, dims.name, DimVector::POS))
+    out.name = arena.textOf(*n);
+  if (const auto v = arena.linked(root, dims.values, DimVector::POS))
+    out.values = arena.textOf(*v);
+  for (auto rec = arena.linked(root, dims.vars, DimVector::POS); rec;
+       rec      = arena.linked(*rec, dims.vars, DimVector::POS)) {
+    R1NodeSnapshot::VarEntry entry;
+    entry.key = arena.textOf(*rec);
+    if (const auto rv = arena.linked(*rec, dims.values, DimVector::POS)) {
+      if (isAstVarsSlot(entry.key))
+        entry.subtree =
+            std::make_unique<R1NodeSnapshot>(snapshotR1(arena, core, *rv));
+      else
+        entry.scalarText = arena.textOf(*rv);
+    }
+    out.vars.push_back(std::move(entry));
+  }
+  for (auto kid = arena.linked(root, dims.grab, DimVector::POS); kid;
+       kid      = arena.linked(*kid, dims.step, DimVector::POS))
+    out.children.push_back(snapshotR1(arena, core, *kid));
+  return out;
+}
+
+CellRef materializeR1(zigzag::ArenaManifold &arena,
+                      const zigzag::vortex::VortexCore &core,
+                      const R1NodeSnapshot &snap) {
+  const auto &dims   = core.dims();
+  const CellRef node = arena.makeCell(snap.text);
+  if (snap.name)
+    zigzag::expectWritten(arena.link(node, dims.name, DimVector::POS,
+                                     arena.makeCell(*snap.name)));
+  if (snap.values)
+    zigzag::expectWritten(arena.link(node, dims.values, DimVector::POS,
+                                     arena.makeCell(*snap.values)));
+  CellRef varTail = node;
+  for (const auto &entry : snap.vars) {
+    const CellRef rec = arena.makeCell(entry.key);
+    zigzag::expectWritten(arena.link(varTail, dims.vars, DimVector::POS, rec));
+    if (entry.subtree) {
+      const CellRef sub = materializeR1(arena, core, *entry.subtree);
+      zigzag::expectWritten(arena.link(rec, dims.values, DimVector::POS, sub));
+    } else if (entry.scalarText) {
+      zigzag::expectWritten(arena.link(rec, dims.values, DimVector::POS,
+                                       arena.makeCell(*entry.scalarText)));
+    }
+    varTail = rec;
+  }
+  CellRef prevKid = noCell;
+  for (const auto &childSnap : snap.children) {
+    const CellRef kid = materializeR1(arena, core, childSnap);
+    if (prevKid == noCell)
+      zigzag::expectWritten(arena.link(node, dims.grab, DimVector::POS, kid));
+    else
+      zigzag::expectWritten(
+          arena.link(prevKid, dims.step, DimVector::POS, kid));
+    prevKid = kid;
+  }
+  return node;
+}
+
+} // namespace
+
+std::expected<std::pair<std::int64_t, CellRef>, std::string>
+StagedDriver::runExprParseStage(std::string_view def,
+                                std::span<const LexToken> tokens,
+                                std::uint64_t maxCycles,
+                                bool requireFullConsume,
+                                std::string_view contextLabel) {
   auto &arena      = ctx_->arena;
   const auto &dims = ctx_->core.dims();
+
+  // Ensure exprparse's MetaRuntime is minted before opening an arena mark.
+  if (const auto index = moduleIndex("std:compiler:exprparse");
+      index != modules_.size())
+    (void)metaFor(index);
 
   // Every token serializes, Newline included: the stage's nl flag needs
   // the records to mirror Parser::significantNewlines_, and blocks make
   // newlines significant. Newline lines carry an empty text field — the
   // same "Newline\t\n" convention parseAll and the lexer's own lex_from
   // use (the LexToken's "\n" text would double the record's terminator).
-  std::string stream;
-  for (const auto &token : tokens) {
-    const bool newline = token.kind == "Newline";
-    stream += token.kind + "\t" + (newline ? std::string{} : token.text) + "\n";
-  }
+  const std::string stream = serializeTokens(tokens);
 
-  // invoke, not invokeScoped: the stage's product is a cell tree, and the
-  // scope's arena release would dangle it. The temporaries stay behind.
+  // Run exprparse inside an arena mark, snapshot the compact R1 tree out,
+  // release the mark to reclaim the parser's thousands of string/frame
+  // temporaries, and re-materialize just the live R1 cells.
+  struct ArenaScopeGuard {
+    zigzag::ArenaManifold &arena;
+    decltype(arena.mark()) mark;
+    bool active{true};
+    void release() {
+      if (active) {
+        active = false;
+        arena.release(mark);
+      }
+    }
+    ~ArenaScopeGuard() { release(); }
+  };
+  ArenaScopeGuard scopeGuard{arena, arena.mark()};
+
   const auto run =
-      invoke("std:compiler:exprparse", "parse_stage", {CellValue{stream}});
+      invoke("std:compiler:exprparse", def, {CellValue{stream}}, maxCycles);
   if (run.refusal != StageInvoke::Refusal::None)
-    return std::unexpected(
-        std::format("exprCells: parse_stage refused ({}): {}",
-                    static_cast<int>(run.refusal), run.detail));
+    return std::unexpected(std::format("{}: {} refused ({}): {}", contextLabel,
+                                       def, static_cast<int>(run.refusal),
+                                       run.detail));
   if (run.resultCell == zigzag::noCell)
-    return std::unexpected("exprCells: parse_stage: no result cell");
+    return std::unexpected(
+        std::format("{}: {}: no result cell", contextLabel, def));
 
   // (next position, subtree root): a Tuple's elements hold the position
   // as an int64 and the root as a cell reference int64.
   const auto elements = sequenceElements(run.resultCell);
   if (elements.size() != 2)
-    return std::unexpected("exprCells: parse_stage result is not a pair");
+    return std::unexpected(
+        std::format("{}: {} result is not a pair", contextLabel, def));
   const auto pos  = arena.asInt64(elements[0]);
   const auto root = arena.asInt64(elements[1]);
   if (!pos || !root || *root == 0)
-    return std::unexpected("exprCells: parse_stage pair is malformed");
-  if (*pos != static_cast<std::int64_t>(stream.size()))
     return std::unexpected(
-        std::format("exprCells: parse_stage stopped at {} of {} stream bytes",
-                    *pos, stream.size()));
+        std::format("{}: {} pair is malformed", contextLabel, def));
+  if (requireFullConsume && *pos != static_cast<std::int64_t>(stream.size()))
+    return std::unexpected(
+        std::format("{}: {} stopped at {} of {} stream bytes", contextLabel,
+                    def, *pos, stream.size()));
   const auto rootCell = static_cast<CellRef>(*root);
   if (!arena.contains(rootCell))
-    return std::unexpected("exprCells: parse_stage root is not a cell");
+    return std::unexpected(
+        std::format("{}: {} root is not a cell", contextLabel, def));
 
   // The stage reports a malformed construct as an "error" node instead of
-  // backtracking; surface the first one in preorder.
+  // backtracking; surface the first one in preorder (including AST subtrees
+  // hanging off +d.vars records such as field initializers and match guards).
   std::vector<CellRef> pending{rootCell};
   while (!pending.empty()) {
     const auto node = pending.back();
     pending.pop_back();
     if (arena.textOf(node) == "error") {
       const auto what = arena.linked(node, dims.name, zigzag::DimVector::POS);
-      return std::unexpected(std::format(
-          "exprCells: {}", what ? arena.textOf(*what) : std::string{}));
+      const auto msg  = what ? arena.textOf(*what) : std::string{};
+      return std::unexpected(std::format("{}: {}", contextLabel, msg));
+    }
+    for (auto rec = arena.linked(node, dims.vars, zigzag::DimVector::POS); rec;
+         rec      = arena.linked(*rec, dims.vars, zigzag::DimVector::POS)) {
+      if (!isAstVarsSlot(arena.textOf(*rec))) continue;
+      if (const auto sub =
+              arena.linked(*rec, dims.values, zigzag::DimVector::POS))
+        pending.push_back(*sub);
     }
     // Reverse push order keeps the walk preorder.
     std::vector<CellRef> kids;
@@ -575,7 +781,343 @@ StagedDriver::exprCells(std::span<const LexToken> tokens) {
       kids.push_back(*kid);
     pending.insert(pending.end(), kids.rbegin(), kids.rend());
   }
-  return rootCell;
+
+  const auto consumed = *pos;
+  auto snapshot       = snapshotR1(arena, ctx_->core, rootCell);
+  scopeGuard.release();
+  const CellRef liveRoot = materializeR1(arena, ctx_->core, snapshot);
+  return std::pair<std::int64_t, CellRef>{consumed, liveRoot};
+}
+
+std::expected<CellRef, std::string>
+StagedDriver::exprCells(std::span<const LexToken> tokens,
+                        std::uint64_t maxCycles) {
+  auto res =
+      runExprParseStage("parse_stage", tokens, maxCycles, true, "exprCells");
+  if (!res) return std::unexpected(std::move(res.error()));
+  return res->second;
+}
+
+std::expected<CellRef, std::string>
+StagedDriver::programCells(std::string_view source,
+                           std::uint64_t exprMaxCycles) {
+  auto tokensRes = lexAll(source);
+  if (!tokensRes)
+    return std::unexpected(std::format(
+        "programCells: lexAll failed ({}): {}",
+        static_cast<int>(tokensRes.error().refusal), tokensRes.error().detail));
+  const std::span<const LexToken> toks{*tokensRes};
+
+  auto parsedRes = parseAll(toks);
+  if (!parsedRes)
+    return std::unexpected(std::format(
+        "programCells: parseAll failed ({}): {}",
+        static_cast<int>(parsedRes.error().refusal), parsedRes.error().detail));
+
+  auto rootRes = astProduct(*parsedRes);
+  if (!rootRes) return std::unexpected("programCells: " + rootRes.error());
+
+  auto &arena        = ctx_->arena;
+  const auto &dims   = ctx_->core.dims();
+  const CellRef root = *rootRes;
+
+  const auto transferPayload = [&](CellRef dstNode, CellRef srcNode) {
+    const auto moveEdge = [&](zigzag::DimRef dim) {
+      if (const auto target = arena.linked(srcNode, dim, DimVector::POS)) {
+        zigzag::expectWritten(arena.unlink(srcNode, dim, DimVector::POS));
+        if (arena.linked(dstNode, dim, DimVector::POS))
+          zigzag::expectWritten(arena.unlink(dstNode, dim, DimVector::POS));
+        zigzag::expectWritten(
+            arena.link(dstNode, dim, DimVector::POS, *target));
+      }
+    };
+    moveEdge(dims.values);
+    moveEdge(dims.vars);
+    moveEdge(dims.grab);
+  };
+
+  const auto verifyParsedName =
+      [&](CellRef parsedNode, std::string_view kind,
+          std::string_view expectedName) -> std::expected<void, std::string> {
+    const auto pName = arena.linked(parsedNode, dims.name, DimVector::POS);
+    if (!pName || arena.textOf(*pName) != expectedName)
+      return std::unexpected(std::format(
+          "programCells: {} name mismatch: skeleton '{}' vs parsed '{}'", kind,
+          expectedName, pName ? arena.textOf(*pName) : std::string{}));
+    return {};
+  };
+
+  std::size_t tokIdx = 0;
+  skipLayout(toks, tokIdx);
+  if (arena.linked(root, dims.name, DimVector::POS) && tokIdx < toks.size() &&
+      toks[tokIdx].text == "module") {
+    skipToLineEnd(toks, tokIdx);
+  }
+
+  const std::function<std::expected<void, std::string>(CellRef)> populate =
+      [&](CellRef node) -> std::expected<void, std::string> {
+    const auto kind            = arena.textOf(node);
+    const auto nameCell        = arena.linked(node, dims.name, DimVector::POS);
+    const std::string declName = nameCell ? arena.textOf(*nameCell) : "";
+
+    if (kind == "import") {
+      skipLayout(toks, tokIdx);
+      skipToLineEnd(toks, tokIdx);
+      return {};
+    }
+
+    if (kind == "decl.event" || kind == "decl.record") {
+      skipLayout(toks, tokIdx);
+      const std::size_t start = tokIdx;
+      std::size_t j           = start;
+      // Advance past keyword + name, optional `extends Base`, and optional
+      // `{...}`.
+      if (j < toks.size()) ++j;
+      skipLayout(toks, j);
+      if (j < toks.size()) ++j;
+      std::size_t end = j;
+      skipLayout(toks, j);
+      if (j < toks.size() && toks[j].text == "extends") {
+        ++j;
+        skipLayout(toks, j);
+        if (j < toks.size()) ++j;
+        end = j;
+        skipLayout(toks, j);
+      }
+      if (j < toks.size() && toks[j].kind == "OpenBrace") {
+        skipBalanced(toks, j, "OpenBrace", "CloseBrace");
+        end = j;
+      }
+      auto parsed = runExprParseStage(
+          "parse_fields_decl_stage", toks.subspan(start, end - start),
+          exprMaxCycles, true,
+          std::format("programCells({}:{})", kind, declName));
+      if (!parsed) return std::unexpected(std::move(parsed.error()));
+      if (auto ok = verifyParsedName(parsed->second, kind, declName); !ok)
+        return std::unexpected(std::move(ok.error()));
+      transferPayload(node, parsed->second);
+      tokIdx = end;
+      return {};
+    }
+
+    if (kind == "decl.agent" || kind == "decl.behavior" ||
+        kind == "decl.skill" || kind == "decl.capacity") {
+      skipLayout(toks, tokIdx);
+      const bool isNative =
+          tokIdx < toks.size() && toks[tokIdx].text == "native";
+      int paren = 0;
+      while (tokIdx < toks.size()) {
+        const auto &k = toks[tokIdx].kind;
+        if (paren == 0 && k == "OpenBrace") break;
+        if (paren == 0 && isNative && k == "Newline") break;
+        if (k == "OpenParen")
+          ++paren;
+        else if (k == "CloseParen" && paren > 0)
+          --paren;
+        ++tokIdx;
+      }
+      if (tokIdx < toks.size() && toks[tokIdx].kind == "OpenBrace") {
+        ++tokIdx;
+        std::vector<CellRef> members;
+        for (auto child = arena.linked(node, dims.grab, DimVector::POS); child;
+             child      = arena.linked(*child, dims.step, DimVector::POS))
+          members.push_back(*child);
+        for (const CellRef member : members) {
+          if (auto res = populate(member); !res) return res;
+        }
+        skipLayout(toks, tokIdx);
+        if (tokIdx < toks.size() && toks[tokIdx].kind == "CloseBrace") ++tokIdx;
+      }
+      return {};
+    }
+
+    if (kind == "decl.fn" || kind == "decl.answer") {
+      skipLayout(toks, tokIdx);
+      const std::size_t start = tokIdx;
+      std::size_t j           = start;
+      // Advance past optional `effect` / `preempts`, `def`/`answer`, name,
+      // and balanced `(...)` parameter list, then capture through the body's
+      // matching `}` (or stop at the end of a bodyless capacity signature).
+      if (j < toks.size() && toks[j].text == "effect") {
+        ++j;
+        skipLayout(toks, j);
+        if (j < toks.size() && toks[j].text == "preempts") {
+          ++j;
+          skipLayout(toks, j);
+        }
+      }
+      if (j < toks.size()) ++j; // def / answer
+      skipLayout(toks, j);
+      if (j < toks.size()) ++j; // name
+      skipLayout(toks, j);
+      if (j < toks.size() && toks[j].kind == "OpenParen")
+        skipBalanced(toks, j, "OpenParen", "CloseParen");
+
+      int paren       = 0;
+      int bracket     = 0;
+      bool sawNewline = false;
+      std::size_t end = j;
+      while (j < toks.size()) {
+        const auto &k = toks[j].kind;
+        if (paren == 0 && bracket == 0) {
+          if (k == "OpenBrace") {
+            skipBalanced(toks, j, "OpenBrace", "CloseBrace");
+            end = j;
+            break;
+          }
+          if (k == "CloseBrace") {
+            end = j;
+            break;
+          }
+          if (k == "Newline") {
+            sawNewline = true;
+            ++j;
+            continue;
+          }
+          if (sawNewline && k == "Keyword" && isMemberDeclHead(toks[j].text)) {
+            end = j;
+            break;
+          }
+        }
+        if (k == "OpenParen")
+          ++paren;
+        else if (k == "CloseParen" && paren > 0)
+          --paren;
+        else if (k == "OpenBracket")
+          ++bracket;
+        else if (k == "CloseBracket" && bracket > 0)
+          --bracket;
+        ++j;
+        end = j;
+      }
+      while (end > start && toks[end - 1].kind == "Newline") --end;
+
+      auto parsed = runExprParseStage(
+          "parse_def_stage", toks.subspan(start, end - start), exprMaxCycles,
+          true, std::format("programCells({}:{})", kind, declName));
+      if (!parsed) return std::unexpected(std::move(parsed.error()));
+      if (auto ok = verifyParsedName(parsed->second, kind, declName); !ok)
+        return std::unexpected(std::move(ok.error()));
+      transferPayload(node, parsed->second);
+      tokIdx = end;
+      return {};
+    }
+
+    if (kind == "decl.field") {
+      skipLayout(toks, tokIdx);
+      const std::size_t start = tokIdx;
+      if (start >= toks.size())
+        return std::unexpected(
+            "programCells: unexpected end of tokens in decl.field");
+      std::size_t j  = start + 1;
+      int paren      = 0;
+      int bracket    = 0;
+      int brace      = 0;
+      bool sawAssign = false;
+      while (j < toks.size()) {
+        const auto &k = toks[j].kind;
+        if (paren == 0 && bracket == 0 && brace == 0) {
+          if (k == "CloseBrace") break;
+          if (k == "Assign") sawAssign = true;
+          if (sawAssign && k == "Keyword" && isMemberDeclHead(toks[j].text) &&
+              toks[j - 1].kind != "Dot" &&
+              (j + 1 >= toks.size() || toks[j + 1].kind != "Colon"))
+            break;
+        }
+        if (k == "OpenParen")
+          ++paren;
+        else if (k == "CloseParen" && paren > 0)
+          --paren;
+        else if (k == "OpenBracket")
+          ++bracket;
+        else if (k == "CloseBracket" && bracket > 0)
+          --bracket;
+        else if (k == "OpenBrace")
+          ++brace;
+        else if (k == "CloseBrace" && brace > 0)
+          --brace;
+        ++j;
+      }
+      const auto slice = toks.subspan(start, j - start);
+      auto parsed      = runExprParseStage(
+          "parse_var_stage", slice, exprMaxCycles, false,
+          std::format("programCells(decl.field:{})", declName));
+      if (!parsed) return std::unexpected(std::move(parsed.error()));
+      if (auto ok = verifyParsedName(parsed->second, kind, declName); !ok)
+        return std::unexpected(std::move(ok.error()));
+      transferPayload(node, parsed->second);
+      tokIdx = start + tokensForBytes(slice, parsed->first);
+      return {};
+    }
+
+    // Remaining declaration kinds keep their astProduct skeleton while
+    // advancing the token cursor cleanly past their source span.
+    skipLayout(toks, tokIdx);
+    if (kind == "decl.handler" || kind == "decl.lifecycle" ||
+        kind == "decl.plan") {
+      int paren   = 0;
+      int bracket = 0;
+      while (tokIdx < toks.size()) {
+        const auto &k = toks[tokIdx].kind;
+        if (paren == 0 && bracket == 0 && k == "OpenBrace") {
+          skipBalanced(toks, tokIdx, "OpenBrace", "CloseBrace");
+          // Event record-pattern destructuring (`on Ev{x: ?v} [where ...] { ...
+          // }`) has a braced pattern before the body block.
+          if (kind == "decl.handler") {
+            std::size_t peek = tokIdx;
+            skipLayout(toks, peek);
+            if (peek < toks.size() &&
+                (toks[peek].kind == "OpenBrace" ||
+                 toks[peek].kind == "OpenBracket" ||
+                 toks[peek].text == "where" || toks[peek].text == "priority")) {
+              tokIdx = peek;
+              continue;
+            }
+          }
+          break;
+        }
+        if (k == "OpenParen")
+          ++paren;
+        else if (k == "CloseParen" && paren > 0)
+          --paren;
+        else if (k == "OpenBracket")
+          ++bracket;
+        else if (k == "CloseBracket" && bracket > 0)
+          --bracket;
+        ++tokIdx;
+      }
+      return {};
+    }
+    if (kind == "decl.goal") {
+      if (tokIdx < toks.size()) ++tokIdx; // goal
+      skipLayout(toks, tokIdx);
+      if (tokIdx < toks.size()) ++tokIdx; // name
+      skipLayout(toks, tokIdx);
+      if (tokIdx < toks.size() && toks[tokIdx].kind == "OpenParen")
+        skipBalanced(toks, tokIdx, "OpenParen", "CloseParen");
+      skipLayout(toks, tokIdx);
+      if (tokIdx < toks.size()) ++tokIdx; // achieve/perform/maintain
+      std::size_t peek = tokIdx;
+      skipLayout(toks, peek);
+      if (peek < toks.size() && toks[peek].kind == "OpenBrace") {
+        tokIdx = peek;
+        skipBalanced(toks, tokIdx, "OpenBrace", "CloseBrace");
+      }
+      return {};
+    }
+    skipToLineEnd(toks, tokIdx);
+    return {};
+  };
+
+  std::vector<CellRef> topChildren;
+  for (auto child = arena.linked(root, dims.grab, DimVector::POS); child;
+       child      = arena.linked(*child, dims.step, DimVector::POS))
+    topChildren.push_back(*child);
+  for (const CellRef child : topChildren) {
+    if (auto res = populate(child); !res)
+      return std::unexpected(std::move(res.error()));
+  }
+  return root;
 }
 
 std::vector<CellRef> StagedDriver::sequenceElements(CellRef head) const {

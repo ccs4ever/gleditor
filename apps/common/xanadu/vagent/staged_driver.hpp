@@ -33,6 +33,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vagent/decls.hpp"
@@ -124,9 +125,12 @@ public:
   /// Dispatch `module:def(args)`: resolve the symbol on the named module's
   /// +d.vars, follow its +d.values to the head, and runFragment it. Scalar
   /// (`+d.entry`) defs run; spine-bodied (`+d.step`) defs report SpineBody.
+  /// @p maxCycles bounds the VM cycle budget (defaults to 100,000, matching
+  /// MetaRuntime::runFragment).
   [[nodiscard]] StageInvoke
   invoke(std::string_view module, std::string_view def,
-         std::vector<zigzag::vortex::CellValue> args = {});
+         std::vector<zigzag::vortex::CellValue> args = {},
+         std::uint64_t maxCycles                     = 100'000);
 
   /// Pattern A's lex stage: compose the lexer's scalar helpers
   /// (`skip_whitespace_and_comments` → `next_token_kind`/`next_token_text`)
@@ -190,11 +194,30 @@ public:
   /// on +d.name even when empty, first child on +d.grab, siblings
   /// chained on +d.step. Refuses when the call refuses, an "error" node
   /// appears anywhere in the tree, or the reported position stops short
-  /// of the stream's end. Runs unscoped (the product is the arena
-  /// cells), so its temporaries stay in the arena. The exprparse module must
-  /// already be loaded via `addModule`.
+  /// of the stream's end. Runs exprparse inside an arena mark, snapshots the
+  /// compact R1 tree out, releases the mark to reclaim the parser's string and
+  /// frame temporaries, and re-materializes just the live R1 cells. The
+  /// exprparse module must already be loaded via `addModule`. @p maxCycles sets
+  /// the VM cycle budget (defaults to 2,000,000 so long real compiler def
+  /// bodies parse cleanly).
   [[nodiscard]] std::expected<zigzag::CellRef, std::string>
-  exprCells(std::span<const LexToken> tokens);
+  exprCells(std::span<const LexToken> tokens,
+            std::uint64_t maxCycles = 2'000'000);
+
+  /// Full-module R1 AST assembly through the in-language frontend stages:
+  /// `std:compiler:lexer` (`lexAll`) -> `std:compiler:parser` (`parseAll` /
+  /// `astProduct` for the module/import/declaration skeleton) +
+  /// `std:compiler:exprparse` (`parse_def_stage`, `parse_var_stage`,
+  /// `parse_fields_decl_stage`) so every `decl.fn`/`decl.answer` carries its
+  /// full parameter list, return type, modifiers and parsed R1 expression body,
+  /// every `decl.field` carries its type and initializer, and every
+  /// `decl.event`/`decl.record` carries its field parameters. Parser
+  /// temporaries are reclaimed per declaration so large modules leave only the
+  /// live R1 cell tree in the shared arena. All three modules (`lexer`,
+  /// `parser`, `exprparse`) must already be loaded via `addModule`.
+  [[nodiscard]] std::expected<zigzag::CellRef, std::string>
+  programCells(std::string_view source,
+               std::uint64_t exprMaxCycles = 2'000'000);
 
   /// The element cells of a sequence product — a `List`/`Tuple` a `def`
   /// returned, surfaced through `StageInvoke::resultCell`. Two producers
@@ -226,7 +249,14 @@ private:
   /// host loops, whose defs are pure and whose results are rendered values.
   [[nodiscard]] StageInvoke
   invokeScoped(std::string_view module, std::string_view def,
-               std::vector<zigzag::vortex::CellValue> args);
+               std::vector<zigzag::vortex::CellValue> args,
+               std::uint64_t maxCycles = 100'000);
+
+  [[nodiscard]] std::expected<std::pair<std::int64_t, zigzag::CellRef>,
+                              std::string>
+  runExprParseStage(std::string_view def, std::span<const LexToken> tokens,
+                    std::uint64_t maxCycles, bool requireFullConsume,
+                    std::string_view contextLabel);
 
   [[nodiscard]] std::expected<std::string, StageInvoke>
   runLineStage(std::string_view module, std::string_view def,

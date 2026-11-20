@@ -126,6 +126,32 @@ agent Lexer {
     }
   }
 
+  def is_duration_suffix(suf: Str): Bool {
+    match suf with {
+      "ms" => true
+      "s" => true
+      "min" => true
+      _ => false
+    }
+  }
+
+  // Mirror lexer.cpp:171-178: collect the full identifier-part suffix after a
+  // decimal number and consume it only when the entire run is a valid
+  // duration unit (`ms`, `s`, `min`) — so `1s_foo` does not swallow `s`.
+  def scan_duration_end(s: Str, i: Int, n: Int): Int {
+    if i >= n then {
+      i
+    } else {
+      let tail := str_slice(s, i, n)
+      let suf := tail ? (tab(many(IDENT_PART_CHARS)) | "")
+      if is_duration_suffix(suf) == true then {
+        i + str_len(suf)
+      } else {
+        i
+      }
+    }
+  }
+
   def scan_number(rest: Str): Str {
     let n := str_len(rest)
     let p2 := if n >= 2 then str_slice(rest, 0, 2) else ""
@@ -156,7 +182,8 @@ agent Lexer {
         i1
       }
       let i3 := scan_exponent_end(rest, i2, n)
-      str_slice(rest, 0, i3)
+      let i4 := scan_duration_end(rest, i3, n)
+      str_slice(rest, 0, i4)
     }
   }
 
@@ -167,8 +194,15 @@ agent Lexer {
     if is_hex then {
       "Integer"
     } else {
-      let pre := tok ? (tab(upto(".eE")) | tok)
-      if str_len(pre) < n then "Float" else "Integer"
+      let tail1 := if n >= 1 then str_slice(tok, n - 1, n) else ""
+      let tail3 := if n >= 3 then str_slice(tok, n - 3, n) else ""
+      let is_dur := if tail1 == "s" then true else if tail3 == "min" then true else false
+      if is_dur then {
+        "Duration"
+      } else {
+        let pre := tok ? (tab(upto(".eE")) | tok)
+        if str_len(pre) < n then "Float" else "Integer"
+      }
     }
   }
 

@@ -1614,6 +1614,278 @@ agent ExprParser {
     parse_block_items(src, sep_pos(src, pos, len), len, node, node)
   }
 
+  // Declaration-level R1 parsers (mirroring parser.cpp method/field/event/
+  // record + r1_ast.cpp marshalDeclToR1), reusing parse_type and parse_block.
+  def parse_param_sep(src: Str, pos: Int, len: Int, node: Cell, pk: Cell,
+                      close_kind: Str, allow_kw: Int): (Int, Cell) {
+    let ap := skip_nl(src, pos, len)
+    let aline := line_at(src, ap, len)
+    let akind := kind_of(aline)
+    if akind == "Comma" then {
+      let np := skip_nl(src, next_pos(ap, str_len(aline), len), len)
+      let nline := line_at(src, np, len)
+      if kind_of(nline) == close_kind then {
+        (next_pos(np, str_len(nline), len), pk)
+      } else {
+        parse_param_list(src, np, len, node, pk, close_kind, allow_kw)
+      }
+    } else if akind == close_kind then {
+      (next_pos(ap, str_len(aline), len), pk)
+    } else {
+      bad(ap, "expected ',' or closing delimiter after parameter")
+    }
+  }
+
+  def parse_param_list(src: Str, pos: Int, len: Int, node: Cell, last: Cell,
+                       close_kind: Str, allow_kw: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    if kind == close_kind then {
+      (next_pos(p, str_len(line), len), last)
+    } else {
+      let is_name := if kind == "Identifier" then {
+        1
+      } else if allow_kw == 1 then {
+        if kind == "Keyword" then 1 else 0
+      } else {
+        0
+      }
+      if is_name != 1 then {
+        bad(p, "expected a parameter or field name")
+      } else {
+        let cp := skip_nl(src, next_pos(p, str_len(line), len), len)
+        let cline := line_at(src, cp, len)
+        if kind_of(cline) != "Colon" then {
+          bad(cp, "expected ':' after parameter name")
+        } else {
+          let (tp, tcell) := parse_type(
+              src, next_pos(cp, str_len(cline), len), len, 0)
+          if kind_text(tcell) == "" then {
+            bad(tp, "expected parameter type")
+          } else {
+            let pcell := mk("param", text)
+            let pv := set_values_cell(pcell, tcell)
+            let pk := link_kid(node, last, pcell)
+            parse_param_sep(src, tp, len, node, pk, close_kind, allow_kw)
+          }
+        }
+      }
+    }
+  }
+
+  def parse_def_body(src: Str, pos: Int, len: Int, node: Cell,
+                     last: Cell, vtail: Cell): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    let kind := kind_of(line)
+    let text := text_of_line(line)
+    if text == "within" then {
+      let dp := skip_nl(src, next_pos(p, str_len(line), len), len)
+      let dline := line_at(src, dp, len)
+      if kind_of(dline) == "Duration" then {
+        let vt2 := link_var(vtail, "deadline",
+                            mk("lit.duration", text_of_line(dline)))
+        parse_def_body(src, next_pos(dp, str_len(dline), len), len, node,
+                       last, vt2)
+      } else {
+        bad(dp, "expected duration after 'within'")
+      }
+    } else if text == "requires" then {
+      let (cp, cond) := parse_expr(src, next_pos(p, str_len(line), len), len,
+                                   1, 0)
+      let cnode := set_values_cell(zz.make_cell("contract"),
+                                   zz.make_cell("requires"))
+      let ck := link_kid(cnode, cnode, cond)
+      let lk := link_kid(node, last, cnode)
+      parse_def_body(src, cp, len, node, lk, vtail)
+    } else if text == "ensures" then {
+      let (cp, cond) := parse_expr(src, next_pos(p, str_len(line), len), len,
+                                   1, 0)
+      let cnode := set_values_cell(zz.make_cell("contract"),
+                                   zz.make_cell("ensures"))
+      let ck := link_kid(cnode, cnode, cond)
+      let lk := link_kid(node, last, cnode)
+      parse_def_body(src, cp, len, node, lk, vtail)
+    } else if kind == "OpenBrace" then {
+      let (bp, body) := parse_block(src, next_pos(p, str_len(line), len), len)
+      let bk := link_kid(node, last, body)
+      (bp, first_err(body, node))
+    } else {
+      (p, node)
+    }
+  }
+
+  def parse_def_ret(src: Str, pos: Int, len: Int, node: Cell,
+                    last: Cell, vtail: Cell): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "Colon" then {
+      let (tp, tcell) := parse_type(src, next_pos(p, str_len(line), len),
+                                    len, 0)
+      if kind_text(tcell) == "" then {
+        bad(tp, "expected return type after ':'")
+      } else {
+        let rv := set_values_cell(node, tcell)
+        parse_def_body(src, tp, len, node, last, vtail)
+      }
+    } else {
+      parse_def_body(src, p, len, node, last, vtail)
+    }
+  }
+
+  def parse_def_named(src: Str, pos: Int, len: Int, tag: Str, is_eff: Int,
+                      is_pre: Int): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) != "Identifier" then {
+      bad(p, "expected method name")
+    } else {
+      let node := mk(tag, text_of_line(line))
+      let vt1 := if is_eff == 1 then link_var(node, "effect", zz.make_cell("1"))
+                 else node
+      let vt2 := if is_pre == 1 then link_var(vt1, "preempts", zz.make_cell("1"))
+                 else vt1
+      let op := skip_nl(src, next_pos(p, str_len(line), len), len)
+      let oline := line_at(src, op, len)
+      if kind_of(oline) != "OpenParen" then {
+        bad(op, "expected '(' after method name")
+      } else {
+        let (pp, plast) := parse_param_list(
+            src, next_pos(op, str_len(oline), len), len, node, node,
+            "CloseParen", 0)
+        if err_flag(plast) == 1 then {
+          (pp, plast)
+        } else {
+          parse_def_ret(src, pp, len, node, plast, vt2)
+        }
+      }
+    }
+  }
+
+  def parse_def_stage(src: Str): (Int, Cell) {
+    let len := str_len(src)
+    let p0 := skip_nl(src, 0, len)
+    let l0 := line_at(src, p0, len)
+    let t0 := text_of_line(l0)
+    if t0 == "effect" then {
+      let p1 := skip_nl(src, next_pos(p0, str_len(l0), len), len)
+      let l1 := line_at(src, p1, len)
+      let t1 := text_of_line(l1)
+      if t1 == "preempts" then {
+        let p2 := skip_nl(src, next_pos(p1, str_len(l1), len), len)
+        let l2 := line_at(src, p2, len)
+        let t2 := text_of_line(l2)
+        let n2 := next_pos(p2, str_len(l2), len)
+        if t2 == "def" then parse_def_named(src, n2, len, "decl.fn", 1, 1)
+        else if t2 == "answer" then parse_def_named(src, n2, len, "decl.answer", 1, 1)
+        else bad(p2, "expected 'def' or 'answer' after 'effect preempts'")
+      } else if t1 == "def" then {
+        parse_def_named(src, next_pos(p1, str_len(l1), len), len, "decl.fn", 1, 0)
+      } else if t1 == "answer" then {
+        parse_def_named(src, next_pos(p1, str_len(l1), len), len, "decl.answer", 1, 0)
+      } else {
+        bad(p1, "expected 'def' or 'answer' after 'effect'")
+      }
+    } else if t0 == "def" then {
+      parse_def_named(src, next_pos(p0, str_len(l0), len), len, "decl.fn", 0, 0)
+    } else if t0 == "answer" then {
+      parse_def_named(src, next_pos(p0, str_len(l0), len), len, "decl.answer", 0, 0)
+    } else {
+      bad(p0, "expected 'def' or 'answer'")
+    }
+  }
+
+  def parse_var_stage(src: Str): (Int, Cell) {
+    let len := str_len(src)
+    let p0 := skip_nl(src, 0, len)
+    let l0 := line_at(src, p0, len)
+    if text_of_line(l0) != "var" then {
+      bad(p0, "expected 'var'")
+    } else {
+      let p1 := skip_nl(src, next_pos(p0, str_len(l0), len), len)
+      let l1 := line_at(src, p1, len)
+      if kind_of(l1) != "Identifier" then {
+        bad(p1, "expected field name")
+      } else {
+        let cp := skip_nl(src, next_pos(p1, str_len(l1), len), len)
+        let cline := line_at(src, cp, len)
+        if kind_of(cline) != "Colon" then {
+          bad(cp, "expected ':' after field name")
+        } else {
+          let (tp, tcell) := parse_type(
+              src, next_pos(cp, str_len(cline), len), len, 0)
+          if kind_text(tcell) == "" then {
+            bad(tp, "expected field type")
+          } else {
+            let ap := skip_nl(src, tp, len)
+            let aline := line_at(src, ap, len)
+            if kind_of(aline) != "Assign" then {
+              bad(ap, "expected ':=' after field type")
+            } else {
+              let (ep, init) := parse_expr(
+                  src, next_pos(ap, str_len(aline), len), len, 1, 0)
+              let node := mk("decl.field", text_of_line(l1))
+              let tv := set_values_cell(node, tcell)
+              let iv := link_var(node, "initializer", init)
+              (ep, first_err(init, node))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  def parse_fields_body(src: Str, pos: Int, len: Int,
+                        node: Cell): (Int, Cell) {
+    let p := skip_nl(src, pos, len)
+    let line := line_at(src, p, len)
+    if kind_of(line) == "OpenBrace" then {
+      let (fp, flast) := parse_param_list(
+          src, next_pos(p, str_len(line), len), len, node, node,
+          "CloseBrace", 1)
+      (fp, first_err(flast, node))
+    } else {
+      (p, node)
+    }
+  }
+
+  def parse_fields_decl_stage(src: Str): (Int, Cell) {
+    let len := str_len(src)
+    let p0 := skip_nl(src, 0, len)
+    let l0 := line_at(src, p0, len)
+    let t0 := text_of_line(l0)
+    let tag := if t0 == "event" then "decl.event"
+               else if t0 == "record" then "decl.record"
+               else ""
+    if tag == "" then {
+      bad(p0, "expected 'event' or 'record'")
+    } else {
+      let p1 := skip_nl(src, next_pos(p0, str_len(l0), len), len)
+      let l1 := line_at(src, p1, len)
+      if kind_of(l1) != "Identifier" then {
+        bad(p1, "expected event or record name")
+      } else {
+        let node := mk(tag, text_of_line(l1))
+        let p2 := skip_nl(src, next_pos(p1, str_len(l1), len), len)
+        let l2 := line_at(src, p2, len)
+        if text_of_line(l2) == "extends" then {
+          let p3 := skip_nl(src, next_pos(p2, str_len(l2), len), len)
+          let l3 := line_at(src, p3, len)
+          if kind_of(l3) != "Identifier" then {
+            bad(p3, "expected base event name after 'extends'")
+          } else {
+            let vt := link_var(node, "name.0", zz.make_cell(text_of_line(l3)))
+            parse_fields_body(src, next_pos(p3, str_len(l3), len), len, node)
+          }
+        } else {
+          parse_fields_body(src, p2, len, node)
+        }
+      }
+    }
+  }
+
   // Stage entry: the whole token stream is one expression; top-level
   // newlines are insignificant.
   def parse_stage(src: Str): (Int, Cell) {
