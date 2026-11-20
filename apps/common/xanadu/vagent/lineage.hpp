@@ -248,7 +248,8 @@ struct RegenesisResult {
 /// mint-and-repoint form.
 [[nodiscard]] std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, CellRef agentRoot,
-               std::uint32_t imageExtent);
+               std::uint32_t imageExtent,
+               std::uint32_t maxOps = zigzag::PromotionBudget{}.maxOps);
 
 } // namespace xanadu::vagent
 

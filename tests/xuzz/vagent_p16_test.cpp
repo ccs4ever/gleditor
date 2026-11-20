@@ -196,8 +196,8 @@ Session makeSession(Image &f) {
   EXPECT_TRUE(binds.has_value()) << (binds ? "" : binds.error());
   binds->ownModule = f.sysModule;
   binds->lineage   = MetaLineage{
-      .programRef  = f.programRoot,
-      .imageExtent = f.imageExtent,
+        .programRef  = f.programRoot,
+        .imageExtent = f.imageExtent,
   };
   s.binds = *binds;
   return s;
@@ -328,7 +328,7 @@ TEST(VagentP16Test, OnFlaggedRekindsOnlyMarkedEphemeralPositions) {
                               [&](void) -> std::expected<void, std::string> {
                              ++calls;
                              return {};
-                              });
+                           });
   ASSERT_TRUE(c->onFlagged());
 
   EXPECT_EQ(ar.valueKindOf(eph), xanadu::ValueKind::OpHandle);
@@ -370,8 +370,8 @@ TEST(VagentP16Test, TurnEndPublishesWhileMarkedCellsStandOpHandle) {
   // The publish command's whole point: it runs *inside* the window —
   // observe the re-kinded kind at call time, not the restored one.
   xanadu::ValueKind kindAtPublish = xanadu::ValueKind::Int64;
-  auto c = makeP16Ceremony(ar, co, s.binds,
-                           [&](void) -> std::expected<void, std::string> {
+  auto c                          = makeP16Ceremony(ar, co, s.binds,
+                                                    [&](void) -> std::expected<void, std::string> {
                              kindAtPublish = ar.valueKindOf(marked);
                              return {};
                            });
@@ -406,9 +406,9 @@ TEST(VagentP16Test, PublishRefusalRestoresAndReArms) {
                              ++attempts;
                              if (attempts == 1)
                                return std::unexpected("transient publish "
-                                                      "refusal");
+                                                                  "refusal");
                              return {};
-                                 });
+                           });
   ASSERT_TRUE(c->onFlagged());
   const auto first = c->onFlaggedTurnEnd();
   ASSERT_FALSE(first.has_value());
@@ -706,8 +706,8 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
   ASSERT_TRUE(binds1.has_value()) << (binds1 ? "" : binds1.error());
   binds1->ownModule = f.sysModule;
   binds1->lineage   = MetaLineage{
-      .programRef  = f.programRoot,
-      .imageExtent = f.imageExtent,
+        .programRef  = f.programRoot,
+        .imageExtent = f.imageExtent,
   };
   MetaRuntime meta1(cycle->context->core, cycle->context->vm, *binds1);
   const auto replaced = meta1.learnWhere(clauseOnRank, f.progHeadB);
@@ -768,6 +768,76 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
                                   cycle2->context->vm, roots2);
   EXPECT_FALSE(refused.has_value())
       << "a foreign band of the same extent must refuse the bind";
+}
+
+TEST(VagentP16Test, CheckpointPromotesAgentSubgraphWithoutDetachedMarkedCells) {
+  Image f;
+  buildImage(f);
+
+  auto s0   = makeSession(f);
+  auto &a0  = s0.arena();
+  auto &co0 = s0.core();
+  MetaRuntime meta0(co0, s0.ctx->vm, s0.binds);
+  const auto clause = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
+
+  // Plant a detached ephemeral subgraph carrying `d.mesh.relocation` marks
+  // outside `agentCell`'s transitive closure — larger than the tight budget
+  // passed to `regenesisCycle` so an arena-wide harvest would fail over-budget.
+  const auto detachedRoot = a0.makeCell("p16-detached-root");
+  CellRef detachedTail    = detachedRoot;
+  for (int i = 0; i < 200; ++i) {
+    const auto cell = a0.makeCell("p16-detached-node-" + std::to_string(i));
+    zigzag::expectWritten(
+        a0.link(detachedTail, co0.dims().step, Posward, cell));
+    detachedTail = cell;
+  }
+  const auto detachedSlot = markCell(a0, s0.binds.dims.meshRelocation,
+                                     static_cast<std::int64_t>(detachedRoot));
+
+  constexpr std::uint32_t kTightBudget = 160;
+  std::optional<RegenesisResult> cycle;
+  auto c1 = makeP16Ceremony(
+      a0, co0, s0.binds, [&](void) -> std::expected<void, std::string> {
+        auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent,
+                                kTightBudget);
+        if (!c) return std::unexpected(c.error());
+        cycle = std::move(*c);
+        return {};
+      });
+  ASSERT_TRUE(c1->onFlagged());
+  const auto ended = c1->onFlaggedTurnEnd();
+  ASSERT_TRUE(ended.has_value()) << (ended ? "" : ended.error());
+  ASSERT_TRUE(cycle.has_value());
+
+  // The detached slot is restored to Int64 on the live arena and none of its
+  // targets leaked into the promoted fold.
+  EXPECT_EQ(a0.valueKindOf(detachedSlot), xanadu::ValueKind::Int64);
+  EXPECT_EQ(a0.asInt64(detachedSlot).value_or(-1),
+            static_cast<std::int64_t>(detachedRoot));
+  const auto opCount = static_cast<CellRef>(f.store.segmentedOps().size());
+  for (CellRef ref = 0; ref < opCount; ++ref) {
+    if (!cycle->fold->contains(ref)) continue;
+    const auto text = cycle->fold->textOf(ref, f.store);
+    EXPECT_FALSE(text.starts_with("p16-detached-"))
+        << "detached cell leaked across P16 checkpoint: " << text;
+  }
+
+  // Genesis resumes the learned patch cleanly from the checkpointed fold.
+  const GenesisRoots roots{
+      .programRoot = f.programRoot,
+      .agentCell   = cycle->agentCell,
+      .ownModule   = f.sysModule,
+      .imageRecord = f.imageRecord,
+      .imageExtent = f.imageExtent,
+  };
+  auto &a1  = cycle->context->arena;
+  auto out1 = runGenesis(f.store, f.store, a1, cycle->context->core,
+                         cycle->context->vm, roots);
+  ASSERT_TRUE(out1.has_value()) << (out1 ? "" : out1.error());
+  EXPECT_EQ(out1->patchesReplayed, 1U);
+  EXPECT_EQ(out1->patchesDropped, 0U);
+  EXPECT_GT(out1->refRecordsRebound, 0U);
 }
 
 } // namespace
