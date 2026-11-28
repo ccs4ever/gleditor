@@ -51,7 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
-    - uses: cachix/install-nix-action@v31
+    - uses: cachix/install-nix-action@v32
     - name: nixfmt --check
       run: nix run nixpkgs#nixfmt-rfc-style -- --check flake.nix packaging/nix/gleditor.nix
     # nix-linter has no flake of its own and isn't in nixpkgs, so it's built
