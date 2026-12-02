@@ -502,25 +502,25 @@ value outside shapes: `let $p := /+d.fwd[1]` kept past compile, applied as `/$p`
 seven approval items of §8.10 are each APPROVED (later in the same round).
 
 Q14. **Does the loop guard keep any refusal?** *Accepted 2026-11-20 (sixth round, §6.1.3); built in
-`9d813896`.* The fifth round
-loosens the SHAPECELLS guard so `def g($x) := {*, +d.tag: $x}; g(##)` works (§6.1.2). Which refusal
-remains is for the owner: the recommendation in §8.9 is that a handle made in a function body or
-loop of the *same* query is read where it is made, and only a handle carried to a *later* query
-(`lateHandles_`, `compile_shape_value.cpp:156-165` on the shapecells branch) keeps the refusal.
+`9d813896`.* The fifth round loosens the SHAPECELLS guard so `def g($x) := {*, +d.tag: $x}; g(##)`
+works (§6.1.2). Which refusal remains is for the owner: the recommendation in §8.9 is that a handle
+made in a function body or loop of the *same* query is read where it is made, and only a handle
+carried to a *later* query (`lateHandles_`, `compile_shape_value.cpp:156-165` on the shapecells
+branch) keeps the refusal.
 
 Q15. **Split P1 so the walker lands first?** *Yes (sixth round, §6.1.3): P1b lands first,
-standalone.* RP2 depends on P1b's walker and on nothing else
-in P1 (§4.3). Splitting approved P1 into a walker card and a fold card changes no scope but reorders
-an approved item; it is asked rather than assumed.
+standalone.* RP2 depends on P1b's walker and on nothing else in P1 (§4.3). Splitting approved P1
+into a walker card and a fold card changes no scope but reorders an approved item; it is asked
+rather than assumed.
 
-Q16. **Does "standard rank cycle protection" drop the `seen` set in `walkShapes`?** *Accepted
-(sixth round, §6.1.3), with one change to the recommendation: the nested edge is bounded by the P3
-ceiling and refuses by name, as below. Built on `shapewalk`.* The
-ruling (§6.1.2) is to walk until the end or until the starting cell is reached, which `zigzag::rank`
-already does for a rank. The `seen` set also guards the `d.vql.nested` edge, which is not a rank: a
-shape nesting itself would recurse until the depth ceiling (128, P3). Recommendation: keep `rank`
-for the rule rank, and keep a depth-bounded recursion on `nested` using P3's ceiling instead of a
-set, so that the ruling is followed to the letter and the bound is still a number.
+Q16. **Does "standard rank cycle protection" drop the `seen` set in `walkShapes`?** *Accepted (sixth
+round, §6.1.3), with one change to the recommendation: the nested edge is bounded by the P3 ceiling
+and refuses by name, as below. Built on `shapewalk`.* The ruling (§6.1.2) is to walk until the end
+or until the starting cell is reached, which `zigzag::rank` already does for a rank. The `seen` set
+also guards the `d.vql.nested` edge, which is not a rank: a shape nesting itself would recurse until
+the depth ceiling (128, P3). Recommendation: keep `rank` for the rule rank, and keep a depth-bounded
+recursion on `nested` using P3's ceiling instead of a set, so that the ruling is followed to the
+letter and the bound is still a number.
 
 Q17. **RECLAIM stage choice.** *Accepted, the recommended path (seventh round, §6.1.3).* R0 and R-E
 are built in the card SHAPEWALK; R-C is built in the card RECLAIM-C, on branch `reclaim` (§7.4,
@@ -612,12 +612,12 @@ its second. Nothing here changes the static path (D4).
 Rulings on Q14 to Q17, the questions the fifth round left. They are built by the card SHAPEWALK plus
 RECLAIM stages R0 and R-E, on branch `shapewalk`.
 
-| item | ruling                         | what it changes                                                                                                                                                                                                                                                                                                                                                   |
-| ---- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Q14  | accepted                       | After loosening, only a later query naming a handle with a `d.vql.late` rule refuses. Already built in `9d813896`.                                                                                                                                                                                                                                                |
-| Q15  | yes                            | P1 is split: the P1b walker lands first, standalone, ahead of the fold, so RP2 waits on nothing else of P1 (§4.3).                                                                                                                                                                                                                                                |
+| item | ruling                         | what it changes                                                                                                                                                                                                                                                                                                                                                 |
+| ---- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q14  | accepted                       | After loosening, only a later query naming a handle with a `d.vql.late` rule refuses. Already built in `9d813896`.                                                                                                                                                                                                                                              |
+| Q15  | yes                            | P1 is split: the P1b walker lands first, standalone, ahead of the fold, so RP2 waits on nothing else of P1 (§4.3).                                                                                                                                                                                                                                              |
 | Q16  | accepted                       | `walkShapes` drops its `seen` set on the nested edge. A rule rank is walked with `zigzag::rank` (to the end, or until the starting cell is reached). Nested-edge recursion is bounded by the P3 ceiling `vql.shape.max_depth` and refuses by name past it. A shape that nests itself therefore refuses at the ceiling rather than being walked once, as it was. |
-| Q17  | accepted, the recommended path | R0 (a bounded-footprint test replacing the bounded-rate tests) and R-E (interning, VQL-only, S) are built now, in SHAPEWALK. R-C (a reachability copy from the session roots plus an arena swap) is a later card, after the walker and before RP2 reaches a user. It is not built.                                                                                |
+| Q17  | accepted, the recommended path | R0 (a bounded-footprint test replacing the bounded-rate tests) and R-E (interning, VQL-only, S) are built now, in SHAPEWALK. R-C (a reachability copy from the session roots plus an arena swap) is a later card, after the walker and before RP2 reaches a user. It is not built.                                                                              |
 
 Cost and what the rulings change.
 
@@ -627,10 +627,10 @@ Cost and what the rulings change.
   writes, so only a reader of cells it did not write meets the refusal. The three readers
   (`staleShapeReason`, `hasLateRule`, `refreshShapeWitnesses`) take the ceiling and report the
   refusal in their result instead of throwing, so none changes meaning for a well-formed shape.
-- Q17 builds the part of RECLAIM that needs no core change. R-E turns a repeated query's seven
-  cells into none, but a stream of distinct shapes still grows the arena, which is R-C's. The rate
-  tests that asserted a per-query bound are replaced by footprint tests (§7.4); where growth remains
-  that only R-C can fix, an honest rate test stays, named as awaiting it.
+- Q17 builds the part of RECLAIM that needs no core change. R-E turns a repeated query's seven cells
+  into none, but a stream of distinct shapes still grows the arena, which is R-C's. The rate tests
+  that asserted a per-query bound are replaced by footprint tests (§7.4); where growth remains that
+  only R-C can fix, an honest rate test stays, named as awaiting it.
 
 ## 7. Spike and card definitions ordered by the rulings
 
@@ -856,27 +856,27 @@ differs from the plan above, in order.
   handle holds in Int64 boxes (its source and its view) are the one reference the arena cannot see,
   so the engine names them while the arena marks (the single place a new handle kind registers its
   root-following, as §7.4 asked). A `d.vql.via` rule target needs no root: P1 links the rule to a
-  path cell it owns, so the walk reaches the path through the link and names it to the callback
-  like any other path (the test `ARulesOwnPathCellIsReachedAndItsWitnessRefreshed` holds this). A
-  link's own dimension cell is reached and renumbered too, since any cell may be a dimension.
+  path cell it owns, so the walk reaches the path through the link and names it to the callback like
+  any other path (the test `ARulesOwnPathCellIsReachedAndItsWitnessRefreshed` holds this). A link's
+  own dimension cell is reached and renumbered too, since any cell may be a dimension.
 - **The floor, and what never moves.** A cell number is a dense index, and the VM, the arena's own
   tables and the host all hold some. The collector therefore renumbers only the tail above a floor
   that is the larger of two things. (1) `ArenaManifold::identityFloor()`: one past the last cell
   that the arena's own structures name (dimensions, space store cells, proxies, quote occurrences,
   shadows of base cells, provenance, the bound-dimension sets, the stores rank tail). (2) The
-  session's pin floor: when a query starts and the arena's size is not the size this session left
-  it at, someone else minted cells (a host, another session, a retained program), and everything
-  below the new size is pinned for good. A query that keeps its program (a dimension named, an
-  older cell written, a `CopyOut` refusal, mount roots) never reaches the collection, so the next
-  query pins it. What is collectible is therefore exactly what `settle()` re-minted since the last
-  pin: handles and results, which is the leak §7.4 measured.
-- **Refusals, each by name and changing nothing.** `MarksOutstanding` (a program, a script or a
-  host mark is live; not a pin, the next boundary tries again), `WatchesActive` (a subscription
-  holds result cells by number; not a pin), `Unmovable` (a reached cell is a runtime object or
-  names one: it holds cell numbers as integers; pins) and `LinkedFromOlderCell` (a cell below the
-  floor links into the tail, so its owner may hold the number; pins). Pinning is the conservative
-  answer to a refusal that would repeat: the arena stops asking, as the footprint stops being
-  bounded only for the cells it could not move.
+  session's pin floor: when a query starts and the arena's size is not the size this session left it
+  at, someone else minted cells (a host, another session, a retained program), and everything below
+  the new size is pinned for good. A query that keeps its program (a dimension named, an older cell
+  written, a `CopyOut` refusal, mount roots) never reaches the collection, so the next query pins
+  it. What is collectible is therefore exactly what `settle()` re-minted since the last pin: handles
+  and results, which is the leak §7.4 measured.
+- **Refusals, each by name and changing nothing.** `MarksOutstanding` (a program, a script or a host
+  mark is live; not a pin, the next boundary tries again), `WatchesActive` (a subscription holds
+  result cells by number; not a pin), `Unmovable` (a reached cell is a runtime object or names one:
+  it holds cell numbers as integers; pins) and `LinkedFromOlderCell` (a cell below the floor links
+  into the tail, so its owner may hold the number; pins). Pinning is the conservative answer to a
+  refusal that would repeat: the arena stops asking, as the footprint stops being bounded only for
+  the cells it could not move.
 - **Epochs.** The plan said the swap advances the epoch like the existing assignment, failing every
   old witness. Built narrower and stricter: the cells below the first dead or moved cell are the
   very cells they were and keep their epoch, so a witness a host holds on a pinned handle is still
@@ -894,8 +894,8 @@ differs from the plan above, in order.
 - **Measured** (`CollectionShrinksTheFootprintAgainstNoCollection`, 3000 distinct one-rule shapes
   bound and dropped, Release build, loaded machine): no collection 24044 cells; trigger 64, 51
   cells; the default trigger, 7667 cells (the arena at the end of the stream sits anywhere from the
-  live set to the trigger above it). Wall time was within noise across the three (about 0.08 ms
-  per query, collections included), so the walk is not visible against a query's own cost at these
+  live set to the trigger above it). Wall time was within noise across the three (about 0.08 ms per
+  query, collections included), so the walk is not visible against a query's own cost at these
   sizes. No claim is made for an arena of millions of live cells.
 - **Where a collection may not run, as built.** Only in `QueryExecutor::executeVortex` after the
   program is released and the session's tables are published, never inside a script statement, a
@@ -1676,11 +1676,11 @@ What landed, and where it differs from what the sections above proposed.
   every nested shape (`staleShapeReason`), then each path target's witness, before reading a rule.
   *Settle copy-out:* a rule's path is a child of the shape, so it is carried out with it and
   `refreshPathWitnesses` rewrites its epoch from the `replaced` map, as for a returned path.
-- **`d.vql.via` wiring** (`compile_shape_cells.cpp`): an inline closed functor (`{+d.tag: /+d.ref}`),
-  a `let`-bound functor and a variable holding a path value are all minted as a path cell linked
-  from the rule on `d.vql.via`. A `$name` inside the path stays refused (it is a closure, V6); a
-  closure target stays refused; a late rule still refuses only when a later query names the handle.
-  The `d.vql.via` dimension is named with the others when the engine is made.
+- **`d.vql.via` wiring** (`compile_shape_cells.cpp`): an inline closed functor
+  (`{+d.tag: /+d.ref}`), a `let`-bound functor and a variable holding a path value are all minted as
+  a path cell linked from the rule on `d.vql.via`. A `$name` inside the path stays refused (it is a
+  closure, V6); a closure target stays refused; a late rule still refuses only when a later query
+  names the handle. The `d.vql.via` dimension is named with the others when the engine is made.
 - **Consumers.** The one VQL consumer is the bare predicate (`[$s]`, `where $s`, `?$s`) of a held
   shape with a path target, which lowers to `ShapeHolds`. Every static consumer (`apply_shape`,
   `project`, composition inside a braced shape, a nested target) refuses such a shape by name, since
@@ -1692,12 +1692,45 @@ path (`mintPath` from the steps, under the ceiling) in every case and never shar
 box is an Int64 cell number plus a recorded epoch, and a shared path minted by a program has to be
 added to `settle()`'s live set and its box rewritten, which touches `ProgramArea`; the copy needs
 none of that, because a child of the shape is carried and re-witnessed by the machinery that already
-does so. The price is the path's own cells per path rule (its marker, its witness and a few cells per step)
-instead of one box and one scalar. It stays within the ruling's own "copy
-where not", and sharing is an optimisation to take if the cell count of path-heavy shapes shows up
-(RECLAIM R-C measures it). Open question for the owner: keep the copy, or build the box.
+does so. The price is the path's own cells per path rule (its marker, its witness and a few cells
+per step) instead of one box and one scalar. It stays within the ruling's own "copy where not", and
+sharing is an optimisation to take if the cell count of path-heavy shapes shows up (RECLAIM R-C
+measures it). Open question for the owner: keep the copy, or build the box.
 
 **Not built here:** a VQL consumer other than the bare predicate (so `apply_shape` with a path
-target, S2's reader, is still to do); the vagent arity row (P4); `ShapeProject` (P2); W2's
-requirement that a witness be present on a shape handle.
+target, S2's reader, is still to do); the vagent arity row (P4); `ShapeProject` (P2). (W2's
+requirement that a witness be present on a shape handle was the fourth item here; it is built, §10.)
 
+## 10. Built: cards W1 and W2, the witness holes (2026-12-02, branch `witness`)
+
+**W1 (views) was already built when the card was picked up.** Gate P's EPOCHREAD card is the
+in-graph check §7.2 asks for: the shared resolve routine in `compile_view_steps.cpp` reads the
+handle's `d.vql.epoch` rank, requires both witnesses to be present Int64s, and compares each with
+`EpochOfCell` of the source and view the boxes name, refusing by name (`viewWitnessMissingReason`,
+`viewNumberReusedReason`). Every consumer of a handle's cells goes through that routine, so the
+"copied by value" case refuses at the step. The coordinator plan's gate O line ("a handle copied by
+value without its witnesses is unchecked") was superseded by gate P and is stale. The pin (57 ops
+per step site, 183 for a one-step program) already includes the check, so nothing was re-measured or
+re-pinned. What was missing was the acceptance test for the integer round trip:
+`VqlViewEpochGraphTest.AHandleRebuiltFromItsNumbersRefusesOnEveryBlindRoute` (fresh boxes holding
+live numbers, no witness rank, stored in the data, stepped through every blind route).
+
+**W2 (shapes).** `staleShapeReason` no longer treats a missing `d.vql.epoch` as "unchecked": a shape
+with no witness, at the handle or at any nested level, is refused by name
+(`shapeWitnessMissingReason`: "has no epoch witness"). Every reader goes through it: the
+compile-time consumers (`shapeOfHandle`, `emitShapeHoldsForPathTargets`), the `ShapeHolds` opcode
+(handle and every nested shape, before any rule is read), the interning lookup (`heldShapeEqualTo`,
+which had its own stricter test, now redundant and removed) and the collector's liveness test. The
+wrap half was already complete: `registerShape` writes the witness through `fillShapeCells` at every
+level, for compile-time and run-time shapes alike, so no minting site changed. Tests:
+`vql_shape_holds_test.cpp` (handle, nested and copied-by-value handle at run time),
+`vql_shape_cells_test.cpp` (every static consumer, nested, interning).
+
+**The stale-number hole is not closed by W2.** A stale handle number that now names an *ordinary*
+cell (no shape marker) is not a shape handle to any reader, so no witness is ever consulted: it is
+read as a plain value and `ShapeHolds` is not run. This is the case pinned by
+`AStaleViaShapeNumberAtAReusedNumberIsNotTheShape` (answers `{a,b}`, not `{a}`). W2 as specified
+covers a number that still names a *marked* shape with the witness absent or wrong. Refusing the
+ordinary-cell case needs a decision about what a bare number means in a shape position (for example,
+a handle table keyed by epoch-qualified references, or refusing an Int64 variable where a shape is
+expected), which is a new ruling and was not taken here.

@@ -103,7 +103,9 @@ refreshShapeWitnesses(zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
 /// witness is not a number, or names an epoch other than the one the cell is
 /// in now (the number was released and reused), or it nests deeper than
 /// @p maxDepth, which only cells written by hand can. A shape with no witness
-/// at all is not refused here: requiring one is card W2's.
+/// at all is refused too, at every level (card W2): absent is not "unchecked".
+[[nodiscard]] std::string shapeWitnessMissingReason(bool outermost);
+
 [[nodiscard]] std::optional<std::string>
 staleShapeReason(const zigzag::ArenaManifold &arena,
                  const ShapeDimensions &dims, zigzag::CellRef shape,

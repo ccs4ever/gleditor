@@ -172,6 +172,14 @@ viaTargets(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
   return paths;
 }
 
+std::string shapeWitnessMissingReason(const bool outermost) {
+  return std::string{outermost ? "VQL a shape handle"
+                               : "VQL a shape nested in a handle"} +
+         " has no epoch witness: it was not made by a query of this session, "
+         "so whether its number still names the cell it was made with cannot "
+         "be told";
+}
+
 std::optional<std::string> staleShapeReason(const zigzag::ArenaManifold &arena,
                                             const ShapeDimensions &dims,
                                             const CellRef shape,
@@ -181,7 +189,13 @@ std::optional<std::string> staleShapeReason(const zigzag::ArenaManifold &arena,
       arena, dims, shape,
       [&](const CellRef level) {
         const auto witness = arena.linked(level, dims.epoch, DimVector::POS);
-        if (!witness) return false;
+        // Absent means refuse, at every level: a witness-less inner shape
+        // under a valid outer one, or a handle copied without the rank, says
+        // nothing about which cell its number named when it was made (W2).
+        if (!witness) {
+          reason = shapeWitnessMissingReason(level == shape);
+          return true;
+        }
         const auto recorded = arena.asInt64(*witness);
         const auto now      = arena.epochOfCell(level);
         if (!recorded || !now) {

@@ -191,6 +191,32 @@ TEST_F(VqlViewEpochGraphTest, AStaleHandleWithoutAWitnessIsRefusedNotAnswered) {
     EXPECT_THAT(refusalOf(query), testing::HasSubstr(noWitness)) << route;
 }
 
+TEST_F(VqlViewEpochGraphTest,
+       AHandleRebuiltFromItsNumbersRefusesOnEveryBlindRoute) {
+  // The integer round trip W1 closes: both boxes are fresh Int64 cells holding
+  // the numbers a live handle names (what IntOfCell yields and CellOfInt takes
+  // back), the cell is stored in the data, and no witness rank was copied.
+  // Every number is a live cell, so only the missing witness can refuse it.
+  const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
+  const auto parts = xanadu::vql::handleParts(arena, dims, handle);
+  ASSERT_TRUE(parts.has_value());
+  const auto rebuilt = arena.makeCell("rebuilt");
+  zigzag::expectWritten(arena.link(
+      rebuilt, dims.marker, false,
+      arena.makeScalarCell(static_cast<std::int64_t>(parts->source))));
+  zigzag::expectWritten(
+      arena.link(rebuilt, dims.of, false,
+                 arena.makeScalarCell(static_cast<std::int64_t>(parts->view))));
+  ASSERT_TRUE(arena
+                  .unlink(source, engine.resolveDimension("d.held"),
+                          zigzag::DimVector::POS)
+                  .has_value());
+  zigzag::expectWritten(
+      arena.link(source, engine.resolveDimension("d.held"), false, rebuilt));
+  for (const auto &[route, query] : blindRoutes)
+    EXPECT_THAT(refusalOf(query), testing::HasSubstr(noWitness)) << route;
+}
+
 TEST_F(VqlViewEpochGraphTest, ASecondWitnessMissingIsNotReadAsEpochZero) {
   const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
   const auto first = arena.linked(handle, dims.epoch, zigzag::DimVector::POS);

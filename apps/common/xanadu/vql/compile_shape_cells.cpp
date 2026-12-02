@@ -208,11 +208,8 @@ VQLCompiler::heldShapeEqualTo(const ShapeLiteral &expanded) const {
         !sameShape(expanded, *literal))
       continue;
     // A witness must be there and must still be the cell's own epoch: a number
-    // reused by a later cell is not the shape it names. Requiring one here is
-    // stricter than the readers, which only refuse a wrong one (W2).
-    if (!arena.linked(cell, dims->epoch, zigzag::DimVector::POS) ||
-        staleShapeReason(arena, *dims, cell, shapeLimits_.maxDepth))
-      continue;
+    // reused by a later cell is not the shape it names.
+    if (staleShapeReason(arena, *dims, cell, shapeLimits_.maxDepth)) continue;
     found = cell;
   }
   return found;
