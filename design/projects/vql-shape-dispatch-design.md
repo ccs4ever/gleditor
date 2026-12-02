@@ -912,6 +912,66 @@ differs from the plan above, in order.
   only above its host's last cell; letting a host register the cells it holds as roots would lift
   that, and is a small API the owner has not been asked for.
 
+*Owner rulings on R-C (2026-12-02) and what landed.*
+
+1. **Collection is on by default; the trigger stays 16384.** The rule for hosts, also written on
+   `VQLEngine::beginQuery` and `VortexHost::executeVQL`: a cell number a host keeps between queries
+   is valid only until the next collection unless the host bound it to a variable, passed it as
+   context, registered it (item 4), or raised `vql.reclaim.trigger_cells`.
+1. **Context cells are protected.** The cells a host passes into a query (`contextCells` of
+   `VortexHost::executeVQL`, `evaluatePath`, `evaluateStep`, every route reaches
+   `QueryExecutor::executeVortex`) keep their numbers. `beginQuery(contextCells)` raises the pin
+   floor past the highest of them. Pinned, not rooted: a root would be renumbered under the host's
+   `const&` vector. The price is the garbage below the highest context cell, which stays. Tested
+   with a context cell that is the result of an earlier query on the same session, churned through
+   600 queries past the trigger (`AContextCellFromAnEarlierQueryKeepsItsNumberUnderChurn`), and its
+   control (`WithoutTheContextRouteTheSameCellMoves`).
+1. **The exception after the swap is accepted as is.** `VQLEngine::reclaim` throws after the swap if
+   a view box write or a witness refresh is refused; `executeVortex` then reports an error with the
+   arena swapped and the session's tables partly rekeyed. No case reaches it; the owner accepts it
+   unchanged.
+1. **Host root registration (approved card).** `VQLEngine::registerRoot(cell)` returns
+   `std::expected<HostRootId, HostRootRefused>`; `unregisterRoot(id)` returns
+   `std::expected<VQLEngine*, HostRootRefused>` (a setter that can refuse); `rootCell(id)` returns
+   `std::expected<CellRef, HostRootRefused>`. Refusals by name: `NotACell`, `Unknown`, `Died`. No
+   sentinel. A host reaches it as `host.vqlEngine().registerRoot(...)`.
+   - **Renumbered, not pinned.** A registered cell is a root: a collection keeps it and what it
+     reaches, renumbers it densely, and `rootCell(id)` reads the number it has now. Pinning would
+     keep the number valid without a re-read, but a number cannot be kept without keeping the
+     arena's size at it (cells are dense, and reusing a freed number is refused, option F): a host
+     that mints a cell per query would raise the floor each time and nothing would ever be
+     collected, which is the problem the card exists for. The price is a re-read through the id, one
+     map lookup.
+   - **Registration declares the host done minting.** It moves the session's settled size to the
+     present, so the cells minted since the last query are not the pin `beginQuery` would take; any
+     of them that is neither registered nor reachable from a registered cell is garbage. A host that
+     released cells since (the epoch moved) is not covered: it stays pinned.
+   - **A registered cell that dies.** If its cell is released, or its number is reused (its epoch is
+     no longer the one recorded), the registration is dead: it roots nothing, `rootCell` answers
+     `Died`, and it stays dead (a later cell at that number is never adopted) until
+     `unregisterRoot`. Dead is checked on read and at every collection.
+   - **Caveat.** A cell below the floor that links into a registered cell above it refuses the
+     collection (`LinkedFromOlderCell`) and pins, as for any cell.
+   - **Measured** (`RegisteringTheCellsAHostMintsLetsTheSessionCollect`, 300 rounds of a host
+     minting a two-cell lens and then a session query minting a distinct shape, trigger 64): cells
+     added to the arena, 3000 without registration (every host mint pins what is below it), 71 with
+     it.
+1. **Settle check, option (c), approved.** `beginQuery` used to compare the cell count only, so a
+   host that released k cells and minted k others between queries went unnoticed and a collection
+   renumbered its cells. It now compares the size and the arena's release epoch with what the
+   session left. The session's own releases are folded in where they happen: `endQuery` and
+   `reclaim` record both; `QueryExecutor::executeVortex` calls `leaveQuery()` on every way out (a
+   failure and its rollback, a declaration only, a script statement, which is the same function) and
+   adopts the epoch only when the query left the size alone; a query that left cells (a kept
+   program, a failure part-way) stays unsettled and pins. A release path missed reads as foreign: it
+   pins (a leak), and never renumbers a foreign cell. Tests:
+   `AForeignReleaseAndRemintOfTheSameSizeIsPinned`,
+   `AFailedQueryOfTheSessionsOwnIsNotAForeignWrite`,
+   `AScriptStatementOfTheSessionsOwnIsNotAForeignWrite`. Two sessions on one arena now pin each
+   other's releases, which is safe and leaks only what is below.
+1. **Not in this card.** An incremental collector with a write barrier: a later card, approved only
+   if measurements call for it.
+
 *Recommendation.* Approve R0 and R-E now (both S, no core change); R-E bounds the repeated-query
 case the owner observed and R0 proves it. Approve R-C as the real bound and schedule it after P1's
 walker and before RP2 reaches a user: RP2's mint then registers one more root kind instead of

@@ -858,6 +858,15 @@ setting `vql.reclaim.trigger_cells`. No opcode, dimension, `CompactOpNode` or VM
 The arena footprint of a session is now a function of its live set (new
 tests `arena_reclaim_test.cpp`, `vql_reclaim_test.cpp`, and the shape and path footprint tests).
 
+RECLAIM R-C rulings (2026-12-02, branch `reclaim`, merged with `shapeholds`): collection stays on by
+default with the trigger 16384, and hosts must bind, pass as context, register or raise (rule in
+§7.4 and on `VQLEngine::beginQuery`); context cells of a query are pinned, not rooted; the exception
+after the swap is accepted as is; new card, host root registration (`VQLEngine::registerRoot`,
+`unregisterRoot`, `rootCell`; renumbered and read back through the id, `Died` by name); and the
+settle check compares size and release epoch, option (c), approved. Details, tests and counts in
+§7.4. The incremental collector and write barrier remain a later card only if measurements call for
+it.
+
 P1 ShapeHolds (2026-12-02, branch `shapeholds`, from `0a414d11`): the opcode and the `d.vql.via`
 wiring, §9 of `vql-shape-dispatch-design.md`. **Opcode 101**, appended after `ApplyPath` (100); the
 decode ceilings of the VM, the mesh and vagent moved to it. `ShapeHolds(candidate, handle, max_rules,
