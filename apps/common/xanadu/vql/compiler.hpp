@@ -119,6 +119,11 @@ struct CompilationResult {
   CompiledHandleTable shapes;
   /// Set exactly when success is false.
   std::optional<QueryErrorCategory> category;
+  /// The compile minted a dimension that a shape rule or path step names by
+  /// number on its d.vql.dim edge. Releasing the program would take the cell
+  /// the edge names, so the executor keeps the program, as it does for a run
+  /// that names a dimension.
+  bool mintedDimension{false};
 };
 
 /// Compares two microversions by causal ancestry: `<` is strict ancestor and
@@ -175,6 +180,13 @@ public:
 
   /// Resolves a dimension name to its DimRef, minting if non-existent.
   zigzag::DimRef resolveDimension(std::string_view name);
+
+  /// The same for a dimension a shape rule or path step names on its
+  /// d.vql.dim edge, which is data that outlives the program: when the name
+  /// is new the mint is the program's, and the result says so
+  /// (CompilationResult::mintedDimension), so the executor keeps the program
+  /// and with it the cell the edge's number names.
+  zigzag::DimRef dimensionForEdge(std::string_view name);
 
   /// Exports the compiled ArenaManifold instructions and zzstructure to a
   /// Store.
@@ -858,6 +870,8 @@ private:
   /// consumers of this query only (shapeOfHandle).
   std::unordered_set<zigzag::CellRef> lateHandles_;
   bool lateTargetMade_{false};
+  /// A dimension a shape rule or path step names was minted by this compile.
+  bool dimensionMinted_{false};
   struct LoopScope {
     explicit LoopScope(VQLCompiler &compiler) : compiler_(compiler) {
       ++compiler_.loopDepth_;

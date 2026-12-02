@@ -200,8 +200,10 @@ CellRef VQLCompiler::mintPathValue(const std::span<const PathStep> steps,
     throw QueryRefusal(QueryErrorCategory::Unsupported,
                        specs.error().message + " (functor $" + name + ")");
   pathDimensions_ = ensurePathDimensions(core_);
-  const auto path = mintPath(core_.arena(), *pathDimensions_, *specs,
-                             shapeLimits_.maxPathSteps);
+  for (const PathStepSpec &step : *specs)
+    (void)dimensionForEdge(step.dimension);
+  const auto path =
+      mintPath(core_, *pathDimensions_, *specs, shapeLimits_.maxPathSteps);
   if (!path)
     throw QueryRefusal(QueryErrorCategory::Unsupported,
                        path.error().message + " (functor $" + name + ")");

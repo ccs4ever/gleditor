@@ -184,11 +184,26 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
           }
         if (shapeDims && compiledShapes_.contains(cell) &&
             arena().linked(cell, shapeDims->marker, zigzag::DimVector::POS) &&
-            !staleShapeReason(arena(), *shapeDims, cell, shapeLimits_.maxDepth))
+            !staleShapeReason(arena(), *shapeDims, cell,
+                              shapeLimits_.maxDepth)) {
           shapes.push_back(cell);
+          // A rule's d.vql.dim box names its dimension by number, which the
+          // arena cannot see: a dimension cell is renumbered like any other
+          // above the floor, so it is reached through the box and the box is
+          // rewritten once it has moved.
+          if (const auto boxes = ruleDimensionBoxes(arena(), *shapeDims, cell,
+                                                    shapeLimits_.maxDepth))
+            for (const auto box : *boxes)
+              if (const auto named = arena().asInt64(box))
+                reach(static_cast<zigzag::CellRef>(*named));
+        }
         if (pathDims && isPathCell(arena(), *pathDims, cell) &&
-            !stalePathReason(arena(), *pathDims, cell))
+            !stalePathReason(arena(), *pathDims, cell)) {
           paths.push_back(cell);
+          for (const auto box : stepDimensionBoxes(arena(), *pathDims, cell))
+            if (const auto named = arena().asInt64(box))
+              reach(static_cast<zigzag::CellRef>(*named));
+        }
       };
   const auto mayMove = [&](const zigzag::CellRef cell) {
     return !zigzag::carriesRuntimeObjectClaim(arena(), cell,
@@ -275,6 +290,24 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
       throw std::runtime_error(*refused);
   rekey(paths);
   if (pathDims) refreshPathWitnesses(arena(), *pathDims, paths);
+  // The boxes follow the dimension cells they name. Read after the swap, so
+  // the boxes are the moved ones and a number that did not move is left as it
+  // is.
+  const auto follow = [&](const zigzag::CellRef box) {
+    const auto named = arena().asInt64(box);
+    if (!named) return;
+    const auto was = static_cast<zigzag::CellRef>(*named);
+    if (moved.contains(was)) rewriteDimensionEdge(arena(), box, to(was));
+  };
+  if (shapeDims)
+    for (const auto shape : shapes)
+      if (const auto boxes = ruleDimensionBoxes(arena(), *shapeDims, shape,
+                                                shapeLimits_.maxDepth))
+        for (const auto box : *boxes) follow(box);
+  if (pathDims)
+    for (const auto path : paths)
+      for (const auto box : stepDimensionBoxes(arena(), *pathDims, path))
+        follow(box);
 
   settledCells_ = arena().cellCount();
   settledEpoch_ = arena().releaseEpoch();

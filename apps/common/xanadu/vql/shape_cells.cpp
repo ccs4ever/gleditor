@@ -15,7 +15,7 @@ using zigzag::DimVector;
 std::optional<ShapeDimensions>
 findShapeDimensions(const zigzag::vortex::VortexCore &core) {
   ShapeDimensions dims;
-  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 13> names{{
+  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 14> names{{
       {&dims.marker, shapeMarkerDimension},
       {&dims.rule, viewRuleDimension},
       {&dims.kind, viewKindDimension},
@@ -28,6 +28,7 @@ findShapeDimensions(const zigzag::vortex::VortexCore &core) {
       {&dims.nested, shapeNestedDimension},
       {&dims.late, shapeLateDimension},
       {&dims.via, shapeViaDimension},
+      {&dims.dim, dimensionEdgeDimension},
       {&dims.epoch, viewEpochDimension},
   }};
   for (const auto &[slot, name] : names) {
@@ -52,6 +53,7 @@ ShapeDimensions ensureShapeDimensions(zigzag::vortex::VortexCore &core) {
       .nested = core.findOrMintDimension(shapeNestedDimension),
       .late   = core.findOrMintDimension(shapeLateDimension),
       .via    = core.findOrMintDimension(shapeViaDimension),
+      .dim    = core.findOrMintDimension(dimensionEdgeDimension),
       .epoch  = core.findOrMintDimension(viewEpochDimension),
   };
 }
@@ -170,6 +172,26 @@ viaTargets(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
       maxDepth);
   if (ended == Walk::TooDeep) return std::unexpected(depthReason(maxDepth));
   return paths;
+}
+
+std::expected<std::vector<CellRef>, std::string>
+ruleDimensionBoxes(const zigzag::ArenaManifold &arena,
+                   const ShapeDimensions &dims, const CellRef shape,
+                   const std::size_t maxDepth) {
+  std::vector<CellRef> boxes;
+  const auto ended = walkShapes(
+      arena, dims, shape,
+      [&](const CellRef level) {
+        const auto first = arena.linked(level, dims.rule, DimVector::POS);
+        if (!first) return false;
+        for (const CellRef rule : zigzag::rank(arena, *first, dims.rule))
+          if (const auto box = dimensionEdgeBox(arena, dims.dim, rule))
+            boxes.push_back(*box);
+        return false;
+      },
+      maxDepth);
+  if (ended == Walk::TooDeep) return std::unexpected(depthReason(maxDepth));
+  return boxes;
 }
 
 std::string shapeWitnessMissingReason(const bool outermost) {

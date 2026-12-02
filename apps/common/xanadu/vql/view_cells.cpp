@@ -1,6 +1,7 @@
 #include "common/xanadu/vql/view_cells.hpp"
 
 #include <algorithm>
+#include <format>
 #include <limits>
 
 namespace xanadu::vql {
@@ -197,6 +198,48 @@ std::optional<std::string> staleHandleReason(const zigzag::ArenaManifold &arena,
   };
   if (const auto why = check(*sourceBox, number(first), "source")) return why;
   return check(*viewBox, number(second), "view");
+}
+
+void writeDimensionEdge(zigzag::ArenaManifold &arena, const zigzag::DimRef edge,
+                        const CellRef owner, const zigzag::DimRef dimension) {
+  zigzag::expectWritten(
+      arena.link(owner, edge, false,
+                 arena.makeScalarCell(static_cast<std::int64_t>(dimension))));
+}
+
+std::expected<zigzag::DimRef, std::string>
+readDimensionEdge(const zigzag::ArenaManifold &arena, const zigzag::DimRef edge,
+                  const CellRef owner, const std::string_view what) {
+  const auto damaged = [&](const std::string_view why) {
+    return std::unexpected{std::format(
+        "VQL {} is damaged: {} (cell {}); it has no usable dimension edge "
+        "(d.vql.dim) and is never read by searching for its dimension by text",
+        what, why, owner)};
+  };
+  const auto box = arena.linked(owner, edge, DimVector::POS);
+  if (!box) return damaged("it has no d.vql.dim edge");
+  const auto number = arena.asInt64(*box);
+  if (!number || *number < 0 ||
+      static_cast<std::uint64_t>(*number) > std::numeric_limits<CellRef>::max())
+    return damaged("its d.vql.dim edge is not a cell number");
+  const auto dimension = static_cast<zigzag::DimRef>(*number);
+  if (!arena.contains(dimension))
+    return damaged("its d.vql.dim edge names no cell");
+  if (arena.textOf(dimension) != arena.textOf(owner))
+    return damaged("its d.vql.dim edge names a cell of another name");
+  return dimension;
+}
+
+std::optional<CellRef> dimensionEdgeBox(const zigzag::ArenaManifold &arena,
+                                        const zigzag::DimRef edge,
+                                        const CellRef owner) {
+  return arena.linked(owner, edge, DimVector::POS);
+}
+
+void rewriteDimensionEdge(zigzag::ArenaManifold &arena, const CellRef box,
+                          const CellRef dimension) {
+  zigzag::expectWritten(arena.setValueBits(
+      box, xanadu::ValueKind::Int64, static_cast<std::uint64_t>(dimension)));
 }
 
 } // namespace xanadu::vql

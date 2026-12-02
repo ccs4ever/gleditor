@@ -893,6 +893,17 @@ that call it, never re-implementing the fold; pivot, computed and late rules sta
 predicates (computed waits for V6 lens closures); a `d.vql.dim` rule-to-dimension edge is approved
 as its own later card; the prototype is dropped, not kept as an oracle.
 
+`d.vql.dim` edge (2026-12-02, branch `vqldim`, from `af153085`, §7.5.9 of
+`vql-shape-dispatch-design.md`): each dimension or nested shape rule and each path step now names
+its dimension cell on `d.vql.dim`, so `ShapeHolds` and `walkPath` follow one link instead of
+searching the `d.dims` rank by text. The edge is an Int64 box per rule, not a link to the dimension,
+because a link evicts and a dimension has one neighbour a side. A missing or wrong edge refuses by
+name (W2's ruling), never a search; reclamation reaches and rewrites the boxes; a dimension minted
+by a compile keeps its program (`CompilationResult::mintedDimension`). 4096 rules over 4096
+dimensions fell from 536 ms to 4.3 ms, a 64-rule shape beside 4096 unrelated dimensions from 13.5 ms
+to 52 µs; fuel is unchanged. No opcode, VM or `CompactOpNode` change. Tests:
+`tests/xuzz/vql_dim_edge_test.cpp`.
+
 Handle refusal (2026-12-02, branch `handlerefuse`, from `f7cc4d60`), owner-approved: wherever a
 shape or path handle is expected, an operand that is not a marked handle of that kind is refused by
 name and never read as a plain value (`ShapeHolds`, `ApplyPath`, and the compile-time consumers).
