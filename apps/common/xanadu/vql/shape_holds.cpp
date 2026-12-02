@@ -256,6 +256,14 @@ shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
   if (const auto stale =
           staleShapeReason(arena, shape, handle, limits.maxDepth))
     return std::unexpected{*stale};
+  // Every path target's witness before any rule is read: a rule an earlier
+  // rule's failure would never reach must not hide a path that went stale.
+  const auto vias = viaTargets(arena, shape, handle, limits.maxDepth);
+  if (!vias) return std::unexpected{vias.error()};
+  for (const CellRef via : *vias)
+    if (isPathCell(arena, path, via))
+      if (const auto stale = stalePathReason(arena, path, via))
+        return std::unexpected{*stale};
   return Reader{core, shape, path, limits, probe}.holds(candidate, handle, 0);
 }
 

@@ -428,6 +428,27 @@ TEST_F(VQLShapeHoldsTest, AStalePathTargetWitnessRefusesAtRunTime) {
   EXPECT_THAT(refused(a, handle), HasSubstr("witness is missing"));
 }
 
+TEST_F(VQLShapeHoldsTest, AStalePathHiddenBehindAFailingRuleStillRefuses) {
+  // a has no d.sub, so the first rule fails before the path rule is read.
+  const auto handle =
+      handleOf("let $s := { +d.sub, +d.tag: /+d.ref[1] } return $s");
+  EXPECT_TRUE(ask(a, handle).holds == false);
+  const auto rule    = *arena.linked(handle, shapeDims().rule, DimVector::POS);
+  const auto second  = *arena.linked(rule, shapeDims().rule, DimVector::POS);
+  const auto path    = *arena.linked(second, shapeDims().via, DimVector::POS);
+  const auto witness = *arena.linked(path, pathDims().epoch, DimVector::POS);
+  ASSERT_TRUE(arena.setValueBits(witness, xanadu::ValueKind::Int64, 12345));
+  EXPECT_THAT(refused(a, handle), HasSubstr("released and its number reused"));
+}
+
+TEST_F(VQLShapeHoldsTest, ALateRuleBesideAPathTargetRefusesWhereNamed) {
+  engine.setVariable("one", std::vector<CellRef>{a});
+  const auto handle = handleOf(
+      "for $i in $one let $s := { +d.tag: $i, +d.ref: /+d.ref[1] } return $s");
+  engine.setVariable("held", handle);
+  EXPECT_THAT(refusal("##/d.items[$held]"), HasSubstr("read at each use"));
+}
+
 TEST_F(VQLShapeHoldsTest, AStaleWitnessAlsoRefusesWhereTheShapeIsSpecialised) {
   const auto handle = handleOf("let $s := { +d.tag: /+d.ref[1] } return $s");
   engine.setVariable("held", handle);
