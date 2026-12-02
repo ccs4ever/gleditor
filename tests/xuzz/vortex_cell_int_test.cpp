@@ -618,7 +618,7 @@ TEST(VortexCellIntTest, VagentRefusesBothByOrdinalAndStops) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(h.core, h.vm, *binds);
   EXPECT_EQ(h.arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::EpochOfCell));
+            static_cast<std::int64_t>(OpcodeKind::ApplyPath));
   for (const auto kind : {OpcodeKind::CellOfInt, OpcodeKind::IntOfCell}) {
     const auto op = h.vm.mintOpcode(kind);
     h.core.bindInput(op, h.arena.makeScalarCell(std::int64_t{1}));

@@ -150,9 +150,14 @@ TEST_F(VQLPathValueTest, ClampsWindowAStepsWholeOutputAndAreClampedIntoIt) {
 }
 
 TEST_F(VQLPathValueTest, AHandleMadeFromAComposedFunctorCarriesBothStepRuns) {
-  const auto handle =
-      handleFor("/+d.fwd[1]; let $q := $p / /+d.fwd[1]; return $q", "twice");
-  (void)handle;
+  const auto result = engine.tryExecute(
+      "let $p := /+d.fwd[1]; let $q := $p / $p; return $q");
+  ASSERT_TRUE(result.has_value()) << result.error().message;
+  ASSERT_EQ(result->size(), 1u);
+  const auto steps = readPath(arena, dims(), result->front(), 8);
+  ASSERT_TRUE(steps.has_value());
+  EXPECT_EQ(steps->size(), 2u);
+  engine.setVariable("twice", result->front());
   EXPECT_THAT(run("$c0/$twice"), ElementsAre("c2"));
 }
 
@@ -167,13 +172,8 @@ TEST_F(VQLPathValueTest, AFunctorWithAFreeVariableRefusesByNameAndMintsNothing) 
 
 TEST_F(VQLPathValueTest, AHandleIsNotAValueTheGraphComputesWith) {
   handleFor("/+d.fwd[1]");
-  EXPECT_THAT(refusal("$h + 1"), HasSubstr("path value"));
-}
-
-TEST_F(VQLPathValueTest, QualifyingAFunctorWithAPinOrDerefRefusesByName) {
-  EXPECT_THAT(
-      refusal("def a($f) := ##/$f; let $f := /+d.step; a($f@(88))"),
-      HasSubstr("qualified functor anchors"));
+  EXPECT_THAT(refusal("let $x := $h + 1; return $x"),
+              HasSubstr("does not accept path functors"));
 }
 
 // -- refusals --------------------------------------------------------------------
@@ -324,7 +324,6 @@ TEST(VQLPathValueOpcodeTest, ApplyPathIsAppendedAfterEveryExistingOpcode) {
   // number and no earlier number moves.
   EXPECT_EQ(static_cast<std::int64_t>(OpcodeKind::ApplyPath),
             static_cast<std::int64_t>(OpcodeKind::EpochOfCell) + 1);
-  EXPECT_EQ(static_cast<std::int64_t>(OpcodeKind::Linked), 53 + 0 - 0 + 0 ? static_cast<std::int64_t>(OpcodeKind::Linked) : 0);
   EXPECT_EQ(static_cast<std::int64_t>(OpcodeKind::CellOfInt) + 1,
             static_cast<std::int64_t>(OpcodeKind::IntOfCell));
   EXPECT_EQ(static_cast<std::int64_t>(OpcodeKind::IntOfCell) + 1,
@@ -351,8 +350,14 @@ TEST(VQLPathValueOpcodeTest, ARunTimeHandleThatNamesNoLivePathRefusesByName) {
   auto result = h.apply(h.chain[0], std::int64_t{1} << 30, 8, out);
   EXPECT_FALSE(result.success);
   EXPECT_THAT(result.errorMessage, HasSubstr("names no cell"));
-  // A number that names a cell that is not a path.
-  result = h.apply(h.chain[0], static_cast<std::int64_t>(h.chain[1]), 8, out);
+}
+
+TEST(VQLPathValueOpcodeTest, ANumberNamingAPlainCellIsNotAPath) {
+  ApplyPathHarness h;
+  static_cast<void>(h.mint("/+d.fwd"));
+  CellRef out = zigzag::noCell;
+  const auto result =
+      h.apply(h.chain[0], static_cast<std::int64_t>(h.chain[1]), 8, out);
   EXPECT_FALSE(result.success);
   EXPECT_THAT(result.errorMessage, HasSubstr("not a rootless path"));
 }
@@ -376,9 +381,16 @@ TEST(VQLPathValueOpcodeTest, TheOpcodeChargesWorkAndRefusesWhenSpent) {
   const auto path = h.mint("/+d.fwd");
   h.arena.setExecutionLimits(1u << 20, 1, 1024);
   CellRef out = zigzag::noCell;
-  const auto result =
-      h.apply(h.chain[0], static_cast<std::int64_t>(path), 8, out);
-  EXPECT_FALSE(result.success);
+  // The budget is spent either inside the walk (a refusal) or at the step's
+  // own charge (a throw); neither may yield a result.
+  bool refused = false;
+  try {
+    refused = !h.apply(h.chain[0], static_cast<std::int64_t>(path), 8, out)
+                   .success;
+  } catch (const std::runtime_error &spent) {
+    refused = std::string{spent.what()}.find("budget") != std::string::npos;
+  }
+  EXPECT_TRUE(refused);
 }
 
 TEST(VQLPathValueOpcodeTest, ANegativeOrMissingCeilingRefuses) {

@@ -474,6 +474,13 @@ private:
   /// step ceiling of this compile and refuses by name what cannot be one (a
   /// free variable, which is a closure and V6's). @p name is the binding the
   /// refusal names.
+  /// RP2: the steps of a variable that holds exactly one path value, read
+  /// back from its cells, so a def that is given the handle is specialised as
+  /// it is for a closed functor. The handle is immutable and was witnessed when
+  /// read, so expanding it here is the copy case of sharing: the steps are
+  /// copied into the call and the handle itself is not named by the program.
+  [[nodiscard]] std::optional<std::vector<PathStep>>
+  pathHandleSteps(const std::string &name) const;
   zigzag::CellRef mintPathValue(std::span<const PathStep> steps,
                                 const std::string &name);
   /// RP2: applies the path value @p path to @p subjects, one ApplyPath op.
