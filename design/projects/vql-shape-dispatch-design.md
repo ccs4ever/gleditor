@@ -852,8 +852,8 @@ differs from the plan above, in order.
   shape, a path and a view handle's own cells are reached by their links; the two numbers a view
   handle holds in Int64 boxes (its source and its view) are the one reference the arena cannot see,
   so the engine names them while the arena marks (the single place a new handle kind registers its
-  root-following, as §7.4 asked). A `d.vql.via` rule target needs no root: P1 links the rule to a path cell it owns, so the
-  walk reaches the path through the link and names it to the callback like any other path (the test
+  root-following, as §7.4 asked). A `d.vql.via` rule target needs no root: P1 links the rule to a path cell it owns, so the walk
+  reaches the path through the link and names it to the callback like any other path (the test
   `ARulesOwnPathCellIsReachedAndItsWitnessRefreshed` holds this). A link's own dimension cell is
   reached and renumbered too, since any cell may be a dimension.
 - **The floor, and what never moves.** A cell number is a dense index, and the VM, the arena's own
