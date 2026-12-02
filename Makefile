@@ -710,6 +710,7 @@ XUDU_TEST_OBJS  := $(XUZZ_TEST_OBJS)
 SWARM_PEER_OBJS := $(call obj,tools/xudu-swarm-peer.cpp)
 UI_TEXT_BASELINE_OBJS := $(call obj,tools/ui-text-baseline.cpp)
 VQL_RANK_BENCH_OBJS := $(call obj,tools/vql-rank-benchmark.cpp)
+VQL_SHAPE_PROBE_OBJS := $(call obj,tools/vql-shape-probe.cpp)
 LINK_STRESS_OBJS := $(call obj,tools/render-link-stress.cpp)
 VQUERYC_SRCS    := $(shell find apps/vqueryc -name '*.cpp' 2>/dev/null)
 VQUERYC_OBJS    := $(call obj,$(VQUERYC_SRCS))
@@ -1143,6 +1144,11 @@ swarm-image:
 .PHONY: vql-rank-benchmark
 vql-rank-benchmark: $(OBJDIR)/vql-rank-benchmark
 $(OBJDIR)/vql-rank-benchmark: $(VQL_RANK_BENCH_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vql-shape-probe
+vql-shape-probe: $(OBJDIR)/vql-shape-probe
+$(OBJDIR)/vql-shape-probe: $(VQL_SHAPE_PROBE_OBJS) $(XUDU_CORE_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 # Scoped VQL experiment; inherits the compiler/standard probes and headless env.
