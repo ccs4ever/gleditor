@@ -511,6 +511,25 @@ TEST_F(VQLShapeHoldsTest, ANumberThatIsNotAShapeOrNamesNothingRefuses) {
   EXPECT_THAT(refused(a, b), HasSubstr("names no shape"));
 }
 
+TEST_F(VQLShapeHoldsTest, AnUnmarkedNumberIsRefusedAsNotAShapeHandle) {
+  const auto shape = handleOf("let $s := { +d.tag: \"red\" } return $s");
+  const auto path  = handleOf("let $p := /+d.ref; return $p");
+  // Past the arena, and at an ordinary cell: neither is read as a value.
+  EXPECT_THAT(refused(a, 1ull << 30), HasSubstr("not a shape handle"));
+  EXPECT_THAT(refused(a, b), HasSubstr("not a shape handle"));
+  // A reused number names an ordinary cell that was minted after the release.
+  const auto mark = arena.mark();
+  const auto gone = arena.makeCell("made, then released");
+  ASSERT_TRUE(arena.release(mark));
+  const auto reused = arena.makeCell("an ordinary cell");
+  ASSERT_EQ(reused, gone);
+  EXPECT_THAT(refused(a, gone), HasSubstr("not a shape handle"));
+  // A path handle where a shape is expected.
+  EXPECT_THAT(refused(a, path), HasSubstr("not a shape handle"));
+  // A valid handle still answers.
+  EXPECT_TRUE(ask(a, shape, {}).execution.success);
+}
+
 TEST_F(VQLShapeHoldsTest, ALateRuleRefusesByNameInsteadOfReadingAsPresence) {
   engine.setVariable("two", std::vector<CellRef>{a, b});
   const auto handles = run("for $i in $two let $s := { +d.tag: $i } return $s");

@@ -885,6 +885,19 @@ consumer. The rule owns a copy of the path rather than sharing it by a box (a de
 "share where possible"; owner question recorded in §9). Tests:
 `tests/xuzz/vql_shape_holds_test.cpp`.
 
+S1 spike for shape dispatch (2026-12-02, §7.5 of `vql-shape-dispatch-design.md`, branch `spike-s1`):
+a Vortex interpreter for the shape predicate agrees with `ShapeHolds` where it answers, serves none
+of what `ShapeHolds` refuses, and costs about 30x per rule, 71 cells and 1.9k fuel per call. Owner
+rulings: `ShapeHolds` is the only run-time shape predicate and `std:shape` (P5) holds thin wrappers
+that call it, never re-implementing the fold; pivot, computed and late rules stay refused as
+predicates (computed waits for V6 lens closures); a `d.vql.dim` rule-to-dimension edge is approved
+as its own later card; the prototype is dropped, not kept as an oracle.
+
+Handle refusal (2026-12-02, branch `handlerefuse`, from `f7cc4d60`), owner-approved: wherever a
+shape or path handle is expected, an operand that is not a marked handle of that kind is refused by
+name and never read as a plain value (`ShapeHolds`, `ApplyPath`, and the compile-time consumers).
+The bare `[$s]` predicate is ambiguous by grammar and unchanged; see §10 of the design.
+
 ## 5a. Original decision table (before W0)
 
 | Id  | Before | Decision                                                                                                                   | Recommendation                                                                                                                                                          |
