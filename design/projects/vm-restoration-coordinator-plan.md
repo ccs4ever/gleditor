@@ -669,6 +669,10 @@ VQLPredicatePushdownPruning` is load-flaky and passes alone. Rulings with these 
   rank cycle protection; card RECLAIM defined (§7.4 of `vql-shape-dispatch-design.md`) because a
   one-rule shape leaves seven cells per query that nothing reclaims.
 
+Measured on `shapewalk` merged with RP-PATH (`3ff3b5e1`): `xuzz_test` 5084 tests, 11 baseline failures
+plus load-flaky timing benchmarks that pass alone (Vortex `MemoizedVsUnmemoized...` fails about one
+run in three under load); `zigzag_test` 268 with 1 failure, `gleditor_test` 842 with 1.
+
 SHAPEWALK and RECLAIM stages R0 and R-E (2026-11-20, branch `shapewalk`, from `7717d58e`): the sixth
 and seventh rounds (§6.1.3 of the design), no core change. `walkShapes` drops its seen-set: a rule
 rank ends under `zigzag::rank`, and the nested edge is bounded by `vql.shape.max_depth` and refuses
