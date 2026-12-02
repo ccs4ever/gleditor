@@ -2829,7 +2829,7 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
     const auto &cell = slots_[dense];
     for (std::uint16_t i = 0; i < cell.linkCount; ++i) {
       const auto &link = links_[static_cast<std::size_t>(cell.linkOffset) + i];
-      for (const auto end : {link.pos, link.neg}) {
+      for (const auto end : {link.pos, link.neg, link.dim}) {
         if (!isEphemeral(end)) continue;
         const auto target = end & ~ephemeralBit;
         if (target >= floor && target < count)
@@ -2854,6 +2854,9 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
       const auto &link = links_[static_cast<std::size_t>(cell.linkOffset) + i];
       reach(link.pos);
       reach(link.neg);
+      // Any cell may be a dimension; one the arena never registered by name is
+      // alive only through the links that name it.
+      reach(link.dim);
     }
     namedBy(ref, reach);
   }
@@ -2903,6 +2906,7 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
       auto link = links_[linkRun + i];
       link.pos  = renumber(link.pos);
       link.neg  = renumber(link.neg);
+      link.dim  = renumber(link.dim);
       links.push_back(link);
     }
     const auto spanRun = static_cast<std::size_t>(cell.spanOffset);

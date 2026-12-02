@@ -44,6 +44,11 @@ std::string signature(const ArenaManifold &arena, const CellRef root,
   for (const auto cell : order) {
     out += arena.textOf(cell) + '#' +
            std::to_string(static_cast<int>(arena.valueKindOf(cell)));
+    // The scalar's canonical bits are not its text, and a swap that lost them
+    // would still read the same.
+    if (const auto slot = arena.cells()[cell & ~zigzag::ephemeralBit];
+        slot.valueBits != 0)
+      out += '=' + std::to_string(slot.valueBits);
     for (const auto dim : dims)
       for (const auto dir : {DimVector::POS, DimVector::NEG}) {
         const auto next = arena.linked(cell, dim, dir);
@@ -199,6 +204,27 @@ TEST_F(ArenaReclaimTest, TheCellsOfDimensionsAreNeverRenumbered) {
   EXPECT_GE(done->floor, (late & ~zigzag::ephemeralBit) + 1);
   EXPECT_EQ(arena.dimensionNamed("d.late"), late);
   EXPECT_EQ(arena.linked(root, late, DimVector::POS).has_value(), true);
+}
+
+// A dimension is any cell a link names; only the ones the arena registered by
+// name are pinned, so a plain cell used as a dimension must be reached and
+// renumbered through the link that names it.
+TEST_F(ArenaReclaimTest, ACellUsedAsADimensionFollowsTheLinksThatNameIt) {
+  (void)arena.makeCell("dead");
+  const auto root  = arena.makeCell("root");
+  const auto axis  = arena.makeCell("axis");
+  const auto other = arena.makeCell("other");
+  ASSERT_TRUE(arena.link(root, axis, DimVector::POS, other));
+
+  const auto done =
+      arena.reclaim(0, std::vector{root}, namedByNothing, anyMayMove);
+  ASSERT_TRUE(done.has_value());
+  const auto newRoot = done->moved.contains(root) ? done->moved.at(root) : root;
+  const auto newAxis = done->moved.contains(axis) ? done->moved.at(axis) : axis;
+  const auto next    = arena.linked(newRoot, newAxis, DimVector::POS);
+  ASSERT_TRUE(next.has_value());
+  EXPECT_EQ(arena.textOf(*next), "other");
+  EXPECT_EQ(arena.textOf(newAxis), "axis");
 }
 
 // promote() reads the swapped arena, so an answer promoted after a collection
