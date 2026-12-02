@@ -173,6 +173,10 @@ VQLCompiler::shapePredicateOfCell(const CellRef value,
     return std::nullopt;
   // A value that is itself a handle (a definition returned its argument) is
   // the shape it stands for, wherever it was computed.
+  const std::array<CellRef, 1> held{value};
+  if (const auto holds =
+          emitShapeHoldsForPathTargets(held, candidate, "(a call result)"))
+    return holds;
   expandedPredicateShapes_.push_back(
       expandPredicateShape(shapeOfHandle(value, "(a call result)")));
   return compileShapePredicate(expandedPredicateShapes_.back(), candidate);
@@ -188,6 +192,15 @@ VQLCompiler::compileShapePredicateValue(const ValueExpr &expression,
     // what the caller computes. A handle that is not a shape (a lens, a view)
     // is refused by shapeOfVariable rather than read as a truthy cell.
     if (!variableHoldsHandle(name)) return std::nullopt;
+    std::vector<CellRef> held;
+    if (const auto found = streamBindings_.find(name);
+        found != streamBindings_.end())
+      held = found->second;
+    else if (const auto found = varBindings_.find(name);
+             found != varBindings_.end() && found->second)
+      held = {*found->second};
+    if (const auto holds = emitShapeHoldsForPathTargets(held, candidate, name))
+      return holds;
     expandedPredicateShapes_.push_back(
         expandPredicateShape(shapeOfVariable(name)));
     return compileShapePredicate(expandedPredicateShapes_.back(), candidate);

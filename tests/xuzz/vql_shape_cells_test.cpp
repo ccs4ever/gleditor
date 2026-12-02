@@ -277,11 +277,6 @@ TEST_F(VQLShapeCellsTest, TheInlineFormAtItsConsumerStillWorks) {
       partner);
 }
 
-TEST_F(VQLShapeCellsTest, PathAndFunctorTargetsAreRefusedByName) {
-  EXPECT_THAT(refusalOf("let $s := { +d.tag: /+d.keep } return $s"),
-              testing::HasSubstr("rootless partial path"));
-}
-
 // A computed target made where the handle is one cell for many turns or calls
 // (a loop, a def) is not captured: the cells hold none, the rule says so
 // (d.vql.late), and this query's consumers read the expression where they
