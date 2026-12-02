@@ -852,9 +852,10 @@ differs from the plan above, in order.
   shape, a path and a view handle's own cells are reached by their links; the two numbers a view
   handle holds in Int64 boxes (its source and its view) are the one reference the arena cannot see,
   so the engine names them while the arena marks (the single place a new handle kind registers its
-  root-following, as §7.4 asked). `d.vql.via` boxes are not roots because nothing writes one yet
-  (§8.10: wiring a path as a shape target refuses by name); when P1 does, it adds one line to the
-  same callback.
+  root-following, as §7.4 asked). A `d.vql.via` rule target needs no root: P1 links the rule to a path cell it owns, so the
+  walk reaches the path through the link and names it to the callback like any other path (the test
+  `ARulesOwnPathCellIsReachedAndItsWitnessRefreshed` holds this). A link's own dimension cell is
+  reached and renumbered too, since any cell may be a dimension.
 - **The floor, and what never moves.** A cell number is a dense index, and the VM, the arena's own
   tables and the host all hold some. The collector therefore renumbers only the tail above a floor
   that is the larger of two things. (1) `ArenaManifold::identityFloor()`: one past the last cell
@@ -874,9 +875,9 @@ differs from the plan above, in order.
   answer to a refusal that would repeat: the arena stops asking, as the footprint stops being
   bounded only for the cells it could not move.
 - **Epochs.** The plan said the swap advances the epoch like the existing assignment, failing every
-  old witness. Built narrower and stricter: the cells below the first dead or moved cell are the very
-  cells they were and keep their epoch, so a witness a host holds on a pinned handle is still true;
-  every cell from there up, and every number a dead cell held, is a later epoch (the same run
+  old witness. Built narrower and stricter: the cells below the first dead or moved cell are the
+  very cells they were and keep their epoch, so a witness a host holds on a pinned handle is still
+  true; every cell from there up, and every number a dead cell held, is a later epoch (the same run
   `release()` pushes). A held handle is re-witnessed by the session after the move (shapes by
   `refreshShapeWitnesses`, paths by `refreshPathWitnesses`, view handles by rewriting their boxes
   and `refreshViewWitnesses`, the table's and the variables' recorded epochs by taking the moved
