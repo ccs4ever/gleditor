@@ -2782,8 +2782,7 @@ std::uint32_t ArenaManifold::identityFloor() const noexcept {
   for (const auto &[quote, space] : quoteSpace_) pin(quote);
   for (const auto cell : provenanceCells_) pin(cell);
   if (authorshipRoot_) pin(*authorshipRoot_);
-  for (const auto &[base, dense] : overlay_)
-    floor = std::max(floor, dense + 1);
+  for (const auto &[base, dense] : overlay_) floor = std::max(floor, dense + 1);
   for (const auto &[dim, set] : boundDimensions_) {
     pin(dim);
     pin(set.arenaDim);
@@ -2804,14 +2803,13 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
         namedBy,
     const gleditor::cpp26::function_ref<bool(CellRef)> mayMove) {
   if (outstandingMarks_ > 0)
-    return std::unexpected{ReclaimRefused{ReclaimRefusal::MarksOutstanding, {}}};
+    return std::unexpected{
+        ReclaimRefused{ReclaimRefusal::MarksOutstanding, {}}};
 
   const auto count = static_cast<std::uint32_t>(slots_.size());
   const auto floor = std::min(std::max(pinned, identityFloor()), count);
-  Reclaimed result{.floor       = floor,
-                   .cellsBefore = count,
-                   .cellsAfter  = count,
-                   .moved       = {}};
+  Reclaimed result{
+      .floor = floor, .cellsBefore = count, .cellsAfter = count, .moved = {}};
   if (floor == count) return result;
 
   // Marked above the floor only: everything below it stays whatever it holds.

@@ -270,7 +270,8 @@ TEST_F(VQLShapeVariableTest, RepeatedQueriesOverHeldShapesHaveAFixedFootprint) {
   EXPECT_EQ(engine.shapeCount(), 0u);
 }
 
-TEST_F(VQLShapeVariableTest, DistinctShapesPerQueryGrowByTheirCellsBelowTheTrigger) {
+TEST_F(VQLShapeVariableTest,
+       DistinctShapesPerQueryGrowByTheirCellsBelowTheTrigger) {
   // The per-query regression check (RECLAIM R0): each query here writes a shape
   // the session has not held, so nothing is interned, and the one it rebinds
   // away from leaves its cells in the middle of the arena where no mark spans

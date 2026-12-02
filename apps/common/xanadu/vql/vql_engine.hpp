@@ -129,7 +129,8 @@ public:
     Reason reason{Reason::MarksOutstanding};
     std::optional<zigzag::CellRef> cell;
   };
-  [[nodiscard]] static std::string_view toString(ReclaimDeclined::Reason reason);
+  [[nodiscard]] static std::string_view
+  toString(ReclaimDeclined::Reason reason);
   /// Notes the arena before a query runs. A cell someone else minted since this
   /// session last settled (a host, another session) may be held by number, so
   /// it and everything below it is out of every later collection's reach.

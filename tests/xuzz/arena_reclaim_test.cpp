@@ -23,9 +23,9 @@ using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
 
-const auto namedByNothing = [](CellRef, gleditor::cpp26::function_ref<void(
-                                            CellRef)>) {};
-const auto anyMayMove = [](CellRef) { return true; };
+const auto namedByNothing = [](CellRef,
+                               gleditor::cpp26::function_ref<void(CellRef)>) {};
+const auto anyMayMove     = [](CellRef) { return true; };
 
 /// What a reader sees from @p root, independent of any cell number: cells in
 /// discovery order with their text, value kind and the discovery index each
@@ -69,8 +69,8 @@ TEST_F(ArenaReclaimTest, DeadCellsAreDroppedAndSurvivorsCloseTheGap) {
   const auto before = arena.cellCount();
   const auto epoch  = arena.epochOfCell(kept);
 
-  const auto done = arena.reclaim(0, std::vector{root}, namedByNothing,
-                                  anyMayMove);
+  const auto done =
+      arena.reclaim(0, std::vector{root}, namedByNothing, anyMayMove);
   ASSERT_TRUE(done.has_value());
   EXPECT_EQ(done->cellsBefore, before);
   EXPECT_EQ(done->cellsAfter, before - 2);
@@ -92,8 +92,8 @@ TEST_F(ArenaReclaimTest, CellsBelowTheFirstChangeKeepTheirEpoch) {
   const auto root  = arena.makeCell("root");
   const auto epoch = arena.epochOfCell(early);
   (void)arena.makeCell("dead");
-  const auto done = arena.reclaim(0, std::vector{early, root}, namedByNothing,
-                                  anyMayMove);
+  const auto done =
+      arena.reclaim(0, std::vector{early, root}, namedByNothing, anyMayMove);
   ASSERT_TRUE(done.has_value());
   EXPECT_TRUE(done->moved.empty());
   EXPECT_EQ(arena.epochOfCell(early), epoch);
@@ -108,8 +108,8 @@ TEST_F(ArenaReclaimTest, TheReachableGraphReadsTheSameAfterTheSwap) {
   for (int i = 0; i < 300; ++i) {
     const auto cell = arena.makeCell("c" + std::to_string(i));
     if (i % 3 == 0) {
-      ASSERT_TRUE(arena.link(live.back(), i % 2 ? rank : side, DimVector::POS,
-                             cell));
+      ASSERT_TRUE(
+          arena.link(live.back(), i % 2 ? rank : side, DimVector::POS, cell));
       live.push_back(cell);
     }
   }
@@ -120,8 +120,8 @@ TEST_F(ArenaReclaimTest, TheReachableGraphReadsTheSameAfterTheSwap) {
   const auto before = signature(arena, root, dims);
   const auto cells  = arena.cellCount();
 
-  const auto done = arena.reclaim(0, std::vector{root}, namedByNothing,
-                                  anyMayMove);
+  const auto done =
+      arena.reclaim(0, std::vector{root}, namedByNothing, anyMayMove);
   ASSERT_TRUE(done.has_value());
   EXPECT_EQ(signature(arena, root, dims), before);
   EXPECT_LT(arena.cellCount(), cells);
@@ -150,8 +150,8 @@ TEST_F(ArenaReclaimTest, AMarkOutstandingRefusesAndChangesNothing) {
   (void)arena.makeCell("dead");
   const auto mark   = arena.mark();
   const auto before = arena.cellCount();
-  const auto done   = arena.reclaim(0, std::vector{root}, namedByNothing,
-                                    anyMayMove);
+  const auto done =
+      arena.reclaim(0, std::vector{root}, namedByNothing, anyMayMove);
   ASSERT_FALSE(done.has_value());
   EXPECT_EQ(done.error().reason, zigzag::ReclaimRefusal::MarksOutstanding);
   EXPECT_EQ(arena.cellCount(), before);
@@ -167,8 +167,8 @@ TEST_F(ArenaReclaimTest, AnOlderCellLinkingIntoTheTailRefuses) {
   (void)arena.makeCell("dead");
   ASSERT_TRUE(arena.link(older, rank, DimVector::POS, tail));
   const auto before = arena.cellCount();
-  const auto done   = arena.reclaim(floor, std::vector{tail}, namedByNothing,
-                                    anyMayMove);
+  const auto done =
+      arena.reclaim(floor, std::vector{tail}, namedByNothing, anyMayMove);
   ASSERT_FALSE(done.has_value());
   EXPECT_EQ(done.error().reason, zigzag::ReclaimRefusal::LinkedFromOlderCell);
   EXPECT_EQ(done.error().cell, tail);
@@ -192,8 +192,8 @@ TEST_F(ArenaReclaimTest, TheCellsOfDimensionsAreNeverRenumbered) {
   const auto late = arena.ensureDimension("d.late");
   const auto root = arena.makeCell("root");
   ASSERT_TRUE(arena.link(root, late, DimVector::POS, arena.makeCell("x")));
-  const auto done = arena.reclaim(0, std::vector{root}, namedByNothing,
-                                  anyMayMove);
+  const auto done =
+      arena.reclaim(0, std::vector{root}, namedByNothing, anyMayMove);
   ASSERT_TRUE(done.has_value());
   // The dead cell sits under the late dimension, so it cannot be collected.
   EXPECT_GE(done->floor, (late & ~zigzag::ephemeralBit) + 1);
@@ -206,8 +206,8 @@ TEST_F(ArenaReclaimTest, TheCellsOfDimensionsAreNeverRenumbered) {
 TEST(ArenaReclaimPromoteTest, PromoteAfterASwapMapsTheSurvivors) {
   auto scroll = std::make_shared<xanadu::UserPermascroll>();
   xanadu::Store store{scroll};
-  auto head = store.sliceGenesis(xanadu::MicroversionId{});
-  head      = store.latest();
+  auto head       = store.sliceGenesis(xanadu::MicroversionId{});
+  head            = store.latest();
   const auto base = store.rebuildManifold(head);
   ArenaManifold arena{&base};
 
@@ -221,8 +221,8 @@ TEST(ArenaReclaimPromoteTest, PromoteAfterASwapMapsTheSurvivors) {
   ASSERT_TRUE(arena.link(root, dim, DimVector::POS, beta));
   ASSERT_TRUE(arena.link(beta, dim, DimVector::POS, gamma));
 
-  const auto done = arena.reclaim(0, std::vector{root}, namedByNothing,
-                                  anyMayMove);
+  const auto done =
+      arena.reclaim(0, std::vector{root}, namedByNothing, anyMayMove);
   ASSERT_TRUE(done.has_value());
   const auto promoted = zigzag::promote(store, head, arena, root);
   ASSERT_TRUE(promoted.has_value());

@@ -520,8 +520,9 @@ for the rule rank, and keep a depth-bounded recursion on `nested` using P3's cei
 set, so that the ruling is followed to the letter and the bound is still a number.
 
 Q17. **RECLAIM stage choice.** *Accepted, the recommended path (seventh round, §6.1.3).* R0 and R-E
-are built now, in the card SHAPEWALK; R-C is a later card, after the walker and before RP2 reaches a
-user, and is not built. The trigger setting and the roots protocol stay PENDING with R-C (§7.4).
+are built in the card SHAPEWALK; R-C is built in the card RECLAIM-C, on branch `reclaim` (§7.4,
+status of 2026-12-02), ahead of RP2 reaching a user. The trigger setting is
+`vql.reclaim.trigger_cells`; the roots protocol is recorded in §7.4.
 
 Q7. **vagent.** *Settled by the approval of P4:* the arity rows are in scope, the CELLINT precedent
 (refused by ordinal) is not followed.
@@ -835,6 +836,77 @@ dimension rules with no target, a literal target, or a nested shape that is itse
 equal held handle whose witness still holds. A computed or late target, a name, a computed rule and
 a Binding mint are not interned, because the cells or the compile-time table hold something the text
 does not. Views are not interned.
+
+*Status (2026-12-02, card RECLAIM-C, branch `reclaim`).* R-C is built. What it does, and where it
+differs from the plan above, in order.
+
+- **Where.** `ArenaManifold::reclaim` (`arena_manifold.cpp`) is the swap: it builds fresh cell,
+  link, content and scratch storage from what the roots reach and swaps it in, so no `CellRef` below
+  a floor changes. `VQLEngine::reclaim` (`vql/reclaim.cpp`) is the session half: it names the roots,
+  calls the arena, then re-keys what the session keyed by number. `ProgramArea` and `CopyOut` are
+  untouched; `CopyOut` was not generalised, because a collection needs no floor mark and no
+  description step (it copies in place into storage it owns), which retires approval 2 of the list
+  above as unneeded rather than granting it.
+- **Roots, as built.** The results of the query that just ran, every variable's cells, every key of
+  the handle table (shapes, lenses, computed-view rules) and the roots of every session mount. A
+  shape, a path and a view handle's own cells are reached by their links; the two numbers a view
+  handle holds in Int64 boxes (its source and its view) are the one reference the arena cannot see,
+  so the engine names them while the arena marks (the single place a new handle kind registers its
+  root-following, as §7.4 asked). `d.vql.via` boxes are not roots because nothing writes one yet
+  (§8.10: wiring a path as a shape target refuses by name); when P1 does, it adds one line to the
+  same callback.
+- **The floor, and what never moves.** A cell number is a dense index, and the VM, the arena's own
+  tables and the host all hold some. The collector therefore renumbers only the tail above a floor
+  that is the larger of two things. (1) `ArenaManifold::identityFloor()`: one past the last cell
+  that the arena's own structures name (dimensions, space store cells, proxies, quote occurrences,
+  shadows of base cells, provenance, the bound-dimension sets, the stores rank tail). (2) The
+  session's pin floor: when a query starts and the arena's size is not the size this session left
+  it at, someone else minted cells (a host, another session, a retained program), and everything
+  below the new size is pinned for good. A query that keeps its program (a dimension named, an
+  older cell written, a `CopyOut` refusal, mount roots) never reaches the collection, so the next
+  query pins it. What is collectible is therefore exactly what `settle()` re-minted since the last
+  pin: handles and results, which is the leak §7.4 measured.
+- **Refusals, each by name and changing nothing.** `MarksOutstanding` (a program, a script or a
+  host mark is live; not a pin, the next boundary tries again), `WatchesActive` (a subscription
+  holds result cells by number; not a pin), `Unmovable` (a reached cell is a runtime object or
+  names one: it holds cell numbers as integers; pins) and `LinkedFromOlderCell` (a cell below the
+  floor links into the tail, so its owner may hold the number; pins). Pinning is the conservative
+  answer to a refusal that would repeat: the arena stops asking, as the footprint stops being
+  bounded only for the cells it could not move.
+- **Epochs.** The plan said the swap advances the epoch like the existing assignment, failing every
+  old witness. Built narrower and stricter: the cells below the first dead or moved cell are the very
+  cells they were and keep their epoch, so a witness a host holds on a pinned handle is still true;
+  every cell from there up, and every number a dead cell held, is a later epoch (the same run
+  `release()` pushes). A held handle is re-witnessed by the session after the move (shapes by
+  `refreshShapeWitnesses`, paths by `refreshPathWitnesses`, view handles by rewriting their boxes
+  and `refreshViewWitnesses`, the table's and the variables' recorded epochs by taking the moved
+  cell's epoch), but only if its witness held *before* the move, so a handle that was already stale
+  stays stale and refuses by name.
+- **Trigger.** `vql.reclaim.trigger_cells` (default 16384, `defaultReclaimTriggerCells`, a
+  `defaultSettingSpecs()` entry read by `VortexHostConfig::fromStore`; positive only, as the other
+  ceilings are): the arena is collected at a query boundary once it has grown by that many cells
+  above what the last collection kept. The test of the trigger is two integer compares per query;
+  the work is O(cells + links) once per trigger, so about one cell-walk per few thousand queries.
+- **Measured** (`CollectionShrinksTheFootprintAgainstNoCollection`, 3000 distinct one-rule shapes
+  bound and dropped, Release build, loaded machine): no collection 24044 cells; trigger 64, 51
+  cells; the default trigger, 7667 cells (the arena at the end of the stream sits anywhere from the
+  live set to the trigger above it). Wall time was within noise across the three (about 0.08 ms
+  per query, collections included), so the walk is not visible against a query's own cost at these
+  sizes. No claim is made for an arena of millions of live cells.
+- **Where a collection may not run, as built.** Only in `QueryExecutor::executeVortex` after the
+  program is released and the session's tables are published, never inside a script statement, a
+  `watch`, or with any mark outstanding. A cell number a host holds from an earlier query and did
+  not bind to a variable is not a root: it keeps naming a cell only until the next collection, and
+  then names another or none, so its witness (if it has one) fails by name and a plain cell's number
+  is simply not the host's any more. That is the owner's to confirm (open question below).
+- **Open for the owner.** (a) The default trigger of 16384 makes the behaviour live for every
+  session; a host that keeps raw result cells across queries (rather than binding them) must raise
+  it or bind them. (b) The prefix scan makes a collection O(all cells), not O(live); an incremental
+  collector would need a write barrier on older cells (a core change not made here). (c) The
+  `d.vql.via` root waits for P1. (d) A host that mints its own cells between every pair of queries
+  (a lens refresh, say) pins everything below each of them, so a session driven that way is bounded
+  only above its host's last cell; letting a host register the cells it holds as roots would lift
+  that, and is a small API the owner has not been asked for.
 
 *Recommendation.* Approve R0 and R-E now (both S, no core change); R-E bounds the repeated-query
 case the owner observed and R0 proves it. Approve R-C as the real bound and schedule it after P1's

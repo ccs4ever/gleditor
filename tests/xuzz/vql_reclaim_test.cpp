@@ -108,12 +108,13 @@ TEST_F(VQLReclaimTest, CollectionShrinksTheFootprintAgainstNoCollection) {
     const auto begin = std::chrono::steady_clock::now();
     for (int round = 1; round <= rounds; ++round)
       (void)session.execute("let $s := { +d.n: " + std::to_string(round) +
-                            " } return $s");
+                                  " } return $s");
     const auto elapsed = std::chrono::steady_clock::now() - begin;
-    return std::pair{other.cellCount(),
-                     std::chrono::duration<double, std::milli>(elapsed).count()};
+    return std::pair{
+        other.cellCount(),
+        std::chrono::duration<double, std::milli>(elapsed).count()};
   };
-  const auto [kept, keptMs]      = run(1u << 30);
+  const auto [kept, keptMs]       = run(1u << 30);
   const auto [bounded, boundedMs] = run(trigger);
   const auto [roomy, roomyMs]     = run(defaultReclaimTriggerCells);
   std::printf("[reclaim] %d distinct one-rule shapes: no collection %zu cells "
@@ -129,8 +130,8 @@ TEST_F(VQLReclaimTest, ALowTriggerCollectsAfterEveryQueryAndResultsFollow) {
   engine.setShapeLimits({.reclaimTriggerCells = 1});
   const auto baseline = arena.cellCount();
   for (int round = 1; round <= 40; ++round) {
-    const auto result = engine.execute("let $s := { +d.n: " +
-                                       std::to_string(round) + " } return $s");
+    const auto result = engine.execute(
+        "let $s := { +d.n: " + std::to_string(round) + " } return $s");
     ASSERT_EQ(result.size(), 1u);
     // The result is the number the shape has now, not the one it was made at.
     EXPECT_TRUE(engine.compilerShapes().contains(result.front()));
@@ -186,7 +187,8 @@ TEST_F(VQLReclaimTest, ADroppedHandleNumberFailsItsWitnessAfterTheSwap) {
 }
 
 TEST_F(VQLReclaimTest, AnInternedShapeStaysOneHandleAcrossASwap) {
-  (void)engine.execute("let $a := { +d.keep }; let $b := { +d.keep } return $a");
+  (void)engine.execute(
+      "let $a := { +d.keep }; let $b := { +d.keep } return $a");
   ASSERT_EQ(engine.getVariable("a"), engine.getVariable("b"));
   ASSERT_EQ(engine.shapeCount(), 1u);
   for (int round = 1; round <= 20; ++round) distinctShape(round, "t");
@@ -264,8 +266,8 @@ TEST_F(VQLReclaimTest, TwoSessionsOnOneArenaKeepTheirOwnHandles) {
     (void)other.execute("let $u := { +d.n: " + std::to_string(round) +
                         " } return $u");
   }
-  EXPECT_FALSE(staleShapeReason(arena, shapeDims(), engine.getVariable("mine")
-                                                        .front()));
+  EXPECT_FALSE(
+      staleShapeReason(arena, shapeDims(), engine.getVariable("mine").front()));
   EXPECT_TRUE(
       engine.compilerShapes().contains(engine.getVariable("mine").front()));
   EXPECT_FALSE(
@@ -406,7 +408,8 @@ TEST_F(VQLReclaimViewTest, ViewHandlesHaveAFootprintTheLiveSetDecides) {
   EXPECT_FALSE(staleHandleReason(arena, *dims, held.front()).has_value());
 }
 
-TEST_F(VQLReclaimViewTest, AHeldViewFollowsItsCellsWhenTheOnesUnderItAreDropped) {
+TEST_F(VQLReclaimViewTest,
+       AHeldViewFollowsItsCellsWhenTheOnesUnderItAreDropped) {
   for (int round = 0; round < 10; ++round)
     (void)engine.execute("let $w := $task{ d.1 <=> d.priority } return $w");
   (void)engine.execute("let $v := $task{ d.1 <=> d.priority } return $v");
@@ -461,9 +464,8 @@ TEST(VQLReclaimSettingTest, AHostReadsTheTriggerFromTheStore) {
                 .shapeLimits.reclaimTriggerCells,
             defaultReclaimTriggerCells);
   auto head = store.primaryCurrentVersion();
-  head      = xanadu::setSetting(store, head,
-                                 xanadu::settings::kVqlReclaimTriggerCells,
-                                 std::int64_t{99});
+  head      = xanadu::setSetting(
+      store, head, xanadu::settings::kVqlReclaimTriggerCells, std::int64_t{99});
   store.repointCurrentVersion(head);
   const auto config = zigzag::vortex::VortexHostConfig::fromStore(store);
   ASSERT_EQ(config.shapeLimits.reclaimTriggerCells, 99u);
@@ -474,9 +476,8 @@ TEST(VQLReclaimSettingTest, AHostReadsTheTriggerFromTheStore) {
   EXPECT_EQ(host.vqlEngine().shapeLimits().reclaimTriggerCells, 99u);
 
   // A trigger of zero is not a ceiling, so it is not taken.
-  head = xanadu::setSetting(store, head,
-                            xanadu::settings::kVqlReclaimTriggerCells,
-                            std::int64_t{0});
+  head = xanadu::setSetting(
+      store, head, xanadu::settings::kVqlReclaimTriggerCells, std::int64_t{0});
   store.repointCurrentVersion(head);
   EXPECT_EQ(zigzag::vortex::VortexHostConfig::fromStore(store)
                 .shapeLimits.reclaimTriggerCells,

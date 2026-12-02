@@ -395,8 +395,8 @@ struct Promoted {
 
 /// Why reclaim() changed nothing.
 enum class ReclaimRefusal : std::uint8_t {
-  MarksOutstanding, ///< a mark is live: moving cells would corrupt its undo
-  Unmovable,        ///< a cell the walk reached must keep its number
+  MarksOutstanding,    ///< a mark is live: moving cells would corrupt its undo
+  Unmovable,           ///< a cell the walk reached must keep its number
   LinkedFromOlderCell, ///< a cell that is not moving links to one that would
 };
 
@@ -997,12 +997,11 @@ public:
    * Costs O(cells + links); the ops, stores and permascroll are untouched
    * (R8).
    */
-  [[nodiscard]] std::expected<Reclaimed, ReclaimRefused> reclaim(
-      std::uint32_t pinned, std::span<const CellRef> roots,
-      gleditor::cpp26::function_ref<void(
-          CellRef, gleditor::cpp26::function_ref<void(CellRef)>)>
-          namedBy,
-      gleditor::cpp26::function_ref<bool(CellRef)> mayMove);
+  [[nodiscard]] std::expected<Reclaimed, ReclaimRefused>
+  reclaim(std::uint32_t pinned, std::span<const CellRef> roots,
+          gleditor::cpp26::function_ref<void(
+              CellRef, gleditor::cpp26::function_ref<void(CellRef)>)> namedBy,
+          gleditor::cpp26::function_ref<bool(CellRef)> mayMove);
 
   /// Dead entries compact() would reclaim, for a test or a diagnostic.
   [[nodiscard]] std::size_t deadLinks() const noexcept {

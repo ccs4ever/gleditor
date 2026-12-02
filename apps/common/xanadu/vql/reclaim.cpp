@@ -45,7 +45,7 @@ void VQLEngine::beginQuery() {
 }
 
 void VQLEngine::endQuery(std::vector<zigzag::CellRef> &results) {
-  settledCells_ = arena().cellCount();
+  settledCells_      = arena().cellCount();
   const auto trigger = shapeLimits_.reclaimTriggerCells;
   // The pin floor can only rise past reclaimFloor_, so this is the cheap
   // upper bound on what a collection could find; the real floor is read only
@@ -88,29 +88,30 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   std::vector<zigzag::CellRef> shapes;
   std::vector<zigzag::CellRef> paths;
   std::unordered_set<zigzag::CellRef> seen;
-  const auto namedBy = [&](const zigzag::CellRef cell,
-                           const gleditor::cpp26::function_ref<
-                               void(zigzag::CellRef)> reach) {
-    if (!seen.insert(cell).second) return;
-    if (viewDims)
-      if (const auto parts = handleParts(arena(), *viewDims, cell);
-          parts && !xanadu::vql::staleHandleReason(arena(), *viewDims, cell)) {
-        reach(parts->source);
-        reach(parts->view);
-        views.push_back({cell, parts->sourceBox, parts->source,
-                         parts->viewBox, parts->view});
-      }
-    if (shapeDims && compiledShapes_.contains(cell) &&
-        arena().linked(cell, shapeDims->marker, zigzag::DimVector::POS) &&
-        !staleShapeReason(arena(), *shapeDims, cell, shapeLimits_.maxDepth))
-      shapes.push_back(cell);
-    if (pathDims && isPathCell(arena(), *pathDims, cell) &&
-        !stalePathReason(arena(), *pathDims, cell))
-      paths.push_back(cell);
-  };
+  const auto namedBy =
+      [&](const zigzag::CellRef cell,
+          const gleditor::cpp26::function_ref<void(zigzag::CellRef)> reach) {
+        if (!seen.insert(cell).second) return;
+        if (viewDims)
+          if (const auto parts = handleParts(arena(), *viewDims, cell);
+              parts &&
+              !xanadu::vql::staleHandleReason(arena(), *viewDims, cell)) {
+            reach(parts->source);
+            reach(parts->view);
+            views.push_back({cell, parts->sourceBox, parts->source,
+                             parts->viewBox, parts->view});
+          }
+        if (shapeDims && compiledShapes_.contains(cell) &&
+            arena().linked(cell, shapeDims->marker, zigzag::DimVector::POS) &&
+            !staleShapeReason(arena(), *shapeDims, cell, shapeLimits_.maxDepth))
+          shapes.push_back(cell);
+        if (pathDims && isPathCell(arena(), *pathDims, cell) &&
+            !stalePathReason(arena(), *pathDims, cell))
+          paths.push_back(cell);
+      };
   const auto mayMove = [&](const zigzag::CellRef cell) {
-    return !zigzag::carriesRuntimeObjectClaim(
-        arena(), cell, core().dims().runtimeObjectClaim);
+    return !zigzag::carriesRuntimeObjectClaim(arena(), cell,
+                                              core().dims().runtimeObjectClaim);
   };
 
   auto done = arena().reclaim(reclaimFloor_, roots, namedBy, mayMove);
@@ -152,9 +153,8 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   compiledShapes_.swap(shapeTable);
   decltype(shapeEpochs_) epochs;
   for (const auto &[handle, kept] : shapeEpochs_)
-    epochs.emplace(to(handle), moved.contains(handle)
-                                   ? epochOf(to(handle), kept)
-                                   : kept);
+    epochs.emplace(to(handle),
+                   moved.contains(handle) ? epochOf(to(handle), kept) : kept);
   shapeEpochs_.swap(epochs);
   decltype(heldEpochs_) held;
   for (const auto &[key, kept] : heldEpochs_) {
@@ -173,8 +173,7 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
       if (!moved.contains(target)) return;
       if (!core().writeValue(
               to(box), 0, std::nullopt,
-              zigzag::vortex::CellValue{
-                  static_cast<std::int64_t>(to(target))}))
+              zigzag::vortex::CellValue{static_cast<std::int64_t>(to(target))}))
         throw std::logic_error(
             "a dynamic view handle's box could not be rewritten");
     };
