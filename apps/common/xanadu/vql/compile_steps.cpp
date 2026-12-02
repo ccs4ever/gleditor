@@ -195,42 +195,42 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
                     " holds a path value and other values; a path is applied "
                     "only when every value it holds is a path");
           if (aliases.size() != 1)
-            throw QueryRefusal(
-                QueryErrorCategory::Unsupported,
-                "VQL $" + name + " holds " + std::to_string(aliases.size()) +
-                    " path values; apply one path at a time");
+            throw QueryRefusal(QueryErrorCategory::Unsupported,
+                               "VQL $" + name + " holds " +
+                                   std::to_string(aliases.size()) +
+                                   " path values; apply one path at a time");
           refuseHandles(stepRefusal);
           if (!hasContext) stream = {core_.home()};
           // The clamp, predicates and the rest are applied below, as for any
           // step.
           nextStream = emitApplyPath(stream, aliases.front());
         } else {
-        // A session variable that holds an empty cell and no closure is what
-        // a lens handle looks like once the table that explained it is gone
-        // (another engine or session): say so instead of failing in the VM.
-        for (const CellRef alias : aliases)
-          if (constantCells_.contains(alias) &&
-              core_.arena().textOf(alias).empty() && !vm_.closureValue(alias))
-            throw QueryRefusal(
-                QueryErrorCategory::Unsupported,
-                "VQL lens value $" + name +
-                    " is not statically known: it is bound to an empty cell "
-                    "that is neither a closure nor a lens this session "
-                    "compiled (a handle from another engine or session)");
-        if (!hasContext) {
-          nextStream = aliases;
-          hasContext = true;
-          stream     = nextStream;
-          continue;
-        }
-        refuseHandles(stepRefusal);
-        nextStream = emitMap(stream, [&](const CellRef candidate) {
-          RuntimeClosureInvocation invocation{
-              .callee = ValueExpr{.kind = name}, .args = {}, .argNames = {}};
-          return compileClosureInvocation(
-              invocation, candidate,
-              zigzag::vortex::ClosureCallMode::Contextual);
-        });
+          // A session variable that holds an empty cell and no closure is what
+          // a lens handle looks like once the table that explained it is gone
+          // (another engine or session): say so instead of failing in the VM.
+          for (const CellRef alias : aliases)
+            if (constantCells_.contains(alias) &&
+                core_.arena().textOf(alias).empty() && !vm_.closureValue(alias))
+              throw QueryRefusal(
+                  QueryErrorCategory::Unsupported,
+                  "VQL lens value $" + name +
+                      " is not statically known: it is bound to an empty cell "
+                      "that is neither a closure nor a lens this session "
+                      "compiled (a handle from another engine or session)");
+          if (!hasContext) {
+            nextStream = aliases;
+            hasContext = true;
+            stream     = nextStream;
+            continue;
+          }
+          refuseHandles(stepRefusal);
+          nextStream = emitMap(stream, [&](const CellRef candidate) {
+            RuntimeClosureInvocation invocation{
+                .callee = ValueExpr{.kind = name}, .args = {}, .argNames = {}};
+            return compileClosureInvocation(
+                invocation, candidate,
+                zigzag::vortex::ClosureCallMode::Contextual);
+          });
         }
       } else {
         throw std::invalid_argument("unbound point-free functor '" +

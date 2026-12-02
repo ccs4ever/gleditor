@@ -63,10 +63,9 @@ struct VQLPathValueTest : testing::Test {
 
   /// Returns the functor as a value and keeps it in $h.
   CellRef handleFor(const std::string &functor, const std::string &name = "h") {
-    const auto result = engine.tryExecute("let $p := " + functor +
-                                          "; return $p");
-    EXPECT_TRUE(result.has_value())
-        << (result ? "" : result.error().message);
+    const auto result =
+        engine.tryExecute("let $p := " + functor + "; return $p");
+    EXPECT_TRUE(result.has_value()) << (result ? "" : result.error().message);
     if (!result || result->size() != 1) return zigzag::noCell;
     engine.setVariable(name, result->front());
     return result->front();
@@ -92,7 +91,8 @@ struct VQLPathValueTest : testing::Test {
   }
 };
 
-// -- let, argument, return, apply ----------------------------------------------
+// -- let, argument, return, apply
+// ----------------------------------------------
 
 TEST_F(VQLPathValueTest, ALetBoundFunctorIsReturnedAsAMarkedPathCell) {
   const auto handle = handleFor("/+d.fwd[1]");
@@ -150,8 +150,8 @@ TEST_F(VQLPathValueTest, ClampsWindowAStepsWholeOutputAndAreClampedIntoIt) {
 }
 
 TEST_F(VQLPathValueTest, AHandleMadeFromAComposedFunctorCarriesBothStepRuns) {
-  const auto result = engine.tryExecute(
-      "let $p := /+d.fwd[1]; let $q := $p / $p; return $q");
+  const auto result =
+      engine.tryExecute("let $p := /+d.fwd[1]; let $q := $p / $p; return $q");
   ASSERT_TRUE(result.has_value()) << result.error().message;
   ASSERT_EQ(result->size(), 1u);
   const auto steps = readPath(arena, dims(), result->front(), 8);
@@ -161,10 +161,10 @@ TEST_F(VQLPathValueTest, AHandleMadeFromAComposedFunctorCarriesBothStepRuns) {
   EXPECT_THAT(run("$c0/$twice"), ElementsAre("c2"));
 }
 
-TEST_F(VQLPathValueTest, AFunctorWithAFreeVariableRefusesByNameAndMintsNothing) {
-  const auto before = arena.cellCount();
-  const auto message =
-      refusal("let $n := 1; let $p := /+d.fwd[$n]; return $p");
+TEST_F(VQLPathValueTest,
+       AFunctorWithAFreeVariableRefusesByNameAndMintsNothing) {
+  const auto before  = arena.cellCount();
+  const auto message = refusal("let $n := 1; let $p := /+d.fwd[$n]; return $p");
   EXPECT_THAT(message, HasSubstr("$p"));
   EXPECT_LE(arena.cellCount(), before + 16u)
       << "a refused return must not leave its path behind";
@@ -176,10 +176,11 @@ TEST_F(VQLPathValueTest, AHandleIsNotAValueTheGraphComputesWith) {
               HasSubstr("does not accept path functors"));
 }
 
-// -- refusals --------------------------------------------------------------------
+// -- refusals
+// --------------------------------------------------------------------
 
 TEST_F(VQLPathValueTest, AStaleWitnessRefusesByNameAtRunTime) {
-  const auto handle = handleFor("/+d.fwd[1]");
+  const auto handle  = handleFor("/+d.fwd[1]");
   const auto witness = *arena.linked(handle, dims().epoch, DimVector::POS);
   ASSERT_TRUE(arena.setValueBits(witness, xanadu::ValueKind::Int64, 12345));
   EXPECT_THAT(refusal("$c0/$h"), HasSubstr("released and its number reused"));
@@ -193,7 +194,7 @@ TEST_F(VQLPathValueTest, AMissingWitnessRefusesByName) {
 
 TEST_F(VQLPathValueTest, TheStepCeilingIsHonouredByTheOpcodeAsWellAsTheMint) {
   handleFor("/+d.fwd/+d.fwd/+d.fwd", "three");
-  ShapeLimits lowered = engine.shapeLimits();
+  ShapeLimits lowered  = engine.shapeLimits();
   lowered.maxPathSteps = 2;
   engine.setShapeLimits(lowered);
   EXPECT_THAT(refusal("$c0/$three"), HasSubstr("vql.path.max_steps"));
@@ -212,13 +213,15 @@ TEST_F(VQLPathValueTest, AnExhaustedWorkBudgetRefusesTheWalkByName) {
   EXPECT_THAT(run("$c0/$two"), ElementsAre("c2", "c3", "c3"));
 }
 
-TEST_F(VQLPathValueTest, ShapeRuleTargetsAreRefusedByNameUntilTheConsumersWalkThem) {
+TEST_F(VQLPathValueTest,
+       ShapeRuleTargetsAreRefusedByNameUntilTheConsumersWalkThem) {
   handleFor("/+d.fwd[1]");
   EXPECT_THAT(refusal("let $s := {+d.owner: $h}; return $s"),
               HasSubstr("path value"));
 }
 
-// -- copy-out at settle ----------------------------------------------------------
+// -- copy-out at settle
+// ----------------------------------------------------------
 
 TEST_F(VQLPathValueTest, ASettledHandleIsACopyWhoseWitnessNamesItsNewEpoch) {
   const auto before = arena.cellCount();
@@ -227,8 +230,7 @@ TEST_F(VQLPathValueTest, ASettledHandleIsACopyWhoseWitnessNamesItsNewEpoch) {
   // steps and its witness stayed because a result names them.
   EXPECT_LT(arena.cellCount() - before, 24u);
   EXPECT_FALSE(stalePathReason(arena, dims(), handle).has_value());
-  EXPECT_EQ(arena.asInt64(
-                *arena.linked(handle, dims().epoch, DimVector::POS)),
+  EXPECT_EQ(arena.asInt64(*arena.linked(handle, dims().epoch, DimVector::POS)),
             static_cast<std::int64_t>(*arena.epochOfCell(handle)));
 }
 
@@ -251,7 +253,8 @@ TEST_F(VQLPathValueTest, ApplyingAHandleMintsNoOperationAndNoSessionCell) {
       << "a settled application leaves the arena as it found it";
 }
 
-// -- RECLAIM R-C ---------------------------------------------------------------
+// -- RECLAIM R-C
+// ---------------------------------------------------------------
 
 // Awaiting RECLAIM R-C (design/projects/vql-shape-dispatch-design.md, §7.4):
 // every handle a session mints stays reachable until the collector exists, so
@@ -263,23 +266,27 @@ TEST_F(VQLPathValueTest, PathHandlesGrowTheArenaAtAFixedRateAwaitingRC) {
   handleFor("/+d.fwd[1]", "g0");
   const auto perPath = arena.cellCount() - base;
   ASSERT_GT(perPath, 0u);
-  for (int i = 1; i < 10; ++i)
-    handleFor("/+d.fwd[1]", "g" + std::to_string(i));
+  for (int i = 1; i < 10; ++i) handleFor("/+d.fwd[1]", "g" + std::to_string(i));
   EXPECT_EQ(arena.cellCount() - base, 10 * perPath);
 }
 
-// -- equalByValue ----------------------------------------------------------------
+// -- equalByValue
+// ----------------------------------------------------------------
 
 TEST(VQLPathValueSharedComparisonTest, OneDefinitionOfEqualByValue) {
   using zigzag::vortex::equalByValue;
-  EXPECT_TRUE(equalByValue(CellValue{std::string{"a"}}, CellValue{std::string{"a"}}));
-  EXPECT_FALSE(equalByValue(CellValue{std::string{"1"}}, CellValue{std::string{"1.0"}}));
+  EXPECT_TRUE(
+      equalByValue(CellValue{std::string{"a"}}, CellValue{std::string{"a"}}));
+  EXPECT_FALSE(
+      equalByValue(CellValue{std::string{"1"}}, CellValue{std::string{"1.0"}}));
   EXPECT_TRUE(equalByValue(CellValue{std::int64_t{2}}, CellValue{2.0}));
-  EXPECT_TRUE(equalByValue(CellValue{std::string{"2"}}, CellValue{std::int64_t{2}}));
+  EXPECT_TRUE(
+      equalByValue(CellValue{std::string{"2"}}, CellValue{std::int64_t{2}}));
   EXPECT_FALSE(equalByValue(CellValue{std::int64_t{2}}, CellValue{true}));
 }
 
-// -- the opcode ------------------------------------------------------------------
+// -- the opcode
+// ------------------------------------------------------------------
 
 struct ApplyPathHarness {
   zigzag::ArenaManifold arena;
@@ -299,17 +306,19 @@ struct ApplyPathHarness {
   CellRef mint(const std::string &source) {
     Parser parser(source);
     const auto query = parser.parseQuery();
-    const auto steps = classifyFunctorPath(std::get<PathExpression>(query.expr));
+    const auto steps =
+        classifyFunctorPath(std::get<PathExpression>(query.expr));
     EXPECT_TRUE(steps.has_value());
     const auto path = mintPath(arena, *findPathDimensions(core), *steps, 8);
     EXPECT_TRUE(path.has_value());
     return path.value_or(zigzag::noCell);
   }
 
-  zigzag::vortex::ExecutionResult
-  apply(const CellRef subject, const std::int64_t handle,
-        const std::int64_t ceiling, CellRef &out) {
-    out = arena.makeCell();
+  zigzag::vortex::ExecutionResult apply(const CellRef subject,
+                                        const std::int64_t handle,
+                                        const std::int64_t ceiling,
+                                        CellRef &out) {
+    out           = arena.makeCell();
     const auto op = vm.mintOpcode(OpcodeKind::ApplyPath);
     core.bindInput(op, subject);
     core.bindInput(op, arena.makeScalarCell(handle));
@@ -385,8 +394,8 @@ TEST(VQLPathValueOpcodeTest, TheOpcodeChargesWorkAndRefusesWhenSpent) {
   // own charge (a throw); neither may yield a result.
   bool refused = false;
   try {
-    refused = !h.apply(h.chain[0], static_cast<std::int64_t>(path), 8, out)
-                   .success;
+    refused =
+        !h.apply(h.chain[0], static_cast<std::int64_t>(path), 8, out).success;
   } catch (const std::runtime_error &spent) {
     refused = std::string{spent.what()}.find("budget") != std::string::npos;
   }
@@ -403,7 +412,8 @@ TEST(VQLPathValueOpcodeTest, ANegativeOrMissingCeilingRefuses) {
   EXPECT_THAT(result.errorMessage, HasSubstr("step ceiling"));
 }
 
-// -- every place a new opcode must be known -------------------------------------
+// -- every place a new opcode must be known
+// -------------------------------------
 
 TEST(VQLPathValueOpcodeTest, TheDecodeCeilingReachesItAndStopsThere) {
   zigzag::ArenaManifold arena;

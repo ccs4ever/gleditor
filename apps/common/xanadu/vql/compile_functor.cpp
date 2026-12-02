@@ -47,8 +47,7 @@ bool VQLCompiler::isFunctorArgument(const ValueExpr &argument) const {
       std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
   if (!path || !*path) return false;
   const auto &expression = **path;
-  if (namesBareVariable(expression) &&
-      pathHandleSteps(expression.anchor.name))
+  if (namesBareVariable(expression) && pathHandleSteps(expression.anchor.name))
     return true;
   const bool boundAnchor = expression.anchor.kind == AnchorKind::Variable &&
                            functorBindings_.contains(expression.anchor.name);
@@ -208,9 +207,9 @@ VQLCompiler::pathHandleSteps(const std::string &name) const {
   steps.reserve(specs->size());
   for (const PathStepSpec &spec : *specs) {
     PathStep step;
-    step.selector = SignedDimensionStep{.dimName   = spec.dimension,
-                                        .direction = spec.direction,
-                                        .isBidir   = spec.bidirectional};
+    step.selector   = SignedDimensionStep{.dimName   = spec.dimension,
+                                          .direction = spec.direction,
+                                          .isBidir   = spec.bidirectional};
     step.rangeClamp = spec.clamp;
     steps.push_back(std::move(step));
   }
@@ -271,8 +270,8 @@ VQLCompiler::functorArgument(const PathExpression &path) {
     if (path.anchor.versionPin || path.anchor.derefMaster)
       throw std::invalid_argument(
           "qualified functor anchors are refused: a version pin or master "
-        "dereference qualifies a cell, and a functor or path value is not a "
-        "cell (it has no versions and no master); apply it with /$name");
+          "dereference qualifies a cell, and a functor or path value is not a "
+          "cell (it has no versions and no master); apply it with /$name");
     validateFunctorCaptureSteps(found->second);
     chargeFunctorCaptureCopyWork(found->second, [&](const std::size_t work) {
       chargeClosedFunctorTemplateWork(work);

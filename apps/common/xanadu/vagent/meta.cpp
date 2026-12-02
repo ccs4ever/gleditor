@@ -153,10 +153,11 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       // CellOfInt/IntOfCell/EpochOfCell/ApplyPath are decodable (the ceiling
       // reaches them) but stay absent: a constant number would forge a
       // reference to any cell, and vagent neither mints nor consumes a path
-      // handle (they are VQL session cells), so ApplyPath has no arity row. Host-state operations and closure operations remain absent from
-      // this table; a kind absent here makes validation refuse it by ordinal.
-      // The two kinds below are variadic: `in` is the fixed head and
-      // kVariadic lists their stride.
+      // handle (they are VQL session cells), so ApplyPath has no arity row.
+      // Host-state operations and closure operations remain absent from this
+      // table; a kind absent here makes validation refuse it by ordinal. The
+      // two kinds below are variadic: `in` is the fixed head and kVariadic
+      // lists their stride.
       {static_cast<std::int64_t>(OpcodeKind::ProjectTopology), 3, 1},
       {static_cast<std::int64_t>(OpcodeKind::VqlMaskProbe), 2, 1},
       {static_cast<std::int64_t>(OpcodeKind::Find), 2, 1},

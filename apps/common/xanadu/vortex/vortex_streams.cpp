@@ -882,7 +882,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     iteratorSlots_.erase(target);
     cellReferences_.erase(target);
     iterators_.erase(target);
-    streams_[target] = std::make_shared<std::vector<CellRef>>(std::move(reached));
+    streams_[target] =
+        std::make_shared<std::vector<CellRef>>(std::move(reached));
     break;
   }
   default:

@@ -180,7 +180,8 @@ VQLCompiler::HandleKind VQLCompiler::handleKindOf(const CellRef cell) const {
   // other half (an entry kept for a cell that was released).
   if (carriesShapeMarker(core_.arena(), cell))
     return HandleKind::UnrecordedShape;
-  if (const auto dims = pathDimensions(); dims && isPathCell(core_.arena(), *dims, cell))
+  if (const auto dims = pathDimensions();
+      dims && isPathCell(core_.arena(), *dims, cell))
     return HandleKind::PathHandle;
   return HandleKind::None;
 }
@@ -199,8 +200,8 @@ CellRef VQLCompiler::mintPathValue(const std::span<const PathStep> steps,
     throw QueryRefusal(QueryErrorCategory::Unsupported,
                        specs.error().message + " (functor $" + name + ")");
   pathDimensions_ = ensurePathDimensions(core_);
-  const auto path =
-      mintPath(core_.arena(), *pathDimensions_, *specs, shapeLimits_.maxPathSteps);
+  const auto path = mintPath(core_.arena(), *pathDimensions_, *specs,
+                             shapeLimits_.maxPathSteps);
   if (!path)
     throw QueryRefusal(QueryErrorCategory::Unsupported,
                        path.error().message + " (functor $" + name + ")");

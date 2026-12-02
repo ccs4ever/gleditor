@@ -347,7 +347,8 @@ TEST(VortexEpochOfCellTest, UnsupportedCompositionIsRefused) {
   }
 }
 
-TEST(VortexEpochOfCellTest, TheDecodeCeilingReachesEpochOfCellAndItsSuccessorStopsAfterApplyPath) {
+TEST(VortexEpochOfCellTest,
+     TheDecodeCeilingReachesEpochOfCellAndItsSuccessorStopsAfterApplyPath) {
   Harness h;
   EXPECT_EQ(h.vm.getOpcodeKind(h.arena.makeScalarCell(
                 static_cast<std::int64_t>(OpcodeKind::IntOfCell))),
