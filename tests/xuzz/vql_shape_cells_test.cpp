@@ -567,6 +567,32 @@ TEST_F(VQLShapeCellsTest, EveryConsumerOfAShapeVariableChecksTheWitness) {
         << query;
 }
 
+TEST_F(VQLShapeCellsTest, EveryConsumerOfAShapeVariableRequiresTheWitness) {
+  const auto handle = handleOf("let $s := { +d.keep } return $s");
+  ASSERT_TRUE(arena.unlink(handle, dims().epoch, DimVector::POS).has_value());
+  for (const char *query : {"##{ $s }", "##[$s]", "project(##, $s)",
+                            "apply_shape(##, $s)", "##[{ $s, +d.tag }]"})
+    EXPECT_THAT(refusalOf(query), testing::HasSubstr("no epoch witness"))
+        << query;
+}
+
+TEST_F(VQLShapeCellsTest, ANestedShapeWithoutAWitnessRefusesTheOuter) {
+  const auto handle = handleOf("let $s := { +d.keep: { +d.tag } } return $s");
+  const auto inner  = *rulesOf(handle).front().nested;
+  ASSERT_TRUE(arena.unlink(inner, dims().epoch, DimVector::POS).has_value());
+  const auto message = refusalOf("##{ $s }");
+  EXPECT_THAT(message, testing::HasSubstr("nested in a handle"));
+  EXPECT_THAT(message, testing::HasSubstr("no epoch witness"));
+}
+
+TEST_F(VQLShapeCellsTest, AShapeWrittenAgainIsNotInternedOverAWitnessLessOne) {
+  const auto first = handleOf("let $s := { +d.keep } return $s");
+  ASSERT_TRUE(arena.unlink(first, dims().epoch, DimVector::POS).has_value());
+  const auto again = handleOf("let $t := { +d.keep } return $t");
+  EXPECT_NE(again, first);
+  EXPECT_TRUE(neighbour(again, dims().epoch).has_value());
+}
+
 TEST_F(VQLShapeCellsTest, ANestedShapeWithAStaleWitnessRefusesTheOuter) {
   const auto handle  = handleOf("let $s := { +d.keep: { +d.tag } } return $s");
   const auto inner   = *rulesOf(handle).front().nested;

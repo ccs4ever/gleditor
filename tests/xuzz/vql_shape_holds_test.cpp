@@ -417,6 +417,37 @@ TEST_F(VQLShapeHoldsTest, ANestedShapesStaleWitnessRefusesToo) {
   EXPECT_THAT(refused(b, handle), HasSubstr("nested in a handle"));
 }
 
+// W2: a witness must be present. A handle copied by value, or rebuilt from
+// its number, carries no epoch rank, and absent is refused, not unchecked.
+TEST_F(VQLShapeHoldsTest, AHandleWithoutAWitnessRefusesAtRunTimeByName) {
+  const auto handle = handleOf("let $s := { +d.tag } return $s");
+  ASSERT_TRUE(
+      arena.unlink(handle, shapeDims().epoch, DimVector::POS).has_value());
+  EXPECT_THAT(refused(a, handle), HasSubstr("no epoch witness"));
+}
+
+TEST_F(VQLShapeHoldsTest,
+       ANestedShapeWithoutAWitnessCannotHideUnderAValidOuter) {
+  const auto handle = handleOf("let $s := { +d.tag: { +d.sub } } return $s");
+  const auto rule   = *arena.linked(handle, shapeDims().rule, DimVector::POS);
+  const auto nested = *arena.linked(rule, shapeDims().nested, DimVector::POS);
+  ASSERT_TRUE(
+      arena.unlink(nested, shapeDims().epoch, DimVector::POS).has_value());
+  EXPECT_THAT(refused(b, handle), HasSubstr("nested in a handle"));
+  EXPECT_THAT(refused(b, handle), HasSubstr("no epoch witness"));
+}
+
+TEST_F(VQLShapeHoldsTest, ACopiedHandleWithItsMarkerButNoWitnessRefuses) {
+  const auto handle = handleOf("let $s := { +d.tag } return $s");
+  // The copy a host makes by value: marker and rules, none of the witness.
+  const auto copy = arena.makeCell("copy");
+  ASSERT_TRUE(arena.link(copy, shapeDims().marker, DimVector::POS, copy));
+  ASSERT_TRUE(
+      arena.link(copy, shapeDims().rule, DimVector::POS,
+                 *arena.linked(handle, shapeDims().rule, DimVector::POS)));
+  EXPECT_THAT(refused(a, copy), HasSubstr("no epoch witness"));
+}
+
 TEST_F(VQLShapeHoldsTest, AStalePathTargetWitnessRefusesAtRunTime) {
   const auto handle  = handleOf("let $s := { +d.tag: /+d.ref[1] } return $s");
   const auto rule    = *arena.linked(handle, shapeDims().rule, DimVector::POS);
