@@ -2155,7 +2155,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     if (readsHostState(kind))
       throw std::invalid_argument(
           "RelationNext/DimByName/Hypertime/CellOfInt/"
-          "IntOfCell/EpochOfCell/ShapeHolds cannot run in "
+          "IntOfCell/ShapeHolds/EpochOfCell cannot run in "
           "a parameter pipeline");
     if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ReturnFrame ||
         kind == OpcodeKind::CreateClosure || kind == OpcodeKind::ApplyClosure ||
@@ -2314,7 +2314,7 @@ bool VortexVM::evaluateCondition(CellRef clause,
   if (readsHostState(kind))
     throw std::invalid_argument(
         "RelationNext/DimByName/Hypertime/CellOfInt/"
-        "IntOfCell/EpochOfCell/ShapeHolds cannot run as "
+        "IntOfCell/ShapeHolds/EpochOfCell cannot run as "
         "conditions");
   if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ReturnFrame)
     throw std::invalid_argument(
@@ -4835,7 +4835,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       hasHostStateCondition(core_.postconditionsOf(*op))) {
     return {.success      = false,
             .errorMessage = "RelationNext/DimByName/Hypertime/CellOfInt/"
-                            "IntOfCell/EpochOfCell/ShapeHolds cannot run as "
+                            "IntOfCell/ShapeHolds/EpochOfCell cannot run as "
                             "conditions"};
   }
   if (kind == OpcodeKind::RelationNext) {
