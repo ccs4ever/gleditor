@@ -840,8 +840,7 @@ returned with `return $p` (minted under the ceiling; a free variable refuses by 
 session variable, and is passed to a def by expanding its steps (the copy case, so no handle number
 is baked into a frame). `settle()` carries a returned path out of the released program and
 `refreshPathWitnesses` rewrites its epoch scalar, as for shapes; a handle the session already holds
-is shared as is. Wiring a path as a shape target (`d.vql.via`) is **not** built: it refuses by name
-until the shape consumers walk it (P1). The two `compile_functor.cpp` refusals gate version-pinned
+is shared as is. Wiring a path as a shape target (`d.vql.via`) was not built here; P1 below did it. The two `compile_functor.cpp` refusals gate version-pinned
 and master-dereferenced functor anchors, which have no meaning for a path, so they stay, reworded;
 the run-time cases §8.10 describes were the refusals at `return $functor` and at applying a bound
 variable, which are lifted. `equalByValue` is now one exported function
@@ -858,6 +857,22 @@ table, variables, mounts and witnesses and rewrites a view handle's boxes; the t
 setting `vql.reclaim.trigger_cells`. No opcode, dimension, `CompactOpNode` or VM change was made.
 The arena footprint of a session is now a function of its live set (new
 tests `arena_reclaim_test.cpp`, `vql_reclaim_test.cpp`, and the shape and path footprint tests).
+
+P1 ShapeHolds (2026-12-02, branch `shapeholds`, from `0a414d11`): the opcode and the `d.vql.via`
+wiring, §9 of `vql-shape-dispatch-design.md`. **Opcode 101**, appended after `ApplyPath` (100); the
+decode ceilings of the VM, the mesh and vagent moved to it. `ShapeHolds(candidate, handle, max_rules,
+max_depth, max_path_steps) -> Bool` folds a shape handle's rule rank as the compiled predicate does
+(`vql/shape_holds.cpp`): scalar targets by value, `d.vql.void` never matching, a binder a presence
+test, nested shapes recursively, wildcard and exact forms through the mask planner `VqlMaskProbe`
+shares (`planMaskRemovalsFor`, split out of `planMaskRemovals`), and a `d.vql.via` target by
+`walkPath` from the candidate, one cell reached compared by value. Epoch witnesses are checked at
+specialise time, at run time (shape, nested shapes and path targets) and refreshed at settle
+copy-out. Classified not mesh-pure and not exportable, both refusing by name; no vagent arity row.
+Path targets (inline functor, `let`-bound functor, held path value) now mint instead of refusing; a
+free variable and a closure stay refused. A held shape with a path target is tested by a bare
+`[$s]` predicate and refused by name by every static consumer. The rule owns a copy of the path
+rather than sharing it by a box (a deviation from §8.10's "share where possible"; owner question
+recorded in §9). Tests: `tests/xuzz/vql_shape_holds_test.cpp`.
 
 ## 5a. Original decision table (before W0)
 

@@ -1,5 +1,8 @@
 # VQL shape dispatch: the run-time half of V5 (shapes as cells)
 
+Built since this was written: **P1 `ShapeHolds` (opcode 101) and the `d.vql.via` wiring** (§9). The
+rest of the status below is as of the proposal.
+
 Status: proposal, nothing built, no core or stdlib change made; the owner ruled on P1 to P5 on
 2026-11-20 (§6), so the opcode, setting, vagent and stdlib items below are approved to build, and
 two spikes (S1, S2) and two witness cards (W1, W2) are ordered (§7). Q5 is analysed in §8 and awaits
@@ -1581,3 +1584,60 @@ reason that its consumers were not yet demanded by a journey is overridden by th
 to do it now; the consumer is then the owner's own use, and the card should still name its first
 journey (a path passed to a function) so the acceptance tests have a user to be written from. The
 seven items above were asked for individually and each is approved.
+
+## 9. Built: card P1, `ShapeHolds` and path targets (2026-12-02, branch `shapeholds`)
+
+What landed, and where it differs from what the sections above proposed.
+
+- **Opcode 101, `ShapeHolds`**, appended after `ApplyPath` (100); no earlier number moved. Operands:
+  the candidate, the handle's cell number, and the three ceilings the compiler read from the
+  settings (`vql.shape.max_rules`, `vql.shape.max_depth`, `vql.path.max_steps`); one `Bool` output.
+  The VM, mesh decode, vagent and stdlib bounds, and the VQL and VPL name tables agree on it. It is
+  mesh-impure (refused at seal naming `ShapeHolds`), not exportable (`cannot export ShapeHolds`),
+  refused by raw stdlib calls, refused as a condition or parameter-pipeline stage with the other
+  host-state readers, and has **no vagent arity row** (refused by ordinal, as `ApplyPath` is; P4 is
+  its own approval).
+- **The fold** is `vql/shape_holds.{hpp,cpp}`, read from the rule rank in source order with the
+  compiled predicate's rules (`compile_shape_predicate.cpp`): a wildcard resets the masks and sets
+  `{*}` or exact, `{}` and `{!*}` are exact, a negated rule is absence on both signs and ignores its
+  target. A scalar target compares by value (the walker's `pathTargetMatches`, so one comparison
+  serves both), `d.vql.void` never matches, a nested target recurses under `vql.shape.max_depth`, a
+  `$name` binder needs only the link, and a `d.vql.via` rule walks its path from the candidate with
+  `walkPath` under `vql.path.max_steps` and compares the one cell reached with the neighbour (Q10
+  refuses several, Q11 compares by value). The wildcard and exact answers come from the **same mask
+  planner as `VqlMaskProbe`**: `planMaskRemovals` was split so its second half,
+  `planMaskRemovalsFor`, takes an owner and a rule table instead of operand cells, which keeps the
+  read pure. No other VM structure changed.
+- **Fuel**: one unit per rule read and per neighbour probe, and the walker's own per-link charge;
+  the rule count is bounded across the whole nest, not per level.
+- **Witnesses**, three places as for `ApplyPath`. *Specialise time:* `emitShapeHoldsForPathTargets`
+  refuses a stale shape, a stale or unmarked path target, and a late rule by name where the query is
+  compiled. *Run time:* the opcode checks the handle's marker and the witness of the shape and of
+  every nested shape (`staleShapeReason`), then each path target's witness, before reading a rule.
+  *Settle copy-out:* a rule's path is a child of the shape, so it is carried out with it and
+  `refreshPathWitnesses` rewrites its epoch from the `replaced` map, as for a returned path.
+- **`d.vql.via` wiring** (`compile_shape_cells.cpp`): an inline closed functor (`{+d.tag: /+d.ref}`),
+  a `let`-bound functor and a variable holding a path value are all minted as a path cell linked
+  from the rule on `d.vql.via`. A `$name` inside the path stays refused (it is a closure, V6); a
+  closure target stays refused; a late rule still refuses only when a later query names the handle.
+  The `d.vql.via` dimension is named with the others when the engine is made.
+- **Consumers.** The one VQL consumer is the bare predicate (`[$s]`, `where $s`, `?$s`) of a held
+  shape with a path target, which lowers to `ShapeHolds`. Every static consumer (`apply_shape`,
+  `project`, composition inside a braced shape, a nested target) refuses such a shape by name, since
+  the compile-time table holds the path only as a variable's name and would otherwise compare
+  against the path cell itself.
+
+**Deviation from the §8.10 ruling "share where possible, copy where not".** The rule *copies* the
+path (`mintPath` from the steps, under the ceiling) in every case and never shares by a box. Why: a
+box is an Int64 cell number plus a recorded epoch, and a shared path minted by a program has to be
+added to `settle()`'s live set and its box rewritten, which touches `ProgramArea`; the copy needs
+none of that, because a child of the shape is carried and re-witnessed by the machinery that already
+does so. The price is the path's own cells per path rule (its marker, its witness and a few cells per step)
+instead of one box and one scalar. It stays within the ruling's own "copy
+where not", and sharing is an optimisation to take if the cell count of path-heavy shapes shows up
+(RECLAIM R-C measures it). Open question for the owner: keep the copy, or build the box.
+
+**Not built here:** a VQL consumer other than the bare predicate (so `apply_shape` with a path
+target, S2's reader, is still to do); the vagent arity row (P4); `ShapeProject` (P2); W2's
+requirement that a witness be present on a shape handle.
+

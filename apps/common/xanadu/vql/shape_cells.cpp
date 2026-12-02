@@ -1,5 +1,6 @@
 #include "common/xanadu/vql/shape_cells.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <format>
@@ -14,7 +15,7 @@ using zigzag::DimVector;
 std::optional<ShapeDimensions>
 findShapeDimensions(const zigzag::vortex::VortexCore &core) {
   ShapeDimensions dims;
-  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 12> names{{
+  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 13> names{{
       {&dims.marker, shapeMarkerDimension},
       {&dims.rule, viewRuleDimension},
       {&dims.kind, viewKindDimension},
@@ -26,6 +27,7 @@ findShapeDimensions(const zigzag::vortex::VortexCore &core) {
       {&dims.voided, shapeVoidDimension},
       {&dims.nested, shapeNestedDimension},
       {&dims.late, shapeLateDimension},
+      {&dims.via, shapeViaDimension},
       {&dims.epoch, viewEpochDimension},
   }};
   for (const auto &[slot, name] : names) {
@@ -49,6 +51,7 @@ ShapeDimensions ensureShapeDimensions(zigzag::vortex::VortexCore &core) {
       .voided = core.findOrMintDimension(shapeVoidDimension),
       .nested = core.findOrMintDimension(shapeNestedDimension),
       .late   = core.findOrMintDimension(shapeLateDimension),
+      .via    = core.findOrMintDimension(shapeViaDimension),
       .epoch  = core.findOrMintDimension(viewEpochDimension),
   };
 }
@@ -148,6 +151,25 @@ std::expected<bool, std::string> hasLateRule(const zigzag::ArenaManifold &arena,
       maxDepth);
   if (ended == Walk::TooDeep) return std::unexpected(depthReason(maxDepth));
   return ended == Walk::Stopped;
+}
+
+std::expected<std::vector<CellRef>, std::string>
+viaTargets(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
+           const CellRef shape, const std::size_t maxDepth) {
+  std::vector<CellRef> paths;
+  const auto ended = walkShapes(
+      arena, dims, shape,
+      [&](const CellRef level) {
+        const auto first = arena.linked(level, dims.rule, DimVector::POS);
+        if (!first) return false;
+        for (const CellRef rule : zigzag::rank(arena, *first, dims.rule))
+          if (const auto path = arena.linked(rule, dims.via, DimVector::POS))
+            paths.push_back(*path);
+        return false;
+      },
+      maxDepth);
+  if (ended == Walk::TooDeep) return std::unexpected(depthReason(maxDepth));
+  return paths;
 }
 
 std::optional<std::string> staleShapeReason(const zigzag::ArenaManifold &arena,

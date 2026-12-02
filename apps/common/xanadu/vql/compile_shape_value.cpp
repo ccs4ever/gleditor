@@ -168,6 +168,20 @@ const ShapeLiteral &VQLCompiler::shapeOfHandle(const CellRef cell,
                     "where its computed target is read at each use; make the "
                     "shape in the query that uses it");
     }
+    // A path target is held in the cells only (the table's copy names a
+    // variable): ShapeHolds walks it, and no static lowering can.
+    if (const auto dims = findShapeDimensions(core_)) {
+      const auto vias =
+          viaTargets(core_.arena(), *dims, cell, shapeLimits_.maxDepth);
+      if (!vias) refuseShape(vias.error() + " (shape value '$" + name + "')");
+      if (!vias->empty())
+        refuseShape("shape value '$" + name +
+                    "' has a path target (d.vql.via), which only a test of the "
+                    "whole shape reads (a bare `[$" +
+                    name +
+                    "]` predicate): it cannot be composed, applied or "
+                    "projected");
+    }
     return std::get<ShapeLiteral>(shapeHandles_.find(cell)->second);
   case HandleKind::UnrecordedShape:
     refuseShape(

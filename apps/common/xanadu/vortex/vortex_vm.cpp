@@ -20,6 +20,7 @@
 
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
@@ -173,7 +174,7 @@ bool readsHostState(const OpcodeKind kind) noexcept {
   return kind == OpcodeKind::RelationNext || kind == OpcodeKind::DimByName ||
          kind == OpcodeKind::Hypertime || kind == OpcodeKind::CellOfInt ||
          kind == OpcodeKind::IntOfCell || kind == OpcodeKind::EpochOfCell ||
-         kind == OpcodeKind::ApplyPath;
+         kind == OpcodeKind::ApplyPath || kind == OpcodeKind::ShapeHolds;
 }
 
 double toDouble(const CellValue &val) {
@@ -328,7 +329,7 @@ VortexVM::registerProgramOps(std::span<const CellRef> enumeration) {
     // ceiling with the generated-vocabulary bound in meta.cpp.
     if (!kind || *kind < 0 ||
         static_cast<std::uint64_t>(*kind) >
-            static_cast<std::uint64_t>(OpcodeKind::ApplyPath)) {
+            static_cast<std::uint64_t>(OpcodeKind::ShapeHolds)) {
       return std::unexpected("registerProgramOps: recorded cell " +
                              std::to_string(opCell) +
                              " does not decode to an opcode kind");
@@ -605,7 +606,7 @@ std::optional<OpcodeKind> VortexVM::getOpcodeKind(CellRef opCell) const {
   auto val = core_.arena().asInt64(opCell);
   if (val && *val >= 0 &&
       static_cast<std::uint64_t>(*val) <=
-          static_cast<std::uint64_t>(OpcodeKind::ApplyPath)) {
+          static_cast<std::uint64_t>(OpcodeKind::ShapeHolds)) {
     return static_cast<OpcodeKind>(*val);
   }
   return std::nullopt;
@@ -1051,6 +1052,110 @@ ExecutionResult VortexVM::executeEpochOfCell(const CellRef opcode,
   }
 }
 
+ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
+                                            std::vector<CellValue> &outputs) {
+  const auto fail = [opcode](std::string message) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = std::move(message)};
+  };
+  try {
+    // The candidate, the shape handle's number and the three ceilings.
+    constexpr std::size_t shapeHoldsInputs = 5;
+    const auto inputs                      = inputsOf(opcode);
+    const auto slots                       = outputsOf(opcode);
+    if (inputs.size() != shapeHoldsInputs || slots.size() != 1 ||
+        !outputs.empty())
+      return fail("ShapeHolds expects a candidate, a shape handle, the rule, "
+                  "depth and path-step ceilings, and one output");
+    if (std::ranges::find(inputs, slots.front()) != inputs.end())
+      return fail("ShapeHolds output must not alias an input");
+    if (isMemoized(opcode)) return fail("ShapeHolds cannot be memoized");
+    if (!core_.preconditionsOf(opcode).empty() ||
+        !core_.postconditionsOf(opcode).empty())
+      return fail("ShapeHolds does not support pre/postconditions");
+    const auto typed = [this](const CellRef slot) {
+      return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
+    };
+    if (std::ranges::any_of(inputs, typed) || typed(slots.front()))
+      return fail("ShapeHolds requires scalar reference slots");
+    if (std::ranges::any_of(
+            inputs,
+            [&](const CellRef slot) { return core_.hasPipeline(slot); }) ||
+        core_.hasPipeline(slots.front()))
+      return fail("ShapeHolds does not support parameter pipelines");
+    auto &arena = core_.arena();
+    for (const CellRef slot : inputs)
+      if (!arena.contains(slot))
+        return fail("ShapeHolds input slot is missing");
+    if (!arena.contains(slots.front()))
+      return fail("ShapeHolds output slot is missing");
+
+    const auto candidate = resolveCell(inputs, {}, cellReferences_, 0, arena);
+    if (!candidate) return fail("ShapeHolds candidate is not a cell reference");
+    const auto integerAt =
+        [&](const std::size_t at) -> std::optional<std::int64_t> {
+      if (cellReferences_.contains(inputs[at])) return std::nullopt;
+      const auto value = inputValue(inputs[at]);
+      if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
+      return std::nullopt;
+    };
+    const auto handle = integerAt(1);
+    const auto count = [&](const std::size_t at) -> std::optional<std::size_t> {
+      const auto value = integerAt(at);
+      if (!value || *value < 0) return std::nullopt;
+      return static_cast<std::size_t>(*value);
+    };
+    const auto maxRules = count(2);
+    const auto maxDepth = count(3);
+    const auto maxSteps = count(4);
+    if (!handle)
+      return fail(
+          "ShapeHolds's shape handle must be an Int64 shape cell number");
+    if (!maxRules || !maxDepth || !maxSteps)
+      return fail("ShapeHolds's ceilings must be non-negative Int64 values");
+    // Only a cell's birth operation names it, as CellOfInt reads a number.
+    const auto named = *handle >= 0 && static_cast<std::uint64_t>(*handle) <=
+                                           std::numeric_limits<CellRef>::max()
+                           ? arena.slot(static_cast<CellRef>(*handle))
+                           : std::nullopt;
+    if (!named || named->birthOp != static_cast<CellRef>(*handle))
+      return fail("VQL a shape handle names no cell of this arena: the cell it "
+                  "was made with was released");
+    const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
+    const auto pathDims  = xanadu::vql::findPathDimensions(core_);
+    if (!shapeDims || !pathDims)
+      return fail("VQL a shape handle was tested but no shape was ever made "
+                  "here");
+
+    const xanadu::vql::ShapeLimits limits{.maxRules     = *maxRules,
+                                          .maxDepth     = *maxDepth,
+                                          .maxPathSteps = *maxSteps};
+    // The same planner VqlMaskProbe uses, so a wildcard or exact test cannot
+    // disagree with the compiled predicate about which links a mask removes.
+    const auto probe =
+        [this](const CellRef owner, const bool defaultKeep,
+               const std::span<const xanadu::vql::ShapeMaskRule> rules)
+        -> std::expected<bool, std::string> {
+      std::unordered_map<DimRef, std::uint8_t> table;
+      table.reserve(rules.size());
+      for (const auto &rule : rules) table.emplace(rule.dimension, rule.keep);
+      const auto plan =
+          planMaskRemovalsFor("ShapeHolds", owner, defaultKeep, table, true);
+      if (!plan) return std::unexpected{plan.error()};
+      return !plan->removals.empty();
+    };
+    const auto answer =
+        xanadu::vql::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
+                                static_cast<CellRef>(*handle), limits, probe);
+    if (!answer) return fail(answer.error());
+    outputs.emplace_back(*answer);
+    return {};
+  } catch (const std::exception &error) {
+    return fail(error.what());
+  }
+}
+
 VortexVM *VortexVM::setRelationProvider(std::string relation,
                                         RelationProvider provider) {
   if (provider)
@@ -1244,7 +1349,6 @@ VortexVM::planMaskRemovals(const std::string_view name,
     if (!owner) return fail("owner is not a cell reference");
     if (arena.isQuoteOccurrence(*owner))
       return fail("does not support quote occurrences");
-    const auto foreignOwner = arena.foreignOf(*owner);
     if (cellReferences_.contains(inputs[1]))
       return fail("default must be a Boolean scalar");
     const auto defaultKeep = arena.asBool(inputs[1]);
@@ -1272,6 +1376,28 @@ VortexVM::planMaskRemovals(const std::string_view name,
         return fail("dimensions must be unique");
     }
 
+    return planMaskRemovalsFor(name, *owner, *defaultKeep, rules,
+                               alwaysSkipStoreRefIndex);
+  } catch (const std::exception &error) {
+    return std::unexpected(std::string{error.what()});
+  }
+}
+
+std::expected<VortexVM::MaskPlan, std::string> VortexVM::planMaskRemovalsFor(
+    const std::string_view name, const CellRef ownerCell,
+    const bool keepDefault,
+    const std::unordered_map<DimRef, std::uint8_t> &rules,
+    const bool alwaysSkipStoreRefIndex) {
+  const auto fail = [name](const std::string_view message) {
+    return std::unexpected(std::string{name} + " " + std::string{message});
+  };
+  try {
+    auto &arena            = core_.arena();
+    const auto owner       = std::optional<CellRef>{ownerCell};
+    const auto defaultKeep = std::optional<bool>{keepDefault};
+    if (arena.isQuoteOccurrence(*owner))
+      return fail("does not support quote occurrences");
+    const auto foreignOwner = arena.foreignOf(*owner);
     std::vector<MaskRemoval> removals;
     const auto foreignIndexDimension =
         foreignOwner.has_value() ? arena.storeRefsDimension(foreignOwner->space)
@@ -2027,9 +2153,10 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
       throw std::invalid_argument(
           "VQL scalar opcodes cannot run in a parameter pipeline");
     if (readsHostState(kind))
-      throw std::invalid_argument("RelationNext/DimByName/Hypertime/CellOfInt/"
-                                  "IntOfCell/EpochOfCell cannot run in "
-                                  "a parameter pipeline");
+      throw std::invalid_argument(
+          "RelationNext/DimByName/Hypertime/CellOfInt/"
+          "IntOfCell/ShapeHolds/EpochOfCell cannot run in "
+          "a parameter pipeline");
     if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ReturnFrame ||
         kind == OpcodeKind::CreateClosure || kind == OpcodeKind::ApplyClosure ||
         kind == OpcodeKind::CheckClosureCall ||
@@ -2185,9 +2312,10 @@ bool VortexVM::evaluateCondition(CellRef clause,
       kind == OpcodeKind::VqlBoxScalar || kind == OpcodeKind::CurrentTimestamp)
     throw std::invalid_argument("scalar opcodes cannot run as conditions");
   if (readsHostState(kind))
-    throw std::invalid_argument("RelationNext/DimByName/Hypertime/CellOfInt/"
-                                "IntOfCell/EpochOfCell cannot run as "
-                                "conditions");
+    throw std::invalid_argument(
+        "RelationNext/DimByName/Hypertime/CellOfInt/"
+        "IntOfCell/ShapeHolds/EpochOfCell cannot run as "
+        "conditions");
   if (kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ReturnFrame)
     throw std::invalid_argument(
         "activation-frame opcodes cannot run as conditions");
@@ -2918,6 +3046,8 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     return executeIntOfCell(opcode, outputs);
   case OpcodeKind::EpochOfCell:
     return executeEpochOfCell(opcode, outputs);
+  case OpcodeKind::ShapeHolds:
+    return executeShapeHolds(opcode, outputs);
   case OpcodeKind::CreateClosure:
   case OpcodeKind::ApplyClosure:
   case OpcodeKind::CheckClosureCall:
@@ -4705,7 +4835,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       hasHostStateCondition(core_.postconditionsOf(*op))) {
     return {.success      = false,
             .errorMessage = "RelationNext/DimByName/Hypertime/CellOfInt/"
-                            "IntOfCell/EpochOfCell cannot run as "
+                            "IntOfCell/ShapeHolds/EpochOfCell cannot run as "
                             "conditions"};
   }
   if (kind == OpcodeKind::RelationNext) {
@@ -4928,7 +5058,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
           kind == OpcodeKind::ProbeLink || kind == OpcodeKind::VqlMaskLinks ||
           kind == OpcodeKind::VqlMaskProbe || kind == OpcodeKind::CellOfInt ||
           kind == OpcodeKind::IntOfCell || kind == OpcodeKind::EpochOfCell ||
-          kind == OpcodeKind::ScopedChoice ||
+          kind == OpcodeKind::ShapeHolds || kind == OpcodeKind::ScopedChoice ||
           kind == OpcodeKind::VqlFieldProbe ||
           kind == OpcodeKind::RelationNext) {
         oldInputs.emplace_back(false);

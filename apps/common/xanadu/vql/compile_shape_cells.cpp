@@ -335,20 +335,32 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
           target.kind))
     refuseTarget("VQL shape rule '" + spec.dimName +
                  "' has a closure as its target: a shape value holds data, and "
-                 "a closure is code (a path or functor target, d.vql.via, is "
-                 "not built)");
+                 "a closure is code (only a closed functor path, d.vql.via, "
+                 "is data)");
   if (const auto *path =
           std::get_if<std::shared_ptr<PathExpression>>(&target.kind);
-      path && *path && (*path)->isFunctor)
-    refuseTarget("VQL shape rule '" + spec.dimName +
-                 "' has a rootless partial path as its target: a path or "
-                 "functor target (d.vql.via) is not built");
+      path && *path && (*path)->isFunctor) {
+    const auto steps = classifyFunctorPath(**path);
+    if (!steps)
+      refuseTarget("VQL shape rule '" + spec.dimName + "' has a path target " +
+                   "that is not a closed functor: " + steps.error().message);
+    if (mint == ShapeMint::Binding) return false;
+    linkPathTarget(rule, spec, dims, *steps);
+    return false;
+  }
   if (const auto *spelled = std::get_if<std::string>(&target.kind)) {
     const std::string name = bareName(*spelled);
-    if (functorBindings_.contains(name))
-      refuseTarget("VQL shape rule '" + spec.dimName + "' names $" + name +
-                   ", a path functor: a path or functor target (d.vql.via) is "
-                   "not built");
+    if (const auto functor = functorBindings_.find(name);
+        functor != functorBindings_.end()) {
+      if (mint == ShapeMint::Binding) return false;
+      const auto steps = classifyFunctorSteps(functor->second);
+      if (!steps)
+        refuseTarget(
+            "VQL shape rule '" + spec.dimName + "' names $" + name +
+            ", a path functor that is not closed: " + steps.error().message);
+      linkPathTarget(rule, spec, dims, *steps);
+      return false;
+    }
     const bool bound =
         varBindings_.contains(name) || streamBindings_.contains(name);
     if (!bound) {
@@ -365,18 +377,20 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
     const auto holdsPath = [&](const CellRef cell) {
       return handleKindOf(cell) == HandleKind::PathHandle;
     };
-    const bool pathValue =
-        (streamBindings_.contains(name) &&
-         std::ranges::any_of(streamBindings_.at(name), holdsPath)) ||
-        (varBindings_.contains(name) && varBindings_.at(name) &&
-         holdsPath(*varBindings_.at(name)));
-    if (pathValue)
-      // Sharing a path by reference from a rule (d.vql.via) needs the shape
-      // consumers to walk it, which is ShapeHolds' fold (P1); until that
-      // hook is there, the rule would compare against the handle cell itself.
-      refuseTarget("VQL shape rule '" + spec.dimName + "' names $" + name +
-                   ", a path value: a path as a shape target (d.vql.via) is "
-                   "not wired until the shape consumers walk it (P1)");
+    std::vector<CellRef> held;
+    if (streamBindings_.contains(name))
+      held = streamBindings_.at(name);
+    else if (varBindings_.contains(name) && varBindings_.at(name))
+      held.push_back(*varBindings_.at(name));
+    if (std::ranges::any_of(held, holdsPath)) {
+      if (held.size() != 1)
+        refuseTarget("VQL shape rule '" + spec.dimName + "' names $" + name +
+                     ", which holds a path among other values: a path target "
+                     "must be exactly one path");
+      if (mint == ShapeMint::Binding) return false;
+      linkPathValue(rule, spec, dims, held.front(), name);
+      return false;
+    }
     if (variableHoldsHandle(name)) {
       nest(shapeOfVariable(name));
       return true;
@@ -387,10 +401,102 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
         "VQL shape rule '" + spec.dimName +
         "' has a target relative to the subject: a shape value has no subject "
         "to read it from when it is made. Write the shape where it is "
-        "applied, or use a rootless path (d.vql.via, not built)");
+        "applied, or use a rootless path (d.vql.via)");
   if (mint == ShapeMint::Binding) return false;
   emitShapeTargetCapture(rule, spec, dims);
   return false;
+}
+
+void VQLCompiler::linkPathTarget(const CellRef rule,
+                                 const DimensionShapeRule &spec,
+                                 const ShapeDimensions &dims,
+                                 const std::span<const PathStepSpec> steps) {
+  // A reference cannot be a link, since a cell has one neighbour a side and a
+  // shared path would be stolen from its first rule (§8.10's ruling shares by
+  // a box). The rule owns a copy of the steps instead: a mint under the
+  // ceiling, covered by the shape's own settle copy-out and witness refresh.
+  const auto pathDims = ensurePathDimensions(core_);
+  const auto path =
+      mintPath(core_.arena(), pathDims, steps, shapeLimits_.maxPathSteps);
+  if (!path)
+    refuseTarget("VQL shape rule '" + spec.dimName +
+                 "': " + path.error().message);
+  zigzag::expectWritten(core_.arena().link(rule, dims.via, false, *path));
+}
+
+void VQLCompiler::linkPathValue(const CellRef rule,
+                                const DimensionShapeRule &spec,
+                                const ShapeDimensions &dims,
+                                const CellRef source, const std::string &name) {
+  // Specialise time: the handle is read now, so a witness that is wrong or
+  // missing is the author's error here and not a later reader's.
+  const auto pathDims = ensurePathDimensions(core_);
+  if (const auto stale = stalePathReason(core_.arena(), pathDims, source))
+    refuseTarget(*stale + " (path value $" + name + " as the target of shape " +
+                 "rule '" + spec.dimName + "')");
+  const auto steps =
+      readPath(core_.arena(), pathDims, source, shapeLimits_.maxPathSteps);
+  if (!steps)
+    refuseTarget(steps.error().message + " (path value $" + name +
+                 " as the target of shape rule '" + spec.dimName + "')");
+  linkPathTarget(rule, spec, dims, *steps);
+}
+
+std::optional<CellRef>
+VQLCompiler::emitShapeHoldsForPathTargets(const std::span<const CellRef> held,
+                                          const CellRef candidate,
+                                          const std::string &name) {
+  if (held.empty() || std::ranges::any_of(held, [&](const CellRef cell) {
+        return handleKindOf(cell) != HandleKind::Shape;
+      }))
+    return std::nullopt;
+  const auto dims = findShapeDimensions(core_);
+  if (!dims) return std::nullopt;
+  const auto &arena = core_.arena();
+  std::vector<CellRef> paths;
+  for (const CellRef handle : held) {
+    const auto found = viaTargets(arena, *dims, handle, shapeLimits_.maxDepth);
+    if (!found) refuseTarget(found.error() + " (shape value '$" + name + "')");
+    paths.insert(paths.end(), found->begin(), found->end());
+  }
+  if (paths.empty()) return std::nullopt;
+  if (held.size() != 1)
+    refuseTarget("VQL shape value '$" + name +
+                 "' is several shapes, one with a path target: a shape with a "
+                 "path target is tested as a whole, not combined");
+
+  // Specialise time: what a reader would refuse at run time is refused here,
+  // where the author is, naming the shape.
+  const CellRef handle = held.front();
+  if (const auto stale =
+          staleShapeReason(arena, *dims, handle, shapeLimits_.maxDepth))
+    refuseTarget(*stale + " (shape value '$" + name + "')");
+  const auto late = hasLateRule(arena, *dims, handle, shapeLimits_.maxDepth);
+  if (!late) refuseTarget(late.error() + " (shape value '$" + name + "')");
+  if (*late || lateHandles_.contains(handle))
+    refuseTarget("VQL shape value '$" + name +
+                 "' has a path target and a rule whose target is read at each "
+                 "use: the cells hold no value for it");
+  const auto pathDims = ensurePathDimensions(core_);
+  for (const CellRef path : paths) {
+    if (!isPathCell(arena, pathDims, path))
+      refuseTarget("VQL shape value '$" + name +
+                   "' has a path target that is not a rootless path");
+    if (const auto stale = stalePathReason(arena, pathDims, path))
+      refuseTarget(*stale + " (path target of shape value '$" + name + "')");
+  }
+
+  const CellRef op = emitOp(OpcodeKind::ShapeHolds, "#SHAPE_HOLDS");
+  emitInput(op, candidate);
+  // The handle is a constant of this program, checked by the opcode against
+  // the shape's own witness each time it runs.
+  emitInputConstant(op, static_cast<std::int64_t>(handle));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxRules));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxDepth));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));
+  const CellRef result = core_.arena().makeCell();
+  emitOutput(op, result);
+  return result;
 }
 
 void VQLCompiler::emitShapeTargetCapture(const CellRef rule,

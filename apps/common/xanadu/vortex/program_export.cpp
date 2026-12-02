@@ -241,6 +241,10 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
       throw std::runtime_error(
           "cannot export ApplyPath: a run-time path handle is a cell of this "
           "session's arena and has no exported form");
+    if (*kind == OpcodeKind::ShapeHolds)
+      throw std::runtime_error(
+          "cannot export ShapeHolds: a shape handle is a cell of this "
+          "session's arena and has no exported form");
     if (*kind == OpcodeKind::CellOfInt || *kind == OpcodeKind::IntOfCell ||
         *kind == OpcodeKind::EpochOfCell) {
       if (core.inputsOf(opcode).size() != 1 ||
