@@ -791,6 +791,16 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
             "VQL context-relative path has no bound context: '.' and "
             "steps without an anchor need a path, a weave or a call to supply "
             "one; anchor the path at ## or a variable");
+    } else if (path.anchor.kind == AnchorKind::Variable &&
+               functorBindings_.contains(path.anchor.name) &&
+               (!namesBareVariable(path) || path.anchor.versionPin ||
+                path.anchor.derefMaster)) {
+      // Only the bare name is a path value; anything written after or around
+      // it would be applied to the path cell itself, which is not a cell to
+      // walk.
+      throw std::invalid_argument(
+          "a point-free functor must be applied to a path before it can be "
+          "returned as a cell");
     } else if (const auto start = compileAnchor(path.anchor)) {
       stream.push_back(*start);
     }

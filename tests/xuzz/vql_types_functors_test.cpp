@@ -429,10 +429,18 @@ TEST_F(VQLTypesFunctorsTest, RebindingAFunctorNameToCellsForgetsTheFunctor) {
   EXPECT_EQ(res[0], a);
 }
 
-TEST_F(VQLTypesFunctorsTest, CompilerRefusesAFunctorBindingByName) {
+TEST_F(VQLTypesFunctorsTest, ReturningABareFunctorBindingMintsAPathValue) {
   zigzag::vortex::VortexVM vm(core);
   VQLCompiler compiler(core, vm);
   const auto result = compiler.compile("let $up := /+d.parent return $up");
+  EXPECT_TRUE(result.success) << result.errorMessage;
+}
+
+TEST_F(VQLTypesFunctorsTest, AFunctorBindingWrittenAroundIsStillRefusedByName) {
+  zigzag::vortex::VortexVM vm(core);
+  VQLCompiler compiler(core, vm);
+  const auto result =
+      compiler.compile("let $up := /+d.parent return $up/+d.parent");
   EXPECT_FALSE(result.success);
   EXPECT_THAT(result.errorMessage, ::testing::HasSubstr("functor"));
 }
