@@ -845,6 +845,214 @@ walker and before RP2 reaches a user: RP2's mint then registers one more root ki
 inheriting the leak. Do not take D or F. If the owner prefers one stage, take R-C, not R-E: R-E is a
 rate reduction, R-C is the bound. Estimates: R0 S, R-E S, R-C M to L. This is Q17.
 
+### 7.5 Spike S1: can the non-exact predicate be an interpreter in Vortex (run 2026-12-02)
+
+*Question (§3, §4.3 item 2).* Build the (a) interpreter, a Vortex graph over opcodes that existed
+before P1, for the predicate half; measure it against the C++ `ShapeHolds` fold (§9) on the same
+cells; say what it would still need and what it would cost. Read and test only: the prototype is
+`tests/xuzz/vql_shape_interpreter_spike_test.cpp` on branch `spike-s1`, assembled in the test by a
+small assembler over `VortexVM::mintOpcode`, `bindInput` and `bindOutput` (the way
+`compile_view_steps.cpp:90-340` assembles the view fold), and is not meant to merge. Two corrections
+to the question as it was handed over. First, "non-exact" does not mean "what `ShapeHolds` refuses":
+wildcard and exact shapes are *served* by `ShapeHolds` (it calls the same mask planner as
+`VqlMaskProbe`, `shape_holds.cpp:76-104`); what it refuses by name is a pivot rule, a computed rule
+and a late rule (`shape_holds.cpp:119-160`). Second, the coordinator plan's "S1" is the
+semantic-builtins card (`project` and `apply_shape`), already merged; this S1 is §3's.
+
+#### 7.5.1 What was built
+
+One frame, recursive through `InvokeFrame` for a nested target (the pattern of
+`vortex_frame_test.cpp` "RecursiveGraphPreservesEveryCallerLocal"), about 110 instructions. Per call
+it resets two shared counters; per frame it bumps the depth counter and checks it against the
+ceiling, compares the shape's `d.vql.epoch` witness with `EpochOfCell` (four ops), walks the rule
+rank with `RankBegin` and `IteratorNext`, and bumps and checks the whole-nest rule counter. Per rule
+it reads the kind, refuses anything but `dim` and `nested`, refuses `d.vql.late` by `SameCell`
+against the rule itself, resolves the dimension from the rule's text with `DimByName`, reads
+negation, bidirection and direction with `Link`, probes both signs with `ProbeLink`, and decides by
+the rule's one target form: void never matches, a scalar is compared by `VqlCompare`, a nested shape
+is a recursive `InvokeFrame`, otherwise the link is the whole test. Absence ignores the target, as
+`shape_holds.cpp:166-170` does.
+
+*Correct where it answers.* Over flat presence, flat target and nested (depth 1 and 8) shapes, each
+with a holding and a failing candidate, it answers as `ShapeHolds` does
+(`TheInterpreterAgreesWithShapeHoldsOnTheCorpus`). Refusals it makes by name match `ShapeHolds`'s in
+kind: late (`WhatEachFoldRefuses`, printed by the `Refusal*` tests).
+
+*Not built:* path targets (`d.vql.via`), by choice, since `ApplyPath` (opcode 100) already walks a
+path from a handle box and a ceiling, so the walk exists; only counting "exactly one cell" would be
+new graph. Unknown-dimension handling (it refuses; `ShapeHolds` treats it as no link).
+
+#### 7.5.2 Feasibility, by shape class
+
+| class                                | in Vortex over existing opcodes?              | why                                                                                                                                                                        |
+| ------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| presence, absence, bidirection       | yes, built                                    | `ProbeLink`, `StreamBegin`/`IteratorNext` as presence, `Or`/`Not`                                                                                                          |
+| scalar target, void target, `$name`  | yes, built                                    | `VqlCompare` of the neighbour with the captured cell; void is `SameCell(rule)`                                                                                             |
+| nested target                        | yes, built, with a ceiling the C++ path lacks | `InvokeFrame` on the same descriptor; see 7.5.4                                                                                                                            |
+| path target (`d.vql.via`)            | yes in principle, not built                   | `ApplyPath` plus a count                                                                                                                                                   |
+| wildcard `{*,...}`, `{}`, `{!*,...}` | **no**                                        | needs the mask pair list built from the rule rank; `VqlMaskProbe`'s pair count is its operand count (`vortex_streams.cpp:726-728`) and no opcode enumerates a cell's links |
+| pivot rule                           | not a primitive problem                       | `ShapeHolds` and the compiled predicate both define no predicate meaning for it (`shape_holds.cpp:128-136`)                                                                |
+| computed rule                        | not a primitive problem                       | the cells hold only the fact that the rule is computed; the expression is syntax (`compile_shape_cells.cpp:285-288`), and §2.4 item 3 refuses serialising it               |
+| late rule                            | not a primitive problem                       | the cells hold no value (`shape_cells.hpp`, d.vql.late)                                                                                                                    |
+
+The first finding is therefore that **an interpreter written in Vortex serves none of the cases
+`ShapeHolds` refuses today.** Pivot, computed and late are missing *semantics or data*, which no
+implementation language supplies; they need an owner ruling on what a pivot or computed rule means
+as a test, or lens closures (V6) for the computed one. The cases an interpreter cannot serve and
+`ShapeHolds` can (the wildcard family) are the opposite set. Worse, the prototype shows a silent
+divergence: for `{}` (no rules) the rule loop never runs and the interpreter answers *true* where
+`ShapeHolds` answers false (exact, `RefusalExact`). An interpreter must therefore read "no rule
+cell" as a refusal, which costs a presence test of its own.
+
+#### 7.5.3 Measured cost
+
+Release build (the Makefile default, `-O3 -g`, clang++), `xuzz_test` headless, one case per process
+so the dimension table does not carry the cost of earlier cases, machine load average 0.8 to 1.3 on
+32 cores over the run (one other agent building in a sibling worktree earlier in the session; none
+at the time of these runs). Wall time is a mean over 100 runs (5 above 512 rules, 10 for nested) of
+spawning a cursor and running the program, on one holding candidate. Ops is the count of `step()`
+calls including the final `Halt`; fuel is the least work budget under which the program still
+succeeds, by bisection; cells is the arena growth per call. The failing candidate (missing the last
+rule) costs the same to within 1% except in nested-1.
+
+| shape                                | ShapeHolds ops / fuel / cells / µs | interpreter ops / fuel / cells / µs                       | wall ratio |
+| ------------------------------------ | ---------------------------------- | --------------------------------------------------------- | ---------- |
+| 1 presence rule                      | 1 / 3 / 1 / 22                     | 81 / 1889 / 71 / 195                                      | 8.8x       |
+| 1 target rule                        | 1 / 7 / 1 / 40                     | 77 / 1893 / 71 / 185                                      | 4.6x       |
+| 8 presence rules                     | 1 / 17 / 1 / 50                    | 508 / 2141 / 71 / 918                                     | 18x        |
+| 8 target rules                       | 1 / 49 / 1 / 57                    | 476 / 2173 / 71 / 955                                     | 17x        |
+| 64 presence rules                    | 1 / 129 / 1 / 405                  | 3924 / 4157 / 71 / 6644                                   | 16x        |
+| 64 target rules                      | 1 / 385 / 1 / 418                  | 3668 / 4413 / 71 / 6534                                   | 16x        |
+| 512 presence rules, 8 dimensions     | 1 / 1025 / 1 / 1534                | 31252 / 20285 / 71 / 52484                                | 34x        |
+| 512 target rules, 8 dimensions       | 1 / 3073 / 1 / 1676                | 29204 / 22333 / 71 / 51314                                | 31x        |
+| 512 presence rules, 512 dimensions   | 1 / 1025 / 1 / 13736               | 31252 / 20285 / 71 / 58522                                | 4.3x       |
+| 4096 presence rules, 4096 dimensions | 1 / 8193 / 1 / 779502              | 249876 / 149309 / 71 / 810255                             | 1.04x      |
+| 4096 target rules, 4096 dimensions   | 1 / 24577 / 1 / 874695             | 233492 / 165693 / 71 / 858791                             | 0.98x      |
+| nested depth 1 (2 rules)             | 1 / 5 / 1 / 25                     | 159 / 3783 / 141 / 372                                    | 15x        |
+| nested depth 8 (9 rules)             | 1 / 19 / 1 / 48                    | answered in the agreement test; timing run stopped, 7.5.4 | n/a        |
+
+Reading the table, in order of how much it matters:
+
+1. **The rule-reading cost, once it is not hidden, is 30x.** With few dimensions (the realistic
+   shape) `ShapeHolds` costs about 3 µs per rule and the interpreter about 100 µs, about 60 ops and
+   40 fuel per rule against one op and 2 to 6 fuel for the whole shape. The 4x to 18x at small sizes
+   is the same 100 µs per rule plus a fixed entry cost, below.
+1. **Both folds are dominated, at many distinct dimensions, by the same thing: finding a dimension
+   by its text.** A rule cell holds the dimension as text (`shape_holds.cpp:132`), and
+   `VortexCore::findDimension` walks the `d.dims` rank comparing text (`vortex_core.cpp:91-96`), so
+   each rule costs O(dimensions in the core). 512 rules over 512 dimensions is 9x slower than over
+   8; 4096 over 4096 takes 0.78 s, and the interpreter's `DimByName` pays the same lookup
+   (`vortex_vm.cpp:3236-3239`), which is why the large rows converge. This is not an interpreter
+   cost and not new, but it is the largest cost either path has and it sits in the data half: a
+   `d.vql.dim` edge from the rule to the dimension *cell* (cells and dimensions, as the standing
+   preference says, in place of text) would remove it for both. Offered as a finding, not asked for
+   here; D1 owns the rule layout.
+1. **Fixed entry cost: 1.9k fuel and 71 cells per call.** One `InvokeFrame` mints the frame's locals
+   (70 in this prototype, the slots every op writes) and charges fuel per local at entry (the 1884
+   to 1893 fuel for one rule is almost all of it; `ShapeHolds` charges 3). A nested level pays it
+   again: depth 1 is 141 cells and 3.8k fuel. A query that tests N candidates pays it N times, and
+   the cells are not reclaimed until the query's program area is released (`execution.cpp:40-228`).
+1. **A frame-backing ceiling bounds calls per VM.** Calling the one-rule interpreter in a loop on
+   one VM stops with "activation frame backing-cell limit exceeded" after 14,979 calls and 1,378,090
+   cells added (`FrameLimits::maxBackingCells` is 1,048,576, `vortex_vm.hpp:391-397`; about 70
+   backing cells per call). The C++ opcode has no such limit and mints no cell. A stream of ten
+   thousand candidates is within a factor of two of that ceiling for the *flat* case. Ceilings users
+   work around are what the owner rejects (`feedback_no_ceilings`).
+
+#### 7.5.4 Witnesses, ceilings, fuel
+
+*Witnesses.* Expressible, and the same primitives view dispatch uses: `CellOfInt` on the handle box,
+`EpochOfCell` against `d.vql.epoch`, `Eq`, `Assert` (the pattern at
+`compile_view_steps.cpp:140-200`). The interpreter checks each shape as it is entered, four ops a
+frame, so a stale nested shape is refused only if the walk reaches it; `ShapeHolds` walks every
+nested shape and every path target before reading any rule (`shape_holds.cpp:241-266`) so an earlier
+rule's failure cannot hide a stale one. The two therefore *answer differently*: false against a
+refusal. Matching it needs a second pre-walk graph. The same ordering gap applies to the by-name
+refusals (a wildcard rule is refused only when reached).
+
+*Ceilings.* Rule and depth ceilings are counters in shared cells (a cell that is not a frame local),
+reset by two ops at entry and checked with `Lte` and `Assert`. They work flat and at depth 1 and 8.
+At depth 24 the prototype's rule counter tripped the ceiling although the nest has 25 rules against
+4096, and at depth 8 the timing loop reached the frame-backing limit within about 35 calls; I did
+not diagnose either, so **I do not claim shared counters survive deep frame recursion**. Both are
+evidence that the interpreter's ceilings would need a design of their own (frame ports instead of
+shared cells), and the C++ fold's `rulesRead_` is one member. Also, the VQL compiler already refuses
+a nest of 64 rules deep at source ("frame eligibility AST depth budget exhausted"; 48 mints), so a
+depth the interpreter would have to support beyond what a query can write exists only for hand-built
+cells.
+
+*Fuel.* The interpreter charges about 36 fuel per rule against 2 to 6, so a work budget sized for
+`ShapeHolds` at the 4096-rule ceiling (8,193 to 24,577) is a fifth to a fifteenth of what the
+interpreter needs (149,309 to 165,693). Fuel also fails to see the lookup that dominates wall time
+in both: 4096 rules over 4096 dimensions is 8,193 fuel for 780 ms, because `findDimension` calls no
+`consumeWork`. That is an accounting gap in the C++ path too, and Q2's unit price should be read
+with it.
+
+#### 7.5.5 Primitives it would need (each a core change, none built, each needs its own approval)
+
+1. **A link-enumerating or rank-driven mask probe** (`VqlMaskProbe` over a rule rank, or an opcode
+   listing a cell's dimensions). Why: the wildcard family, §2.2. Price: it *is* the mask half of
+   `ShapeHolds`; with it the interpreter is a Vortex wrapper around C++ for the hard part and Vortex
+   for the easy part. M, core.
+1. **Frame entry that does not mint a cell per local, or a ceiling that counts live frames and not
+   cells ever backed.** Why: 71 cells and 1.9k fuel per call, and the 14,979-call stop (7.5.3).
+   Price: touches `vortex_frames.cpp` and the rollback journal; the existing frame tests hold its
+   cost to what the frame changes (`frameTableEntriesCopied`). L, core.
+1. **Frame ports for a shared counter**, or a reusable `std:shape` convention for threading the rule
+   and depth counters through `InvokeFrame` arguments. Why: 7.5.4. Probably no opcode, but an owner
+   decision on convention. S.
+1. **Nothing for pivot, computed or late.** They need rulings (a predicate meaning for pivot;
+   closures from V6 for computed; late cannot be served from cells at all).
+
+#### 7.5.6 RECLAIM R-C
+
+An interpreter in a `std:` package is cells in the core arena below any query mark: its ops, its
+constants, its frame descriptor, its two counters. R-C collects from roots and swaps the arena,
+advancing the epoch (§7.4 option C), so the interpreter must be *reachable from a root* (the
+`+d.stdlib` module rank is the natural one) and everything that names it by number must be re-keyed
+or witnessed: the descriptor is a direct graph reference in `InvokeFrame` and `ReturnFrame` inputs
+(`vortex_frames.cpp:689-690`), the counters are plain cells, and a retained program that holds the
+old descriptor number (`retain()`, §7.4) dangles after a collection unless it calls through the
+module name each query. Three rules follow: bind through the module registry once per query and
+cache nothing across queries; keep no mutable state in the interpreter's cells between calls (the
+counters are reset by the caller, as built); and register the module as a root in R-C's roots
+protocol, which is one more kind in the "one place" §7.4 already requires. The per-call frame locals
+(7.5.3) are query-lifetime garbage released with the program area and cost R-C nothing, but they are
+the reason the *footprint test* of §7.4 must run the interpreter over a long candidate stream.
+`ShapeHolds` has none of these obligations: it holds no cell across queries.
+
+#### 7.5.7 Options priced, and what is refused
+
+| option                                                                            | cost                                                                                            | verdict                                                                                                             |
+| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| A. Keep `ShapeHolds` as the one run-time predicate; no `std:shape` interpreter    | nothing                                                                                         | **recommended**                                                                                                     |
+| B. Ship the interpreter as the predicate half of `std:shape` (P5)                 | 30x rule cost, 71 cells and 1.9k fuel per call, a 15k-call ceiling, a second fold to keep equal | refused: serves nothing `ShapeHolds` refuses, and costs the ceiling users hit                                       |
+| C. Keep it as a test oracle only, under `tests/`                                  | the prototype as it stands, about 400 lines                                                     | optional: it agreed on the corpus, but only after the two divergences of 7.5.2 and 7.5.4 were found by it           |
+| D. Build the 7.5.5 primitives so a Vortex interpreter is viable                   | two core changes, M and L                                                                       | refused for now: the end state is a Vortex wrapper around a C++ mask probe and a C++ frame, so the C++ fold remains |
+| E. Pad `VqlMaskProbe` to a maximum arity so the wildcard family can run in Vortex | 4096 pairs per site, a sentinel for "no edge"                                                   | refused, already by §2.4 item 1                                                                                     |
+
+#### 7.5.8 Recommendation for the owner
+
+1. **Rule on A:** `ShapeHolds` stays the only run-time predicate and `std:shape` (P5) contains thin
+   wrappers over the opcodes and nothing that re-implements the fold. S1 therefore answers §3's
+   "what `std:shape` contains besides thin wrappers" with: nothing.
+1. **Rule separately on pivot, computed and late as predicates.** These are the actual gap, and no
+   interpreter closes it. The options are a stated refusal (what exists), a predicate meaning for a
+   pivot rule, and V6 closures for computed.
+1. **Consider, outside this card, the `d.vql.dim` edge** (7.5.3 item 2): it removes the one cost
+   that dominates both folds at scale and is a cells-and-dimensions answer, but it is a rule-layout
+   change owned by D1 and needs its own approval.
+1. **Keep the prototype on `spike-s1` and do not merge it**, or take C if the owner wants an
+   independent oracle for the differential test of §4.1; its two divergences are worth a test on
+   `ShapeHolds` itself either way (`{}` is exact, and a stale nested shape is refused before an
+   earlier rule's failure).
+
+*Reproducing:*
+run `xuzz_test` with `S1_CASE=presence,512,8`, `--gtest_also_run_disabled_tests` and the filter
+`S1SpikeTest.DISABLED_Measure`
+(cases `presence|target,N[,DIMS]` and `nested,M`), `DISABLED_FrameCeiling`, `DISABLED_DepthProbe`;
+headless environment as in `AGENTS.md`.
+
 ## 8. Q5: computed shape targets read as capture-by-value at mint
 
 The owner asked for the implications of reading `{+d.tag: $n + 1}` as capture by value at the moment
