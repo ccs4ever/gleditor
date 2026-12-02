@@ -234,6 +234,13 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     // operand is computed by an exported instruction; the check runs after the
     // walk, when every output slot is known. EpochOfCell reads a number the
     // same way, so a constant operand of it is refused alike.
+    // A path handle is a cell number of the session's arena, and its path
+    // cell has no sealed form until lenses (V6) give a descriptor a home, so
+    // no program that applies one is exported.
+    if (*kind == OpcodeKind::ApplyPath)
+      throw std::runtime_error(
+          "cannot export ApplyPath: a run-time path handle is a cell of this "
+          "session's arena and has no exported form");
     if (*kind == OpcodeKind::CellOfInt || *kind == OpcodeKind::IntOfCell ||
         *kind == OpcodeKind::EpochOfCell) {
       if (core.inputsOf(opcode).size() != 1 ||

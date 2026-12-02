@@ -140,6 +140,14 @@ mintPath(zigzag::ArenaManifold &arena, const PathDimensions &dims,
 stalePathReason(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
                 zigzag::CellRef path);
 
+/// Writes the epoch each of @p handles that is a path was re-minted in over the
+/// witness it carried: a path copied out of a released program is a cell of a
+/// later epoch, and the copy's witness would otherwise name the epoch of the
+/// cell it was copied from. Anything that is not a path is left alone.
+void refreshPathWitnesses(zigzag::ArenaManifold &arena,
+                          const PathDimensions &dims,
+                          std::span<const zigzag::CellRef> handles);
+
 /// Decodes @p path back to its steps. The rank is walked with the standard
 /// rank protection (it ends at its end or when the head is reached again), so
 /// a rank damaged into a ring still ends. Refuses a cell that is not a live

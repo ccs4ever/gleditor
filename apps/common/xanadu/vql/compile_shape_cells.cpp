@@ -362,6 +362,21 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
           arena.link(rule, dims.to, false, arena.makeCell("$" + name)));
       return false;
     }
+    const auto holdsPath = [&](const CellRef cell) {
+      return handleKindOf(cell) == HandleKind::PathHandle;
+    };
+    const bool pathValue =
+        (streamBindings_.contains(name) &&
+         std::ranges::any_of(streamBindings_.at(name), holdsPath)) ||
+        (varBindings_.contains(name) && varBindings_.at(name) &&
+         holdsPath(*varBindings_.at(name)));
+    if (pathValue)
+      // Sharing a path by reference from a rule (d.vql.via) needs the shape
+      // consumers to walk it, which is ShapeHolds' fold (P1); until that
+      // hook is there, the rule would compare against the handle cell itself.
+      refuseTarget("VQL shape rule '" + spec.dimName + "' names $" + name +
+                   ", a path value: a path as a shape target (d.vql.via) is "
+                   "not wired until the shape consumers walk it (P1)");
     if (variableHoldsHandle(name)) {
       nest(shapeOfVariable(name));
       return true;

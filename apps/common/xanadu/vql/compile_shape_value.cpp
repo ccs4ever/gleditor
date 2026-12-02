@@ -182,6 +182,9 @@ const ShapeLiteral &VQLCompiler::shapeOfHandle(const CellRef cell,
   case HandleKind::Lens:
     throw TypeContractError("variable $" + name +
                             " does not contain a Shape value (it is a lens)");
+  case HandleKind::PathHandle:
+    throw TypeContractError("variable $" + name +
+                            " does not contain a Shape value (it is a path)");
   case HandleKind::None:
     break;
   }

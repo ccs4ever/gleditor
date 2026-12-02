@@ -7,6 +7,7 @@
 #include <unordered_set>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/arena_topology_copy.hpp"
 
@@ -31,6 +32,7 @@ bool VortexVM::streamStateOpcode(const OpcodeKind kind) const noexcept {
   case OpcodeKind::GroupNext:
   case OpcodeKind::PinHistorical:
   case OpcodeKind::ProjectTopology:
+  case OpcodeKind::ApplyPath:
     return true;
   default:
     return false;
@@ -812,6 +814,76 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     iterators_.erase(target);
     streams_[target] =
         std::make_shared<std::vector<CellRef>>(std::move(*copied));
+    break;
+  }
+  case OpcodeKind::ApplyPath: {
+    // Inputs: the subjects, the path handle, the step ceiling. This is a
+    // stream opcode and not a Vortex loop for the reason walkPath is C++: it
+    // is the body of a query step run once per candidate cell, and it needs the
+    // arena's linked read, its work budget and its proxy minting.
+    constexpr std::size_t applyInputs = 3;
+    if (inputs.size() != applyInputs || slots.size() != 1)
+      return invalidStreamOperation(
+          "ApplyPath expects subjects, a path handle, a step ceiling and one "
+          "output register");
+    const auto integerAt =
+        [&](const std::size_t at) -> std::optional<std::int64_t> {
+      const auto value = inputValue(inputs[at]);
+      if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
+      return std::nullopt;
+    };
+    const auto handle  = integerAt(1);
+    const auto ceiling = integerAt(2);
+    if (!handle)
+      return invalidStreamOperation(
+          "ApplyPath's path handle must be an Int64 path cell number");
+    if (!ceiling || *ceiling < 0)
+      return invalidStreamOperation(
+          "ApplyPath's step ceiling must be a non-negative Int64");
+    // Only a cell's birth operation names it, as CellOfInt reads a number.
+    const auto named = *handle >= 0 && static_cast<std::uint64_t>(*handle) <=
+                                           std::numeric_limits<CellRef>::max()
+                           ? core_.arena().slot(static_cast<CellRef>(*handle))
+                           : std::nullopt;
+    if (!named || named->birthOp != static_cast<CellRef>(*handle))
+      return invalidStreamOperation(
+          "VQL a path handle names no cell of this arena: the cell it was "
+          "made with was released");
+    const auto dims = xanadu::vql::findPathDimensions(core_);
+    if (!dims)
+      return invalidStreamOperation(
+          "VQL a path handle was applied but no path was ever made here");
+
+    std::vector<CellRef> subjects;
+    const CellRef in = inputs.front();
+    if (iteratorSlots_.contains(in))
+      return invalidStreamOperation(
+          "an iterator register cannot be the subject of a path");
+    if (const auto found = streams_.find(in); found != streams_.end()) {
+      if (found->second)
+        subjects.insert(subjects.end(), found->second->begin(),
+                        found->second->end());
+    } else if (streamSlots_.contains(in)) {
+      // empty stream
+    } else if (const auto cell = resultCell(in)) {
+      subjects.push_back(*cell);
+    }
+
+    std::vector<CellRef> reached;
+    for (const CellRef subject : subjects) {
+      const auto walk = xanadu::vql::walkPath(
+          core_, *dims, subject, static_cast<CellRef>(*handle),
+          {.maxSteps = static_cast<std::size_t>(*ceiling)});
+      if (!walk) return invalidStreamOperation(walk.error().message);
+      reached.insert(reached.end(), walk->cells.begin(), walk->cells.end());
+    }
+    const CellRef target = slots.front();
+    streamSlots_.insert(target);
+    iteratorSlots_.erase(target);
+    cellReferences_.erase(target);
+    iterators_.erase(target);
+    streams_[target] =
+        std::make_shared<std::vector<CellRef>>(std::move(reached));
     break;
   }
   default:

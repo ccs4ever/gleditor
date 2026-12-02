@@ -129,6 +129,7 @@ TEST(VQLConformanceTest, AcceptedSyntaxDoesNotImplyCompiledSemantics) {
   const std::vector<std::string> compiledFiles{
       "rank_read.vql",        "filter_rank.vql", "multiple_statements.vql",
       "shape_projection.vql", "conditional.vql", "definition.vql",
+      "functor.vql", // returned bare: a path value (RP2)
   };
   for (const auto &file : compiledFiles) {
     SCOPED_TRACE(file);
@@ -146,7 +147,6 @@ TEST(VQLConformanceTest, AcceptedSyntaxDoesNotImplyCompiledSemantics) {
       {"generator.vql", "store generator"},
       {"watch.vql", "baseline"},
       {"version.vql", "microversion anchor"},
-      {"functor.vql", "functor"},
   };
   for (const auto &[file, expectedSubstr] : refusedFiles) {
     SCOPED_TRACE(file);

@@ -824,6 +824,30 @@ and neither `compile_functor.cpp` refusal is lifted. Next RP2 card: the `ApplyPa
 `walkPath`, the path handle kind, lifting the two refusals for the closed subset, and sharing by box
 and recorded epoch.
 
+RP2 (2026-12-01, branch `rp2`, from `588b4014`): the first-class path handle, items 1 to 7 of
+`vql-shape-dispatch-design.md` §8.10. A path value is the path cell itself (marker, epoch witness
+and step rank from RP-PATH); `HandleKind::PathHandle` joins `handleKindOf`, and a bare variable
+holding one is applied with `ApplyPath`, **opcode 100** (appended after `EpochOfCell`, 99; every
+earlier number is unchanged, and the decode ceilings of the VM, the mesh and vagent moved to it).
+`ApplyPath` is a stream opcode over `walkPath` (inputs: subject stream, handle number, the compiled
+step ceiling; output: the reached cells), charged to the arena's work budget per link read, and it
+refuses by name a number that names no live path, a missing or stale witness, and a path over the
+ceiling. It is classified **not mesh-pure** and **not exportable**: the handle is a cell number of
+the evaluating session's arena, so the same bytes would name another cell elsewhere, and a run-time
+handle has no sealed form before V6; both refuse by name. Vagent has no arity row (refused by
+ordinal, as `CellOfInt` is) because it neither mints nor applies a handle. A closed functor is
+returned with `return $p` (minted under the ceiling; a free variable refuses by name), is held in a
+session variable, and is passed to a def by expanding its steps (the copy case, so no handle number
+is baked into a frame). `settle()` carries a returned path out of the released program and
+`refreshPathWitnesses` rewrites its epoch scalar, as for shapes; a handle the session already holds
+is shared as is. Wiring a path as a shape target (`d.vql.via`) is **not** built: it refuses by name
+until the shape consumers walk it (P1). The two `compile_functor.cpp` refusals gate version-pinned
+and master-dereferenced functor anchors, which have no meaning for a path, so they stay, reworded;
+the run-time cases §8.10 describes were the refusals at `return $functor` and at applying a bound
+variable, which are lifted. `equalByValue` is now one exported function
+(`vortex_comparison.hpp`). Path handles still grow the arena by a fixed number of cells each, pinned
+by a rate test that awaits RECLAIM R-C.
+
 ## 5a. Original decision table (before W0)
 
 | Id  | Before | Decision                                                                                                                   | Recommendation                                                                                                                                                          |

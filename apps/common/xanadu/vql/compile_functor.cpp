@@ -42,11 +42,13 @@ void addWork(std::size_t &total, const std::size_t amount) noexcept {
 
 bool VQLCompiler::isFunctorArgument(const ValueExpr &argument) const {
   if (const auto *name = std::get_if<std::string>(&argument.kind))
-    return functorBindings_.contains(*name);
+    return functorBindings_.contains(*name) || pathHandleSteps(*name);
   const auto *path =
       std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
   if (!path || !*path) return false;
   const auto &expression = **path;
+  if (namesBareVariable(expression) && pathHandleSteps(expression.anchor.name))
+    return true;
   const bool boundAnchor = expression.anchor.kind == AnchorKind::Variable &&
                            functorBindings_.contains(expression.anchor.name);
   if (!expression.isFunctor && !boundAnchor) return false;
@@ -62,7 +64,9 @@ bool VQLCompiler::isFunctorArgument(const ValueExpr &argument) const {
   if (boundAnchor &&
       (expression.anchor.versionPin || expression.anchor.derefMaster))
     throw std::invalid_argument(
-        "qualified functor anchors require runtime functor handles");
+        "qualified functor anchors are refused: a version pin or master "
+        "dereference qualifies a cell, and a functor or path value is not a "
+        "cell (it has no versions and no master); apply it with /$name");
   return true;
 }
 
@@ -181,6 +185,38 @@ std::size_t VQLCompiler::closedFunctorTemplateWork(
 }
 
 std::optional<std::vector<PathStep>>
+VQLCompiler::pathHandleSteps(const std::string &name) const {
+  std::optional<zigzag::CellRef> held;
+  if (const auto found = streamBindings_.find(name);
+      found != streamBindings_.end()) {
+    if (found->second.size() != 1) return std::nullopt;
+    held = found->second.front();
+  } else if (const auto found = varBindings_.find(name);
+             found != varBindings_.end()) {
+    held = found->second;
+  }
+  const auto dims = pathDimensions();
+  if (!held || !dims || handleKindOf(*held) != HandleKind::PathHandle)
+    return std::nullopt;
+  const auto specs =
+      readPath(core_.arena(), *dims, *held, shapeLimits_.maxPathSteps);
+  if (!specs)
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       specs.error().message + " (path value $" + name + ")");
+  std::vector<PathStep> steps;
+  steps.reserve(specs->size());
+  for (const PathStepSpec &spec : *specs) {
+    PathStep step;
+    step.selector   = SignedDimensionStep{.dimName   = spec.dimension,
+                                          .direction = spec.direction,
+                                          .isBidir   = spec.bidirectional};
+    step.rangeClamp = spec.clamp;
+    steps.push_back(std::move(step));
+  }
+  return steps;
+}
+
+std::optional<std::vector<PathStep>>
 VQLCompiler::functorArgument(const ValueExpr &argument) {
   if (const auto *path =
           std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
@@ -194,6 +230,12 @@ VQLCompiler::functorArgument(const ValueExpr &argument) {
         chargeClosedFunctorTemplateWork(work);
       });
       return found->second;
+    }
+    if (auto steps = pathHandleSteps(*name)) {
+      chargeFunctorCaptureCopyWork(*steps, [&](const std::size_t work) {
+        chargeClosedFunctorTemplateWork(work);
+      });
+      return steps;
     }
   }
   return std::nullopt;
@@ -221,10 +263,15 @@ VQLCompiler::functorArgument(const PathExpression &path) {
   if (!path.isFunctor) {
     if (path.anchor.kind != AnchorKind::Variable) return std::nullopt;
     const auto found = functorBindings_.find(path.anchor.name);
-    if (found == functorBindings_.end()) return std::nullopt;
+    if (found == functorBindings_.end()) {
+      if (namesBareVariable(path)) return pathHandleSteps(path.anchor.name);
+      return std::nullopt;
+    }
     if (path.anchor.versionPin || path.anchor.derefMaster)
       throw std::invalid_argument(
-          "qualified functor anchors require runtime functor handles");
+          "qualified functor anchors are refused: a version pin or master "
+          "dereference qualifies a cell, and a functor or path value is not a "
+          "cell (it has no versions and no master); apply it with /$name");
     validateFunctorCaptureSteps(found->second);
     chargeFunctorCaptureCopyWork(found->second, [&](const std::size_t work) {
       chargeClosedFunctorTemplateWork(work);

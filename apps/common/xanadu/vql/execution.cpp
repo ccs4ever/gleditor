@@ -536,6 +536,10 @@ QueryExecutor::executeVortex(const QueryExpression &query,
                 refreshShapeWitnesses(vm_.core().arena(), *shapeDims, remade,
                                       compilation.limits.shape.maxDepth))
           throw std::runtime_error(*refused);
+      // The same for a path: the copy is a cell of the epoch the release
+      // began, and its witness is a scalar the copy carried over unchanged.
+      if (const auto pathDims = findPathDimensions(vm_.core()))
+        refreshPathWitnesses(vm_.core().arena(), *pathDims, remade);
     }
     if (session_) {
       publishMounts(session_, result.sessionBindings);

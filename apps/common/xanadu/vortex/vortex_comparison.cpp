@@ -1,3 +1,4 @@
+#include "common/xanadu/vortex/vortex_comparison.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <bit>
@@ -176,6 +177,14 @@ bool compareSameOrTextFallback(const ComparisonValue &left,
 }
 
 } // namespace
+
+bool equalByValue(const CellValue &left, const CellValue &right) {
+  if (std::holds_alternative<std::string>(left) &&
+      std::holds_alternative<std::string>(right))
+    return std::get<std::string>(left) == std::get<std::string>(right);
+  return compareSameOrTextFallback(classify(left), classify(right),
+                                   VqlComparisonKind::Equal);
+}
 
 ExecutionResult VortexVM::executeVqlCompare(const CellRef opcode,
                                             std::vector<CellValue> &outputs) {

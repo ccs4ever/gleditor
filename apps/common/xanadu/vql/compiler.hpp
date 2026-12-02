@@ -35,6 +35,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ast.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
+#include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/query_error.hpp"
 #include "common/xanadu/vql/shape_cells.hpp"
 #include "common/xanadu/vql/shape_limits.hpp"
@@ -461,9 +462,31 @@ private:
     /// another session or engine. Its shape is unknown, so it refuses.
     UnrecordedShape,
     Lens,
-    ViewHandle
+    ViewHandle,
+    /// A first-class rootless path (RP2, path_cells.hpp): the path cell, marked
+    /// by an edge. It is applied with ApplyPath and is not a shape or a view.
+    PathHandle
   };
   [[nodiscard]] HandleKind handleKindOf(zigzag::CellRef cell) const;
+  /// The path dimensions when a path was ever made in this core.
+  [[nodiscard]] std::optional<PathDimensions> pathDimensions() const;
+  /// RP2: a closed functor as a value. Mints @p steps as a path cell under the
+  /// step ceiling of this compile and refuses by name what cannot be one (a
+  /// free variable, which is a closure and V6's). @p name is the binding the
+  /// refusal names.
+  /// RP2: the steps of a variable that holds exactly one path value, read
+  /// back from its cells, so a def that is given the handle is specialised as
+  /// it is for a closed functor. The handle is immutable and was witnessed when
+  /// read, so expanding it here is the copy case of sharing: the steps are
+  /// copied into the call and the handle itself is not named by the program.
+  [[nodiscard]] std::optional<std::vector<PathStep>>
+  pathHandleSteps(const std::string &name) const;
+  zigzag::CellRef mintPathValue(std::span<const PathStep> steps,
+                                const std::string &name);
+  /// RP2: applies the path value @p path to @p subjects, one ApplyPath op.
+  std::vector<zigzag::CellRef>
+  emitApplyPath(std::span<const zigzag::CellRef> subjects,
+                zigzag::CellRef path);
   /// Refuses, by name, a handle used where the graph would compute with a
   /// value; @p op is the operator.
   void refuseHandleOperand(HandleKind kind, std::string_view op) const;
@@ -596,6 +619,7 @@ private:
   bool guardSteps_{false};
   bool viewGuardsSkipped_{false};
   mutable std::optional<ViewDimensions> viewDimensions_;
+  mutable std::optional<PathDimensions> pathDimensions_;
   /// The three subroutines a view step calls, and the slots it passes its
   /// arguments and reads its answers in. Built once per compile.
   struct ViewRoutines {
