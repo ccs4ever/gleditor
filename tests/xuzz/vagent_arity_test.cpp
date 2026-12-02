@@ -18,7 +18,7 @@ namespace {
 using zigzag::CellRef;
 using zigzag::vortex::OpcodeKind;
 
-constexpr auto kLastKind             = OpcodeKind::EpochOfCell;
+constexpr auto kLastKind             = OpcodeKind::ApplyPath;
 constexpr auto kLastOrdinal          = static_cast<std::int64_t>(kLastKind);
 constexpr std::int64_t kOrdinalSpace = 256; // OpcodeKind is a uint8_t
 
@@ -76,6 +76,10 @@ const std::set<OpcodeKind> &deliberatelyRefused() {
       OpcodeKind::CellOfInt,
       OpcodeKind::IntOfCell,
       OpcodeKind::EpochOfCell,
+      // Refused by ordinal, as the conversions are: a run-time path handle is
+      // a VQL session cell, and vagent neither mints nor applies one, so an
+      // arity row would only invite a graph to forge a handle number.
+      OpcodeKind::ApplyPath,
   };
   return kinds;
 }

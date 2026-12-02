@@ -180,7 +180,47 @@ VQLCompiler::HandleKind VQLCompiler::handleKindOf(const CellRef cell) const {
   // other half (an entry kept for a cell that was released).
   if (carriesShapeMarker(core_.arena(), cell))
     return HandleKind::UnrecordedShape;
+  if (const auto dims = pathDimensions(); dims && isPathCell(core_.arena(), *dims, cell))
+    return HandleKind::PathHandle;
   return HandleKind::None;
+}
+
+std::optional<PathDimensions> VQLCompiler::pathDimensions() const {
+  // Not cached once found absent: the first path of a session may be minted
+  // by this very compile.
+  if (!pathDimensions_) pathDimensions_ = findPathDimensions(core_);
+  return pathDimensions_;
+}
+
+CellRef VQLCompiler::mintPathValue(const std::span<const PathStep> steps,
+                                   const std::string &name) {
+  const auto specs = classifyFunctorSteps(steps);
+  if (!specs)
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       specs.error().message + " (functor $" + name + ")");
+  pathDimensions_ = ensurePathDimensions(core_);
+  const auto path =
+      mintPath(core_.arena(), *pathDimensions_, *specs, shapeLimits_.maxPathSteps);
+  if (!path)
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       path.error().message + " (functor $" + name + ")");
+  return *path;
+}
+
+std::vector<CellRef>
+VQLCompiler::emitApplyPath(const std::span<const CellRef> subjects,
+                           const CellRef path) {
+  const CellRef input = normalizeFrameStream(subjects);
+  const CellRef op    = emitOp(OpcodeKind::ApplyPath, "#APPLY_PATH");
+  emitInput(op, input);
+  // The handle is the path cell's number: a constant of this program, checked
+  // by the opcode against the path's own epoch witness each time it runs.
+  emitInputConstant(op, static_cast<std::int64_t>(path));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));
+  const CellRef result = core_.arena().makeCell();
+  dynamicStreams_.insert(result);
+  emitOutput(op, result);
+  return {result};
 }
 
 namespace {

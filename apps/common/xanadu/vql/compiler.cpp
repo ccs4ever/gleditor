@@ -317,6 +317,8 @@ VQLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
     return "CELLOFINT";
   case OpcodeKind::IntOfCell:
     return "INTOFCELL";
+  case OpcodeKind::ApplyPath:
+    return "APPLYPATH";
   case OpcodeKind::EpochOfCell:
     return "EPOCHOFCELL";
   default:
@@ -483,6 +485,7 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   guardSteps_        = false;
   viewGuardsSkipped_ = false;
   viewDimensions_.reset();
+  pathDimensions_.reset();
   viewRoutines_.reset();
   if (nameViewDimensions) viewDimensions_ = ensureViewDimensions(core_);
   for (const auto &[name, cells] : options.initialBindings) {
@@ -995,10 +998,12 @@ std::optional<CellRef> VQLCompiler::compileAnchor(const AnchorNode &anchor) {
   case AnchorKind::AllNamedCursors:
     throw std::invalid_argument("cursor anchors require VM selector lowering");
   case AnchorKind::Variable: {
-    if (functorBindings_.contains(anchor.name)) {
-      throw std::invalid_argument(
-          "a point-free functor must be applied to a path before it can be "
-          "returned as a cell");
+    if (const auto functor = functorBindings_.find(anchor.name);
+        functor != functorBindings_.end()) {
+      // RP2: a closed functor returned is a path value, the path cell. A
+      // functor with a free variable refuses by name inside mintPathValue.
+      res = mintPathValue(functor->second, anchor.name);
+      break;
     }
     auto it = varBindings_.find(anchor.name);
     if (it != varBindings_.end()) {
@@ -1252,6 +1257,12 @@ bool VQLCompiler::namesBareVariable(const PathExpression &path) {
 void VQLCompiler::refuseHandleOperand(const HandleKind kind,
                                       const std::string_view op) const {
   if (kind == HandleKind::None) return;
+  if (kind == HandleKind::PathHandle)
+    throw QueryRefusal(
+        QueryErrorCategory::Unsupported,
+        "a path value cannot be an operand of '" + std::string{op} +
+            "': apply it to a cell (/$path), it is not a value the graph "
+            "computes with");
   if (kind == HandleKind::ViewHandle || kind == HandleKind::Lens)
     throw QueryRefusal(
         QueryErrorCategory::Unsupported,

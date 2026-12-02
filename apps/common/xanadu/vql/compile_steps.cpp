@@ -181,6 +181,30 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
                     " holds a dynamic view handle, which is neither a lens "
                     "nor a closure: step it with a dimension, not with /$" +
                     name);
+        // RP2: a variable that holds path values applies them. The handle is
+        // read at compile time (it is a cell of this session) and checked
+        // again, by its epoch witness, each time the opcode runs.
+        const auto isPath = [&](const CellRef alias) {
+          return handleKindOf(alias) == HandleKind::PathHandle;
+        };
+        if (std::ranges::any_of(aliases, isPath)) {
+          if (!std::ranges::all_of(aliases, isPath))
+            throw QueryRefusal(
+                QueryErrorCategory::Unsupported,
+                "VQL $" + name +
+                    " holds a path value and other values; a path is applied "
+                    "only when every value it holds is a path");
+          if (aliases.size() != 1)
+            throw QueryRefusal(
+                QueryErrorCategory::Unsupported,
+                "VQL $" + name + " holds " + std::to_string(aliases.size()) +
+                    " path values; apply one path at a time");
+          refuseHandles(stepRefusal);
+          if (!hasContext) stream = {core_.home()};
+          // The clamp, predicates and the rest are applied below, as for any
+          // step.
+          nextStream = emitApplyPath(stream, aliases.front());
+        } else {
         // A session variable that holds an empty cell and no closure is what
         // a lens handle looks like once the table that explained it is gone
         // (another engine or session): say so instead of failing in the VM.
@@ -207,6 +231,7 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
               invocation, candidate,
               zigzag::vortex::ClosureCallMode::Contextual);
         });
+        }
       } else {
         throw std::invalid_argument("unbound point-free functor '" +
                                     dimension->dimName + "'");

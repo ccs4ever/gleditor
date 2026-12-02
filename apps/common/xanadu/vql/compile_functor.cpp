@@ -62,7 +62,9 @@ bool VQLCompiler::isFunctorArgument(const ValueExpr &argument) const {
   if (boundAnchor &&
       (expression.anchor.versionPin || expression.anchor.derefMaster))
     throw std::invalid_argument(
-        "qualified functor anchors require runtime functor handles");
+        "qualified functor anchors are refused: a version pin or master "
+        "dereference qualifies a cell, and a functor or path value is not a "
+        "cell (it has no versions and no master); apply it with /$name");
   return true;
 }
 
@@ -224,7 +226,9 @@ VQLCompiler::functorArgument(const PathExpression &path) {
     if (found == functorBindings_.end()) return std::nullopt;
     if (path.anchor.versionPin || path.anchor.derefMaster)
       throw std::invalid_argument(
-          "qualified functor anchors require runtime functor handles");
+          "qualified functor anchors are refused: a version pin or master "
+        "dereference qualifies a cell, and a functor or path value is not a "
+        "cell (it has no versions and no master); apply it with /$name");
     validateFunctorCaptureSteps(found->second);
     chargeFunctorCaptureCopyWork(found->second, [&](const std::size_t work) {
       chargeClosedFunctorTemplateWork(work);

@@ -271,6 +271,23 @@ enum class OpcodeKind : std::uint8_t {
   // work. Not mesh-pure: epochs depend on how the evaluating arena was built
   // and released. Appended to preserve persisted opcode-kind integers.
   EpochOfCell,
+
+  // Stream x Int64 -> stream: applies a rootless path value (VQL RP2) to every
+  // cell of the first input, which may be one cell or a stream. Inputs: the
+  // subjects, the path handle (an Int64 box holding the path cell's number)
+  // and the step ceiling (an Int64, the vql.path.max_steps setting the
+  // compiler read); one stream output, the cells every subject reached, in
+  // walk order with duplicates kept. The walk is the one the shape test uses
+  // (vql/path_cells.hpp walkPath), charged to the arena's work budget one unit
+  // per link read. A handle that is not a live path cell of this arena, or
+  // whose epoch witness is missing or names another epoch, is refused by name
+  // and so is a path longer than the ceiling. A pure read: it mints and writes
+  // nothing. Not mesh-pure and not exportable: the handle is a cell number of
+  // the evaluating session's arena, so the same bytes would name another cell
+  // elsewhere, and a run-time handle has no home in a sealed artifact until
+  // lenses (V6) give descriptors one. Appended to preserve persisted
+  // opcode-kind integers.
+  ApplyPath,
 };
 
 /// One RelationNext lookup, as handed to a relation provider.

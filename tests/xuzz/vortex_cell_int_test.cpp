@@ -633,7 +633,7 @@ TEST(VortexCellIntTest, VagentRefusesBothByOrdinalAndStops) {
         << report.detail;
   }
   const auto beyond = h.arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::EpochOfCell) + 1);
+      static_cast<std::int64_t>(OpcodeKind::ApplyPath) + 1);
   const auto unknown = meta.validate(beyond, {.runReachable = false});
   EXPECT_FALSE(unknown.ok);
   EXPECT_NE(unknown.detail.find("not an op cell"), std::string::npos)

@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vortex/vortex_comparison.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -198,6 +199,19 @@ bool isPathCell(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
          arena.linked(cell, dims.marker, DimVector::POS) == cell;
 }
 
+void refreshPathWitnesses(zigzag::ArenaManifold &arena,
+                          const PathDimensions &dims,
+                          const std::span<const CellRef> handles) {
+  for (const CellRef handle : handles) {
+    if (!isPathCell(arena, dims, handle)) continue;
+    const auto witness = arena.linked(handle, dims.epoch, DimVector::POS);
+    const auto born    = arena.epochOfCell(handle);
+    if (!witness || !born) continue;
+    zigzag::expectWritten(
+        arena.setValueBits(*witness, xanadu::ValueKind::Int64, *born));
+  }
+}
+
 std::optional<std::string> stalePathReason(const zigzag::ArenaManifold &arena,
                                            const PathDimensions &dims,
                                            const CellRef path) {
@@ -336,72 +350,6 @@ std::expected<PathWalk, PathRefusal> walkPath(zigzag::vortex::VortexCore &core,
   return walk;
 }
 
-namespace {
-
-using Comparable = std::variant<std::int64_t, double, bool, std::string>;
-
-Comparable classify(zigzag::QueryScalar value) {
-  return std::visit(
-      [](auto &&held) -> Comparable {
-        using T = std::remove_cvref_t<decltype(held)>;
-        if constexpr (std::same_as<T, std::string>) {
-          const auto inferred = xanadu::inferTextValue(held);
-          switch (inferred.kind) {
-          case xanadu::ValueKind::Int64:
-            return std::bit_cast<std::int64_t>(inferred.bits);
-          case xanadu::ValueKind::Double:
-            return std::bit_cast<double>(inferred.bits);
-          case xanadu::ValueKind::Bool:
-            return inferred.bits != 0;
-          default:
-            return std::move(held);
-          }
-        } else {
-          return held;
-        }
-      },
-      std::move(value));
-}
-
-std::string canonicalText(const Comparable &value) {
-  return std::visit(
-      [](const auto &held) -> std::string {
-        if constexpr (std::same_as<std::remove_cvref_t<decltype(held)>,
-                                   std::string>)
-          return held;
-        else
-          return xanadu::scalarValue(held).text;
-      },
-      value);
-}
-
-/// The Equal case of the VM's VqlCompare (vortex_comparison.cpp), which keeps
-/// its helpers private. Mirrored here and not widened into a public VM header
-/// because this card changes no core file; the opcode card should replace this
-/// body with a call to one shared function so there is a single definition of
-/// "equal by value".
-bool equalByValue(zigzag::QueryScalar left, zigzag::QueryScalar right) {
-  // Two plain text cells compare as text: a string is never unequal to itself
-  // and "1" differs from "1.0". Only a text against a number infers a number.
-  if (std::holds_alternative<std::string>(left) &&
-      std::holds_alternative<std::string>(right))
-    return std::get<std::string>(left) == std::get<std::string>(right);
-  const auto l = classify(std::move(left));
-  const auto r = classify(std::move(right));
-  if (l.index() == r.index()) return l == r;
-  if (const auto *i = std::get_if<std::int64_t>(&l))
-    if (const auto *d = std::get_if<double>(&r))
-      return !std::isnan(*d) && std::trunc(*d) == *d && std::abs(*d) < 0x1p63 &&
-             static_cast<std::int64_t>(*d) == *i;
-  if (const auto *d = std::get_if<double>(&l))
-    if (const auto *i = std::get_if<std::int64_t>(&r))
-      return !std::isnan(*d) && std::trunc(*d) == *d && std::abs(*d) < 0x1p63 &&
-             static_cast<std::int64_t>(*d) == *i;
-  return canonicalText(l) == canonicalText(r);
-}
-
-} // namespace
-
 std::expected<bool, PathRefusal>
 pathTargetMatches(zigzag::vortex::VortexCore &core,
                   const std::span<const CellRef> reached,
@@ -427,7 +375,7 @@ pathTargetMatches(zigzag::vortex::VortexCore &core,
     return refuse(PathRefusalKind::Unreadable,
                   "VQL a path target's value cannot be compared: a foreign, "
                   "structural or unreadable cell");
-  return equalByValue(std::move(*left), std::move(*right));
+  return zigzag::vortex::equalByValue(*left, *right);
 }
 
 } // namespace xanadu::vql
