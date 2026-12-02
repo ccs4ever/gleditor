@@ -262,6 +262,14 @@ public:
 
   /**
    * @brief Executes an arbitrary VQL query or weave statement.
+   *
+   * The session collects its arena at a query boundary once it has grown by
+   * `vql.reclaim.trigger_cells`, which renumbers cells. A cell number kept
+   * between queries stays valid only if it is passed back here in
+   * @p contextCells (those are pinned), bound to a variable, or registered
+   * with `vqlEngine().registerRoot`; otherwise raise the trigger. See
+   * VQLEngine::beginQuery and design/projects/vql-shape-dispatch-design.md
+   * section 7.4.
    */
   std::vector<CellRef>
   executeVQL(std::string_view queryOrWeave,

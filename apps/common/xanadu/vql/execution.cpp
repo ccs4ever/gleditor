@@ -404,7 +404,10 @@ QueryExecutor::executeVortex(const QueryExpression &query,
         session_ ? session_->shapeLimits() : options_.shape;
     // Before anything is minted for this query: what the arena holds that this
     // session did not settle is not the next collection's to renumber.
-    if (session_) session_->beginQuery();
+    if (session_) session_->beginQuery(contextCells);
+    const RestoreScope leaveSession{[this] {
+      if (session_) session_->leaveQuery();
+    }};
     // Variables whose handles went stale are rebound before they are copied.
     if (session_) session_->pruneStaleShapes();
     compilation.initialBindings =

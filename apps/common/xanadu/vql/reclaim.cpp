@@ -40,12 +40,85 @@ void VQLEngine::pinEverything() {
   reclaimKept_  = 0;
 }
 
-void VQLEngine::beginQuery() {
-  if (!settledCells_ || *settledCells_ != arena().cellCount()) pinEverything();
+void VQLEngine::beginQuery(const std::span<const zigzag::CellRef> context) {
+  // Size and epoch both: a foreign release-then-mint of the same number of
+  // cells leaves the size alone but not the epoch. If this session releases
+  // by a path leaveQuery() does not cover, the epoch reads as foreign here and
+  // pins: safe (the arena stops shrinking), where trusting it would renumber a
+  // host's cells.
+  if (!settledCells_ || *settledCells_ != arena().cellCount() ||
+      settledEpoch_ != arena().releaseEpoch()) {
+    pinEverything();
+    settledCells_ = arena().cellCount();
+    settledEpoch_ = arena().releaseEpoch();
+  }
+  // Past the highest context cell, not around it: the floor is a prefix, and a
+  // cell the host passes in must keep its number whichever query made it.
+  std::uint32_t above = reclaimFloor_;
+  for (const auto cell : context)
+    if (const auto dense = arena().denseOf(cell))
+      above = std::max(above, *dense + 1);
+  if (above == reclaimFloor_) return;
+  reclaimKept_ -= std::min<std::size_t>(reclaimKept_, above - reclaimFloor_);
+  reclaimFloor_ = above;
+}
+
+void VQLEngine::leaveQuery() noexcept {
+  if (settledCells_ && *settledCells_ == arena().cellCount())
+    settledEpoch_ = arena().releaseEpoch();
+}
+
+std::string_view VQLEngine::toString(const HostRootRefused::Reason reason) {
+  switch (reason) {
+  case HostRootRefused::Reason::NotACell:
+    return "the number names no cell of the arena";
+  case HostRootRefused::Reason::Unknown:
+    return "no such root is registered";
+  case HostRootRefused::Reason::Died:
+    return "the registered cell was released or its number reused";
+  }
+  return "unknown reason";
+}
+
+bool VQLEngine::hostRootHolds(const HostRoot &root) const {
+  return !root.died && arena().epochOfCell(root.cell) == root.epoch;
+}
+
+std::expected<VQLEngine::HostRootId, VQLEngine::HostRootRefused>
+VQLEngine::registerRoot(const zigzag::CellRef cell) {
+  const auto epoch = arena().epochOfCell(cell);
+  if (!epoch || !arena().denseOf(cell))
+    return std::unexpected{HostRootRefused{HostRootRefused::Reason::NotACell}};
+  const HostRootId id{nextHostRoot_++};
+  hostRoots_.emplace(id.value, HostRoot{cell, *epoch, false});
+  // Only a session that has settled a query has a size to move forward.
+  // A host that released cells since is not covered: it may hold what it
+  // released by number, so that stays the pin beginQuery takes.
+  if (settledCells_ && settledEpoch_ == arena().releaseEpoch())
+    settledCells_ = arena().cellCount();
+  return id;
+}
+
+std::expected<VQLEngine *, VQLEngine::HostRootRefused>
+VQLEngine::unregisterRoot(const HostRootId id) {
+  if (hostRoots_.erase(id.value) == 0)
+    return std::unexpected{HostRootRefused{HostRootRefused::Reason::Unknown}};
+  return this;
+}
+
+std::expected<zigzag::CellRef, VQLEngine::HostRootRefused>
+VQLEngine::rootCell(const HostRootId id) const {
+  const auto found = hostRoots_.find(id.value);
+  if (found == hostRoots_.end())
+    return std::unexpected{HostRootRefused{HostRootRefused::Reason::Unknown}};
+  if (!hostRootHolds(found->second))
+    return std::unexpected{HostRootRefused{HostRootRefused::Reason::Died}};
+  return found->second.cell;
 }
 
 void VQLEngine::endQuery(std::vector<zigzag::CellRef> &results) {
   settledCells_      = arena().cellCount();
+  settledEpoch_      = arena().releaseEpoch();
   const auto trigger = shapeLimits_.reclaimTriggerCells;
   // The pin floor can only rise past reclaimFloor_, so this is the cheap
   // upper bound on what a collection could find; the real floor is read only
@@ -68,6 +141,14 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   // The roots the session keeps by number. A handle's own cells are reached
   // through its links; the numbers it holds in boxes are named below.
   std::vector<zigzag::CellRef> roots(results.begin(), results.end());
+  // A registration that no longer names its cell dies here and stays dead: a
+  // later cell at the number must not be adopted as the host's.
+  for (auto &[id, root] : hostRoots_) {
+    if (!hostRootHolds(root))
+      root.died = true;
+    else
+      roots.push_back(root.cell);
+  }
   for (const auto &[name, cells] : env_)
     roots.insert(roots.end(), cells.begin(), cells.end());
   for (const auto &[handle, entry] : compiledShapes_) roots.push_back(handle);
@@ -137,6 +218,11 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
     for (auto &cell : cells) cell = to(cell);
   };
   rekey(results);
+  for (auto &[id, root] : hostRoots_) {
+    if (root.died || !moved.contains(root.cell)) continue;
+    root.cell  = to(root.cell);
+    root.epoch = arena().epochOfCell(root.cell).value_or(root.epoch);
+  }
   for (auto &[name, cells] : env_) rekey(cells);
   for (auto &[name, mount] : sessionMounts_) rekey(mount.roots);
 
@@ -191,6 +277,7 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   if (pathDims) refreshPathWitnesses(arena(), *pathDims, paths);
 
   settledCells_ = arena().cellCount();
+  settledEpoch_ = arena().releaseEpoch();
   reclaimKept_  = done->cellsAfter - done->floor;
   return ReclaimReport{.cellsBefore = done->cellsBefore,
                        .cellsAfter  = done->cellsAfter};
