@@ -10,12 +10,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/shape_cells.hpp"
@@ -499,6 +501,186 @@ TEST_F(VQLReclaimViewTest,
   EXPECT_EQ(arena.textOf(now->source), "task");
   EXPECT_FALSE(staleHandleReason(arena, *dims, held).has_value());
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "low");
+}
+
+// -- the host's side: context cells, roots, and the settle check -------------
+
+/// The arena a failed or foreign step leaves is told apart from the session's
+/// own by the size and the release epoch together.
+TEST_F(VQLReclaimTest, AContextCellFromAnEarlierQueryKeepsItsNumberUnderChurn) {
+  const auto made = engine.tryExecute("let $s := { +d.n: 424242 } return $s");
+  ASSERT_TRUE(made.has_value()) << made.error().message;
+  const auto context = made->front();
+  const auto dims    = shapeDims();
+  ASSERT_FALSE(staleShapeReason(arena, dims, context).has_value());
+  const auto epoch = arena.releaseEpoch();
+
+  zigzag::vortex::VortexVM vm(core);
+  QueryExecutor executor(engine, vm);
+  for (int round = 1; round <= 600; ++round) {
+    const auto ran = executor.execute(
+        "let $t := { +d.n: " + std::to_string(round) + " } return $t",
+        std::vector<CellRef>{context});
+    ASSERT_TRUE(ran.has_value()) << ran.error().message;
+  }
+  EXPECT_GT(arena.releaseEpoch(), epoch) << "no collection ran";
+  EXPECT_FALSE(staleShapeReason(arena, dims, context).has_value())
+      << "the context cell kept its number and still is the handle";
+  EXPECT_GT(engine.reclaimFloor(), context & ~zigzag::ephemeralBit);
+  EXPECT_LE(arena.cellCount(),
+            (context & ~zigzag::ephemeralBit) + 1 + 10 + trigger + 2 * 10);
+}
+
+TEST_F(VQLReclaimTest, WithoutTheContextRouteTheSameCellMoves) {
+  const auto made = engine.tryExecute("let $s := { +d.n: 424242 } return $s");
+  ASSERT_TRUE(made.has_value()) << made.error().message;
+  const auto unbound = made->front();
+  const auto epoch   = arena.epochOfCell(unbound);
+  ASSERT_TRUE(epoch.has_value());
+  for (int round = 1; round <= 600; ++round) distinctShape(round);
+  EXPECT_NE(arena.epochOfCell(unbound), epoch)
+      << "the rule: bind it, pass it in, register it, or raise the trigger";
+}
+
+/// k cells released and k minted by someone else between two queries: the size
+/// is what the session left, the numbers are not the cells it left there.
+TEST_F(VQLReclaimTest, AForeignReleaseAndRemintOfTheSameSizeIsPinned) {
+  // The session settles a query whose result sits above a mark the host holds;
+  // the host releases it and mints as many cells of its own.
+  const auto base = arena.cellCount();
+  const auto mark = arena.mark();
+  distinctShape(1);
+  const auto size = arena.cellCount();
+  ASSERT_GT(size, base) << "the premise: the query left cells above the mark";
+  ASSERT_TRUE(arena.release(mark).has_value());
+  std::vector<CellRef> foreign;
+  while (arena.cellCount() < size)
+    foreign.push_back(
+        arena.makeCell("foreign" + std::to_string(foreign.size())));
+  ASSERT_EQ(arena.cellCount(), size) << "the premise: the same size";
+  for (int round = 2; round <= 400; ++round) distinctShape(round);
+  for (std::size_t i = 0; i < foreign.size(); ++i)
+    EXPECT_EQ(arena.textOf(foreign[i]), "foreign" + std::to_string(i));
+  EXPECT_GE(engine.reclaimFloor(), size);
+}
+
+TEST_F(VQLReclaimTest, AFailedQueryOfTheSessionsOwnIsNotAForeignWrite) {
+  const auto floor = engine.reclaimFloor();
+  for (int round = 1; round <= 5; ++round) distinctShape(round);
+  bool failed = false;
+  for (const auto *source :
+       {"return nosuchfunction(1)", "##/d.keep[nosuchfunction()]",
+        "let $s := 1 return $s/nosuchfunction()"})
+    if (!engine.tryExecute(source).has_value()) {
+      failed = true;
+      break;
+    }
+  ASSERT_TRUE(failed) << "the premise: a query that fails after it began";
+  for (int round = 6; round <= 600; ++round) distinctShape(round);
+  EXPECT_EQ(engine.reclaimFloor(), floor);
+  EXPECT_LE(arena.cellCount(), floor + 10 + trigger + 2 * 10);
+}
+
+TEST_F(VQLReclaimTest, AScriptStatementOfTheSessionsOwnIsNotAForeignWrite) {
+  zigzag::Manifold base;
+  zigzag::vortex::VortexHost host(&base);
+  host.vqlEngine().setShapeLimits({.reclaimTriggerCells = trigger});
+  (void)host.executeScript("let $s := { +d.n: 0 } return $s");
+  (void)host.executeScript("let $s := 1 return $s");
+  const auto floor = host.vqlEngine().reclaimFloor();
+  const auto epoch = host.vqlEngine().arena().releaseEpoch();
+  for (int round = 1; round <= 600; ++round)
+    (void)host.executeScript("let $t := { +d.n: " + std::to_string(round) +
+                             " } return $t");
+  EXPECT_GT(host.vqlEngine().arena().releaseEpoch(), epoch);
+  EXPECT_EQ(host.vqlEngine().reclaimFloor(), floor);
+}
+
+/// A host that mints a cell of its own between every pair of queries.
+TEST_F(VQLReclaimTest, RegisteringTheCellsAHostMintsLetsTheSessionCollect) {
+  const auto start = arena.cellCount();
+  for (int round = 1; round <= 300; ++round) {
+    const auto lens = arena.makeCell("lens " + std::to_string(round));
+    ASSERT_TRUE(arena.link(lens, keepDim, DimVector::POS, arena.makeCell("p")));
+    distinctShape(round);
+  }
+  const auto without = arena.cellCount() - start;
+  EXPECT_GT(without, 300u * 9) << "every host mint pins what is below it";
+
+  // A fresh arena for the registered run, the same stream.
+  zigzag::ArenaManifold arena2;
+  zigzag::vortex::VortexCore core2{arena2};
+  VQLEngine engine2{core2};
+  engine2.setShapeLimits({.reclaimTriggerCells = trigger});
+  (void)engine2.execute("let $s := { +d.n: 0 } return $s");
+  (void)engine2.execute("let $s := 1 return $s");
+  const auto start2 = arena2.cellCount();
+  const auto keep   = engine2.resolveDimension("d.keep");
+  std::optional<VQLEngine::HostRootId> held;
+  for (int round = 1; round <= 300; ++round) {
+    const auto lens = arena2.makeCell("lens " + std::to_string(round));
+    ASSERT_TRUE(arena2.link(lens, keep, DimVector::POS, arena2.makeCell("p")));
+    const auto id = engine2.registerRoot(lens);
+    ASSERT_TRUE(id.has_value());
+    if (held) ASSERT_TRUE(engine2.unregisterRoot(*held).has_value());
+    held = *id;
+    (void)engine2.execute("let $t := { +d.n: " + std::to_string(round) +
+                          " } return $t");
+    // The host reads its cell where the session has put it.
+    const auto where = engine2.rootCell(*held);
+    ASSERT_TRUE(where.has_value());
+    EXPECT_EQ(arena2.textOf(*where), "lens " + std::to_string(round));
+    const auto part = arena2.linked(*where, keep, DimVector::POS);
+    ASSERT_TRUE(part.has_value());
+    EXPECT_EQ(arena2.textOf(*part), "p");
+  }
+  const auto with = arena2.cellCount() - start2;
+  std::fprintf(stderr,
+               "lens refresh, 300 rounds: %zu cells added without "
+               "registration, %zu with\n",
+               without, with);
+  EXPECT_LT(with, 4u * (trigger + 20));
+  EXPECT_LT(with * 10, without);
+}
+
+TEST_F(VQLReclaimTest, ARegisteredCellThatDiesIsToldSoByName) {
+  const auto mark = arena.mark();
+  const auto cell = arena.makeCell("short lived");
+  const auto id   = engine.registerRoot(cell);
+  ASSERT_TRUE(id.has_value());
+  EXPECT_EQ(engine.rootCell(*id), cell);
+  ASSERT_TRUE(arena.release(mark).has_value());
+  const auto gone = engine.rootCell(*id);
+  ASSERT_FALSE(gone.has_value());
+  EXPECT_EQ(gone.error().reason, VQLEngine::HostRootRefused::Reason::Died);
+  // The number reused by a later cell is not the host's.
+  (void)arena.makeCell("someone else");
+  EXPECT_EQ(engine.rootCell(*id).error().reason,
+            VQLEngine::HostRootRefused::Reason::Died);
+  for (int round = 1; round <= 200; ++round) distinctShape(round);
+  EXPECT_EQ(engine.rootCell(*id).error().reason,
+            VQLEngine::HostRootRefused::Reason::Died);
+  ASSERT_TRUE(engine.unregisterRoot(*id).has_value());
+  EXPECT_EQ(engine.rootCell(*id).error().reason,
+            VQLEngine::HostRootRefused::Reason::Unknown);
+  EXPECT_EQ(engine.unregisterRoot(*id).error().reason,
+            VQLEngine::HostRootRefused::Reason::Unknown);
+  EXPECT_EQ(
+      engine.registerRoot(zigzag::ephemeralBit | 0x7fff'ffffU).error().reason,
+      VQLEngine::HostRootRefused::Reason::NotACell);
+}
+
+TEST_F(VQLReclaimTest, AnUnregisteredCellIsGarbageAtTheNextCollection) {
+  for (int round = 1; round <= 20; ++round) distinctShape(round);
+  const auto cell = arena.makeCell("registered");
+  const auto id   = engine.registerRoot(cell);
+  ASSERT_TRUE(id.has_value());
+  for (int round = 21; round <= 200; ++round) distinctShape(round);
+  ASSERT_TRUE(engine.rootCell(*id).has_value());
+  ASSERT_TRUE(engine.unregisterRoot(*id).has_value());
+  const auto size = arena.cellCount();
+  for (int round = 201; round <= 600; ++round) distinctShape(round);
+  EXPECT_LE(arena.cellCount(), size + 10);
 }
 
 // -- the setting ------------------------------------------------------------

@@ -84,7 +84,14 @@ TEST_F(VQLReclaimShapeHoldsTest, AHeldViaShapeStillAnswersAfterCollections) {
     EXPECT_EQ(engine.execute("##/d.items[$held]"), (std::vector<CellRef>{a}));
 }
 
-TEST_F(VQLReclaimShapeHoldsTest, AStaleViaShapeNumberStillRefusesAfterASwap) {
+// What a stale shape number does after a swap, as observed, not as hoped: a
+// plain number is not a handle, so no witness is consulted. Past the end of
+// the arena the VM refuses it by name; at a number some other cell now holds,
+// the predicate reads that cell as an ordinary value (here both items pass,
+// the shape's own answer {a} is not given). The refusal by witness belongs to
+// a number that still names a marked handle, which the collector never leaves
+// at a freed number: it renumbers densely.
+TEST_F(VQLReclaimShapeHoldsTest, AStaleViaShapeNumberIsRefusedPastTheArena) {
   churn(1, 15);
   const auto made =
       engine.tryExecute("let $s := { +d.tag: /+d.ref[1] } return $s");
@@ -94,14 +101,35 @@ TEST_F(VQLReclaimShapeHoldsTest, AStaleViaShapeNumberStillRefusesAfterASwap) {
   std::vector<CellRef> none;
   ASSERT_TRUE(engine.reclaim(none).has_value());
   ASSERT_NE(engine.getVariable("held").front(), old);
+  ASSERT_GE(old & ~zigzag::ephemeralBit, arena.cellCount());
 
-  // A host that kept the pre-swap number is told so by name, not answered by
-  // whatever cell now sits there.
   engine.setVariable("stale", old);
   const auto refused = engine.tryExecute("##/d.items[$stale]");
-  EXPECT_FALSE(refused.has_value() && refused->size() == 1 &&
-               refused->front() == a);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().message, "invalid cell branch operands");
   EXPECT_EQ(engine.execute("##/d.items[$held]"), (std::vector<CellRef>{a}));
+}
+
+TEST_F(VQLReclaimShapeHoldsTest,
+       AStaleViaShapeNumberAtAReusedNumberIsNotTheShape) {
+  churn(1, 15);
+  const auto made =
+      engine.tryExecute("let $s := { +d.tag: /+d.ref[1] } return $s");
+  ASSERT_TRUE(made.has_value()) << made.error().message;
+  engine.setVariable("held", made->front());
+  const auto old = engine.getVariable("held").front();
+  std::vector<CellRef> none;
+  ASSERT_TRUE(engine.reclaim(none).has_value());
+  while ((old & ~zigzag::ephemeralBit) >= arena.cellCount())
+    (void)arena.makeCell("filler");
+
+  engine.setVariable("stale", old);
+  const auto reused = engine.tryExecute("##/d.items[$stale]");
+  ASSERT_TRUE(reused.has_value()) << reused.error().message;
+  // Not a refusal: the number names a plain cell, and the predicate passes
+  // every item. Pinned here so a change to that is seen.
+  EXPECT_EQ(*reused, (std::vector<CellRef>{a, b}));
+  EXPECT_NE(*reused, (std::vector<CellRef>{a}));
 }
 
 } // namespace
