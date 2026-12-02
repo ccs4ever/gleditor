@@ -18,9 +18,9 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/meta.hpp"
-#include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_comparison.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -476,8 +476,8 @@ TEST(VQLPathValueOpcodeTest, MeshRefusesItAsImpureNamingTheOpcode) {
 // Exporting is the other road out of a session; it refuses by name too, since
 // the handle number would name another cell in whatever arena imports it.
 TEST(VQLPathValueOpcodeTest, ExportRefusesAProgramApplyingAPathByName) {
-  namespace fs = std::filesystem;
-  const auto base = fs::temp_directory_path() / "rp2-export-XXXXXX";
+  namespace fs        = std::filesystem;
+  const auto base     = fs::temp_directory_path() / "rp2-export-XXXXXX";
   std::string pattern = base.string();
   ASSERT_NE(mkdtemp(pattern.data()), nullptr);
   const fs::path dir{pattern};
