@@ -8,11 +8,17 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
 #include "common/xanadu/vortex/vortex_comparison.hpp"
@@ -457,6 +463,39 @@ TEST(VQLPathValueOpcodeTest, MeshRefusesItAsImpureNamingTheOpcode) {
   const auto sealed = mesh::sealVortexProgram(program);
   ASSERT_FALSE(sealed) << "an artifact holding ApplyPath was sealed";
   EXPECT_THAT(sealed.error(), HasSubstr("ApplyPath"));
+}
+
+// Exporting is the other road out of a session; it refuses by name too, since
+// the handle number would name another cell in whatever arena imports it.
+TEST(VQLPathValueOpcodeTest, ExportRefusesAProgramApplyingAPathByName) {
+  namespace fs = std::filesystem;
+  const auto base = fs::temp_directory_path() / "rp2-export-XXXXXX";
+  std::string pattern = base.string();
+  ASSERT_NE(mkdtemp(pattern.data()), nullptr);
+  const fs::path dir{pattern};
+  std::string message;
+  {
+    auto scroll = std::make_shared<xanadu::UserPermascroll>(
+        xanadu::UserPermascroll::Config{.storageDir = dir / "scroll"});
+    zigzag::ArenaManifold arena;
+    zigzag::vortex::VortexCore core{arena};
+    zigzag::vortex::VortexVM vm{core};
+    const auto op = vm.mintOpcode(OpcodeKind::ApplyPath);
+    core.bindInput(op, arena.makeCell());
+    core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
+    core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
+    core.bindOutput(op, arena.makeCell());
+    xanadu::Store store(scroll);
+    try {
+      static_cast<void>(zigzag::vortex::exportProgram(
+          core, vm, std::vector<CellRef>{op}, store));
+    } catch (const std::exception &error) {
+      message = error.what();
+    }
+  }
+  std::error_code ignored;
+  fs::remove_all(dir, ignored);
+  EXPECT_THAT(message, HasSubstr("cannot export ApplyPath"));
 }
 
 TEST(VQLPathValueOpcodeTest, VagentRefusesItByOrdinalNotByArityRow) {
