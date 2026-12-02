@@ -192,6 +192,14 @@ TEST_F(VQLPathValueTest, AStaleWitnessRefusesByNameAtRunTime) {
   EXPECT_THAT(refusal("$c0/$h"), HasSubstr("released and its number reused"));
 }
 
+TEST_F(VQLPathValueTest, AStaleWitnessAlsoRefusesWhenADefIsSpecialised) {
+  const auto handle  = handleFor("/+d.fwd[1]");
+  const auto witness = *arena.linked(handle, dims().epoch, DimVector::POS);
+  ASSERT_TRUE(arena.setValueBits(witness, xanadu::ValueKind::Int64, 12345));
+  EXPECT_THAT(refusal("def hop($s, $by) := $s/$by; hop($c0, $h)"),
+              HasSubstr("released and its number reused"));
+}
+
 TEST_F(VQLPathValueTest, AMissingWitnessRefusesByName) {
   const auto handle = handleFor("/+d.fwd[1]");
   core.breakLink(handle, dims().epoch, false);
