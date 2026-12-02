@@ -249,7 +249,8 @@ shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
         std::string{"VQL ShapeHolds was given a candidate that is not a cell"}};
   if (!carriesShapeMarker(arena, handle))
     return std::unexpected{std::format(
-        "VQL a shape handle names no shape: cell {} carries no shape marker",
+        "VQL cell {} is not a shape handle: it names no shape, for it carries "
+        "no shape marker (a number is never read as a plain value here)",
         handle)};
   // One walk of the handle and everything nested in it, so a nested shape
   // whose number was reused is refused before any rule is read.

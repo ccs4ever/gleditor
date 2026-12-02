@@ -231,8 +231,10 @@ std::expected<std::vector<PathStepSpec>, PathRefusal>
 readPath(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
          const CellRef path, const std::size_t maxSteps) {
   if (!isPathCell(arena, dims, path))
-    return refuse(PathRefusalKind::NotAPath,
-                  "VQL the cell is not a rootless path value");
+    return refuse(
+        PathRefusalKind::NotAPath,
+        "VQL the cell is not a path handle: it is not a rootless path "
+        "value (it carries no path marker)");
   if (auto stale = stalePathReason(arena, dims, path))
     return refuse(PathRefusalKind::Stale, std::move(*stale));
 

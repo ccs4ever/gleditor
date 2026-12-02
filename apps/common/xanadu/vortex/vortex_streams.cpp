@@ -847,8 +847,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
                            : std::nullopt;
     if (!named || named->birthOp != static_cast<CellRef>(*handle))
       return invalidStreamOperation(
-          "VQL a path handle names no cell of this arena: the cell it was "
-          "made with was released");
+          "VQL a number that is not a path handle: it names no cell of "
+          "this arena, for the cell it was made with was released");
     const auto dims = xanadu::vql::findPathDimensions(core_);
     if (!dims)
       return invalidStreamOperation(

@@ -396,6 +396,36 @@ TEST(VQLPathValueOpcodeTest, ANumberNamingAPlainCellIsNotAPath) {
   EXPECT_THAT(result.errorMessage, HasSubstr("not a rootless path"));
 }
 
+TEST(VQLPathValueOpcodeTest, ANumberThatIsNotAPathHandleIsRefusedByName) {
+  // The VM runs one stream cursor at a time, so each case has its own harness.
+  const auto refusedWith = [](const auto &handleOf) {
+    ApplyPathHarness h;
+    const auto path  = h.mint("/+d.fwd");
+    const auto shape = h.engine.tryExecute("let $s := { +d.fwd } return $s");
+    EXPECT_TRUE(shape.has_value());
+    CellRef out = zigzag::noCell;
+    return h.apply(h.chain[0], handleOf(h, path, shape->front()), 8, out);
+  };
+  // Past the arena, at an ordinary cell, and a shape handle where a path is
+  // expected: each is "not a path handle", never read as a plain value.
+  EXPECT_THAT(refusedWith([](auto &, auto, auto) {
+                return std::int64_t{1} << 30;
+              }).errorMessage,
+              HasSubstr("not a path handle"));
+  EXPECT_THAT(refusedWith([](auto &h, auto, auto) {
+                return static_cast<std::int64_t>(h.chain[1]);
+              }).errorMessage,
+              HasSubstr("not a path handle"));
+  EXPECT_THAT(refusedWith([](auto &, auto, auto shape) {
+                return static_cast<std::int64_t>(shape);
+              }).errorMessage,
+              HasSubstr("not a path handle"));
+  // A valid handle still works.
+  EXPECT_TRUE(refusedWith([](auto &, auto path, auto) {
+                return static_cast<std::int64_t>(path);
+              }).success);
+}
+
 TEST(VQLPathValueOpcodeTest, AReleasedAndReusedNumberIsNotThePath) {
   ApplyPathHarness h;
   const auto mark = h.arena.mark();

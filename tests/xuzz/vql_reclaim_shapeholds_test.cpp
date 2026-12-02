@@ -84,13 +84,14 @@ TEST_F(VQLReclaimShapeHoldsTest, AHeldViaShapeStillAnswersAfterCollections) {
     EXPECT_EQ(engine.execute("##/d.items[$held]"), (std::vector<CellRef>{a}));
 }
 
-// What a stale shape number does after a swap, as observed, not as hoped: a
-// plain number is not a handle, so no witness is consulted. Past the end of
-// the arena the VM refuses it by name; at a number some other cell now holds,
-// the predicate reads that cell as an ordinary value (here both items pass,
-// the shape's own answer {a} is not given). The refusal by witness belongs to
-// a number that still names a marked handle, which the collector never leaves
-// at a freed number: it renumbers densely.
+// What a stale shape number does after a swap. Past the end of the arena the
+// VM refuses it. At a number some other cell now holds, `[$stale]` is a
+// variable bound to an ordinary cell, and the grammar lets a bare variable in
+// a predicate be a value (its truthiness) as well as a handle, so the compiler
+// cannot tell it from a deliberate plain value and both items pass. That
+// position is ambiguous and is reported to the owner, not refused here; the
+// run-time ShapeHolds and ApplyPath opcodes, which only ever expect a handle,
+// refuse such a number by name (vql_shape_holds_test.cpp).
 TEST_F(VQLReclaimShapeHoldsTest, AStaleViaShapeNumberIsRefusedPastTheArena) {
   churn(1, 15);
   const auto made =
