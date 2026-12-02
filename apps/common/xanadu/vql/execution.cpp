@@ -402,6 +402,9 @@ QueryExecutor::executeVortex(const QueryExpression &query,
     compilation.contextCells = contextCells;
     compilation.limits.shape =
         session_ ? session_->shapeLimits() : options_.shape;
+    // Before anything is minted for this query: what the arena holds that this
+    // session did not settle is not the next collection's to renumber.
+    if (session_) session_->beginQuery();
     // Variables whose handles went stale are rebound before they are copied.
     if (session_) session_->pruneStaleShapes();
     compilation.initialBindings =
@@ -561,6 +564,9 @@ QueryExecutor::executeVortex(const QueryExpression &query,
       }
       session_->publishShapes(std::move(shapes), cells);
       session_->publishUserDefs(query.defs);
+      // A kept program is what the VM and the session name by number, so the
+      // arena below it is pinned instead of collected.
+      if (!programKept) session_->endQuery(cells);
     }
     return cells;
   } catch (const TypeContractError &error) {

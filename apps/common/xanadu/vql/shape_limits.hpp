@@ -33,10 +33,21 @@ inline constexpr std::size_t defaultShapeMaxDepth = 128;
 /// walker's fuel bounds the rest.
 inline constexpr std::size_t defaultPathMaxSteps = 64;
 
+/// Cells the session's arena may grow by above what a collection last left
+/// before the next one runs (RECLAIM R-C, vql-shape-dispatch-design.md §7.4).
+/// A one-rule shape leaves about seven cells, so this is a few thousand
+/// distinct shapes: collecting rarely amortises its O(cells) walk to a small
+/// constant per query, and the arena is still bounded by the live set plus
+/// this slack. A host raises it to collect less and lowers it to hold less; it
+/// is at least one, as the other ceilings are (zero is not taken from the
+/// setting), and one collects after every query.
+inline constexpr std::size_t defaultReclaimTriggerCells = 16384;
+
 struct ShapeLimits {
   std::size_t maxRules{defaultShapeMaxRules};
   std::size_t maxDepth{defaultShapeMaxDepth};
   std::size_t maxPathSteps{defaultPathMaxSteps};
+  std::size_t reclaimTriggerCells{defaultReclaimTriggerCells};
   bool operator==(const ShapeLimits &) const = default;
 };
 

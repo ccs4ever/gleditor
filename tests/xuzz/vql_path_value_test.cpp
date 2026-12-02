@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -270,18 +271,35 @@ TEST_F(VQLPathValueTest, ApplyingAHandleMintsNoOperationAndNoSessionCell) {
 // -- RECLAIM R-C
 // ---------------------------------------------------------------
 
-// Awaiting RECLAIM R-C (design/projects/vql-shape-dispatch-design.md, §7.4):
-// every handle a session mints stays reachable until the collector exists, so
-// the arena grows by a fixed number of cells per minted path. The test pins the
-// rate so that the collector's work has a number to beat, and so that a change
-// that makes a path cost more is seen.
-TEST_F(VQLPathValueTest, PathHandlesGrowTheArenaAtAFixedRateAwaitingRC) {
+// The rate of growth below the collection trigger (RECLAIM R-C,
+// design/projects/vql-shape-dispatch-design.md, §7.4): every handle a session
+// mints stays reachable until it is collected, so the arena grows by a fixed
+// number of cells per minted path. The test pins the rate so that a change
+// that makes a path cost more is seen; the bound above the trigger is the
+// footprint test after it.
+TEST_F(VQLPathValueTest, PathHandlesGrowTheArenaAtAFixedRateBelowTheTrigger) {
   const auto base = arena.cellCount();
   handleFor("/+d.fwd[1]", "g0");
   const auto perPath = arena.cellCount() - base;
   ASSERT_GT(perPath, 0u);
   for (int i = 1; i < 10; ++i) handleFor("/+d.fwd[1]", "g" + std::to_string(i));
   EXPECT_EQ(arena.cellCount() - base, 10 * perPath);
+}
+
+TEST_F(VQLPathValueTest, PathHandlesHaveABoundedFootprintOnceCollected) {
+  constexpr std::size_t trigger = 50;
+  engine.setShapeLimits({.reclaimTriggerCells = trigger});
+  const auto before = arena.cellCount();
+  handleFor("/+d.fwd[1]", "g0");
+  const auto perPath = arena.cellCount() - before;
+  const auto base    = arena.cellCount();
+  std::size_t peak   = base;
+  for (int i = 1; i < 500; ++i) {
+    handleFor("/+d.fwd[1]", "g0");
+    peak = std::max(peak, arena.cellCount());
+  }
+  EXPECT_LE(peak, base + trigger + 2 * perPath);
+  EXPECT_THAT(run("$c0/$g0"), ElementsAre("c1"));
 }
 
 // -- equalByValue
