@@ -220,6 +220,52 @@ TEST_F(VQLReclaimTest, ANestedShapeKeepsItsWitnessesAfterASwap) {
               testing::Eq(std::expected<bool, std::string>{false}));
 }
 
+// P1 (ShapeHolds) gives a rule a copy of its path steps, linked on d.vql.via.
+// The collection reaches it by following links like any cell, and the path's
+// witness is refreshed because the walk names every reached path cell; nothing
+// shape-specific is needed. Written here by hand so it holds before P1 lands
+// and after.
+TEST_F(VQLReclaimTest, ARulesOwnPathCellIsReachedAndItsWitnessRefreshed) {
+  // Named first: a dimension minted after the garbage would pin it.
+  const auto via = engine.resolveDimension("d.vql.via");
+  engine.setShapeLimits({.reclaimTriggerCells = 1u << 20});
+  for (int round = 1; round <= 15; ++round) distinctShape(round, "t");
+  const auto made = engine.tryExecute("let $p := /+d.keep[1]; return $p");
+  ASSERT_TRUE(made.has_value());
+  engine.setVariable("p", made->front());
+  (void)engine.execute("let $h := { +d.keep: 1 } return $h");
+  const auto handle   = engine.getVariable("h").front();
+  const auto pathDims = findPathDimensions(core);
+  ASSERT_TRUE(pathDims.has_value());
+  const auto steps =
+      readPath(arena, *pathDims, engine.getVariable("p").front(), 64);
+  ASSERT_TRUE(steps.has_value());
+  const auto owned = mintPath(arena, *pathDims, *steps, 64);
+  ASSERT_TRUE(owned.has_value());
+  const auto first = arena.linked(handle, shapeDims().rule, DimVector::POS);
+  ASSERT_TRUE(first.has_value());
+  zigzag::expectWritten(arena.link(*first, via, false, *owned));
+
+  std::vector<CellRef> none;
+  const auto done = engine.reclaim(none);
+  ASSERT_TRUE(done.has_value()) << VQLEngine::toString(done.error().reason)
+                                << " at cell " << done.error().cell.value_or(0);
+  const auto movedHandle = engine.getVariable("h").front();
+  EXPECT_NE(movedHandle, handle) << "the garbage under it should be dropped";
+  const auto rule = arena.linked(movedHandle, shapeDims().rule, DimVector::POS);
+  ASSERT_TRUE(rule.has_value());
+  const auto path = arena.linked(*rule, via, DimVector::POS);
+  ASSERT_TRUE(path.has_value());
+  EXPECT_TRUE(isPathCell(arena, *pathDims, *path));
+  EXPECT_FALSE(stalePathReason(arena, *pathDims, *path).has_value());
+  const auto again = readPath(arena, *pathDims, *path, 64);
+  ASSERT_TRUE(again.has_value());
+  EXPECT_EQ(*again, *steps);
+  // The number the rule's path held before the swap fails by name.
+  if (*owned != *path)
+    EXPECT_TRUE(stalePathReason(arena, *pathDims, *owned).has_value());
+}
+
 TEST_F(VQLReclaimTest, AMarkOutstandingDeclinesAndChangesNothing) {
   for (int round = 1; round <= 5; ++round) distinctShape(round);
   const auto mark   = arena.mark();
