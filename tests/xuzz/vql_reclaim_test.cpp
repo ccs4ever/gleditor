@@ -207,6 +207,25 @@ TEST_F(VQLReclaimTest, AnInternedShapeStaysOneHandleAcrossASwap) {
   EXPECT_EQ(engine.shapeCount(), 1u);
 }
 
+// The interning table is the session's handle table (the compiler seeds its
+// own from it), so a handle that a swap moves must be found again under its
+// new number, and must not be found under the old one.
+TEST_F(VQLReclaimTest, AnInternedShapeThatMovedIsFoundUnderItsNewNumber) {
+  engine.setShapeLimits({.reclaimTriggerCells = 1u << 20});
+  for (int round = 1; round <= 20; ++round) distinctShape(round, "t");
+  (void)engine.execute("let $a := { +d.keep } return $a");
+  const auto before = engine.getVariable("a").front();
+  engine.setVariable("t", core.home());
+  std::vector<CellRef> none;
+  ASSERT_TRUE(engine.reclaim(none).has_value());
+  const auto handle = engine.getVariable("a").front();
+  ASSERT_NE(handle, before) << "the garbage under it should have been dropped";
+  (void)engine.execute("let $c := { +d.keep } return $c");
+  EXPECT_EQ(engine.getVariable("c").front(), handle);
+  EXPECT_EQ(engine.shapeCount(), 1u) << "a second copy was minted";
+  EXPECT_FALSE(staleShapeReason(arena, shapeDims(), handle).has_value());
+}
+
 TEST_F(VQLReclaimTest, ANestedShapeKeepsItsWitnessesAfterASwap) {
   (void)engine.execute("let $n := { +d.keep: { +d.n: 7 } } return $n");
   for (int round = 1; round <= 20; ++round) distinctShape(round, "t");
