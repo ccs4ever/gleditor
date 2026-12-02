@@ -684,6 +684,21 @@ private:
                           std::size_t depth, std::size_t &rulesLeft);
   /// Emits the graph that evaluates a computed target once and writes a fresh
   /// scalar copy (or the void marker) onto @p rule.
+  /// ShapeHolds for a shape variable's cells when one of its rules has a path
+  /// target (d.vql.via), which no static lowering can read; absent when none
+  /// does, so the literal lowering stands.
+  std::optional<zigzag::CellRef>
+  emitShapeHoldsForPathTargets(std::span<const zigzag::CellRef> held,
+                               zigzag::CellRef candidate,
+                               const std::string &name);
+  /// A rule's path target (d.vql.via): a rule-owned copy of @p steps.
+  void linkPathTarget(zigzag::CellRef rule, const DimensionShapeRule &spec,
+                      const ShapeDimensions &dims,
+                      std::span<const PathStepSpec> steps);
+  /// The same for a path value held by a variable: its witness is checked now.
+  void linkPathValue(zigzag::CellRef rule, const DimensionShapeRule &spec,
+                     const ShapeDimensions &dims, zigzag::CellRef source,
+                     const std::string &name);
   void emitShapeTargetCapture(zigzag::CellRef rule,
                               const DimensionShapeRule &spec,
                               const ShapeDimensions &dims);

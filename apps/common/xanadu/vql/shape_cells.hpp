@@ -19,6 +19,10 @@
  *    value was captured and the cells hold none. The consumer in the same
  *    query reads the expression where it is consumed; a reader with only the
  *    cells must refuse the rule by name rather than treat it as presence-only;
+ *  - one d.vql.via edge to a path cell (path_cells.hpp): the target is the one
+ *    cell that rootless path reaches from the candidate. The path is shared by
+ *    reference, never copied, and read by ShapeHolds under its own epoch
+ *    witness; a path with a free variable is a closure and is refused at mint;
  *  - a d.vql.to cell holding a `$name` that was not bound where the shape was
  *    made, which is a binder and not a read.
  *
@@ -36,6 +40,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "common/xanadu/vql/shape_limits.hpp"
 #include "common/xanadu/vql/view_cells.hpp"
@@ -46,6 +51,8 @@ inline constexpr std::string_view shapeTargetDimension = "d.vql.target";
 inline constexpr std::string_view shapeVoidDimension   = "d.vql.void";
 inline constexpr std::string_view shapeNestedDimension = "d.vql.nested";
 inline constexpr std::string_view shapeLateDimension   = "d.vql.late";
+/// A rule's path target: rule -> the path cell it shares (path_cells.hpp).
+inline constexpr std::string_view shapeViaDimension = "d.vql.via";
 
 /// A shape rule's kind, in the text of its kind cell. Pivot and computed rules
 /// keep the view kinds (viewKindPivot, viewKindComputed): they are the same
@@ -66,6 +73,7 @@ struct ShapeDimensions {
   zigzag::DimRef voided{};
   zigzag::DimRef nested{};
   zigzag::DimRef late{};
+  zigzag::DimRef via{};
   zigzag::DimRef epoch{};
 };
 
@@ -108,6 +116,15 @@ staleShapeReason(const zigzag::ArenaManifold &arena,
 [[nodiscard]] std::expected<bool, std::string>
 hasLateRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
             zigzag::CellRef shape, std::size_t maxDepth = defaultShapeMaxDepth);
+
+/// The path cells the rules of @p shape, and of every shape nested under it,
+/// take as their targets (d.vql.via), in walk order. A shape with any is tested
+/// by ShapeHolds, which walks each path from the candidate; the static
+/// lowerings read the compile-time table, which holds a path only as a
+/// variable's name. A nest deeper than @p maxDepth answers the refusal instead.
+[[nodiscard]] std::expected<std::vector<zigzag::CellRef>, std::string>
+viaTargets(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
+           zigzag::CellRef shape, std::size_t maxDepth = defaultShapeMaxDepth);
 
 } // namespace xanadu::vql
 

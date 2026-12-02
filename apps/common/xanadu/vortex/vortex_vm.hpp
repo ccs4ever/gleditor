@@ -288,6 +288,27 @@ enum class OpcodeKind : std::uint8_t {
   // lenses (V6) give descriptors one. Appended to preserve persisted
   // opcode-kind integers.
   ApplyPath,
+  // Cell x Cell x Int64 x Int64 x Int64 -> Bool: whether the cell holds a
+  // shape handle's rules (VQL P1, design/projects/vql-shape-dispatch-design.md
+  // §3.2). Inputs: the candidate (a cell reference), the shape handle (an
+  // Int64 box holding the handle cell's number) and the three ceilings the
+  // compiler read from the settings (vql.shape.max_rules, vql.shape.max_depth,
+  // vql.path.max_steps). One Bool output. It folds the handle's rule rank left
+  // to right as the compiled predicate does, so the two cannot disagree: a
+  // rule is a presence test, or a match of the neighbour along its dimension
+  // and direction against a captured scalar (compared by value), against a
+  // nested shape, or against the one cell a path target (d.vql.via) reaches
+  // from the candidate (path_cells.hpp walkPath); d.vql.void never matches,
+  // an unbound `$name` is a binder and so only a presence test, and the
+  // wildcard and exact forms are answered by the mask planner VqlMaskProbe
+  // shares. Charged to the arena's work budget one unit per rule and per link
+  // read. A handle that is not a shape, whose epoch witness (or a nested
+  // shape's, or a path target's) is missing or names another epoch, a rule
+  // marked d.vql.late, a pivot or computed rule, and a shape over a ceiling
+  // are refused by name. A pure read. Not mesh-pure and not exportable: the
+  // handle is a cell number of the evaluating session's arena. Appended to
+  // preserve persisted opcode-kind integers.
+  ShapeHolds,
 };
 
 /// One RelationNext lookup, as handed to a relation provider.
@@ -1024,6 +1045,8 @@ private:
                                    std::vector<CellValue> &outputs);
   ExecutionResult executeEpochOfCell(CellRef opcode,
                                      std::vector<CellValue> &outputs);
+  ExecutionResult executeShapeHolds(CellRef opcode,
+                                    std::vector<CellValue> &outputs);
   ExecutionResult executeIntOfCell(CellRef opcode,
                                    std::vector<CellValue> &outputs);
   /// One directed link a mask would remove from the owner.
@@ -1043,6 +1066,13 @@ private:
   [[nodiscard]] std::expected<MaskPlan, std::string>
   planMaskRemovals(std::string_view name, const std::vector<CellRef> &inputs,
                    bool alwaysSkipStoreRefIndex);
+  /// The planner proper, over an already resolved owner and rule table, so a
+  /// reader that holds its masks as data (ShapeHolds) asks the question the
+  /// operand-list form asks without minting operand cells.
+  [[nodiscard]] std::expected<MaskPlan, std::string>
+  planMaskRemovalsFor(std::string_view name, CellRef owner, bool defaultKeep,
+                      const std::unordered_map<DimRef, std::uint8_t> &rules,
+                      bool alwaysSkipStoreRefIndex);
   ExecutionResult executeClosureOpcodeBody(OpcodeKind kind, CellRef opcode,
                                            CellRef cursor);
   ExecutionResult executeRestoreBindings(CellRef opcode, CellRef cursor);

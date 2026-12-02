@@ -371,6 +371,8 @@ VPLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
     return "EPOCH_OF_CELL";
   case OpcodeKind::ApplyPath:
     return "APPLY_PATH";
+  case OpcodeKind::ShapeHolds:
+    return "SHAPE_HOLDS";
   default:
     return "UNKNOWN";
   }

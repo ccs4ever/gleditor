@@ -348,7 +348,7 @@ TEST(VortexEpochOfCellTest, UnsupportedCompositionIsRefused) {
 }
 
 TEST(VortexEpochOfCellTest,
-     TheDecodeCeilingReachesEpochOfCellAndItsSuccessorStopsAfterApplyPath) {
+     TheDecodeCeilingReachesEpochOfCellAndItsSuccessorStopsAfterShapeHolds) {
   Harness h;
   EXPECT_EQ(h.vm.getOpcodeKind(h.arena.makeScalarCell(
                 static_cast<std::int64_t>(OpcodeKind::IntOfCell))),
@@ -358,13 +358,13 @@ TEST(VortexEpochOfCellTest,
             OpcodeKind::EpochOfCell);
   EXPECT_EQ(static_cast<std::int64_t>(OpcodeKind::EpochOfCell),
             static_cast<std::int64_t>(OpcodeKind::IntOfCell) + 1);
-  const auto beyond = static_cast<std::int64_t>(OpcodeKind::ApplyPath) + 1;
+  const auto beyond = static_cast<std::int64_t>(OpcodeKind::ShapeHolds) + 1;
   EXPECT_FALSE(h.vm.getOpcodeKind(h.arena.makeScalarCell(beyond)));
   EXPECT_FALSE(h.vm.registerProgramOps(
       std::vector<CellRef>{h.arena.makeScalarCell(beyond)}));
   EXPECT_TRUE(
       h.vm.registerProgramOps(std::vector<CellRef>{h.arena.makeScalarCell(
-          static_cast<std::int64_t>(OpcodeKind::ApplyPath))}));
+          static_cast<std::int64_t>(OpcodeKind::ShapeHolds))}));
 }
 
 TEST(VortexEpochOfCellTest, RawStdlibCallsRefuseItByName) {
@@ -448,7 +448,7 @@ TEST(VortexEpochOfCellTest, ADecodedArtifactNamingItIsRefusedByName) {
 
 TEST(VortexEpochOfCellTest, TheMeshDecodeCeilingStopsAfterIt) {
   const auto beyond = static_cast<OpcodeKind>(
-      static_cast<std::int64_t>(OpcodeKind::ApplyPath) + 1);
+      static_cast<std::int64_t>(OpcodeKind::ShapeHolds) + 1);
   const auto result = mesh::evaluate(mesh::Frontend::Vortex,
                                      artifactNaming(beyond), meshBudget);
   ASSERT_FALSE(result);
@@ -581,7 +581,7 @@ TEST(VortexEpochOfCellTest, VagentRefusesItByOrdinalAndStops) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(h.core, h.vm, *binds);
   EXPECT_EQ(h.arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ApplyPath));
+            static_cast<std::int64_t>(OpcodeKind::ShapeHolds));
   const auto op = h.vm.mintOpcode(OpcodeKind::EpochOfCell);
   h.core.bindInput(op, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(op, h.arena.makeCell());
@@ -595,7 +595,7 @@ TEST(VortexEpochOfCellTest, VagentRefusesItByOrdinalAndStops) {
             std::string::npos)
       << report.detail;
   const auto beyond = h.arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ApplyPath) + 1);
+      static_cast<std::int64_t>(OpcodeKind::ShapeHolds) + 1);
   const auto unknown = meta.validate(beyond, {.runReachable = false});
   EXPECT_FALSE(unknown.ok);
   EXPECT_NE(unknown.detail.find("not an op cell"), std::string::npos)

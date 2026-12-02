@@ -227,13 +227,6 @@ TEST_F(VQLPathValueTest, AnExhaustedWorkBudgetRefusesTheWalkByName) {
   EXPECT_THAT(run("$c0/$two"), ElementsAre("c2", "c3", "c3"));
 }
 
-TEST_F(VQLPathValueTest,
-       ShapeRuleTargetsAreRefusedByNameUntilTheConsumersWalkThem) {
-  handleFor("/+d.fwd[1]");
-  EXPECT_THAT(refusal("let $s := {+d.owner: $h}; return $s"),
-              HasSubstr("path value"));
-}
-
 // -- copy-out at settle
 // ----------------------------------------------------------
 
@@ -436,8 +429,11 @@ TEST(VQLPathValueOpcodeTest, TheDecodeCeilingReachesItAndStopsThere) {
   EXPECT_EQ(vm.getOpcodeKind(arena.makeScalarCell(
                 static_cast<std::int64_t>(OpcodeKind::ApplyPath))),
             OpcodeKind::ApplyPath);
+  EXPECT_EQ(vm.getOpcodeKind(arena.makeScalarCell(
+                static_cast<std::int64_t>(OpcodeKind::ShapeHolds))),
+            OpcodeKind::ShapeHolds);
   EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ApplyPath) + 1)));
+      static_cast<std::int64_t>(OpcodeKind::ShapeHolds) + 1)));
 }
 
 TEST(VQLPathValueOpcodeTest, TheNameTablesKnowIt) {
@@ -515,7 +511,7 @@ TEST(VQLPathValueOpcodeTest, VagentRefusesItByOrdinalNotByArityRow) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(core, vm, *binds);
   EXPECT_EQ(arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ApplyPath));
+            static_cast<std::int64_t>(OpcodeKind::ShapeHolds));
   const auto op = vm.mintOpcode(OpcodeKind::ApplyPath);
   core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
