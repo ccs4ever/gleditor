@@ -113,6 +113,105 @@ public:
   [[nodiscard]] const ShapeTable &compilerShapes() const noexcept {
     return compiledShapes_;
   }
+  /// What a collection did (RECLAIM R-C, design §7.4), in cells of the arena.
+  struct ReclaimReport {
+    std::size_t cellsBefore{0};
+    std::size_t cellsAfter{0};
+  };
+  /// Why a collection changed nothing.
+  struct ReclaimDeclined {
+    enum class Reason : std::uint8_t {
+      MarksOutstanding,    ///< a program, script statement or mark is live
+      Unmovable,           ///< a reachable runtime object names cells by number
+      LinkedFromOlderCell, ///< an older cell links into the cells that move
+      WatchesActive,       ///< a subscription holds cells by number
+    };
+    Reason reason{Reason::MarksOutstanding};
+    std::optional<zigzag::CellRef> cell;
+  };
+  [[nodiscard]] static std::string_view
+  toString(ReclaimDeclined::Reason reason);
+  /// Notes the arena before a query runs. A cell someone else minted since this
+  /// session last settled (a host, another session) may be held by number, so
+  /// it and everything below it is out of every later collection's reach,
+  /// unless the host registered what it minted (registerRoot). So is every cell
+  /// in @p contextCells: a host that passes a cell in expects its number to
+  /// name that cell for as long as it passes it, so the pin floor rises past
+  /// the highest one and no collection moves it, a result of an earlier query
+  /// included.
+  ///
+  /// **Rule for hosts.** Collection is on by default (the trigger is
+  /// ShapeLimits::reclaimTriggerCells, 16384 cells). A cell number a host
+  /// keeps between queries, other than one it passes as context, is only
+  /// valid until the next collection unless the host bound it to a variable
+  /// (a root, rekeyed for it), registered it (registerRoot), or raised the
+  /// trigger.
+  void beginQuery(std::span<const zigzag::CellRef> contextCells = {});
+  /// Settles a query that ran cleanly: collects if the arena has grown by the
+  /// trigger (ShapeLimits::reclaimTriggerCells) since the last collection, and
+  /// rewrites @p results to the survivors' new numbers.
+  void endQuery(std::vector<zigzag::CellRef> &results);
+  /// Called on every way out of a query that began with beginQuery, however it
+  /// ended (failure, rollback, a declaration only, a script statement): the
+  /// releases the query made are this session's, not a host's. Adopts the
+  /// arena's epoch only if the query left its size alone; one that left
+  /// cells behind (a kept program, a failure mid-way) stays unsettled, so the
+  /// next beginQuery pins what is below.
+  void leaveQuery() noexcept;
+
+  /// Names a registration made by registerRoot.
+  struct HostRootId {
+    std::uint64_t value{0};
+    friend bool operator==(HostRootId, HostRootId) = default;
+  };
+  /// Why a registration call was refused.
+  struct HostRootRefused {
+    enum class Reason : std::uint8_t {
+      NotACell, ///< the number names no cell of the arena
+      Unknown,  ///< no live registration has this id (never made, or removed)
+      Died,     ///< the cell was released or its number reused
+    };
+    Reason reason{Reason::NotACell};
+  };
+  [[nodiscard]] static std::string_view
+  toString(HostRootRefused::Reason reason);
+  /// Registers a cell the host keeps between queries as a root: every
+  /// collection keeps it and what it reaches. Unlike a pinned cell it is not
+  /// held at its number: a collection renumbers it, densely and in order, and
+  /// rootCell(id) reads the number it has now. (Keeping the number would hold
+  /// the arena's size at the highest registered cell for good, and a host that
+  /// mints a cell per query would then never see a cell collected.) It also
+  /// declares that the host has finished minting what it keeps: the cells
+  /// minted since the last query are the host's, they are not the pin
+  /// beginQuery would otherwise take, and any of them the host did not
+  /// register or link from a registered cell are garbage. Register after
+  /// minting, and register every cell kept by number.
+  ///
+  /// A registration whose cell is released, or whose number a later cell
+  /// reuses, is dead: rootCell answers Died by name, and it roots nothing,
+  /// until unregisterRoot drops it.
+  [[nodiscard]] std::expected<HostRootId, HostRootRefused>
+  registerRoot(zigzag::CellRef cell);
+  /// Drops a registration, dead or live; the cell becomes garbage unless
+  /// something else reaches it. Refused with Unknown for an id not registered.
+  [[nodiscard]] std::expected<VQLEngine *, HostRootRefused>
+  unregisterRoot(HostRootId id);
+  /// The number a registration has now, or Unknown / Died.
+  [[nodiscard]] std::expected<zigzag::CellRef, HostRootRefused>
+  rootCell(HostRootId id) const;
+  /// Collects now, at a query boundary: copies what the session reaches
+  /// (variables, @p results, held handles, mounts, the handles they name) into
+  /// fresh arena storage and swaps it in, then re-keys the handle table and
+  /// the witnesses and rewrites @p results. Declined, changing nothing, with a
+  /// mark outstanding, with a watch subscribed, or when a reachable cell must
+  /// keep its number; the last two keep every cell from here on.
+  [[nodiscard]] std::expected<ReclaimReport, ReclaimDeclined>
+  reclaim(std::vector<zigzag::CellRef> &results);
+  /// Cells at and above this number may be renumbered by a collection.
+  [[nodiscard]] std::uint32_t reclaimFloor() const noexcept {
+    return reclaimFloor_;
+  }
+
   /// Number of shape handles the session can still resolve.
   [[nodiscard]] std::size_t shapeCount() const noexcept {
     return compiledShapes_.size();
@@ -222,6 +321,30 @@ private:
            zigzag::ArenaManifold::ReleaseEpoch>
       heldEpochs_;
   void witnessHeldHandles();
+  /// R-C: cells below this have been pinned (a retained program, a host's own
+  /// cell, a refused collection) and are never renumbered.
+  std::uint32_t reclaimFloor_{0};
+  /// The arena's size when this session last settled a query cleanly; any
+  /// other size at the next query means someone else minted cells.
+  std::optional<std::size_t> settledCells_;
+  /// The arena's release epoch at the same moment. Size alone misses a host
+  /// that releases k cells and mints k others between queries: the numbers
+  /// below the size name different cells, and a collection would renumber
+  /// them. This session's own releases are folded in where they happen (the
+  /// query's exit, endQuery, reclaim); a release path missed there reads as
+  /// foreign, which pins (a leak), never renumbers a foreign cell.
+  std::optional<zigzag::ArenaManifold::ReleaseEpoch> settledEpoch_;
+  /// Cells above the pin floor that the last collection kept.
+  std::size_t reclaimKept_{0};
+  void pinEverything();
+  struct HostRoot {
+    zigzag::CellRef cell{};
+    zigzag::ArenaManifold::ReleaseEpoch epoch{};
+    bool died{false};
+  };
+  [[nodiscard]] bool hostRootHolds(const HostRoot &root) const;
+  std::map<std::uint64_t, HostRoot> hostRoots_;
+  std::uint64_t nextHostRoot_{1};
 
   [[nodiscard]] zigzag::DimRef arenaDimensionFor(zigzag::CellRef cell,
                                                  zigzag::DimRef foreignDim);

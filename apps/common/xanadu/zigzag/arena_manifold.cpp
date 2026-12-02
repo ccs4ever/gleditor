@@ -2762,6 +2762,187 @@ ArenaResult ArenaManifold::compact() {
   return this;
 }
 
+std::uint32_t ArenaManifold::identityFloor() const noexcept {
+  std::uint32_t floor = 0;
+  const auto pin      = [&](const CellRef ref) noexcept {
+    if (!isEphemeral(ref)) return;
+    const auto dense = ref & ~ephemeralBit;
+    if (dense < slots_.size()) floor = std::max(floor, dense + 1);
+  };
+  for (const auto &[name, dim] : arenaDims_) pin(dim);
+  for (const auto &entry : dimensionOrder_) pin(entry.dim);
+  for (const auto &space : spaces_)
+    if (space.storeCell) pin(*space.storeCell);
+  for (const auto &entry : proxyOrder_) pin(entry.proxy);
+  for (const auto occurrence : quoteOccurrenceOrder_) pin(occurrence);
+  for (const auto &[occurrence, canonical] : occurrenceToCanonical_) {
+    pin(occurrence);
+    pin(canonical);
+  }
+  for (const auto &[quote, space] : quoteSpace_) pin(quote);
+  for (const auto cell : provenanceCells_) pin(cell);
+  if (authorshipRoot_) pin(*authorshipRoot_);
+  for (const auto &[base, dense] : overlay_) floor = std::max(floor, dense + 1);
+  for (const auto &[dim, set] : boundDimensions_) {
+    pin(dim);
+    pin(set.arenaDim);
+  }
+  for (const auto tail : spaceStoreRefsTail_) pin(tail);
+  for (const auto &dim : spaceStoreRefsDimensions_)
+    if (dim) pin(*dim);
+  if (storesRankTail_) pin(*storesRankTail_);
+  for (const auto &key : proxyShadowedEdgeOrder_)
+    floor = std::max(floor, key.dense + 1);
+  return floor;
+}
+
+std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
+    const std::uint32_t pinned, const std::span<const CellRef> roots,
+    const gleditor::cpp26::function_ref<
+        void(CellRef, gleditor::cpp26::function_ref<void(CellRef)>)>
+        namedBy,
+    const gleditor::cpp26::function_ref<bool(CellRef)> mayMove) {
+  if (outstandingMarks_ > 0)
+    return std::unexpected{
+        ReclaimRefused{ReclaimRefusal::MarksOutstanding, {}}};
+
+  const auto count = static_cast<std::uint32_t>(slots_.size());
+  const auto floor = std::min(std::max(pinned, identityFloor()), count);
+  Reclaimed result{
+      .floor = floor, .cellsBefore = count, .cellsAfter = count, .moved = {}};
+  if (floor == count) return result;
+
+  // Marked above the floor only: everything below it stays whatever it holds.
+  std::vector<bool> live(count - floor, false);
+  std::vector<std::uint32_t> work;
+  const auto reach = [&](const CellRef ref) {
+    if (!isEphemeral(ref)) return;
+    const auto dense = ref & ~ephemeralBit;
+    if (dense < floor || dense >= count || live[dense - floor]) return;
+    live[dense - floor] = true;
+    work.push_back(dense);
+  };
+
+  // An older cell that links up into the tail owns that number, as a host that
+  // wrote the link may be holding it; so the tail does not move under it.
+  for (std::uint32_t dense = 0; dense < floor; ++dense) {
+    const auto &cell = slots_[dense];
+    for (std::uint16_t i = 0; i < cell.linkCount; ++i) {
+      const auto &link = links_[static_cast<std::size_t>(cell.linkOffset) + i];
+      for (const auto end : {link.pos, link.neg, link.dim}) {
+        if (!isEphemeral(end)) continue;
+        const auto target = end & ~ephemeralBit;
+        if (target >= floor && target < count)
+          return std::unexpected{ReclaimRefused{
+              ReclaimRefusal::LinkedFromOlderCell, refOf(target)}};
+      }
+    }
+  }
+
+  for (const auto root : roots) {
+    reach(root);
+    namedBy(root, reach);
+  }
+  while (!work.empty()) {
+    const auto dense = work.back();
+    work.pop_back();
+    const auto ref = refOf(dense);
+    if (!mayMove(ref))
+      return std::unexpected{ReclaimRefused{ReclaimRefusal::Unmovable, ref}};
+    const auto &cell = slots_[dense];
+    for (std::uint16_t i = 0; i < cell.linkCount; ++i) {
+      const auto &link = links_[static_cast<std::size_t>(cell.linkOffset) + i];
+      reach(link.pos);
+      reach(link.neg);
+      // Any cell may be a dimension; one the arena never registered by name is
+      // alive only through the links that name it.
+      reach(link.dim);
+    }
+    namedBy(ref, reach);
+  }
+
+  // Survivors keep their order, so the first cell that dies or moves is where
+  // numbers start to differ; below it nothing changed, epoch included.
+  std::vector<std::optional<std::uint32_t>> renumbered(count - floor);
+  std::uint32_t next        = floor;
+  std::uint32_t firstChange = count;
+  for (std::uint32_t dense = floor; dense < count; ++dense) {
+    if (live[dense - floor]) {
+      renumbered[dense - floor] = next++;
+      if (dense != next - 1) firstChange = std::min(firstChange, dense);
+    } else {
+      firstChange = std::min(firstChange, dense);
+    }
+  }
+  if (next == count) return result;
+
+  const auto renumber = [&](const CellRef ref) noexcept {
+    if (!isEphemeral(ref)) return ref;
+    const auto dense = ref & ~ephemeralBit;
+    if (dense < floor || dense >= count) return ref;
+    const auto &moved = renumbered[dense - floor];
+    return moved ? refOf(*moved) : ref;
+  };
+
+  std::vector<CellSlot> slots;
+  std::vector<DimLink> links;
+  std::vector<xanadu::PrimediaSpan> content;
+  std::string scratch;
+  slots.reserve(next);
+  links.reserve(liveLinks_);
+  content.reserve(liveContent_);
+  for (std::uint32_t dense = 0; dense < count; ++dense) {
+    if (dense >= floor && !live[dense - floor]) continue;
+    auto cell = slots_[dense];
+    if (dense >= floor && renumbered[dense - floor] != dense) {
+      const auto moved = *renumbered[dense - floor];
+      if (cell.birthOp == refOf(dense)) cell.birthOp = refOf(moved);
+      if (cell.lastOp == refOf(dense)) cell.lastOp = refOf(moved);
+      result.moved.emplace(refOf(dense), refOf(moved));
+    }
+    const auto linkRun = static_cast<std::size_t>(cell.linkOffset);
+    cell.linkOffset    = static_cast<std::uint32_t>(links.size());
+    for (std::uint16_t i = 0; i < cell.linkCount; ++i) {
+      auto link = links_[linkRun + i];
+      link.pos  = renumber(link.pos);
+      link.neg  = renumber(link.neg);
+      link.dim  = renumber(link.dim);
+      links.push_back(link);
+    }
+    const auto spanRun = static_cast<std::size_t>(cell.spanOffset);
+    cell.spanOffset    = static_cast<std::uint32_t>(content.size());
+    for (std::uint16_t i = 0; i < cell.spanCount; ++i) {
+      auto span = content_[spanRun + i];
+      // Scratch is addressed by offset, so dead text goes only by copying what
+      // the survivors still name.
+      if (span.scroll == xanadu::scratchScroll) {
+        const auto start = scratch.size();
+        scratch.append(scratch_, span.start, span.length);
+        span.start = start;
+      }
+      content.push_back(span);
+    }
+    slots.push_back(cell);
+  }
+
+  slots_.swap(slots);
+  links_.swap(links);
+  content_.swap(content);
+  scratch_.swap(scratch);
+  liveLinks_   = links_.size();
+  liveContent_ = content_.size();
+  trail_.clear();
+
+  // The numbers from firstChange up are handed out again, so they are a later
+  // epoch; the cells below it are the very cells they were.
+  while (!epochs_.runs.empty() && epochs_.runs.back().firstDense >= firstChange)
+    epochs_.runs.pop_back();
+  epochs_.runs.push_back(
+      EpochRun{.firstDense = firstChange, .epoch = ++epochs_.epoch});
+  result.cellsAfter = next;
+  return result;
+}
+
 std::optional<Promoted> promote(xanadu::Store &store,
                                 const xanadu::MicroversionId &parent,
                                 const ArenaManifold &from, const CellRef root,

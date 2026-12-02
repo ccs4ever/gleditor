@@ -685,7 +685,7 @@ cell's own epoch. A computed or late target, a name, a computed rule, a Binding 
 not interned. The three growth tests are now footprint tests (a repeated query adds nothing to the
 cost of rebinding a scalar), and one honest rate test stays, named as awaiting R-C, for a stream of
 distinct shapes. R-C (a reachability copy from the session roots and an arena swap) is a later card,
-after P1b's walker and before RP2 reaches a user, and is not built.
+after P1b's walker and before RP2 reaches a user. Built since: see RECLAIM R-C below.
 
 Open after gate K: the VM frame opcodes copy their tables on every call and return, so rendering a
 lazy VLace list and long IO loops cost time quadratic in their length (needs a core change, awaiting
@@ -844,8 +844,28 @@ is shared as is. Wiring a path as a shape target (`d.vql.via`) was not built her
 and master-dereferenced functor anchors, which have no meaning for a path, so they stay, reworded;
 the run-time cases §8.10 describes were the refusals at `return $functor` and at applying a bound
 variable, which are lifted. `equalByValue` is now one exported function
-(`vortex_comparison.hpp`). Path handles still grow the arena by a fixed number of cells each, pinned
-by a rate test that awaits RECLAIM R-C.
+(`vortex_comparison.hpp`). Path handles grew the arena by a fixed number of cells each until RECLAIM
+R-C (below); the rate test now names the trigger it holds below, and a footprint test holds the
+bound above it.
+
+RECLAIM R-C (2026-12-02, branch `reclaim`, from `0a414d11`): the arena of a VQL session is
+collected from its roots at a query boundary, as `vql-shape-dispatch-design.md` §7.4 specifies
+(status paragraph of 2026-12-02 there: roots, the floor, refusals, epochs, trigger, measurements
+and the open questions). `ArenaManifold::reclaim` copies what the roots reach into fresh storage
+and swaps it in, refused while a mark is outstanding; `VQLEngine::reclaim` re-keys the handle
+table, variables, mounts and witnesses and rewrites a view handle's boxes; the trigger is the
+setting `vql.reclaim.trigger_cells`. No opcode, dimension, `CompactOpNode` or VM change was made.
+The arena footprint of a session is now a function of its live set (new
+tests `arena_reclaim_test.cpp`, `vql_reclaim_test.cpp`, and the shape and path footprint tests).
+
+RECLAIM R-C rulings (2026-12-02, branch `reclaim`, merged with `shapeholds`): collection stays on by
+default with the trigger 16384, and hosts must bind, pass as context, register or raise (rule in
+§7.4 and on `VQLEngine::beginQuery`); context cells of a query are pinned, not rooted; the exception
+after the swap is accepted as is; new card, host root registration (`VQLEngine::registerRoot`,
+`unregisterRoot`, `rootCell`; renumbered and read back through the id, `Died` by name); and the
+settle check compares size and release epoch, option (c), approved. Details, tests and counts in
+§7.4. The incremental collector and write barrier remain a later card only if measurements call for
+it.
 
 P1 ShapeHolds (2026-12-02, branch `shapeholds`, from `0a414d11`): the opcode and the `d.vql.via`
 wiring, §9 of `vql-shape-dispatch-design.md`. **Opcode 101**, appended after `ApplyPath` (100); the

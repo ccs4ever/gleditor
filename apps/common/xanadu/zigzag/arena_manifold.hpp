@@ -393,6 +393,41 @@ struct Promoted {
   std::vector<CellRef> arena;
 };
 
+/// Why reclaim() changed nothing.
+enum class ReclaimRefusal : std::uint8_t {
+  MarksOutstanding,    ///< a mark is live: moving cells would corrupt its undo
+  Unmovable,           ///< a cell the walk reached must keep its number
+  LinkedFromOlderCell, ///< a cell that is not moving links to one that would
+};
+
+struct ReclaimRefused {
+  ReclaimRefusal reason{ReclaimRefusal::MarksOutstanding};
+  /// The cell that refused, when one did.
+  std::optional<CellRef> cell;
+};
+
+[[nodiscard]] constexpr std::string_view
+toString(const ReclaimRefusal refusal) noexcept {
+  switch (refusal) {
+  case ReclaimRefusal::MarksOutstanding:
+    return "a mark is outstanding";
+  case ReclaimRefusal::Unmovable:
+    return "a reachable cell must keep its number";
+  case ReclaimRefusal::LinkedFromOlderCell:
+    return "a cell that keeps its number links to a cell that would move";
+  }
+  return "unknown refusal";
+}
+
+/// What reclaim() did. Cells below @ref floor kept their numbers and epochs.
+struct Reclaimed {
+  std::uint32_t floor{0};
+  std::size_t cellsBefore{0};
+  std::size_t cellsAfter{0};
+  /// Old number to new, for each survivor whose number changed.
+  std::unordered_map<CellRef, CellRef> moved;
+};
+
 /**
  * @class ArenaManifold
  * @brief Cells and links in dense vectors, with choice points and no history.
@@ -934,6 +969,39 @@ public:
    * @return ArenaRefusal::MarksOutstanding if it refused.
    */
   ArenaResult compact();
+
+  /// The cell count below which a cell is named by the arena's own structures
+  /// (dimensions, spaces, proxies, shadows, provenance) and so can never be
+  /// renumbered; reclaim() never moves a cell under it.
+  [[nodiscard]] std::uint32_t identityFloor() const noexcept;
+
+  /**
+   * @brief Copy what @p roots reach into fresh storage and swap it in, so the
+   *        cells nothing reaches are gone and the survivors close the gap.
+   *
+   * release() can only truncate a tail, and a cell below a later live cell
+   * cannot be freed on its own; this is the collection that can. Cells below
+   * max(@p pinned, identityFloor()) keep their numbers and epochs. Above it,
+   * a cell survives when a root, a cell it links to or from, or a reference
+   * @p namedBy reports (an integer box naming a cell, which the arena cannot
+   * see) reaches it; survivors keep their order and are renumbered densely
+   * from the floor. Every renumbered cell, and every number a dead cell held,
+   * is a later release epoch, so a witness taken before the swap fails by
+   * name rather than naming the cell that now sits at its number. The caller
+   * rewrites what it keyed by number from Reclaimed::moved.
+   *
+   * **Refused while a mark is outstanding**, like compact(), and refused,
+   * changing nothing, when @p mayMove says a reached cell must keep its
+   * number (a runtime object names cells by integer) or when a cell below the
+   * floor links into the cells that would move: its owner may hold the number.
+   * Costs O(cells + links); the ops, stores and permascroll are untouched
+   * (R8).
+   */
+  [[nodiscard]] std::expected<Reclaimed, ReclaimRefused>
+  reclaim(std::uint32_t pinned, std::span<const CellRef> roots,
+          gleditor::cpp26::function_ref<void(
+              CellRef, gleditor::cpp26::function_ref<void(CellRef)>)> namedBy,
+          gleditor::cpp26::function_ref<bool(CellRef)> mayMove);
 
   /// Dead entries compact() would reclaim, for a test or a diagnostic.
   [[nodiscard]] std::size_t deadLinks() const noexcept {

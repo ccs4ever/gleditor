@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -270,13 +271,13 @@ TEST_F(VQLShapeVariableTest, RepeatedQueriesOverHeldShapesHaveAFixedFootprint) {
 }
 
 TEST_F(VQLShapeVariableTest,
-       DistinctShapesPerQueryGrowByTheirCellsUntilReclaimLands) {
-  // Awaiting RECLAIM R-C. Each query here writes a shape the session has not
-  // held, so nothing is interned, and the one it rebinds away from leaves its
-  // cells in the middle of the arena where no mark spans them. Only a
-  // collection from the session's roots bounds this; until then the honest
-  // statement is a rate, not a footprint: a handle, its witness, five cells
-  // for its one rule and one for its literal target.
+       DistinctShapesPerQueryGrowByTheirCellsBelowTheTrigger) {
+  // The per-query regression check (RECLAIM R0): each query here writes a shape
+  // the session has not held, so nothing is interned, and the one it rebinds
+  // away from leaves its cells in the middle of the arena where no mark spans
+  // them. Until the arena has grown by the collection trigger that is a rate:
+  // a handle, its witness, five cells for its one rule and one for its literal
+  // target. The bound above the trigger is the footprint test below.
   constexpr int rounds                              = 25;
   constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 1 + 5 + 1;
   (void)engine.execute("let $n := 1 return $n");
@@ -292,6 +293,25 @@ TEST_F(VQLShapeVariableTest,
                          " } return $s");
   EXPECT_LE(arena.cellCount() - shapeBefore,
             scalarGrowth + rounds * cellsOfOneTargetedRuleShape);
+  EXPECT_EQ(engine.shapeCount(), 1u);
+}
+
+TEST_F(VQLShapeVariableTest, DistinctShapesPerQueryHaveABoundedFootprint) {
+  // RECLAIM R-C turns the rate above into a bound: the arena is held to the
+  // live set plus the trigger, however many queries ran.
+  constexpr std::size_t trigger                     = 40;
+  constexpr std::size_t cellsOfOneTargetedRuleShape = 1 + 1 + 5 + 1;
+  engine.setShapeLimits({.reclaimTriggerCells = trigger});
+  (void)engine.execute("let $s := { +d.n: 0 } return $s");
+  (void)engine.execute("let $s := { +d.n: 1 } return $s");
+  const auto baseline = arena.cellCount();
+  std::size_t peak    = 0;
+  for (int round = 2; round < 2002; ++round) {
+    (void)engine.execute("let $s := { +d.n: " + std::to_string(round) +
+                         " } return $s");
+    peak = std::max(peak, arena.cellCount());
+  }
+  EXPECT_LE(peak, baseline + trigger + 2 * cellsOfOneTargetedRuleShape);
   EXPECT_EQ(engine.shapeCount(), 1u);
 }
 

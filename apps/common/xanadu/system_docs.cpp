@@ -858,6 +858,15 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
                           vql::defaultPathMaxSteps)}}}},
+        {.name    = std::string(settings::kVqlReclaimTriggerCells),
+         .notes   = "Cells a VQL session's arena may grow by, above what the "
+                    "last collection left, before it is collected again: "
+                    "the cells that no variable, result or held handle "
+                    "reaches are dropped and the rest close the gap. Held "
+                    "cell numbers from earlier queries are not roots",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          vql::defaultReclaimTriggerCells)}}}},
         {.name    = std::string(settings::kVagentReadyPerMessage),
          .notes   = "Consecutive mailbox services before one local wake is "
                     "forced; bounds P4 wake starvation (actor-executor §4.1)",
