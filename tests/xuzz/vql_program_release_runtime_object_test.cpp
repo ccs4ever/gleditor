@@ -43,15 +43,15 @@ struct Session {
 };
 
 TEST(VqlProgramReleaseRuntimeObjectTest,
-     AClosureReturnedByApplicationIsNeverCopiedOut) {
+     AClosureReturnedByApplicationIsHeldByValue) {
   Session s;
   ASSERT_TRUE(s.run(R"(let $f := \($x) \($y) $x; return $f)"));
   const auto applied = s.run("return $f(7)");
   ASSERT_TRUE(applied) << applied.error().message;
   ASSERT_EQ(applied->size(), 1U);
-  ASSERT_TRUE(s.retained);
-  EXPECT_NE(s.retained->find("runtime object"), std::string::npos)
-      << *s.retained;
+  // V6 item 2: the inner closure is held by value (its captured 7 is a plain
+  // cell), so the program is no longer kept for it.
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
   s.engine.setVariable("g", applied->front());
   const auto inner = s.run("return $g(9)");
   ASSERT_TRUE(inner) << inner.error().message;

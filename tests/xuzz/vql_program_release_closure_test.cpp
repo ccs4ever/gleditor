@@ -62,14 +62,13 @@ TEST(VqlProgramReleaseClosureTest, TwentyClosureRunsLeaveTheArenaFlat) {
   EXPECT_EQ(s.arena.cellCount() - before, heldCells);
 }
 
-TEST(VqlProgramReleaseClosureTest, AResultThatIsAClosureRetainsByName) {
+// V6 item 2: a closure result is held (capture before the release, assemble
+// after), so it no longer retains the program. It was "RetainsByName".
+TEST(VqlProgramReleaseClosureTest, AResultThatIsAClosureIsHeldNotRetained) {
   Session s;
   const auto made = s.run(R"(let $f := \($x) $x; return $f)");
   ASSERT_TRUE(made) << made.error().message;
-  ASSERT_TRUE(s.retained);
-  EXPECT_NE(s.retained->find("a result holds a closure into the program"),
-            std::string::npos)
-      << s.retained.value_or("");
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
   const auto applied = s.run("return $f(4)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(s.intOf(applied->front()), std::optional<std::int64_t>{4});
@@ -95,14 +94,12 @@ TEST(VqlProgramReleaseClosureTest, ASessionClosureSurvivesLaterReleases) {
   EXPECT_EQ(s.intOf(last->front()), std::optional<std::int64_t>{9});
 }
 
-TEST(VqlProgramReleaseClosureTest, ABoundClosureRetainsByNameAndStaysCallable) {
+// V6 item 2: a bound closure is held too. It was "RetainsByName".
+TEST(VqlProgramReleaseClosureTest, ABoundClosureIsHeldAndStaysCallable) {
   Session s;
   const auto made = s.run(R"(let $g := \($x) $x; return 5)");
   ASSERT_TRUE(made) << made.error().message;
-  ASSERT_TRUE(s.retained);
-  EXPECT_NE(s.retained->find("a session binding holds a closure"),
-            std::string::npos)
-      << *s.retained;
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
   const auto applied = s.run("return $g(2)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(s.intOf(applied->front()), std::optional<std::int64_t>{2});

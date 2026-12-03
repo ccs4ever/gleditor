@@ -1043,3 +1043,11 @@ release and is called by the unchanged `ApplyClosure`. Export refuses a session 
 declines by name while a root reaches it. No opcode, no `ArenaManifold` link-semantics change, no
 lens refusal lifted. Waiting on item 2 (copy-out, settle and reclaim carry a held closure, with a
 witness each) and then item 3 (`ApplyLens`, opcode 104).
+
+Card V6-2 built (2026-12-03, §11.13 of `vql-shape-dispatch-design.md`, branch `v6settle`): settle
+captures a closure result or binding before the release and assembles it after, so a closure no
+longer retains its program (148 cells to 112 on the measured query); reclaim moves a held closure by
+capture, collection and assembly, with the witness rebuilt; a stale held closure refuses by name on
+`ApplyClosure`, `CheckClosureCall` and capture. Nested closures stay refused by name. No opcode, no
+link-semantics change, route (b) and export relocation untouched. Waiting on item 3 (`ApplyLens`,
+opcode 104).
