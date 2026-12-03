@@ -962,27 +962,6 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     return vm.run(*compiled.cursor, cycleCeiling).success;
   };
 
-  // Cycles of one run, and the structure it leaves, taken under a mark.
-  std::string staticShape;
-  {
-    const auto mark         = arena.mark();
-    const auto cyclesBefore = vm.totalCycles();
-    const auto cellsBefore  = arena.cellCount();
-    if (!runStatic()) {
-      result.note = "static run failed";
-      (void)arena.release(mark);
-      return result;
-    }
-    result.staticCycles = vm.totalCycles() - cyclesBefore;
-    result.cellsMinted  = arena.cellCount() - cellsBefore;
-    std::vector<CellRef> out;
-    for (const auto slot : compiled.resultSlots)
-      for (const CellRef cell : vm.resultCells(slot)) out.push_back(cell);
-    staticShape =
-        shape.assigns ? canonical(arena, fixture.rank) : canonical(arena, out);
-    (void)arena.release(mark);
-  }
-
   // apply_shape: the real ApplyShape opcode, which a second engine (one whose
   // table has no record of the handle) lowers `apply_shape($subjects, $held)`
   // to. The prototype fold below stands for project only.
@@ -1016,6 +995,27 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
                              *opcodeCompiled.entryOpcode);
     return opcodeVm.run(*opcodeCompiled.cursor, cycleCeiling).success;
   };
+
+  // Cycles of one run, and the structure it leaves, taken under a mark.
+  std::string staticShape;
+  {
+    const auto mark         = arena.mark();
+    const auto cyclesBefore = vm.totalCycles();
+    const auto cellsBefore  = arena.cellCount();
+    if (!runStatic()) {
+      result.note = "static run failed";
+      (void)arena.release(mark);
+      return result;
+    }
+    result.staticCycles = vm.totalCycles() - cyclesBefore;
+    result.cellsMinted  = arena.cellCount() - cellsBefore;
+    std::vector<CellRef> out;
+    for (const auto slot : compiled.resultSlots)
+      for (const CellRef cell : vm.resultCells(slot)) out.push_back(cell);
+    staticShape =
+        shape.assigns ? canonical(arena, fixture.rank) : canonical(arena, out);
+    (void)arena.release(mark);
+  }
 
   // The prototype's output over the same arena, and the differential.
   FoldStats stats;

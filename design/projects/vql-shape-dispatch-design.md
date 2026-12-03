@@ -2716,7 +2716,7 @@ opcode, no change to `ShapeHolds`, no VM change, no host function. The approved 
 - Tests: `tests/xuzz/vql_std_shape_test.cpp` (answers equal to the opcode, charges, fuel, unmarked
   numbers, stale and missing witnesses, a composed `d.vql.nested` shape).
 
-### 11.6 Card APPLYSHAPE: static consumers and shapes the reader owns (built 2026-12-02)
+### 11.6 Card APPLYSHAPE: static consumers, and the opcode (built 2026-12-02 and 12-03, §11.8)
 
 The card asked two things inside the approval boundary (no opcode, no run-time `apply_shape`
 mutation, no P2): path-target shapes in the compiled consumers where the lowering can resolve them,
@@ -2811,3 +2811,69 @@ and output counts, exact and not variadic; not impure), `tests/xuzz/vql_shape_ho
 runs to the same answer as a direct step; the wrong operand count refuses), and
 `tests/xuzz/opcode_tables_agree_test.cpp`, which walks every ordinal and checks the VM decode, the
 mesh decode, the VQL and VPL mnemonics (named once each, none past the top) and vagent's ceiling.
+
+### 11.8 Card APPLYOP, `ApplyShape` built (2026-12-03, branch `applyop`, commit `0be5fdbe`)
+
+The opcode §11.6 listed under "Waits on the opcode decision", built as that list states and nothing
+beyond it. **Opcode 102, `ApplyShape`**, appended after `ShapeHolds` (101); no number moved.
+
+- *Operands.* Five inputs: the subject stream, the handle's cell number, and the three ceilings
+  (`vql.shape.max_rules`, `vql.shape.max_depth`, `vql.path.max_steps`), the last four Int64; one
+  stream output, the subjects, masked and assigned. It is a stream opcode as `ApplyPath` is
+  (`vortex_streams.cpp`; the body is `VortexVM::executeApplyShape`, `vortex_apply_shape.cpp`).
+- *Reader.* `vql/shape_apply.cpp` reads the rule rank into a plan, with the rule reader and the mask
+  fold now shared with `ShapeHolds` (`vql/shape_rules.cpp`), so the two cannot disagree. The mask is
+  the fold over the rules with targets stripped, applied by the planner and writer `VqlMaskLinks`
+  uses (`removeMaskedLinks`, split out of `executeVqlMaskLinks`). A wildcard drops pending
+  assignments and a later rule on the same signed edge replaces an earlier one, as the static fold
+  does. A scalar target is boxed fresh for each subject; a path target is walked from the subject
+  under `vql.path.max_steps` and must reach exactly one cell ("reaches no cell" and "reaches several
+  cells" refuse by name, with the static program's words); void and binder rules assign nothing.
+- *Refused by name:* nested, pivot, computed and late rules; a negated or bidirectional rule with a
+  target; the `d.clone` dimension; a handle, nested shape or path whose marker or epoch witness is
+  missing or stale (checked before the first rule is read); a number that is not a shape handle.
+- *Reciprocal check* across subjects and rules (`reciprocalCollision`): the static lowering's
+  pairwise asserts, computed with hash maps instead of a quadratic loop, same message ("shape
+  assignment collision"). One difference, which refuses less and never more: the static form refuses
+  at compile time a single static subject assigned in both directions of one dimension unless both
+  targets name one variable; the opcode, which cannot see names, accepts it when the claims do not
+  clash.
+- *Atomicity.* The step is one `ArenaSavepoint`: boxes, masks and links are undone on any refusal;
+  the compiler also brackets it in a mutation group, as every writer is, and the opcode counts as a
+  source mutation for guards.
+- *Cycles.* One per rule read plus the walker's per-step charge, through `ShapeCycleCharge`, ending
+  in the usual `Exceeded max cycles`.
+- *Mesh-impure, not exportable, refused by raw stdlib calls*, as `ShapeHolds` is. vagent: a fixed
+  arity row (5 in, 1 out) and on the impure list, since it writes links (P4's rule: a `pure`
+  fragment may not hold one).
+- *Routing* (`runTimeApplyShapeHandle`, `compile_shape_cells.cpp`; `compileSemanticShapeCall`): a
+  bare variable holding exactly one shape handle that the compile-time table has no record of, or
+  one that shares another handle by a box, lowers to `ApplyShape`. The query is planned once with no
+  budget so every refusal above is raised where it is compiled, before anything has changed. Every
+  shape the static lowering reads (literals, recorded handles, path targets, compositions) stays
+  static.
+
+*Equivalence.* `tests/xuzz/vql_apply_shape_opcode_test.cpp` makes the handle in one engine (which
+records it, so the static lowering applies it) and applies it again from a second engine over the
+same core (which does not, so the opcode does), over 28 shapes (presence, negated, exact,
+bidirectional, scalar of each type, replaced and wildcard-dropped assignments, path targets) on one,
+two and four subjects, and compares the links of every subject and what it reaches. Composed shapes
+to depth 12 give the same result.
+
+*S2 probe against the real opcode* (`vql-shape-probe --s2 --s2-filter assign --repeats 11`, the
+probe now lowering `apply_shape(##/d.items, $held)` through a second engine and running the whole
+program, so the denominators are the same two whole programs; data in
+`.logs/w1/applyop/apply2.tsv`). Differential: agrees on all 33 cases; rollback ok.
+
+| measure (opcode program / static program) | median |  worst | scored cases |
+| ----------------------------------------- | -----: | -----: | -----------: |
+| cycles (primary)                          | 0.0532 | 0.3777 |           28 |
+| arena fuel                                | 0.0639 | 0.1997 |           28 |
+| wall                                      | 0.0525 | 0.4482 |           28 |
+
+Against the owner's bound (median at most 0.25, worst at most 1.0, cases of more than 10 times as
+many rules as subject cells excluded) all three pass. The ratios are larger than §7.1.1.4's (0.0004
+and 0.016) because that figure priced the fold alone and this the whole program, subject stream
+included.
+
+*Not built:* `ShapeProject` (P2), which keeps its refusal.
