@@ -662,7 +662,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   if (const auto kind = vm_.getOpcodeKind(fnOp);
       kind == OpcodeKind::CellOfInt || kind == OpcodeKind::IntOfCell ||
       kind == OpcodeKind::EpochOfCell || kind == OpcodeKind::ApplyPath ||
-      kind == OpcodeKind::ShapeHolds)
+      kind == OpcodeKind::ShapeHolds || kind == OpcodeKind::ApplyShape)
     throw std::invalid_argument(
         "stdlib raw calls do not support cell-number conversions");
   if (vm_.getOpcodeKind(fnOp) == OpcodeKind::VqlMaskLinks)

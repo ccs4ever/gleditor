@@ -92,6 +92,30 @@ VQLCompiler::compileProject(const FunctionInvocation &fn,
   return {result};
 }
 
+std::vector<CellRef>
+VQLCompiler::compileApplyShapeOpcode(const FunctionInvocation &fn,
+                                     const CellRef handle,
+                                     const std::optional<CellRef> context) {
+  const auto subjects = compileArgument(fn.args[0], context);
+  // One group around the one op, as every lowering that writes has: it is what
+  // a guarded run requires, and what rolls the step back with its neighbours.
+  const CellRef group = beginMutationGroup("#APPLY_SHAPE_GROUP");
+  const CellRef input = normalizeFrameStream(subjects);
+  const CellRef op    = emitOp(OpcodeKind::ApplyShape, "#APPLY_SHAPE_RUNTIME");
+  emitInput(op, input);
+  // The handle is a constant of this program, checked by the opcode against
+  // its own witnesses each time it runs, as ShapeHolds' is.
+  emitInputConstant(op, static_cast<std::int64_t>(handle));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxRules));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxDepth));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));
+  const CellRef result = core_.arena().makeCell();
+  dynamicStreams_.insert(result);
+  emitOutput(op, result);
+  endMutationGroup(group, "#APPLY_SHAPE_GROUP_END");
+  return {result};
+}
+
 CellRef VQLCompiler::emitExactlyOneCell(const CellRef stream,
                                         const std::string &what) {
   const auto begin = emitOp(OpcodeKind::StreamBegin, "#SHAPE_PATH_BEGIN");
@@ -152,6 +176,12 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
       compiler.shapePathTargetsAllowed_ = allowed;
     }
   } restore{*this, outerPaths, outerAllowed};
+  // A handle only the run-time opcode can apply is applied by it; every shape
+  // the static lowering reads still lowers statically, which is the table's
+  // reading of syntax and not the cells' (compile_shape_cells.cpp).
+  if (assigns)
+    if (const auto handle = runTimeApplyShapeHandle(fn.args[1]))
+      return compileApplyShapeOpcode(fn, *handle, context);
   const auto resolved      = resolveShapeValue(fn.args[1]);
   shapePathTargetsAllowed_ = false;
   if (!resolved)

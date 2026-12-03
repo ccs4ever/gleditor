@@ -91,7 +91,7 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
     return arena.makeScalarCell(value);
   };
   binds.validate.linkedCeiling =
-      mintInt(static_cast<std::int64_t>(OpcodeKind::ShapeHolds));
+      mintInt(static_cast<std::int64_t>(OpcodeKind::ApplyShape));
   binds.validate.arityTable    = arena.makeCell();
   binds.validate.variadicKinds = arena.makeCell();
   binds.validate.impureKinds   = arena.makeCell();
@@ -149,7 +149,7 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::ChoiceDepth), 0, 1},
       {static_cast<std::int64_t>(OpcodeKind::Halt), 0, 0},
       {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 0},
-      // The ceiling scalar above is ShapeHolds, the enum's last ordinal.
+      // The ceiling scalar above is ApplyShape, the enum's last ordinal.
       // CellOfInt/IntOfCell/EpochOfCell are decodable (the ceiling reaches
       // them) but stay absent: a constant number would forge a reference to
       // any cell. ApplyPath and ShapeHolds do take a handle number, but
@@ -168,6 +168,13 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::FieldSet), 3, 1},
       {static_cast<std::int64_t>(OpcodeKind::RunCall), 4, 0},
       {static_cast<std::int64_t>(OpcodeKind::RunResume), 2, 1},
+      // ApplyShape: subjects, handle number and the three ceilings, one
+      // output register; fixed arity, as the VM enforces. Like ShapeHolds it
+      // refuses at run time a number that is not a shape cell's own birth
+      // operation or whose witness is stale, so a forged number reaches a
+      // refusal and not a foreign cell. Unlike it, it writes links: it is on
+      // the impure list below, so a `pure` fragment cannot hold one.
+      {static_cast<std::int64_t>(OpcodeKind::ApplyShape), 5, 1},
   };
   const auto stepDim = core.dims().step;
   CellRef tableTail  = binds.validate.arityTable;
@@ -199,7 +206,7 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   // op, not as an impurity.
   static constexpr OpcodeKind kImpure[] = {
       OpcodeKind::Link,  OpcodeKind::Break,  OpcodeKind::New,
-      OpcodeKind::Value, OpcodeKind::Splice,
+      OpcodeKind::Value, OpcodeKind::Splice, OpcodeKind::ApplyShape,
   };
   CellRef impureTail = binds.validate.impureKinds;
   for (const auto kind : kImpure) {
@@ -345,7 +352,7 @@ bool MetaRuntime::isOpCell(CellRef cell) const {
   const auto ceiling =
       arena()
           .asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::ShapeHolds));
+          .value_or(static_cast<std::int64_t>(OpcodeKind::ApplyShape));
   return *ordinal >= 0 && *ordinal <= ceiling;
 }
 
@@ -529,7 +536,7 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
 
   const auto ceiling =
       arena.asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::ShapeHolds));
+          .value_or(static_cast<std::int64_t>(OpcodeKind::ApplyShape));
   if (!isOpCell(root)) return {false, "validate: root is not an op cell"};
 
   // Decode the bound arity table: `(op, in, out)` triples on `+d.step`.
@@ -598,7 +605,7 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
 
     const auto ordinal = arena.asInt64(op);
     if (!ordinal || *ordinal < 0 || *ordinal > ceiling)
-      return {false, "validate: op int64 outside [0, ShapeHolds]"};
+      return {false, "validate: op int64 outside [0, ApplyShape]"};
     const auto shape = arity.find(*ordinal);
     if (shape == arity.end())
       return {false, std::format("validate: op kind {} absent from the arity "

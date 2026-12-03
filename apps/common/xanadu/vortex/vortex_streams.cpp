@@ -33,6 +33,7 @@ bool VortexVM::streamStateOpcode(const OpcodeKind kind) const noexcept {
   case OpcodeKind::PinHistorical:
   case OpcodeKind::ProjectTopology:
   case OpcodeKind::ApplyPath:
+  case OpcodeKind::ApplyShape:
     return true;
   default:
     return false;
@@ -886,6 +887,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
         std::make_shared<std::vector<CellRef>>(std::move(reached));
     break;
   }
+  case OpcodeKind::ApplyShape:
+    return executeApplyShape(opcode, inputs, slots);
   default:
     return invalidStreamOperation("invalid stream opcode dispatch");
   }

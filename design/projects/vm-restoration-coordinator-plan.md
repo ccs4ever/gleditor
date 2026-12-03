@@ -960,6 +960,12 @@ opcode, VM or behaviour change; the earlier "vagent has no arity row" statements
 superseded. `ShapeProject` (P2) is unbuilt and owes its row. A new test,
 `tests/xuzz/opcode_tables_agree_test.cpp`, checks every opcode name table against the top ordinal.
 
+Card APPLYOP built (2026-12-03, §11.8 of `vql-shape-dispatch-design.md`, branch `applyop`): opcode
+102 `ApplyShape` applies a held shape handle at run time (mask folded from the rule rank, scalar
+targets boxed per subject, path targets exactly one cell, reciprocal check, one savepoint, one cycle
+per rule read). `apply_shape` lowers to it where the static lowering cannot read the handle. S2
+against the real opcode: cycles median 0.053, worst 0.378, inside the owner's bound. P2 is next.
+
 ## 5a. Original decision table (before W0)
 
 | Id  | Before | Decision                                                                                                                   | Recommendation                                                                                                                                                          |

@@ -703,6 +703,21 @@ private:
   std::optional<zigzag::CellRef>
   runTimeShapeHandle(std::span<const zigzag::CellRef> held,
                      const std::string &name);
+  /// The handle apply_shape's second argument stands for when only the run-time
+  /// opcode (ApplyShape) can apply it: a bare variable holding exactly one
+  /// shape handle the compile-time table has no record of (another session or
+  /// engine, a cleared session), or one that shares another handle by a box.
+  /// Absent when the static lowering can read the shape, which then stands: a
+  /// recorded literal, a path target, a composition. Refuses by name, where the
+  /// query is compiled, whatever the opcode would refuse when it runs, so a
+  /// query that cannot apply the shape stops before it has changed anything.
+  std::optional<zigzag::CellRef>
+  runTimeApplyShapeHandle(const ValueExpr &expression);
+  /// apply_shape of the handle @p handle by one ApplyShape op, in one mutation
+  /// group; the stream of subjects it answers is the static lowering's.
+  std::vector<zigzag::CellRef>
+  compileApplyShapeOpcode(const FunctionInvocation &fn, zigzag::CellRef handle,
+                          std::optional<zigzag::CellRef> context);
   /// The cells variable @p name holds, whichever way it is bound.
   std::vector<zigzag::CellRef> cellsHeldBy(const std::string &name) const;
   /// One ShapeHolds op testing @p candidate against the handle @p handle.

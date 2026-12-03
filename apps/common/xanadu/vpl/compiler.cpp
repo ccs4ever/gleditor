@@ -373,6 +373,8 @@ VPLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
     return "APPLY_PATH";
   case OpcodeKind::ShapeHolds:
     return "SHAPE_HOLDS";
+  case OpcodeKind::ApplyShape:
+    return "APPLY_SHAPE";
   default:
     return "UNKNOWN";
   }

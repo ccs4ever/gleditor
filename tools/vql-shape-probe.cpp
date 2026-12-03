@@ -962,6 +962,40 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     return vm.run(*compiled.cursor, cycleCeiling).success;
   };
 
+  // apply_shape: the real ApplyShape opcode, which a second engine (one whose
+  // table has no record of the handle) lowers `apply_shape($subjects, $held)`
+  // to. The prototype fold below stands for project only.
+  xanadu::vql::VQLEngine opcodeEngine(core);
+  zigzag::vortex::VortexVM opcodeVm(core);
+  xanadu::vql::CompilationResult opcodeCompiled;
+  if (shape.assigns) {
+    opcodeEngine.setVariable("held", handle);
+    xanadu::vql::VQLCompiler opcodeCompiler(opcodeEngine.coordinator(),
+                                            opcodeVm);
+    xanadu::vql::CompilationOptions opcodeOptions;
+    opcodeOptions.initialBindings = opcodeEngine.variables();
+    opcodeOptions.initialShapes   = opcodeEngine.compilerShapes();
+    opcodeOptions.limits.shape    = opcodeEngine.shapeLimits();
+    try {
+      opcodeCompiled = opcodeCompiler.compile("apply_shape(##/d.items, $held)",
+                                              opcodeOptions);
+    } catch (const std::exception &thrown) {
+      result.note = std::string{"opcode path refused: "} + thrown.what();
+      return result;
+    }
+    if (!opcodeCompiled.success || !opcodeCompiled.entryOpcode ||
+        !opcodeCompiled.cursor ||
+        opcodeCompiled.disassembly.find("APPLYSHAPE") == std::string::npos) {
+      result.note = "opcode path not lowered: " + opcodeCompiled.errorMessage;
+      return result;
+    }
+  }
+  const auto runOpcode = [&]() -> bool {
+    opcodeVm.setCursorOpcode(*opcodeCompiled.cursor,
+                             *opcodeCompiled.entryOpcode);
+    return opcodeVm.run(*opcodeCompiled.cursor, cycleCeiling).success;
+  };
+
   // Cycles of one run, and the structure it leaves, taken under a mark.
   std::string staticShape;
   {
@@ -986,7 +1020,19 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
   // The prototype's output over the same arena, and the differential.
   FoldStats stats;
   std::string protoShape;
-  {
+  if (shape.assigns) {
+    const auto mark         = arena.mark();
+    const auto cyclesBefore = opcodeVm.totalCycles();
+    if (!runOpcode()) {
+      result.note = "opcode run failed";
+      (void)arena.release(mark);
+      return result;
+    }
+    result.foldCycles   = opcodeVm.totalCycles() - cyclesBefore;
+    protoShape          = canonical(arena, fixture.rank);
+    result.linksChanged = 0;
+    (void)arena.release(mark);
+  } else {
     const auto mark   = arena.mark();
     const auto folded = foldRules(core, *dims, handle, shape.assigns, stats);
     if (!folded) {
@@ -1025,7 +1071,7 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
   if (!result.agrees && std::getenv("S2_DEBUG"))
     std::cerr << "static: " << staticShape << "\nproto:  " << protoShape
               << '\n';
-  result.foldCycles = stats.rulesRead * cyclesPerRuleRead;
+  if (!shape.assigns) result.foldCycles = stats.rulesRead * cyclesPerRuleRead;
 
   // Rollback: after a release the subjects are as they were.
   {
@@ -1061,20 +1107,26 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     }
   };
   result.staticFuel = fuelOf(arena, underMark(runStatic));
-  result.foldFuel   = fuelOf(arena, foldOnce);
+  result.foldFuel   = shape.assigns ? fuelOf(arena, underMark(runOpcode))
+                                    : fuelOf(arena, foldOnce);
 
   result.staticUs =
       timedUnderMark(arena, options.repeats, [&] { return runStatic(); });
   {
     std::vector<double> times;
-    for (std::size_t run = 0; run < s2Warmups + options.repeats; ++run) {
-      const auto start = Clock::now();
-      const bool ok    = foldOnce();
-      const auto spent = Clock::now() - start;
-      if (!ok) return result;
-      if (run >= s2Warmups) times.push_back(microseconds(spent));
+    if (shape.assigns) {
+      result.foldUs =
+          timedUnderMark(arena, options.repeats, [&] { return runOpcode(); });
+    } else {
+      for (std::size_t run = 0; run < s2Warmups + options.repeats; ++run) {
+        const auto start = Clock::now();
+        const bool ok    = foldOnce();
+        const auto spent = Clock::now() - start;
+        if (!ok) return result;
+        if (run >= s2Warmups) times.push_back(microseconds(spent));
+      }
+      result.foldUs = medianOf(times);
     }
-    result.foldUs = medianOf(times);
   }
   if (!shape.assigns) {
     FoldStats scratch;

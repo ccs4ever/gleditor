@@ -37,15 +37,9 @@
 
 #include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/shape_cells.hpp"
+#include "common/xanadu/vql/shape_rules.hpp"
 
 namespace xanadu::vql {
-
-/// One dimension's entry of a link mask: bit 0 keeps the positive link, bit 1
-/// the negative one, as VqlMaskProbe's operand pairs do.
-struct ShapeMaskRule {
-  zigzag::DimRef dimension{};
-  std::uint8_t keep{0};
-};
 
 /// Asks the host whether keeping only @p rules (and, for a dimension not named,
 /// @p defaultKeep) would remove a link from @p owner. true is "a link would be
