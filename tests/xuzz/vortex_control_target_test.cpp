@@ -232,31 +232,20 @@ TEST(VortexControlTargetTest, TheTargetOperandIsTheOpcodeCellItself) {
   EXPECT_EQ(g.vm.getOpcodeKind(inputs[1]), OpcodeKind::Add);
 }
 
-TEST(VortexControlTargetTest, ARuntimeComputedTargetStillRunsButIsNotExported) {
+TEST(VortexControlTargetTest, ANumberWrittenAsATargetRefusesByNameAtRunTime) {
   Graph g;
-  const auto i    = g.arena.makeScalarCell(std::int64_t{7});
   const auto jump = g.op(OpcodeKind::Jump);
   const auto fail = g.op(OpcodeKind::Fail);
   const auto halt = g.op(OpcodeKind::Halt);
-  // The operand holds a number written at run time, as a generator's `cont`
-  // does; nothing says that number is a reference.
+  // A number written at run time, as a generator's `cont` used to be: a
+  // computed target is a JumpIndirect's reference now, and no number is read.
   g.core.bindInput(jump, g.num(static_cast<std::int64_t>(halt)));
-  g.core.bindInput(halt, i);
   g.next(jump, fail);
   g.entry(jump);
-  EXPECT_EQ(runLive(g, {jump, halt}), Answer{7});
-
-  auto scroll = std::make_shared<xanadu::UserPermascroll>();
-  xanadu::Store store(scroll);
-  const auto before = store.latest();
-  try {
-    (void)zigzag::vortex::exportProgram(g.core, g.vm, g.opcodes, store);
-    FAIL() << "a computed control target must refuse export";
-  } catch (const std::runtime_error &error) {
-    EXPECT_THAT(error.what(), HasSubstr("cannot export Jump"));
-    EXPECT_THAT(error.what(), HasSubstr("computed value"));
-  }
-  EXPECT_EQ(store.latest(), before);
+  const auto cursor = g.vm.spawnCursor(jump, "number-target");
+  const auto result = g.vm.run(cursor, 1000);
+  EXPECT_FALSE(result.success);
+  EXPECT_THAT(result.errorMessage, HasSubstr("Jump"));
 }
 
 TEST(VortexControlTargetTest, ANonOpcodeTargetCellRefusesByName) {
@@ -283,7 +272,7 @@ TEST(VortexControlTargetTest, ALiveReturnFrameRefusesExportBeforeWriting) {
   const auto before = store.latest();
   try {
     (void)zigzag::vortex::exportProgram(g.core, g.vm, g.opcodes, store);
-    FAIL() << "a return frame holds a number that export would write as data";
+    FAIL() << "a return frame is a reference export does not restore";
   } catch (const std::runtime_error &error) {
     EXPECT_THAT(error.what(), HasSubstr("live return frame"));
   }
@@ -308,7 +297,7 @@ TEST(VortexControlTargetTest, ALiveChoicePointRefusesExportBeforeWriting) {
   EXPECT_EQ(store.latest(), before);
 }
 
-TEST(VortexControlTargetTest, TheTableNamesTheSixTargetsAndNothingElse) {
+TEST(VortexControlTargetTest, TheTableNamesTheSevenTargetsAndNothingElse) {
   using namespace zigzag::vortex;
   std::vector<OpcodeKind> withTarget;
   for (std::size_t ordinal = 0; ordinal < opcodeCount; ++ordinal) {
@@ -323,7 +312,7 @@ TEST(VortexControlTargetTest, TheTableNamesTheSixTargetsAndNothingElse) {
               testing::UnorderedElementsAre(
                   OpcodeKind::Jump, OpcodeKind::Branch, OpcodeKind::Call,
                   OpcodeKind::Choice, OpcodeKind::BranchFalseCell,
-                  OpcodeKind::ScopedChoice));
+                  OpcodeKind::ScopedChoice, OpcodeKind::JumpIndirect));
   EXPECT_EQ(controlTargetOf(OpcodeKind::Branch)->operand, 1);
   EXPECT_FALSE(transferTargetOperand(OpcodeKind::Choice));
   EXPECT_FALSE(transferTargetOperand(OpcodeKind::ScopedChoice));

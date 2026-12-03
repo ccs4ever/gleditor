@@ -242,10 +242,12 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
     // The table says which operand is the control target; the artifact names
     // it as an artifact-local reference, which hydration turns into the
     // instruction cell itself.
+    // A reference-cell target (JumpIndirect) is a mesh refusal already.
     const auto controlTarget = controlTargetOf(instruction.opcode);
     const std::optional<std::size_t> target =
-        controlTarget ? std::optional<std::size_t>{controlTarget->operand}
-                      : std::nullopt;
+        controlTarget && !controlTarget->viaReference
+            ? std::optional<std::size_t>{controlTarget->operand}
+            : std::nullopt;
     if (target) {
       if (instruction.inputs.size() <= *target)
         throw std::runtime_error(

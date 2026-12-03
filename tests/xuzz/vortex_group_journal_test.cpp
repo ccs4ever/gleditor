@@ -231,7 +231,7 @@ struct Scenario {
              {"choiceNext1", childNext},
              {"choiceNext2", pool[7].second}}) {
       const auto choice = op(OpcodeKind::Choice);
-      core.bindInput(choice, literal(static_cast<std::int64_t>(target)));
+      core.bindInput(choice, target);
       seeded(label, choice);
     }
     seeded("fail", op(OpcodeKind::Fail));

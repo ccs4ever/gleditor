@@ -573,8 +573,9 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
     // The control target is the op's wing operand directly (`inputsOf`
     // resolves each slot to the operand cell it names), and the opcode table
     // says which operand that is.
-    if (const auto target = zigzag::vortex::controlTargetOf(
-            static_cast<OpcodeKind>(*ordinal))) {
+    if (const auto target =
+            zigzag::vortex::controlTargetOf(static_cast<OpcodeKind>(*ordinal));
+        target && !target->viaReference) {
       if (target->operand >= inCells.size())
         return bad(std::format("validate: control op is missing its target "
                                "slot {}",
@@ -709,7 +710,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   // restored below so a caller-supplied cursor survives `run` unchanged.
   const auto priorStack = arena.linked(cur, dims.stack, Posward);
   const auto priorVars  = arena.linked(cur, dims.vars, Posward);
-  // The `vortex_vm.cpp:854-893` frame shape: an Int64 cell holding the
+  // The `vortex_vm.cpp:854-893` frame shape: a reference cell naming the
   // successor op, pushed on the cursor's `+d.stack`. For a kernel-side
   // run the successor is a fresh Halt — `Return` pops the frame and
   // lands there, ending `run` cleanly.
@@ -719,7 +720,8 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   // would outlive a released cell (P17).
   const auto landing =
       arena.makeScalarCell(static_cast<std::int64_t>(OpcodeKind::Halt));
-  const auto frame = refCell(arena, core_, landing);
+  // The frame is a reference cell, which is what Return reads.
+  const auto frame = core_.makeReference(landing).value();
   if (const auto top = arena.linked(cur, dims.stack, Posward))
     zigzag::expectWritten(arena.link(frame, dims.stack, Posward, *top));
   zigzag::expectWritten(arena.link(cur, dims.stack, Posward, frame));

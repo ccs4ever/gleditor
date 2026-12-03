@@ -1,3 +1,4 @@
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -424,9 +425,14 @@ TEST(VortexClosureExportTest,
   auto scroll = std::make_shared<xanadu::UserPermascroll>();
   xanadu::Store store(scroll);
   const auto before = store.latest();
-  EXPECT_THROW(
-      (void)zigzag::vortex::exportProgram(h.core, h.vm, program, store),
-      std::runtime_error);
+  try {
+    (void)zigzag::vortex::exportProgram(h.core, h.vm, program, store);
+    ADD_FAILURE() << "a numeric Choice target must refuse export";
+  } catch (const std::runtime_error &error) {
+    EXPECT_THAT(std::string{error.what()},
+                testing::HasSubstr("cannot export Choice: its control target "
+                                   "is a computed value"));
+  }
   EXPECT_EQ(store.latest(), before);
 }
 

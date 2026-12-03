@@ -159,7 +159,6 @@ private:
   zigzag::vortex::VortexVM vm_;
   zigzag::vortex::VortexStdLib stdlib_;
   std::vector<LoopContext> loopStack_;
-  std::unordered_map<std::string, zigzag::CellRef> procedures_;
   zigzag::CellRef scanSubject_{zigzag::noCell};
 
   // -- Per-program emission state --------------------------------------------
@@ -176,14 +175,14 @@ private:
   zigzag::CellRef zero_{zigzag::noCell};
   zigzag::CellRef one_{zigzag::noCell};
   zigzag::CellRef negOne_{zigzag::noCell};
-  // Procedure call plumbing: every call site binds __vicon_ret to its own
-  // produce-continuation op and jumps through a per-procedure indirection
-  // cell, patched once the body is emitted (forward refs and recursion).
+  // Procedure call plumbing: a call site is a Call whose successor is its own
+  // produce-continuation op, so the return address is the reference Call
+  // pushes on the cursor's d.stack, and every body ends in the shared Return.
   zigzag::CellRef retResolve_{zigzag::noCell};
-  zigzag::CellRef retTmp_{zigzag::noCell};
   zigzag::CellRef procRes_{zigzag::noCell};
   bool insideProc_{false};
-  /// name -> scalar cell whose value is patched to the body's entry op.
+  /// name -> the Nop a call site targets, linked to the body's entry once the
+  /// body is emitted (a call may precede the body it names).
   std::unordered_map<std::string, zigzag::CellRef> procTargets_;
   /// name -> emitted entry op, for CompiledProgram::procedures.
   std::unordered_map<std::string, zigzag::CellRef> procEntries_;

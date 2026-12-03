@@ -441,6 +441,25 @@ void VortexCore::bindOutput(CellRef opcode, CellRef target) {
                   DimVector::POS, slot));
 }
 
+std::optional<CellRef> VortexCore::makeReference(const CellRef target) {
+  if (!arena_.contains(target)) return std::nullopt;
+  const CellRef holder = arena_.makeCell();
+  if (!setReference(holder, target)) return std::nullopt;
+  return holder;
+}
+
+bool VortexCore::setReference(const CellRef holder, const CellRef target) {
+  if (!arena_.contains(holder) || !arena_.contains(target)) return false;
+  return arena_
+      .setValueBits(holder, xanadu::ValueKind::OpHandle,
+                    static_cast<std::uint64_t>(target))
+      .has_value();
+}
+
+std::optional<CellRef> VortexCore::referenceTarget(const CellRef holder) const {
+  return arena_.handleTarget(holder);
+}
+
 bool VortexCore::hasPipeline(CellRef paramCell) const {
   if (paramCell == home_ || paramCell == noCell) {
     return false;

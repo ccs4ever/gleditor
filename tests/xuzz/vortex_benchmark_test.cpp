@@ -105,8 +105,7 @@ TEST(VortexBenchmarkTest, VMInstructionExecutionRate) {
 
   CellRef branchOp = vm.mintOpcode(OpcodeKind::Branch, "#BRANCH");
   core.bindInput(branchOp, count);
-  CellRef loopTarget = arena.makeScalarCell(static_cast<std::int64_t>(addOp));
-  core.bindInput(branchOp, loopTarget);
+  core.bindInput(branchOp, addOp);
 
   EXPECT_TRUE(arena.link(addOp, core.dims().spin, false, subOp));
   EXPECT_TRUE(arena.link(subOp, core.dims().spin, false, branchOp));

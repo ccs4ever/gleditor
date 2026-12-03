@@ -831,14 +831,15 @@ std::expected<CellRef, CompileFailure> Compiler::emitCall(const ECall &c) {
   // the caller's produce sink and jump outward.
   const CellRef retCont = emitProduce(rC);
 
-  // Tail of the call frame: bind each declared parameter, then the return
-  // continuation, then jump through the indirection cell.
-  CellRef retB = mintOp(OpcodeKind::Bind, "VICON_CALL_RET");
-  core_.bindInput(retB, core_.arena().makeCell("__vicon_ret"));
-  core_.bindInput(retB, mintScalar(static_cast<std::int64_t>(retCont)));
-  CellRef jmp = mintOp(OpcodeKind::Jump, "VICON_CALL_GO");
-  core_.bindInput(jmp, target->second); // value is patched to the entry op
-  spin(retB, jmp);
+  // Tail of the call frame: bind each declared parameter, then Call the
+  // procedure. Call pushes a reference to its successor, the produce
+  // continuation, which the body's Return resumes at; a choice point inside
+  // the body restores the stack to the call, so a resumed generator returns
+  // the same way again.
+  CellRef callGo = mintOp(OpcodeKind::Call, "VICON_CALL_GO");
+  core_.bindInput(callGo, target->second);
+  spin(callGo, retCont);
+  CellRef retB = callGo;
 
   std::vector<CellRef> argCells;
   argCells.reserve(c.args.size());
@@ -887,17 +888,10 @@ Compiler::compile(const Program &program) {
   negOne_      = mintScalar(-1);
   haltOp_      = mintOp(OpcodeKind::Halt, "VICON_HALT");
   failOp_      = mintOp(OpcodeKind::Fail, "VICON_FAIL");
-  // The procedure-return bridge: resolve the return continuation the caller
-  // bound and jump to it indirectly (Jump renders its operand's value).
-  retTmp_         = core_.arena().makeCell();
-  retResolve_     = mintOp(OpcodeKind::Resolve, "VICON_RET");
-  CellRef retJump = mintOp(OpcodeKind::Jump, "VICON_RET_GO");
-  core_.bindInput(retResolve_, core_.arena().makeCell("__vicon_ret"));
-  core_.bindOutput(retResolve_, retTmp_);
-  core_.bindInput(retJump, retTmp_);
-  spin(retResolve_, retJump);
+  // The procedure-return bridge: one Return, which pops the reference the
+  // caller's Call pushed and resumes there.
+  retResolve_ = mintOp(OpcodeKind::Return, "VICON_RET");
 
-  procedures_.clear();
   procTargets_.clear();
   procEntries_.clear();
   procParams_.clear();
@@ -908,8 +902,7 @@ Compiler::compile(const Program &program) {
   // Register signatures first so calls (forward or recursive) can jump
   // through the indirection cell before its value is patched.
   for (const auto &decl : program.procedures) {
-    procedures_[decl.name]      = mintScalar(0);
-    procTargets_[decl.name]     = procedures_[decl.name];
+    procTargets_[decl.name]     = mintOp(OpcodeKind::Nop, "VICON_PROC_ENTRY");
     procParams_[decl.name]      = decl.params;
     procResultCells_[decl.name] = core_.arena().makeCell();
     GLEDITOR_LOG_DEBUG("vicon.compile", "registered procedure {}", decl.name);
@@ -933,10 +926,9 @@ Compiler::compile(const Program &program) {
     if (!body) {
       return std::unexpected(body.error());
     }
-    // Patch the call-site indirection cell to the body's entry op now that
-    // the body exists (forward references and recursion both resolve here).
-    std::ignore = core_.writeValue(procTargets_[decl.name], 0, std::nullopt,
-                                   CellValue{static_cast<std::int64_t>(*body)});
+    // Link the entry Nop to the body now that it exists, so a call emitted
+    // before the body resolves to it.
+    spin(procTargets_[decl.name], *body);
     procEntries_[decl.name] = *body;
   }
 

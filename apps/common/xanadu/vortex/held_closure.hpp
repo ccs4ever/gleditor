@@ -102,6 +102,10 @@ struct HeldCellImage {
 struct HeldDataNode {
   HeldCellImage image;
   std::optional<std::size_t> pipeline;
+  /// The instruction node a reference cell (a JumpIndirect's operand) names,
+  /// so the copy points at its own copy of the instruction and not the
+  /// source's.
+  std::optional<std::size_t> names;
 };
 
 /// An instruction cell and its code edges, by node index.

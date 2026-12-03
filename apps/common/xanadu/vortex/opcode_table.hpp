@@ -97,6 +97,12 @@ struct ControlTarget {
   /// BranchFalseCell); false when it only records the target as the place a
   /// later Fail resumes (Choice, ScopedChoice).
   bool transfers{true};
+  /// True when the operand is a reference cell (an OpHandle) naming the
+  /// instruction, not the instruction cell itself: the target is read at run
+  /// time, so a program can overwrite it. Export relocates such a holder's
+  /// reference instead of the operand slot, and a validator that wants the
+  /// operand to be an opcode cell skips it.
+  bool viaReference{false};
 };
 
 /// Everything the system keeps per opcode.
@@ -213,6 +219,9 @@ inline constexpr std::string_view kRawFieldProbe =
     "stdlib raw calls do not support named field probes";
 inline constexpr std::string_view kRawLinkProbe =
     "stdlib raw calls do not support shape link probes";
+inline constexpr std::string_view kMeshJumpIndirect =
+    "Vortex mesh does not support JumpIndirect: a reference cell is a cell of "
+    "the evaluating arena and has no sealed form";
 inline constexpr std::string_view kRawCellNumber =
     "stdlib raw calls do not support cell-number conversions";
 inline constexpr std::string_view kRawMaskMutation =
@@ -1127,6 +1136,16 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRefusal    = kMeshApplyLens,
                       .exportRefusal  = kExportApplyLens,
                       .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::JumpIndirect: // 105
+    return OpcodeInfo{.kind          = OpcodeKind::JumpIndirect,
+                      .identifier    = "JumpIndirect",
+                      .name          = "JUMP_INDIRECT",
+                      .in            = exactly(1),
+                      .out           = exactly(0),
+                      .meshRefusal   = kMeshJumpIndirect,
+                      .controlTarget = ControlTarget{.operand      = 0,
+                                                     .transfers    = true,
+                                                     .viaReference = true}};
   }
   return std::nullopt;
 }

@@ -333,6 +333,16 @@ enum class OpcodeKind : std::uint8_t {
   // number of the evaluating session's arena, as a path or shape handle is.
   // Appended to preserve persisted opcode-kind integers.
   ApplyLens,
+  // (105) jump to the opcode cell a reference cell names, read at run time.
+  // One input: the holder, a cell whose value is a reference (an OpHandle)
+  // to an instruction. Where Jump's operand is the instruction itself, this
+  // one's is a cell a program may overwrite, so a generator's continuation or
+  // any computed target is a reference rather than an integer. A holder that
+  // names no instruction fails the step by name. Not mesh-pure (a reference
+  // cell is a cell of the evaluating arena); exportable, because export
+  // relocates a reference that names an instruction of the program.
+  // Appended to preserve persisted opcode-kind integers.
+  JumpIndirect,
 };
 
 } // namespace zigzag::vortex

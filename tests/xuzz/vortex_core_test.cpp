@@ -549,9 +549,8 @@ TEST(VortexCoreTest, ControlFlowCallAndReturnOnDStack) {
       h.core.arena().link(subOp, h.core.dims().spin, DimVector::POS, retOp));
 
   // Caller: #CALL subOp, then #MUL outCell * 2
-  CellRef callOp    = h.vm.mintOpcode(OpcodeKind::Call, "#CALL");
-  CellRef subTarget = h.arena.makeScalarCell(static_cast<std::int64_t>(subOp));
-  h.core.bindInput(callOp, subTarget);
+  CellRef callOp = h.vm.mintOpcode(OpcodeKind::Call, "#CALL");
+  h.core.bindInput(callOp, subOp);
 
   CellRef afterCall = h.vm.mintOpcode(OpcodeKind::Mul, "#AFTER_CALL");
   CellRef two       = h.arena.makeScalarCell(static_cast<std::int64_t>(2));

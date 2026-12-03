@@ -50,7 +50,9 @@ TEST(ApplyLensRowTest,
   EXPECT_NE(row.exportRefusal->find("ApplyLens"), std::string_view::npos);
   EXPECT_TRUE(row.rawCallRefusal);
   EXPECT_EQ(opcodeInfoNamed("APPLY_LENS")->kind, OpcodeKind::ApplyLens);
-  EXPECT_EQ(lastOpcode, OpcodeKind::ApplyLens);
+  // JumpIndirect was appended after it, so it is no longer the last opcode.
+  EXPECT_EQ(static_cast<int>(OpcodeKind::ApplyLens), 104);
+  EXPECT_EQ(lastOpcode, OpcodeKind::JumpIndirect);
 }
 
 TEST(ApplyLensRowTest, TheMeshRefusesASealedProgramThatAppliesOne) {

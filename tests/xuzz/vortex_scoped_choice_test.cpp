@@ -92,8 +92,7 @@ TEST(VortexScopedChoiceTest, OracleDirectiveBelongsToOrdinaryChoice) {
   const CellRef ordinaryAlternative = h.op(OpcodeKind::Fail);
   const CellRef scopeAlternative    = h.op(OpcodeKind::Halt);
   h.scopeTarget(scoped, scopeAlternative);
-  h.core.bindInput(choice, h.arena.makeScalarCell(
-                               static_cast<std::int64_t>(ordinaryAlternative)));
+  h.core.bindInput(choice, ordinaryAlternative);
   h.next(scoped, choice);
   h.next(choice, afterScope);
   const CellRef cursor = h.cursorAt(scoped);

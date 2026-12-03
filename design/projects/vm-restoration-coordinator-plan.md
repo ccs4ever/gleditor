@@ -1058,3 +1058,11 @@ that reaches the put closure, carried by the unchanged settle and reclaim throug
 image. A lens with captured variables, or made in a def or closure body, is now a run-time value;
 lenses the static path handled stay static. V6 (lens closures) is complete. Not built, not approved:
 route (b), export of shape or path handles, nested closures.
+
+Card JUMPIND built (2026-12-03, section 12 of `vortex-export-relocation.md`, branch `jumpind`): one
+new opcode, `JumpIndirect` (105), jumps to the instruction a reference cell names, so `std:goal`
+continuations are references and the VM's Int64 control-target reader is deleted; Call's return
+frame is a reference too. vicon entry and return use `Call` and `Return`. Export and held-closure
+capture relocate the references. VAgent's `RunCall` and `RunResume` fail targets still read Int64
+and wait for the owner. No format change, no link-semantics change, the A-class refusals and route
+(b) untouched.

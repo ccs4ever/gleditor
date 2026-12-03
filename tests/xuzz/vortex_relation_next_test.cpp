@@ -342,8 +342,7 @@ TEST(VortexRelationNextTest, AHitUnderAChoiceIsUndoneByFail) {
   h.registerEdge();
   const auto choice = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto alt    = h.vm.mintOpcode(OpcodeKind::Halt);
-  h.core.bindInput(choice,
-                   h.arena.makeScalarCell(static_cast<std::int64_t>(alt)));
+  h.core.bindInput(choice, alt);
   h.chain.push_back(choice);
   const auto call =
       h.emit("edge", h.integer(0), h.integer(0), {h.wildcard(), h.wildcard()});
