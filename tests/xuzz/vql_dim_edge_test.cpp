@@ -45,6 +45,9 @@ Answer neverAsked(CellRef, bool, std::span<const ShapeMaskRule>) {
   return std::unexpected{std::string{"a presence shape asked the mask probe"}};
 }
 
+/// These tests read rules, not cost: no cycle budget stands behind them.
+bool unmetered() { return true; }
+
 struct VQLDimEdgeTest : testing::Test {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
@@ -70,7 +73,7 @@ struct VQLDimEdgeTest : testing::Test {
   }
   Answer holds(const CellRef candidate, const CellRef handle) {
     return shapeHolds(core, shape(), path(), candidate, handle,
-                      engine.shapeLimits(), neverAsked);
+                      engine.shapeLimits(), neverAsked, unmetered);
   }
 };
 

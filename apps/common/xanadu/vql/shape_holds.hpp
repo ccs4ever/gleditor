@@ -55,17 +55,24 @@ using ShapeMaskProbe =
         zigzag::CellRef owner, bool defaultKeep,
         std::span<const ShapeMaskRule> rules)>;
 
+/// Charges one VM cycle for one rule read (a shape's rule, at any nesting
+/// depth, or a step of a path target); false when the run's cycles are spent.
+/// The host owns the budget, so the fold neither knows the limit nor invents a
+/// refusal of its own: the host replaces the answer's message with its usual
+/// exhaustion.
+using ShapeCycleCharge = gleditor::cpp26::function_ref<bool()>;
+
 /// Whether @p candidate holds the rules of @p shape. A refusal is by name and
 /// ends the run: a handle that names no shape, a stale or missing witness (the
 /// shape's, a nested shape's or a path target's), a late, pivot or computed
 /// rule, a shape over the rule or depth ceiling of @p limits, a path over its
 /// step ceiling, a path that reached several cells, and anything the work
-/// budget cut off.
+/// budget or the cycle charge cut off.
 [[nodiscard]] std::expected<bool, std::string>
 shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
            const PathDimensions &path, zigzag::CellRef candidate,
            zigzag::CellRef handle, const ShapeLimits &limits,
-           ShapeMaskProbe probe);
+           ShapeMaskProbe probe, ShapeCycleCharge charge);
 
 } // namespace xanadu::vql
 

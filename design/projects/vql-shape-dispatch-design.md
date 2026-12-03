@@ -513,6 +513,32 @@ each need the owner's separate approval, in the order they matter:
 1. **Note for S2 and the P-items:** `ShapeProject` (P2) would pay the same fixed cost and the same
    dimension scan; decide E first so P2 is built once.
 
+#### 2.6.7 After card H: the opcode's cycles, re-measured (2026-12-02, branch `shapefuel`)
+
+The same tool, the same rows, 16 candidates. "Cycles" is the tool's `ops_per_cand` for the opcode
+run alone, which is the VM's `totalCycles()`. Before, it was the flat 1 of the §2.6.1 table; after,
+it is the step's own cycle plus one per rule read and one per step of a path target. The arena fuel
+column did not change on any row, and neither did the answers (the passing counts are identical).
+
+| shape                      | cycles before | cycles after |
+| -------------------------- | ------------: | -----------: |
+| presence, 1 rule           |             1 |            2 |
+| presence, 8 rules          |             1 |            9 |
+| presence, 64 rules         |             1 |           65 |
+| presence, 4096 rules       |             1 |        4,097 |
+| target, 64 rules           |             1 |           65 |
+| nested literal, depth 1    |             1 |            3 |
+| nested literal, depth 8    |             1 |           10 |
+| nested literal, depth 16   |             1 |           18 |
+| nested composed, depth 64  |             1 |           66 |
+| path target `/+d.ref[1]`   |             1 |            3 |
+| exact `{!*, ...}`, 8 rules |             1 |           12 |
+
+A 4096-rule shape now costs 4,097 cycles a candidate, so against the default `maxCycles` of 100,000
+it is refused beyond 24 candidates, as the static predicate is beyond six (item 4 above): the
+opcode's cost is back in sight of the budget it was hidden from. The reclaim sweep's 4096-rule row
+was already refused for cycles and is unchanged.
+
 ## 3. Recommendation
 
 **Adopt (d) with (c) as the run-time half, and spike (a) first for the cases it can cover.** The
@@ -2313,7 +2339,7 @@ case that follows from a host already outside the contract.
 references, so a stale number cannot name a live cell). Recorded as a possible later core card; it
 needs its own approval and has none.
 
-### 11.3 Probe issue H: `ShapeHolds` charges one cycle per rule read (§2.6.5 item 2)
+### 11.3 Probe issue H: `ShapeHolds` charges one cycle per rule read (built, 11.3.1)
 
 *Ruling.* `ShapeHolds` will charge **one VM cycle per rule read**. This is a core change and it is
 approved; a separate card will build it.
@@ -2325,9 +2351,24 @@ answers to, so fuel, the S2 measure of 11.1, sees it.
 *Refused.* The engine setting an arena work limit per run: it is a second budget beside fuel, it
 measures a different thing from what the VM reports, and every host would have to set it.
 
-### 11.4 Approved follow-up cards (status: approved, not started)
+### 11.3.1 Card H, built (2026-12-02, branch `shapefuel`, commit `7122e83c`)
+
+`ShapeHolds` now charges the run's cycle budget: the step's own cycle plus **one cycle per rule
+read**, at every nesting depth, and one per step of a `d.vql.via` path it walks. The opcode asks the
+VM (`VortexVM::chargeCycle`, `vortex_vm.cpp`), and `run()` folds the surcharge into its count, so
+`maxCycles` and `totalCycles()` agree. When the cycles are spent the opcode ends in the same
+`Exceeded max cycles` result `run()` ends in, which the query layer already sorts as a budget; no
+new refusal and no arena work limit was added. A step called directly, outside `run()`, has no
+budget and is counted but not stopped, as before. The figures before and after are in §2.6.7.
+
+### 11.4 Approved follow-up cards (status: H built, the rest not started)
 
 1. **`ProgramArea::mintedDimensions` and core dimensions.** It is suspected to ignore core
    dimensions in general, not only the shape dimension: confirm, then fix.
-1. **Arena growth with deep composed nests.** Quadratic growth is suspected; **diagnose first** (a
-   diagnosis is already running), and propose a fix as its own card only if one is found.
+1. **Arena growth with deep composed nests: diagnosed, fix approved as the next card after H.** A
+   composed nest copies the inner rules by value (`compile_shape_cells.cpp`, `nest` and
+   `shapeOfVariable`), so the cells grow as $7(n+1)(n+2)/2$: 15,015 at depth 64. A reclaim recovers
+   it only when the intermediate variables are dropped (561 cells). The owner approved a
+   `d.vql.nested` edge that links to a held, witnessed handle instead of copying it; it is the next
+   card, after H. Until then the workaround is to drop the intermediate variables. The diagnosis is
+   on branch `arenagrowth`, commit `dc629190`.
