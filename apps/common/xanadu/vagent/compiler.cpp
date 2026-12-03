@@ -1974,23 +1974,27 @@ private:
 
   // §6.2's dynamic arm — the operand is a Code value, a ref-box whose
   // int64 names a head, not a literal the emitter could pre-resolve.
-  // RunCall derefs the head's +d.entry at run, descriptor-checks the
-  // staged rank's arity, binds each value by the parameter's +d.name
-  // label, pushes the frame whose successor is RunResume, and jumps;
-  // RunResume is the produced/result gate — §6.2's post-Return half.
+  // CellOfInt turns that number into a reference to the head, the one
+  // place the number is read; RunCall derefs the head's +d.entry at run,
+  // descriptor-checks the staged rank's arity, binds each value by the
+  // parameter's +d.name label, pushes the frame whose successor is
+  // RunResume, and jumps; RunResume is the produced/result gate — §6.2's
+  // post-Return half. Fail target and args rank are the cells themselves.
   CellRef emitRunDynamic(const Expr &expression, const Expr &operandExpr,
                          CellRef output, CellRef continuation) {
+    const auto box  = temporary();
+    const auto head = temporary();
+
     const auto runResume = mint(OpcodeKind::RunResume);
-    const auto box       = temporary();
-    bindIn(runResume, box);
-    bindIn(runResume, reference(cells_->fail));
+    bindIn(runResume, head);
+    bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
     spin(runResume, jump(continuation));
 
     const auto runCall = mint(OpcodeKind::RunCall);
-    bindIn(runCall, box);
+    bindIn(runCall, head);
     bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
-    bindIn(runCall, reference(cells_->fail));
+    bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
     // Caller-staged arguments: evaluated left-to-right into temps and
@@ -2006,37 +2010,40 @@ private:
       for (std::size_t i = 1; i < argTemps.size(); ++i)
         link(argTemps[i - 1], core_.dims().step, false, argTemps[i]);
     }
-    bindIn(runCall, reference(argsRank));
+    bindIn(runCall, argsRank);
 
     CellRef tail = runCall;
     if (expression.children.size() == 3)
       for (std::size_t i = argTemps.size(); i-- > 0;)
         tail = emit(*expression.children[2]->children[i], argTemps[i], tail);
-    return emit(operandExpr, box, tail);
+    const auto toHead = mint(OpcodeKind::CellOfInt);
+    bindIn(toHead, box);
+    bindOut(toHead, head);
+    spin(toHead, tail);
+    return emit(operandExpr, box, toHead);
   }
 
   // A member `def` callsite — the emit side of §6.2's RunCall/
   // RunResume machinery with a *compile-time* operand: the module
-  // symbol the member pre-pass minted. RunCall resolves
-  // `sym +d.values → head` at run, so a caller lowered before its
-  // callee still binds; positional args stage left-to-right on the
-  // same +d.grab/+d.step rank the dynamic arm uses.
+  // symbol the member pre-pass minted, bound as the operand itself.
+  // RunCall resolves `sym +d.values → head` at run, so a caller lowered
+  // before its callee still binds; positional args stage left-to-right
+  // on the same +d.grab/+d.step rank the dynamic arm uses.
   CellRef emitMemberCall(const Expr &expression, CellRef output,
                          CellRef continuation) {
     const auto &callee = *expression.children.front();
     const auto &target = fragments_->methods->at(callee.text);
 
     const auto runResume = mint(OpcodeKind::RunResume);
-    const auto box       = reference(target.sym);
-    bindIn(runResume, box);
-    bindIn(runResume, reference(cells_->fail));
+    bindIn(runResume, target.sym);
+    bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
     spin(runResume, jump(continuation));
 
     const auto runCall = mint(OpcodeKind::RunCall);
-    bindIn(runCall, box);
+    bindIn(runCall, target.sym);
     bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
-    bindIn(runCall, reference(cells_->fail));
+    bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
     std::vector<CellRef> argTemps;
@@ -2048,7 +2055,7 @@ private:
       for (std::size_t i = 1; i < argTemps.size(); ++i)
         link(argTemps[i - 1], core_.dims().step, false, argTemps[i]);
     }
-    bindIn(runCall, reference(argsRank));
+    bindIn(runCall, argsRank);
 
     CellRef tail = runCall;
     for (std::size_t i = argTemps.size(); i-- > 0;)

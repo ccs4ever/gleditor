@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -188,6 +189,30 @@ void collectClosureReferences(const VortexCore &core, const VortexVM &vm,
       "export found an unknown claimed runtime-object tag");
 }
 
+/// The instruction a run enters through @p head: the head itself when it
+/// carries @p entry, else the head a module symbol's +d.values lands on, then
+/// the +d.entry chain to the first instruction. Bounded like the VM's walk.
+std::optional<CellRef> calleeEntry(const VortexCore &core, const VortexVM &vm,
+                                   CellRef head, const DimRef entry) {
+  const auto &arena = core.arena();
+  if (!arena.contains(head)) return std::nullopt;
+  if (!arena.linked(head, entry, DimVector::POS)) {
+    const auto via = arena.linked(head, core.dims().values, DimVector::POS);
+    if (!via) return std::nullopt;
+    head = *via;
+  }
+  constexpr std::size_t maxEntryHops = 16;
+  auto current                       = head;
+  for (std::size_t hops = 0; hops < maxEntryHops; ++hops) {
+    arena.consumeWork();
+    if (current != head && vm.getOpcodeKind(current)) return current;
+    const auto next = arena.linked(current, entry, DimVector::POS);
+    if (!next || !arena.contains(*next)) return std::nullopt;
+    current = *next;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 xanadu::MicroversionId
@@ -323,6 +348,29 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
         instructions.push_back(operand);
       }
     }
+    // A run's head is a cell the operand wing already relocates; the walk
+    // also has to enter the callee's body, which nothing else names, so its
+    // instructions are validated and their own operands relocated. Only a head
+    // fixed at mint can be followed: one chosen at run time is a number a
+    // Code value carried, which nothing says is a reference to this graph.
+    if (*kind == OpcodeKind::RunCall) {
+      const auto inputs = core.inputsOf(opcode);
+      const auto &row   = opcodeInfo(*kind);
+      if (!acceptsOperands(*kind, inputs.size(), core.outputsOf(opcode).size()))
+        throw std::runtime_error("invalid " + std::string{row.identifier} +
+                                 " operand layout");
+      const auto entryDimension = arena.asInt64(inputs[*row.dimensionOperand]);
+      std::optional<CellRef> callee;
+      if (entryDimension && *entryDimension >= 0 &&
+          arena.contains(static_cast<DimRef>(*entryDimension)))
+        callee = calleeEntry(core, vm, inputs[*row.headOperand],
+                             static_cast<DimRef>(*entryDimension));
+      if (!callee)
+        throw std::runtime_error(
+            "cannot export " + std::string{row.identifier} +
+            ": its head is chosen at run time, not a head fixed at mint");
+      instructions.push_back(*callee);
+    }
     // The table's exportRefusal rows: the run-time handle opcodes whose handle
     // is a cell number of this arena.
     if (const auto &refusal = opcodeInfo(*kind).exportRefusal)
@@ -355,20 +403,18 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
             "frame or guard opcode has no descriptor operand");
       addFrameReferences(vm, inputs.front(), referenceOperands, instructions);
     }
-    if (*kind == OpcodeKind::Link || *kind == OpcodeKind::New ||
-        *kind == OpcodeKind::Break || *kind == OpcodeKind::RankBegin ||
-        *kind == OpcodeKind::ProbeLink) {
+    if (const auto slot = opcodeInfo(*kind).dimensionOperand) {
       const auto inputs = core.inputsOf(opcode);
-      if (inputs.size() < 2)
+      if (inputs.size() <= *slot)
         throw std::runtime_error("structural opcode has no dimension operand");
-      const auto value = arena.asInt64(inputs[1]);
+      const auto value = arena.asInt64(inputs[*slot]);
       if (!value || *value < 0 ||
           static_cast<std::uint64_t>(*value) >
               std::numeric_limits<DimRef>::max() ||
           !arena.contains(static_cast<DimRef>(*value)))
         throw std::runtime_error(
             "structural dimension operand is not relocatable");
-      dimensionOperands.emplace(inputs[1], static_cast<DimRef>(*value));
+      dimensionOperands.emplace(inputs[*slot], static_cast<DimRef>(*value));
     }
     // A cell number is data, not a reference operand, so export cannot
     // relocate it: a constant naming a cell here would name a different cell

@@ -1073,3 +1073,11 @@ table in `program_export.cpp` that card C6 deletes) and refuses a stale or late 
 path anywhere in the arena, by name. A new test showed the gap first: the unfixed export wrote boxes
 naming the wrong cells. No opcode, format or link-semantics change; C1, C2, C3 and C5 untouched.
 Dynamic view handles' own source and view boxes are not relocated yet and are not in the card.
+
+Card RUNCALLREF built (2026-12-03, section 14 of `vortex-export-relocation.md`, branch
+`runcallref`): `RunCall` and `RunResume` take their head, fail target and args rank as cells; a head
+chosen at run time is a reference from the existing `CellOfInt`. The opcode table describes them
+(`controlTarget` for the fail targets, new `headOperand` and `dimensionOperand`), and export moved
+its dimension-operand list into the table and follows a run into its callee. Dynamic-head export is
+refused by name; the entry dimension and the Code value stay numbers. No new opcode, no format or
+link-semantics change, promote, the A-class refusals and route (b) untouched.
