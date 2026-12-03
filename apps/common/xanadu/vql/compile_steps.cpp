@@ -159,11 +159,6 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
         nextStream          = compileSteps(captured, stream, hasContext);
       } else if (streamBindings_.contains(name) ||
                  varBindings_.contains(name)) {
-        if (dimension->direction != zigzag::DimVector::POS ||
-            dimension->isBidir || dimension->placement != Placement::Default ||
-            !dimension->creates.empty() || step.yieldMode != YieldMode::Default)
-          throw std::invalid_argument(
-              "dynamic closure aliases do not support dimension modifiers");
         std::vector<CellRef> aliases;
         if (const auto bound = streamBindings_.find(name);
             bound != streamBindings_.end()) {
@@ -181,56 +176,96 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
                     " holds a dynamic view handle, which is neither a lens "
                     "nor a closure: step it with a dimension, not with /$" +
                     name);
-        // RP2: a variable that holds path values applies them. The handle is
-        // read at compile time (it is a cell of this session) and checked
-        // again, by its epoch witness, each time the opcode runs.
-        const auto isPath = [&](const CellRef alias) {
-          return handleKindOf(alias) == HandleKind::PathHandle;
-        };
-        if (std::ranges::any_of(aliases, isPath)) {
-          if (!std::ranges::all_of(aliases, isPath))
-            throw QueryRefusal(
-                QueryErrorCategory::Unsupported,
-                "VQL $" + name +
-                    " holds a path value and other values; a path is applied "
-                    "only when every value it holds is a path");
+        // V6: a run-time lens is applied by ApplyLens. One is known when this
+        // compile made it or a session cell carries its record; a write
+        // through a variable that is not known (a def's parameter) is also
+        // routed here, because only the opcode can say whether the value it
+        // holds is a lens, and a closure was never writable.
+        const bool lensRoute =
+            !dimension->creates.empty() ||
+            (!aliases.empty() && std::ranges::all_of(aliases, [&](CellRef a) {
+              return isRuntimeLens(a);
+            }));
+        if (lensRoute) {
           if (aliases.size() != 1)
             throw QueryRefusal(QueryErrorCategory::Unsupported,
                                "VQL $" + name + " holds " +
                                    std::to_string(aliases.size()) +
-                                   " path values; apply one path at a time");
+                                   " values; apply one lens at a time");
           refuseHandles(stepRefusal);
-          if (!hasContext) stream = {core_.home()};
-          // The clamp, predicates and the rest are applied below, as for any
-          // step.
-          nextStream = emitApplyPath(stream, aliases.front());
+          if (step.yieldMode != YieldMode::Default &&
+              step.yieldMode != YieldMode::New)
+            throw QueryRefusal(QueryErrorCategory::Unsupported,
+                               "VQL lens " + dimension->dimName +
+                                   " does not take a yield mode (!keep, "
+                                   "!last, !both)");
+          nextStream = emitMap(stream, [&](const CellRef source) {
+            return compileRuntimeLensApplication(*dimension, aliases, source,
+                                                 hasContext);
+          });
         } else {
-          // A session variable that holds an empty cell and no closure is what
-          // a lens handle looks like once the table that explained it is gone
-          // (another engine or session): say so instead of failing in the VM.
-          for (const CellRef alias : aliases)
-            if (constantCells_.contains(alias) &&
-                core_.arena().textOf(alias).empty() && !vm_.closureValue(alias))
+          if (dimension->direction != zigzag::DimVector::POS ||
+              dimension->isBidir ||
+              dimension->placement != Placement::Default ||
+              step.yieldMode != YieldMode::Default)
+            throw std::invalid_argument(
+                "dynamic closure aliases do not support dimension modifiers");
+          // RP2: a variable that holds path values applies them. The handle is
+          // read at compile time (it is a cell of this session) and checked
+          // again, by its epoch witness, each time the opcode runs.
+          const auto isPath = [&](const CellRef alias) {
+            return handleKindOf(alias) == HandleKind::PathHandle;
+          };
+          if (std::ranges::any_of(aliases, isPath)) {
+            if (!std::ranges::all_of(aliases, isPath))
               throw QueryRefusal(
                   QueryErrorCategory::Unsupported,
-                  "VQL lens value $" + name +
-                      " is not statically known: it is bound to an empty cell "
-                      "that is neither a closure nor a lens this session "
-                      "compiled (a handle from another engine or session)");
-          if (!hasContext) {
-            nextStream = aliases;
-            hasContext = true;
-            stream     = nextStream;
-            continue;
+                  "VQL $" + name +
+                      " holds a path value and other values; a path is applied "
+                      "only when every value it holds is a path");
+            if (aliases.size() != 1)
+              throw QueryRefusal(QueryErrorCategory::Unsupported,
+                                 "VQL $" + name + " holds " +
+                                     std::to_string(aliases.size()) +
+                                     " path values; apply one path at a time");
+            refuseHandles(stepRefusal);
+            if (!hasContext) stream = {core_.home()};
+            // The clamp, predicates and the rest are applied below, as for any
+            // step.
+            nextStream = emitApplyPath(stream, aliases.front());
+          } else {
+            // A session variable that holds an empty cell and no closure is
+            // what a lens handle looks like once the table that explained it is
+            // gone (another engine or session): say so instead of failing in
+            // the VM.
+            for (const CellRef alias : aliases)
+              if (constantCells_.contains(alias) &&
+                  core_.arena().textOf(alias).empty() &&
+                  !vm_.closureValue(alias))
+                throw QueryRefusal(
+                    QueryErrorCategory::Unsupported,
+                    "VQL lens value $" + name +
+                        " is not statically known: it is bound to an empty "
+                        "cell "
+                        "that is neither a closure nor a lens this session "
+                        "compiled (a handle from another engine or session)");
+            if (!hasContext) {
+              nextStream = aliases;
+              hasContext = true;
+              stream     = nextStream;
+              continue;
+            }
+            refuseHandles(stepRefusal);
+            nextStream = emitMap(stream, [&](const CellRef candidate) {
+              RuntimeClosureInvocation invocation{.callee =
+                                                      ValueExpr{.kind = name},
+                                                  .args     = {},
+                                                  .argNames = {}};
+              return compileClosureInvocation(
+                  invocation, candidate,
+                  zigzag::vortex::ClosureCallMode::Contextual);
+            });
           }
-          refuseHandles(stepRefusal);
-          nextStream = emitMap(stream, [&](const CellRef candidate) {
-            RuntimeClosureInvocation invocation{
-                .callee = ValueExpr{.kind = name}, .args = {}, .argNames = {}};
-            return compileClosureInvocation(
-                invocation, candidate,
-                zigzag::vortex::ClosureCallMode::Contextual);
-          });
         }
       } else {
         throw std::invalid_argument("unbound point-free functor '" +

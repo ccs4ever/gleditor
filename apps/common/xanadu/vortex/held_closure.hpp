@@ -45,6 +45,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -58,6 +59,15 @@ namespace zigzag::vortex {
 
 /// The dimension a held closure's root links on, to its epoch box.
 inline constexpr std::string_view heldClosureDimensionName = "d.vortex.held";
+
+/// The dimension a lens's get root links on, to its lens record. See
+/// lensOf().
+inline constexpr std::string_view heldLensDimensionName = "d.vortex.lens";
+
+/// ApplyLens's operand counts: the lens and the subject read through get, and
+/// the replacement as a third writes through put.
+inline constexpr std::size_t applyLensGetInputs = 2;
+inline constexpr std::size_t applyLensPutInputs = 3;
 
 /// Most nodes (cells that are not captures) one image may hold. A closure body
 /// is a few dozen cells; the bound is there so a pathological graph refuses by
@@ -130,12 +140,25 @@ struct HeldDescriptorNode {
 using HeldNode =
     std::variant<HeldDataNode, HeldOpNode, HeldFrameNode, HeldDescriptorNode>;
 
+struct HeldClosureImage;
+
+/// A lens is its get callback (the closure itself) plus a record cell the
+/// callback's root links to; the record links on to the put callback's root
+/// when there is one. The image carries both callbacks, each a closure image
+/// of its own, so a lens moves and settles through the same capture and
+/// assembly a closure does and neither settle nor reclaim knows it is there.
+struct HeldLensPart {
+  std::shared_ptr<const HeldClosureImage> put;
+};
+
 /// An owned, by-value copy of one closure value: no cell number of any arena.
 struct HeldClosureImage {
   std::vector<HeldNode> nodes;
   std::size_t descriptor{};
   /// One list of data-node indices per captured stream, in stream order.
   std::vector<std::vector<std::size_t>> captures;
+  /// Set when the closure is the get callback of a lens.
+  std::optional<HeldLensPart> lens;
 };
 
 /**
@@ -187,6 +210,23 @@ assembleClosure(VortexVM &vm, const HeldClosureImage &image,
 [[nodiscard]] std::expected<CellRef, HeldClosureRefusal>
 holdClosure(VortexVM &vm, CellRef closureValue,
             std::size_t nodeLimit = defaultHeldClosureNodeLimit);
+
+/// The two callbacks of a lens: the get closure's root (the lens itself, as a
+/// value is passed around) and the put closure's root when there is one.
+struct LensParts {
+  CellRef get{};
+  std::optional<CellRef> put;
+};
+
+/// The dimension d.vortex.lens, if any lens was ever made in this arena.
+[[nodiscard]] std::optional<DimRef> heldLensDimension(const VortexCore &core);
+
+/// What @p cell is as a lens: its callbacks when it is a get closure root that
+/// carries a lens record, nullopt for any other cell. Reads two links; callers
+/// that charge cycles charge them. Does not check the held witness (see
+/// heldClosureStaleReason, which ApplyLens asks of each root).
+[[nodiscard]] std::optional<LensParts> lensOf(const VortexCore &core,
+                                              CellRef cell);
 
 /// The dimension d.vortex.held, if any closure was ever held in this arena.
 [[nodiscard]] std::optional<DimRef>

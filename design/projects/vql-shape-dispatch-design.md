@@ -3404,3 +3404,74 @@ instead of rebuilding: it would let a number that moved behind the engine's back
 *Owed to item 3.* `ApplyLens` as an enumerator, its `opcode_table.hpp` row and VM body, with
 `mesh_lens_channel` unchanged; a lens that holds its closure calls `holdClosure` (or settle's path)
 and may rely on `heldClosureStaleReason`. Nested closures stay refused until a card needs them.
+
+### 11.14 Card V6-3, ApplyLens: lenses as run-time values (built 2026-12-03, branch `applylens`)
+
+The third and last of the three owner-approved core changes; V6 (lens closures) is complete. One
+opcode was added, `ApplyLens` (104). No `ArenaManifold` link semantics, settle or reclaim logic
+changed, route (b), shape and path export and nested closures were not touched.
+
+*The opcode row.* `opcode_table.hpp`: `APPLY_LENS`, `Family::Closure`, `in = atLeast(2)`,
+`out = exactly(1)`, not mesh-runnable (`kMeshApplyLens`), not exportable (`kExportApplyLens`), raw
+stdlib calls refused as for the other closure opcodes, no `controlTarget`. Reasons: it applies a
+held closure, so it runs where `ApplyClosure` runs and is refused wherever closure opcodes are (a
+condition, a parameter pipeline); a lens is a cell number of the session's arena, as a path or shape
+handle is, so it has no sealed or exported form (a session holding a closure already refuses
+export). `OperandCount` cannot say "two or three", so the body refuses any other count by name. No
+other table needed an edit: VQL and VPL print the mnemonic from the row, vagent has no row
+(`vagentValidates` false, as `ApplyClosure`), and `opcode_tables_agree_test` passes.
+
+*Representation, in cells.* A lens is its get callback's held closure root plus a record. The root
+links on `d.vortex.lens` (named on first use, not in `SystemDimensions`) to a record cell; the
+record links on to the put callback's root when there is one. Both roots are ordinary closures with
+their own `d.vortex.held` witness. `HeldClosureImage` gained an optional `lens` part holding the put
+callback's image, so `captureClosure` and `assembleClosure` carry the pair and settle and reclaim,
+which call those two, carry a lens with no change (`held_closure.cpp`). Refused alternative: a lens
+handle cell of its own linking both closures; settle finds results and bindings by closure root, so
+it would have needed a settle change.
+
+*Operands and semantics* (`vortex_apply_lens.cpp`). `ApplyLens lens subject -> result` reads through
+get: the subject is the callback's context and its one actual.
+`ApplyLens lens subject replacement -> result` writes through put: source and replacement are its
+two actuals, the source also its context, as the static lowering compiles it. The callback runs by
+`applyClosureValue`, the tail of `ApplyClosure` moved into one function both call, so arity, capture
+and result rules are identical. Order: witness of the lens root before any work, then the lens
+record, then for a write the put root and its witness; each refusal is a read made before the
+callback runs, so nothing is minted. Refused by name: stale root ("ApplyLens: held closure N is
+stale ..."), a cell that is not a lens, a write through a get-only lens, a wrong operand count.
+
+*Cycles.* The dispatch is one cycle as for every closure opcode, the callback's frame runs in the
+caller's VM and so is charged to the caller's budget, and each link read to find the callback
+(`lensOf`) is one `chargeCycle()`: one for a get, two for a put. Fuel ends the run by the normal
+path ("Exceeded max cycles"). Tested: ApplyLens costs the same application by `ApplyClosure` plus
+one cycle.
+
+*Compiler routing.* A lens is run-time when a callback uses a variable from outside it or the lens
+is made inside a def or closure body (`compileLensCall`, `compileRuntimeLens`): the callbacks are
+two `CreateClosure`s, the record is boxed fresh by `VqlBoxScalar` on every run and the links are
+`Link` ops. Any other lens stays static (compile-time table, unchanged). Applying: a variable known
+to be a run-time lens (made by this compile, or a session cell carrying the record) emits
+`ApplyLens` for read and write; a `%` write through any other variable (a def's parameter) also
+emits it and the opcode says whether it is a lens; a read through an unknown variable stays
+`ApplyClosure`, which is the get callback. Static and opcode paths are tested against each other
+over a corpus.
+
+*Refusals lifted.* (1) Callbacks may not capture: lifted by making the lens run-time, captured by
+value at settle. (2) A lens returned from a def, or made in a closure body: lifted. (3) A lens held
+across queries or by another engine: lifted for run-time lenses, which need no table. (4) A write
+through a lens handed to a def as a parameter: lifted.
+
+*Refusals kept, each by name.* A static lens used inside a closure ("lens value $x is not statically
+known inside a closure"); a static lens in another engine; a stream of lenses; host lens providers
+(`files`, `docs`, `lens("name")`); malformed lenses; a yield mode, direction or bare `%` on a lens
+step; a lens that is an operand or shape; a callback outside the closure syntax (a put that creates
+cells with `%`), now refused as "cannot be a closure", where the same lens stays available as a
+static one; a lens whose callback captures a closure (nested closures stay refused at hold, which
+keeps the program, as in §11.13).
+
+*Known cost.* The first run-time lens of a session names `d.vortex.lens` inside its program, which
+keeps that program, as the first view does; later lenses are held and released.
+
+*Tests.* `tests/xuzz/vql_apply_lens_test.cpp`: the table row and mesh refusal; cycles; refusals;
+held capture and assembly of a lens; static versus opcode corpus; capture; closures; parameters;
+reclaim renumbering a held lens; stale lens; kept refusals.

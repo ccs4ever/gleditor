@@ -1051,3 +1051,10 @@ capture, collection and assembly, with the witness rebuilt; a stale held closure
 `ApplyClosure`, `CheckClosureCall` and capture. Nested closures stay refused by name. No opcode, no
 link-semantics change, route (b) and export relocation untouched. Waiting on item 3 (`ApplyLens`,
 opcode 104).
+
+Card V6-3 built (2026-12-03, §11.14 of `vql-shape-dispatch-design.md`, branch `applylens`): opcode
+104 `APPLY_LENS` applies a held lens at run time; a lens is a held get closure plus a lens record
+that reaches the put closure, carried by the unchanged settle and reclaim through the held-closure
+image. A lens with captured variables, or made in a def or closure body, is now a run-time value;
+lenses the static path handled stay static. V6 (lens closures) is complete. Not built, not approved:
+route (b), export of shape or path handles, nested closures.
