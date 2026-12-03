@@ -59,7 +59,7 @@ void VQLCompiler::emitJump(const CellRef target) {
 
 void VQLCompiler::emitCallRoutine(const CellRef entry) {
   const auto call = emitOp(OpcodeKind::Call, "#VIEW_CALL");
-  emitInputConstant(call, static_cast<std::int64_t>(entry));
+  emitInput(call, entry);
 }
 
 void VQLCompiler::emitWrite(const CellRef slot, const CellValue &value) {

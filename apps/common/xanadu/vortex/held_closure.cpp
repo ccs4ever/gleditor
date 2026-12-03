@@ -232,9 +232,16 @@ private:
 
   [[nodiscard]] Role operandRole(const OpcodeKind kind, const std::size_t at,
                                  const CellRef operand) const {
-    if ((kind == OpcodeKind::BranchFalseCell && at == 1) ||
-        (kind == OpcodeKind::ScopedChoice && at == 0))
+    if (const auto target = controlTargetOf(kind);
+        target && target->operand == at) {
+      // A number written at run time would be copied as data and keep naming
+      // an instruction of the source.
+      if (!vm_.getOpcodeKind(operand))
+        refuse(std::format("{} operand cell {} is a computed control target, "
+                           "not an instruction cell",
+                           opcodeInfo(kind).identifier, operand));
       return Role::Op;
+    }
     if ((kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ReturnFrame ||
          kind == OpcodeKind::PushGuard) &&
         at == 0)

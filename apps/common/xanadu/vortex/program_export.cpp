@@ -123,6 +123,22 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     throw std::runtime_error(
         "export of a live activation frame requires persisted runtime state");
 
+  // A plain choice point (an alternative, a mark and a path) lives in the VM's
+  // own stack, not in a cell, so an export would drop it without a word.
+  if (!vm.choiceStack().empty())
+    throw std::runtime_error(
+        "export of a live choice point requires persisted runtime state");
+
+  // A return frame is an ordinary Int64 cell on the cursor's d.stack, naming
+  // the instruction Return resumes at by number. Written as data it would name
+  // another cell once loaded, so a program that stopped inside a Call is
+  // refused until return frames are references too.
+  for (const auto &cell : arena.cells())
+    if (arena.linked(cell.birthOp, core.dims().stack, DimVector::POS))
+      throw std::runtime_error("export of a live return frame (cell " +
+                               std::to_string(cell.birthOp) +
+                               ") requires persisted runtime state");
+
   const auto originalEntry =
       arena.linked(core.home(), core.dims().spin, DimVector::POS);
   const auto bindings    = vm.snapshotBindings(originalEntry);
@@ -139,7 +155,6 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
                           [](const auto &choice) { return choice.scoped; }))
     throw std::runtime_error(
         "export of a live scoped choice requires persisted runtime state");
-
   // Validate before appending operations. A dimension operand is a reference
   // encoded as a scalar, whereas ordinary integer payloads must stay integers.
   std::map<CellRef, DimRef> dimensionOperands;
@@ -179,22 +194,24 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
       instructions.push_back(condition);
     for (const auto condition : core.postconditionsOf(opcode))
       instructions.push_back(condition);
-    if (*kind == OpcodeKind::ScopedChoice) {
+    // A control target is an opcode cell in the operand wing, so the wing
+    // relocation below rewrites it and the walk only has to follow it. A
+    // target written at run time is a number, which nothing says is a
+    // reference, so it is refused rather than guessed at.
+    if (const auto target = controlTargetOf(*kind)) {
       const auto inputs = core.inputsOf(opcode);
-      if (inputs.size() != 1 || !core.outputsOf(opcode).empty() ||
-          !vm.getOpcodeKind(inputs.front()))
-        throw std::runtime_error("invalid scoped choice graph target");
-      instructions.push_back(inputs.front());
+      const auto &row   = opcodeInfo(*kind);
+      if (!acceptsOperands(*kind, inputs.size(), core.outputsOf(opcode).size()))
+        throw std::runtime_error("invalid " + std::string{row.identifier} +
+                                 " operand layout");
+      if (!vm.getOpcodeKind(inputs[target->operand]))
+        throw std::runtime_error(
+            "cannot export " + std::string{row.identifier} +
+            ": its control target is a computed value, not an opcode cell");
+      instructions.push_back(inputs[target->operand]);
     }
-    if (*kind == OpcodeKind::BranchFalseCell) {
-      const auto inputs = core.inputsOf(opcode);
-      if (inputs.size() != 2 || !vm.getOpcodeKind(inputs[1]))
-        throw std::runtime_error("invalid cell branch graph target");
-      instructions.push_back(inputs[1]);
-    }
-    // The table's exportRefusal rows: numeric control targets (a Jump's
-    // operand is an op index that export cannot relocate) and the run-time
-    // handle opcodes whose handle is a cell number of this arena.
+    // The table's exportRefusal rows: the run-time handle opcodes whose handle
+    // is a cell number of this arena.
     if (const auto &refusal = opcodeInfo(*kind).exportRefusal)
       throw std::runtime_error(std::string{*refusal});
     for (const auto side : {DimVector::POS, DimVector::NEG}) {

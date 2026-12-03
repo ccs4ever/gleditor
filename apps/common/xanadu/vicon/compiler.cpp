@@ -168,12 +168,10 @@ CellRef Compiler::mintScalar(std::int64_t v) {
   return core_.arena().makeScalarCell(v);
 }
 
-/// Jump/Branch/Choice targets travel as a scalar cell's *value* — the VM
-/// renders the operand and takes the integer as the op to run (the opref
-/// idiom std:goal uses everywhere).
-CellRef Compiler::opref(CellRef target) {
-  return core_.arena().makeScalarCell(static_cast<std::int64_t>(target));
-}
+/// A static Jump/Branch/Choice target is the opcode cell itself, so export
+/// relocates it with the graph. The procedure-entry and return indirections
+/// below stay numbers: they are patched or written at run time.
+CellRef Compiler::opref(CellRef target) { return target; }
 
 void Compiler::spin(CellRef from, CellRef to) {
   zigzag::expectWritten(

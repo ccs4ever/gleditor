@@ -239,12 +239,13 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
     if (instruction.next && !instructions.contains(*instruction.next))
       throw std::runtime_error(
           "Vortex artifact successor is not an instruction");
-    std::optional<std::size_t> target;
-    if (instruction.opcode == OpcodeKind::Jump ||
-        instruction.opcode == OpcodeKind::Call ||
-        instruction.opcode == OpcodeKind::Choice)
-      target = 0;
-    if (instruction.opcode == OpcodeKind::Branch) target = 1;
+    // The table says which operand is the control target; the artifact names
+    // it as an artifact-local reference, which hydration turns into the
+    // instruction cell itself.
+    const auto controlTarget = controlTargetOf(instruction.opcode);
+    const std::optional<std::size_t> target =
+        controlTarget ? std::optional<std::size_t>{controlTarget->operand}
+                      : std::nullopt;
     if (target) {
       if (instruction.inputs.size() <= *target)
         throw std::runtime_error(
@@ -653,12 +654,21 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
     expectWritten(arena.link(std::get<0>(key), std::get<1>(key),
                              std::get<2>(key), target));
   for (const auto &instruction : program.instructions) {
-    const auto op = cells[instruction.cell];
-    for (auto input : instruction.inputs) {
+    const auto op            = cells[instruction.cell];
+    const auto controlTarget = controlTargetOf(instruction.opcode);
+    for (std::size_t at = 0; at < instruction.inputs.size(); ++at) {
+      const auto input = instruction.inputs[at];
       const auto slot =
           ArenaManifold::refOf(static_cast<std::uint32_t>(arena.cellCount()));
-      context.core.bindInput(op, cells[input]);
-      references.emplace_back(slot, cells[input]);
+      // A control target is the instruction cell, not the reference cell that
+      // names it, so the VM finds the opcode where the wing points.
+      const auto *named =
+          controlTarget && controlTarget->operand == at
+              ? std::get_if<VortexReference>(&program.cells[input].value)
+              : nullptr;
+      const auto operand = named ? cells[named->cell] : cells[input];
+      context.core.bindInput(op, operand);
+      references.emplace_back(slot, operand);
     }
     for (auto output : instruction.outputs) {
       const auto slot =

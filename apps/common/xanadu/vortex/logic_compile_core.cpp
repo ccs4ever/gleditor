@@ -165,16 +165,6 @@ std::vector<CellRef> &labelBook() {
   return ctx.core.arena();
 }
 
-[[nodiscard]] std::int64_t asOpId(CellRef op) {
-  return static_cast<std::int64_t>(op);
-}
-
-// A static cell carrying @p op as an Int64: how Choice, Jump and Branch name
-// their target (the VM reads the value, not the cell).
-[[nodiscard]] CellRef opIdCell(CompileContext &ctx, CellRef op) {
-  return arenaOf(ctx).makeScalarCell(asOpId(op));
-}
-
 void attach(CompileContext &ctx, Chain &chain, CellRef op) {
   if (!chain.head) chain.head = op;
   if (chain.tail) {
@@ -235,7 +225,7 @@ void settleLabels(const CompileContext &ctx, const std::size_t bookMark,
 }
 
 CellRef emitJumpToOp(CompileContext &ctx, Chain &chain, CellRef op) {
-  const std::array<CellRef, 1> inputs{opIdCell(ctx, op)};
+  const std::array<CellRef, 1> inputs{op};
   return appendOp(ctx, chain, OpcodeKind::Jump, inputs);
 }
 
@@ -575,7 +565,7 @@ void placeLabel(CompileContext &ctx, Chain &chain, Label label) {
 
 CellRef emitChoice(CompileContext &ctx, Chain &chain, Label target) {
   markTargeted(ctx, target);
-  const std::array<CellRef, 1> inputs{opIdCell(ctx, target.op)};
+  const std::array<CellRef, 1> inputs{target.op};
   return appendOp(ctx, chain, OpcodeKind::Choice, inputs);
 }
 
@@ -587,7 +577,7 @@ CellRef emitJump(CompileContext &ctx, Chain &chain, Label target) {
 CellRef emitBranchIf(CompileContext &ctx, Chain &chain, CellRef condition,
                      Label target) {
   markTargeted(ctx, target);
-  const std::array<CellRef, 2> inputs{condition, opIdCell(ctx, target.op)};
+  const std::array<CellRef, 2> inputs{condition, target.op};
   return appendOp(ctx, chain, OpcodeKind::Branch, inputs);
 }
 
