@@ -44,8 +44,7 @@ TEST(VortexResumeStateTest,
   const auto resumeAdd   = h.vm.mintOpcode(OpcodeKind::Add);
   const auto halt        = h.vm.mintOpcode(OpcodeKind::Halt);
   linkSequence(h, {init, choice, set, ordinaryAdd, fail, resumeAdd, halt});
-  h.core.bindInput(
-      choice, h.arena.makeScalarCell(static_cast<std::int64_t>(resumeAdd)));
+  h.core.bindInput(choice, resumeAdd);
   h.core.bindInput(init, initial);
   h.core.bindOutput(init, token);
   h.core.bindInput(set, token);
@@ -98,8 +97,7 @@ TEST(VortexResumeStateTest, ReinitializationRestoresTheOlderTokenOnBacktrack) {
   const auto halt      = h.vm.mintOpcode(OpcodeKind::Halt);
   linkSequence(h, {outerInit, choice, outerSet, innerInit, readInner, innerSet,
                    fail, readOuter, halt});
-  h.core.bindInput(
-      choice, h.arena.makeScalarCell(static_cast<std::int64_t>(readOuter)));
+  h.core.bindInput(choice, readOuter);
   h.core.bindInput(outerInit, outerInitial);
   h.core.bindOutput(outerInit, token);
   h.core.bindInput(outerSet, token);

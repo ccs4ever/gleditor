@@ -3215,6 +3215,13 @@ well as export's two special cases (`BranchFalseCell`, `ScopedChoice`), the VM's
 its two lists of control-transferring kinds (`controlTargetOf`, `transferTargetOperand`). The four
 `exportRefusal` rows for Jump, Branch, Call and Choice are gone; the A-class rows keep theirs.
 
+*Addendum, 2026-12-03, branch `jumpind`: `viaReference` and `JumpIndirect`.* `ControlTarget` gained
+`viaReference`: the operand is a reference cell (an `OpHandle`) naming the instruction, read at run
+time, not the instruction itself. One row uses it, `JumpIndirect` (`JUMP_INDIRECT`, 104), so the
+VM's Int64 control-target reader is deleted and computed targets (`std:goal` continuations) are
+references that export and held-closure capture relocate. The consumers that need an opcode cell
+skip a `viaReference` row. See section 12 of `vortex-export-relocation.md`.
+
 ### 11.12 Card V6-1, held closures: descriptor assembly outside the program area (built 2026-12-03, branch `v6desc`)
 
 V6 is lens closures; its blocker is lifetime (§4.3 item 6, §8.3). A closure's descriptor, frame,

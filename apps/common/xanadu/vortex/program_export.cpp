@@ -129,10 +129,11 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     throw std::runtime_error(
         "export of a live choice point requires persisted runtime state");
 
-  // A return frame is an ordinary Int64 cell on the cursor's d.stack, naming
-  // the instruction Return resumes at by number. Written as data it would name
-  // another cell once loaded, so a program that stopped inside a Call is
-  // refused until return frames are references too.
+  // A return frame is a reference cell (an OpHandle) on the cursor's d.stack,
+  // naming the instruction Return resumes at. It could be relocated like a
+  // JumpIndirect's, but a live frame also needs the cursor's stack and program
+  // counter to resume, which this export does not claim to restore, so a
+  // program that stopped inside a Call is refused.
   for (const auto &cell : arena.cells())
     if (arena.linked(cell.birthOp, core.dims().stack, DimVector::POS))
       throw std::runtime_error("export of a live return frame (cell " +
@@ -159,6 +160,10 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   // encoded as a scalar, whereas ordinary integer payloads must stay integers.
   std::map<CellRef, DimRef> dimensionOperands;
   std::map<CellRef, CellRef> referenceOperands;
+  // Reference cells (OpHandle) a JumpIndirect reads, each with the instruction
+  // it names: the only handle values an export carries, relocated by what they
+  // name.
+  std::map<CellRef, CellRef> referenceHolders;
   std::vector<CellRef> instructions(opcodes.begin(), opcodes.end());
   // A held closure is session-owned cells that a program does not name and an
   // import would not rebuild: its body and captures are copies this arena made
@@ -196,19 +201,36 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
       instructions.push_back(condition);
     // A control target is an opcode cell in the operand wing, so the wing
     // relocation below rewrites it and the walk only has to follow it. A
-    // target written at run time is a number, which nothing says is a
-    // reference, so it is refused rather than guessed at.
+    // JumpIndirect's operand is a reference cell instead: the walk follows
+    // the instruction it names and records the cell, whose reference is
+    // rewritten with the rest. Anything that is neither is a number, which
+    // nothing says is a reference, so it is refused rather than guessed at.
     if (const auto target = controlTargetOf(*kind)) {
       const auto inputs = core.inputsOf(opcode);
       const auto &row   = opcodeInfo(*kind);
       if (!acceptsOperands(*kind, inputs.size(), core.outputsOf(opcode).size()))
         throw std::runtime_error("invalid " + std::string{row.identifier} +
                                  " operand layout");
-      if (!vm.getOpcodeKind(inputs[target->operand]))
-        throw std::runtime_error(
-            "cannot export " + std::string{row.identifier} +
-            ": its control target is a computed value, not an opcode cell");
-      instructions.push_back(inputs[target->operand]);
+      const CellRef operand = inputs[target->operand];
+      if (target->viaReference) {
+        const auto named = arena.handleTarget(operand);
+        if (!named)
+          throw std::runtime_error("cannot export " +
+                                   std::string{row.identifier} +
+                                   ": its operand is not a reference cell");
+        if (!vm.getOpcodeKind(*named))
+          throw std::runtime_error(
+              "cannot export " + std::string{row.identifier} +
+              ": its reference names a cell that is not an instruction");
+        referenceHolders.emplace(operand, *named);
+        instructions.push_back(*named);
+      } else {
+        if (!vm.getOpcodeKind(operand))
+          throw std::runtime_error(
+              "cannot export " + std::string{row.identifier} +
+              ": its control target is a computed value, not an opcode cell");
+        instructions.push_back(operand);
+      }
     }
     // The table's exportRefusal rows: the run-time handle opcodes whose handle
     // is a cell number of this arena.
@@ -323,6 +345,11 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     case xanadu::ValueKind::Int64:
     case xanadu::ValueKind::Timestamp:
       break;
+    case xanadu::ValueKind::OpHandle:
+      if (referenceHolders.contains(cell.birthOp)) break;
+      throw std::runtime_error(
+          "export of a handle value that no JumpIndirect reads requires "
+          "relocation");
     default:
       throw std::runtime_error("export of handle values requires relocation");
     }
@@ -432,9 +459,15 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   for (const auto &slot : arena.cells()) {
     const auto source  = slot.birthOp;
     const auto content = store.userPermascroll().append(arena.textOf(source));
-    version            = store.setValue(version, cells.at(source), content,
-                                        static_cast<xanadu::ValueKind>(slot.valueKind),
-                                        slot.valueBits);
+    const auto holder  = referenceHolders.find(source);
+    // A reference cell's bits name an arena cell; the persisted one names its
+    // birth, so it is the mapped cell that is written.
+    const auto bits = holder != referenceHolders.end()
+                          ? static_cast<std::uint64_t>(cells.at(holder->second))
+                          : slot.valueBits;
+    version =
+        store.setValue(version, cells.at(source), content,
+                       static_cast<xanadu::ValueKind>(slot.valueKind), bits);
   }
   // Parameter wings and cursor PCs use explicit reference slots. Relocate
   // them only after every target has a persistent birth, including cycles.

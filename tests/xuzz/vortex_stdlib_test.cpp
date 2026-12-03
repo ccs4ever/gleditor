@@ -82,9 +82,9 @@ TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
     }
     const CellRef output  = h.arena.makeCell();
     const CellRef produce = h.vm.mintOpcode(kind, "#TEST_PRODUCE");
-    const CellRef suspend = h.vm.mintOpcode(OpcodeKind::Jump, "#TEST_SUSPEND");
-    const CellRef target  = h.arena.makeScalarCell(
-        static_cast<std::int64_t>(h.stdlib.goalHaltOp()));
+    const CellRef suspend =
+        h.vm.mintOpcode(OpcodeKind::JumpIndirect, "#TEST_SUSPEND");
+    const CellRef target = h.core.makeReference(h.stdlib.goalHaltOp()).value();
     for (const auto input : inputs) h.core.bindInput(produce, input);
     h.core.bindOutput(produce, output);
     h.core.bindInput(suspend, target);
@@ -114,15 +114,14 @@ TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
 
 TEST(VortexStdLibTest, GoalHelpersReleasePrivateResumeStateOnClose) {
   TestHarness h;
-  const auto one   = h.arena.makeScalarCell(std::int64_t{1});
-  const auto zero  = h.arena.makeScalarCell(std::int64_t{0});
-  const auto token = h.arena.makeCell();
-  const auto out   = h.arena.makeCell();
-  const auto init  = h.vm.mintOpcode(OpcodeKind::ResumeInit);
-  const auto read  = h.vm.mintOpcode(OpcodeKind::Add);
-  const auto jump  = h.vm.mintOpcode(OpcodeKind::Jump);
-  const auto target =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(h.stdlib.goalHaltOp()));
+  const auto one    = h.arena.makeScalarCell(std::int64_t{1});
+  const auto zero   = h.arena.makeScalarCell(std::int64_t{0});
+  const auto token  = h.arena.makeCell();
+  const auto out    = h.arena.makeCell();
+  const auto init   = h.vm.mintOpcode(OpcodeKind::ResumeInit);
+  const auto read   = h.vm.mintOpcode(OpcodeKind::Add);
+  const auto jump   = h.vm.mintOpcode(OpcodeKind::JumpIndirect);
+  const auto target = h.core.makeReference(h.stdlib.goalHaltOp()).value();
   ASSERT_TRUE(
       h.arena.link(init, h.core.dims().spin, zigzag::DimVector::POS, read));
   ASSERT_TRUE(

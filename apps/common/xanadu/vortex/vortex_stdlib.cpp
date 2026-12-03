@@ -1794,7 +1794,8 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
   };
   // A static Jump/Branch/Choice target is the opcode cell itself, so export
   // relocates it with the rest of the graph. Only the `cont` operands below
-  // are numbers: a caller writes its continuation into one at run time.
+  // are written at run time, so each is a reference cell that a JumpIndirect
+  // reads: a caller points it at its own continuation with setReference.
   const auto opref = [](const CellRef target) { return target; };
   const auto spin  = [this](const CellRef a, const CellRef b) {
     zigzag::expectWritten(
@@ -1802,10 +1803,10 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
   };
   const auto operand = [this] { return core_.arena().makeCell(); };
   // A `cont` operand prefilled with the module's shared halt op keeps every
-  // graph self-contained: produce suspends on it until a caller overwrites
-  // the operand with its own continuation's ref.
+  // graph self-contained: produce suspends on it until a caller points the
+  // reference at its own continuation.
   const auto contCell = [this] {
-    return core_.arena().makeScalarCell(static_cast<std::int64_t>(goalHalt_));
+    return core_.makeReference(goalHalt_).value();
   };
 
   const CellRef zero   = lit(0);
@@ -1826,11 +1827,11 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     CellRef t   = operand(); // exhausted flag
     CellRef ok  = operand(); // in-range flag
 
-    CellRef entry   = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_TO");
-    CellRef init    = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_TO_INIT");
-    CellRef prod    = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_TO_PRODUCE");
-    CellRef susp    = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_TO_SUSPEND");
-    CellRef next    = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_TO_STEP");
+    CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_TO");
+    CellRef init  = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_TO_INIT");
+    CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_TO_PRODUCE");
+    CellRef susp = vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_TO_SUSPEND");
+    CellRef next = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_TO_STEP");
     CellRef dirTest = vm_.mintOpcode(OpcodeKind::Gte, "#GOAL_TO_DIR");
     CellRef dirBr   = vm_.mintOpcode(OpcodeKind::Branch, "#GOAL_TO_DIRBR");
     CellRef negTest = vm_.mintOpcode(OpcodeKind::Lt, "#GOAL_TO_NEG");
@@ -1841,7 +1842,8 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     CellRef fail    = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_TO_FAIL");
     CellRef again   = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_TO_RECHOICE");
     CellRef prod2   = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_TO_PRODUCE2");
-    CellRef susp2   = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_TO_SUSPEND2");
+    CellRef susp2 =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_TO_SUSPEND2");
 
     spin(entry, init);
     spin(init, prod);
@@ -1921,11 +1923,13 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_FROM");
     CellRef init  = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_FROM_INIT");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_FROM_PRODUCE");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_FROM_SUSPEND");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_FROM_SUSPEND");
     CellRef next  = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_FROM_STEP");
     CellRef again = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_FROM_RECHOICE");
     CellRef prod2 = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_FROM_PRODUCE2");
-    CellRef susp2 = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_FROM_SUSPEND2");
+    CellRef susp2 =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_FROM_SUSPEND2");
 
     spin(entry, init);
     spin(init, prod);
@@ -1970,10 +1974,12 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_REPEAT");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_REPEAT_PRODUCE");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_REPEAT_SUSPEND");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_REPEAT_SUSPEND");
     CellRef again = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_REPEAT_RECHOICE");
     CellRef prod2 = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_REPEAT_PRODUCE2");
-    CellRef susp2 = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_REPEAT_SUSPEND2");
+    CellRef susp2 =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_REPEAT_SUSPEND2");
 
     spin(entry, prod);
     spin(prod, susp);
@@ -2009,8 +2015,9 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_WRITE");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_WRITE_PRODUCE");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_WRITE_SUSPEND");
-    CellRef dead  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_WRITE_DEAD");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_WRITE_SUSPEND");
+    CellRef dead = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_WRITE_DEAD");
 
     spin(entry, prod);
     spin(prod, susp);
@@ -2043,16 +2050,18 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_WRITESEQ");
     CellRef init  = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_WRITESEQ_INIT");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_WRITESEQ_PRODUCE");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_WRITESEQ_SUSPEND");
-    CellRef next  = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_WRITESEQ_STEP");
-    CellRef test  = vm_.mintOpcode(OpcodeKind::Lte, "#GOAL_WRITESEQ_TEST");
-    CellRef br    = vm_.mintOpcode(OpcodeKind::Branch, "#GOAL_WRITESEQ_BR");
-    CellRef fail  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_WRITESEQ_FAIL");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_WRITESEQ_SUSPEND");
+    CellRef next = vm_.mintOpcode(OpcodeKind::Add, "#GOAL_WRITESEQ_STEP");
+    CellRef test = vm_.mintOpcode(OpcodeKind::Lte, "#GOAL_WRITESEQ_TEST");
+    CellRef br   = vm_.mintOpcode(OpcodeKind::Branch, "#GOAL_WRITESEQ_BR");
+    CellRef fail = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_WRITESEQ_FAIL");
     CellRef again =
         vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_WRITESEQ_RECHOICE");
     CellRef prod2 =
         vm_.mintOpcode(OpcodeKind::Value, "#GOAL_WRITESEQ_PRODUCE2");
-    CellRef susp2 = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_WRITESEQ_SUSPEND2");
+    CellRef susp2 =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_WRITESEQ_SUSPEND2");
 
     spin(entry, init);
     spin(init, prod);
@@ -2132,9 +2141,10 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     CellRef delivJ  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_LIMIT_DELIVJ");
     CellRef setKill = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_LIMIT_KILLSET");
     CellRef deliv   = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_LIMIT_DELIVER");
-    CellRef susp    = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_LIMIT_SUSPEND");
-    CellRef killOp  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_LIMIT_KILL");
-    CellRef exit    = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_LIMIT_EXIT");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_LIMIT_SUSPEND");
+    CellRef killOp = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_LIMIT_KILL");
+    CellRef exit   = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_LIMIT_EXIT");
 
     spin(entry, preTest);
     spin(preTest, preBr);
@@ -2219,8 +2229,9 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     CellRef test  = vm_.mintOpcode(OpcodeKind::Branch, "#GOAL_CMP_TEST");
     CellRef fail  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_CMP_FAIL");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_CMP_PRODUCE");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_CMP_SUSPEND");
-    CellRef dead  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_CMP_DEAD");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_CMP_SUSPEND");
+    CellRef dead = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_CMP_DEAD");
     core_.bindInput(entry, opref(dead));
 
     // One Eq/Branch pair per selector; a non-match falls through to the next
@@ -2316,7 +2327,8 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_SUCCEED");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_SUCCEED_PROD");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_SUCCEED_SUSP");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_SUCCEED_SUSP");
     CellRef dead  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_SUCCEED_DEAD");
     CellRef nullV = core_.arena().makeCell("");
 
@@ -2409,8 +2421,9 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_SUBJECT");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_SUBJECT_PROD");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_SUBJECT_SUSP");
-    CellRef dead  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_SUBJECT_DEAD");
+    CellRef susp =
+        vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_SUBJECT_SUSP");
+    CellRef dead = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_SUBJECT_DEAD");
 
     spin(entry, prod);
     spin(prod, susp);
@@ -2436,7 +2449,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     CellRef entry = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_POS");
     CellRef prod  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_POS_PROD");
-    CellRef susp  = vm_.mintOpcode(OpcodeKind::Jump, "#GOAL_POS_SUSP");
+    CellRef susp  = vm_.mintOpcode(OpcodeKind::JumpIndirect, "#GOAL_POS_SUSP");
     CellRef dead  = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_POS_DEAD");
 
     spin(entry, prod);

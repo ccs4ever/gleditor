@@ -341,8 +341,8 @@ home, and not part of the control-flow approval.
 The owner accepted option B, "the xanadulogical way". It is built as follows. Paths are under
 `apps/common/xanadu/vortex/` unless they say otherwise.
 
-- **The operand.** The target operand of Jump, Branch, Call and Choice is bound to the target
-  opcode cell itself (`core.bindInput(op, target)`), so the operand wing slot is the reference that
+- **The operand.** The target operand of Jump, Branch, Call and Choice is bound to the target opcode
+  cell itself (`core.bindInput(op, target)`), so the operand wing slot is the reference that
   `program_export.cpp` already relocates for BranchFalseCell. The VM reads it through
   `controlTargetCell` and `directControlTarget` (`vortex_vm.cpp`).
 - **One table field.** `OpcodeInfo::controlTarget` (`opcode_table.hpp`, §11.11 of the shape-dispatch
@@ -358,21 +358,68 @@ The owner accepted option B, "the xanadulogical way". It is built as follows. Pa
 - **Format.** `opsSegmentFormatVersion` 2 to 3 (`segmented_ops_spool.hpp`). The node layout did not
   change, but a version 2 segment holds control operands that mean something else. It is refused by
   name (`OpsSegmentUnreadable`, both versions in the text). Every fixture was regenerated.
-- **Silent gaps: refuse, not relocate.** Export refuses, before writing anything, a live
-  `d.stack` return frame and a live plain choice point. That is the smaller honest step: a return
-  frame could be made a reference, but the choice stack lives in C++ and cannot become cells
-  without a larger design, and one half done would leave the other half silent.
-- **Runtime-computed targets remain, and export refuses them.** A target that is not an opcode cell
-  is still read as an Int64, because std:goal generators take their continuation in a `cont`
-  operand a caller writes at run time, and vicon's procedure entry and return indirections are
-  patched or written the same way. Replacing those needs an indirect jump, which would be a new
-  opcode and needs approval. Export refuses such a target by name ("its control target is a
-  computed value, not an opcode cell"), and so does held-closure capture.
+- **Silent gaps: refuse, not relocate.** Export refuses, before writing anything, a live `d.stack`
+  return frame and a live plain choice point. That is the smaller honest step: a return frame could
+  be made a reference, but the choice stack lives in C++ and cannot become cells without a larger
+  design, and one half done would leave the other half silent.
+- **Runtime-computed targets remain, and export refuses them (superseded by section 12).** A target
+  that is not an opcode cell is still read as an Int64, because std:goal generators take their
+  continuation in a `cont` operand a caller writes at run time, and vicon's procedure entry and
+  return indirections are patched or written the same way. Replacing those needs an indirect jump,
+  which would be a new opcode and needs approval. Export refuses such a target by name ("its control
+  target is a computed value, not an opcode cell"), and so does held-closure capture.
 - **Mesh.** The artifact wire form is unchanged: the target is a `VortexReference` to an
   instruction. Hydration binds the instruction cell itself. The seal now reads the table, so
   BranchFalseCell, which had no check, is held to the same rule.
-- **Refused and untouched.** The A-class rows (ApplyPath, ShapeHolds, ShapeProject, ApplyShape)
-  keep their export refusals and await the owner's review after V6. Route (b) is not touched.
+- **Refused and untouched.** The A-class rows (ApplyPath, ShapeHolds, ShapeProject, ApplyShape) keep
+  their export refusals and await the owner's review after V6. Route (b) is not touched.
 - **Held closures.** Capture treats a control target as an instruction to copy and relocate, tested
   by capturing a closure whose entry is a Jump, releasing the source program and running the copy.
   The refusal for Jump is lifted accordingly; computed targets still refuse.
+
+## 12. Built: the indirect jump (2026-12-03, branch `jumpind`)
+
+The owner approved one new opcode for computed control targets, with the target held as a reference
+and never an integer. Paths are under `apps/common/xanadu/vortex/` unless they say otherwise.
+
+- **The opcode.** `JumpIndirect`, `JUMP_INDIRECT`, the next append-only number (104 when built; one
+  enumerator in `opcode_kind.hpp`, one row in `opcode_table.hpp`, no other table edited). One input,
+  no outputs, `Family::Plain`, not impure. The name is the enumerator in snake case, as the table's
+  naming test requires, and says what differs from `Jump`: the operand is read through a reference.
+  Not mesh-runnable (the row's `meshRefusal` says a reference cell is a cell of the evaluating arena
+  and has no sealed form); no `exportRefusal`, because export relocates it.
+- **How the table describes it.** `ControlTarget` gained `viaReference`. The row is
+  `{operand 0, transfers, viaReference}`: the operand is the holder, not the instruction. Consumers
+  that want an operand that is an opcode cell (mesh seal, VPL's unplaced-label check, vagent's
+  `validate`) skip it; export and held-closure capture handle it.
+- **The reference.** A reference cell is an `OpHandle`-kind arena cell, the arena's own typed
+  reference (`ArenaManifold::handleTarget`), which reads as no Int64 and which promotion already
+  relocates. `VortexCore::makeReference`, `setReference` and `referenceTarget` are the whole API.
+  Refused alternative: an Int64 relocated "because it names a cell", which export rejects in section
+  9; and a link per holder, which fan-in breaks (section 5.3), since seventeen holders name one
+  halt.
+- **VM semantics.** `JumpIndirect` sets the cursor to the instruction its holder names. A holder
+  that names no cell, or a cell that is no instruction, fails the step by name. `controlTargetCell`
+  is the one reader and takes no values: the Int64 fallback is deleted, and so is the Int64 branch
+  of Choice and `directControlTarget`. Jump, Branch, Call and Choice given a number fail by name.
+- **Return frames became references.** Call (and RunCall) push a reference cell naming the successor
+  instruction, and Return reads it, so no control transfer reads an integer. Export still refuses a
+  live `d.stack` frame, by name: the frame could now be relocated like any holder, but a live frame
+  also needs the cursor's stack and counter restored, which is not claimed here.
+- **Converted sites.** `vortex_stdlib.cpp`: the fourteen `std:goal` produce Jumps whose operand is a
+  `cont` cell are `JumpIndirect`, and `contCell` is a reference to `goalHalt_`; a caller points it
+  with `setReference`. vicon (`vicon/compiler.cpp`): entry and return are `Call` and `Return`; the
+  call site's successor is its produce continuation, an entry `Nop` per procedure is linked to the
+  body once it exists, and `__vicon_ret`, `Resolve` and the patched indirection cell are gone. VPL,
+  VQL, the logic compiler and VAgent's static sites were already direct (section 11).
+- **Not converted.** VAgent's `RunCall` and `RunResume` read their fail target, and `RunCall` its
+  head box, as Int64 operands. They are not control-target rows; converting them needs a table
+  description of those operands and is for the owner.
+- **Export.** The walk follows the instruction a holder names, and export writes the holder with its
+  bits mapped to the persisted birth. Kept refusals, each by name: a `JumpIndirect` whose operand is
+  not a reference cell; a reference naming a cell that is no instruction; any other handle value; a
+  live return frame; a live choice point (section 11).
+- **Held closures.** Capture copies a holder by what it names (`HeldDataNode::names`), so the copy
+  jumps inside the copy; a holder naming no instruction refuses.
+- **Format.** No on-disk shape changed: a reference cell is an ordinary `SetValue` with an existing
+  kind, and the sample stores hold no exported indirect jump. `opsSegmentFormatVersion` stays 3.

@@ -231,9 +231,7 @@ TEST(VortexLogicTest, ChoiceAndFailBacktracking) {
   EXPECT_TRUE(h.core.arena().link(opAlt, h.core.dims().spin, false, opHalt));
 
   // Bind inputs
-  CellRef altTarget =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(opAlt));
-  h.core.bindInput(opChoice, altTarget);
+    h.core.bindInput(opChoice, opAlt);
 
   CellRef valFirst = h.core.arena().makeCell("first");
   h.core.bindInput(opUnify1, x);
@@ -394,9 +392,7 @@ TEST(VortexLogicTest, RecordedBarrierCutsStatementChoicesButKeepsTheCaller) {
   ASSERT_TRUE(h.core.arena().link(depth, h.core.dims().spin, false, choose));
   ASSERT_TRUE(h.core.arena().link(choose, h.core.dims().spin, false, cut));
   const auto alternative = h.vm.mintOpcode(OpcodeKind::Nop);
-  const auto altTarget =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(alternative));
-  h.core.bindInput(choose, altTarget);
+    h.core.bindInput(choose, alternative);
   const auto cursor = h.vm.spawnCursor(depth);
 
   h.vm.pushChoicePoint(cursor, alternative);
@@ -875,12 +871,8 @@ TEST(VortexLogicTest, OracleTrackingContinuesAfterItsDirectedPrefixIsConsumed) {
   const auto first       = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto second      = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto alternative = h.vm.mintOpcode(OpcodeKind::Halt);
-  const auto firstTarget =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(alternative));
-  const auto secondTarget =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(alternative));
-  h.core.bindInput(first, firstTarget);
-  h.core.bindInput(second, secondTarget);
+      h.core.bindInput(first, alternative);
+  h.core.bindInput(second, alternative);
   ASSERT_TRUE(h.arena.link(first, h.core.dims().spin, false, second));
   const auto cursor = h.vm.spawnCursor(first);
   const std::vector<std::uint16_t> oracle{0};
@@ -904,9 +896,7 @@ TEST(VortexLogicTest, OracleAlternativeJumpsWithoutMintingAChoicePoint) {
   LogicHarness h;
   const auto choice      = h.vm.mintOpcode(OpcodeKind::Choice);
   const auto alternative = h.vm.mintOpcode(OpcodeKind::Halt);
-  const auto target =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(alternative));
-  h.core.bindInput(choice, target);
+    h.core.bindInput(choice, alternative);
   const auto cursor = h.vm.spawnCursor(choice);
   const std::vector<std::uint16_t> oracle{1};
   h.vm.setOraclePath(oracle);

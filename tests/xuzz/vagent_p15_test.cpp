@@ -250,7 +250,7 @@ TEST(VagentP15Test, CallFrameWritesStayExempt) {
   // the frame-cell carve-out.
   const CellRef halt = h.vm.mintOpcode(OpcodeKind::Halt);
   const CellRef call = h.vm.mintOpcode(OpcodeKind::Call);
-  h.core.bindInput(call, h.scalar(static_cast<std::int64_t>(halt)));
+  h.core.bindInput(call, halt);
   const auto result = h.run(call);
   EXPECT_TRUE(result.success) << result.errorMessage;
 }

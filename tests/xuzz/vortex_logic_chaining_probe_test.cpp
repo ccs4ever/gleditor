@@ -313,8 +313,7 @@ TEST(VortexLogicChainingProbe, MakeVarUnderChoiceIsUndoneByFail) {
   Probe p;
   const auto choice = p.vm.mintOpcode(OpcodeKind::Choice);
   const auto alt    = p.vm.mintOpcode(OpcodeKind::Halt);
-  p.core.bindInput(choice,
-                   p.arena.makeScalarCell(static_cast<std::int64_t>(alt)));
+  p.core.bindInput(choice, alt);
   const auto var = p.slot("var slot");
   p.chain.push_back(choice);
   p.emit(OpcodeKind::MakeVar, {}, {var});
@@ -335,8 +334,7 @@ TEST(VortexLogicChainingProbe, MemoizedMakeVarAfterFailYieldsALiveCell) {
   const auto halt   = p.vm.mintOpcode(OpcodeKind::Halt);
   const auto slotA  = p.slot("first slot");
   const auto slotB  = p.slot("second slot");
-  p.core.bindInput(choice,
-                   p.arena.makeScalarCell(static_cast<std::int64_t>(second)));
+  p.core.bindInput(choice, second);
   p.core.bindOutput(first, slotA);
   p.core.bindOutput(second, slotB);
   p.vm.enableMemoization(first, "var");

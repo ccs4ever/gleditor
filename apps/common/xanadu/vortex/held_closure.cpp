@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <format>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
@@ -212,6 +213,17 @@ private:
                          "value or bindings record), which names cells by "
                          "number",
                          cell));
+    if (referenceCells_.contains(cell)) {
+      // The one handle value a copy carries: its bits are rewritten to the
+      // copy of the instruction it names when the cells are assembled.
+      HeldDataNode reference{
+          .image = HeldCellImage{.kind = xanadu::ValueKind::OpHandle,
+                                 .bits = 0,
+                                 .text = arena_.textOf(cell)}};
+      reference.names = discover(*vm_.core().referenceTarget(cell), Role::Op);
+      nodes_[index]   = std::move(reference);
+      return;
+    }
     HeldDataNode node{.image = imageOf(cell, "operand")};
     const auto spin = vm_.core().dims().spin;
     for (const auto &link : arena_.dimensionsOf(cell)) {
@@ -234,6 +246,18 @@ private:
                                  const CellRef operand) const {
     if (const auto target = controlTargetOf(kind);
         target && target->operand == at) {
+      if (target->viaReference) {
+        // The operand is a reference cell, copied by what it names so the copy
+        // jumps within the copy; a cell that names no instruction would be
+        // copied as a bare number.
+        const auto named = vm_.core().referenceTarget(operand);
+        if (!named || !vm_.getOpcodeKind(*named))
+          refuse(std::format("{} operand cell {} is not a reference to an "
+                             "instruction",
+                             opcodeInfo(kind).identifier, operand));
+        referenceCells_.insert(operand);
+        return Role::Data;
+      }
       // A number written at run time would be copied as data and keep naming
       // an instruction of the source.
       if (!vm_.getOpcodeKind(operand))
@@ -327,6 +351,9 @@ private:
   std::vector<HeldNode> nodes_;
   std::unordered_map<CellRef, std::size_t> memo_;
   std::vector<std::pair<std::size_t, CellRef>> pending_;
+  /// Reference cells found as a JumpIndirect's operand, the only handle-valued
+  /// cells a closure may hold.
+  mutable std::unordered_set<CellRef> referenceCells_;
 };
 
 CellRef makeCopy(ArenaManifold &arena, const HeldCellImage &image) {
@@ -436,9 +463,13 @@ assembleClosure(VortexVM &vm, const HeldClosureImage &image,
           core.attachPrecondition(cellOf[at], cellOf[condition]);
         for (const auto condition : op->postconditions)
           core.attachPostcondition(cellOf[at], cellOf[condition]);
-      } else if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at]);
-                 data && data->pipeline) {
-        core.attachPipeline(cellOf[at], cellOf[*data->pipeline]);
+      } else if (const auto *data =
+                     std::get_if<HeldDataNode>(&image.nodes[at])) {
+        if (data->pipeline)
+          core.attachPipeline(cellOf[at], cellOf[*data->pipeline]);
+        if (data->names && !core.setReference(cellOf[at], cellOf[*data->names]))
+          return std::unexpected(HeldClosureRefusal{
+              "a reference cell could not be pointed at its copy"});
       }
     }
     std::vector<std::vector<CellRef>> actuals;

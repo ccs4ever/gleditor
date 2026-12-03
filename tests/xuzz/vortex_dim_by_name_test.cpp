@@ -200,8 +200,7 @@ TEST(VortexDimByNameTest, AMintUnderAChoiceIsUndoneByFail) {
   const auto mint   = h.vm.mintOpcode(OpcodeKind::DimByName);
   const auto fail   = h.vm.mintOpcode(OpcodeKind::Fail);
   const auto alt    = h.vm.mintOpcode(OpcodeKind::Halt);
-  h.core.bindInput(choice,
-                   h.arena.makeScalarCell(static_cast<std::int64_t>(alt)));
+  h.core.bindInput(choice, alt);
   h.core.bindInput(mint, h.text("d.undone"));
   h.core.bindInput(mint, h.arena.makeScalarCell(true));
   h.core.bindOutput(mint, h.arena.makeCell("dimension"));

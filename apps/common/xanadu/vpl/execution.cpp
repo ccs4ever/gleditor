@@ -281,7 +281,9 @@ unplacedBranchTarget(const zigzag::vortex::VortexVM &vm,
     // Only an instruction that transfers control names a label; a Choice
     // records a resume point the graph does not have to place.
     const auto target = zigzag::vortex::transferTargetOperand(*kind);
-    if (!target) continue;
+    // A reference cell names its instruction at run time, so it is no label.
+    if (!target || zigzag::vortex::controlTargetOf(*kind)->viaReference)
+      continue;
     const std::size_t targetInput = *target;
     const auto inputs             = vm.core().inputsOf(op);
     if (inputs.size() <= targetInput) continue;

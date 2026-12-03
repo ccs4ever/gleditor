@@ -288,6 +288,19 @@ public:
   void bindInput(CellRef opcode, CellRef operand);
   void bindOutput(CellRef opcode, CellRef target);
 
+  // -- Reference cells --------------------------------------------------------
+  // A reference cell holds no number: its value is an OpHandle naming another
+  // cell, the arena's own typed reference, which promotion and export relocate
+  // and which reads as no Int64. JumpIndirect and a Call's return frame hold
+  // their targets this way.
+  /// A fresh reference cell naming @p target, which must be in the arena.
+  [[nodiscard]] std::optional<CellRef> makeReference(CellRef target);
+  /// Point the reference cell @p holder (any cell, whatever it held) at
+  /// @p target; false when either is not in the arena.
+  bool setReference(CellRef holder, CellRef target);
+  /// The cell @p holder names, when it is a reference cell.
+  [[nodiscard]] std::optional<CellRef> referenceTarget(CellRef holder) const;
+
   // -- Parameter Pre/Postprocessing Pipelines ---------------------------------
   [[nodiscard]] bool hasPipeline(CellRef paramCell) const;
   [[nodiscard]] std::optional<CellRef> getPipelineHead(CellRef paramCell) const;
