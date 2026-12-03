@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -144,7 +145,17 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   std::map<CellRef, DimRef> dimensionOperands;
   std::map<CellRef, CellRef> referenceOperands;
   std::vector<CellRef> instructions(opcodes.begin(), opcodes.end());
+  // A held closure is session-owned cells that a program does not name and an
+  // import would not rebuild: its body and captures are copies this arena made
+  // outside any program, so an export would write a closure whose provenance
+  // the store cannot show. Refused here, before anything is written.
+  const auto heldDimension = heldClosureDimension(core);
   for (const auto &cell : arena.cells()) {
+    if (heldDimension &&
+        arena.linked(cell.birthOp, *heldDimension, DimVector::POS))
+      throw std::runtime_error("export refuses a held closure (cell " +
+                               std::to_string(cell.birthOp) +
+                               "): it is session-owned and not exportable");
     if (const auto claimDimension = core.dims().runtimeObjectClaim;
         claimDimension &&
         arena.linked(cell.birthOp, *claimDimension, DimVector::POS))

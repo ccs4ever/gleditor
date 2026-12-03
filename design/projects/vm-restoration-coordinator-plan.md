@@ -1024,3 +1024,12 @@ Route (b) refused (2026-12-03, owner ruling, §8.3.1 of `vql-shape-dispatch-desi
 built and the refusal wording stays. Revisit only for a concrete workflow that the cheaper
 alternatives do not serve; each of them (repeated-binder equality in `ShapeHolds`, targets in
 `project`, a documented two-step query) needs its own approval.
+
+Card V6-1 built (2026-12-03, §11.12 of `vql-shape-dispatch-design.md`, branch `v6desc`): a closure
+can be assembled as session-owned cells outside the program area (`vortex/held_closure.{hpp,cpp}`,
+capture then assemble, by value, one `d.vortex.held` epoch box on the root), survives its program's
+release and is called by the unchanged `ApplyClosure`. Export refuses a session that holds one;
+`ApplyClosure` and `CheckClosureCall` already refuse the mesh. Settle shares it by number, reclaim
+declines by name while a root reaches it. No opcode, no `ArenaManifold` link-semantics change, no
+lens refusal lifted. Waiting on item 2 (copy-out, settle and reclaim carry a held closure, with a
+witness each) and then item 3 (`ApplyLens`, opcode 104).

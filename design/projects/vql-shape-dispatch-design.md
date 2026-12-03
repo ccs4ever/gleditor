@@ -3203,4 +3203,92 @@ control target) is still a branch per kind in `program_export.cpp`, and the pipe
 `mutatingPrimitive` preflight in `runPipeline` keeps its own list, which unlike `sourceMutatingFrom`
 excludes VqlMaskLinks and ApplyShape; changing that would change which error a guarded pipeline
 raises, so it is left for a card that owns the behaviour. Adding ApplyLens (V6 item 3) is now an
-enumerator, one row and its VM body. ||||||| cb6a4b62
+enumerator, one row and its VM body.
+
+### 11.12 Card V6-1, held closures: descriptor assembly outside the program area (built 2026-12-03, branch `v6desc`)
+
+V6 is lens closures; its blocker is lifetime (§4.3 item 6, §8.3). A closure's descriptor, frame,
+body and captured environment are arena cells, a program area releases every cell minted after its
+mark, and settle answers a closure in a result or binding by retaining the whole program
+(`execution.cpp`, `ProgramArea::settle`). The owner approved three core changes in order; this is
+the first. Copy-out, settle and reclaim admitting a held closure (item 2) and `ApplyLens`, opcode
+104 (item 3), are not built. Route (b), computed shape rules by VM re-entry, stays unapproved and no
+refusal for it was touched.
+
+*What was built.* `vortex/held_closure.{hpp,cpp}`, in two steps because the source dies with its
+program:
+
+- `captureClosure(vm, closureValue)` reads a closure value into a `HeldClosureImage`: an owned,
+  by-value copy that holds no cell number of any arena. It is read-only and legal inside the program
+  area, which is where the source usually still is.
+- `assembleClosure(vm, image)` mints the image as cells, and refuses while
+  `arena.outstandingMarks()` is nonzero, because a cell minted under a mark is that program's.
+  `holdClosure` is the two for a source that is still there. The two-step split is the same shape as
+  `CopyOut` (capture, release, materialise), so item 2 calls them in that order.
+
+*Cell layout.* Nothing new is packed. A held closure is the closure value the VM already reads, so
+`ApplyClosure` and `CheckClosureCall` run it unchanged and their cycle charge is the same (tested
+against the source closure). The cells are: the descriptor root and its records (frame reference,
+counts, input mapping, formal names; `vortex_closures.cpp`), the frame descriptors it names with
+their entry, local and port records (`vortex_frames.cpp`), the body's instruction cells wired with
+the same code edges the source had (`+d.spin` next and pipeline heads, input and output wings on
+`d.grab`, preconditions and postconditions), each operand, local and captured cell as a fresh cell,
+and the closure value root with one record per captured cell. The one addition is a link on
+`d.vortex.held` from the root to a box cell holding the release epoch the root was minted in. The
+box is a cell of its own, as the `d.vql.dim` and `d.vql.nested` boxes are, so a second link on the
+dimension cannot evict a neighbour, and the epoch is the witness item 2 reads
+(`heldClosureIsCurrent`) to tell the closure it recorded from a number reused after a release, as
+`d.vql.epoch` does for handles. The dimension is named on first use (`findOrMintDimension`), not in
+`SystemDimensions`, so no existing arena's cell count moves.
+
+*Capture rules.* By value, and a change to the source after assembly cannot reach the held closure
+(tested; the live closure, which captures a cell by identity, does see it). A captured cell becomes
+a fresh cell with the same content, kind and bits and no links; two captures of one source are two
+cells. Each of these refuses by name, with the cell number:
+
+- a captured or operand cell with any link (a position in a slice is not a value), except a pipeline
+  head on an operand;
+- a captured cell, or an operand, that is a runtime object: a closure value or bindings record names
+  cells by number (a nested closure is item 2's problem, not a silent copy);
+- a cell holding a handle kind (`OpHandle`, `ExternRef`, `ForeignOpHandle`), a foreign proxy, a
+  quote occurrence, or content quoted from a store by address;
+- an instruction whose opcode-table row has an `exportRefusal` (a numeric control target or a
+  run-time handle names a cell number that a copy would leave pointing at the source; read from
+  `opcode_table.hpp`, no second list), or that is memoized by cell number;
+- a cell used as an instruction in one place and as data in another;
+- an image over `defaultHeldClosureNodeLimit` (65,536 nodes), a ceiling on one closure and not on
+  how many a session holds.
+
+*Seal and export.* `exportProgram` refuses a session that holds a closure, by name, before any store
+write. Sealing needs no new row: a held closure is applied by `ApplyClosure` or `CheckClosureCall`,
+and their `meshRefusal` rows already refuse the mesh, tested by sealing a program that names either.
+No opcode was added or changed.
+
+*Reclaim and settle: pinned, not carried.* The smaller honest step is that nothing new carries a
+held closure. Settle shares it by number, because it was minted before every later program's mark
+and `mayShareClosure` already shares an older closure whose references are all older (tested: a
+result that is a held closure comes back as the same cell and retains nothing). A held closure
+cannot be assembled inside a program area, so settle never sees one it would have to copy. Reclaim
+declines by name while a root reaches one: `mayMove` is false for a runtime object (`Unmovable`),
+and the first hold also names `d.vortex.held`, an older-cell write the arena reports as
+`LinkedFromOlderCell` before the walk reaches the root; either leaves every cell where it is, and
+the closure stays callable (tested). Neither is a copy; both are the item 2 work.
+
+*Lens refusals lifted: none.* `compile_dynamic_view.cpp`'s refusals (Q-LENS, `registerLens`) are
+unchanged, because a lens still lives in the compile-time handle table; this card gives a closure a
+home but nothing yet applies one from a lens.
+
+*Refused alternatives.* (1) A blob (the image serialised into one cell): it would hide the body from
+every cell-reading tool and defeat "solve with cells and dimensions". (2) Keeping the program area
+and pinning it, which is what settle does today and is the leak this removes. (3) A new
+`SystemDimensions` slot for `d.vortex.held`: it moves every arena's genesis. (4) Capturing by
+reference to a cell that sits below the mark: it would make the closure's meaning depend on a cell
+the session may write.
+
+*Owed.* Item 2: copy-out, settle and reclaim admit a held descriptor, one witness per held closure,
+and settle should call `captureClosure` before the release and `assembleClosure` after it so a
+result or binding that is a closure no longer retains the program; reclaim should move a held
+closure's cells and rewrite its integer references. Nested closures captured by a held closure are
+the open case there. Item 3: `ApplyLens` as an enumerator, an `opcode_table.hpp` row and its VM
+body, with `mesh_lens_channel` unchanged. A held closure created from a lens needs the lens to hold
+its closure first.
