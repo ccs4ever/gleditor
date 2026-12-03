@@ -195,7 +195,8 @@ ExecutionResult VortexVM::executeVqlCompare(const CellRef opcode,
   };
   try {
     const auto inputs = inputsOf(opcode);
-    if (inputs.size() != 3) return fail("invalid VQL comparison operands");
+    if (!acceptsInputs(OpcodeKind::VqlCompare, inputs.size()))
+      return fail("invalid VQL comparison operands");
     const auto selector = inputValue(inputs[0]);
     const auto *code    = std::get_if<std::int64_t>(&selector);
     if (!code || *code < static_cast<std::int64_t>(VqlComparisonKind::Equal) ||

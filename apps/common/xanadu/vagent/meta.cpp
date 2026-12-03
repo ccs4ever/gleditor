@@ -91,135 +91,44 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
     return arena.makeScalarCell(value);
   };
   binds.validate.linkedCeiling =
-      mintInt(static_cast<std::int64_t>(OpcodeKind::ShapeProject));
+      mintInt(static_cast<std::int64_t>(zigzag::vortex::lastOpcode));
   binds.validate.arityTable    = arena.makeCell();
   binds.validate.variadicKinds = arena.makeCell();
   binds.validate.impureKinds   = arena.makeCell();
 
-  // Canonical wing arities, one (op, in, out) triple per kind on the
-  // table cell's `+d.step` rank — the shapes the scalar compiler emits
-  // (and the VM's operand arms consume); the sibling's fragment
-  // emitter observes the same table shape.
-  static constexpr std::int64_t kArity[][3] = {
-      {static_cast<std::int64_t>(OpcodeKind::Add), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Sub), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Mul), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Div), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::DivMod), 2, 2},
-      {static_cast<std::int64_t>(OpcodeKind::Mod), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Neg), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Eq), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Neq), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Lt), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Lte), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Gt), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Gte), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::And), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Or), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Not), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Link), 4, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Break), 3, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Linked), 4, 1},
-      {static_cast<std::int64_t>(OpcodeKind::New), 4, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Value), 4, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Splice), 4, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Clone), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Jump), 1, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Branch), 2, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Call), 1, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Return), 0, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Bind), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Resolve), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Assert), 1, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Abs), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Min), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Max), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Clamp), 3, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Trim), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::ToLower), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::ToUpper), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Unify), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::IsVar), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::MakeVar), 0, 1},
-      {static_cast<std::int64_t>(OpcodeKind::MakeTerm), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Deref), 1, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Choice), 1, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Fail), 0, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Cut), 1, 0},
-      {static_cast<std::int64_t>(OpcodeKind::ChoiceDepth), 0, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Halt), 0, 0},
-      {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 0},
-      // The ceiling scalar above is ShapeProject, the enum's last ordinal.
-      // CellOfInt/IntOfCell/EpochOfCell are decodable (the ceiling reaches
-      // them) but stay absent: a constant number would forge a reference to
-      // any cell. ApplyPath and ShapeHolds do take a handle number, but
-      // each refuses at run time a number that is not a cell's own birth
-      // operation or whose epoch witness is stale, so a forged number
-      // reaches a refusal and not a foreign cell; P4 approved their rows.
-      {static_cast<std::int64_t>(OpcodeKind::ApplyPath), 3, 1},
-      {static_cast<std::int64_t>(OpcodeKind::ShapeHolds), 5, 1},
-      // Host-state operations and closure operations remain absent from this
-      // table; a kind absent here makes validation refuse it by ordinal. The
-      // two kinds below are variadic: `in` is the fixed head and kVariadic
-      // lists their stride.
-      {static_cast<std::int64_t>(OpcodeKind::ProjectTopology), 3, 1},
-      {static_cast<std::int64_t>(OpcodeKind::VqlMaskProbe), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::Find), 2, 1},
-      {static_cast<std::int64_t>(OpcodeKind::FieldSet), 3, 1},
-      {static_cast<std::int64_t>(OpcodeKind::RunCall), 4, 0},
-      {static_cast<std::int64_t>(OpcodeKind::RunResume), 2, 1},
-      // ApplyShape: subjects, handle number and the three ceilings, one
-      // output register; fixed arity, as the VM enforces. Like ShapeHolds it
-      // refuses at run time a number that is not a shape cell's own birth
-      // operation or whose witness is stale, so a forged number reaches a
-      // refusal and not a foreign cell. Unlike it, it writes links: it is on
-      // the impure list below, so a `pure` fragment cannot hold one.
-      {static_cast<std::int64_t>(OpcodeKind::ApplyShape), 5, 1},
-      // ShapeProject: subjects, handle number and the three ceilings, one
-      // output register; fixed arity, as the VM enforces, and a number that
-      // names no shape cell, or whose witness is stale, refuses at run time
-      // as ShapeHolds' does. It mints cells and writes no link of any
-      // existing cell, as ProjectTopology (above, not impure) does, so it is
-      // not on the impure list below.
-      {static_cast<std::int64_t>(OpcodeKind::ShapeProject), 5, 1},
-  };
-  const auto stepDim = core.dims().step;
-  CellRef tableTail  = binds.validate.arityTable;
-  for (const auto &triple : kArity)
-    for (const auto field : triple) {
-      const auto cell = mintInt(field);
-      zigzag::expectWritten(arena.link(tableTail, stepDim, Posward, cell));
-      tableTail = cell;
-    }
-
-  // Both variadic tails are (dimension, value) pairs: ProjectTopology's
-  // edge pairs after (subject, wildcard, added-count), VqlMaskProbe's
-  // dimension/mask pairs after (owner, default).
-  static constexpr std::int64_t kPairStride    = 2;
-  static constexpr std::int64_t kVariadic[][2] = {
-      {static_cast<std::int64_t>(OpcodeKind::ProjectTopology), kPairStride},
-      {static_cast<std::int64_t>(OpcodeKind::VqlMaskProbe), kPairStride},
-  };
+  // Canonical wing arities, one (op, in, out) triple per validatable kind on
+  // the table cell's `+d.step` rank, the variadic strides and the impure kinds,
+  // all read off the VM's opcode table (vortex/opcode_table.hpp) so a new
+  // opcode is described once. A kind whose row is not `vagentValidates` stays
+  // absent and validation refuses it by ordinal: the host-state and closure
+  // operations, and CellOfInt/IntOfCell/EpochOfCell, whose constant operand
+  // would forge a reference to any cell. ApplyPath, ShapeHolds, ApplyShape and
+  // ShapeProject do take a handle number but each refuses at run time a number
+  // that is not a cell's own birth operation or whose epoch witness is stale,
+  // so a forged number reaches a refusal and not a foreign cell (P4 approved
+  // their rows).
+  const auto stepDim   = core.dims().step;
+  CellRef tableTail    = binds.validate.arityTable;
   CellRef variadicTail = binds.validate.variadicKinds;
-  for (const auto &pair : kVariadic)
-    for (const auto field : pair) {
-      const auto cell = mintInt(field);
-      zigzag::expectWritten(arena.link(variadicTail, stepDim, Posward, cell));
-      variadicTail = cell;
-    }
-
-  // The impure set: the structural write ops. `Linked` stays pure (it
-  // is a query); `Clone` stays out — §11 refuses it as a reify palette
-  // op, not as an impurity.
-  static constexpr OpcodeKind kImpure[] = {
-      OpcodeKind::Link,  OpcodeKind::Break,  OpcodeKind::New,
-      OpcodeKind::Value, OpcodeKind::Splice, OpcodeKind::ApplyShape,
+  CellRef impureTail   = binds.validate.impureKinds;
+  const auto append    = [&](CellRef &tail, const std::int64_t value) {
+    const auto cell = mintInt(value);
+    zigzag::expectWritten(arena.link(tail, stepDim, Posward, cell));
+    tail = cell;
   };
-  CellRef impureTail = binds.validate.impureKinds;
-  for (const auto kind : kImpure) {
-    const auto cell = mintInt(static_cast<std::int64_t>(kind));
-    zigzag::expectWritten(arena.link(impureTail, stepDim, Posward, cell));
-    impureTail = cell;
+  for (const auto &row : zigzag::vortex::opcodeTable) {
+    if (!row.vagentValidates) continue;
+    const auto ordinal = static_cast<std::int64_t>(row.kind);
+    append(tableTail, ordinal);
+    append(tableTail, row.in.fixed);
+    append(tableTail, row.out.fixed);
+    // A variadic tail is (kind, stride): `in` is the fixed head and the stride
+    // is how many slots each further group takes.
+    if (row.in.variadic()) {
+      append(variadicTail, ordinal);
+      append(variadicTail, row.in.stride);
+    }
+    if (row.impure) append(impureTail, ordinal);
   }
 
   // The durable lineage record lowerProgram filed beside the image —
@@ -359,7 +268,7 @@ bool MetaRuntime::isOpCell(CellRef cell) const {
   const auto ceiling =
       arena()
           .asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::ShapeProject));
+          .value_or(static_cast<std::int64_t>(zigzag::vortex::lastOpcode));
   return *ordinal >= 0 && *ordinal <= ceiling;
 }
 
@@ -543,7 +452,7 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
 
   const auto ceiling =
       arena.asInt64(binds_.validate.linkedCeiling)
-          .value_or(static_cast<std::int64_t>(OpcodeKind::ShapeProject));
+          .value_or(static_cast<std::int64_t>(zigzag::vortex::lastOpcode));
   if (!isOpCell(root)) return {false, "validate: root is not an op cell"};
 
   // Decode the bound arity table: `(op, in, out)` triples on `+d.step`.
@@ -612,7 +521,10 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
 
     const auto ordinal = arena.asInt64(op);
     if (!ordinal || *ordinal < 0 || *ordinal > ceiling)
-      return {false, "validate: op int64 outside [0, ShapeProject]"};
+      return {false,
+              std::format("validate: op int64 outside [0, {}]",
+                          zigzag::vortex::opcodeInfo(zigzag::vortex::lastOpcode)
+                              .identifier)};
     const auto shape = arity.find(*ordinal);
     if (shape == arity.end())
       return {false, std::format("validate: op kind {} absent from the arity "

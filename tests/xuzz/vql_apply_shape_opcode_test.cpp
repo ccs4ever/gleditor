@@ -57,7 +57,7 @@ using zigzag::DimVector;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
 
-constexpr std::string_view opcodeMnemonic = "APPLYSHAPE";
+constexpr std::string_view opcodeMnemonic = "] #APPLY_SHAPE ";
 
 /// Four subjects, each with a tag; a and b have one ref a path over d.ref
 /// reaches once, c has none and d has two.
@@ -750,30 +750,25 @@ TEST(VQLApplyShapeTablesTest, TheDecodeCeilingsReachItAndStopThere) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   zigzag::vortex::VortexVM vm{core};
-  // ApplyShape is no longer the top ordinal (ShapeProject follows it), so the
-  // decode must reach it and go on past it to the one that is.
+  // ApplyShape is not the top ordinal (ShapeProject follows it), so the decode
+  // must reach it and go on to the one that is.
   const auto here = static_cast<std::int64_t>(OpcodeKind::ApplyShape);
   EXPECT_EQ(vm.getOpcodeKind(arena.makeScalarCell(here)),
             OpcodeKind::ApplyShape);
   EXPECT_TRUE(
       vm.registerProgramOps(std::vector<CellRef>{arena.makeScalarCell(here)}));
-  const auto top = static_cast<std::int64_t>(OpcodeKind::ShapeProject);
-  EXPECT_EQ(top, here + 1);
+  const auto top = static_cast<std::int64_t>(zigzag::vortex::lastOpcode);
+  EXPECT_GE(top, here);
   EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(top + 1)));
 }
 
 TEST(VQLApplyShapeTablesTest, TheNameTablesKnowItOnce) {
-  EXPECT_EQ(xanadu::vpl::VPLCompiler::opcodeMnemonic(OpcodeKind::ApplyShape),
+  EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::ApplyShape),
             "APPLY_SHAPE");
-  EXPECT_EQ(xanadu::vql::VQLCompiler::opcodeMnemonic(OpcodeKind::ApplyShape),
-            "APPLYSHAPE");
   for (const auto other : {OpcodeKind::ShapeHolds, OpcodeKind::ApplyPath,
-                           OpcodeKind::ProjectTopology}) {
-    EXPECT_NE(xanadu::vql::VQLCompiler::opcodeMnemonic(other),
-              xanadu::vql::VQLCompiler::opcodeMnemonic(OpcodeKind::ApplyShape));
-    EXPECT_NE(xanadu::vpl::VPLCompiler::opcodeMnemonic(other),
-              xanadu::vpl::VPLCompiler::opcodeMnemonic(OpcodeKind::ApplyShape));
-  }
+                           OpcodeKind::ProjectTopology})
+    EXPECT_NE(zigzag::vortex::opcodeMnemonic(other),
+              zigzag::vortex::opcodeMnemonic(OpcodeKind::ApplyShape));
 }
 
 TEST(VQLApplyShapeTablesTest, RawStdlibCallsRefuseIt) {
@@ -839,7 +834,7 @@ TEST(VQLApplyShapeTablesTest, VagentHoldsItsArityRowAndCountsItImpure) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(core, vm, *binds);
   EXPECT_EQ(arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ShapeProject));
+            static_cast<std::int64_t>(zigzag::vortex::lastOpcode));
   const auto shaped = [&](const std::size_t inputs, const std::size_t outputs,
                           const xanadu::vagent::MetaValidateOptions options) {
     const auto op = vm.mintOpcode(OpcodeKind::ApplyShape);

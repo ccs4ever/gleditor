@@ -179,146 +179,10 @@ std::vector<std::size_t> ordinals(const Wire &value) {
   return result;
 }
 
-// This explicit allowlist is the closed VM instruction set, whose effects are
-// limited to its private arena. No stdlib/native callback or runIO descriptor
-// can be installed through this artifact format.
-bool pureOpcode(OpcodeKind opcode) {
-  switch (opcode) {
-  case OpcodeKind::Add:
-  case OpcodeKind::Sub:
-  case OpcodeKind::Mul:
-  case OpcodeKind::Div:
-  case OpcodeKind::DivMod:
-  case OpcodeKind::Mod:
-  case OpcodeKind::Neg:
-  case OpcodeKind::Eq:
-  case OpcodeKind::Neq:
-  case OpcodeKind::Lt:
-  case OpcodeKind::Lte:
-  case OpcodeKind::Gt:
-  case OpcodeKind::Gte:
-  case OpcodeKind::VqlCompare:
-  case OpcodeKind::VqlString:
-  case OpcodeKind::VqlAdd:
-  case OpcodeKind::VqlBoxScalar:
-  case OpcodeKind::ProbeLink:
-  case OpcodeKind::And:
-  case OpcodeKind::Or:
-  case OpcodeKind::Not:
-  case OpcodeKind::Link:
-  case OpcodeKind::Break:
-  case OpcodeKind::New:
-  case OpcodeKind::Value:
-  case OpcodeKind::Splice:
-  case OpcodeKind::Clone:
-  case OpcodeKind::Jump:
-  case OpcodeKind::Branch:
-  case OpcodeKind::Call:
-  case OpcodeKind::Return:
-  case OpcodeKind::Halt:
-  case OpcodeKind::Nop:
-  case OpcodeKind::Bind:
-  case OpcodeKind::Resolve:
-  case OpcodeKind::Assert:
-  case OpcodeKind::Abs:
-  case OpcodeKind::Min:
-  case OpcodeKind::Max:
-  case OpcodeKind::Clamp:
-  case OpcodeKind::Trim:
-  case OpcodeKind::ToLower:
-  case OpcodeKind::ToUpper:
-  case OpcodeKind::Unify:
-  case OpcodeKind::IsVar:
-  case OpcodeKind::MakeVar:
-  case OpcodeKind::MakeTerm:
-  case OpcodeKind::Deref:
-  case OpcodeKind::Choice:
-  case OpcodeKind::Fail:
-  case OpcodeKind::Cut:
-  case OpcodeKind::MatchContract:
-  case OpcodeKind::RequireContract:
-  case OpcodeKind::CopyCellRefs:
-  case OpcodeKind::ClearCellRefs:
-  case OpcodeKind::BranchFalseCell:
-  case OpcodeKind::Linked:
-  case OpcodeKind::Find:
-  case OpcodeKind::FieldSet:
-  case OpcodeKind::RunCall:
-  case OpcodeKind::RunResume:
-  // Pow is a function of its operands alone.
-  case OpcodeKind::Pow:
-  // SameCell reads the VM's cell references but writes only its output.
-  case OpcodeKind::SameCell:
-    return true;
-  case OpcodeKind::StreamClear:
-  case OpcodeKind::StreamAppend:
-  case OpcodeKind::StreamBegin:
-  case OpcodeKind::StreamReverseBegin:
-  case OpcodeKind::RankBegin:
-  case OpcodeKind::IteratorNext:
-  case OpcodeKind::PinHistorical:
-  // Mints fresh cells on every run, so a memo key (content) would hand the
-  // second caller the first caller's cells.
-  case OpcodeKind::ProjectTopology:
-  // Reads the evaluating arena's links, which no artifact carries, so its
-  // answer is not a function of the operands.
-  case OpcodeKind::VqlMaskProbe:
-  // The evaluating arena is copy-on-write over the job's base snapshot, so a
-  // literal Int64 names whatever cell the snapshot holds at that number, and
-  // the numbers IntOfCell returns shift with the snapshot and with genesis.
-  // The same sealed bytes would answer differently per arena. EpochOfCell is
-  // impure alike: the epochs depend on how the evaluating arena was built and
-  // released.
-  case OpcodeKind::CellOfInt:
-  case OpcodeKind::IntOfCell:
-  case OpcodeKind::EpochOfCell:
-  // A read of the evaluating arena's links by a cell number: a pure function
-  // of its operands only inside one arena, and a run-time path handle is a
-  // session cell no artifact carries (RP2, unsealable until V6).
-  // Reads the evaluating arena's shape cells by a handle number, and a shape's
-  // path targets are session cells no artifact carries.
-  case OpcodeKind::ApplyPath:
-  case OpcodeKind::ShapeHolds:
-  // A mutation of the evaluating arena's links by a handle number.
-  case OpcodeKind::ApplyShape:
-  // Reads the evaluating arena's shape cells by a handle number and mints
-  // cells on every run, as ProjectTopology does.
-  case OpcodeKind::ShapeProject:
-    return false;
-  case OpcodeKind::ResumeInit:
-  case OpcodeKind::ResumeSet:
-    return false;
-  case OpcodeKind::VqlFieldProbe:
-  case OpcodeKind::VqlMaskLinks:
-  case OpcodeKind::ScopedChoice:
-  case OpcodeKind::ChoiceDepth:
-  case OpcodeKind::InvokeFrame:
-  case OpcodeKind::ReturnFrame:
-  case OpcodeKind::PushGuard:
-  case OpcodeKind::PopGuard:
-  case OpcodeKind::CheckGuards:
-  case OpcodeKind::OpenGuardScope:
-  case OpcodeKind::CloseGuardScope:
-  case OpcodeKind::BeginMutationGroup:
-  case OpcodeKind::EndMutationGroup:
-  case OpcodeKind::CreateClosure:
-  case OpcodeKind::ApplyClosure:
-  case OpcodeKind::CheckClosureCall:
-  case OpcodeKind::GroupBegin:
-  case OpcodeKind::GroupNext:
-  case OpcodeKind::RestoreBindings:
-  case OpcodeKind::CurrentTimestamp:
-  // RelationNext asks a host-registered provider that a shipped artifact
-  // does not carry; Hypertime reads the evaluating arena's position;
-  // DimByName reads the arena's dimension table and, when its mint flag is
-  // set (a run-time value, so never provably clear), writes to it.
-  case OpcodeKind::RelationNext:
-  case OpcodeKind::DimByName:
-  case OpcodeKind::Hypertime:
-    return false;
-  }
-  return false;
-}
+// The closed VM instruction set whose effects are limited to its private arena
+// is the table's meshRunnable rows. No stdlib/native callback or runIO
+// descriptor can be installed through this artifact format.
+bool pureOpcode(OpcodeKind opcode) { return opcodeInfo(opcode).meshRunnable; }
 
 void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
   if (program.cells.empty() || program.cells.size() > limits.tokens ||
@@ -350,68 +214,11 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
             program.cells[instruction.cell].value))
       throw std::runtime_error(
           "Vortex instruction cell cannot alias a reference/dimension");
-    if (instruction.opcode == OpcodeKind::PushGuard ||
-        instruction.opcode == OpcodeKind::PopGuard ||
-        instruction.opcode == OpcodeKind::CheckGuards ||
-        instruction.opcode == OpcodeKind::OpenGuardScope ||
-        instruction.opcode == OpcodeKind::CloseGuardScope ||
-        instruction.opcode == OpcodeKind::BeginMutationGroup ||
-        instruction.opcode == OpcodeKind::EndMutationGroup)
-      throw std::runtime_error(
-          "Vortex mesh does not support runtime contract guards/groups");
-    if (instruction.opcode == OpcodeKind::InvokeFrame ||
-        instruction.opcode == OpcodeKind::ReturnFrame ||
-        instruction.opcode == OpcodeKind::GroupBegin ||
-        instruction.opcode == OpcodeKind::GroupNext)
-      throw std::runtime_error(
-          "Vortex mesh does not support activation-frame descriptors");
-    if (instruction.opcode == OpcodeKind::CreateClosure ||
-        instruction.opcode == OpcodeKind::ApplyClosure ||
-        instruction.opcode == OpcodeKind::CheckClosureCall ||
-        instruction.opcode == OpcodeKind::RestoreBindings)
-      throw std::runtime_error("Vortex mesh does not support runtime closures");
-    if (instruction.opcode == OpcodeKind::VqlMaskLinks)
-      throw std::runtime_error(
-          "Vortex mesh does not support shape projection mutations");
-    if (instruction.opcode == OpcodeKind::VqlMaskProbe)
-      throw std::runtime_error(
-          "Vortex mesh does not support VqlMaskProbe: it reads the links of "
-          "the evaluating arena");
-    // The purity allowlist decides; these name why it refuses, so a mutation
-    // of the allowlist shows as the program being accepted.
-    if (!pureOpcode(instruction.opcode) &&
-        (instruction.opcode == OpcodeKind::CellOfInt ||
-         instruction.opcode == OpcodeKind::IntOfCell))
-      throw std::runtime_error(
-          std::string{"Vortex mesh does not support "} +
-          (instruction.opcode == OpcodeKind::CellOfInt ? "CellOfInt"
-                                                       : "IntOfCell") +
-          ": a cell number depends on the evaluating arena's snapshot");
-    if (!pureOpcode(instruction.opcode) &&
-        instruction.opcode == OpcodeKind::EpochOfCell)
-      throw std::runtime_error(
-          "Vortex mesh does not support EpochOfCell: a release epoch depends "
-          "on how the evaluating arena was built and released");
-    if (instruction.opcode == OpcodeKind::ApplyPath)
-      throw std::runtime_error(
-          "Vortex mesh does not support ApplyPath: a path handle is a cell of "
-          "the evaluating session's arena and has no sealed form");
-    if (instruction.opcode == OpcodeKind::ShapeHolds)
-      throw std::runtime_error(
-          "Vortex mesh does not support ShapeHolds: a shape handle is a cell "
-          "of the evaluating session's arena and has no sealed form");
-    if (instruction.opcode == OpcodeKind::ApplyShape)
-      throw std::runtime_error(
-          "Vortex mesh does not support ApplyShape: a shape handle is a cell "
-          "of the evaluating session's arena and has no sealed form");
-    if (instruction.opcode == OpcodeKind::ShapeProject)
-      throw std::runtime_error(
-          "Vortex mesh does not support ShapeProject: a shape handle is a "
-          "cell of the evaluating session's arena and has no sealed form");
-    if (instruction.opcode == OpcodeKind::ProjectTopology)
-      throw std::runtime_error(
-          "Vortex mesh does not support ProjectTopology: it mints cells on "
-          "every run");
+    // The table names why each non-runnable opcode is refused, so the message
+    // and the allowlist cannot disagree.
+    if (const auto &row = opcodeInfo(instruction.opcode);
+        !row.meshRunnable && row.meshRefusal)
+      throw std::runtime_error(std::string{*row.meshRefusal});
     if (!pureOpcode(instruction.opcode) ||
         !instructions.insert(instruction.cell).second)
       throw std::runtime_error(
@@ -614,15 +421,14 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
   }
   for (const auto &item : instructions) {
     dictionary(item, 5);
-    const auto opcode = required(item, "opcode").asInteger();
-    if (opcode < 0 ||
-        opcode > static_cast<std::int64_t>(OpcodeKind::ShapeProject))
-      throw std::runtime_error("Unknown Vortex artifact opcode");
+    const auto opcode  = required(item, "opcode").asInteger();
+    const auto decoded = opcodeKindAt(opcode);
+    if (!decoded) throw std::runtime_error("Unknown Vortex artifact opcode");
     const auto &next = required(item, "next").asList();
     if (next.size() > 1)
       throw std::runtime_error("Invalid Vortex artifact successor");
     program.instructions.push_back(
-        {ordinal(required(item, "cell")), static_cast<OpcodeKind>(opcode),
+        {ordinal(required(item, "cell")), *decoded,
          ordinals(required(item, "inputs")),
          ordinals(required(item, "outputs")),
          next.empty() ? std::nullopt

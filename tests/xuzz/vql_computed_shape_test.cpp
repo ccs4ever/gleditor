@@ -185,7 +185,7 @@ TEST_F(VQLComputedShapeTest, ApplyShapeAssignsAsTheLiteralRuleDoes) {
     stat.setVariable("held", staticHandle);
     clearMarks();
     ASSERT_TRUE(statExec.execute("apply_shape($subj, $held)").has_value());
-    EXPECT_FALSE(usesOpcode(statExec.disassembly(), "APPLYSHAPE"));
+    EXPECT_FALSE(usesOpcode(statExec.disassembly(), "] #APPLY_SHAPE "));
     const auto expected = marks();
     clearMarks();
 
@@ -193,7 +193,7 @@ TEST_F(VQLComputedShapeTest, ApplyShapeAssignsAsTheLiteralRuleDoes) {
     stat.setVariable("held", handle);
     const auto outcome = statExec.execute("apply_shape($subj, $held)");
     ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
-    EXPECT_TRUE(usesOpcode(statExec.disassembly(), "APPLYSHAPE"))
+    EXPECT_TRUE(usesOpcode(statExec.disassembly(), "] #APPLY_SHAPE "))
         << "a computed rule's value is read from the cells by the opcode";
     EXPECT_EQ(marks(), expected);
     clearMarks();
@@ -255,7 +255,7 @@ TEST_F(VQLComputedShapeTest, AHandleOfAnotherEngineIsReadFromItsCellsToo) {
   runtime.setVariable("held", handle);
   const auto outcome = runtimeExec.execute("apply_shape($subj, $held)");
   ASSERT_TRUE(outcome.has_value()) << outcome.error().message;
-  EXPECT_TRUE(usesOpcode(runtimeExec.disassembly(), "APPLYSHAPE"));
+  EXPECT_TRUE(usesOpcode(runtimeExec.disassembly(), "] #APPLY_SHAPE "));
   EXPECT_EQ(marks(), "6 6 - - ");
 }
 

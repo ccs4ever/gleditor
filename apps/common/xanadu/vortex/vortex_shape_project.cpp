@@ -21,7 +21,7 @@ VortexVM::executeShapeProject(const CellRef opcode,
   };
   try {
     const auto operands =
-        readShapeOperands("ShapeProject", opcode, inputs, slots);
+        readShapeOperands(OpcodeKind::ShapeProject, opcode, inputs, slots);
     if (!operands) return fail(operands.error());
     const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
     const auto pathDims  = xanadu::vql::findPathDimensions(core_);

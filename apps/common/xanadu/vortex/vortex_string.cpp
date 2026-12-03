@@ -109,7 +109,8 @@ ExecutionResult VortexVM::executeVqlString(const CellRef opcode,
   try {
     const auto inputs      = inputsOf(opcode);
     const auto outputSlots = outputsOf(opcode);
-    if (inputs.size() != 1 || outputSlots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::VqlString, inputs.size(),
+                         outputSlots.size()))
       return fail("VqlString expects one input and one output");
 
     const CellRef inputSlot  = inputs.front();
@@ -142,7 +143,7 @@ ExecutionResult VortexVM::executeVqlAdd(const CellRef opcode,
   try {
     const auto inputs      = inputsOf(opcode);
     const auto outputSlots = outputsOf(opcode);
-    if (inputs.size() != 2 || outputSlots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::VqlAdd, inputs.size(), outputSlots.size()))
       return fail("VqlAdd expects two inputs and one output");
 
     const CellRef outputSlot = outputSlots.front();
@@ -210,7 +211,8 @@ ExecutionResult VortexVM::executeVqlBoxScalar(const CellRef opcode,
   try {
     const auto inputs      = inputsOf(opcode);
     const auto outputSlots = outputsOf(opcode);
-    if (inputs.size() != 1 || outputSlots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::VqlBoxScalar, inputs.size(),
+                         outputSlots.size()))
       return fail("VqlBoxScalar expects one input and one output");
 
     const CellRef inputSlot  = inputs.front();
@@ -258,7 +260,8 @@ VortexVM::executeCurrentTimestamp(const CellRef opcode,
   try {
     const auto inputs      = inputsOf(opcode);
     const auto outputSlots = outputsOf(opcode);
-    if (!inputs.empty() || outputSlots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::CurrentTimestamp, inputs.size(),
+                         outputSlots.size()))
       return fail("CurrentTimestamp expects no inputs and one output");
     const CellRef outputSlot = outputSlots.front();
     auto &arena              = core_.arena();

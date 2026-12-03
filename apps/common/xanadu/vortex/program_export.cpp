@@ -181,10 +181,11 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
         throw std::runtime_error("invalid cell branch graph target");
       instructions.push_back(inputs[1]);
     }
-    if (*kind == OpcodeKind::Jump || *kind == OpcodeKind::Branch ||
-        *kind == OpcodeKind::Call || *kind == OpcodeKind::Choice)
-      throw std::runtime_error(
-          "numeric control targets require relocation before export");
+    // The table's exportRefusal rows: numeric control targets (a Jump's
+    // operand is an op index that export cannot relocate) and the run-time
+    // handle opcodes whose handle is a cell number of this arena.
+    if (const auto &refusal = opcodeInfo(*kind).exportRefusal)
+      throw std::runtime_error(std::string{*refusal});
     for (const auto side : {DimVector::POS, DimVector::NEG}) {
       auto slot = arena.linked(opcode, core.dims().grab, side);
       std::set<CellRef> seen;
@@ -234,49 +235,27 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     // operand is computed by an exported instruction; the check runs after the
     // walk, when every output slot is known. EpochOfCell reads a number the
     // same way, so a constant operand of it is refused alike.
-    // A path handle is a cell number of the session's arena, and its path
-    // cell has no sealed form until lenses (V6) give a descriptor a home, so
-    // no program that applies one is exported.
-    if (*kind == OpcodeKind::ApplyPath)
-      throw std::runtime_error(
-          "cannot export ApplyPath: a run-time path handle is a cell of this "
-          "session's arena and has no exported form");
-    if (*kind == OpcodeKind::ShapeHolds)
-      throw std::runtime_error(
-          "cannot export ShapeHolds: a shape handle is a cell of this "
-          "session's arena and has no exported form");
-    if (*kind == OpcodeKind::ShapeProject)
-      throw std::runtime_error(
-          "cannot export ShapeProject: a shape handle is a cell of this "
-          "session's arena and has no exported form");
-    if (*kind == OpcodeKind::ApplyShape)
-      throw std::runtime_error(
-          "cannot export ApplyShape: a shape handle is a cell of this "
-          "session's arena and has no exported form");
     if (*kind == OpcodeKind::CellOfInt || *kind == OpcodeKind::IntOfCell ||
         *kind == OpcodeKind::EpochOfCell) {
-      if (core.inputsOf(opcode).size() != 1 ||
-          core.outputsOf(opcode).size() != 1)
+      if (!acceptsOperands(*kind, core.inputsOf(opcode).size(),
+                           core.outputsOf(opcode).size()))
         throw std::runtime_error(
             "cell-number conversion needs one input and one output");
       if (*kind == OpcodeKind::CellOfInt || *kind == OpcodeKind::EpochOfCell)
-        numberOperands.emplace_back(
-            core.inputsOf(opcode).front(),
-            *kind == OpcodeKind::CellOfInt ? "CellOfInt" : "EpochOfCell");
+        numberOperands.emplace_back(core.inputsOf(opcode).front(),
+                                    opcodeInfo(*kind).identifier);
     }
     // The probe carries the mask's operands and differs only by its one
     // output, so both name dimensions that must follow the program across.
     if (*kind == OpcodeKind::VqlMaskLinks ||
         *kind == OpcodeKind::VqlMaskProbe) {
       const auto inputs = core.inputsOf(opcode);
-      const std::size_t expectedOutputs =
-          *kind == OpcodeKind::VqlMaskProbe ? 1U : 0U;
-      const std::string name =
-          *kind == OpcodeKind::VqlMaskProbe ? "VqlMaskProbe" : "VqlMaskLinks";
-      if (inputs.size() < 2 || (inputs.size() - 2) % 2 != 0 ||
-          core.outputsOf(opcode).size() != expectedOutputs)
+      const std::string name{opcodeInfo(*kind).identifier};
+      if (!acceptsOperands(*kind, inputs.size(), core.outputsOf(opcode).size()))
         throw std::runtime_error("invalid " + name + " operand layout");
-      for (std::size_t index = 2; index < inputs.size(); index += 2) {
+      const auto &shape = opcodeInfo(*kind).in;
+      for (std::size_t index = shape.fixed; index < inputs.size();
+           index += shape.stride) {
         const auto value = arena.asInt64(inputs[index]);
         if (!value || *value < 0 ||
             static_cast<std::uint64_t>(*value) >=

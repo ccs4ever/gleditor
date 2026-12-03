@@ -966,8 +966,8 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     }
     if (!opcodeCompiled.success || !opcodeCompiled.entryOpcode ||
         !opcodeCompiled.cursor ||
-        opcodeCompiled.disassembly.find(shape.assigns ? "APPLYSHAPE"
-                                                      : "SHAPEPROJECT") ==
+        opcodeCompiled.disassembly.find(shape.assigns ? "] #APPLY_SHAPE "
+                                                      : "] #SHAPE_PROJECT ") ==
             std::string::npos) {
       result.note = "opcode path not lowered: " + opcodeCompiled.errorMessage;
       return result;

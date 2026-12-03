@@ -36,7 +36,9 @@ VortexVM::executeResumeInit(const CellRef opcode,
   const auto inputSlots  = inputsOf(opcode);
   const auto outputSlots = outputsOf(opcode);
   if (!cursor) return resumeFailure(opcode, "ResumeInit requires a cursor");
-  if (inputSlots.size() != 1 || inputs.size() != 1 || outputSlots.size() != 1)
+  if (!acceptsOperands(OpcodeKind::ResumeInit, inputSlots.size(),
+                       outputSlots.size()) ||
+      inputs.size() != inputSlots.size())
     return resumeFailure(opcode, "ResumeInit expects one input and one output");
   if (!isResumeScalar(inputs.front()))
     return resumeFailure(opcode, "resume-state values must be Int64 or Bool");
@@ -107,8 +109,9 @@ VortexVM::executeResumeSet(const CellRef opcode,
                            const std::optional<CellRef> cursor) {
   const auto inputSlots = inputsOf(opcode);
   if (!cursor) return resumeFailure(opcode, "ResumeSet requires a cursor");
-  if (inputSlots.size() != 2 || inputs.size() != 2 ||
-      !outputsOf(opcode).empty()) {
+  if (!acceptsOperands(OpcodeKind::ResumeSet, inputSlots.size(),
+                       outputsOf(opcode).size()) ||
+      inputs.size() != inputSlots.size()) {
     return resumeFailure(opcode, "ResumeSet expects two inputs and no outputs");
   }
   if (!isResumeScalar(inputs[1]))

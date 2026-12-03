@@ -19,16 +19,15 @@
 namespace zigzag::vortex {
 
 std::expected<VortexVM::ShapeOperands, std::string>
-VortexVM::readShapeOperands(const std::string_view name, const CellRef opcode,
+VortexVM::readShapeOperands(const OpcodeKind kind, const CellRef opcode,
                             const std::vector<CellRef> &inputs,
                             const std::vector<CellRef> &slots) {
   const auto refuse = [](std::string message) {
     return std::unexpected{std::move(message)};
   };
-  const std::string who{name};
+  const std::string who{opcodeInfo(kind).identifier};
   // The subjects, the handle's number and the three ceilings.
-  constexpr std::size_t shapeOperandInputs = 5;
-  if (inputs.size() != shapeOperandInputs || slots.size() != 1)
+  if (!acceptsOperands(kind, inputs.size(), slots.size()))
     return refuse(who + " expects subjects, a shape handle, the rule, depth "
                         "and path-step ceilings and one output register");
   if (std::ranges::find(inputs, slots.front()) != inputs.end())
@@ -95,7 +94,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
   };
   try {
     const auto operands =
-        readShapeOperands("ApplyShape", opcode, inputs, slots);
+        readShapeOperands(OpcodeKind::ApplyShape, opcode, inputs, slots);
     if (!operands) return fail(operands.error());
     auto &arena          = core_.arena();
     const auto handle    = operands->handle;

@@ -173,7 +173,7 @@ TEST(VortexLogicTest, InvalidSerializedOpcodeKindsAreNotDecoded) {
   LogicHarness h;
   const auto negative = h.arena.makeScalarCell(std::int64_t{-1});
   const auto tooLarge = h.arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ShapeProject) + 1);
+      static_cast<std::int64_t>(zigzag::vortex::opcodeCount));
 
   EXPECT_FALSE(h.vm.getOpcodeKind(negative));
   EXPECT_FALSE(h.vm.getOpcodeKind(tooLarge));

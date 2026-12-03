@@ -3126,3 +3126,72 @@ witnesses on every captured binding (§8.3). Every per-candidate computed rule i
 it.
 
 Tests: `tests/xuzz/vql_computed_shape_test.cpp`.
+
+### 11.11 Card OPDESC, one opcode descriptor table (built 2026-12-03, branch `opdesc`)
+
+Before this card each Vortex opcode was described separately in seven places: the VM's operand
+checks, the VM and mesh decode ceilings, the export refusals, the stdlib raw-call refusals, vagent's
+arity and impure tables, the VQL mnemonic table and the VPL mnemonic table.
+`opcode_tables_agree_test.cpp` existed only to catch them drifting, and its allowlist recorded the
+drift (VPL named no ordinal in 47-66 or 69-80, VQL none of 80, 93, 94). The owner approved hoisting
+all of it into one table; this card does that, and absorbs the "fill the mnemonic gaps" card.
+
+*The table.* `apps/common/xanadu/vortex/opcode_table.hpp` (the enum moved to `opcode_kind.hpp`,
+verbatim; ordinals unchanged). `describe(OpcodeKind)` is a `constexpr` switch with one case per
+enumerator, no `default`, and `-Wswitch` raised to an error by pragma, so an enumerator without a
+row does not compile under clang or gcc, whatever the project's warning flags (checked by appending
+an enumerator to a copy). `opcodeTable` is the array of rows indexed by ordinal, and
+`static_assert`s check that ordinals are contiguous and that each row's `kind` is its index. An
+unknown ordinal looks up as `std::optional` (`opcodeKindAt`, `opcodeInfoAt`); `lastOpcode` and
+`opcodeCount` are computed from the table. A row holds: the enumerator's spelling (`identifier`, for
+diagnostics), the canonical mnemonic `name`, `in` and `out` as `OperandCount` (fixed, or a head plus
+groups of a stride: `atLeast` and `pairsAfter`), a `Family` (frame, closure, guard, scope, VQL
+scalar, probe, contract, resume), `meshRunnable`, `impure`, `vagentValidates`, `stream`,
+`readsHostState`, `publishesReference`, `sourceMutatingFrom`, and three optional refusal texts
+(`meshRefusal`, `exportRefusal`, `rawCallRefusal`; `exportable()` is "no export refusal").
+
+*Consumers, copies deleted.* The VM decode (`getOpcodeKind`, `registerProgramOps`) and the mesh
+decode use `opcodeKindAt`; the mesh purity allowlist (`pureOpcode`, 63 cases) and the 12-branch
+refusal ladder are `meshRunnable` and `meshRefusal`; export's refusal chain is `exportRefusal`; the
+stdlib raw-call chain of eight refusal groups is `rawCallRefusal`; vagent's `kArity`, `kVariadic`
+and `kImpure` arrays and its ceiling are generated from the rows in `mintMetaBindSet`;
+`streamStateOpcode` and the stream case list in `executeOpcodeBody` are the `stream` flag; the VM's
+`sourceMutatingPrimitive`, `publishesLogicReference` and `readsHostState` read their fields; the
+frame, closure, guard, scope, VQL-scalar and probe lists in the VM's pipeline, condition and
+dispatch paths are `family`; and the strict operand-count checks in the VM, the stream, shape,
+string, resume, comparison and closure executors call `acceptsOperands` instead of a literal count
+(their messages are unchanged). VQL and VPL lost their `opcodeMnemonic` tables; both disassemblers
+print `opcodeMnemonic(kind)` from the table.
+
+*Canonical spelling: the enumerator in UPPER_SNAKE_CASE* (`SHAPE_HOLDS`, `APPLY_PATH`, `DIV_MOD`,
+`CHOICE_DEPTH`), with one exception kept because both front ends have always printed it, FieldSet as
+`SET`. The evidence, by what existing text relies on:
+
+- Disassembly output across the two front ends. Of the 83 multi-word names the two printed, 46 were
+  underscored and 37 run together; the 11 ordinals they disagreed on were each underscored by one
+  and run together by the other.
+- The label printed beside the mnemonic in the same line (`#SHAPE_HOLDS`, `#SHAPE_PROJECT`,
+  `#APPLY_PATH`, `#SAME_CELL`): of the quoted `"#NAME"` labels in the apps and tests 1,075 contain
+  an underscore and 114 do not, so an underscored mnemonic reads like the label next to it.
+- Mentions in apps, tests, tools, docs and skills, outside the two tables: 158 of the underscored
+  spellings (`INVOKE_FRAME` alone 45) against 13 of the run-together ones. The run-together mentions
+  in the design docs (`#DIVMOD`, `#SAMECELL`, `#RUNCALL`) are prose about VM opcodes, not
+  disassembly.
+- Nothing parses a mnemonic. `opcodeMnemonic` was called only by the two `disassemble` functions, so
+  no front end needs its own spelling and none was found that does.
+- The one derivable rule lets a new opcode's name be written by reading its enumerator, and a
+  compile-time check in `opcode_tables_agree_test.cpp` enforces it (FieldSet excepted).
+
+Ordinals 47-66, 69-80, 80, 93 and 94 are named by the table, so the gap list is gone, including
+`CurrentTimestamp` (80), which neither front end had ever named.
+
+*Refused alternative: a mnemonic list per front end.* Two lists that print the same opcode in two
+spellings are the drift the test existed to catch; the only reason they differed was history, and
+"different spellings aren't a sufficient reason to duplicate the mnemonic lists" (owner).
+
+*What stays outside the table.* Export's operand relocation (a dimension at input 1, a mask pair, a
+control target) is still a branch per kind in `program_export.cpp`, and the pipeline
+`mutatingPrimitive` preflight in `runPipeline` keeps its own list, which unlike `sourceMutatingFrom`
+excludes VqlMaskLinks and ApplyShape; changing that would change which error a guarded pipeline
+raises, so it is left for a card that owns the behaviour. Adding ApplyLens (V6 item 3) is now an
+enumerator, one row and its VM body. ||||||| cb6a4b62

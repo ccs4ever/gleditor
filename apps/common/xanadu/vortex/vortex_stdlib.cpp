@@ -637,47 +637,10 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   if (fnOp == noCell) {
     return {};
   }
+  // Every opcode a raw call may not run names its own refusal in the table.
   if (const auto kind = vm_.getOpcodeKind(fnOp);
-      kind == OpcodeKind::InvokeFrame || kind == OpcodeKind::ReturnFrame ||
-      kind == OpcodeKind::CreateClosure || kind == OpcodeKind::ApplyClosure ||
-      kind == OpcodeKind::CheckClosureCall || kind == OpcodeKind::GroupBegin ||
-      kind == OpcodeKind::GroupNext || kind == OpcodeKind::RestoreBindings) {
-    throw std::invalid_argument(
-        "stdlib raw calls do not support frame or closure opcodes");
-  }
-  if (const auto kind = vm_.getOpcodeKind(fnOp);
-      kind == OpcodeKind::PushGuard || kind == OpcodeKind::PopGuard ||
-      kind == OpcodeKind::CheckGuards || kind == OpcodeKind::OpenGuardScope ||
-      kind == OpcodeKind::CloseGuardScope ||
-      kind == OpcodeKind::BeginMutationGroup ||
-      kind == OpcodeKind::EndMutationGroup)
-    throw std::invalid_argument(
-        "stdlib raw calls do not support runtime contract guards/groups");
-  if (vm_.getOpcodeKind(fnOp) == OpcodeKind::VqlFieldProbe)
-    throw std::invalid_argument(
-        "stdlib raw calls do not support named field probes");
-  if (vm_.getOpcodeKind(fnOp) == OpcodeKind::VqlMaskProbe)
-    throw std::invalid_argument(
-        "stdlib raw calls do not support shape link probes");
-  if (const auto kind = vm_.getOpcodeKind(fnOp);
-      kind == OpcodeKind::CellOfInt || kind == OpcodeKind::IntOfCell ||
-      kind == OpcodeKind::EpochOfCell || kind == OpcodeKind::ApplyPath ||
-      kind == OpcodeKind::ShapeHolds || kind == OpcodeKind::ApplyShape ||
-      kind == OpcodeKind::ShapeProject)
-    throw std::invalid_argument(
-        "stdlib raw calls do not support cell-number conversions");
-  if (vm_.getOpcodeKind(fnOp) == OpcodeKind::VqlMaskLinks)
-    throw std::invalid_argument(
-        "stdlib raw calls do not support shape projection mutations");
-  if (vm_.getOpcodeKind(fnOp) == OpcodeKind::ScopedChoice)
-    throw std::invalid_argument(
-        "stdlib raw calls do not support scoped choices");
-  if (vm_.getOpcodeKind(fnOp) == OpcodeKind::VqlString ||
-      vm_.getOpcodeKind(fnOp) == OpcodeKind::VqlAdd ||
-      vm_.getOpcodeKind(fnOp) == OpcodeKind::VqlBoxScalar) {
-    throw std::invalid_argument(
-        "stdlib raw calls do not support VQL scalar reference-slot operands");
-  }
+      kind && opcodeInfo(*kind).rawCallRefusal)
+    throw std::invalid_argument(std::string{*opcodeInfo(*kind).rawCallRefusal});
   std::string opName = core_.arena().textOf(fnOp);
   if (opName.starts_with("#ARRAY_")) {
     if (opName == "#ARRAY_IOTA") {

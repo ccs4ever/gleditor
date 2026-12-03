@@ -614,16 +614,14 @@ TEST(VQLShapeHoldsOpcodeTest, TheDecodeCeilingReachesItAndStopsThere) {
                 static_cast<std::int64_t>(OpcodeKind::ShapeHolds))),
             OpcodeKind::ShapeHolds);
   EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ShapeProject) + 1)));
+      static_cast<std::int64_t>(zigzag::vortex::opcodeCount))));
   EXPECT_TRUE(vm.registerProgramOps(std::vector<CellRef>{arena.makeScalarCell(
       static_cast<std::int64_t>(OpcodeKind::ShapeHolds))}));
 }
 
 TEST(VQLShapeHoldsOpcodeTest, TheNameTablesKnowIt) {
-  EXPECT_EQ(xanadu::vpl::VPLCompiler::opcodeMnemonic(OpcodeKind::ShapeHolds),
+  EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::ShapeHolds),
             "SHAPE_HOLDS");
-  EXPECT_EQ(xanadu::vql::VQLCompiler::opcodeMnemonic(OpcodeKind::ShapeHolds),
-            "SHAPEHOLDS");
 }
 
 TEST(VQLShapeHoldsOpcodeTest, RawStdlibCallsRefuseIt) {

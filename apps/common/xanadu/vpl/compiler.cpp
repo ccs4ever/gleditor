@@ -230,158 +230,6 @@ void formatASTNode(std::ostringstream &oss, const AstNode &node,
 
 } // namespace
 
-std::string_view
-VPLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
-  switch (kind) {
-  case OpcodeKind::Add:
-    return "ADD";
-  case OpcodeKind::Sub:
-    return "SUB";
-  case OpcodeKind::Mul:
-    return "MUL";
-  case OpcodeKind::Div:
-    return "DIV";
-  case OpcodeKind::DivMod:
-    return "DIVMOD";
-  case OpcodeKind::Mod:
-    return "MOD";
-  case OpcodeKind::Neg:
-    return "NEG";
-  case OpcodeKind::Eq:
-    return "EQ";
-  case OpcodeKind::Neq:
-    return "NEQ";
-  case OpcodeKind::Lt:
-    return "LT";
-  case OpcodeKind::Lte:
-    return "LTE";
-  case OpcodeKind::Gt:
-    return "GT";
-  case OpcodeKind::Gte:
-    return "GTE";
-  case OpcodeKind::And:
-    return "AND";
-  case OpcodeKind::Or:
-    return "OR";
-  case OpcodeKind::Not:
-    return "NOT";
-  case OpcodeKind::Link:
-    return "LINK";
-  case OpcodeKind::Break:
-    return "BREAK";
-  case OpcodeKind::New:
-    return "NEW";
-  case OpcodeKind::Value:
-    return "VALUE";
-  case OpcodeKind::Splice:
-    return "SPLICE";
-  case OpcodeKind::Clone:
-    return "CLONE";
-  case OpcodeKind::Jump:
-    return "JUMP";
-  case OpcodeKind::Branch:
-    return "BRANCH";
-  case OpcodeKind::Call:
-    return "CALL";
-  case OpcodeKind::Return:
-    return "RETURN";
-  case OpcodeKind::Halt:
-    return "HALT";
-  case OpcodeKind::Nop:
-    return "NOP";
-  case OpcodeKind::Bind:
-    return "BIND";
-  case OpcodeKind::Resolve:
-    return "RESOLVE";
-  case OpcodeKind::Assert:
-    return "ASSERT";
-  case OpcodeKind::Abs:
-    return "ABS";
-  case OpcodeKind::Min:
-    return "MIN";
-  case OpcodeKind::Max:
-    return "MAX";
-  case OpcodeKind::Clamp:
-    return "CLAMP";
-  case OpcodeKind::Trim:
-    return "TRIM";
-  case OpcodeKind::ToLower:
-    return "TOLOWER";
-  case OpcodeKind::ToUpper:
-    return "TOUPPER";
-  case OpcodeKind::Unify:
-    return "UNIFY";
-  case OpcodeKind::IsVar:
-    return "ISVAR";
-  case OpcodeKind::MakeVar:
-    return "MAKEVAR";
-  case OpcodeKind::MakeTerm:
-    return "MAKETERM";
-  case OpcodeKind::Deref:
-    return "DEREF";
-  case OpcodeKind::Choice:
-    return "CHOICE";
-  case OpcodeKind::ScopedChoice:
-    return "SCOPEDCHOICE";
-  case OpcodeKind::VqlFieldProbe:
-    return "VQLFIELDPROBE";
-  case OpcodeKind::Fail:
-    return "FAIL";
-  case OpcodeKind::Cut:
-    return "CUT";
-  case OpcodeKind::ChoiceDepth:
-    return "CHOICEDEPTH";
-  case OpcodeKind::Linked:
-    return "LINKED";
-  case OpcodeKind::Find:
-    return "FIND";
-  case OpcodeKind::FieldSet:
-    return "SET";
-  case OpcodeKind::RunCall:
-    return "RUNCALL";
-  case OpcodeKind::RunResume:
-    return "RUNRESUME";
-  case OpcodeKind::RelationNext:
-    return "RELATIONNEXT";
-  case OpcodeKind::DimByName:
-    return "DIMBYNAME";
-  case OpcodeKind::Hypertime:
-    return "HYPERTIME";
-  case OpcodeKind::Pow:
-    return "POW";
-  case OpcodeKind::SameCell:
-    return "SAMECELL";
-  case OpcodeKind::PinHistorical:
-    return "PINHISTORICAL";
-  case OpcodeKind::CheckClosureCall:
-    return "CHECK_CLOSURE_CALL";
-  case OpcodeKind::GroupBegin:
-    return "GROUP_BEGIN";
-  case OpcodeKind::GroupNext:
-    return "GROUP_NEXT";
-  case OpcodeKind::ProjectTopology:
-    return "PROJECT_TOPOLOGY";
-  case OpcodeKind::VqlMaskProbe:
-    return "VQL_MASK_PROBE";
-  case OpcodeKind::CellOfInt:
-    return "CELL_OF_INT";
-  case OpcodeKind::IntOfCell:
-    return "INT_OF_CELL";
-  case OpcodeKind::EpochOfCell:
-    return "EPOCH_OF_CELL";
-  case OpcodeKind::ApplyPath:
-    return "APPLY_PATH";
-  case OpcodeKind::ShapeHolds:
-    return "SHAPE_HOLDS";
-  case OpcodeKind::ApplyShape:
-    return "APPLY_SHAPE";
-  case OpcodeKind::ShapeProject:
-    return "SHAPE_PROJECT";
-  default:
-    return "UNKNOWN";
-  }
-}
-
 VPLCompiler::VPLCompiler(zigzag::vortex::VortexCore &core,
                          zigzag::vortex::VortexVM &vm)
     : core_(core), vm_(vm) {}
@@ -1398,8 +1246,10 @@ std::string VPLCompiler::disassemble(std::optional<CellRef> entryOp,
       break;
     }
 
-    auto kindOpt          = vm_.getOpcodeKind(cur);
-    std::string_view mnem = kindOpt ? opcodeMnemonic(*kindOpt) : "UNKNOWN";
+    auto kindOpt                = vm_.getOpcodeKind(cur);
+    const std::string_view mnem = kindOpt
+                                      ? zigzag::vortex::opcodeMnemonic(*kindOpt)
+                                      : zigzag::vortex::unnamedOpcodeText;
 
     std::string label = core_.arena().textOf(cur);
 
