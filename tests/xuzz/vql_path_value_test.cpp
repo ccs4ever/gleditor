@@ -550,7 +550,31 @@ TEST(VQLPathValueOpcodeTest, ExportRefusesAProgramApplyingAPathByName) {
   EXPECT_THAT(message, HasSubstr("cannot export ApplyPath"));
 }
 
-TEST(VQLPathValueOpcodeTest, VagentRefusesItByOrdinalNotByArityRow) {
+// P4: vagent knows the opcode's subjects, handle, ceiling and one output, so
+// a graph holding it validates and runs to the same stream a direct step does.
+TEST(VQLPathValueOpcodeTest, VagentValidatesAndRunsAGraphHoldingIt) {
+  ApplyPathHarness h;
+  auto binds = xanadu::vagent::mintMetaBindSet(
+      h.arena, h.core, h.arena.makeCell(), h.arena.makeCell());
+  ASSERT_TRUE(binds.has_value());
+  xanadu::vagent::MetaRuntime meta(h.core, h.vm, *binds);
+  const auto path = h.mint("/+d.fwd");
+  const auto out  = h.arena.makeCell();
+  const auto op   = h.vm.mintOpcode(OpcodeKind::ApplyPath);
+  h.core.bindInput(op, h.chain[0]);
+  h.core.bindInput(op, h.arena.makeScalarCell(static_cast<std::int64_t>(path)));
+  h.core.bindInput(op, h.arena.makeScalarCell(std::int64_t{8}));
+  h.core.bindOutput(op, out);
+  const auto ret = h.vm.mintOpcode(OpcodeKind::Return);
+  ASSERT_TRUE(h.arena.link(op, h.core.dims().spin, DimVector::POS, ret));
+  const auto report = meta.validate(op, {.runReachable = true});
+  EXPECT_TRUE(report.ok) << report.detail;
+  const auto done = h.vm.run(h.vm.spawnCursor(op), 100000);
+  ASSERT_TRUE(done.success) << done.errorMessage;
+  EXPECT_EQ(h.vm.resultCells(out).size(), 2u);
+}
+
+TEST(VQLPathValueOpcodeTest, VagentRefusesAnApplyPathWithTheWrongOperandCount) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   zigzag::vortex::VortexVM vm{core};
@@ -563,11 +587,10 @@ TEST(VQLPathValueOpcodeTest, VagentRefusesItByOrdinalNotByArityRow) {
   const auto op = vm.mintOpcode(OpcodeKind::ApplyPath);
   core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
-  core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindOutput(op, arena.makeCell());
   const auto report = meta.validate(op, {.runReachable = false});
   EXPECT_FALSE(report.ok);
-  EXPECT_THAT(report.detail, HasSubstr("absent from the arity table"));
+  EXPECT_THAT(report.detail, HasSubstr("wing arity differs"));
 }
 
 } // namespace

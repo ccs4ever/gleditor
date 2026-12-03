@@ -76,13 +76,6 @@ const std::set<OpcodeKind> &deliberatelyRefused() {
       OpcodeKind::CellOfInt,
       OpcodeKind::IntOfCell,
       OpcodeKind::EpochOfCell,
-      // Refused by ordinal, as the conversions are: a run-time path handle is
-      // a VQL session cell, and vagent neither mints nor applies one, so an
-      // arity row would only invite a graph to forge a handle number.
-      OpcodeKind::ApplyPath,
-      // Refused by ordinal for the same reason: the handle is a session cell
-      // (arity rows for it are P4's, a separate approval).
-      OpcodeKind::ShapeHolds,
   };
   return kinds;
 }
@@ -192,6 +185,33 @@ TEST(VagentArityTest, VqlMaskProbeTakesOwnerDefaultAndMaskPairsAndOneOutput) {
         << outputs << " outputs";
 }
 
+TEST(VagentArityTest, ApplyPathTakesSubjectsHandleCeilingAndOneOutput) {
+  Harness h;
+  EXPECT_TRUE(h.validateShape(OpcodeKind::ApplyPath, 3, 1).ok);
+  // Fixed, not variadic: a missing or extra operand must still refuse.
+  for (const std::size_t inputs : {0U, 2U, 4U, 6U}) {
+    const auto report = h.validateShape(OpcodeKind::ApplyPath, inputs, 1);
+    EXPECT_FALSE(report.ok) << inputs << " inputs";
+    EXPECT_NE(report.detail.find("arity"), std::string::npos) << report.detail;
+  }
+  for (const std::size_t outputs : {0U, 2U})
+    EXPECT_FALSE(h.validateShape(OpcodeKind::ApplyPath, 3, outputs).ok)
+        << outputs << " outputs";
+}
+
+TEST(VagentArityTest, ShapeHoldsTakesCandidateHandleThreeCeilingsAndOneOutput) {
+  Harness h;
+  EXPECT_TRUE(h.validateShape(OpcodeKind::ShapeHolds, 5, 1).ok);
+  for (const std::size_t inputs : {0U, 2U, 4U, 6U, 10U}) {
+    const auto report = h.validateShape(OpcodeKind::ShapeHolds, inputs, 1);
+    EXPECT_FALSE(report.ok) << inputs << " inputs";
+    EXPECT_NE(report.detail.find("arity"), std::string::npos) << report.detail;
+  }
+  for (const std::size_t outputs : {0U, 2U})
+    EXPECT_FALSE(h.validateShape(OpcodeKind::ShapeHolds, 5, outputs).ok)
+        << outputs << " outputs";
+}
+
 TEST(VagentArityTest, TheNewKindsAreNotImpureStructuralWrites) {
   // ProjectTopology mints detached ephemeral cells and VqlMaskProbe only
   // reads; neither writes a Structure operation, so a pure-flagged fragment
@@ -201,6 +221,9 @@ TEST(VagentArityTest, TheNewKindsAreNotImpureStructuralWrites) {
                                                  .expectPure   = true};
   EXPECT_TRUE(h.validateShape(OpcodeKind::ProjectTopology, 3, 1, pure).ok);
   EXPECT_TRUE(h.validateShape(OpcodeKind::VqlMaskProbe, 2, 1, pure).ok);
+  // ApplyPath and ShapeHolds only read links, as VqlMaskProbe does.
+  EXPECT_TRUE(h.validateShape(OpcodeKind::ApplyPath, 3, 1, pure).ok);
+  EXPECT_TRUE(h.validateShape(OpcodeKind::ShapeHolds, 5, 1, pure).ok);
   EXPECT_FALSE(h.validateShape(OpcodeKind::New, 4, 1, pure).ok);
 }
 
