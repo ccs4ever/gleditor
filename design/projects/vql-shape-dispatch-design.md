@@ -3172,8 +3172,9 @@ string, resume, comparison and closure executors call `acceptsOperands` instead 
 print `opcodeMnemonic(kind)` from the table.
 
 *Canonical spelling: the enumerator in UPPER_SNAKE_CASE* (`SHAPE_HOLDS`, `APPLY_PATH`, `DIV_MOD`,
-`CHOICE_DEPTH`), with one exception kept because both front ends have always printed it, FieldSet as
-`SET`. The evidence, by what existing text relies on:
+`CHOICE_DEPTH`, `FIELD_SET`), with no exception. FieldSet printed as `SET` until 2026-12-03, when
+the owner asked for `FIELD_SET` for consistency (branch `fieldset`). The evidence, by what existing
+text relies on:
 
 - Disassembly output across the two front ends. Of the 83 multi-word names the two printed, 46 were
   underscored and 37 run together; the 11 ordinals they disagreed on were each underscored by one
@@ -3188,7 +3189,7 @@ print `opcodeMnemonic(kind)` from the table.
 - Nothing parses a mnemonic. `opcodeMnemonic` was called only by the two `disassemble` functions, so
   no front end needs its own spelling and none was found that does.
 - The one derivable rule lets a new opcode's name be written by reading its enumerator, and a
-  compile-time check in `opcode_tables_agree_test.cpp` enforces it (FieldSet excepted).
+  compile-time check in `opcode_tables_agree_test.cpp` enforces it.
 
 Ordinals 47-66, 69-80, 80, 93 and 94 are named by the table, so the gap list is gone, including
 `CurrentTimestamp` (80), which neither front end had ever named.
