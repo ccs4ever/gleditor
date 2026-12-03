@@ -29,6 +29,10 @@
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
+namespace zigzag::vortex {
+class VortexVM;
+}
+
 namespace xanadu::vql {
 
 using xanadu::MultiStoreCoordinator;
@@ -207,6 +211,13 @@ public:
   /// keep its number; the last two keep every cell from here on.
   [[nodiscard]] std::expected<ReclaimReport, ReclaimDeclined>
   reclaim(std::vector<zigzag::CellRef> &results);
+  /// The VM a running query uses, or null. A collection that moves held
+  /// closures assembles them again through a VM and prunes the stale entries
+  /// of the dead cells from it; a second VM over the same core would replace
+  /// the running one's write guard, so the query's own is lent here for its
+  /// duration. With none attached, a collection makes a short-lived VM of its
+  /// own, which is right only when no other VM is running over the core.
+  void attachVm(zigzag::vortex::VortexVM *vm) noexcept { vm_ = vm; }
   /// Cells at and above this number may be renumbered by a collection.
   [[nodiscard]] std::uint32_t reclaimFloor() const noexcept {
     return reclaimFloor_;
@@ -324,6 +335,7 @@ private:
   /// R-C: cells below this have been pinned (a retained program, a host's own
   /// cell, a refused collection) and are never renumbered.
   std::uint32_t reclaimFloor_{0};
+  zigzag::vortex::VortexVM *vm_{nullptr};
   /// The arena's size when this session last settled a query cleanly; any
   /// other size at the next query means someone else minted cells.
   std::optional<std::size_t> settledCells_;

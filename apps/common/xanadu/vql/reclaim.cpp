@@ -9,8 +9,11 @@
  * them: from the session's roots into fresh arena storage, then a swap.
  */
 #include <algorithm>
+#include <format>
+#include <unordered_map>
 #include <unordered_set>
 
+#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/shape_cells.hpp"
 #include "common/xanadu/vql/view_cells.hpp"
@@ -155,6 +158,43 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   for (const auto &[name, mount] : sessionMounts_)
     roots.insert(roots.end(), mount.roots.begin(), mount.roots.end());
 
+  // A held closure names its cells by number, so its cells cannot be moved one
+  // by one; but its image is by value, so it moves as a whole: read here, left
+  // out of the roots so its old cells are garbage, and assembled again once
+  // the collection is done. A closure whose image cannot be read stays a root
+  // and the collection declines on it by name (Unmovable), as it did before.
+  struct HeldToMove {
+    zigzag::CellRef root;
+    zigzag::vortex::HeldClosureImage image;
+  };
+  std::vector<HeldToMove> heldMoves;
+  std::optional<zigzag::vortex::VortexVM> ownVm;
+  const auto vm = [&]() -> zigzag::vortex::VortexVM & {
+    if (vm_) return *vm_;
+    if (!ownVm) ownVm.emplace(core());
+    return *ownVm;
+  };
+  if (const auto heldDim = zigzag::vortex::heldClosureDimension(core())) {
+    // Below the arena's own floor a cell keeps its number, so a copy of it
+    // would only be a second closure.
+    const auto movableFrom = std::max(reclaimFloor_, arena().identityFloor());
+    std::unordered_set<zigzag::CellRef> offered;
+    for (const auto root : roots) {
+      const auto dense = arena().denseOf(root);
+      if (!dense || *dense < movableFrom || !offered.insert(root).second ||
+          !zigzag::vortex::heldClosureEpoch(arena(), *heldDim, root))
+        continue;
+      if (auto image = zigzag::vortex::captureClosure(
+              vm(), root, zigzag::vortex::defaultHeldClosureNodeLimit,
+              zigzag::vortex::WorkCharge::Uncharged))
+        heldMoves.push_back({root, std::move(*image)});
+    }
+    std::erase_if(roots, [&](const zigzag::CellRef root) {
+      return std::ranges::any_of(
+          heldMoves, [&](const auto &held) { return held.root == root; });
+    });
+  }
+
   const auto viewDims  = findViewDimensions(core());
   const auto shapeDims = findShapeDimensions(core());
   const auto pathDims  = findPathDimensions(core());
@@ -236,7 +276,25 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   }
 
   const auto &moved = done->moved;
-  const auto to     = [&moved](const zigzag::CellRef cell) {
+  // Assembled after the swap: the old cells were garbage, and the new ones
+  // are the newest cells, whose box records the epoch the swap just began.
+  std::unordered_map<zigzag::CellRef, zigzag::CellRef> heldMoved;
+  if (!heldMoves.empty()) {
+    vm().pruneAssemblyState();
+    for (const auto &held : heldMoves) {
+      const auto made = zigzag::vortex::assembleClosure(
+          vm(), held.image, zigzag::vortex::WorkCharge::Uncharged);
+      if (!made)
+        throw std::runtime_error(
+            std::format("a held closure could not be assembled again after "
+                        "the collection: {}",
+                        made.error().message));
+      heldMoved.emplace(held.root, *made);
+    }
+  }
+  const auto to = [&moved, &heldMoved](const zigzag::CellRef cell) {
+    if (const auto held = heldMoved.find(cell); held != heldMoved.end())
+      return held->second;
     const auto found = moved.find(cell);
     return found == moved.end() ? cell : found->second;
   };
@@ -245,7 +303,9 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   };
   rekey(results);
   for (auto &[id, root] : hostRoots_) {
-    if (root.died || !moved.contains(root.cell)) continue;
+    if (root.died ||
+        (!moved.contains(root.cell) && !heldMoved.contains(root.cell)))
+      continue;
     root.cell  = to(root.cell);
     root.epoch = arena().epochOfCell(root.cell).value_or(root.epoch);
   }
@@ -334,9 +394,12 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
 
   settledCells_ = arena().cellCount();
   settledEpoch_ = arena().releaseEpoch();
-  reclaimKept_  = done->cellsAfter - done->floor;
+  // Counted after the held closures were assembled again: they are survivors,
+  // and the pin floor and the collection trigger measure what is kept.
+  const auto cellsAfter = static_cast<std::uint32_t>(arena().cellCount());
+  reclaimKept_          = cellsAfter - done->floor;
   return ReclaimReport{.cellsBefore = done->cellsBefore,
-                       .cellsAfter  = done->cellsAfter};
+                       .cellsAfter  = cellsAfter};
 }
 
 } // namespace xanadu::vql

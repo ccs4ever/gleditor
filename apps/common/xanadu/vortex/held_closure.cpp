@@ -47,12 +47,36 @@ constexpr std::string_view roleName(const Role role) {
   return "unknown";
 }
 
+/// Suspends the arena's work fuel for a scope and puts it back, for the callers
+/// that asked for WorkCharge::Uncharged.
+class FuelSuspension {
+public:
+  FuelSuspension(const ArenaManifold &arena, const WorkCharge charge)
+      : arena_(arena), fuel_(arena.workRemaining()),
+        active_(charge == WorkCharge::Uncharged) {
+    if (active_) arena_.restoreWorkRemaining(std::nullopt);
+  }
+  FuelSuspension(const FuelSuspension &)            = delete;
+  FuelSuspension &operator=(const FuelSuspension &) = delete;
+  ~FuelSuspension() {
+    if (active_) arena_.restoreWorkRemaining(fuel_);
+  }
+
+private:
+  const ArenaManifold &arena_;
+  std::optional<std::size_t> fuel_;
+  bool active_;
+};
+
 class Capturer {
 public:
   Capturer(const VortexVM &vm, const std::size_t nodeLimit)
       : vm_(vm), arena_(vm.core().arena()), nodeLimit_(nodeLimit) {}
 
   HeldClosureImage run(const CellRef root) {
+    // First: a stale root's records may read as another closure's.
+    if (const auto stale = heldClosureStaleReason(vm_.core(), root))
+      refuse(*stale);
     const auto parsed = vm_.closureValue(root);
     if (!parsed)
       refuse(std::format("cell {} is not a closure value: {}", root,
@@ -77,7 +101,7 @@ private:
       refuse(std::format(
           "captured cell {} is a runtime object (a closure value or bindings "
           "record), which names cells by number; a held closure captures "
-          "values only",
+          "values only, so a nested closure is refused",
           cell));
     for (const auto &link : arena_.dimensionsOf(cell))
       if (link.neighbor(DimVector::POS) || link.neighbor(DimVector::NEG))
@@ -314,7 +338,8 @@ CellRef makeCopy(ArenaManifold &arena, const HeldCellImage &image) {
 
 std::expected<HeldClosureImage, HeldClosureRefusal>
 captureClosure(const VortexVM &vm, const CellRef closureValue,
-               const std::size_t nodeLimit) {
+               const std::size_t nodeLimit, const WorkCharge charge) {
+  const FuelSuspension fuel(vm.core().arena(), charge);
   try {
     return Capturer(vm, nodeLimit).run(closureValue);
   } catch (const Refused &refused) {
@@ -323,9 +348,11 @@ captureClosure(const VortexVM &vm, const CellRef closureValue,
 }
 
 std::expected<CellRef, HeldClosureRefusal>
-assembleClosure(VortexVM &vm, const HeldClosureImage &image) {
+assembleClosure(VortexVM &vm, const HeldClosureImage &image,
+                const WorkCharge charge) {
   auto &core  = vm.core();
   auto &arena = core.arena();
+  const FuelSuspension fuel(arena, charge);
   if (arena.outstandingMarks() != 0)
     return std::unexpected(HeldClosureRefusal{
         "a held closure is assembled outside a program area, and a mark is "
@@ -456,6 +483,24 @@ bool heldClosureIsCurrent(const ArenaManifold &arena,
                           const DimRef heldDimension, const CellRef cell) {
   const auto recorded = heldClosureEpoch(arena, heldDimension, cell);
   return recorded && arena.epochOfCell(cell) == recorded;
+}
+
+std::optional<std::string> heldClosureStaleReason(const VortexCore &core,
+                                                  const CellRef cell) {
+  const auto dimension = heldClosureDimension(core);
+  if (!dimension) return std::nullopt;
+  const auto &arena = core.arena();
+  if (!arena.contains(cell) || !arena.linked(cell, *dimension, DimVector::POS))
+    return std::nullopt;
+  if (heldClosureIsCurrent(arena, *dimension, cell)) return std::nullopt;
+  const auto recorded = heldClosureEpoch(arena, *dimension, cell);
+  const auto now      = arena.epochOfCell(cell);
+  return std::format(
+      "held closure {} is stale: it was assembled in release epoch {} and "
+      "the arena now reports {} for that number, so its cell numbers may "
+      "name other cells",
+      cell, recorded ? std::to_string(*recorded) : std::string{"(unreadable)"},
+      now ? std::to_string(*now) : std::string{"(no cell)"});
 }
 
 } // namespace zigzag::vortex

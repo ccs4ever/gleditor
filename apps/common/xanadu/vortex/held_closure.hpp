@@ -29,11 +29,15 @@
  *
  * Not mesh-pure and not exportable: a held closure is applied by ApplyClosure
  * or CheckClosureCall, whose rows in opcode_table.hpp refuse the mesh, and
- * exportProgram refuses a session that holds one. Copy-out, settle and reclaim
- * of a held closure are the next card; until then settle shares it by number
- * (it is older than every program mark) and reclaim declines by name while a
- * root reaches it (VQLEngine's Unmovable), see vql-shape-dispatch-design.md
- * section 11.12.
+ * exportProgram refuses a session that holds one.
+ *
+ * Settle carries a closure a query made out by capture() before the release and
+ * assemble() after it, and reclaim moves a held closure the same way (capture,
+ * collect, assemble): a move is a new assembly, so its witness is the new
+ * epoch. A held closure whose witness no longer matches is refused by name
+ * wherever it is applied (heldClosureStaleReason). A closure captured by a
+ * held closure is not carried: capture() refuses it by name. See
+ * vql-shape-dispatch-design.md sections 11.12 and 11.13.
  */
 #ifndef COMMON_XANADU_VORTEX_HELD_CLOSURE_HPP
 #define COMMON_XANADU_VORTEX_HELD_CLOSURE_HPP
@@ -60,6 +64,16 @@ inline constexpr std::string_view heldClosureDimensionName = "d.vortex.held";
 /// name instead of walking the arena, and is a ceiling on one closure, not on
 /// how many a session holds.
 inline constexpr std::size_t defaultHeldClosureNodeLimit = 65'536;
+
+/// Whether capturing or assembling charges the arena's work fuel. A direct
+/// caller pays, one unit per node. Settle and reclaim are the engine's own
+/// bookkeeping after a run: fuel they spent would be taken from whatever reads
+/// the run's results next (the mesh evaluators run settle under execution
+/// limits and then read the answer), and an exhausted budget after the release
+/// would lose a closure already read. They ask for Uncharged, which suspends
+/// the fuel for the call and restores it; the walk is still bounded by the
+/// node limit.
+enum class WorkCharge : std::uint8_t { Charged, Uncharged };
 
 /// Why a closure could not be held, in words that name the cell or the rule.
 struct HeldClosureRefusal {
@@ -149,7 +163,8 @@ struct HeldClosureImage {
  */
 [[nodiscard]] std::expected<HeldClosureImage, HeldClosureRefusal>
 captureClosure(const VortexVM &vm, CellRef closureValue,
-               std::size_t nodeLimit = defaultHeldClosureNodeLimit);
+               std::size_t nodeLimit = defaultHeldClosureNodeLimit,
+               WorkCharge charge     = WorkCharge::Charged);
 
 /**
  * @brief Mint @p image as session-owned cells and return the closure value.
@@ -160,7 +175,8 @@ captureClosure(const VortexVM &vm, CellRef closureValue,
  * first use, stays; it is a name, not a cell of the closure).
  */
 [[nodiscard]] std::expected<CellRef, HeldClosureRefusal>
-assembleClosure(VortexVM &vm, const HeldClosureImage &image);
+assembleClosure(VortexVM &vm, const HeldClosureImage &image,
+                WorkCharge charge = WorkCharge::Charged);
 
 /// captureClosure() then assembleClosure(), for a source that is still there
 /// and a point where no mark is outstanding.
@@ -183,6 +199,19 @@ heldClosureEpoch(const ArenaManifold &arena, DimRef heldDimension,
 /// its recorded epoch is the one the arena reports for it now.
 [[nodiscard]] bool heldClosureIsCurrent(const ArenaManifold &arena,
                                         DimRef heldDimension, CellRef cell);
+
+/**
+ * @brief Why @p cell, a held closure's root, may not be applied or carried:
+ * nullopt for a cell that is not held (an ordinary closure value, which has no
+ * witness) and for a held closure that is current.
+ *
+ * The one reading of the witness every consumer shares: ApplyClosure and
+ * CheckClosureCall refuse a stale held closure with this message, and capture
+ * refuses to copy one, so a number that now names other cells is never run or
+ * duplicated.
+ */
+[[nodiscard]] std::optional<std::string>
+heldClosureStaleReason(const VortexCore &core, CellRef cell);
 
 } // namespace zigzag::vortex
 
