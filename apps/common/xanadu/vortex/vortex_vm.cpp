@@ -29,15 +29,11 @@ namespace zigzag::vortex {
 
 namespace {
 
-// What run() ends in when its cycles are spent; an opcode that charges beyond
-// its own step ends in the same words, which callers classify as a budget.
-constexpr std::string_view maxCyclesMessage = "Exceeded max cycles";
-
 constexpr std::size_t maxParameterPipelineInstructions = 1000;
 
 bool sourceMutatingPrimitive(const OpcodeKind kind,
                              const std::size_t arity) noexcept {
-  return kind == OpcodeKind::VqlMaskLinks ||
+  return kind == OpcodeKind::VqlMaskLinks || kind == OpcodeKind::ApplyShape ||
          ((kind == OpcodeKind::Link || kind == OpcodeKind::Value) &&
           arity >= 4) ||
          ((kind == OpcodeKind::New || kind == OpcodeKind::Break) &&
@@ -178,7 +174,8 @@ bool readsHostState(const OpcodeKind kind) noexcept {
   return kind == OpcodeKind::RelationNext || kind == OpcodeKind::DimByName ||
          kind == OpcodeKind::Hypertime || kind == OpcodeKind::CellOfInt ||
          kind == OpcodeKind::IntOfCell || kind == OpcodeKind::EpochOfCell ||
-         kind == OpcodeKind::ApplyPath || kind == OpcodeKind::ShapeHolds;
+         kind == OpcodeKind::ApplyPath || kind == OpcodeKind::ShapeHolds ||
+         kind == OpcodeKind::ApplyShape;
 }
 
 double toDouble(const CellValue &val) {
@@ -333,7 +330,7 @@ VortexVM::registerProgramOps(std::span<const CellRef> enumeration) {
     // ceiling with the generated-vocabulary bound in meta.cpp.
     if (!kind || *kind < 0 ||
         static_cast<std::uint64_t>(*kind) >
-            static_cast<std::uint64_t>(OpcodeKind::ShapeHolds)) {
+            static_cast<std::uint64_t>(OpcodeKind::ApplyShape)) {
       return std::unexpected("registerProgramOps: recorded cell " +
                              std::to_string(opCell) +
                              " does not decode to an opcode kind");
@@ -610,7 +607,7 @@ std::optional<OpcodeKind> VortexVM::getOpcodeKind(CellRef opCell) const {
   auto val = core_.arena().asInt64(opCell);
   if (val && *val >= 0 &&
       static_cast<std::uint64_t>(*val) <=
-          static_cast<std::uint64_t>(OpcodeKind::ShapeHolds)) {
+          static_cast<std::uint64_t>(OpcodeKind::ApplyShape)) {
     return static_cast<OpcodeKind>(*val);
   }
   return std::nullopt;
@@ -1525,7 +1522,6 @@ ExecutionResult VortexVM::executeVqlMaskLinks(const CellRef opcode,
                            .errorMessage  = std::move(message)};
   };
   try {
-    auto &arena       = core_.arena();
     const auto inputs = inputsOf(opcode);
     if (inputs.size() < 2 || (inputs.size() - 2) % 2 != 0 ||
         !outputsOf(opcode).empty() || !outputs.empty())
@@ -1546,32 +1542,47 @@ ExecutionResult VortexVM::executeVqlMaskLinks(const CellRef opcode,
 
     const auto plan = planMaskRemovals("VqlMaskLinks", inputs, false);
     if (!plan) return fail(plan.error());
-    const auto &owner       = plan->owner;
-    const auto &removals    = plan->removals;
-    const auto foreignOwner = plan->foreignSpace;
+    if (const auto refusal = removeMaskedLinks("VqlMaskLinks", *plan))
+      return fail(*refusal);
+    return {};
+  } catch (const std::exception &error) {
+    return fail(error.what());
+  }
+}
+
+std::optional<std::string>
+VortexVM::removeMaskedLinks(const std::string_view name, const MaskPlan &plan) {
+  const auto fail = [name](const std::string_view message) {
+    return std::optional<std::string>{std::string{name} + " " +
+                                      std::string{message}};
+  };
+  try {
+    auto &arena             = core_.arena();
+    const auto &owner       = plan.owner;
+    const auto &removals    = plan.removals;
+    const auto foreignOwner = plan.foreignSpace;
 
     // The proxy map and this rank's tail cache must remain in agreement. Until
     // unlink maintains that cache, reject the exact index axis before writes.
     if (foreignOwner.has_value() && !removals.empty()) {
       std::size_t preflightWork = 0;
       if (preflightWork >= projectionLimits_.maxSnapshotWork) {
-        return fail("VqlMaskLinks store-ref index preflight limit exceeded");
+        return fail("store-ref index preflight limit exceeded");
       }
       preflightWork++;
       arena.consumeWork();
       const auto indexDimension = arena.storeRefsDimension(*foreignOwner);
       if (!indexDimension) {
-        return fail("VqlMaskLinks store-ref index identity is unavailable");
+        return fail("store-ref index identity is unavailable");
       }
       for (const auto &removal : removals) {
         if (preflightWork >= projectionLimits_.maxSnapshotWork) {
-          return fail("VqlMaskLinks store-ref index preflight limit exceeded");
+          return fail("store-ref index preflight limit exceeded");
         }
         preflightWork++;
         arena.consumeWork();
         if (removal.dimension == *indexDimension) {
-          return fail(
-              "VqlMaskLinks cannot remove an internal store-ref index link");
+          return fail("cannot remove an internal store-ref index link");
         }
       }
     }
@@ -1583,9 +1594,9 @@ ExecutionResult VortexVM::executeVqlMaskLinks(const CellRef opcode,
       zigzag::expectWritten(
           arena.unlink(owner, removal.dimension, removal.direction));
     savepoint.commit();
-    return {};
+    return std::nullopt;
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return std::string{error.what()};
   }
 }
 
@@ -3959,6 +3970,7 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::PinHistorical:
   case OpcodeKind::ProjectTopology:
   case OpcodeKind::ApplyPath:
+  case OpcodeKind::ApplyShape:
     return executeStreamOpcode(kind, opcode, outputs, cursor);
   case OpcodeKind::Jump: {
     if (!inputs.empty() && cursor) {
@@ -4668,7 +4680,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             .errorMessage  = "source-mutating conditions are refused while "
                              "guard state is active"};
   const bool sourceMutation =
-      kind == OpcodeKind::VqlMaskLinks ||
+      kind == OpcodeKind::VqlMaskLinks || kind == OpcodeKind::ApplyShape ||
       ((kind == OpcodeKind::Link || kind == OpcodeKind::Value) &&
        inputCells.size() >= 4) ||
       (kind == OpcodeKind::New && inputCells.size() >= 3) ||
@@ -4679,7 +4691,10 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       sourceMutation
           ? resolveCell(inputCells, {}, cellReferences_, 0, core_.arena())
           : std::nullopt;
-  const bool executesSourceMutation = sourceMutation && mutationSubject;
+  // ApplyShape's subjects are a stream, which names no one cell here, but it
+  // writes whatever it is given: a guarded run needs its group all the same.
+  const bool executesSourceMutation =
+      sourceMutation && (mutationSubject || kind == OpcodeKind::ApplyShape);
   std::optional<MutationGroupMap> stagedParticipants;
   if (executesSourceMutation) {
     const auto active  = guardStacks_.find(cursor);

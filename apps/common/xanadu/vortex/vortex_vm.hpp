@@ -42,6 +42,10 @@ namespace zigzag::vortex {
 inline constexpr std::size_t closureStreamCapacity           = 64;
 inline constexpr std::size_t closureMetadataRelationCapacity = 64;
 
+/// What run() ends in when its cycles are spent. An opcode that charges beyond
+/// its own step ends in the same words, which callers classify as a budget.
+inline constexpr std::string_view maxCyclesMessage = "Exceeded max cycles";
+
 enum class OpcodeKind : std::uint8_t {
   // Arithmetic
   Add,
@@ -309,6 +313,26 @@ enum class OpcodeKind : std::uint8_t {
   // handle is a cell number of the evaluating session's arena. Appended to
   // preserve persisted opcode-kind integers.
   ShapeHolds,
+  // (102) apply_shape of a shape handle read at run time. Inputs: the subject
+  // stream, the handle's cell number and the three ceilings the compiler read
+  // from the settings (vql.shape.max_rules, vql.shape.max_depth,
+  // vql.path.max_steps), all Int64; one stream output, the subjects, masked
+  // and assigned. It reads the handle's rule rank as ShapeHolds does and does
+  // what compileSemanticShapeCall's static lowering does: the mask is folded
+  // from the rules with their targets stripped and applied by the same planner
+  // VqlMaskLinks uses; each signed, non-negated, single-direction dimension
+  // rule with a scalar target links a scalar boxed fresh for each subject, and
+  // one with a path target (d.vql.via) links the one cell the path reaches
+  // from that subject ("reaches no cell" and "reaches several cells" refuse by
+  // name). Void and binder rules assign nothing. A nested, pivot, computed or
+  // late rule, an assignment to d.clone, a handle or a nested shape or a path
+  // whose witness is missing or stale, and two reciprocal claims that name one
+  // slot with different partners are refused by name, and the whole step is
+  // one savepoint, so a refusal leaves every subject untouched. Charged one
+  // cycle per rule read plus the path walker's. A mutation, not mesh-pure and
+  // not exportable: the handle is a cell number of the evaluating session's
+  // arena. Appended to preserve persisted opcode-kind integers.
+  ApplyShape,
 };
 
 /// One RelationNext lookup, as handed to a relation provider.
@@ -1050,6 +1074,11 @@ private:
   [[nodiscard]] bool chargeCycle() noexcept;
   ExecutionResult executeShapeHolds(CellRef opcode,
                                     std::vector<CellValue> &outputs);
+  /// The body of ApplyShape (vortex_apply_shape.cpp), given its operand and
+  /// output registers by the stream dispatcher.
+  ExecutionResult executeApplyShape(CellRef opcode,
+                                    const std::vector<CellRef> &inputs,
+                                    const std::vector<CellRef> &slots);
   ExecutionResult executeIntOfCell(CellRef opcode,
                                    std::vector<CellValue> &outputs);
   /// One directed link a mask would remove from the owner.
@@ -1072,6 +1101,11 @@ private:
   /// The planner proper, over an already resolved owner and rule table, so a
   /// reader that holds its masks as data (ShapeHolds) asks the question the
   /// operand-list form asks without minting operand cells.
+  /// Applies @p plan's removals to its owner all-or-nothing; the refusal, by
+  /// @p name, when one cannot be written. The one writer VqlMaskLinks and
+  /// ApplyShape share, so the mask they apply cannot differ.
+  [[nodiscard]] std::optional<std::string>
+  removeMaskedLinks(std::string_view name, const MaskPlan &plan);
   [[nodiscard]] std::expected<MaskPlan, std::string>
   planMaskRemovalsFor(std::string_view name, CellRef owner, bool defaultKeep,
                       const std::unordered_map<DimRef, std::uint8_t> &rules,

@@ -13,17 +13,7 @@ using zigzag::DimVector;
 
 namespace {
 
-/// What one rule cell says, read once.
-struct Rule {
-  CellRef cell{};
-  std::string kind;
-  std::string dimension;
-  /// The rule's dimension, from its d.vql.dim edge; absent for a wildcard.
-  std::optional<DimRef> dimensionCell;
-  bool negated{false};
-  bool bidirectional{false};
-  DimVector direction{DimVector::POS};
-};
+using Rule = ShapeRuleCell;
 
 class Reader {
 public:
@@ -54,40 +44,15 @@ public:
         rules.push_back(std::move(*rule));
       }
 
-    // The mask state in source order, as the compiled predicate builds it: a
-    // wildcard forgets every earlier dimension rule's mask, and `{}` and `{!*}`
-    // make the test exact, `{*}` a has-any-link test.
-    constexpr std::size_t positive = 0;
-    constexpr std::size_t negative = 1;
-    std::map<DimRef, std::array<std::optional<bool>, 2>> masks;
-    bool includeEverything = false;
-    bool exact             = rules.empty();
-    for (const Rule &rule : rules) {
-      if (rule.kind == shapeKindWildcard) {
-        includeEverything = !rule.negated;
-        exact             = rule.negated;
-        masks.clear();
-        continue;
-      }
-      auto &mask = masks[*rule.dimensionCell];
-      if (rule.negated)
-        mask = {false, false};
-      else if (rule.bidirectional)
-        mask = {true, true};
-      else
-        mask[rule.direction == DimVector::POS ? positive : negative] = true;
-    }
+    // The mask state in source order, as the compiled predicate builds it.
+    const auto fold              = foldShapeMask(rules);
+    const bool includeEverything = fold.includeEverything;
+    const bool exact             = fold.exact;
     const auto removes =
         [&](const bool defaultKeep,
             const bool withPairs) -> std::expected<bool, std::string> {
       std::vector<ShapeMaskRule> pairs;
-      if (withPairs)
-        for (const auto &[dimension, sides] : masks)
-          pairs.push_back(
-              {dimension,
-               static_cast<std::uint8_t>(
-                   (sides[positive].value_or(defaultKeep) ? 1 : 0) |
-                   (sides[negative].value_or(defaultKeep) ? 2 : 0))});
+      if (withPairs) pairs = fold.pairs(defaultKeep);
       return probe_(candidate, defaultKeep, pairs);
     };
 
@@ -120,55 +85,7 @@ private:
   }
 
   std::expected<Rule, std::string> read(const CellRef cell) {
-    const auto damaged = [&](const std::string_view what) {
-      return std::unexpected{std::format(
-          "VQL a shape rule is damaged: {} (rule cell {})", what, cell)};
-    };
-    Rule rule{.cell = cell};
-    const auto kindCell = arena_.linked(cell, dims_.kind, DimVector::POS);
-    if (!kindCell) return damaged("it has no kind");
-    rule.kind      = arena_.textOf(*kindCell);
-    rule.dimension = arena_.textOf(cell);
-    if (rule.kind == viewKindPivot || rule.kind == viewKindComputed)
-      return std::unexpected{std::format(
-          "VQL a shape with a {} rule cannot be tested by ShapeHolds: the "
-          "rule is read where the shape is used, as compiled shape predicates "
-          "do not support pivot or virtual rules",
-          rule.kind)};
-    if (rule.kind != shapeKindDim && rule.kind != shapeKindWildcard &&
-        rule.kind != shapeKindNested)
-      return damaged("it has an unknown kind");
-    if (arena_.linked(cell, dims_.late, DimVector::POS) == cell)
-      return std::unexpected{std::format(
-          "VQL shape rule '{}' was made where its target is read at each use "
-          "(d.vql.late): the cells hold no value for it, so a reader with only "
-          "the cells refuses it",
-          rule.dimension)};
-    const auto flag = [&](const DimRef dimension) {
-      return arena_.linked(cell, dimension, DimVector::POS)
-          .and_then([&](const CellRef value) { return arena_.asBool(value); });
-    };
-    const auto negated       = flag(dims_.neg);
-    const auto bidirectional = flag(dims_.bidir);
-    const auto sign          = arena_.linked(cell, dims_.dir, DimVector::POS)
-                          .and_then([&](const CellRef value) {
-                            return arena_.asInt64(value);
-                          });
-    if (!negated || !bidirectional || !sign || (*sign != 1 && *sign != -1))
-      return damaged("negation, direction or bidirectionality is missing");
-    rule.negated       = *negated;
-    rule.bidirectional = *bidirectional;
-    rule.direction     = zigzag::fromSign(*sign);
-    if (rule.kind != shapeKindWildcard) {
-      // One link and one text compare, not a search of every dimension. A
-      // rule without the edge is a malformed or older shape and is refused,
-      // as a shape without a witness is (W2).
-      const auto found = readDimensionEdge(
-          arena_, dims_.dim, cell, "a shape rule '" + rule.dimension + "'");
-      if (!found) return std::unexpected{found.error()};
-      rule.dimensionCell = *found;
-    }
-    return rule;
+    return readShapeRule(arena_, dims_, cell, "tested by ShapeHolds");
   }
 
   std::expected<bool, std::string> ruleHolds(const Rule &rule,

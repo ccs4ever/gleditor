@@ -6,6 +6,7 @@
 // one it always was. The cells are written beside it, for a reader that has
 // only the handle: a stored shape, a result, a value that crossed a query.
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/shape_apply.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -585,6 +586,45 @@ VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
     if (const auto stale = stalePathReason(arena, pathDims, path))
       refuseTarget(*stale + " (path target of shape value '$" + name + "')");
   }
+  return handle;
+}
+
+std::optional<CellRef>
+VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression) {
+  const auto *spelled = std::get_if<std::string>(&expression.kind);
+  if (!spelled) return std::nullopt;
+  const std::string name = bareName(*spelled);
+  if (functorBindings_.contains(name)) return std::nullopt;
+  const auto held = cellsHeldBy(name);
+  // A stream of several handles concatenates their rules into a shape no one
+  // handle holds; only the static path expands that, and refuses it by name.
+  if (held.size() != 1) return std::nullopt;
+  const CellRef handle = held.front();
+  const auto dims      = findShapeDimensions(core_);
+  if (!dims) return std::nullopt;
+  switch (handleKindOf(handle)) {
+  case HandleKind::UnrecordedShape:
+    break;
+  case HandleKind::Shape: {
+    // A recorded handle is expanded from the table unless it shares another by
+    // a box: the table holds that inner shape only as a variable's name, in a
+    // scope this query does not have.
+    const auto boxes =
+        sharedShapeBoxes(core_.arena(), *dims, handle, shapeLimits_.maxDepth);
+    if (!boxes) refuseTarget(boxes.error() + " (shape value '$" + name + "')");
+    if (boxes->empty()) return std::nullopt;
+    break;
+  }
+  default:
+    return std::nullopt;
+  }
+  // Specialise time: the plan is read now, with no budget, so whatever the
+  // opcode would refuse when it runs (a stale witness, a nested, pivot,
+  // computed or late rule, the clone dimension) is refused here by name.
+  const auto pathDims = ensurePathDimensions(core_);
+  const auto plan = planShapeApply(core_, *dims, pathDims, handle, shapeLimits_,
+                                   [] { return true; });
+  if (!plan) refuseTarget(plan.error() + " (shape value '$" + name + "')");
   return handle;
 }
 

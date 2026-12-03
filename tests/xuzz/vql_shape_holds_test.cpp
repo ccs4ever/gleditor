@@ -614,7 +614,7 @@ TEST(VQLShapeHoldsOpcodeTest, TheDecodeCeilingReachesItAndStopsThere) {
                 static_cast<std::int64_t>(OpcodeKind::ShapeHolds))),
             OpcodeKind::ShapeHolds);
   EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ShapeHolds) + 1)));
+      static_cast<std::int64_t>(OpcodeKind::ApplyShape) + 1)));
   EXPECT_TRUE(vm.registerProgramOps(std::vector<CellRef>{arena.makeScalarCell(
       static_cast<std::int64_t>(OpcodeKind::ShapeHolds))}));
 }
@@ -800,7 +800,7 @@ TEST(VQLShapeHoldsOpcodeTest, VagentRefusesItByOrdinalNotByArityRow) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(core, vm, *binds);
   EXPECT_EQ(arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ShapeHolds));
+            static_cast<std::int64_t>(OpcodeKind::ApplyShape));
   const auto op = vm.mintOpcode(OpcodeKind::ShapeHolds);
   for (int operand = 0; operand < 5; ++operand)
     core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
