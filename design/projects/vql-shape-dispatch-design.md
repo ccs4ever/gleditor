@@ -2878,7 +2878,7 @@ included.
 
 *Not built:* `ShapeProject` (P2), which keeps its refusal.
 
-### 11.9 Card P2, `ShapeProject` built (2026-12-03, branch `p2project`)
+### 11.9 Card P2, `ShapeProject` built (2026-12-03, branch `p2project`, commit `bb7dfc35`)
 
 *What the design required.* P2 (§3.2) is one opcode: `ShapeProject(stream, shape) -> stream`, the
 `project` of a handle read at run time. It folds the rule rank to an `EdgeSelection` (the fold of
