@@ -1182,6 +1182,98 @@ the reason the *footprint test* of §7.4 must run the interpreter over a long ca
 The prototype's measurements were taken with `xuzz_test` headless, one case per process, over cases
 `presence|target,N[,DIMS]` and `nested,M`; they are not reproducible from this tree.
 
+#### 7.5.9 Built: the `d.vql.dim` edge (2026-12-02, branch `vqldim`, from `af153085`)
+
+The approved card (7.5.8 item 3). What landed, where it differs from the one-line proposal, and what
+it cost.
+
+**The edge is a box, not a link to the dimension.** `link()` evicts what either end held, and a cell
+has one neighbour a side, so a rule linked to its dimension cell on `d.vql.dim` would take that
+dimension's single negative neighbour from every earlier rule over it (the same reason §9 gives for
+copying a path). Each dimension or nested rule therefore carries one `d.vql.dim` edge to a fresh
+Int64 box holding the dimension cell's number, the pattern view handles use (`CellOfInt`). The
+eviction never arises and 512 rules over eight dimensions each keep theirs
+(`ManyRulesOverOneDimensionEachKeepTheirEdge`). Cost: one cell per rule (six beside the rule's text,
+three flags and kind, where there were five). A path step carries the same edge. The helpers are
+shared (`writeDimensionEdge`, `readDimensionEdge`, `dimensionEdgeBox`, `rewriteDimensionEdge`,
+`view_cells.cpp`); `ShapeDimensions::dim` and `PathDimensions::dim` are one dimension, named with
+the others when the engine is made.
+
+**Mint.** `fillShapeCells` writes the edge at every level for a dimension and a nested rule;
+`mintPath` writes it on each step and now takes the core, since it names the dimension (minting it
+if new). A wildcard has no dimension and no edge; pivot and computed rules are refused as predicates
+before any dimension is read and get none. A dimension that does not exist when the shape is made is
+minted then, so a link written along it later is seen as the search by text would have seen it
+(`ADimensionNamedLaterThanTheShapeIsStillSeen`). That mint is the *program's* until settle, and
+`ProgramArea` counts only the arena's own dimensions, not the core's: the first version lost the
+cell at release and left a dangling number. The compiler now reports a minted edge dimension
+(`CompilationResult::mintedDimension`) and the executor keeps the program for that query, as it does
+for a run that names a dimension. Once.
+
+**Readers changed.** `Reader` in `shape_holds.cpp` reads the edge once per rule into `Rule`, and
+both former sites of `findDimension` (the mask pass and `ruleHolds`) use it; `walkPath` takes each
+step's dimension from `PathStepSpec::cell`, which `readPath` sets from the edge.
+`planMaskRemovalsFor` needed no change: it takes dimension numbers from its caller and never read a
+name. The static consumers (`viaTargets`, `hasLateRule`, `staleShapeReason`,
+`refreshShapeWitnesses`) read no dimension at all, and the compile-time lowerings read the
+compiler's own literal table, so none changed.
+
+**A missing or wrong edge refuses by name, never falls back to a search.** The reader reports "a
+shape rule 'd.x' is damaged: it has no d.vql.dim edge", or that the box is not a number, names no
+cell, or names a cell of another name (a one-compare check that the number still means this rule's
+dimension). This follows W2: absent is not "unchecked", and a text search behind it would hide the
+malformed shape and keep the cost. Like the late refusal it fires when the rule is read, not in a
+pre-walk, so a nested shape whose earlier sibling fails first is refused only if reached. The price
+is that a shape made before this card, or by hand, is refused: nothing is persisted, so none exists
+outside tests (the one hand-built path test now goes through `mintPath`).
+
+**Copy-out, reclamation, interning.**
+
+- *Settle copy-out:* the box is a plain scalar, copied with the rule. A dimension is older than the
+  program or, if the program named it, the program is kept (above), so the copied box needs no
+  remap. Tested by every test that reads the edge of a settled handle.
+- *R-C:* registered dimensions sit under the identity floor and never move, but a plain cell used as
+  a dimension does (34009885). The box is invisible to the arena, so `namedBy` reaches the number
+  for every live shape's rules and every live path's steps, and after the swap the boxes of moved
+  dimensions are rewritten from `Reclaimed::moved`. `ACellUsedAsADimensionIsReachedByTheEdgeAlone`
+  has the edge as the only thing keeping the dimension alive and checks it moved and still reads;
+  `TheEdgeFollowsTheMoveAndTheShapeStillHolds` answers before and after.
+- *Interning:* unchanged. The edge is a pure function of the rules, so equal shapes still intern to
+  one handle (`EqualShapesStillInternToOneHandleAndHoldAsBefore`).
+
+**Fuel.** Nothing new is charged. The rule's one unit already covers its own O(1) reads (kind, three
+flags, now the edge); what the lookup used to cost was an O(dimensions) walk that charged nothing,
+and that walk is gone, so no uncharged work remains in the rule read. No VM cycle charge was added
+(a separate ruling).
+
+**Measured.** Release (`-O3 -g`, clang++), `xuzz_test` headless, one case per process, median of 31
+runs after 5 warm-up, `ShapeHolds` called directly on a holding candidate
+(`VQLDimEdgeMeasureTest.DISABLED_Measure`, case `kind,rules,dims,unrelated`). Machine load average
+13 to 25 before (a sibling build) and 5 to 9 after, 32 cores; ops is 1 and fuel is unchanged in
+every row, so only time moved.
+
+| case                                       | fuel | µs before | µs after | ratio |
+| ------------------------------------------ | ---- | --------- | -------- | ----- |
+| presence, 1 rule, 8 dims                   | 2    | 20.9      | 24.7     | 0.8x  |
+| presence, 8 rules, 8 dims                  | 16   | 42.9      | 27.6     | 1.6x  |
+| presence, 64 rules, 8 dims                 | 128  | 180       | 87       | 2.1x  |
+| presence, 512 rules, 8 dims                | 1024 | 1301      | 228      | 5.7x  |
+| presence, 4096 rules, 4096 dims            | 8192 | 535645    | 4331     | 124x  |
+| nested depth 1                             | 4    | 25.4      | 22.0     | 1.2x  |
+| presence, 64 rules, 8 dims, 4096 unrelated | 128  | 13524     | 51.5     | 262x  |
+| presence, 1 rule, 1 dim, 4096 unrelated    | 2    | 217       | 21.7     | 10x   |
+
+The 4096-rule case went from 535 ms (780 ms when S1 measured it) to 4.3 ms, about 1 µs a rule, the
+cost of reading six cells. The unrelated-dimensions case is the §2.6 probe's: a 64-rule shape no
+longer pays for dimensions it does not name. The one-rule row is within the noise of the load.
+
+**The fixed cost the probe suspected.** Of the roughly 22 µs a call costs at one rule,
+`findShapeDimensions` and `findPathDimensions` (twenty `findDimension` scans per call) are not the
+cause here: one rule over 4096 unrelated dimensions costs 21.7 µs, the same as over none, because
+those dimensions are named when the engine is made and sit at the head of the `d.dims` rank. They
+would cost O(dimensions) each in a core where they were named late; that is a separate fix (cache
+the two structs per VM) and is not made here. What the 22 µs is made of was not profiled.
+
 ## 8. Q5: computed shape targets read as capture-by-value at mint
 
 The owner asked for the implications of reading `{+d.tag: $n + 1}` as capture by value at the moment

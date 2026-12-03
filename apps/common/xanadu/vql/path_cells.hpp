@@ -61,6 +61,7 @@ struct PathDimensions {
   zigzag::DimRef dir{};
   zigzag::DimRef bidir{};
   zigzag::DimRef clamp{};
+  zigzag::DimRef dim{};
   zigzag::DimRef epoch{};
 };
 
@@ -79,6 +80,10 @@ struct PathStepSpec {
   zigzag::DimVector direction{zigzag::DimVector::POS};
   bool bidirectional{false};
   std::optional<RangeClamp> clamp;
+  /// The dimension cell the step's d.vql.dim edge names. Set by readPath and
+  /// absent in a spec nothing has read from cells; it is not part of the
+  /// step's identity, so it is left out of operator==.
+  std::optional<zigzag::DimRef> cell;
 
   /// RangeClamp has no equality of its own, and the AST is not this card's.
   bool operator==(const PathStepSpec &other) const {
@@ -125,10 +130,19 @@ classifyFunctorSteps(std::span<const PathStep> steps);
 /// Mints @p steps as a path cell, or refuses before minting anything: a `$name`
 /// in a dimension, no steps, or more than @p maxSteps. The ceiling is the
 /// caller's (ShapeLimits::maxPathSteps, the vql.path.max_steps setting), so a
-/// host that lowers it is obeyed by the mint and by every later read.
+/// host that lowers it is obeyed by the mint and by every later read. Each
+/// step's dimension is named in the core now (minted if it is not) and its
+/// cell written on the step's d.vql.dim edge, so a walk never searches for it
+/// by text; that is why the mint takes the core.
 [[nodiscard]] std::expected<zigzag::CellRef, PathRefusal>
-mintPath(zigzag::ArenaManifold &arena, const PathDimensions &dims,
+mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
          std::span<const PathStepSpec> steps, std::size_t maxSteps);
+
+/// The dimension edge boxes of @p path's steps, for reclamation to reach and
+/// rewrite. Walks the step rank with the standard rank protection.
+[[nodiscard]] std::vector<zigzag::CellRef>
+stepDimensionBoxes(const zigzag::ArenaManifold &arena,
+                   const PathDimensions &dims, zigzag::CellRef path);
 
 /// True when @p cell carries the path marker, by the dimension's number.
 [[nodiscard]] bool isPathCell(const zigzag::ArenaManifold &arena,
@@ -180,8 +194,9 @@ struct PathWalk {
 /// neighbours, not the start, a rank's cycle ending the walk where it began,
 /// and a bidirectional step the positive walk then the negative one. A
 /// step's clamp then windows that step's whole output, 1-based with negative
-/// indices from the end and out-of-range indices clamped into it. A dimension
-/// the core does not name has no links, so the step reaches nothing.
+/// indices from the end and out-of-range indices clamped into it. A step
+/// reads its dimension from its d.vql.dim edge; a path without one is refused
+/// by readPath, never walked by searching for the dimension by text.
 ///
 /// Zero, one or many cells are all answers: the caller decides what the count
 /// means (exactly one for an assignment, pathTargetMatches for a test).

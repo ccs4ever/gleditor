@@ -334,7 +334,7 @@ struct ApplyPathHarness {
     const auto steps =
         classifyFunctorPath(std::get<PathExpression>(query.expr));
     EXPECT_TRUE(steps.has_value());
-    const auto path = mintPath(arena, *findPathDimensions(core), *steps, 8);
+    const auto path = mintPath(core, *findPathDimensions(core), *steps, 8);
     EXPECT_TRUE(path.has_value());
     return path.value_or(zigzag::noCell);
   }

@@ -265,6 +265,11 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
                    std::get_if<DimensionShapeRule>(&entry.rule)) {
       rule = mintRule(arena, dims, spec->dimName, spec->negated, spec->isBidir,
                       spec->direction);
+      // Named in the core now, minted if need be: a rule made before its
+      // dimension exists must still see links written along it later, as the
+      // search by text it replaces did.
+      writeDimensionEdge(arena, dims.dim, rule,
+                         dimensionForEdge(spec->dimName));
       const bool nested =
           captureShapeTarget(rule, *spec, dims, mint, depth, rulesLeft);
       linkKind(arena, dims, rule, nested ? shapeKindNested : shapeKindDim);
@@ -413,8 +418,8 @@ void VQLCompiler::linkPathTarget(const CellRef rule,
   // a box). The rule owns a copy of the steps instead: a mint under the
   // ceiling, covered by the shape's own settle copy-out and witness refresh.
   const auto pathDims = ensurePathDimensions(core_);
-  const auto path =
-      mintPath(core_.arena(), pathDims, steps, shapeLimits_.maxPathSteps);
+  for (const PathStepSpec &step : steps) (void)dimensionForEdge(step.dimension);
+  const auto path = mintPath(core_, pathDims, steps, shapeLimits_.maxPathSteps);
   if (!path)
     refuseTarget("VQL shape rule '" + spec.dimName +
                  "': " + path.error().message);
