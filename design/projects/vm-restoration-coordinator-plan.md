@@ -1066,3 +1066,10 @@ frame is a reference too. vicon entry and return use `Call` and `Return`. Export
 capture relocate the references. VAgent's `RunCall` and `RunResume` fail targets still read Int64
 and wait for the owner. No format change, no link-semantics change, the A-class refusals and route
 (b) untouched.
+
+Card C0 built (2026-12-03, section 13.11 of `vortex-export-relocation.md`, branch `c0boxes`):
+`exportProgram` now relocates the `d.vql.dim` and `d.vql.nested` Int64 boxes by declaration (one
+table in `program_export.cpp` that card C6 deletes) and refuses a stale or late shape and a stale
+path anywhere in the arena, by name. A new test showed the gap first: the unfixed export wrote boxes
+naming the wrong cells. No opcode, format or link-semantics change; C1, C2, C3 and C5 untouched.
+Dynamic view handles' own source and view boxes are not relocated yet and are not in the card.

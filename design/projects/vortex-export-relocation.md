@@ -382,12 +382,12 @@ The owner accepted option B, "the xanadulogical way". It is built as follows. Pa
 The owner approved one new opcode for computed control targets, with the target held as a reference
 and never an integer. Paths are under `apps/common/xanadu/vortex/` unless they say otherwise.
 
-- **The opcode.** `JumpIndirect`, `JUMP_INDIRECT`, the next append-only number (105 once ApplyLens took 104; one
-  enumerator in `opcode_kind.hpp`, one row in `opcode_table.hpp`, no other table edited). One input,
-  no outputs, `Family::Plain`, not impure. The name is the enumerator in snake case, as the table's
-  naming test requires, and says what differs from `Jump`: the operand is read through a reference.
-  Not mesh-runnable (the row's `meshRefusal` says a reference cell is a cell of the evaluating arena
-  and has no sealed form); no `exportRefusal`, because export relocates it.
+- **The opcode.** `JumpIndirect`, `JUMP_INDIRECT`, the next append-only number (105 once ApplyLens
+  took 104; one enumerator in `opcode_kind.hpp`, one row in `opcode_table.hpp`, no other table
+  edited). One input, no outputs, `Family::Plain`, not impure. The name is the enumerator in snake
+  case, as the table's naming test requires, and says what differs from `Jump`: the operand is read
+  through a reference. Not mesh-runnable (the row's `meshRefusal` says a reference cell is a cell of
+  the evaluating arena and has no sealed form); no `exportRefusal`, because export relocates it.
 - **How the table describes it.** `ControlTarget` gained `viaReference`. The row is
   `{operand 0, transfers, viaReference}`: the operand is the holder, not the instruction. Consumers
   that want an operand that is an opcode cell (mesh seal, VPL's unplaced-label check, vagent's
@@ -730,3 +730,33 @@ a reader who does not use export.
    being a session value?
 1. Convert the boxes to reference cells (C6) before or after export, given that copy-out refuses
    `OpHandle`?
+
+### 13.11 Built: C0, the Int64 boxes (2026-12-03, branch `c0boxes`)
+
+The finding of 13.3 was made by reading. It is now shown by running, and closed.
+
+- **The test first.** `tests/xuzz/vortex_export_boxes_test.cpp` mints two shapes (one nesting the
+  other through a shared handle) and a path, exports, saves, reloads and reads the boxes back.
+  Against the unfixed export all four tests failed. The reloaded `d.vql.dim` boxes of cells 65, 87
+  and 95 each "name no cell", and the `d.vql.nested` box names a cell that is not a shape handle:
+  the boxes went out holding arena numbers. The export did not refuse; it wrote the wrong cells.
+- **The fix.** `program_export.cpp`: `collectBoxes` finds every declared box by the text of its edge
+  dimension, so a box another core wrote is found too. A `d.vql.dim` box becomes a dimension
+  operand, which also puts the dimension in the exported axes; a `d.vql.nested` box naming a handle
+  becomes a reference to it, so a shared handle is written once. A box naming no cell, or a
+  dimension cell whose text is not its owner's, is refused by name before anything is written. Path
+  steps and view rules write their dimension edge on `d.vql.dim`, so one entry covers shape rules,
+  path steps and view rules.
+- **Refusals, arena-wide.** `refuseUntrustedShapes` runs `staleShapeReason` and `hasLateRule` on
+  every shape handle and `stalePathReason` on every path, and refuses "export refuses a stale
+  shape", "a late shape" and "a stale path" by name. One dead handle in a session blocks an
+  unrelated export, the price 13.3 named.
+- **Where the declaration lives, for C6 to delete.** The `BoxEdge` table (`boxEdges`) and
+  `collectBoxes` in `program_export.cpp`. It is the only list of box kinds in export; the edge names
+  come from `view_cells.hpp` and `shape_cells.hpp`, not copied. C6 turns the boxes into reference
+  cells, which the existing reference map relocates, and deletes the table, the scan and the
+  box-naming refusals. `refuseUntrustedShapes` outlives C6 only until C3.
+- **Not done, on purpose.** The witness boxes (`d.vql.epoch`) are exported as they are and a loaded
+  shape is not yet current (C3). Dynamic view handles keep their source and view boxes, which this
+  step does not relocate: they are not in the card. No opcode, no link-semantics change, no format
+  change.
