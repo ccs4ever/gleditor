@@ -16,6 +16,9 @@
 
 set -e
 
+# shellcheck source=tools/xdg-redirect.sh
+. "$(dirname "$0")/xdg-redirect.sh"
+
 SAMPLE=${1:-tests/samples/quick_brown_fox.txt}
 PEER_NS=xudu-seed
 TEST_NS=xudu-leech

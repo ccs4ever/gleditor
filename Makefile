@@ -703,6 +703,11 @@ COMMON_XANADU_OBJS := $(call obj,$(COMMON_XANADU_SRCS))
 COMMON_UI_OBJS     := $(call obj,$(COMMON_UI_SRCS))
 XUDU_CORE_OBJS  := $(COMMON_XANADU_OBJS)
 XUZZ_OBJS       := $(call obj,$(XUZZ_SRCS))
+# One refusal to run without the XDG redirect, shared by all three binaries.
+TEST_SUPPORT_SRCS := tests/support/xdg_guard.cpp
+LIB_TEST_SRCS    += $(TEST_SUPPORT_SRCS)
+ZIGZAG_TEST_SRCS += $(TEST_SUPPORT_SRCS)
+XUZZ_TEST_SRCS   += $(TEST_SUPPORT_SRCS)
 LIB_TEST_OBJS   := $(call obj,$(LIB_TEST_SRCS))
 ZIGZAG_TEST_OBJS := $(call obj,$(ZIGZAG_TEST_SRCS))
 XUZZ_TEST_OBJS  := $(call obj,$(XUZZ_TEST_SRCS))

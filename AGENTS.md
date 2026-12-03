@@ -111,6 +111,12 @@ what `tools/create-sample-xanadocs.sh` uses; prefer it when driving them. If not
 a new tool, add a way (a dummy driver, your own `Xvfb`, a `--no-window` flag) rather than opening a
 window. When visual confirmation is the point, the user will say so.
 
+`gleditor_test`, `xuzz_test` and `zigzag_test` **refuse to start** (exit 2, a message naming the
+variables and this command) unless `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` are all
+set and none lies inside the real home's `.local/share`, `.config` or `.cache`. The check is one
+global environment, `tests/support/xdg_guard.cpp`, linked into all three. `tools/*.sh` that launch
+binaries source `tools/xdg-redirect.sh`, which defaults the three into `build/xdg/`.
+
 ### Running them
 
 ```sh
