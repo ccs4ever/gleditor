@@ -4,81 +4,25 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
-// vagent's `validate` knows an op kind only through the bound arity table.
-// These tests keep that table honest against the VM's opcode enum: a kind
-// the VM decodes is either in the table or on the named list of kinds
-// vagent deliberately refuses, so appending an opcode cannot be skipped
-// silently.
+// vagent's `validate` knows an op kind only through the bound arity table,
+// which mintMetaBindSet reads off the VM's opcode table. These tests prove that
+// reading: a kind the VM decodes is in vagent's table exactly when its row says
+// vagentValidates, with the row's arity, strides and impurity.
 namespace {
 
 using zigzag::CellRef;
+using zigzag::vortex::lastOpcode;
+using zigzag::vortex::opcodeInfo;
 using zigzag::vortex::OpcodeKind;
 
-constexpr auto kLastKind             = OpcodeKind::ShapeProject;
-constexpr auto kLastOrdinal          = static_cast<std::int64_t>(kLastKind);
+constexpr auto kLastOrdinal          = static_cast<std::int64_t>(lastOpcode);
 constexpr std::int64_t kOrdinalSpace = 256; // OpcodeKind is a uint8_t
-
-// Host-state, stream, guard, closure and frame kinds the table has never
-// listed: validate refuses them by ordinal. Adding a kind to the table
-// removes it from here; adding a kind to the VM without choosing a side
-// fails VagentArityTest.EveryOpcodeIsInTheTableOrDeliberatelyRefused.
-const std::set<OpcodeKind> &deliberatelyRefused() {
-  static const std::set<OpcodeKind> kinds{
-      OpcodeKind::MatchContract,
-      OpcodeKind::RequireContract,
-      OpcodeKind::CopyCellRefs,
-      OpcodeKind::ClearCellRefs,
-      OpcodeKind::BranchFalseCell,
-      OpcodeKind::StreamClear,
-      OpcodeKind::StreamAppend,
-      OpcodeKind::StreamBegin,
-      OpcodeKind::RankBegin,
-      OpcodeKind::IteratorNext,
-      OpcodeKind::StreamReverseBegin,
-      OpcodeKind::VqlCompare,
-      OpcodeKind::ResumeInit,
-      OpcodeKind::ResumeSet,
-      OpcodeKind::ProbeLink,
-      OpcodeKind::InvokeFrame,
-      OpcodeKind::ReturnFrame,
-      OpcodeKind::VqlString,
-      OpcodeKind::VqlAdd,
-      OpcodeKind::VqlBoxScalar,
-      OpcodeKind::ScopedChoice,
-      OpcodeKind::VqlFieldProbe,
-      OpcodeKind::PushGuard,
-      OpcodeKind::PopGuard,
-      OpcodeKind::CheckGuards,
-      OpcodeKind::OpenGuardScope,
-      OpcodeKind::CloseGuardScope,
-      OpcodeKind::BeginMutationGroup,
-      OpcodeKind::EndMutationGroup,
-      OpcodeKind::VqlMaskLinks,
-      OpcodeKind::CreateClosure,
-      OpcodeKind::ApplyClosure,
-      OpcodeKind::RestoreBindings,
-      OpcodeKind::CurrentTimestamp,
-      OpcodeKind::RelationNext,
-      OpcodeKind::DimByName,
-      OpcodeKind::Hypertime,
-      OpcodeKind::Pow,
-      OpcodeKind::SameCell,
-      OpcodeKind::PinHistorical,
-      OpcodeKind::CheckClosureCall,
-      OpcodeKind::GroupBegin,
-      OpcodeKind::GroupNext,
-      // Ceiling raised, no arity row: a constant number would let a graph
-      // forge a reference to any cell.
-      OpcodeKind::CellOfInt,
-      OpcodeKind::IntOfCell,
-      OpcodeKind::EpochOfCell,
-  };
-  return kinds;
-}
 
 struct Harness {
   zigzag::ArenaManifold arena;
@@ -124,21 +68,39 @@ TEST(VagentArityTest, TheCeilingIsTheLastOrdinalTheVmDecodes) {
             lastDecoded);
 }
 
-TEST(VagentArityTest, EveryOpcodeIsInTheTableOrDeliberatelyRefused) {
+TEST(VagentArityTest, EveryOpcodeIsInTheTableExactlyWhenItsRowSaysSo) {
   Harness h;
   for (std::int64_t ordinal = 0; ordinal <= kLastOrdinal; ++ordinal) {
     const auto kind   = static_cast<OpcodeKind>(ordinal);
     const auto op     = h.vm.mintOpcode(kind);
     const auto report = h.meta->validate(op, {.runReachable = false});
-    const bool absent = refusedAsAbsent(report);
-    EXPECT_EQ(absent, deliberatelyRefused().contains(kind))
-        << "opcode ordinal " << ordinal
-        << (absent ? " has no arity entry and is not on the deliberately "
-                     "refused list"
-                   : " has an arity entry but is listed as deliberately "
-                     "refused")
-        << ": " << report.detail;
+    EXPECT_EQ(refusedAsAbsent(report), !opcodeInfo(kind).vagentValidates)
+        << "opcode ordinal " << ordinal << ": " << report.detail;
   }
+}
+
+TEST(VagentArityTest, TheBoundTablesCarryTheRowsArityStrideAndImpurity) {
+  Harness h;
+  const auto &binds = h.meta->binds().validate;
+  const auto step   = h.core.dims().step;
+  const auto ints   = [&](const zigzag::CellRef head) {
+    std::vector<std::int64_t> values;
+    for (const auto cell : zigzag::rankAfter(h.arena, head, step))
+      values.push_back(h.arena.asInt64(cell).value_or(-1));
+    return values;
+  };
+  std::vector<std::int64_t> arity, strides, impure;
+  for (const auto &row : zigzag::vortex::opcodeTable) {
+    const auto ordinal = static_cast<std::int64_t>(row.kind);
+    if (!row.vagentValidates) continue;
+    arity.insert(arity.end(), {ordinal, row.in.fixed, row.out.fixed});
+    if (row.in.variadic())
+      strides.insert(strides.end(), {ordinal, row.in.stride});
+    if (row.impure) impure.push_back(ordinal);
+  }
+  EXPECT_EQ(ints(binds.arityTable), arity);
+  EXPECT_EQ(ints(binds.variadicKinds), strides);
+  EXPECT_EQ(ints(binds.impureKinds), impure);
 }
 
 TEST(VagentArityTest, AnAbsentKindIsRefusedNamingItsOrdinal) {

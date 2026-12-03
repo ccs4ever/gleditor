@@ -20,27 +20,6 @@ ExecutionResult invalidStreamOperation(const std::string_view message) {
 
 } // namespace
 
-bool VortexVM::streamStateOpcode(const OpcodeKind kind) const noexcept {
-  switch (kind) {
-  case OpcodeKind::StreamClear:
-  case OpcodeKind::StreamAppend:
-  case OpcodeKind::StreamBegin:
-  case OpcodeKind::StreamReverseBegin:
-  case OpcodeKind::RankBegin:
-  case OpcodeKind::IteratorNext:
-  case OpcodeKind::GroupBegin:
-  case OpcodeKind::GroupNext:
-  case OpcodeKind::PinHistorical:
-  case OpcodeKind::ProjectTopology:
-  case OpcodeKind::ApplyPath:
-  case OpcodeKind::ApplyShape:
-  case OpcodeKind::ShapeProject:
-    return true;
-  default:
-    return false;
-  }
-}
-
 void VortexVM::clearTypedRegister(const CellRef slot) {
   streamSlots_.erase(slot);
   iteratorSlots_.erase(slot);
@@ -292,7 +271,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
 
   switch (kind) {
   case OpcodeKind::StreamClear: {
-    if (!inputs.empty() || slots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::StreamClear, inputs.size(), slots.size()))
       return invalidStreamOperation("StreamClear expects one output register");
     const CellRef slot = slots.front();
     streamSlots_.insert(slot);
@@ -303,7 +282,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::StreamAppend: {
-    if (slots.size() != 1)
+    if (!acceptsOutputs(OpcodeKind::StreamAppend, slots.size()))
       return invalidStreamOperation("StreamAppend expects one output register");
     const CellRef target = slots.front();
     struct InputSnapshot {
@@ -375,7 +354,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
   }
   case OpcodeKind::StreamBegin:
   case OpcodeKind::StreamReverseBegin: {
-    if (slots.size() != 1)
+    if (!acceptsOutputs(kind, slots.size()))
       return invalidStreamOperation(
           "StreamBegin expects one iterator register");
     std::vector<std::shared_ptr<const std::vector<CellRef>>> chunks;
@@ -409,7 +388,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::RankBegin: {
-    if (inputs.size() != 3 || slots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::RankBegin, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "RankBegin expects anchor, dimension, direction, and one iterator");
     const auto anchor   = resultCell(inputs[0]);
@@ -447,7 +426,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::IteratorNext: {
-    if (inputs.size() != 1 || slots.size() != 2)
+    if (!acceptsOperands(OpcodeKind::IteratorNext, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "IteratorNext expects one iterator and item/presence outputs");
     const CellRef source = inputs.front();
@@ -521,7 +500,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::GroupBegin: {
-    if (inputs.size() != 1 || slots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::GroupBegin, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "GroupBegin expects one Groups port and one iterator output");
     const CellRef source = inputs.front();
@@ -580,7 +559,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::GroupNext: {
-    if (inputs.size() != 1 || slots.size() != 2)
+    if (!acceptsOperands(OpcodeKind::GroupNext, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "GroupNext expects one group iterator and stream/presence outputs");
     const CellRef source         = inputs.front();
@@ -705,7 +684,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     break;
   }
   case OpcodeKind::PinHistorical: {
-    if (inputs.size() < 2 || slots.size() != 1) {
+    if (!acceptsOperands(OpcodeKind::PinHistorical, inputs.size(),
+                         slots.size())) {
       return invalidStreamOperation(
           "PinHistorical expects an input stream, a fold constant, and one "
           "output register");
@@ -797,8 +777,10 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     // Inputs: the subject stream, the wildcard flag, the count of added edges,
     // then (dimension, sign) pairs -- the added edges, then the removed ones
     // to the end. The compiler folded the shape's rules, so none is read here.
-    constexpr std::size_t headerInputs = 3;
-    if (inputs.size() < headerInputs || slots.size() != 1) {
+    const std::size_t headerInputs =
+        opcodeInfo(OpcodeKind::ProjectTopology).in.fixed;
+    if (inputs.size() < headerInputs ||
+        !acceptsOutputs(OpcodeKind::ProjectTopology, slots.size())) {
       return invalidStreamOperation(
           "ProjectTopology expects a subject stream, a wildcard flag, an "
           "added-edge count, edge pairs and one output register");
@@ -840,8 +822,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     // stream opcode and not a Vortex loop for the reason walkPath is C++: it
     // is the body of a query step run once per candidate cell, and it needs the
     // arena's linked read, its work budget and its proxy minting.
-    constexpr std::size_t applyInputs = 3;
-    if (inputs.size() != applyInputs || slots.size() != 1)
+    if (!acceptsOperands(OpcodeKind::ApplyPath, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "ApplyPath expects subjects, a path handle, a step ceiling and one "
           "output register");

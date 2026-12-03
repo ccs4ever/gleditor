@@ -396,14 +396,10 @@ TEST(VortexCellIntTest, RawStdlibCallsRefuseBoth) {
 }
 
 TEST(VortexCellIntTest, TheNameTablesKnowBoth) {
-  EXPECT_EQ(xanadu::vpl::VPLCompiler::opcodeMnemonic(OpcodeKind::CellOfInt),
+  EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::CellOfInt),
             "CELL_OF_INT");
-  EXPECT_EQ(xanadu::vpl::VPLCompiler::opcodeMnemonic(OpcodeKind::IntOfCell),
+  EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::IntOfCell),
             "INT_OF_CELL");
-  EXPECT_EQ(xanadu::vql::VQLCompiler::opcodeMnemonic(OpcodeKind::CellOfInt),
-            "CELLOFINT");
-  EXPECT_EQ(xanadu::vql::VQLCompiler::opcodeMnemonic(OpcodeKind::IntOfCell),
-            "INTOFCELL");
 }
 
 // A literal Int64 in an artifact is a constant, and the evaluating arena is a
@@ -618,7 +614,7 @@ TEST(VortexCellIntTest, VagentRefusesBothByOrdinalAndStops) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(h.core, h.vm, *binds);
   EXPECT_EQ(h.arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ShapeProject));
+            static_cast<std::int64_t>(zigzag::vortex::lastOpcode));
   for (const auto kind : {OpcodeKind::CellOfInt, OpcodeKind::IntOfCell}) {
     const auto op = h.vm.mintOpcode(kind);
     h.core.bindInput(op, h.arena.makeScalarCell(std::int64_t{1}));
@@ -633,7 +629,7 @@ TEST(VortexCellIntTest, VagentRefusesBothByOrdinalAndStops) {
         << report.detail;
   }
   const auto beyond = h.arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ShapeProject) + 1);
+      static_cast<std::int64_t>(zigzag::vortex::opcodeCount));
   const auto unknown = meta.validate(beyond, {.runReachable = false});
   EXPECT_FALSE(unknown.ok);
   EXPECT_NE(unknown.detail.find("not an op cell"), std::string::npos)

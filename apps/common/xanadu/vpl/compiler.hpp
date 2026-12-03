@@ -104,10 +104,6 @@ public:
   disassemble(std::optional<zigzag::CellRef> entryOpcode,
               std::size_t maxInstructions = 1000) const;
 
-  /// Returns the opcode mnemonic for an OpcodeKind.
-  [[nodiscard]] static std::string_view
-  opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept;
-
   /// Resolves a dimension name to its DimRef, minting if non-existent.
   zigzag::DimRef resolveDimension(std::string_view name);
 

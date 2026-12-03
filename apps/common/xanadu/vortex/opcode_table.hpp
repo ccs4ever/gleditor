@@ -1,0 +1,1216 @@
+/**
+ * @file opcode_table.hpp
+ * @brief The one descriptor table for every Vortex opcode.
+ *
+ * Each opcode is described once, here, and every consumer derives from the row:
+ * the VM's decode ceiling and operand-count checks, the mesh decode and its
+ * purity allowlist, the export and stdlib raw-call refusals, vagent's arity,
+ * variadic and impure tables, the stream-register and host-state predicates,
+ * and the mnemonic VQL and VPL print when they disassemble. Before this file
+ * each of those kept its own list, and a new opcode that one list missed was
+ * decoded by one layer and called unknown by the next.
+ *
+ * Adding an opcode is the enumerator in opcode_kind.hpp (appended: ordinals are
+ * serialized and never move) plus one case in describe() below plus its VM
+ * body. Forgetting the case does not compile: describe() switches over the
+ * enum with -Wswitch raised to an error and has no default.
+ *
+ * Why a switch and not an array: an array indexed by the enum cannot know how
+ * many enumerators the enum has, so a missing row would be a silently short
+ * table. A switch with no default is the one construct the compiler already
+ * checks for completeness.
+ *
+ * The mnemonic is the enumerator's name in UPPER_SNAKE_CASE, with one
+ * historical exception, FieldSet's SET (see the row); the choice and the
+ * evidence are in design/projects/vql-shape-dispatch-design.md section 11.10.
+ */
+#ifndef COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP
+#define COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
+#include <gleditor/cpp26.hpp>
+
+#include "common/xanadu/vortex/opcode_kind.hpp"
+
+namespace zigzag::vortex {
+
+/// How many operand slots an opcode takes on one side.
+///
+/// `stride == 0` means exactly `fixed`. A positive stride means `fixed` slots
+/// of head followed by any whole number of `stride`-sized groups, so
+/// `atLeast(n)` is a head of n and groups of one, and `pairsAfter(n)` is a head
+/// of n and (dimension, value) pairs. `atLeast(0)` on a family such as the
+/// frame opcodes says only that the opcode's own executor reads the list.
+struct OperandCount {
+  std::uint8_t fixed{};
+  std::uint8_t stride{};
+
+  [[nodiscard]] constexpr bool variadic() const noexcept { return stride != 0; }
+  [[nodiscard]] constexpr bool accepts(const std::size_t count) const noexcept {
+    if (stride == 0) return count == fixed;
+    return count >= fixed && (count - fixed) % stride == 0;
+  }
+};
+
+[[nodiscard]] constexpr OperandCount
+exactly(const std::uint8_t count) noexcept {
+  return {.fixed = count, .stride = 0};
+}
+[[nodiscard]] constexpr OperandCount atLeast(const std::uint8_t head) noexcept {
+  return {.fixed = head, .stride = 1};
+}
+[[nodiscard]] constexpr OperandCount
+pairsAfter(const std::uint8_t head) noexcept {
+  return {.fixed = head, .stride = 2};
+}
+
+/// Opcodes the VM dispatches and refuses as a group (as a condition, in a
+/// parameter pipeline, from a raw stdlib call). A row is Plain unless a group
+/// below names it.
+enum class Family : std::uint8_t {
+  Plain,
+  Frame,     // InvokeFrame, ReturnFrame: activation frames
+  Closure,   // closure create/apply/check/restore
+  Guard,     // PushGuard, PopGuard, CheckGuards: runtime contract guards
+  Scope,     // guard scopes and mutation groups
+  VqlScalar, // VQL scalar leaves that read raw VM slots
+  Probe,     // link probes and the mask opcodes
+  Contract,  // MatchContract, RequireContract
+  Resume,    // ResumeInit, ResumeSet
+};
+
+/// Everything the system keeps per opcode.
+struct OpcodeInfo {
+  OpcodeKind kind{};
+  /// The enumerator's own spelling, for diagnostics that name the C++ opcode.
+  std::string_view identifier;
+  /// The canonical mnemonic every front end prints.
+  std::string_view name;
+  /// The operand shape the compilers emit and the executor reads. Where the VM
+  /// refuses another count it asks this field (acceptsInputs/acceptsOutputs).
+  OperandCount in;
+  OperandCount out;
+  Family family{Family::Plain};
+  /// Whether a sealed mesh artifact may contain it: its effects stay in the
+  /// private arena and it is a function of the artifact alone.
+  bool meshRunnable{false};
+  /// A structural write; vagent's validate refuses it inside a pure fragment.
+  bool impure{false};
+  /// Whether vagent's validate accepts it (a row in its arity table).
+  bool vagentValidates{false};
+  /// Stream, iterator and group-iterator register opcodes: they carry state in
+  /// registers, so they cannot run in a parameter pipeline or be memoized.
+  bool stream{false};
+  /// Reads host or arena state that the operands do not determine, so it is
+  /// neither memoized nor run as a condition or pipeline stage.
+  bool readsHostState{false};
+  /// Its output slot publishes a cell identity, not the Int64 box carrying it.
+  bool publishesReference{false};
+  /// When set, the opcode mutates its source cell once it has at least this
+  /// many inputs.
+  std::optional<std::uint8_t> sourceMutatingFrom;
+  /// Why a mesh artifact may not hold it, when a reason beyond the generic one
+  /// is worth naming.
+  std::optional<std::string_view> meshRefusal;
+  /// Set exactly when export refuses the opcode; the text is the refusal.
+  std::optional<std::string_view> exportRefusal;
+  /// Set exactly when a raw stdlib call refuses the opcode.
+  std::optional<std::string_view> rawCallRefusal;
+
+  [[nodiscard]] constexpr bool exportable() const noexcept {
+    return !exportRefusal.has_value();
+  }
+};
+
+namespace opcode_table_detail {
+
+// Refusal texts live here, once, because several rows share one reason.
+inline constexpr std::string_view kMeshGuards =
+    "Vortex mesh does not support runtime contract guards/groups";
+inline constexpr std::string_view kMeshFrames =
+    "Vortex mesh does not support activation-frame descriptors";
+inline constexpr std::string_view kMeshClosures =
+    "Vortex mesh does not support runtime closures";
+inline constexpr std::string_view kMeshMaskLinks =
+    "Vortex mesh does not support shape projection mutations";
+inline constexpr std::string_view kMeshMaskProbe =
+    "Vortex mesh does not support VqlMaskProbe: it reads the links of the "
+    "evaluating arena";
+inline constexpr std::string_view kMeshCellOfInt =
+    "Vortex mesh does not support CellOfInt: a cell number depends on the "
+    "evaluating arena's snapshot";
+inline constexpr std::string_view kMeshIntOfCell =
+    "Vortex mesh does not support IntOfCell: a cell number depends on the "
+    "evaluating arena's snapshot";
+inline constexpr std::string_view kMeshEpochOfCell =
+    "Vortex mesh does not support EpochOfCell: a release epoch depends on how "
+    "the evaluating arena was built and released";
+inline constexpr std::string_view kMeshApplyPath =
+    "Vortex mesh does not support ApplyPath: a path handle is a cell of the "
+    "evaluating session's arena and has no sealed form";
+inline constexpr std::string_view kMeshShapeHolds =
+    "Vortex mesh does not support ShapeHolds: a shape handle is a cell of the "
+    "evaluating session's arena and has no sealed form";
+inline constexpr std::string_view kMeshApplyShape =
+    "Vortex mesh does not support ApplyShape: a shape handle is a cell of the "
+    "evaluating session's arena and has no sealed form";
+inline constexpr std::string_view kMeshShapeProject =
+    "Vortex mesh does not support ShapeProject: a shape handle is a cell of "
+    "the evaluating session's arena and has no sealed form";
+inline constexpr std::string_view kMeshProjectTopology =
+    "Vortex mesh does not support ProjectTopology: it mints cells on every "
+    "run";
+
+// A run-time path or shape handle is a cell number of the session's arena; its
+// cell has no sealed form until lenses (V6) give a descriptor a home, so no
+// program that applies one is exported.
+inline constexpr std::string_view kExportApplyPath =
+    "cannot export ApplyPath: a run-time path handle is a cell of this "
+    "session's arena and has no exported form";
+inline constexpr std::string_view kExportShapeHolds =
+    "cannot export ShapeHolds: a shape handle is a cell of this session's "
+    "arena and has no exported form";
+inline constexpr std::string_view kExportShapeProject =
+    "cannot export ShapeProject: a shape handle is a cell of this session's "
+    "arena and has no exported form";
+inline constexpr std::string_view kExportApplyShape =
+    "cannot export ApplyShape: a shape handle is a cell of this session's "
+    "arena and has no exported form";
+inline constexpr std::string_view kExportNumericControl =
+    "numeric control targets require relocation before export";
+
+inline constexpr std::string_view kRawFrameOrClosure =
+    "stdlib raw calls do not support frame or closure opcodes";
+inline constexpr std::string_view kRawGuards =
+    "stdlib raw calls do not support runtime contract guards/groups";
+inline constexpr std::string_view kRawFieldProbe =
+    "stdlib raw calls do not support named field probes";
+inline constexpr std::string_view kRawLinkProbe =
+    "stdlib raw calls do not support shape link probes";
+inline constexpr std::string_view kRawCellNumber =
+    "stdlib raw calls do not support cell-number conversions";
+inline constexpr std::string_view kRawMaskMutation =
+    "stdlib raw calls do not support shape projection mutations";
+inline constexpr std::string_view kRawScopedChoice =
+    "stdlib raw calls do not support scoped choices";
+inline constexpr std::string_view kRawVqlScalar =
+    "stdlib raw calls do not support VQL scalar reference-slot operands";
+
+// Raised to an error here so the completeness check holds whatever the
+// project's warning flags are: a missing case is a compile error, not a
+// warning someone can mute.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+
+/// The row for @p kind, or nullopt for an ordinal the enum does not have.
+[[nodiscard]] constexpr std::optional<OpcodeInfo>
+describe(const OpcodeKind kind) noexcept {
+  switch (kind) {
+  case OpcodeKind::Add: // 0
+    return OpcodeInfo{.kind            = OpcodeKind::Add,
+                      .identifier      = "Add",
+                      .name            = "ADD",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Sub: // 1
+    return OpcodeInfo{.kind            = OpcodeKind::Sub,
+                      .identifier      = "Sub",
+                      .name            = "SUB",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Mul: // 2
+    return OpcodeInfo{.kind            = OpcodeKind::Mul,
+                      .identifier      = "Mul",
+                      .name            = "MUL",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Div: // 3
+    return OpcodeInfo{.kind            = OpcodeKind::Div,
+                      .identifier      = "Div",
+                      .name            = "DIV",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::DivMod: // 4
+    return OpcodeInfo{.kind            = OpcodeKind::DivMod,
+                      .identifier      = "DivMod",
+                      .name            = "DIV_MOD",
+                      .in              = exactly(2),
+                      .out             = exactly(2),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Mod: // 5
+    return OpcodeInfo{.kind            = OpcodeKind::Mod,
+                      .identifier      = "Mod",
+                      .name            = "MOD",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Neg: // 6
+    return OpcodeInfo{.kind            = OpcodeKind::Neg,
+                      .identifier      = "Neg",
+                      .name            = "NEG",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Eq: // 7
+    return OpcodeInfo{.kind            = OpcodeKind::Eq,
+                      .identifier      = "Eq",
+                      .name            = "EQ",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Neq: // 8
+    return OpcodeInfo{.kind            = OpcodeKind::Neq,
+                      .identifier      = "Neq",
+                      .name            = "NEQ",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Lt: // 9
+    return OpcodeInfo{.kind            = OpcodeKind::Lt,
+                      .identifier      = "Lt",
+                      .name            = "LT",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Lte: // 10
+    return OpcodeInfo{.kind            = OpcodeKind::Lte,
+                      .identifier      = "Lte",
+                      .name            = "LTE",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Gt: // 11
+    return OpcodeInfo{.kind            = OpcodeKind::Gt,
+                      .identifier      = "Gt",
+                      .name            = "GT",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Gte: // 12
+    return OpcodeInfo{.kind            = OpcodeKind::Gte,
+                      .identifier      = "Gte",
+                      .name            = "GTE",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::And: // 13
+    return OpcodeInfo{.kind            = OpcodeKind::And,
+                      .identifier      = "And",
+                      .name            = "AND",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Or: // 14
+    return OpcodeInfo{.kind            = OpcodeKind::Or,
+                      .identifier      = "Or",
+                      .name            = "OR",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Not: // 15
+    return OpcodeInfo{.kind            = OpcodeKind::Not,
+                      .identifier      = "Not",
+                      .name            = "NOT",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Link: // 16
+    return OpcodeInfo{.kind               = OpcodeKind::Link,
+                      .identifier         = "Link",
+                      .name               = "LINK",
+                      .in                 = exactly(4),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .impure             = true,
+                      .vagentValidates    = true,
+                      .sourceMutatingFrom = 4};
+  case OpcodeKind::Break: // 17
+    return OpcodeInfo{.kind               = OpcodeKind::Break,
+                      .identifier         = "Break",
+                      .name               = "BREAK",
+                      .in                 = exactly(3),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .impure             = true,
+                      .vagentValidates    = true,
+                      .sourceMutatingFrom = 3};
+  case OpcodeKind::New: // 18
+    return OpcodeInfo{.kind               = OpcodeKind::New,
+                      .identifier         = "New",
+                      .name               = "NEW",
+                      .in                 = exactly(4),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .impure             = true,
+                      .vagentValidates    = true,
+                      .sourceMutatingFrom = 3};
+  case OpcodeKind::Value: // 19
+    return OpcodeInfo{.kind               = OpcodeKind::Value,
+                      .identifier         = "Value",
+                      .name               = "VALUE",
+                      .in                 = exactly(4),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .impure             = true,
+                      .vagentValidates    = true,
+                      .sourceMutatingFrom = 4};
+  case OpcodeKind::Splice: // 20
+    return OpcodeInfo{.kind               = OpcodeKind::Splice,
+                      .identifier         = "Splice",
+                      .name               = "SPLICE",
+                      .in                 = exactly(4),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .impure             = true,
+                      .vagentValidates    = true,
+                      .sourceMutatingFrom = 4};
+  case OpcodeKind::Clone: // 21
+    return OpcodeInfo{.kind               = OpcodeKind::Clone,
+                      .identifier         = "Clone",
+                      .name               = "CLONE",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .vagentValidates    = true,
+                      .sourceMutatingFrom = 1};
+  case OpcodeKind::Jump: // 22
+    return OpcodeInfo{.kind            = OpcodeKind::Jump,
+                      .identifier      = "Jump",
+                      .name            = "JUMP",
+                      .in              = exactly(1),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true,
+                      .exportRefusal   = kExportNumericControl};
+  case OpcodeKind::Branch: // 23
+    return OpcodeInfo{.kind            = OpcodeKind::Branch,
+                      .identifier      = "Branch",
+                      .name            = "BRANCH",
+                      .in              = exactly(2),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true,
+                      .exportRefusal   = kExportNumericControl};
+  case OpcodeKind::Call: // 24
+    return OpcodeInfo{.kind            = OpcodeKind::Call,
+                      .identifier      = "Call",
+                      .name            = "CALL",
+                      .in              = exactly(1),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true,
+                      .exportRefusal   = kExportNumericControl};
+  case OpcodeKind::Return: // 25
+    return OpcodeInfo{.kind            = OpcodeKind::Return,
+                      .identifier      = "Return",
+                      .name            = "RETURN",
+                      .in              = exactly(0),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Halt: // 26
+    return OpcodeInfo{.kind            = OpcodeKind::Halt,
+                      .identifier      = "Halt",
+                      .name            = "HALT",
+                      .in              = exactly(0),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Nop: // 27
+    return OpcodeInfo{.kind            = OpcodeKind::Nop,
+                      .identifier      = "Nop",
+                      .name            = "NOP",
+                      .in              = exactly(0),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Bind: // 28
+    return OpcodeInfo{.kind            = OpcodeKind::Bind,
+                      .identifier      = "Bind",
+                      .name            = "BIND",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Resolve: // 29
+    return OpcodeInfo{.kind            = OpcodeKind::Resolve,
+                      .identifier      = "Resolve",
+                      .name            = "RESOLVE",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Assert: // 30
+    return OpcodeInfo{.kind            = OpcodeKind::Assert,
+                      .identifier      = "Assert",
+                      .name            = "ASSERT",
+                      .in              = exactly(1),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Abs: // 31
+    return OpcodeInfo{.kind            = OpcodeKind::Abs,
+                      .identifier      = "Abs",
+                      .name            = "ABS",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Min: // 32
+    return OpcodeInfo{.kind            = OpcodeKind::Min,
+                      .identifier      = "Min",
+                      .name            = "MIN",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Max: // 33
+    return OpcodeInfo{.kind            = OpcodeKind::Max,
+                      .identifier      = "Max",
+                      .name            = "MAX",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Clamp: // 34
+    return OpcodeInfo{.kind            = OpcodeKind::Clamp,
+                      .identifier      = "Clamp",
+                      .name            = "CLAMP",
+                      .in              = exactly(3),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Trim: // 35
+    return OpcodeInfo{.kind            = OpcodeKind::Trim,
+                      .identifier      = "Trim",
+                      .name            = "TRIM",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::ToLower: // 36
+    return OpcodeInfo{.kind            = OpcodeKind::ToLower,
+                      .identifier      = "ToLower",
+                      .name            = "TO_LOWER",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::ToUpper: // 37
+    return OpcodeInfo{.kind            = OpcodeKind::ToUpper,
+                      .identifier      = "ToUpper",
+                      .name            = "TO_UPPER",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Unify: // 38
+    return OpcodeInfo{.kind            = OpcodeKind::Unify,
+                      .identifier      = "Unify",
+                      .name            = "UNIFY",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::IsVar: // 39
+    return OpcodeInfo{.kind            = OpcodeKind::IsVar,
+                      .identifier      = "IsVar",
+                      .name            = "IS_VAR",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::MakeVar: // 40
+    return OpcodeInfo{.kind               = OpcodeKind::MakeVar,
+                      .identifier         = "MakeVar",
+                      .name               = "MAKE_VAR",
+                      .in                 = exactly(0),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .vagentValidates    = true,
+                      .publishesReference = true};
+  case OpcodeKind::MakeTerm: // 41
+    return OpcodeInfo{.kind               = OpcodeKind::MakeTerm,
+                      .identifier         = "MakeTerm",
+                      .name               = "MAKE_TERM",
+                      .in                 = exactly(2),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .vagentValidates    = true,
+                      .publishesReference = true};
+  case OpcodeKind::Deref: // 42
+    return OpcodeInfo{.kind               = OpcodeKind::Deref,
+                      .identifier         = "Deref",
+                      .name               = "DEREF",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .meshRunnable       = true,
+                      .vagentValidates    = true,
+                      .publishesReference = true};
+  case OpcodeKind::Choice: // 43
+    return OpcodeInfo{.kind            = OpcodeKind::Choice,
+                      .identifier      = "Choice",
+                      .name            = "CHOICE",
+                      .in              = exactly(1),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true,
+                      .exportRefusal   = kExportNumericControl};
+  case OpcodeKind::Fail: // 44
+    return OpcodeInfo{.kind            = OpcodeKind::Fail,
+                      .identifier      = "Fail",
+                      .name            = "FAIL",
+                      .in              = exactly(0),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Cut: // 45
+    return OpcodeInfo{.kind            = OpcodeKind::Cut,
+                      .identifier      = "Cut",
+                      .name            = "CUT",
+                      .in              = exactly(1),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::ChoiceDepth: // 46
+    return OpcodeInfo{.kind            = OpcodeKind::ChoiceDepth,
+                      .identifier      = "ChoiceDepth",
+                      .name            = "CHOICE_DEPTH",
+                      .in              = exactly(0),
+                      .out             = exactly(1),
+                      .vagentValidates = true};
+  case OpcodeKind::MatchContract: // 47
+    return OpcodeInfo{.kind         = OpcodeKind::MatchContract,
+                      .identifier   = "MatchContract",
+                      .name         = "MATCH_CONTRACT",
+                      .in           = atLeast(2),
+                      .out          = atLeast(1),
+                      .family       = Family::Contract,
+                      .meshRunnable = true};
+  case OpcodeKind::RequireContract: // 48
+    return OpcodeInfo{.kind         = OpcodeKind::RequireContract,
+                      .identifier   = "RequireContract",
+                      .name         = "REQUIRE_CONTRACT",
+                      .in           = atLeast(3),
+                      .out          = exactly(0),
+                      .family       = Family::Contract,
+                      .meshRunnable = true};
+  case OpcodeKind::CopyCellRefs: // 49
+    return OpcodeInfo{.kind         = OpcodeKind::CopyCellRefs,
+                      .identifier   = "CopyCellRefs",
+                      .name         = "COPY_CELL_REFS",
+                      .in           = atLeast(0),
+                      .out          = atLeast(0),
+                      .meshRunnable = true};
+  case OpcodeKind::ClearCellRefs: // 50
+    return OpcodeInfo{.kind         = OpcodeKind::ClearCellRefs,
+                      .identifier   = "ClearCellRefs",
+                      .name         = "CLEAR_CELL_REFS",
+                      .in           = atLeast(0),
+                      .out          = atLeast(0),
+                      .meshRunnable = true};
+  case OpcodeKind::BranchFalseCell: // 51
+    return OpcodeInfo{.kind         = OpcodeKind::BranchFalseCell,
+                      .identifier   = "BranchFalseCell",
+                      .name         = "BRANCH_FALSE_CELL",
+                      .in           = exactly(2),
+                      .out          = exactly(0),
+                      .meshRunnable = true};
+  case OpcodeKind::StreamClear: // 52
+    return OpcodeInfo{.kind       = OpcodeKind::StreamClear,
+                      .identifier = "StreamClear",
+                      .name       = "STREAM_CLEAR",
+                      .in         = exactly(0),
+                      .out        = exactly(1),
+                      .stream     = true};
+  case OpcodeKind::StreamAppend: // 53
+    return OpcodeInfo{.kind       = OpcodeKind::StreamAppend,
+                      .identifier = "StreamAppend",
+                      .name       = "STREAM_APPEND",
+                      .in         = atLeast(0),
+                      .out        = exactly(1),
+                      .stream     = true};
+  case OpcodeKind::StreamBegin: // 54
+    return OpcodeInfo{.kind       = OpcodeKind::StreamBegin,
+                      .identifier = "StreamBegin",
+                      .name       = "STREAM_BEGIN",
+                      .in         = atLeast(0),
+                      .out        = exactly(1),
+                      .stream     = true};
+  case OpcodeKind::RankBegin: // 55
+    return OpcodeInfo{.kind       = OpcodeKind::RankBegin,
+                      .identifier = "RankBegin",
+                      .name       = "RANK_BEGIN",
+                      .in         = exactly(3),
+                      .out        = exactly(1),
+                      .stream     = true};
+  case OpcodeKind::IteratorNext: // 56
+    return OpcodeInfo{.kind       = OpcodeKind::IteratorNext,
+                      .identifier = "IteratorNext",
+                      .name       = "ITERATOR_NEXT",
+                      .in         = exactly(1),
+                      .out        = exactly(2),
+                      .stream     = true};
+  case OpcodeKind::StreamReverseBegin: // 57
+    return OpcodeInfo{.kind       = OpcodeKind::StreamReverseBegin,
+                      .identifier = "StreamReverseBegin",
+                      .name       = "STREAM_REVERSE_BEGIN",
+                      .in         = atLeast(0),
+                      .out        = exactly(1),
+                      .stream     = true};
+  case OpcodeKind::VqlCompare: // 58
+    return OpcodeInfo{.kind         = OpcodeKind::VqlCompare,
+                      .identifier   = "VqlCompare",
+                      .name         = "VQL_COMPARE",
+                      .in           = exactly(3),
+                      .out          = exactly(1),
+                      .meshRunnable = true};
+  case OpcodeKind::ResumeInit: // 59
+    return OpcodeInfo{.kind       = OpcodeKind::ResumeInit,
+                      .identifier = "ResumeInit",
+                      .name       = "RESUME_INIT",
+                      .in         = exactly(1),
+                      .out        = exactly(1),
+                      .family     = Family::Resume};
+  case OpcodeKind::ResumeSet: // 60
+    return OpcodeInfo{.kind       = OpcodeKind::ResumeSet,
+                      .identifier = "ResumeSet",
+                      .name       = "RESUME_SET",
+                      .in         = exactly(2),
+                      .out        = exactly(0),
+                      .family     = Family::Resume};
+  case OpcodeKind::ProbeLink: // 61
+    return OpcodeInfo{.kind         = OpcodeKind::ProbeLink,
+                      .identifier   = "ProbeLink",
+                      .name         = "PROBE_LINK",
+                      .in           = exactly(3),
+                      .out          = exactly(1),
+                      .family       = Family::Probe,
+                      .meshRunnable = true};
+  case OpcodeKind::InvokeFrame: // 62
+    return OpcodeInfo{.kind           = OpcodeKind::InvokeFrame,
+                      .identifier     = "InvokeFrame",
+                      .name           = "INVOKE_FRAME",
+                      .in             = atLeast(1),
+                      .out            = atLeast(0),
+                      .family         = Family::Frame,
+                      .meshRefusal    = kMeshFrames,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::ReturnFrame: // 63
+    return OpcodeInfo{.kind           = OpcodeKind::ReturnFrame,
+                      .identifier     = "ReturnFrame",
+                      .name           = "RETURN_FRAME",
+                      .in             = atLeast(1),
+                      .out            = atLeast(0),
+                      .family         = Family::Frame,
+                      .meshRefusal    = kMeshFrames,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::VqlString: // 64
+    return OpcodeInfo{.kind           = OpcodeKind::VqlString,
+                      .identifier     = "VqlString",
+                      .name           = "VQL_STRING",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .family         = Family::VqlScalar,
+                      .meshRunnable   = true,
+                      .rawCallRefusal = kRawVqlScalar};
+  case OpcodeKind::VqlAdd: // 65
+    return OpcodeInfo{.kind           = OpcodeKind::VqlAdd,
+                      .identifier     = "VqlAdd",
+                      .name           = "VQL_ADD",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .family         = Family::VqlScalar,
+                      .meshRunnable   = true,
+                      .rawCallRefusal = kRawVqlScalar};
+  case OpcodeKind::VqlBoxScalar: // 66
+    return OpcodeInfo{.kind           = OpcodeKind::VqlBoxScalar,
+                      .identifier     = "VqlBoxScalar",
+                      .name           = "VQL_BOX_SCALAR",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .family         = Family::VqlScalar,
+                      .meshRunnable   = true,
+                      .rawCallRefusal = kRawVqlScalar};
+  case OpcodeKind::ScopedChoice: // 67
+    return OpcodeInfo{.kind           = OpcodeKind::ScopedChoice,
+                      .identifier     = "ScopedChoice",
+                      .name           = "SCOPED_CHOICE",
+                      .in             = exactly(1),
+                      .out            = exactly(0),
+                      .rawCallRefusal = kRawScopedChoice};
+  case OpcodeKind::VqlFieldProbe: // 68
+    return OpcodeInfo{.kind           = OpcodeKind::VqlFieldProbe,
+                      .identifier     = "VqlFieldProbe",
+                      .name           = "VQL_FIELD_PROBE",
+                      .in             = exactly(3),
+                      .out            = exactly(1),
+                      .family         = Family::Probe,
+                      .rawCallRefusal = kRawFieldProbe};
+  case OpcodeKind::PushGuard: // 69
+    return OpcodeInfo{.kind           = OpcodeKind::PushGuard,
+                      .identifier     = "PushGuard",
+                      .name           = "PUSH_GUARD",
+                      .in             = atLeast(2),
+                      .out            = exactly(1),
+                      .family         = Family::Guard,
+                      .meshRefusal    = kMeshGuards,
+                      .rawCallRefusal = kRawGuards};
+  case OpcodeKind::PopGuard: // 70
+    return OpcodeInfo{.kind           = OpcodeKind::PopGuard,
+                      .identifier     = "PopGuard",
+                      .name           = "POP_GUARD",
+                      .in             = exactly(1),
+                      .out            = exactly(0),
+                      .family         = Family::Guard,
+                      .meshRefusal    = kMeshGuards,
+                      .rawCallRefusal = kRawGuards};
+  case OpcodeKind::CheckGuards: // 71
+    return OpcodeInfo{.kind           = OpcodeKind::CheckGuards,
+                      .identifier     = "CheckGuards",
+                      .name           = "CHECK_GUARDS",
+                      .in             = exactly(0),
+                      .out            = exactly(0),
+                      .family         = Family::Guard,
+                      .meshRefusal    = kMeshGuards,
+                      .rawCallRefusal = kRawGuards};
+  case OpcodeKind::OpenGuardScope: // 72
+    return OpcodeInfo{.kind           = OpcodeKind::OpenGuardScope,
+                      .identifier     = "OpenGuardScope",
+                      .name           = "OPEN_GUARD_SCOPE",
+                      .in             = exactly(0),
+                      .out            = exactly(1),
+                      .family         = Family::Scope,
+                      .meshRefusal    = kMeshGuards,
+                      .rawCallRefusal = kRawGuards};
+  case OpcodeKind::CloseGuardScope: // 73
+    return OpcodeInfo{.kind           = OpcodeKind::CloseGuardScope,
+                      .identifier     = "CloseGuardScope",
+                      .name           = "CLOSE_GUARD_SCOPE",
+                      .in             = exactly(1),
+                      .out            = exactly(0),
+                      .family         = Family::Scope,
+                      .meshRefusal    = kMeshGuards,
+                      .rawCallRefusal = kRawGuards};
+  case OpcodeKind::BeginMutationGroup: // 74
+    return OpcodeInfo{.kind           = OpcodeKind::BeginMutationGroup,
+                      .identifier     = "BeginMutationGroup",
+                      .name           = "BEGIN_MUTATION_GROUP",
+                      .in             = exactly(0),
+                      .out            = exactly(1),
+                      .family         = Family::Scope,
+                      .meshRefusal    = kMeshGuards,
+                      .rawCallRefusal = kRawGuards};
+  case OpcodeKind::EndMutationGroup: // 75
+    return OpcodeInfo{.kind           = OpcodeKind::EndMutationGroup,
+                      .identifier     = "EndMutationGroup",
+                      .name           = "END_MUTATION_GROUP",
+                      .in             = exactly(1),
+                      .out            = exactly(0),
+                      .family         = Family::Scope,
+                      .meshRefusal    = kMeshGuards,
+                      .rawCallRefusal = kRawGuards};
+  case OpcodeKind::VqlMaskLinks: // 76
+    return OpcodeInfo{.kind               = OpcodeKind::VqlMaskLinks,
+                      .identifier         = "VqlMaskLinks",
+                      .name               = "VQL_MASK_LINKS",
+                      .in                 = pairsAfter(2),
+                      .out                = exactly(0),
+                      .family             = Family::Probe,
+                      .sourceMutatingFrom = 0,
+                      .meshRefusal        = kMeshMaskLinks,
+                      .rawCallRefusal     = kRawMaskMutation};
+  case OpcodeKind::CreateClosure: // 77
+    return OpcodeInfo{.kind           = OpcodeKind::CreateClosure,
+                      .identifier     = "CreateClosure",
+                      .name           = "CREATE_CLOSURE",
+                      .in             = atLeast(1),
+                      .out            = exactly(1),
+                      .family         = Family::Closure,
+                      .meshRefusal    = kMeshClosures,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::ApplyClosure: // 78
+    return OpcodeInfo{.kind           = OpcodeKind::ApplyClosure,
+                      .identifier     = "ApplyClosure",
+                      .name           = "APPLY_CLOSURE",
+                      .in             = atLeast(0),
+                      .out            = atLeast(0),
+                      .family         = Family::Closure,
+                      .meshRefusal    = kMeshClosures,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::RestoreBindings: // 79
+    return OpcodeInfo{.kind           = OpcodeKind::RestoreBindings,
+                      .identifier     = "RestoreBindings",
+                      .name           = "RESTORE_BINDINGS",
+                      .in             = atLeast(0),
+                      .out            = atLeast(0),
+                      .family         = Family::Closure,
+                      .meshRefusal    = kMeshClosures,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::CurrentTimestamp: // 80
+    return OpcodeInfo{.kind       = OpcodeKind::CurrentTimestamp,
+                      .identifier = "CurrentTimestamp",
+                      .name       = "CURRENT_TIMESTAMP",
+                      .in         = exactly(0),
+                      .out        = exactly(1),
+                      .family     = Family::VqlScalar};
+  case OpcodeKind::Linked: // 81
+    return OpcodeInfo{.kind            = OpcodeKind::Linked,
+                      .identifier      = "Linked",
+                      .name            = "LINKED",
+                      .in              = exactly(4),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::Find: // 82
+    return OpcodeInfo{.kind            = OpcodeKind::Find,
+                      .identifier      = "Find",
+                      .name            = "FIND",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::FieldSet: // 83
+    return OpcodeInfo{.kind            = OpcodeKind::FieldSet,
+                      .identifier      = "FieldSet",
+                      .name            = "SET",
+                      .in              = exactly(3),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::RunCall: // 84
+    return OpcodeInfo{.kind            = OpcodeKind::RunCall,
+                      .identifier      = "RunCall",
+                      .name            = "RUN_CALL",
+                      .in              = exactly(4),
+                      .out             = exactly(0),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::RunResume: // 85
+    return OpcodeInfo{.kind            = OpcodeKind::RunResume,
+                      .identifier      = "RunResume",
+                      .name            = "RUN_RESUME",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
+  case OpcodeKind::RelationNext: // 86
+    return OpcodeInfo{.kind           = OpcodeKind::RelationNext,
+                      .identifier     = "RelationNext",
+                      .name           = "RELATION_NEXT",
+                      .in             = atLeast(3),
+                      .out            = atLeast(3),
+                      .readsHostState = true};
+  case OpcodeKind::DimByName: // 87
+    return OpcodeInfo{.kind           = OpcodeKind::DimByName,
+                      .identifier     = "DimByName",
+                      .name           = "DIM_BY_NAME",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true};
+  case OpcodeKind::Hypertime: // 88
+    return OpcodeInfo{.kind           = OpcodeKind::Hypertime,
+                      .identifier     = "Hypertime",
+                      .name           = "HYPERTIME",
+                      .in             = exactly(0),
+                      .out            = exactly(1),
+                      .readsHostState = true};
+  case OpcodeKind::Pow: // 89
+    return OpcodeInfo{.kind         = OpcodeKind::Pow,
+                      .identifier   = "Pow",
+                      .name         = "POW",
+                      .in           = exactly(2),
+                      .out          = exactly(1),
+                      .meshRunnable = true};
+  case OpcodeKind::SameCell: // 90
+    return OpcodeInfo{.kind         = OpcodeKind::SameCell,
+                      .identifier   = "SameCell",
+                      .name         = "SAME_CELL",
+                      .in           = exactly(2),
+                      .out          = exactly(1),
+                      .meshRunnable = true};
+  case OpcodeKind::PinHistorical: // 91
+    return OpcodeInfo{.kind       = OpcodeKind::PinHistorical,
+                      .identifier = "PinHistorical",
+                      .name       = "PIN_HISTORICAL",
+                      .in         = atLeast(2),
+                      .out        = exactly(1),
+                      .stream     = true};
+  case OpcodeKind::CheckClosureCall: // 92
+    return OpcodeInfo{.kind           = OpcodeKind::CheckClosureCall,
+                      .identifier     = "CheckClosureCall",
+                      .name           = "CHECK_CLOSURE_CALL",
+                      .in             = atLeast(3),
+                      .out            = exactly(1),
+                      .family         = Family::Closure,
+                      .meshRefusal    = kMeshClosures,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::GroupBegin: // 93
+    return OpcodeInfo{.kind           = OpcodeKind::GroupBegin,
+                      .identifier     = "GroupBegin",
+                      .name           = "GROUP_BEGIN",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .stream         = true,
+                      .meshRefusal    = kMeshFrames,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::GroupNext: // 94
+    return OpcodeInfo{.kind           = OpcodeKind::GroupNext,
+                      .identifier     = "GroupNext",
+                      .name           = "GROUP_NEXT",
+                      .in             = exactly(1),
+                      .out            = exactly(2),
+                      .stream         = true,
+                      .meshRefusal    = kMeshFrames,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::ProjectTopology: // 95
+    return OpcodeInfo{.kind            = OpcodeKind::ProjectTopology,
+                      .identifier      = "ProjectTopology",
+                      .name            = "PROJECT_TOPOLOGY",
+                      .in              = pairsAfter(3),
+                      .out             = exactly(1),
+                      .vagentValidates = true,
+                      .stream          = true,
+                      .meshRefusal     = kMeshProjectTopology};
+  case OpcodeKind::VqlMaskProbe: // 96
+    return OpcodeInfo{.kind            = OpcodeKind::VqlMaskProbe,
+                      .identifier      = "VqlMaskProbe",
+                      .name            = "VQL_MASK_PROBE",
+                      .in              = pairsAfter(2),
+                      .out             = exactly(1),
+                      .family          = Family::Probe,
+                      .vagentValidates = true,
+                      .meshRefusal     = kMeshMaskProbe,
+                      .rawCallRefusal  = kRawLinkProbe};
+  case OpcodeKind::CellOfInt: // 97
+    return OpcodeInfo{.kind           = OpcodeKind::CellOfInt,
+                      .identifier     = "CellOfInt",
+                      .name           = "CELL_OF_INT",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshCellOfInt,
+                      .rawCallRefusal = kRawCellNumber};
+  case OpcodeKind::IntOfCell: // 98
+    return OpcodeInfo{.kind           = OpcodeKind::IntOfCell,
+                      .identifier     = "IntOfCell",
+                      .name           = "INT_OF_CELL",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshIntOfCell,
+                      .rawCallRefusal = kRawCellNumber};
+  case OpcodeKind::EpochOfCell: // 99
+    return OpcodeInfo{.kind           = OpcodeKind::EpochOfCell,
+                      .identifier     = "EpochOfCell",
+                      .name           = "EPOCH_OF_CELL",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshEpochOfCell,
+                      .rawCallRefusal = kRawCellNumber};
+  case OpcodeKind::ApplyPath: // 100
+    return OpcodeInfo{.kind            = OpcodeKind::ApplyPath,
+                      .identifier      = "ApplyPath",
+                      .name            = "APPLY_PATH",
+                      .in              = exactly(3),
+                      .out             = exactly(1),
+                      .vagentValidates = true,
+                      .stream          = true,
+                      .readsHostState  = true,
+                      .meshRefusal     = kMeshApplyPath,
+                      .exportRefusal   = kExportApplyPath,
+                      .rawCallRefusal  = kRawCellNumber};
+  case OpcodeKind::ShapeHolds: // 101
+    return OpcodeInfo{.kind            = OpcodeKind::ShapeHolds,
+                      .identifier      = "ShapeHolds",
+                      .name            = "SHAPE_HOLDS",
+                      .in              = exactly(5),
+                      .out             = exactly(1),
+                      .vagentValidates = true,
+                      .readsHostState  = true,
+                      .meshRefusal     = kMeshShapeHolds,
+                      .exportRefusal   = kExportShapeHolds,
+                      .rawCallRefusal  = kRawCellNumber};
+  case OpcodeKind::ApplyShape: // 102
+    return OpcodeInfo{.kind               = OpcodeKind::ApplyShape,
+                      .identifier         = "ApplyShape",
+                      .name               = "APPLY_SHAPE",
+                      .in                 = exactly(5),
+                      .out                = exactly(1),
+                      .impure             = true,
+                      .vagentValidates    = true,
+                      .stream             = true,
+                      .readsHostState     = true,
+                      .sourceMutatingFrom = 0,
+                      .meshRefusal        = kMeshApplyShape,
+                      .exportRefusal      = kExportApplyShape,
+                      .rawCallRefusal     = kRawCellNumber};
+  case OpcodeKind::ShapeProject: // 103
+    return OpcodeInfo{.kind            = OpcodeKind::ShapeProject,
+                      .identifier      = "ShapeProject",
+                      .name            = "SHAPE_PROJECT",
+                      .in              = exactly(5),
+                      .out             = exactly(1),
+                      .vagentValidates = true,
+                      .stream          = true,
+                      .readsHostState  = true,
+                      .meshRefusal     = kMeshShapeProject,
+                      .exportRefusal   = kExportShapeProject,
+                      .rawCallRefusal  = kRawCellNumber};
+  }
+  return std::nullopt;
+}
+
+#pragma GCC diagnostic pop
+
+inline constexpr std::size_t kOrdinalSpace = 256; // OpcodeKind is a uint8_t
+
+[[nodiscard]] constexpr std::size_t countRows() noexcept {
+  std::size_t rows = 0;
+  while (rows < kOrdinalSpace &&
+         describe(static_cast<OpcodeKind>(rows)).has_value())
+    ++rows;
+  return rows;
+}
+
+} // namespace opcode_table_detail
+
+/// How many opcodes there are: the ordinals 0 .. opcodeCount - 1.
+inline constexpr std::size_t opcodeCount = opcode_table_detail::countRows();
+
+static_assert(
+    [] {
+      // Ordinals are contiguous: nothing is described past the first gap.
+      for (std::size_t ordinal = opcodeCount;
+           ordinal < opcode_table_detail::kOrdinalSpace; ++ordinal)
+        if (opcode_table_detail::describe(static_cast<OpcodeKind>(ordinal)))
+          return false;
+      return true;
+    }(),
+    "opcode ordinals must be contiguous from zero");
+
+/// Every row, indexed by ordinal.
+inline constexpr std::array<OpcodeInfo, opcodeCount> opcodeTable = [] {
+  std::array<OpcodeInfo, opcodeCount> rows{};
+  for (std::size_t ordinal = 0; ordinal < opcodeCount; ++ordinal)
+    rows[ordinal] =
+        *opcode_table_detail::describe(static_cast<OpcodeKind>(ordinal));
+  return rows;
+}();
+
+static_assert(
+    [] {
+      // A row copied from its neighbour and not edited names the wrong kind.
+      for (std::size_t ordinal = 0; ordinal < opcodeCount; ++ordinal)
+        if (static_cast<std::size_t>(opcodeTable[ordinal].kind) != ordinal)
+          return false;
+      return true;
+    }(),
+    "an opcode row names a kind other than its ordinal");
+
+/// The highest ordinal: the decode ceiling every layer shares.
+inline constexpr OpcodeKind lastOpcode =
+    static_cast<OpcodeKind>(opcodeCount - 1);
+
+/// The row of a kind. Every enumerator has one (a missing row does not
+/// compile); a value cast from an integer must come from opcodeKindAt first.
+[[nodiscard]] constexpr const OpcodeInfo &opcodeInfo(const OpcodeKind kind) {
+  return opcodeTable.at(static_cast<std::size_t>(kind));
+}
+
+/// The kind an ordinal names, when it names one. The VM decode, the mesh decode
+/// and vagent's ceiling all answer through this.
+[[nodiscard]] constexpr std::optional<OpcodeKind>
+opcodeKindAt(const std::int64_t ordinal) noexcept {
+  if (ordinal < 0 || static_cast<std::uint64_t>(ordinal) >= opcodeCount)
+    return std::nullopt;
+  return static_cast<OpcodeKind>(ordinal);
+}
+
+/// The row an ordinal names, when it names one.
+[[nodiscard]] constexpr gleditor::cpp26::optional<const OpcodeInfo &>
+opcodeInfoAt(const std::int64_t ordinal) noexcept {
+  if (const auto kind = opcodeKindAt(ordinal))
+    return opcodeTable[static_cast<std::size_t>(*kind)];
+  return {};
+}
+
+/// The row of a mnemonic, when a row has it.
+[[nodiscard]] constexpr gleditor::cpp26::optional<const OpcodeInfo &>
+opcodeInfoNamed(const std::string_view name) noexcept {
+  for (const auto &row : opcodeTable)
+    if (row.name == name) return row;
+  return {};
+}
+
+[[nodiscard]] constexpr bool acceptsInputs(const OpcodeKind kind,
+                                           const std::size_t count) {
+  return opcodeInfo(kind).in.accepts(count);
+}
+[[nodiscard]] constexpr bool acceptsOutputs(const OpcodeKind kind,
+                                            const std::size_t count) {
+  return opcodeInfo(kind).out.accepts(count);
+}
+
+[[nodiscard]] constexpr bool acceptsOperands(const OpcodeKind kind,
+                                             const std::size_t inputs,
+                                             const std::size_t outputs) {
+  const auto &row = opcodeInfo(kind);
+  return row.in.accepts(inputs) && row.out.accepts(outputs);
+}
+
+/// Guard opcodes and guard-scope/mutation-group opcodes, which the VM treats
+/// as one "guard" group wherever it refuses or dispatches them together.
+[[nodiscard]] constexpr bool isGuardOrScope(const OpcodeKind kind) {
+  const auto family = opcodeInfo(kind).family;
+  return family == Family::Guard || family == Family::Scope;
+}
+
+/// Frame and closure opcodes, which the VM refuses together in a parameter
+/// pipeline.
+[[nodiscard]] constexpr bool isFrameOrClosure(const OpcodeKind kind) {
+  const auto family = opcodeInfo(kind).family;
+  return family == Family::Frame || family == Family::Closure;
+}
+
+/// What a disassembler prints for a cell that is no opcode.
+inline constexpr std::string_view unnamedOpcodeText = "UNKNOWN";
+
+/// The mnemonic of a kind, as VQL and VPL both print it in a disassembly. A
+/// value cast from an integer past the table prints unnamedOpcodeText.
+[[nodiscard]] constexpr std::string_view
+opcodeMnemonic(const OpcodeKind kind) noexcept {
+  if (const auto row = opcodeInfoAt(static_cast<std::int64_t>(kind)))
+    return row->name;
+  return unnamedOpcodeText;
+}
+
+} // namespace zigzag::vortex
+
+#endif // COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP

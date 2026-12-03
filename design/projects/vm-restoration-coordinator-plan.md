@@ -1000,3 +1000,11 @@ and a handle with a path target or a `d.vql.nested` box is tested by `ShapeHolds
 a braced rule's target, which lifts the deep-composed-nest refusal. `project` of a target stays
 refused by name. No opcode, VM or core change. Waiting on the opcode decision: run-time
 `apply_shape` mutation (§11.6 lists what it must cover) and P2.
+
+Card OPDESC built (2026-12-03, §11.10 of `vql-shape-dispatch-design.md`, branch `opdesc`): one
+descriptor table in `vortex/opcode_table.hpp` (a `-Wswitch`-checked switch, one row per opcode) now
+holds name, operand counts, purity, mesh and export status, stream flag and the refusal texts. The
+VM decode and operand checks, mesh, export, stdlib raw calls and vagent derive from it, VQL and VPL
+print its one UPPER_SNAKE mnemonic, and the "fill the mnemonic gaps" card is absorbed. User-visible
+text changes are the disassembly mnemonics. Runs before V6 item 3: ApplyLens is a row plus its VM
+body.

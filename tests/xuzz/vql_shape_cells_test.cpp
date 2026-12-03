@@ -704,7 +704,10 @@ TEST(VQLShapeSettings, AHostHandsItsConfiguredLimitsToItsEngine) {
 // program's disassembly with the cell numbers and addresses erased (they move
 // when a shape mints cells; the opcodes, labels and operand shapes must not),
 // taken from the compiler at df0967b6 before shape values were cells. A line
-// count could stay put while an operand changed; a hash cannot.
+// count could stay put while an operand changed; a hash cannot. The `project`
+// pin was retaken when the one canonical mnemonic replaced VQL's
+// PROJECTTOPOLOGY with PROJECT_TOPOLOGY (the only text that moved); the rest
+// are as first taken.
 namespace {
 std::string withoutCellNumbers(const std::string_view text) {
   std::string out;
@@ -744,7 +747,7 @@ TEST(VQLShapeStaticPrograms, AreUnchangedByTheCells) {
       {"let $s := { +d.keep } return ##{ $s }", 0xdb83b43c358abab2ULL},
       {"apply_shape(##, {*, +d.tag: \"x\"})", 0xba457276be09d120ULL},
       {"##[{ +d.keep }]", 0x5ab3999c493f3d49ULL},
-      {"project(##, { +d.keep, !d.drop })", 0xd0ee9b0368cd0aeeULL},
+      {"project(##, { +d.keep, !d.drop })", 0x6e37aa1fde47a69fULL},
       {"let $s := { +d.keep, !d.drop } return ##[$s]", 0x4d3da1446c8ef7abULL},
       {"##[{ +d.keep: { +d.tag } }]", 0xc897280d9747c68cULL},
       {"let $a := { +d.keep }; let $b := { $a, +d.tag } return ##{ $b }",
