@@ -31,7 +31,7 @@ using CompilerBindings = std::map<std::string, CompilerBinding, std::less<>>;
 // instance) rather than any compile-time cell. A member head declares
 // a trailing `$owner` Cell parameter the dispatcher binds to the
 // instance ref; reads lower to #FIND over the owner's +d.step rank and
-// writes to #SET, the op pair `term.field`/term-member assignment
+// writes to #FIELD_SET, the op pair `term.field`/term-member assignment
 // already use for name-keyed children.
 using OwnerFields = std::map<std::string, Type, std::less<>>;
 

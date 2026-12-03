@@ -20,9 +20,9 @@
  * table. A switch with no default is the one construct the compiler already
  * checks for completeness.
  *
- * The mnemonic is the enumerator's name in UPPER_SNAKE_CASE, with one
- * historical exception, FieldSet's SET (see the row); the choice and the
- * evidence are in design/projects/vql-shape-dispatch-design.md section 11.11.
+ * The mnemonic is the enumerator's name in UPPER_SNAKE_CASE, with no
+ * exception; the choice and the evidence are in
+ * design/projects/vql-shape-dispatch-design.md section 11.11.
  */
 #ifndef COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP
 #define COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP
@@ -898,7 +898,7 @@ describe(const OpcodeKind kind) noexcept {
   case OpcodeKind::FieldSet: // 83
     return OpcodeInfo{.kind            = OpcodeKind::FieldSet,
                       .identifier      = "FieldSet",
-                      .name            = "SET",
+                      .name            = "FIELD_SET",
                       .in              = exactly(3),
                       .out             = exactly(1),
                       .meshRunnable    = true,

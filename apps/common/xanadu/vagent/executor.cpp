@@ -1463,7 +1463,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // vars — frames and behavior instances seed the same way.
       // The holder is the §5.8 shape: rec +d.values → holder, owner
       // +d.step → holder, holder +d.name → field name — so a member
-      // body's #FIND/#SET hop reaches it through the owner ref, while
+      // body's #FIND/#FIELD_SET hop reaches it through the owner ref, while
       // the vars record keeps the spec's inspectable layout. Init
       // heads take the trailing $owner too (a later field may read
       // an earlier one), so the args gain the owner ref.
