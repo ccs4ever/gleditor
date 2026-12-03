@@ -429,3 +429,304 @@ and never an integer. Paths are under `apps/common/xanadu/vortex/` unless they s
   relocates it, and `JumpIndirectTest` round-trips it through export, save, load and run.
 - **Still Int64.** VAgent `RunCall` / `RunResume` fail targets and the head box still read Int64;
   converting them needs owner approval.
+
+## 13. Arena-bound handles: can the A-class opcodes be exported
+
+Status: research and design only. Nothing was built and nothing was run. Branch `handleexport`, from
+`feature/vql-completion` at `c3fd12b9` (V6 merged). The number is 13 because the `jumpind` branch
+holds 12 (the indirect jump); paths are under `apps/common/xanadu/` and every line number is at the
+base commit. Where a claim rests on `jumpind`, which is in flight, it says so. This answers §8,
+which left the operand roles unverified.
+
+### 13.1 Answer in brief
+
+- A handle operand is **two things that today look like one**. The compiler binds a fresh scalar
+  cell holding an `Int64` that is the shape's (or path's) cell number
+  (`vql/compile_shape_cells.cpp:688`, `vql/compile_dynamic_view.cpp:253`,
+  `vql/compile_semantic_shape.cpp:96-150`), and the VM reads that number back and re-checks it
+  (`vortex/vortex_vm.cpp:1105-1135`, `vortex/vortex_apply_shape.cpp:60-77`,
+  `vortex/vortex_streams.cpp:820-850`). The number is a reference written as an integer. Export
+  cannot relocate it for the reason §9 gave for control targets, and the fix is the same: **bind the
+  handle cell itself as the operand** (option B), so the operand wing slot is the reference that
+  `program_export.cpp:218-232` already relocates.
+- The four shape and path opcodes (101, 102, 103, 100) can then be exported **by value**: the
+  shape's cells already travel, because export writes the whole arena
+  (`program_export.cpp:318-400, 423-460`). What does not travel correctly is the shape's *own*
+  integer references, three kinds of box, and its witnesses. Those are the real work (13.3, 13.4).
+- `ApplyLens` (104) is a different case. Its lens is already a wing reference (the operand is a
+  stream built by `AppendStream` over the lens cell, `vql/compile_dynamic_view.cpp:822-836`), so it
+  has no integer to fix. It is refused for two other reasons: the row, and the **arena-wide scan
+  that refuses any held closure** (`program_export.cpp:168-173`), which a lens always is.
+- A **computed** handle cannot be exported and is refused by name; a **session variable** is a
+  constant by the time it is compiled (13.5).
+- **Finding, by reading and not run:** export already ships shape and path cells it does not refuse,
+  with their `d.vql.dim` and `d.vql.nested` boxes unrelocated (13.3). That is a silent gap today,
+  before any opcode is lifted, and it should be closed first whatever the owner decides about the
+  rest.
+- **Finding:** `jumpind`'s note that a reference cell is something "promotion already relocates"
+  does not match `ArenaManifold::promote` (13.6). Only `exportProgram` relocates it.
+
+### 13.2 What each handle points at
+
+| opcode             | operand that is a handle                                  | what it names                                                                               | witness read                      |
+| ------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------- |
+| `ApplyPath` 100    | input 1, `Int64` constant                                 | a path cell: self-link on `d.vql.path`, steps on `d.vql.step`                               | `d.vql.epoch` box on the path     |
+| `ShapeHolds` 101   | input 1, `Int64` constant                                 | a shape root: marker `d.vql.shape`, rules on `d.vql.rule`                                   | `d.vql.epoch` on each shape level |
+| `ApplyShape` 102   | input 1, `Int64` constant                                 | the same root; the op also writes links on its subjects (`sourceMutatingFrom = 0`)          | the same                          |
+| `ShapeProject` 103 | input 1, `Int64` constant                                 | the same root; writes no existing cell                                                      | the same                          |
+| `ApplyLens` 104    | input 0, a stream whose one member is the lens (get) root | a held closure root with a `d.vortex.held` box and a `d.vortex.lens` record to the put root | `d.vortex.held` box, per callback |
+
+Inputs 2 to 4 of the shape opcodes (rule, depth and path-step ceilings) and input 2 of `ApplyPath`
+are ordinary integers and stay so. Each reader refuses a number that names no cell or a cell born
+under another operation (`birthOp != handle`).
+
+What the cells are, each one a place where a cell number hides:
+
+- **Rule cells** (`vql/shape_cells.hpp:1-50`, `vql/compile_dynamic_view.cpp:274-297`): the rule's
+  text is its dimension's name; kind, direction, negation and bidirectionality are cells on their
+  own dimensions; a target is a scalar on `d.vql.target`. These are data and need no relocation.
+- **`d.vql.dim` boxes** (`vql/view_cells.hpp:56`, `vql/view_cells.cpp:203-241`): an `Int64` cell
+  holding the **number of a dimension cell**, read back and checked against the rule's text. The
+  header gives the reason it is a box (a link would evict a neighbour, since a cell has one
+  neighbour a side). It is an integer reference.
+- **`d.vql.nested` boxes** (`vql/shape_cells.cpp:70-86`): when a rule shares another shape the edge
+  reaches an `Int64` box holding **that handle's number**; a literal nest is the shape's own copy
+  and needs nothing. Also an integer reference.
+- **`d.vql.via`** is a real link from the rule to a shared path cell. It is relocated as an edge.
+- **Path steps** carry `d.vql.dim` boxes the same way (`vql/path_cells.hpp:60-85`).
+- **Witnesses** are `Int64` boxes on `d.vql.epoch` holding `epochOfCell(level)` at mint time
+  (`vql/shape_cells.cpp:61-68`), read by `staleShapeReason` (`vql/shape_cells.cpp:274-312`) with
+  "absent means refuse" at every level (W2). The value is a **count of releases in the session's
+  arena**, which is not a cell number but is session state. A held closure keeps the same thing on
+  `d.vortex.held` (`vortex/held_closure.cpp:532-560`).
+- **Held closure and lens cells** are the closure value the VM already reads (descriptor, frame,
+  body, captured cells) plus the box and the lens record. A closure's own cell numbers sit in
+  descriptor records that export already declares and relocates for a non-held closure
+  (`program_export.cpp:44-95`, `vortex_closure_export_test.cpp`).
+
+### 13.3 Constant handles, by value, through the reference map
+
+**Can export copy the handle's cells along with the program?** Yes, and it already does, because
+`exportProgram` does not walk reachability: it writes every cell of the arena and every positive
+edge (`program_export.cpp:318-400`, `423-460`), so no image of the shape is needed. The `cells` map
+(`program_export.cpp:421-428`) gives every arena cell its persisted birth, so a box naming a cell
+can be written as that cell's persisted number by the same `referenceOperands` step that writes wing
+slots (`program_export.cpp:433-441`). The consequences:
+
+- **The operand.** With option B the wing slot is the reference and needs no new export code. What
+  remains is one walk step: `controlTargetOf`'s sibling for handles, a table field naming the handle
+  operand so export checks it is a cell carrying the marker.
+- **Dimension identity.** `d.vql.dim` boxes are exactly the pattern `dimensionOperands` serves for
+  `VqlMaskLinks` and the structural opcodes (`program_export.cpp:246-258, 286-298`): register the
+  box as a dimension operand and the dimension joins `axes` and is created in the store by
+  `DimensionRegistry::getOrCreate` by name, and the box is rewritten to the persisted dimension
+  cell. A rule whose dimension has no link yet in the arena is why it must be registered this way
+  and not found through `link.dim` (`program_export.cpp:334-340`): the box is the only thing naming
+  it. `readDimensionEdge` checks the dimension's text against the rule's, which holds after the
+  move.
+- **Shared nests.** A box naming a handle maps to `cells.at(handle)`. The handle is one cell, so it
+  is written once, and every box naming it is rewritten to it. Nothing is duplicated, and the shared
+  case costs what it costs in the session: seven cells a level (`vql/shape_cells.hpp:20-26`).
+- **The silent gap.** Nothing in `program_export.cpp` mentions `d.vql.dim`, `d.vql.nested` or
+  `d.vql.epoch`: the value switch lets `Int64` through as data (`program_export.cpp:318-327`). So an
+  arena that holds any shape or path (every session that has run a shape query does) exports its
+  boxes holding **arena numbers**, which name other cells or none in the loaded store. The reader
+  would refuse most of these by name (`readDimensionEdge` checks the text), but a number that lands
+  on a cell of the same name would not be refused. This needs a test before anyone relies on it, and
+  the repair is the same registration the opcodes need, so it is the first step of any route.
+- **Export is arena-wide, so one bad shape blocks everything.** A stale shape, a `d.vql.late` rule
+  or a computed rule anywhere in the arena would be written with boxes that name released cells and
+  `cells.at` would have nothing to map them to. Export must validate every shape and path it finds
+  (`staleShapeReason`, `stalePathReason`) and refuse by name, as it already refuses a held closure
+  anywhere. Precedent exists; the price is that one dead variable in a session blocks an unrelated
+  export. The better cure, writing only what the program reaches, is how `promote` works and is a
+  larger change (13.6).
+
+**The epoch witness: re-mint, carry and validate, or drop.**
+
+- *Carry* is wrong. The value is a count of releases in the session that wrote it. A loaded arena
+  answers `epochOfCell` of a base cell with `epochs_.floor` (`zigzag/arena_manifold.cpp:2474-2482`),
+  which is 0 for a fresh overlay and larger after an assignment or hydrate (`:3748`). A carried 7
+  would make `staleShapeReason` call every loaded shape stale. (The header says a base cell "answers
+  epoch 0" at `arena_manifold.hpp:955-957`; the code answers the floor. Both agree on a fresh arena.
+  It is a doc defect worth a line.)
+- *Drop* is attractive because a persisted cell cannot be released, so what the witness guards
+  cannot happen. But W2 says an absent witness is refused at every level
+  (`vql/shape_cells.cpp:285-292`), and dropping it means a second regime in four readers
+  (`staleShapeReason`, `stalePathReason`, `staleHandleReason`, `heldClosureStaleReason`): "no
+  witness is fine on a base cell". That is a change to what the witness means, and it trusts any
+  store that carries shape cells, not only an exported one.
+- *Re-mint* keeps W2 universal. Export **validates** each shape and path is current first (a stale
+  one refused by name, otherwise export would launder a dead number into a valid-looking one), then
+  writes the witness box as 0, and a load step calls `refreshShapeWitnesses`, `refreshPathWitnesses`
+  and the held-closure assembly's box write (`vql/shape_cells.cpp:158-182`,
+  `vql/reclaim.cpp:355-362`) over every marked cell. Zero is already right for a fresh overlay, so
+  the load step only matters once the floor has moved, and the failure when it is missed is a named
+  refusal, not a wrong answer. **Recommended.** Cost: writing the box shadows the base cell into the
+  arena (copy on write, per shape level, once), and there is no single loader to call: the tests
+  build `ArenaManifold(&manifold, store)` and run
+  (`tests/xuzz/vql_contract_export_test.cpp:95-96, 411-412`). The hook belongs where a program is
+  opened to run, which is a decision for the owner.
+
+### 13.4 Held closures and lenses (ApplyLens)
+
+- Its operands need no conversion: the lens and subject cells are wing references already, appended
+  to a stream by `emitAppendStream` (`vql/compile_call.cpp:941-945`), and the replacement is a cell.
+- Two refusals remain. The row (`opcode_table.hpp:1128`), and the arena-wide scan that throws for
+  any cell linked on `d.vortex.held` (`program_export.cpp:168-173`). The scan's stated reason is
+  provenance: the closure's body "is a copy this arena made outside any program", so the store could
+  not show where it came from.
+- That reason does not hold for the code as it is. Export already walks a closure's frame entry
+  (`addFrameReferences`, `program_export.cpp:35-42`), so a held closure's body ops are visited and
+  checked like any program's, and its descriptor records are relocated by the existing claim
+  machinery. A held closure is an ordinary closure value plus the epoch box and the lens record
+  (`vortex/held_closure.hpp:22-30`), and `d.vortex.lens` is an ordinary link. What is missing is
+  what 13.3 already needs for shapes: a freshness check and a re-minted box. The lens record's put
+  root is a second held closure with its own box.
+- The cost is real, and larger than the shape opcodes: a lens's callbacks may contain any opcode a
+  closure body may, so lifting the scan means every opcode in a lens body is held to export's rules
+  (they already are, by the walk), and a held closure whose body holds a shape opcode inherits 13.3.
+- **Do not lift the row without checking capture.** `captureClosure` refuses an instruction whose
+  row has an `exportRefusal` (`vortex/held_closure.cpp:272-276`). That refusal is what stops a
+  copied closure body from keeping an `Int64` handle that names the *source's* shape. Lifting a row
+  to make export work silently lifts it for capture, settle and reclaim too. Under option B capture
+  refuses the body anyway, by its own data rule (an operand cell with links,
+  `held_closure.cpp: 198-212`, names a live cell by position), so the by-name message is lost and
+  nothing else. If capture is to *accept* such a body, the shape must be copied by value too, which
+  is a shape image alongside `HeldClosureImage`, and is a larger change this section does not ask
+  for.
+
+### 13.5 Run-time handles
+
+A handle held in a session variable is resolved to a cell at compile time (`runTimeShapeHandle`,
+`vql/compile_shape_cells.cpp:580-640`), so by the time a program exists it is a constant and 13.3
+applies. A handle **computed in the program** (an `IntOfCell` result fed to a shape opcode) is a
+number that depends on the arena it is run in. Under option B the VM reads the operand as a cell, so
+a computed handle can only arrive through `CellOfInt`'s reference slot, and export's existing rule
+for `CellOfInt` (a constant operand refused, a computed one allowed,
+`program_export.cpp:262-278, 301-308`) governs it unchanged. **No sound way to export a computed
+number as a handle exists, and none is needed: it is refused by name**, in the same words export
+uses for a computed control target.
+
+### 13.6 Persistence target: what promotes as an ordinary cell
+
+The two writers are not equal.
+
+- **`exportProgram`** (what VQL and VPL call, `vql/compiler_export.cpp:9`, `vpl/compiler.cpp:1314`)
+  maps every ref itself and relocates declared references. This is where handles go.
+- **`ArenaManifold::promote`** (`zigzag/arena_manifold.cpp:2949-3300`) writes only what is reachable
+  from a root, by links, and copies an `Int64` payload **verbatim** (`:3199-3201`). A wing slot is
+  an `Int64` holding an arena number, so `promoteAndAttachToStore` persists a program's operands as
+  raw arena numbers; its one test compiles a VQL expression and checks the attachment link
+  (`tests/xuzz/vortex_host_test.cpp:274-287`), not the operands. This is true of control targets
+  too, so it is not new with handles. Handles would add a worse one: the shape is not reachable by
+  any link from the opcode, so promote would leave it behind and write a number naming nothing. Do
+  not route handles through promote until promote relocates wing slots, which is its own card.
+
+Per part:
+
+| part                                   | ordinary persisted cell?                                                                                                                                                                                               |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| rule, step, kind, direction, target    | yes: scalars, text and links                                                                                                                                                                                           |
+| scratch content                        | yes: `exportProgram` re-spools text into the permascroll (`program_export.cpp:424-430`); promote does so too                                                                                                           |
+| `d.vql.dim` and `d.vql.nested` boxes   | **no, integer references**: need relocating as above or converting to reference cells                                                                                                                                  |
+| epoch witnesses                        | no: session state; re-mint (13.3)                                                                                                                                                                                      |
+| `ephemeralBit` in a number             | every arena number carries bit 31 (`zigzag/manifold.hpp:199`); a stored copy is meaningless unrelocated                                                                                                                |
+| `OpHandle` reference cells (`jumpind`) | export relocates them (`jumpind`'s walk); **promote refuses** an ephemeral one without a `d.mesh.relocation` marker (`arena_manifold.cpp:3024-3033`, `foreign_op_handle.cpp:109-117`), and `makeReference` writes none |
+| settle's copy-out                      | refuses any `OpHandle` cell (`zigzag/arena_copy_out.cpp:85-88`): a shape that held reference cells would stop settling                                                                                                 |
+| held closure box and lens record       | the box is session state (re-mint); the record is a link                                                                                                                                                               |
+
+**The integer-reference finding.** `d.vql.dim` and `d.vql.nested` boxes hold cell numbers as
+`Int64`, which is what the owner's rule forbids. They were made integers deliberately and the reason
+is sound: a link would evict, so the box is a cell of its own. The xanadulogical form of a box is a
+**reference cell**, the `OpHandle` kind `jumpind` introduced (`VortexCore::makeReference`), which is
+a cell of its own, evicts nothing and reads as no integer. Converting is correct in kind but has
+three prices that make it a separate decision: `copy-out` refuses `OpHandle` cells (a reference-cell
+shape cannot settle until copy-out maps them), `promote` needs the marker (above), and `reclaim`'s
+hand-written rewriting of boxes (`vql/reclaim.cpp:233-248, 365-385`) would be replaced by a generic
+map, which is a simplification and also the largest edit. So the recommendation is in two steps:
+relocate the integer boxes by declaration now (the same shape as `VqlMaskLinks`, which is also an
+integer dimension number and is tolerated), and convert them to reference cells as a separate
+approval that includes copy-out and promote.
+
+### 13.7 Mesh
+
+By-value export does not make any of these mesh-runnable and nothing is recommended. Every row is
+`readsHostState` or mutates a subject's links, the mesh refusals say the handle has no sealed form
+(`opcode_table.hpp:171-190`), and a mesh evaluator would need the shape's cells copied into its own
+arena first, which is a shape image (13.4) and not an export. Exported cells would be the input to
+that, if it were ever built.
+
+### 13.8 Recommendation, per opcode
+
+| opcode             | route                                                                        | needs                                                              |
+| ------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `ShapeHolds` 101   | export by value, re-minted witness                                           | C1, C2, C3, C4                                                     |
+| `ShapeProject` 103 | the same                                                                     | the same                                                           |
+| `ApplyPath` 100    | the same; path boxes and path witness                                        | the same, and C2 covers path steps                                 |
+| `ApplyShape` 102   | the same                                                                     | the same; mutation group is already in the program, so nothing new |
+| `ApplyLens` 104    | **keep refusing for now**; export with re-minted witness once C5 is approved | C3, C4, C5                                                         |
+
+Core changes, each separately approvable, in order. Prices are in files touched and what changes for
+a reader who does not use export.
+
+- **C0. Close the silent gap (no opcode lifted).** Export registers every `d.vql.dim` box as a
+  dimension operand and every `d.vql.nested` box as a reference, validates every shape and path in
+  the arena as current and refuses a stale or late one by name, and a test that exports a session
+  holding a shape and reads it back. About 60 lines in `program_export.cpp`, one new test, no format
+  change. **First and independent**: it fixes a defect that exists without the opcodes.
+- **C1. Handle operand by reference, option B.** The four emit sites bind the handle cell
+  (`emitInput` in place of `emitInputConstant`); the four readers take the operand as the cell and
+  delete the `Int64` form and its `birthOp` check; a table field names the handle operand, read by
+  export, mesh seal and capture as `controlTarget` is. No format version: a program is not stored in
+  the old shape. Price: roughly eight files, the readers' refusals for a number given where a cell
+  is expected, and `opcode_tables_agree_test`'s four rows. This is the change that makes the opcode
+  exportable by the same map as a jump.
+- **C2. Lift the four rows' `exportRefusal`** and split capture's use of it
+  (`held_closure.cpp:272-276`) so capture keeps refusing by name until a shape image exists. One
+  table edit, one test edit (`vortex_control_target_test.cpp:337`,
+  `opcode_tables_agree_test.cpp: 241`), one new row field or a local check in capture.
+- **C3. Witness re-mint.** Export writes 0 after validating; a load step refreshes. Price: one
+  function plus a decision on where a program is opened to run, and the doc fix at
+  `arena_manifold.hpp:955`. If the owner prefers *drop*, the price is a reader change in four places
+  instead, and a second meaning for W2.
+- **C4. Tests.** Per opcode: export, reload into an overlay arena, run, compare with the unexported
+  run; a stale shape refused; a shared nest exported once (count cells); a rule on a dimension that
+  has no link yet. Headless, with the XDG redirect.
+- **C5. Held closure export.** Lift the arena-wide scan for a closure whose body walks clean, and
+  re-mint its box. Larger and needed only for `ApplyLens`; it also makes held closures exportable in
+  general, which no one asked for yet. Do not bundle it with C1 to C3.
+- **C6 (separate, optional). Reference cells for boxes**, with copy-out and promote taught to map
+  `OpHandle`, and reclaim's box rewriting deleted. The xanadulogical end state; not needed for
+  export.
+
+### 13.9 Refused alternatives
+
+- **Declare the `Int64` operand relocatable (option A) and leave the number.** Cheapest, no VM
+  change, and refused for the reason §11 accepted B: an integer that names a cell is the thing the
+  rule forbids, and a table that says "this integer is a reference" is the fifth list §9 warned of.
+- **Relocate any `Int64` that looks like an arena number.** A guess; §9 already refused it.
+- **Carry the witness unchanged.** Wrong in any arena whose floor is not the source's epoch.
+- **Drop the witness on a persisted shape.** Two meanings of W2 in four readers, and it trusts any
+  store that happens to carry shape cells. Kept as the fallback if re-mint's load step cannot find a
+  home.
+- **Export through `promote`.** It copies an `Int64` verbatim and walks by link, so the shape is
+  unreachable from the opcode and the handle would be a dangling number. Fix promote's wing slots
+  first, as its own card.
+- **Write only the reachable cells, not the whole arena.** Better in the end (it also stops an
+  unrelated stale shape blocking an export), but it is a rewrite of the writer, not a handle change.
+- **A shape image for export.** `HeldClosureImage` is needed to move a closure between arenas under
+  a mark. Export moves nothing between arenas; the cells are already there.
+- **Lift the lens refusal with the shape rows.** Lenses need held-closure export (C5), which is a
+  larger change with its own approval.
+- **Make mesh runnable by sealing the shape.** Not asked, and the rows read host state.
+
+### 13.10 Open questions for the owner
+
+1. Is C0 wanted at once, as a defect fix that does not depend on anything else here?
+1. Re-mint with a load step, or drop in the readers (13.3)? Re-mint needs a place where a program is
+   opened to run.
+1. Is a held closure exportable at all (C5), or should a lens stay unexportable on principle, a lens
+   being a session value?
+1. Convert the boxes to reference cells (C6) before or after export, given that copy-out refuses
+   `OpHandle`?
