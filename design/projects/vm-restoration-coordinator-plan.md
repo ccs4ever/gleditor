@@ -966,16 +966,16 @@ targets boxed per subject, path targets exactly one cell, reciprocal check, one 
 per rule read). `apply_shape` lowers to it where the static lowering cannot read the handle. S2
 against the real opcode: cycles median 0.053, worst 0.378, inside the owner's bound. P2 is next.
 
-Card P2 built (2026-12-03, §11.9 of `vql-shape-dispatch-design.md`, branch `p2project`, commit `bb7dfc35`): opcode 103
-`ShapeProject` projects a held shape handle at run time (rule rank folded to the `EdgeSelection`
-`compileProject` folds, the unchanged `copyTopology`; masks only, targets refused by name by both
-paths). On the owner's condition, `ProjectTopology` and `ShapeProject` now charge one cycle per cell
-copied (`copyTopology`'s charge callback, asked before anything is minted), so existing `project`
-cycle counts rise by the copy size and no test or limit changed. vagent: arity row 5 in, 1 out, not
-impure (as `ProjectTopology`); the ceiling is 103. S2 against the real opcode: cycles median 0.019,
-worst 3.04 (4096 rules over 1,041 cells, down from 13.3 and accepted by the owner on this charge),
-next worst 0.765; fuel worst 0.130; wall worst 0.30. `project` with a target filter is not built
-(P2's design does not cover it).
+Card P2 built (2026-12-03, §11.9 of `vql-shape-dispatch-design.md`, branch `p2project`, commit
+`bb7dfc35`): opcode 103 `ShapeProject` projects a held shape handle at run time (rule rank folded to
+the `EdgeSelection` `compileProject` folds, the unchanged `copyTopology`; masks only, targets
+refused by name by both paths). On the owner's condition, `ProjectTopology` and `ShapeProject` now
+charge one cycle per cell copied (`copyTopology`'s charge callback, asked before anything is
+minted), so existing `project` cycle counts rise by the copy size and no test or limit changed.
+vagent: arity row 5 in, 1 out, not impure (as `ProjectTopology`); the ceiling is 103. S2 against the
+real opcode: cycles median 0.019, worst 3.04 (4096 rules over 1,041 cells, down from 13.3 and
+accepted by the owner on this charge), next worst 0.765; fuel worst 0.130; wall worst 0.30.
+`project` with a target filter is not built (P2's design does not cover it).
 
 ## 5a. Original decision table (before W0)
 
