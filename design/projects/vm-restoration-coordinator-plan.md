@@ -396,6 +396,16 @@ Mint paths audited under `apps/common/xanadu/`:
 - `VortexHost::resolveDimension` and `MultiStoreCoordinator::resolveDimension` mint outside any
   program mark.
 
+Card CTLTARGETS built (2026-12-03, `design/projects/vortex-export-relocation.md` option B, branch
+`ctltargets`): Jump, Branch, Call and Choice name their target as the opcode cell itself, as
+BranchFalseCell and ScopedChoice already did, so export relocates it through the existing operand
+wing with no special case and the four rows lost their `exportRefusal`. One table field,
+`controlTarget` (§11.11), replaced the hand-written lists. `opsSegmentFormatVersion` is 3 and every
+fixture was regenerated. Export now refuses by name a computed control target, a live return frame
+and a live choice point. No opcode, no `ArenaManifold` change, and the A-class handle refusals
+(ApplyPath, ShapeHolds, ShapeProject, ApplyShape) are untouched and await the owner's review after
+V6.
+
 ## 5. Owner decisions
 
 Decided on 2026-11-11:

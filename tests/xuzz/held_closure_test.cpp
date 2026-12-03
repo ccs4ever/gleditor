@@ -53,17 +53,22 @@ struct Harness {
 
   /// A frame whose body returns its capture stream and its applied stream, the
   /// body naming its own frame back (a cycle the image must close).
-  CellRef streamFrameDescriptor() {
+  CellRef streamFrameDescriptor(const bool viaJump = false) {
     const auto captured = arena.makeCell("captured stream argument");
     const auto applied  = arena.makeCell("applied stream argument");
     const auto ret      = op(OpcodeKind::ReturnFrame);
-    const auto frame    = vm.makeFrameDescriptor(FrameDescriptorSpec{
-           .entry         = ret,
-           .locals        = {captured, applied},
-           .argumentPorts = {{captured, FramePortKind::Stream},
-                             {applied, FramePortKind::Stream}},
-           .resultPorts   = {{captured, FramePortKind::Stream},
-                             {applied, FramePortKind::Stream}},
+    // A Jump entry reaches the return only through its target operand, so a
+    // copy that left the target on the source would run the source's return.
+    const auto jump =
+        viaJump ? std::optional{op(OpcodeKind::Jump)} : std::nullopt;
+    if (jump) core.bindInput(*jump, ret);
+    const auto frame = vm.makeFrameDescriptor(FrameDescriptorSpec{
+        .entry         = jump.value_or(ret),
+        .locals        = {captured, applied},
+        .argumentPorts = {{captured, FramePortKind::Stream},
+                          {applied, FramePortKind::Stream}},
+        .resultPorts   = {{captured, FramePortKind::Stream},
+                          {applied, FramePortKind::Stream}},
     });
     EXPECT_TRUE(frame);
     core.bindInput(ret, *frame);
@@ -78,9 +83,10 @@ struct Harness {
     return *descriptor;
   }
 
-  CellRef closureOver(const CellRef captured) {
-    const auto value = vm.makeClosureValue(
-        streamFrameDescriptor(), std::vector<std::vector<CellRef>>{{captured}});
+  CellRef closureOver(const CellRef captured, const bool viaJump = false) {
+    const auto value =
+        vm.makeClosureValue(streamFrameDescriptor(viaJump),
+                            std::vector<std::vector<CellRef>>{{captured}});
     EXPECT_TRUE(value);
     return *value;
   }
@@ -192,7 +198,9 @@ TEST(HeldClosureTest, EachRefusedCaptureRefusesByName) {
 
 TEST(HeldClosureTest, AnInstructionWithAnExportRefusalRefusesByName) {
   Harness h;
-  const auto jump = h.op(OpcodeKind::Jump);
+  // ApplyPath keeps its refusal (an A-class handle row); Jump no longer has
+  // one, see the control-target tests below.
+  const auto jump = h.op(OpcodeKind::ApplyPath);
   const auto frame =
       h.vm.makeFrameDescriptor(FrameDescriptorSpec{.entry = jump});
   ASSERT_TRUE(frame);
@@ -203,7 +211,51 @@ TEST(HeldClosureTest, AnInstructionWithAnExportRefusalRefusesByName) {
   ASSERT_TRUE(value);
   const auto held = holdClosure(h.vm, *value);
   ASSERT_FALSE(held);
-  EXPECT_NE(held.error().message.find("(Jump)"), std::string::npos)
+  EXPECT_NE(held.error().message.find("(ApplyPath)"), std::string::npos)
+      << held.error().message;
+}
+
+TEST(HeldClosureTest, ControlFlowIsCapturedWithItsTargetRelocated) {
+  Harness h;
+  const auto live = h.closureOver(h.arena.makeCell("seven"), true);
+  const auto want = h.call(live, "nine");
+  ASSERT_TRUE(want);
+
+  auto program      = h.arena.mark();
+  const auto source = h.closureOver(h.arena.makeCell("seven"), true);
+  const auto image  = captureClosure(h.vm, source);
+  ASSERT_TRUE(image) << image.error().message;
+  // The source program goes away before assembly; a copy whose Jump still
+  // named the source's return would name a released cell.
+  ASSERT_TRUE(h.arena.release(program));
+  // As every caller that releases a program area does: the released ops'
+  // registrations would otherwise name whatever cell reuses their number.
+  h.vm.pruneAssemblyState();
+  const auto held = assembleClosure(h.vm, *image);
+  ASSERT_TRUE(held) << held.error().message;
+  const auto got = h.call(*held, "nine");
+  ASSERT_TRUE(got);
+  EXPECT_EQ(*got, *want);
+}
+
+TEST(HeldClosureTest, AComputedControlTargetRefusesByName) {
+  Harness h;
+  const auto jump = h.op(OpcodeKind::Jump);
+  // A cell number written as data, as a generator's continuation operand is.
+  h.core.bindInput(jump, h.arena.makeScalarCell(
+                             static_cast<std::int64_t>(h.op(OpcodeKind::Nop))));
+  const auto frame =
+      h.vm.makeFrameDescriptor(FrameDescriptorSpec{.entry = jump});
+  ASSERT_TRUE(frame);
+  const auto descriptor = h.vm.makeClosureDescriptor(
+      ClosureDescriptorSpec{.frameDescriptor = *frame});
+  ASSERT_TRUE(descriptor);
+  const auto value = h.vm.makeClosureValue(*descriptor, {});
+  ASSERT_TRUE(value);
+  const auto held = holdClosure(h.vm, *value);
+  ASSERT_FALSE(held);
+  EXPECT_NE(held.error().message.find("computed control target"),
+            std::string::npos)
       << held.error().message;
 }
 

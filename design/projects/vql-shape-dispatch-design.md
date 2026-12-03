@@ -3205,6 +3205,16 @@ excludes VqlMaskLinks and ApplyShape; changing that would change which error a g
 raises, so it is left for a card that owns the behaviour. Adding ApplyLens (V6 item 3) is now an
 enumerator, one row and its VM body.
 
+*Addendum, 2026-12-03, branch `ctltargets`: `controlTarget`.* A row now carries
+`std::optional<ControlTarget>`: the input operand that is the opcode cell the instruction goes to
+(`operand`), and whether it goes there now (`transfers`: Jump, Branch, Call and BranchFalseCell) or
+only records an alternative (`transfers = false`: Choice and ScopedChoice). It replaces four
+hand-written copies of "which operand is the target": the mesh seal and hydration, the VPL
+`unplacedBranchTarget` validator, vagent's `validate`, and held-closure capture's `operandRole`, as
+well as export's two special cases (`BranchFalseCell`, `ScopedChoice`), the VM's pipeline skip and
+its two lists of control-transferring kinds (`controlTargetOf`, `transferTargetOperand`). The four
+`exportRefusal` rows for Jump, Branch, Call and Choice are gone; the A-class rows keep theirs.
+
 ### 11.12 Card V6-1, held closures: descriptor assembly outside the program area (built 2026-12-03, branch `v6desc`)
 
 V6 is lens closures; its blocker is lifetime (§4.3 item 6, §8.3). A closure's descriptor, frame,

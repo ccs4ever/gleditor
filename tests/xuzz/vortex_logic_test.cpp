@@ -287,8 +287,10 @@ TEST(VortexLogicTest, ChoiceRequiresAValidAlternativeBeforeRecording) {
   };
 
   checkRejectedChoice(false, 0);
-  checkRejectedChoice(true, static_cast<std::int64_t>(noCell));
-  checkRejectedChoice(true, 0);
+  // A cell holding a small number, noCell (0) included, decodes as that
+  // opcode (0 is Add), the reading BranchFalseCell's operand has always had,
+  // so a negative number is what stands for "not an instruction" here.
+  checkRejectedChoice(true, -1);
 }
 
 TEST(VortexLogicTest, AnonymousChoicePointRemainsBacktrackable) {

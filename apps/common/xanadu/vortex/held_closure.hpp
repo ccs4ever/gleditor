@@ -141,9 +141,13 @@ struct HeldClosureImage {
  *  - a cell that is a proxy, a quote occurrence, quotes store bytes, or holds
  *    a handle (OpHandle, ExternRef, ForeignOpHandle, or any kind that is not
  *    None, Bool, Int64, Double or Timestamp);
- *  - an instruction whose opcode-table row refuses export (a numeric control
- *    target or a run-time handle names a cell number that a copy would leave
- *    pointing at the source), or that is memoized;
+ *  - an instruction whose opcode-table row refuses export (a run-time handle
+ *    names a cell number that a copy would leave pointing at the source), or
+ *    that is memoized;
+ *  - a control-flow instruction (Jump, Branch, Call, Choice and the cell
+ *    forms) whose target is a number written at run time and not the
+ *    instruction cell: the same copy would keep naming the source. A target
+ *    that is the instruction cell is copied with the body and relocated;
  *  - a cell used as an instruction in one place and as data in another;
  *  - an image larger than @p nodeLimit.
  */

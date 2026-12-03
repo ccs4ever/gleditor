@@ -278,21 +278,12 @@ unplacedBranchTarget(const zigzag::vortex::VortexVM &vm,
   for (const auto op : chain) {
     const auto kind = vm.getOpcodeKind(op);
     if (!kind) continue;
-    // Branch and BranchFalseCell take the target second; Jump and Call first.
-    std::size_t targetInput{};
-    switch (*kind) {
-    case OpcodeKind::BranchFalseCell:
-    case OpcodeKind::Branch:
-      targetInput = 1;
-      break;
-    case OpcodeKind::Jump:
-    case OpcodeKind::Call:
-      targetInput = 0;
-      break;
-    default:
-      continue;
-    }
-    const auto inputs = vm.core().inputsOf(op);
+    // Only an instruction that transfers control names a label; a Choice
+    // records a resume point the graph does not have to place.
+    const auto target = zigzag::vortex::transferTargetOperand(*kind);
+    if (!target) continue;
+    const std::size_t targetInput = *target;
+    const auto inputs             = vm.core().inputsOf(op);
     if (inputs.size() <= targetInput) continue;
     if (!placed.contains(inputs[targetInput])) {
       return "VPL graph branch " + std::to_string(op) + " targets label " +

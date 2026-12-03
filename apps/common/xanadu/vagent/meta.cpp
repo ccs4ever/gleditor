@@ -570,33 +570,16 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
                  "Return");
     }
 
-    // Control-op targets are the op's wing operands directly:
-    // `inputsOf`/`outputsOf` already operand-resolve each slot (an
-    // Int64 naming a contained cell resolves to it), so re-reading the
-    // operand's own content would chase the *op ordinal*, not a cell.
-    const auto target = [&](std::size_t index) -> std::optional<CellRef> {
-      if (index >= inCells.size()) return std::nullopt;
-      return inCells[index];
-    };
-    switch (static_cast<OpcodeKind>(*ordinal)) {
-    case OpcodeKind::Jump:
-    case OpcodeKind::Call:
-    case OpcodeKind::Choice:
-      if (const auto t = target(0)) {
-        if (const auto fail = enqueue(*t)) return *fail;
-      } else {
-        return bad("validate: control op is missing its target slot");
-      }
-      break;
-    case OpcodeKind::Branch:
-      if (const auto t = target(1)) {
-        if (const auto fail = enqueue(*t)) return *fail;
-      } else {
-        return bad("validate: Branch is missing its alternate target");
-      }
-      break;
-    default:
-      break;
+    // The control target is the op's wing operand directly (`inputsOf`
+    // resolves each slot to the operand cell it names), and the opcode table
+    // says which operand that is.
+    if (const auto target = zigzag::vortex::controlTargetOf(
+            static_cast<OpcodeKind>(*ordinal))) {
+      if (target->operand >= inCells.size())
+        return bad(std::format("validate: control op is missing its target "
+                               "slot {}",
+                               target->operand));
+      if (const auto fail = enqueue(inCells[target->operand])) return *fail;
     }
   }
   return {true, {}};

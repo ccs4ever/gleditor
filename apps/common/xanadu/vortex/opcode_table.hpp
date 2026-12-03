@@ -84,6 +84,21 @@ enum class Family : std::uint8_t {
   Resume,    // ResumeInit, ResumeSet
 };
 
+/// The one operand of an opcode that names the instruction it may go to, which
+/// is the opcode cell itself rather than a number naming it. A reference this
+/// way is what lets export relocate the target with the rest of the graph, and
+/// what lets the mesh seal, the VPL and vagent validators and a held closure's
+/// capture find the target without each keeping its own list of which operand
+/// it is (design/projects/vortex-export-relocation.md, option B).
+struct ControlTarget {
+  /// Index into the opcode's inputs.
+  std::uint8_t operand{};
+  /// True when the opcode goes to the target now (Jump, Branch, Call,
+  /// BranchFalseCell); false when it only records the target as the place a
+  /// later Fail resumes (Choice, ScopedChoice).
+  bool transfers{true};
+};
+
 /// Everything the system keeps per opcode.
 struct OpcodeInfo {
   OpcodeKind kind{};
@@ -117,6 +132,8 @@ struct OpcodeInfo {
   /// Why a mesh artifact may not hold it, when a reason beyond the generic one
   /// is worth naming.
   std::optional<std::string_view> meshRefusal;
+  /// The operand that is a control target, for the six opcodes that have one.
+  std::optional<ControlTarget> controlTarget;
   /// Set exactly when export refuses the opcode; the text is the refusal.
   std::optional<std::string_view> exportRefusal;
   /// Set exactly when a raw stdlib call refuses the opcode.
@@ -181,9 +198,6 @@ inline constexpr std::string_view kExportShapeProject =
 inline constexpr std::string_view kExportApplyShape =
     "cannot export ApplyShape: a shape handle is a cell of this session's "
     "arena and has no exported form";
-inline constexpr std::string_view kExportNumericControl =
-    "numeric control targets require relocation before export";
-
 inline constexpr std::string_view kRawFrameOrClosure =
     "stdlib raw calls do not support frame or closure opcodes";
 inline constexpr std::string_view kRawGuards =
@@ -406,7 +420,8 @@ describe(const OpcodeKind kind) noexcept {
                       .out             = exactly(0),
                       .meshRunnable    = true,
                       .vagentValidates = true,
-                      .exportRefusal   = kExportNumericControl};
+                      .controlTarget =
+                          ControlTarget{.operand = 0, .transfers = true}};
   case OpcodeKind::Branch: // 23
     return OpcodeInfo{.kind            = OpcodeKind::Branch,
                       .identifier      = "Branch",
@@ -415,7 +430,8 @@ describe(const OpcodeKind kind) noexcept {
                       .out             = exactly(0),
                       .meshRunnable    = true,
                       .vagentValidates = true,
-                      .exportRefusal   = kExportNumericControl};
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
   case OpcodeKind::Call: // 24
     return OpcodeInfo{.kind            = OpcodeKind::Call,
                       .identifier      = "Call",
@@ -424,7 +440,8 @@ describe(const OpcodeKind kind) noexcept {
                       .out             = exactly(0),
                       .meshRunnable    = true,
                       .vagentValidates = true,
-                      .exportRefusal   = kExportNumericControl};
+                      .controlTarget =
+                          ControlTarget{.operand = 0, .transfers = true}};
   case OpcodeKind::Return: // 25
     return OpcodeInfo{.kind            = OpcodeKind::Return,
                       .identifier      = "Return",
@@ -580,7 +597,8 @@ describe(const OpcodeKind kind) noexcept {
                       .out             = exactly(0),
                       .meshRunnable    = true,
                       .vagentValidates = true,
-                      .exportRefusal   = kExportNumericControl};
+                      .controlTarget =
+                          ControlTarget{.operand = 0, .transfers = false}};
   case OpcodeKind::Fail: // 44
     return OpcodeInfo{.kind            = OpcodeKind::Fail,
                       .identifier      = "Fail",
@@ -640,7 +658,9 @@ describe(const OpcodeKind kind) noexcept {
                       .name         = "BRANCH_FALSE_CELL",
                       .in           = exactly(2),
                       .out          = exactly(0),
-                      .meshRunnable = true};
+                      .meshRunnable = true,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
   case OpcodeKind::StreamClear: // 52
     return OpcodeInfo{.kind       = OpcodeKind::StreamClear,
                       .identifier = "StreamClear",
@@ -758,11 +778,13 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRunnable   = true,
                       .rawCallRefusal = kRawVqlScalar};
   case OpcodeKind::ScopedChoice: // 67
-    return OpcodeInfo{.kind           = OpcodeKind::ScopedChoice,
-                      .identifier     = "ScopedChoice",
-                      .name           = "SCOPED_CHOICE",
-                      .in             = exactly(1),
-                      .out            = exactly(0),
+    return OpcodeInfo{.kind       = OpcodeKind::ScopedChoice,
+                      .identifier = "ScopedChoice",
+                      .name       = "SCOPED_CHOICE",
+                      .in         = exactly(1),
+                      .out        = exactly(0),
+                      .controlTarget =
+                          ControlTarget{.operand = 0, .transfers = false},
                       .rawCallRefusal = kRawScopedChoice};
   case OpcodeKind::VqlFieldProbe: // 68
     return OpcodeInfo{.kind           = OpcodeKind::VqlFieldProbe,
@@ -1183,6 +1205,23 @@ opcodeInfoNamed(const std::string_view name) noexcept {
                                              const std::size_t outputs) {
   const auto &row = opcodeInfo(kind);
   return row.in.accepts(inputs) && row.out.accepts(outputs);
+}
+
+/// The control target of a kind, when it has one.
+[[nodiscard]] constexpr std::optional<ControlTarget>
+controlTargetOf(const OpcodeKind kind) {
+  return opcodeInfo(kind).controlTarget;
+}
+
+/// The control-target operand of @p kind when it goes there now: the opcodes
+/// that leave the instruction they stand on. Choice and ScopedChoice have a
+/// target but only record it, so a body that must end in a transfer asks this
+/// and not controlTargetOf.
+[[nodiscard]] constexpr std::optional<std::uint8_t>
+transferTargetOperand(const OpcodeKind kind) {
+  const auto target = opcodeInfo(kind).controlTarget;
+  if (!target || !target->transfers) return std::nullopt;
+  return target->operand;
 }
 
 /// Guard opcodes and guard-scope/mutation-group opcodes, which the VM treats

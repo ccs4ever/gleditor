@@ -1184,7 +1184,7 @@ private:
   }
   CellRef jump(CellRef target) {
     const auto op = mint(OpcodeKind::Jump);
-    bindIn(op, reference(target));
+    bindIn(op, target);
     return op;
   }
   CellRef copy(CellRef target, CellRef source, CellRef continuation) {
@@ -1218,7 +1218,7 @@ private:
   CellRef gate(CellRef condition, CellRef onTrue, CellRef onFalse) {
     const auto branch = mint(OpcodeKind::Branch);
     bindIn(branch, condition);
-    bindIn(branch, reference(onTrue));
+    bindIn(branch, onTrue);
     spin(branch, jump(onFalse));
     return branch;
   }
@@ -1342,7 +1342,7 @@ private:
                   CellRef continuation) {
     const auto depth  = scalar(std::int64_t{0});
     const auto choice = mint(OpcodeKind::Choice);
-    bindIn(choice, reference(cells_->fail));
+    bindIn(choice, cells_->fail);
     spin(choice, emit(expression, output, cut(depth, continuation)));
     const auto readDepth = mint(OpcodeKind::ChoiceDepth);
     bindOut(readDepth, depth);
@@ -1400,7 +1400,7 @@ private:
       bindOut(readDepth, depth);
       const auto choice  = mint(OpcodeKind::Choice);
       const auto success = copy(output, cells_->unit, continuation);
-      bindIn(choice, reference(success));
+      bindIn(choice, success);
       spin(readDepth, choice);
       spin(choice,
            emit(*expression.children.front(), input, cut(depth, cells_->fail)));
@@ -1412,7 +1412,7 @@ private:
       const auto &op    = expression.text;
       if (op == "|") {
         const auto choice = mint(OpcodeKind::Choice);
-        bindIn(choice, reference(emit(right, output, continuation)));
+        bindIn(choice, emit(right, output, continuation));
         spin(choice, emit(left, output, continuation));
         return choice;
       }
@@ -1537,7 +1537,7 @@ private:
           expression.children.size() == 3
               ? emit(*expression.children[2], output, continuation)
               : copy(output, cells_->unit, continuation);
-      bindIn(choice, reference(onFalse));
+      bindIn(choice, onFalse);
       const auto onTrue = emit(*expression.children[1], output, continuation);
       spin(choice,
            emit(*expression.children[0], temporary(), cut(depth, onTrue)));
@@ -1818,7 +1818,7 @@ private:
     const auto onFailure  = copy(produced, falseValue, tail);
     const auto onSuccess  = cut(depth, copy(produced, trueValue, tail));
     const auto choice     = mint(OpcodeKind::Choice);
-    bindIn(choice, reference(onFailure));
+    bindIn(choice, onFailure);
     spin(choice, emit(expression, output, onSuccess));
     const auto readDepth = mint(OpcodeKind::ChoiceDepth);
     bindOut(readDepth, depth);
@@ -1945,14 +1945,12 @@ private:
 
     const auto callOp = mint(OpcodeKind::Call);
     const auto label  = fragmentLabel(operandExpr);
-    // The Call operand decodes like Jump/Branch's: a slot naming a
-    // ref-box cell whose int64 content is the entry op's position —
-    // the VM renders the decoded cell and toInt()s it (vortex_vm.cpp:
-    // 854-856), so the op cell itself must never sit in the operand
-    // slot. The slot gets the "call"-role name record; the head-valued
+    // The Call operand is the entry op cell itself, as Jump and Branch
+    // targets are: export relocates it with the graph. The slot gets
+    // the "call"-role name record; the head-valued
     // convention cell rides the Call op's +d.values edge and gets the
     // "run"-role record. Together they are the §6.2 callsite pair.
-    bindInNamed(callOp, reference(entryOp), label, "call", entryOp);
+    bindInNamed(callOp, entryOp, label, "call", entryOp);
     const auto convention = namedRef(head, label, "run");
     link(callOp, core_.dims().values, false, convention);
     spin(callOp, afterCall);

@@ -754,6 +754,26 @@ void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
   }
 }
 
+std::optional<CellRef>
+VortexVM::directControlTarget(const std::span<const CellRef> inCells,
+                              const OpcodeKind kind) const {
+  const auto target = controlTargetOf(kind);
+  if (!target || target->operand >= inCells.size()) return std::nullopt;
+  const CellRef operand = inCells[target->operand];
+  if (!getOpcodeKind(operand)) return std::nullopt;
+  return operand;
+}
+
+CellRef
+VortexVM::controlTargetCell(const OpcodeKind kind,
+                            const std::span<const CellRef> inCells,
+                            const std::span<const CellValue> inputs) const {
+  if (const auto direct = directControlTarget(inCells, kind)) return *direct;
+  // A continuation passed to a generator is written into its operand at run
+  // time, so the cell holds a number; export refuses that form by name.
+  return static_cast<CellRef>(toInt(inputs[controlTargetOf(kind)->operand]));
+}
+
 CellValue VortexVM::inputValue(const CellRef input) const {
   if (isGroupsPort(input))
     throw std::invalid_argument(
@@ -3929,7 +3949,7 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::Jump: {
     if (!inputs.empty() && cursor) {
-      CellRef targetOp = toInt(inputs[0]);
+      const auto targetOp = controlTargetCell(kind, inputsOf(opcode), inputs);
       setCursorOpcode(*cursor, targetOp);
       jumped = true;
     }
@@ -3938,7 +3958,7 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::Branch: {
     if (inputs.size() >= 2 && cursor &&
         VortexCore::evaluateTruthiness(inputs[0])) {
-      CellRef targetOp = toInt(inputs[1]);
+      const auto targetOp = controlTargetCell(kind, inputsOf(opcode), inputs);
       setCursorOpcode(*cursor, targetOp);
       jumped = true;
     }
@@ -3946,7 +3966,7 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::Call: {
     if (!inputs.empty() && cursor) {
-      CellRef targetOp = toInt(inputs[0]);
+      const auto targetOp = controlTargetCell(kind, inputsOf(opcode), inputs);
       const auto nextOp =
           core_.arena().linked(opcode, core_.dims().spin, false);
       if (nextOp) {
@@ -4249,16 +4269,23 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                              .errorMessage =
                                  "Choice requires a valid alternative opcode"};
     };
-    if (inputs.size() != 1 ||
-        !std::holds_alternative<std::int64_t>(inputs.front())) {
-      return invalidChoice();
+    if (inputs.size() != 1) return invalidChoice();
+    // The static form names the alternative by the opcode cell itself. A
+    // computed alternative (a routine's operand written at run time) is an
+    // Int64 and is checked as one.
+    CellRef altOp = noCell;
+    if (const auto direct = directControlTarget(inputsOf(opcode), kind)) {
+      altOp = *direct;
+    } else {
+      if (!std::holds_alternative<std::int64_t>(inputs.front()))
+        return invalidChoice();
+      const auto rawAlt = std::get<std::int64_t>(inputs.front());
+      if (rawAlt < 0 || static_cast<std::uint64_t>(rawAlt) >
+                            std::numeric_limits<CellRef>::max()) {
+        return invalidChoice();
+      }
+      altOp = static_cast<CellRef>(rawAlt);
     }
-    const auto rawAlt = std::get<std::int64_t>(inputs.front());
-    if (rawAlt < 0 || static_cast<std::uint64_t>(rawAlt) >
-                          std::numeric_limits<CellRef>::max()) {
-      return invalidChoice();
-    }
-    const auto altOp = static_cast<CellRef>(rawAlt);
     if (altOp == noCell || !core_.arena().contains(altOp) ||
         !getOpcodeKind(altOp)) {
       return invalidChoice();
@@ -4453,8 +4480,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
 
   if (activationDepth(cursor) != 0 && kind != OpcodeKind::ReturnFrame &&
-      kind != OpcodeKind::Jump && kind != OpcodeKind::Branch &&
-      kind != OpcodeKind::BranchFalseCell && kind != OpcodeKind::Call &&
+      !transferTargetOperand(kind) &&
       !core_.arena().linked(*op, core_.dims().spin, DimVector::POS)) {
     return {.success      = false,
             .errorMessage = "activation-frame body ended without ReturnFrame"};
@@ -4547,11 +4573,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     }
   }
 
-  const bool mayTransferControl =
-      kind == OpcodeKind::Jump || kind == OpcodeKind::Branch ||
-      kind == OpcodeKind::BranchFalseCell || kind == OpcodeKind::Call ||
-      kind == OpcodeKind::Return || kind == OpcodeKind::Choice ||
-      kind == OpcodeKind::Fail || kind == OpcodeKind::ScopedChoice;
+  const bool mayTransferControl = controlTargetOf(kind).has_value() ||
+                                  kind == OpcodeKind::Return ||
+                                  kind == OpcodeKind::Fail;
   if (!mayTransferControl &&
       !core_.arena().linked(*op, core_.dims().spin, DimVector::POS)) {
     const auto guards = guardStacks_.find(cursor);
@@ -5001,8 +5025,11 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   std::unordered_set<CellRef> processedIn;
   for (std::size_t index = 0; index < inputCells.size(); ++index) {
     const CellRef paramCell = inputCells[index];
-    if (kind == OpcodeKind::ScopedChoice) continue;
-    if (kind == OpcodeKind::BranchFalseCell && index == 1) continue;
+    // A control target is an instruction, and an instruction has a successor,
+    // which would read as a parameter pipeline.
+    if (const auto target = controlTargetOf(kind);
+        target && target->operand == index)
+      continue;
     if (processedIn.insert(paramCell).second && core_.hasPipeline(paramCell)) {
       try {
         const auto pipelineResult = runPipeline(paramCell);

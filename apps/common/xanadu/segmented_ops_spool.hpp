@@ -48,7 +48,14 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// is host-ordered by construction; the signature is a byte array and would
 /// pass, but a version of 1 read the wrong way round is 16,777,216, which is
 /// not a version this reader knows.
-inline constexpr std::uint32_t opsSegmentFormatVersion = 2;
+///
+/// Version 3: a Jump, Branch, Call or Choice operand that names its target is
+/// the target opcode cell itself, not an Int64 scalar holding its number. The
+/// node layout did not change, but a segment written as version 2 holds
+/// programs whose control operands now mean something else, and replaying one
+/// would jump to a number read as a cell (R11: refuse, do not carry a reader
+/// for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 3;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.

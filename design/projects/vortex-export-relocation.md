@@ -335,3 +335,44 @@ home, and not part of the control-flow approval.
    (cheap) while choice points stay refused?
 1. Is the audit of other cell-number-reading opcodes (`Value`, `Splice`, `Bind`) wanted as its own
    card?
+
+## 11. Built: option B (2026-12-03, branch `ctltargets`)
+
+The owner accepted option B, "the xanadulogical way". It is built as follows. Paths are under
+`apps/common/xanadu/vortex/` unless they say otherwise.
+
+- **The operand.** The target operand of Jump, Branch, Call and Choice is bound to the target
+  opcode cell itself (`core.bindInput(op, target)`), so the operand wing slot is the reference that
+  `program_export.cpp` already relocates for BranchFalseCell. The VM reads it through
+  `controlTargetCell` and `directControlTarget` (`vortex_vm.cpp`).
+- **One table field.** `OpcodeInfo::controlTarget` (`opcode_table.hpp`, §11.11 of the shape-dispatch
+  design) names the operand for the six control opcodes. Read from it now: the VM (pipeline skip,
+  transfer lists), export, the mesh seal and hydration, the VPL validator (`vpl/execution.cpp`),
+  vagent's `validate` (`vagent/meta.cpp`) and held-closure capture (`held_closure.cpp`). No
+  hand-written copy is left.
+- **Mint sites changed.** Stdlib: the `opref` lambda is now the identity, which converts every
+  static site in `std:goal` at once. Logic compiler: `emitJumpToOp`, `emitChoice`, `emitBranchIf`
+  and `emitFailNow` (`logic_compile_core.cpp`, `logic_compile_builtins.cpp`). vicon: `opref`. VQL:
+  `emitCallRoutine`. VAgent: `jump`, `gate`, six Choice sites and the Call site
+  (`vagent/compiler.cpp`).
+- **Format.** `opsSegmentFormatVersion` 2 to 3 (`segmented_ops_spool.hpp`). The node layout did not
+  change, but a version 2 segment holds control operands that mean something else. It is refused by
+  name (`OpsSegmentUnreadable`, both versions in the text). Every fixture was regenerated.
+- **Silent gaps: refuse, not relocate.** Export refuses, before writing anything, a live
+  `d.stack` return frame and a live plain choice point. That is the smaller honest step: a return
+  frame could be made a reference, but the choice stack lives in C++ and cannot become cells
+  without a larger design, and one half done would leave the other half silent.
+- **Runtime-computed targets remain, and export refuses them.** A target that is not an opcode cell
+  is still read as an Int64, because std:goal generators take their continuation in a `cont`
+  operand a caller writes at run time, and vicon's procedure entry and return indirections are
+  patched or written the same way. Replacing those needs an indirect jump, which would be a new
+  opcode and needs approval. Export refuses such a target by name ("its control target is a
+  computed value, not an opcode cell"), and so does held-closure capture.
+- **Mesh.** The artifact wire form is unchanged: the target is a `VortexReference` to an
+  instruction. Hydration binds the instruction cell itself. The seal now reads the table, so
+  BranchFalseCell, which had no check, is held to the same rule.
+- **Refused and untouched.** The A-class rows (ApplyPath, ShapeHolds, ShapeProject, ApplyShape)
+  keep their export refusals and await the owner's review after V6. Route (b) is not touched.
+- **Held closures.** Capture treats a control target as an instruction to copy and relocate, tested
+  by capturing a closure whose entry is a Jump, releasing the source program and running the copy.
+  The refusal for Jump is lifted accordingly; computed targets still refuse.
