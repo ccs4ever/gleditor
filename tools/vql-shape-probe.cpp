@@ -12,12 +12,16 @@
  * exposes no counter), and is measured last in each case, after timing.
  */
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,8 +30,11 @@
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/shape_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/arena_topology_copy.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace {
 
@@ -54,6 +61,9 @@ struct Options {
   std::size_t candidates{16};
   std::size_t repeats{31};
   bool reclaimOnly{false};
+  bool s2{false};
+  /// Only the S2 shapes whose name contains this text; empty runs them all.
+  std::string s2Filter;
 };
 
 std::optional<Options> parseOptions(const int argc, char **argv) {
@@ -63,6 +73,15 @@ std::optional<Options> parseOptions(const int argc, char **argv) {
     if (arg == "--help") {
       std::cout << "Usage: vql-shape-probe [--candidates N] [--repeats R]\n";
       return std::nullopt;
+    }
+    if (arg == "--s2-filter" && i + 1 < argc) {
+      options.s2Filter = argv[++i];
+      options.s2       = true;
+      continue;
+    }
+    if (arg == "--s2") {
+      options.s2 = true;
+      continue;
     }
     if (arg == "--reclaim-only") {
       options.reclaimOnly = true;
@@ -593,6 +612,556 @@ void reclaimSweep(const Options &options) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Spike S2 (design section 7.1): what a run-time shape costs `project` and
+// `apply_shape`. The prototype is probe-only: a reader that folds a shape's
+// rule rank on d.vql.rule, as compile_semantic_shape.cpp folds the syntax, and
+// hands the result to the same copyTopology (project) or to the arena's own
+// unlink and link (apply_shape). Nothing in the core is edited.
+// ---------------------------------------------------------------------------
+
+/// Cycles one rule read charges: the ShapeHolds precedent (design 2.6.7), so
+/// the fold is priced as P2 would be.
+constexpr std::size_t cyclesPerRuleRead = 1;
+/// The 10x exclusion of the owner's ratio (design 11.1).
+constexpr std::size_t exclusionFactor = 10;
+/// Warm-up runs of the S2 mode; each run is made under a mark and released.
+constexpr std::size_t s2Warmups = 2;
+/// Rule counts from here up copy a topology once per selected edge per cell, so
+/// a run takes seconds; those rows are timed fewer times and run only over
+/// subjects up to the cell cap below. The ratio only falls as cells grow, so
+/// the cap leaves the worst case in. A time cap, not a design bound.
+constexpr std::size_t largeRuleCount = 1024;
+constexpr std::size_t largeCellCap   = 1100;
+constexpr std::size_t largeRepeats   = 5;
+
+struct S2Shape {
+  std::string name;
+  std::string rules;
+  std::size_t ruleCount{0};
+  bool assigns{false};
+};
+
+struct S2Subjects {
+  std::size_t count{1};
+  std::size_t valence{2};
+};
+
+/// Cells the fixture holds for the subjects: the rank members, their leaves
+/// and the rank's closing cell.
+std::size_t subjectCells(const S2Subjects &subjects) {
+  return subjects.count * (1 + subjects.valence) + 1;
+}
+
+struct S2Fixture {
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core{arena};
+  xanadu::vql::VQLEngine engine{core};
+  std::vector<CellRef> members;
+  /// What `##/d.items` answers: the members and the closing cell.
+  std::vector<CellRef> rank;
+
+  S2Fixture(const S2Subjects &subjects, const std::size_t dimensions) {
+    const auto items = engine.resolveDimension("d.items");
+    std::vector<zigzag::DimRef> dims;
+    for (std::size_t k = 0; k < std::max(dimensions, subjects.valence); ++k)
+      dims.push_back(engine.resolveDimension("d.p" + std::to_string(k)));
+    CellRef tail = core.home();
+    for (std::size_t i = 0; i < subjects.count; ++i) {
+      const CellRef member = arena.makeCell("m");
+      zigzag::expectWritten(arena.link(tail, items, DimVector::POS, member));
+      tail = member;
+      members.push_back(member);
+      for (std::size_t k = 0; k < subjects.valence; ++k)
+        zigzag::expectWritten(
+            arena.link(member, dims[k], DimVector::POS, arena.makeCell("v")));
+    }
+    const CellRef end = arena.makeCell("end");
+    zigzag::expectWritten(arena.link(tail, items, DimVector::POS, end));
+    rank = members;
+    rank.push_back(end);
+  }
+};
+
+/// A form of the reachable structure that does not depend on cell numbers:
+/// cells numbered in discovery order, each with its text and its sorted edges.
+/// Two copies are structurally identical exactly when these strings are.
+std::string canonical(const zigzag::ArenaManifold &arena,
+                      const std::vector<CellRef> &starts) {
+  std::map<CellRef, std::size_t> ids;
+  std::vector<CellRef> order;
+  const auto visit = [&](const CellRef cell) {
+    if (ids.emplace(cell, ids.size()).second) order.push_back(cell);
+  };
+  for (const CellRef start : starts) visit(start);
+  std::string out;
+  for (std::size_t at = 0; at < order.size(); ++at) {
+    const CellRef cell = order[at];
+    std::vector<std::string> edges;
+    for (const auto &link : arena.dimensionsOf(cell))
+      for (const auto direction : {DimVector::POS, DimVector::NEG})
+        if (const auto next = link.neighbor(direction)) {
+          visit(*next);
+          edges.push_back(std::to_string(link.dim) +
+                          (direction == DimVector::POS ? "+" : "-") +
+                          std::to_string(ids[*next]));
+        }
+    std::ranges::sort(edges);
+    out += "[" + arena.textOf(cell) + "|";
+    for (const auto &edge : edges) out += edge + ",";
+    out += "]";
+  }
+  return out;
+}
+
+/// What the run-time reader leaves behind for the consumer.
+struct Folded {
+  zigzag::EdgeSelection selection;
+  /// apply_shape: the link mask as the planner states it.
+  bool keepByDefault{false};
+  std::map<zigzag::DimRef, std::array<std::optional<bool>, 2>> masks;
+  struct Assignment {
+    zigzag::DirectedDim edge;
+    CellRef target;
+  };
+  std::vector<Assignment> assignments;
+};
+
+struct FoldStats {
+  std::size_t rulesRead{0};
+  std::size_t targetsRead{0};
+};
+
+/// The test-only reader: the rule rank of @p handle folded as the compiler
+/// folds the rules of a literal. Charges one unit of work per rule (and per
+/// target read) and counts rules, as ShapeHolds does. A project fold refuses a
+/// target as the static path does; an apply fold collects the assignments.
+std::expected<Folded, std::string>
+foldRules(zigzag::vortex::VortexCore &core,
+          const xanadu::vql::ShapeDimensions &dims, const CellRef handle,
+          const bool forApply, FoldStats &stats) {
+  auto &arena = core.arena();
+  if (!xanadu::vql::carriesShapeMarker(arena, handle))
+    return std::unexpected{std::string{"S2: not a shape handle"}};
+  if (const auto stale = xanadu::vql::staleShapeReason(arena, dims, handle))
+    return std::unexpected{*stale};
+  Folded folded;
+  const auto first = arena.linked(handle, dims.rule, DimVector::POS);
+  if (!first) return folded;
+  const auto forget = [](std::vector<zigzag::DirectedDim> &edges,
+                         const zigzag::DirectedDim edge) {
+    std::erase(edges, edge);
+  };
+  for (const CellRef cell : zigzag::rank(arena, *first, dims.rule)) {
+    ++stats.rulesRead;
+    arena.consumeWork();
+    const auto flag = [&](const zigzag::DimRef dimension) {
+      return arena.linked(cell, dimension, DimVector::POS)
+          .and_then([&](const CellRef value) { return arena.asBool(value); });
+    };
+    const auto kindCell = arena.linked(cell, dims.kind, DimVector::POS);
+    const auto negated  = flag(dims.neg);
+    const auto bidir    = flag(dims.bidir);
+    const auto sign     = arena.linked(cell, dims.dir, DimVector::POS)
+                          .and_then([&](const CellRef value) {
+                            return arena.asInt64(value);
+                          });
+    if (!kindCell || !negated || !bidir || !sign)
+      return std::unexpected{std::string{"S2: a shape rule is damaged"}};
+    const std::string kind = arena.textOf(*kindCell);
+    if (kind == xanadu::vql::shapeKindWildcard) {
+      folded.selection.everything = !*negated;
+      folded.selection.add.clear();
+      folded.selection.remove.clear();
+      folded.keepByDefault = !*negated;
+      folded.masks.clear();
+      if (forApply) folded.assignments.clear();
+      continue;
+    }
+    if (kind != xanadu::vql::shapeKindDim)
+      return std::unexpected{
+          std::string{"S2: only wildcard and dimension rules fold"}};
+    const auto dimension =
+        xanadu::vql::readDimensionEdge(arena, dims.dim, cell, "a shape rule");
+    if (!dimension) return std::unexpected{dimension.error()};
+    const auto target = arena.linked(cell, dims.target, DimVector::POS);
+    if (!forApply && target)
+      return std::unexpected{std::string{"project accepts dimension masks"}};
+    const auto direction = zigzag::fromSign(*sign);
+    const auto fold      = [&](const DimVector toward) {
+      const zigzag::DirectedDim edge{*dimension, toward};
+      forget(folded.selection.add, edge);
+      forget(folded.selection.remove, edge);
+      (*negated ? folded.selection.remove : folded.selection.add)
+          .push_back(edge);
+    };
+    fold(direction);
+    if (*bidir)
+      fold(direction == DimVector::POS ? DimVector::NEG : DimVector::POS);
+    if (!forApply) continue;
+    auto &mask = folded.masks[*dimension];
+    if (*negated)
+      mask = {false, false};
+    else if (*bidir)
+      mask = {true, true};
+    else
+      mask[direction == DimVector::POS ? 0 : 1] = true;
+    std::erase_if(folded.assignments, [&](const Folded::Assignment &held) {
+      return held.edge == zigzag::DirectedDim{*dimension, direction};
+    });
+    if (target && !*negated) {
+      ++stats.targetsRead;
+      arena.consumeWork();
+      folded.assignments.push_back({{*dimension, direction}, *target});
+    }
+  }
+  return folded;
+}
+
+/// The mask applied as VqlMaskLinks does for a plain local owner: every link
+/// the mask does not keep is unlinked. Probe-side emulation over the public
+/// arena API; it is not the opcode.
+void applyMask(zigzag::ArenaManifold &arena, const Folded &folded,
+               const CellRef owner) {
+  const auto run = arena.dimensionsOf(owner);
+  const std::vector<zigzag::DimLink> snapshot(run.begin(), run.end());
+  for (const auto &link : snapshot)
+    for (const auto direction : {DimVector::POS, DimVector::NEG}) {
+      if (!link.neighbor(direction)) continue;
+      const auto rule = folded.masks.find(link.dim);
+      const auto side = direction == DimVector::POS ? 0U : 1U;
+      const bool keep = rule != folded.masks.end()
+                            ? rule->second[side].value_or(folded.keepByDefault)
+                            : folded.keepByDefault;
+      if (!keep)
+        zigzag::expectWritten(arena.unlink(owner, link.dim, direction));
+    }
+}
+
+double medianOf(std::vector<double> values) {
+  std::ranges::sort(values);
+  return values.empty() ? 0.0 : values[values.size() / 2];
+}
+
+/// The smallest work budget under which @p run succeeds: doubled until it
+/// does, then bisected, as the rest of the probe finds fuel.
+std::size_t fuelOf(zigzag::ArenaManifold &arena,
+                   const std::function<bool()> &run) {
+  const auto succeeds = [&](const std::size_t work) {
+    arena.setExecutionLimits(std::numeric_limits<std::uint32_t>::max(), work,
+                             std::numeric_limits<std::size_t>::max());
+    return run();
+  };
+  std::size_t high = 1;
+  while (high < fuelCeiling && !succeeds(high)) high *= 2;
+  std::size_t low = high / 2;
+  while (low < high) {
+    const std::size_t mid = low + (high - low) / 2;
+    if (succeeds(mid))
+      high = mid;
+    else
+      low = mid + 1;
+  }
+  arena.setExecutionLimits(std::numeric_limits<std::uint32_t>::max(),
+                           fuelCeiling,
+                           std::numeric_limits<std::size_t>::max());
+  return low;
+}
+
+struct S2Result {
+  std::string shape;
+  S2Subjects subjects;
+  std::size_t ruleCount{0};
+  std::size_t cells{0};
+  bool excluded{false};
+  bool ran{false};
+  bool agrees{false};
+  std::string note;
+  std::uint64_t staticCycles{0}, foldCycles{0};
+  std::size_t staticFuel{0}, foldFuel{0}, copyFuel{0};
+  double staticUs{0}, foldUs{0}, copyUs{0};
+  std::size_t cellsMinted{0};
+  bool rollbackOk{true};
+  std::size_t linksChanged{0};
+};
+
+/// Runs @p timed under a mark `repeats` times and answers the median; each run
+/// is released so the arena is the same for the next. Negative on a failure.
+double timedUnderMark(zigzag::ArenaManifold &arena, const std::size_t repeats,
+                      const std::function<bool()> &timed) {
+  std::vector<double> times;
+  for (std::size_t run = 0; run < s2Warmups + repeats; ++run) {
+    const auto mark  = arena.mark();
+    const auto start = Clock::now();
+    const bool ok    = timed();
+    const auto spent = Clock::now() - start;
+    (void)arena.release(mark);
+    if (!ok) return -1;
+    if (run >= s2Warmups) times.push_back(microseconds(spent));
+  }
+  return medianOf(times);
+}
+
+S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
+                   const Options &options) {
+  S2Result result{.shape     = shape.name,
+                  .subjects  = subjects,
+                  .ruleCount = shape.ruleCount,
+                  .cells     = subjectCells(subjects)};
+  result.excluded = shape.ruleCount > exclusionFactor * result.cells;
+  S2Fixture fixture(subjects, shape.ruleCount);
+  auto &arena = fixture.arena;
+  auto &core  = fixture.core;
+  arena.setExecutionLimits(std::numeric_limits<std::uint32_t>::max(),
+                           fuelCeiling,
+                           std::numeric_limits<std::size_t>::max());
+
+  // The handle, minted as the S1 probe mints it; both paths see one shape.
+  const auto made =
+      fixture.engine.tryExecute("let $s := { " + shape.rules + " } return $s");
+  if (!made || made->size() != 1) {
+    result.note = made ? "handle mint returned no handle"
+                       : "handle mint refused: " + made.error().message;
+    return result;
+  }
+  const CellRef handle = made->front();
+  const auto dims      = xanadu::vql::findShapeDimensions(core);
+  if (!dims) {
+    result.note = "no shape dimensions";
+    return result;
+  }
+
+  // The static program: the literal lowered at compile time.
+  const std::string query =
+      std::string{shape.assigns ? "apply_shape" : "project"} +
+      "(##/d.items, { " + shape.rules + " })";
+  zigzag::vortex::VortexVM vm(core);
+  xanadu::vql::VQLCompiler compiler(fixture.engine.coordinator(), vm);
+  xanadu::vql::CompilationOptions compilation;
+  compilation.initialBindings = fixture.engine.variables();
+  compilation.initialShapes   = fixture.engine.compilerShapes();
+  compilation.limits.shape    = fixture.engine.shapeLimits();
+  xanadu::vql::CompilationResult compiled;
+  try {
+    compiled = compiler.compile(query, compilation);
+  } catch (const std::exception &thrown) {
+    result.note = std::string{"static path refused: "} + thrown.what();
+    return result;
+  }
+  if (!compiled.success || !compiled.entryOpcode || !compiled.cursor) {
+    result.note = "static path refused: " + compiled.errorMessage;
+    return result;
+  }
+  const auto runStatic = [&]() -> bool {
+    vm.setCursorOpcode(*compiled.cursor, *compiled.entryOpcode);
+    return vm.run(*compiled.cursor, cycleCeiling).success;
+  };
+
+  // Cycles of one run, and the structure it leaves, taken under a mark.
+  std::string staticShape;
+  {
+    const auto mark         = arena.mark();
+    const auto cyclesBefore = vm.totalCycles();
+    const auto cellsBefore  = arena.cellCount();
+    if (!runStatic()) {
+      result.note = "static run failed";
+      (void)arena.release(mark);
+      return result;
+    }
+    result.staticCycles = vm.totalCycles() - cyclesBefore;
+    result.cellsMinted  = arena.cellCount() - cellsBefore;
+    std::vector<CellRef> out;
+    for (const auto slot : compiled.resultSlots)
+      for (const CellRef cell : vm.resultCells(slot)) out.push_back(cell);
+    staticShape =
+        shape.assigns ? canonical(arena, fixture.rank) : canonical(arena, out);
+    (void)arena.release(mark);
+  }
+
+  // The prototype's output over the same arena, and the differential.
+  FoldStats stats;
+  std::string protoShape;
+  {
+    const auto mark   = arena.mark();
+    const auto folded = foldRules(core, *dims, handle, shape.assigns, stats);
+    if (!folded) {
+      result.note = "prototype refused: " + folded.error();
+      (void)arena.release(mark);
+      return result;
+    }
+    if (shape.assigns) {
+      for (const CellRef member : fixture.rank) {
+        std::vector<CellRef> targets;
+        for (const auto &assignment : folded->assignments)
+          targets.push_back(arena.makeCell(arena.textOf(assignment.target)));
+        applyMask(arena, *folded, member);
+        for (std::size_t i = 0; i < folded->assignments.size(); ++i) {
+          const auto &edge = folded->assignments[i].edge;
+          zigzag::expectWritten(
+              arena.link(member, edge.dim, edge.dir, targets[i]));
+        }
+        result.linksChanged += folded->assignments.size();
+      }
+      protoShape = canonical(arena, fixture.rank);
+    } else {
+      const auto copied = zigzag::copyTopology(
+          arena, fixture.rank, folded->selection, core.dims().clone,
+          core.dims().runtimeObjectClaim);
+      if (!copied) {
+        result.note = "prototype copy refused";
+        (void)arena.release(mark);
+        return result;
+      }
+      protoShape = canonical(arena, *copied);
+    }
+    (void)arena.release(mark);
+  }
+  result.agrees = staticShape == protoShape;
+  if (!result.agrees && std::getenv("S2_DEBUG"))
+    std::cerr << "static: " << staticShape << "\nproto:  " << protoShape
+              << '\n';
+  result.foldCycles = stats.rulesRead * cyclesPerRuleRead;
+
+  // Rollback: after a release the subjects are as they were.
+  {
+    const auto before = canonical(arena, fixture.members);
+    const auto cells  = arena.cellCount();
+    const auto mark   = arena.mark();
+    (void)runStatic();
+    (void)arena.release(mark);
+    result.rollbackOk = before == canonical(arena, fixture.members) &&
+                        cells == arena.cellCount();
+  }
+
+  // Fuel: the whole static program, the fold alone, and (project) the copy.
+  const auto underMark = [&arena](const std::function<bool()> &body) {
+    return [&arena, body]() -> bool {
+      const auto mark = arena.mark();
+      bool ok         = false;
+      try {
+        ok = body();
+      } catch (const std::exception &) {
+        ok = false;
+      }
+      (void)arena.release(mark);
+      return ok;
+    };
+  };
+  const auto foldOnce = [&]() -> bool {
+    FoldStats scratch;
+    try {
+      return foldRules(core, *dims, handle, shape.assigns, scratch).has_value();
+    } catch (const std::exception &) {
+      return false;
+    }
+  };
+  result.staticFuel = fuelOf(arena, underMark(runStatic));
+  result.foldFuel   = fuelOf(arena, foldOnce);
+
+  result.staticUs =
+      timedUnderMark(arena, options.repeats, [&] { return runStatic(); });
+  {
+    std::vector<double> times;
+    for (std::size_t run = 0; run < s2Warmups + options.repeats; ++run) {
+      const auto start = Clock::now();
+      const bool ok    = foldOnce();
+      const auto spent = Clock::now() - start;
+      if (!ok) return result;
+      if (run >= s2Warmups) times.push_back(microseconds(spent));
+    }
+    result.foldUs = medianOf(times);
+  }
+  if (!shape.assigns) {
+    FoldStats scratch;
+    const auto folded   = foldRules(core, *dims, handle, false, scratch);
+    const auto copyOnce = [&]() -> bool {
+      return zigzag::copyTopology(arena, fixture.rank, folded->selection,
+                                  core.dims().clone,
+                                  core.dims().runtimeObjectClaim)
+          .has_value();
+    };
+    result.copyFuel = fuelOf(arena, underMark(copyOnce));
+    result.copyUs   = timedUnderMark(arena, options.repeats, copyOnce);
+  }
+  result.ran = true;
+  return result;
+}
+
+std::string flatRules(const std::string_view prefix, const std::size_t k,
+                      const std::string_view lead   = {},
+                      const std::string_view target = {}) {
+  std::string rules{lead};
+  for (std::size_t i = 0; i < k; ++i)
+    rules += (rules.empty() ? "" : ", ") + std::string{prefix} + "d.p" +
+             std::to_string(i) + std::string{target};
+  return rules;
+}
+
+std::vector<S2Shape> s2Shapes() {
+  std::vector<S2Shape> shapes;
+  const auto add = [&](std::string name, std::string rules,
+                       const std::size_t count, const bool assigns) {
+    shapes.push_back({std::move(name), std::move(rules), count, assigns});
+  };
+  for (const auto k :
+       {std::size_t{1}, std::size_t{8}, std::size_t{64}, maxRules})
+    add("presence k=" + std::to_string(k), flatRules("+", k), k, false);
+  for (const auto k : {std::size_t{8}, std::size_t{64}}) {
+    add("wildcard-led negated k=" + std::to_string(k), flatRules("!", k, "*"),
+        k + 1, false);
+    add("exact {!*, +...} k=" + std::to_string(k), flatRules("+", k, "!*"),
+        k + 1, false);
+    add("bidirectional k=" + std::to_string(k), flatRules("~", k), k, false);
+  }
+  for (const auto k : {std::size_t{1}, std::size_t{8}, std::size_t{64}}) {
+    add("assign, wildcard-led k=" + std::to_string(k),
+        flatRules("+", k, "*", ": \"w\""), k + 1, true);
+    add("assign, masking k=" + std::to_string(k),
+        flatRules("+", k, {}, ": \"w\""), k, true);
+  }
+  return shapes;
+}
+
+void runS2(const Options &options) {
+  std::cout << "# S2: run-time rule-reading overhead against the static "
+               "operation. cycles are VM totalCycles; fuel is the smallest "
+               "arena work budget; us is the median of "
+            << options.repeats << " runs\n"
+            << "shape\tsubjects\tvalence\trules\tcells\texcluded\tagree\t"
+               "rollback\tstatic_cycles\tfold_cycles\tstatic_fuel\tfold_fuel\t"
+               "copy_fuel\tstatic_us\tfold_us\tcopy_us\tcells_minted\t"
+               "links_changed\tnote\n";
+  const std::vector<S2Subjects> subjectSets{
+      {1, 2}, {1, 16}, {16, 2}, {16, 16}, {16, 64}, {256, 16}, {256, 64}};
+  for (const auto &shape : s2Shapes())
+    for (const auto &subjects : subjectSets) {
+      if (!options.s2Filter.empty() && !shape.name.contains(options.s2Filter))
+        continue;
+      if (shape.assigns && subjects.count > 16) continue;
+      const bool large = shape.ruleCount >= largeRuleCount;
+      if (large && subjectCells(subjects) > largeCellCap) continue;
+      Options used = options;
+      if (large) used.repeats = std::min(used.repeats, largeRepeats);
+      S2Result r;
+      try {
+        r = runS2Case(shape, subjects, used);
+      } catch (const std::exception &thrown) {
+        r.shape    = shape.name;
+        r.subjects = subjects;
+        r.note     = std::string{"threw: "} + thrown.what();
+      }
+      std::cout << r.shape << '\t' << r.subjects.count << '\t'
+                << r.subjects.valence << '\t' << r.ruleCount << '\t' << r.cells
+                << '\t' << (r.excluded ? "excluded" : "scored") << '\t'
+                << (r.ran ? (r.agrees ? "yes" : "NO") : "-") << '\t'
+                << (r.rollbackOk ? "ok" : "BROKEN") << '\t' << r.staticCycles
+                << '\t' << r.foldCycles << '\t' << r.staticFuel << '\t'
+                << r.foldFuel << '\t' << r.copyFuel << '\t' << r.staticUs
+                << '\t' << r.foldUs << '\t' << r.copyUs << '\t' << r.cellsMinted
+                << '\t' << r.linksChanged << '\t' << r.note << '\n';
+    }
+}
+
 } // namespace
 
 int main(const int argc, char **argv) {
@@ -602,6 +1171,10 @@ int main(const int argc, char **argv) {
   std::cout << std::unitbuf;
   std::cout << "# candidates per run: " << options->candidates
             << ", timed repeats: " << options->repeats << '\n';
+  if (options->s2) {
+    runS2(*options);
+    return 0;
+  }
   if (options->reclaimOnly) {
     reclaimSweep(*options);
     return 0;
