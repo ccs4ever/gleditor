@@ -703,18 +703,26 @@ private:
   std::optional<zigzag::CellRef>
   runTimeShapeHandle(std::span<const zigzag::CellRef> held,
                      const std::string &name);
-  /// The handle apply_shape's second argument stands for when only the run-time
-  /// opcode (ApplyShape) can apply it: a bare variable holding exactly one
-  /// shape handle the compile-time table has no record of (another session or
-  /// engine, a cleared session), or one that shares another handle by a box.
-  /// Absent when the static lowering can read the shape, which then stands: a
-  /// recorded literal, a path target, a composition. Refuses by name, where the
-  /// query is compiled, whatever the opcode would refuse when it runs, so a
-  /// query that cannot apply the shape stops before it has changed anything.
+  /// The handle the second argument of apply_shape (@p projects false) or of
+  /// project (@p projects true) stands for when only the run-time opcode
+  /// (ApplyShape, ShapeProject) can read it: a bare variable holding exactly
+  /// one shape handle the compile-time table has no record of (another session
+  /// or engine, a cleared session), or one that shares another handle by a
+  /// box. Absent when the static lowering can read the shape, which then
+  /// stands: a recorded literal, a path target, a composition. Refuses by
+  /// name, where the query is compiled, whatever the opcode would refuse when
+  /// it runs, so a query that cannot use the shape stops before it has changed
+  /// or minted anything.
   std::optional<zigzag::CellRef>
-  runTimeApplyShapeHandle(const ValueExpr &expression);
+  runTimeApplyShapeHandle(const ValueExpr &expression, bool projects);
   /// apply_shape of the handle @p handle by one ApplyShape op, in one mutation
   /// group; the stream of subjects it answers is the static lowering's.
+  /// project of the handle @p handle by one ShapeProject op; the stream of
+  /// subjects it answers is compileProject's.
+  std::vector<zigzag::CellRef>
+  compileShapeProjectOpcode(const FunctionInvocation &fn,
+                            zigzag::CellRef handle,
+                            std::optional<zigzag::CellRef> context);
   std::vector<zigzag::CellRef>
   compileApplyShapeOpcode(const FunctionInvocation &fn, zigzag::CellRef handle,
                           std::optional<zigzag::CellRef> context);

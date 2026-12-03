@@ -281,6 +281,9 @@ bool pureOpcode(OpcodeKind opcode) {
   case OpcodeKind::ShapeHolds:
   // A mutation of the evaluating arena's links by a handle number.
   case OpcodeKind::ApplyShape:
+  // Reads the evaluating arena's shape cells by a handle number and mints
+  // cells on every run, as ProjectTopology does.
+  case OpcodeKind::ShapeProject:
     return false;
   case OpcodeKind::ResumeInit:
   case OpcodeKind::ResumeSet:
@@ -401,6 +404,10 @@ void validateProgram(const VortexProgram &program, SyntaxLimits limits) {
       throw std::runtime_error(
           "Vortex mesh does not support ApplyShape: a shape handle is a cell "
           "of the evaluating session's arena and has no sealed form");
+    if (instruction.opcode == OpcodeKind::ShapeProject)
+      throw std::runtime_error(
+          "Vortex mesh does not support ShapeProject: a shape handle is a "
+          "cell of the evaluating session's arena and has no sealed form");
     if (instruction.opcode == OpcodeKind::ProjectTopology)
       throw std::runtime_error(
           "Vortex mesh does not support ProjectTopology: it mints cells on "
@@ -609,7 +616,7 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
     dictionary(item, 5);
     const auto opcode = required(item, "opcode").asInteger();
     if (opcode < 0 ||
-        opcode > static_cast<std::int64_t>(OpcodeKind::ApplyShape))
+        opcode > static_cast<std::int64_t>(OpcodeKind::ShapeProject))
       throw std::runtime_error("Unknown Vortex artifact opcode");
     const auto &next = required(item, "next").asList();
     if (next.size() > 1)

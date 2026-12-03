@@ -18,6 +18,73 @@
 
 namespace zigzag::vortex {
 
+std::expected<VortexVM::ShapeOperands, std::string>
+VortexVM::readShapeOperands(const std::string_view name, const CellRef opcode,
+                            const std::vector<CellRef> &inputs,
+                            const std::vector<CellRef> &slots) {
+  const auto refuse = [](std::string message) {
+    return std::unexpected{std::move(message)};
+  };
+  const std::string who{name};
+  // The subjects, the handle's number and the three ceilings.
+  constexpr std::size_t shapeOperandInputs = 5;
+  if (inputs.size() != shapeOperandInputs || slots.size() != 1)
+    return refuse(who + " expects subjects, a shape handle, the rule, depth "
+                        "and path-step ceilings and one output register");
+  if (std::ranges::find(inputs, slots.front()) != inputs.end())
+    return refuse(who + " output must not alias an input");
+  if (isMemoized(opcode)) return refuse(who + " cannot be memoized");
+  if (!core_.preconditionsOf(opcode).empty() ||
+      !core_.postconditionsOf(opcode).empty())
+    return refuse(who + " does not support pre/postconditions");
+  if (std::ranges::any_of(
+          inputs,
+          [&](const CellRef slot) { return core_.hasPipeline(slot); }) ||
+      core_.hasPipeline(slots.front()))
+    return refuse(who + " does not support parameter pipelines");
+  auto &arena = core_.arena();
+  for (const CellRef slot : inputs)
+    if (!arena.contains(slot)) return refuse(who + " input slot is missing");
+  if (!arena.contains(slots.front()))
+    return refuse(who + " output slot is missing");
+
+  const auto integerAt =
+      [&](const std::size_t at) -> std::optional<std::int64_t> {
+    if (streamSlots_.contains(inputs[at]) ||
+        iteratorSlots_.contains(inputs[at]) ||
+        cellReferences_.contains(inputs[at]))
+      return std::nullopt;
+    const auto value = inputValue(inputs[at]);
+    if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
+    return std::nullopt;
+  };
+  const auto count = [&](const std::size_t at) -> std::optional<std::size_t> {
+    const auto value = integerAt(at);
+    if (!value || *value < 0) return std::nullopt;
+    return static_cast<std::size_t>(*value);
+  };
+  const auto handle   = integerAt(1);
+  const auto maxRules = count(2);
+  const auto maxDepth = count(3);
+  const auto maxSteps = count(4);
+  if (!handle)
+    return refuse(who + "'s shape handle must be an Int64 shape cell number");
+  if (!maxRules || !maxDepth || !maxSteps)
+    return refuse(who + "'s ceilings must be non-negative Int64 values");
+  // Only a cell's birth operation names it, as CellOfInt reads a number.
+  const auto named = *handle >= 0 && static_cast<std::uint64_t>(*handle) <=
+                                         std::numeric_limits<CellRef>::max()
+                         ? arena.slot(static_cast<CellRef>(*handle))
+                         : std::nullopt;
+  if (!named || named->birthOp != static_cast<CellRef>(*handle))
+    return refuse("VQL a number that is not a shape handle: it names no cell "
+                  "of this arena, for the cell it was made with was released");
+  return ShapeOperands{.handle   = static_cast<CellRef>(*handle),
+                       .maxRules = *maxRules,
+                       .maxDepth = *maxDepth,
+                       .maxSteps = *maxSteps};
+}
+
 ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
                                             const std::vector<CellRef> &inputs,
                                             const std::vector<CellRef> &slots) {
@@ -27,62 +94,14 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
                            .errorMessage  = std::move(message)};
   };
   try {
-    // The subjects, the handle's number and the three ceilings.
-    constexpr std::size_t applyShapeInputs = 5;
-    if (inputs.size() != applyShapeInputs || slots.size() != 1)
-      return fail("ApplyShape expects subjects, a shape handle, the rule, "
-                  "depth and path-step ceilings and one output register");
-    if (std::ranges::find(inputs, slots.front()) != inputs.end())
-      return fail("ApplyShape output must not alias an input");
-    if (isMemoized(opcode)) return fail("ApplyShape cannot be memoized");
-    if (!core_.preconditionsOf(opcode).empty() ||
-        !core_.postconditionsOf(opcode).empty())
-      return fail("ApplyShape does not support pre/postconditions");
-    if (std::ranges::any_of(
-            inputs,
-            [&](const CellRef slot) { return core_.hasPipeline(slot); }) ||
-        core_.hasPipeline(slots.front()))
-      return fail("ApplyShape does not support parameter pipelines");
-    auto &arena = core_.arena();
-    for (const CellRef slot : inputs)
-      if (!arena.contains(slot))
-        return fail("ApplyShape input slot is missing");
-    if (!arena.contains(slots.front()))
-      return fail("ApplyShape output slot is missing");
-
-    const auto integerAt =
-        [&](const std::size_t at) -> std::optional<std::int64_t> {
-      if (streamSlots_.contains(inputs[at]) ||
-          iteratorSlots_.contains(inputs[at]) ||
-          cellReferences_.contains(inputs[at]))
-        return std::nullopt;
-      const auto value = inputValue(inputs[at]);
-      if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
-      return std::nullopt;
-    };
-    const auto count = [&](const std::size_t at) -> std::optional<std::size_t> {
-      const auto value = integerAt(at);
-      if (!value || *value < 0) return std::nullopt;
-      return static_cast<std::size_t>(*value);
-    };
-    const auto handle   = integerAt(1);
-    const auto maxRules = count(2);
-    const auto maxDepth = count(3);
-    const auto maxSteps = count(4);
-    if (!handle)
-      return fail(
-          "ApplyShape's shape handle must be an Int64 shape cell number");
-    if (!maxRules || !maxDepth || !maxSteps)
-      return fail("ApplyShape's ceilings must be non-negative Int64 values");
-    // Only a cell's birth operation names it, as CellOfInt reads a number.
-    const auto named = *handle >= 0 && static_cast<std::uint64_t>(*handle) <=
-                                           std::numeric_limits<CellRef>::max()
-                           ? arena.slot(static_cast<CellRef>(*handle))
-                           : std::nullopt;
-    if (!named || named->birthOp != static_cast<CellRef>(*handle))
-      return fail(
-          "VQL a number that is not a shape handle: it names no cell of "
-          "this arena, for the cell it was made with was released");
+    const auto operands =
+        readShapeOperands("ApplyShape", opcode, inputs, slots);
+    if (!operands) return fail(operands.error());
+    auto &arena          = core_.arena();
+    const auto handle    = operands->handle;
+    const auto maxRules  = operands->maxRules;
+    const auto maxDepth  = operands->maxDepth;
+    const auto maxSteps  = operands->maxSteps;
     const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
     const auto pathDims  = xanadu::vql::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
@@ -126,12 +145,10 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
       return ExecutionResult{.success      = false,
                              .errorMessage = std::string{maxCyclesMessage}};
     };
-    const xanadu::vql::ShapeLimits limits{.maxRules     = *maxRules,
-                                          .maxDepth     = *maxDepth,
-                                          .maxPathSteps = *maxSteps};
+    const xanadu::vql::ShapeLimits limits{
+        .maxRules = maxRules, .maxDepth = maxDepth, .maxPathSteps = maxSteps};
     const auto plan = xanadu::vql::planShapeApply(core_, *shapeDims, *pathDims,
-                                                  static_cast<CellRef>(*handle),
-                                                  limits, charge);
+                                                  handle, limits, charge);
     if (spent) return exhausted();
     if (!plan) return fail(plan.error());
 
@@ -179,7 +196,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
         }
         const auto walk = xanadu::vql::walkPath(
             core_, *pathDims, subjects[at], assignment.source,
-            {.maxSteps = *maxSteps, .chargeStep = chargeStep});
+            {.maxSteps = maxSteps, .chargeStep = chargeStep});
         if (spent) return exhausted();
         if (!walk) return fail(walk.error().message);
         const std::string what = "the path target of shape rule '" +

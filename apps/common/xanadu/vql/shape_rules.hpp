@@ -25,9 +25,19 @@
 #include <string_view>
 #include <vector>
 
+#include <gleditor/cpp26.hpp>
+
+#include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/shape_cells.hpp"
 
 namespace xanadu::vql {
+
+/// Charges one VM cycle for one rule read (a shape's rule, at any nesting
+/// depth, or a step of a path target); false when the run's cycles are spent.
+/// The host owns the budget, so the fold neither knows the limit nor invents a
+/// refusal of its own: the host replaces the answer's message with its usual
+/// exhaustion.
+using ShapeCycleCharge = gleditor::cpp26::function_ref<bool()>;
 
 /// What one rule cell says.
 struct ShapeRuleCell {
@@ -55,6 +65,37 @@ struct ShapeMaskRule {
 [[nodiscard]] std::expected<ShapeRuleCell, std::string>
 readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
               zigzag::CellRef cell, std::string_view consumer);
+
+/// What a rule carries beyond its dimension, read from its own edges. A
+/// reader that takes masks only (project) refuses any of them.
+struct ShapeRuleTarget {
+  std::optional<zigzag::CellRef> scalar;
+  std::optional<zigzag::CellRef> path;
+  bool voided{false};
+  bool binder{false};
+  bool nested{false};
+  [[nodiscard]] bool any() const {
+    return scalar || path || voided || binder || nested;
+  }
+};
+
+[[nodiscard]] ShapeRuleTarget ruleTargetOf(const zigzag::ArenaManifold &arena,
+                                           const ShapeDimensions &dims,
+                                           zigzag::CellRef rule);
+
+/// The rules of @p handle in source order, read the way every run-time reader
+/// of a handle reads them: the handle must carry a shape marker, and its own
+/// witness, each nested shape's and each path target's are checked before the
+/// first rule is read, so a number a later cell reused or a path that went
+/// stale under a rule an earlier refusal would never reach is not read. One
+/// cycle is charged per rule read, and the rule ceiling of @p limits is
+/// enforced. @p consumer says what the caller does with the shape, for the
+/// refusal a pivot, computed or late rule raises. Every refusal is by name.
+[[nodiscard]] std::expected<std::vector<ShapeRuleCell>, std::string>
+readHandleRules(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
+                const PathDimensions &path, zigzag::CellRef handle,
+                const ShapeLimits &limits, ShapeCycleCharge charge,
+                std::string_view consumer);
 
 /// The mask state of a rank of rules in source order.
 struct ShapeMaskFold {

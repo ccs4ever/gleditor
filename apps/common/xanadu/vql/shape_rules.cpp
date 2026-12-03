@@ -2,6 +2,9 @@
 
 #include <format>
 
+#include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
+
 namespace xanadu::vql {
 using zigzag::CellRef;
 using zigzag::DimRef;
@@ -58,6 +61,56 @@ readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
     rule.dimensionCell = *found;
   }
   return rule;
+}
+
+ShapeRuleTarget ruleTargetOf(const zigzag::ArenaManifold &arena,
+                             const ShapeDimensions &dims, const CellRef rule) {
+  const auto edge = [&](const DimRef from) {
+    return arena.linked(rule, from, DimVector::POS);
+  };
+  return {.scalar = edge(dims.target),
+          .path   = edge(dims.via),
+          .voided = edge(dims.voided) == rule,
+          .binder = edge(dims.to).has_value(),
+          .nested = nestedShapeOf(arena, dims, rule).has_value()};
+}
+
+std::expected<std::vector<ShapeRuleCell>, std::string>
+readHandleRules(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
+                const PathDimensions &path, const CellRef handle,
+                const ShapeLimits &limits, const ShapeCycleCharge charge,
+                const std::string_view consumer) {
+  auto &arena = core.arena();
+  if (!carriesShapeMarker(arena, handle))
+    return std::unexpected{std::format(
+        "VQL cell {} is not a shape handle: it names no shape, for it carries "
+        "no shape marker (a number is never read as a plain value here)",
+        handle)};
+  if (const auto stale =
+          staleShapeReason(arena, shape, handle, limits.maxDepth))
+    return std::unexpected{*stale};
+  const auto vias = viaTargets(arena, shape, handle, limits.maxDepth);
+  if (!vias) return std::unexpected{vias.error()};
+  for (const CellRef via : *vias)
+    if (isPathCell(arena, path, via))
+      if (const auto stale = stalePathReason(arena, path, via))
+        return std::unexpected{*stale};
+
+  std::vector<ShapeRuleCell> rules;
+  if (const auto first = arena.linked(handle, shape.rule, DimVector::POS))
+    for (const CellRef cell : zigzag::rank(arena, *first, shape.rule)) {
+      if (rules.size() >= limits.maxRules)
+        return std::unexpected{std::format(
+            "VQL shape value exceeds maximum size {} rules", limits.maxRules)};
+      // The host replaces this message with its usual exhaustion, as it does
+      // for every charge the readers make.
+      if (!charge()) return std::unexpected{std::string{"out of cycles"}};
+      arena.consumeWork();
+      auto rule = readShapeRule(arena, shape, cell, consumer);
+      if (!rule) return std::unexpected{std::move(rule.error())};
+      rules.push_back(std::move(*rule));
+    }
+  return rules;
 }
 
 ShapeMaskFold foldShapeMask(const std::span<const ShapeRuleCell> rules) {

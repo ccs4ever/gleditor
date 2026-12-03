@@ -37,6 +37,10 @@ namespace xanadu {
 class MultiStoreCoordinator;
 }
 
+namespace zigzag {
+struct EdgeSelection;
+}
+
 namespace zigzag::vortex {
 
 inline constexpr std::size_t closureStreamCapacity           = 64;
@@ -333,6 +337,22 @@ enum class OpcodeKind : std::uint8_t {
   // not exportable: the handle is a cell number of the evaluating session's
   // arena. Appended to preserve persisted opcode-kind integers.
   ApplyShape,
+  // (103) project of a shape handle read at run time. Inputs: the subject
+  // stream, the handle's cell number and the three ceilings the compiler read
+  // from the settings (vql.shape.max_rules, vql.shape.max_depth,
+  // vql.path.max_steps), all Int64; one stream output, a detached copy of each
+  // subject. It reads the handle's rule rank as ShapeHolds does and folds it to
+  // the edge selection compileProject folds syntax to, then makes the copy
+  // ProjectTopology makes. project takes a mask only, so a rule that carries
+  // any target (a scalar, a path, a void, a binder or a nested shape) is
+  // refused by name, as are a pivot, computed or late rule and a handle or a
+  // nested shape whose witness is missing or stale; a refusal leaves no cell
+  // behind. Charged one cycle per rule read and, as ProjectTopology now is, one
+  // per cell copied, so the cycle count reflects the work of the copy. Mints
+  // cells on every run, as ProjectTopology does: not mesh-pure and not
+  // exportable, the handle being a cell number of the evaluating session's
+  // arena. Appended to preserve persisted opcode-kind integers.
+  ShapeProject,
 };
 
 /// One RelationNext lookup, as handed to a relation provider.
@@ -1079,6 +1099,33 @@ private:
   ExecutionResult executeApplyShape(CellRef opcode,
                                     const std::vector<CellRef> &inputs,
                                     const std::vector<CellRef> &slots);
+  /// The body of ShapeProject (vortex_shape_project.cpp), given its operand
+  /// and output registers by the stream dispatcher.
+  ExecutionResult executeShapeProject(CellRef opcode,
+                                      const std::vector<CellRef> &inputs,
+                                      const std::vector<CellRef> &slots);
+  /// What the two shape-handle stream opcodes (ApplyShape, ShapeProject) take
+  /// after their subjects: a handle's cell number and the three ceilings.
+  struct ShapeOperands {
+    CellRef handle{};
+    std::size_t maxRules{};
+    std::size_t maxDepth{};
+    std::size_t maxSteps{};
+  };
+  /// Checks the operand and output registers of the stream opcode called
+  /// @p name (five inputs, one output that aliases none, no memo, conditions
+  /// or pipelines) and reads the handle and ceilings; the refusal, by name,
+  /// when one is wrong or the number names no cell's birth operation.
+  [[nodiscard]] std::expected<ShapeOperands, std::string>
+  readShapeOperands(std::string_view name, CellRef opcode,
+                    const std::vector<CellRef> &inputs,
+                    const std::vector<CellRef> &slots);
+  /// Copies the topology @p selection picks from the subjects @p input names
+  /// and answers the copies in @p slot, charging one cycle for each cell
+  /// copied. The body ProjectTopology and ShapeProject share, so what they
+  /// copy and what it costs cannot differ.
+  ExecutionResult projectStream(CellRef input, const EdgeSelection &selection,
+                                CellRef slot, std::string_view name);
   ExecutionResult executeIntOfCell(CellRef opcode,
                                    std::vector<CellValue> &outputs);
   /// One directed link a mask would remove from the owner.

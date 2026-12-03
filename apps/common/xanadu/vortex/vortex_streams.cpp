@@ -34,6 +34,7 @@ bool VortexVM::streamStateOpcode(const OpcodeKind kind) const noexcept {
   case OpcodeKind::ProjectTopology:
   case OpcodeKind::ApplyPath:
   case OpcodeKind::ApplyShape:
+  case OpcodeKind::ShapeProject:
     return true;
   default:
     return false;
@@ -224,6 +225,52 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
           static_cast<std::int64_t>(source.scalar.value_or(noCell)));
     }
   }
+  return {};
+}
+
+ExecutionResult VortexVM::projectStream(const CellRef in,
+                                        const EdgeSelection &selection,
+                                        const CellRef slot,
+                                        const std::string_view name) {
+  std::vector<CellRef> subjects;
+  if (iteratorSlots_.contains(in)) {
+    return invalidStreamOperation(
+        "an iterator register cannot be projected as a stream");
+  }
+  if (const auto found = streams_.find(in); found != streams_.end()) {
+    if (found->second)
+      subjects.insert(subjects.end(), found->second->begin(),
+                      found->second->end());
+  } else if (streamSlots_.contains(in)) {
+    // empty stream
+  } else if (const auto cell = resultCell(in)) {
+    subjects.push_back(*cell);
+  }
+
+  // One cycle for each cell the copy will mint, asked as the walk finds it so
+  // that a run out of cycles stops before the first copy is made: the cost of
+  // a copy is the size of what it copies, and a single cycle for the step hid
+  // that.
+  bool spent        = false;
+  const auto charge = [&] {
+    if (chargeCycle()) return true;
+    spent = true;
+    return false;
+  };
+  auto copied =
+      copyTopology(core_.arena(), subjects, selection, core_.dims().clone,
+                   core_.dims().runtimeObjectClaim, charge);
+  if (!copied) {
+    if (spent)
+      return {.success = false, .errorMessage = std::string{maxCyclesMessage}};
+    return invalidStreamOperation(std::string{name} +
+                                  " refused: " + toString(copied.error()));
+  }
+  streamSlots_.insert(slot);
+  iteratorSlots_.erase(slot);
+  cellReferences_.erase(slot);
+  iterators_.erase(slot);
+  streams_[slot] = std::make_shared<std::vector<CellRef>>(std::move(*copied));
   return {};
 }
 
@@ -785,37 +832,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
           .push_back(edge);
     }
 
-    std::vector<CellRef> subjects;
-    const CellRef in = inputs.front();
-    if (iteratorSlots_.contains(in)) {
-      return invalidStreamOperation(
-          "an iterator register cannot be projected as a stream");
-    }
-    if (const auto found = streams_.find(in); found != streams_.end()) {
-      if (found->second)
-        subjects.insert(subjects.end(), found->second->begin(),
-                        found->second->end());
-    } else if (streamSlots_.contains(in)) {
-      // empty stream
-    } else if (const auto cell = resultCell(in)) {
-      subjects.push_back(*cell);
-    }
-
-    auto copied =
-        copyTopology(core_.arena(), subjects, selection, core_.dims().clone,
-                     core_.dims().runtimeObjectClaim);
-    if (!copied) {
-      return invalidStreamOperation("ProjectTopology refused: " +
-                                    toString(copied.error()));
-    }
-    const CellRef target = slots.front();
-    streamSlots_.insert(target);
-    iteratorSlots_.erase(target);
-    cellReferences_.erase(target);
-    iterators_.erase(target);
-    streams_[target] =
-        std::make_shared<std::vector<CellRef>>(std::move(*copied));
-    break;
+    return projectStream(inputs.front(), selection, slots.front(),
+                         "ProjectTopology");
   }
   case OpcodeKind::ApplyPath: {
     // Inputs: the subjects, the path handle, the step ceiling. This is a
@@ -889,6 +907,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
   }
   case OpcodeKind::ApplyShape:
     return executeApplyShape(opcode, inputs, slots);
+  case OpcodeKind::ShapeProject:
+    return executeShapeProject(opcode, inputs, slots);
   default:
     return invalidStreamOperation("invalid stream opcode dispatch");
   }

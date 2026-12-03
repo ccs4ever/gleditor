@@ -16,34 +16,9 @@ using zigzag::DimVector;
 namespace {
 
 constexpr std::string_view applyConsumer = "applied by ApplyShape";
-constexpr std::string_view outOfCycles   = "VQL ApplyShape ran out of cycles";
 
 std::unexpected<std::string> refuse(std::string message) {
   return std::unexpected{std::move(message)};
-}
-
-/// What a rule carries beyond its dimension, read from its own edges.
-struct RuleTarget {
-  std::optional<CellRef> scalar;
-  std::optional<CellRef> path;
-  bool voided{false};
-  bool binder{false};
-  bool nested{false};
-  [[nodiscard]] bool any() const {
-    return scalar || path || voided || binder || nested;
-  }
-};
-
-RuleTarget targetOf(const zigzag::ArenaManifold &arena,
-                    const ShapeDimensions &dims, const CellRef rule) {
-  const auto edge = [&](const DimRef from) {
-    return arena.linked(rule, from, DimVector::POS);
-  };
-  return {.scalar = edge(dims.target),
-          .path   = edge(dims.via),
-          .voided = edge(dims.voided) == rule,
-          .binder = edge(dims.to).has_value(),
-          .nested = nestedShapeOf(arena, dims, rule).has_value()};
 }
 
 } // namespace
@@ -53,36 +28,10 @@ planShapeApply(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
                const PathDimensions &path, const CellRef handle,
                const ShapeLimits &limits, const ShapeCycleCharge charge) {
   auto &arena = core.arena();
-  if (!carriesShapeMarker(arena, handle))
-    return refuse(std::format(
-        "VQL cell {} is not a shape handle: it names no shape, for it carries "
-        "no shape marker (a number is never read as a plain value here)",
-        handle));
-  // The handle and everything nested in it, then every path target, before any
-  // rule is read: a number reused by a later cell, or a path that went stale
-  // under a rule an earlier refusal would never reach, must not be applied.
-  if (const auto stale =
-          staleShapeReason(arena, shape, handle, limits.maxDepth))
-    return refuse(*stale);
-  const auto vias = viaTargets(arena, shape, handle, limits.maxDepth);
-  if (!vias) return refuse(vias.error());
-  for (const CellRef via : *vias)
-    if (isPathCell(arena, path, via))
-      if (const auto stale = stalePathReason(arena, path, via))
-        return refuse(*stale);
-
-  std::vector<ShapeRuleCell> rules;
-  if (const auto first = arena.linked(handle, shape.rule, DimVector::POS))
-    for (const CellRef cell : zigzag::rank(arena, *first, shape.rule)) {
-      if (rules.size() >= limits.maxRules)
-        return refuse(std::format(
-            "VQL shape value exceeds maximum size {} rules", limits.maxRules));
-      if (!charge()) return refuse(std::string{outOfCycles});
-      arena.consumeWork();
-      auto rule = readShapeRule(arena, shape, cell, applyConsumer);
-      if (!rule) return refuse(std::move(rule.error()));
-      rules.push_back(std::move(*rule));
-    }
+  const auto read =
+      readHandleRules(core, shape, path, handle, limits, charge, applyConsumer);
+  if (!read) return refuse(read.error());
+  const std::vector<ShapeRuleCell> &rules = *read;
 
   ShapeApplyPlan plan;
   const auto fold  = foldShapeMask(rules);
@@ -100,7 +49,7 @@ planShapeApply(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
           "target is not an assignment (nested shape assignment is "
           "unsupported)",
           rule.dimension));
-    const auto target = targetOf(arena, shape, rule.cell);
+    const auto target = ruleTargetOf(arena, shape, rule.cell);
     if (target.any() && (rule.negated || rule.bidirectional))
       return refuse(std::format(
           "VQL apply_shape cannot assign shape rule '{}': shape assignments "

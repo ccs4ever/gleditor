@@ -50,13 +50,6 @@ using ShapeMaskProbe =
         zigzag::CellRef owner, bool defaultKeep,
         std::span<const ShapeMaskRule> rules)>;
 
-/// Charges one VM cycle for one rule read (a shape's rule, at any nesting
-/// depth, or a step of a path target); false when the run's cycles are spent.
-/// The host owns the budget, so the fold neither knows the limit nor invents a
-/// refusal of its own: the host replaces the answer's message with its usual
-/// exhaustion.
-using ShapeCycleCharge = gleditor::cpp26::function_ref<bool()>;
-
 /// Whether @p candidate holds the rules of @p shape. A refusal is by name and
 /// ends the run: a handle that names no shape, a stale or missing witness (the
 /// shape's, a nested shape's or a path target's), a late, pivot or computed
