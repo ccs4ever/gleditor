@@ -909,6 +909,16 @@ shape or path handle is expected, an operand that is not a marked handle of that
 name and never read as a plain value (`ShapeHolds`, `ApplyPath`, and the compile-time consumers).
 The bare `[$s]` predicate is ambiguous by grammar and unchanged; see §10 of the design.
 
+Owner rulings after the probe and S1 (2026-12-02, §11 of `vql-shape-dispatch-design.md`): S2 cost
+ratio fixed before it runs, median overhead at most 0.25 and worst case at most 1.0, excluding rule
+counts over 10x the subject's cells, fuel primary with a wall-time check, same bounds for
+`apply_shape` (§11.1). Bare `[$s]` stale number accepted as a host-rule breach, undetected;
+epoch-qualified handles recorded as a possible later core card, not approved (§11.2). Probe issue H:
+`ShapeHolds` will charge one VM cycle per rule read, core change approved, card not started; an
+arena work limit refused (§11.3). Cards approved, not started: `ProgramArea::mintedDimensions`
+ignoring core dimensions in general (confirm, fix); suspected quadratic arena growth with deep
+composed nests (diagnose, a diagnosis is running) (§11.4).
+
 ## 5a. Original decision table (before W0)
 
 | Id  | Before | Decision                                                                                                                   | Recommendation                                                                                                                                                          |

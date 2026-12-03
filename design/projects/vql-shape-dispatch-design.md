@@ -2277,3 +2277,57 @@ compiler cannot tell it from a stale handle number;
 `AStaleViaShapeNumberAtAReusedNumberIsNotTheShape` still answers `{a,b}` and now says why. Closing
 it needs a further ruling (for example a handle table keyed by epoch-qualified references, or a
 typed marker on a variable that held a handle).
+
+## 11. Owner rulings, 2026-12-02 (after S1, the `d.vql.dim` edge, the probe and the handle refusal)
+
+### 11.1 S2 cost ratio, set before S2 runs (answers §7.1's cost test)
+
+*Ruling.* The acceptable run-time rule-reading overhead, as a ratio of the operation's own cost, is
+a **median of at most 0.25 and a worst case of at most 1.0**, over the §7.1 corpus, **excluding
+cases where the rule count is more than 10x the subject's cell count**. The primary measure is VM
+fuel (cycles), the V0 discipline, with a wall-time check beside it. The same bounds apply to
+`apply_shape`.
+
+*Reason.* Fuel is deterministic and the same on every machine, so a bound on it cannot be met by a
+quiet run; wall time is what a user feels, so it stays as a check that can fail the result but not
+pass it alone. The exclusion is there because the ratio is meaningless when the rules dwarf the
+subject: the fold then dominates by construction, and `copyTopology` has nothing to amortise it
+over. Those cases are still reported, only not scored. Fixing the numbers before the probe is read
+is what §7.1 asked for, so the result cannot choose its own threshold.
+
+*Refused.* A single bound on the mean (one bad case hides in it), and wall time as the primary
+measure (it moves with the load of the machine; the benchmarks in this tree are already load-flaky).
+
+### 11.2 The bare `[$s]` stale number (closes the open point of §10)
+
+*Ruling.* Accepted as it is, and documented as a **host-rule breach**: a host that keeps a raw cell
+number across a reclaim has broken the rule of §7.4 (bind, pass as context, register or raise), and
+the engine does not detect it. A bare `[$s]` over a number that now names an ordinary cell answers
+as a plain value.
+
+*Reason.* The grammar gives a variable in that position two legal readings, so the compiler cannot
+tell the stale number from a value, and the only complete closure (below) is a core change for a
+case that follows from a host already outside the contract.
+
+*Refused, not approved.* Epoch-qualified handles (option c: a handle table keyed by epoch-qualified
+references, so a stale number cannot name a live cell). Recorded as a possible later core card; it
+needs its own approval and has none.
+
+### 11.3 Probe issue H: `ShapeHolds` charges one cycle per rule read (§2.6.5 item 2)
+
+*Ruling.* `ShapeHolds` will charge **one VM cycle per rule read**. This is a core change and it is
+approved; a separate card will build it.
+
+*Reason.* The probe saw 0.6 s per candidate at the worst case with nothing to stop it but the 4096
+rule ceiling. Charging in the VM puts the work under the one budget every other opcode already
+answers to, so fuel, the S2 measure of 11.1, sees it.
+
+*Refused.* The engine setting an arena work limit per run: it is a second budget beside fuel, it
+measures a different thing from what the VM reports, and every host would have to set it.
+
+### 11.4 Approved follow-up cards (status: approved, not started)
+
+1. **`ProgramArea::mintedDimensions` and core dimensions.** It is suspected to ignore core
+   dimensions in general, not only the shape dimension: confirm, then fix.
+1. **Arena growth with deep composed nests.** Quadratic growth is suspected; **diagnose first** (a
+   diagnosis is already running), and propose a fix as its own card only if one is found.
