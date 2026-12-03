@@ -4,7 +4,7 @@
  * cells, never as numbers: a fixed target is the cell itself and a head chosen
  * at run time is the reference CellOfInt publishes. The opcode table describes
  * the operands, and export relocates a program that uses them
- * (design/projects/vortex-export-relocation.md, section 14).
+ * (design/projects/vortex-export-relocation.md, section 15).
  */
 #include <gtest/gtest.h>
 
@@ -26,6 +26,7 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace {
@@ -78,6 +79,30 @@ struct Graph {
   }
 };
 
+/// The same graph builders over a host's primary context, so a program can be
+/// persisted by promoteAndAttachToStore.
+struct HostGraph {
+  zigzag::ArenaManifold &arena;
+  VortexCore &core;
+  VortexVM &vm;
+  std::vector<CellRef> opcodes;
+
+  explicit HostGraph(WorkerContext &ctx)
+      : arena(ctx.arena), core(ctx.core), vm(ctx.vm) {}
+  CellRef op(const OpcodeKind kind) {
+    opcodes.push_back(vm.mintOpcode(kind));
+    return opcodes.back();
+  }
+  CellRef num(const std::int64_t value) { return arena.makeScalarCell(value); }
+  void next(const CellRef from, const CellRef to) {
+    zigzag::expectWritten(
+        arena.link(from, core.dims().spin, DimVector::POS, to));
+  }
+  void link(const CellRef from, const DimRef dim, const CellRef to) {
+    zigzag::expectWritten(arena.link(from, dim, DimVector::POS, to));
+  }
+};
+
 /// The pieces of one run: the caller's two ops and what they name.
 struct Built {
   CellRef call{};
@@ -100,7 +125,8 @@ struct Faults {
   bool numberHead{false};
 };
 
-Built build(Graph &g, const Naming naming, const Faults faults = {}) {
+template <class G>
+Built build(G &g, const Naming naming, const Faults faults = {}) {
   const bool produced = faults.produced;
   Built built;
   const auto entryDim = g.core.findOrMintDimension("d.entry");
@@ -373,6 +399,69 @@ TEST(RunCallReferenceTest, ANumberFailTargetRefusesExportByName) {
                                    std::string{opcodeInfo(kind).identifier}));
     EXPECT_THAT(message, HasSubstr("not an opcode cell"));
   }
+}
+
+// -- Promotion: the second persistence road --------------------------------
+
+/// The program persisted by promoteAndAttachToStore, saved, loaded into a fresh
+/// store and run from the entry the promotion returned; the answer is read off
+/// the Halt it ends on.
+std::optional<std::int64_t> runPromoted(const Naming naming,
+                                        const Faults faults,
+                                        std::string *refusal = nullptr) {
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  CellRef entry{};
+  {
+    xanadu::Store store(scroll);
+    auto version      = store.sliceGenesis({});
+    version           = store.makeCell(version, "attach here");
+    const auto target = *store.cellRefOf(version);
+    auto manifold     = store.rebuildManifold(version);
+    VortexHost host(&manifold);
+    HostGraph g(host.primaryContext());
+    const auto built    = build(g, naming, faults);
+    const auto promoted = host.promoteAndAttachToStore(
+        built.call, target, "d.spin", DimVector::POS, store, version);
+    if (!promoted) {
+      if (refusal) *refusal = "refused";
+      return std::nullopt;
+    }
+    entry = promoted->cells.front();
+    store.save((temporary.path / "slice").string());
+  }
+  xanadu::Store reloaded(scroll);
+  reloaded.load((temporary.path / "slice").string());
+  const auto manifold =
+      reloaded.rebuildManifold(reloaded.primaryCurrentVersion());
+  VortexHost host(&manifold);
+  auto &ctx         = host.primaryContext();
+  const auto cursor = ctx.vm.spawnCursor(entry, "reloaded-run-call");
+  if (!ctx.vm.run(cursor, 1000).success) return std::nullopt;
+  const auto landed = ctx.vm.getCursorOpcode(cursor);
+  if (!landed || ctx.vm.getOpcodeKind(*landed) != OpcodeKind::Halt)
+    return std::nullopt;
+  const auto inputs = ctx.core.inputsOf(*landed);
+  if (inputs.size() != 1) return std::nullopt;
+  const auto cell = ctx.vm.resultCell(inputs.front());
+  return cell ? ctx.arena.asInt64(*cell) : std::nullopt;
+}
+
+TEST(RunCallReferenceTest, APromotedRunPairSavesLoadsAndRuns) {
+  for (const auto naming : {Naming::Head, Naming::Symbol})
+    EXPECT_EQ(runPromoted(naming, {}), std::optional<std::int64_t>{kAnswer});
+}
+
+TEST(RunCallReferenceTest, APromotedFailTargetRelocatesWithTheProgram) {
+  EXPECT_EQ(runPromoted(Naming::Head, {.produced = false}),
+            std::optional<std::int64_t>{kFailed});
+}
+
+TEST(RunCallReferenceTest, APromotedRunTimeHeadRefusesByName) {
+  std::string refusal;
+  EXPECT_FALSE(runPromoted(Naming::Run, {}, &refusal));
+  EXPECT_EQ(refusal, "refused");
 }
 
 } // namespace

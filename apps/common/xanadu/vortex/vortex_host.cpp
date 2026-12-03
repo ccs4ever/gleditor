@@ -5,14 +5,19 @@
 #include "common/xanadu/vortex/vortex_host.hpp"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <iostream>
+#include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <gleditor/logging.hpp>
 
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
@@ -647,32 +652,51 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
     return std::nullopt;
   }
 
-  // promote() carries no relocation for a reference cell, and an operand
-  // wing is not among what it copies, so a persisted JumpIndirect would name
-  // no instruction once loaded. Refuse it by name rather than persist a jump
-  // that goes nowhere; exportProgram is the road that relocates it.
-  {
-    std::unordered_set<CellRef> seen{entryOpcode};
-    std::vector<CellRef> frontier{entryOpcode};
-    for (std::size_t at = 0; at < frontier.size(); ++at) {
-      const auto kind = primary_.vm.getOpcodeKind(frontier[at]);
-      if (kind == OpcodeKind::JumpIndirect) {
-        GLEDITOR_LOG_WARN("vortex.edit",
-                          "cannot promote JumpIndirect (cell {}): its "
-                          "reference is relocated by exportProgram only",
-                          frontier[at]);
-        return std::nullopt;
-      }
-      if (const auto next = primary_.arena.linked(
-              frontier[at], primary_.core.dims().spin, DimVector::POS);
-          next && seen.insert(*next).second)
-        frontier.push_back(*next);
-    }
+  // The operand wings name their operands by cell number, which promote()
+  // copies verbatim and whose targets no link reaches. exportProgram's walk
+  // finds what each slot and reference cell names (and refuses, by name, what
+  // no road can carry), so the two persistence roads share one relocation map
+  // instead of each growing its own.
+  ProgramRelocations relocations;
+  try {
+    const std::array<CellRef, 1> entry{entryOpcode};
+    relocations = collectProgramRelocations(primary_.core, primary_.vm, entry);
+  } catch (const std::runtime_error &refusal) {
+    GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
+                      refusal.what());
+    return std::nullopt;
   }
-
-  auto promoted = zigzag::promote(store, parent, primary_.arena, entryOpcode);
+  std::vector<CellRef> reached;
+  std::vector<CellRef> holders;
+  for (const auto &[slot, target] : relocations.references)
+    reached.push_back(target);
+  for (const auto &[holder, target] : relocations.referenceHolders) {
+    holders.push_back(holder);
+    reached.push_back(holder);
+    reached.push_back(target);
+  }
+  auto promoted = zigzag::promote(
+      store, parent, primary_.arena, entryOpcode,
+      zigzag::PromotionBudget{.relocatedHandles = holders}, reached);
   if (!promoted || promoted->cells.empty()) {
     return std::nullopt;
+  }
+  {
+    std::unordered_map<CellRef, CellRef> real;
+    for (std::size_t i = 0; i < promoted->arena.size(); ++i)
+      real.emplace(promoted->arena[i], promoted->cells[i]);
+    // A cell that was only read through the overlay is its own persistent name.
+    const auto named = [&](const CellRef cell) {
+      const auto found = real.find(cell);
+      return found != real.end() ? found->second : cell;
+    };
+    for (const auto &[slot, target] : relocations.references) {
+      if (!real.contains(slot)) continue;
+      promoted->version = store.setValue(
+          promoted->version, real.at(slot),
+          store.userPermascroll().append(primary_.arena.textOf(slot)),
+          xanadu::ValueKind::Int64, static_cast<std::uint64_t>(named(target)));
+    }
   }
 
   if (persistentTarget != noCell && persistentTarget != zigzag::noCell) {

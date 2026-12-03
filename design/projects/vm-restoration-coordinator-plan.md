@@ -1074,10 +1074,20 @@ path anywhere in the arena, by name. A new test showed the gap first: the unfixe
 naming the wrong cells. No opcode, format or link-semantics change; C1, C2, C3 and C5 untouched.
 Dynamic view handles' own source and view boxes are not relocated yet and are not in the card.
 
-Card RUNCALLREF built (2026-12-03, section 14 of `vortex-export-relocation.md`, branch
+Card PROMOTEFIX built (2026-12-03, section 14 of `vortex-export-relocation.md`, branch
+`promotefix`): `promoteAndAttachToStore`, which the zigzag palette calls, persisted programs whose
+operand slots held raw arena numbers and whose operand cells were never minted, so a reloaded
+program failed to run. It now shares `exportProgram`'s relocation walk
+(`collectProgramRelocations`), so there is one relocation map for both roads; the `JumpIndirect`
+refusal is lifted. No opcode, no format change, no link-semantics change, the A-class refusals
+untouched. The Int64 wing slots stay for cards C1 and C6. ||||||| 93cc2f50
+
+
+Card RUNCALLREF built (2026-12-03, section 15 of `vortex-export-relocation.md`, branch
 `runcallref`): `RunCall` and `RunResume` take their head, fail target and args rank as cells; a head
 chosen at run time is a reference from the existing `CellOfInt`. The opcode table describes them
 (`controlTarget` for the fail targets, new `headOperand` and `dimensionOperand`), and export moved
 its dimension-operand list into the table and follows a run into its callee. Dynamic-head export is
 refused by name; the entry dimension and the Code value stay numbers. No new opcode, no format or
 link-semantics change, promote, the A-class refusals and route (b) untouched.
+||||||| 551e9568
