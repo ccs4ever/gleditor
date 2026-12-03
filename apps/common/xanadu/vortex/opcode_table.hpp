@@ -22,7 +22,7 @@
  *
  * The mnemonic is the enumerator's name in UPPER_SNAKE_CASE, with one
  * historical exception, FieldSet's SET (see the row); the choice and the
- * evidence are in design/projects/vql-shape-dispatch-design.md section 11.10.
+ * evidence are in design/projects/vql-shape-dispatch-design.md section 11.11.
  */
 #ifndef COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP
 #define COMMON_XANADU_VORTEX_OPCODE_TABLE_HPP

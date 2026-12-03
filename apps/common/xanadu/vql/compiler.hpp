@@ -740,9 +740,20 @@ private:
   void linkPathValue(zigzag::CellRef rule, const DimensionShapeRule &spec,
                      const ShapeDimensions &dims, zigzag::CellRef source,
                      const std::string &name);
+  /// How emitShapeTargetCapture treats a target that yields nothing: a plain
+  /// rule's is the void rule (it never matches); a computed rule's is refused.
+  enum class TargetCapture : std::uint8_t { Plain, Computed };
   void emitShapeTargetCapture(zigzag::CellRef rule,
                               const DimensionShapeRule &spec,
-                              const ShapeDimensions &dims);
+                              const ShapeDimensions &dims,
+                              TargetCapture mode = TargetCapture::Plain);
+  /// True when a computed rule (`+d.x := expr`) of a shape being made is
+  /// captured by value now (route (a), section 8 of the shape design): it reads
+  /// no candidate and is not made where one handle serves many turns. Refuses
+  /// by name a value that is a shape, a closure, a handle or an unbound name.
+  bool capturesByValue(const VirtualDimensionDefRule &rule, ShapeMint mint);
+  /// True when the table records @p handle with a computed rule, at any depth.
+  bool holdsComputedRule(zigzag::CellRef handle) const;
   void appendShapeRules(ShapeLiteral &result, const ShapeLiteral &from);
   ShapeLiteral shapeOfVariable(const std::string &name);
   /// Records the path cell of each of @p cell's path-target rules against the
