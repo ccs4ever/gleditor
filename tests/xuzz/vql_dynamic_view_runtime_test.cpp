@@ -34,8 +34,13 @@ struct VQLDynamicViewRuntimeTest : testing::Test {
   void SetUp() override {
     const auto priority = engine.resolveDimension("d.priority");
     const auto assignee = engine.resolveDimension("d.assignee");
-    const auto high     = arena.makeCell("high");
-    const auto urgent   = arena.makeCell("urgent");
+    // A dimension a query names for the first time keeps that query's program
+    // (the core files it as a cell the release would take), so every step
+    // dimension is named here and the programs below differ only in what is
+    // under test.
+    (void)engine.resolveDimension("d.1");
+    const auto high   = arena.makeCell("high");
+    const auto urgent = arena.makeCell("urgent");
     // The home cell is the source `##` names; it is not a session variable,
     // so its view is over a source the compiler cannot know.
     const auto home = engine.core().home();

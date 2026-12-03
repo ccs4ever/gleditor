@@ -201,7 +201,7 @@ CellRef VQLCompiler::mintPathValue(const std::span<const PathStep> steps,
                        specs.error().message + " (functor $" + name + ")");
   pathDimensions_ = ensurePathDimensions(core_);
   for (const PathStepSpec &step : *specs)
-    (void)dimensionForEdge(step.dimension);
+    (void)resolveDimension(step.dimension);
   const auto path =
       mintPath(core_, *pathDimensions_, *specs, shapeLimits_.maxPathSteps);
   if (!path)

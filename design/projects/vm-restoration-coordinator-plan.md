@@ -361,6 +361,41 @@ rows to the owner (D4) and only then fans out.
   830/830 and `zigzag_test` 256/256, or higher after the merge; `make format-check` and `make lint`
   clean. `make test` swarm tests are run by the owner (they need `veth`).
 
+### ProgramArea dimensions
+
+`ProgramArea` (`vql/execution.cpp`) marks the arena before a compile and releases it after the run,
+unless something published names the program's cells. A dimension the run named is one such thing:
+shape rules and path steps hold a dimension's number on their `d.vql.dim` edge, and release would
+take the cell that number names.
+
+The first guard counted `ArenaManifold::dimensions()`, which is the arena's own `ensureDimension`
+table. The core files its dimensions as cells on the `d.dims` rank (`VortexCore::mintDimension`,
+`findOrMintDimension`), so any dimension minted that way was invisible to it: a plain read such as
+`##/+d.novel/value()` lost `d.novel` when its program was released. A narrow flag,
+`CompilationResult::mintedDimension`, covered only the two compiler sites that write a `d.vql.dim`
+edge.
+
+The general mechanism is that `ProgramArea` also counts the `d.dims` rank at construction and asks
+`mintedDimensions()` again after the run, so a mint by the compiler, by a run-time `DimByName` or by
+anything else on the core keeps the program, with the reason "the run named a dimension the session
+keeps". The flag and `dimensionForEdge` are gone. No `VortexCore`, `ArenaManifold` or reclaim
+semantics changed, and no opcode was added.
+
+Mint paths audited under `apps/common/xanadu/`:
+
+- VQL: `VQLCompiler::resolveDimension` (`vql/compiler.cpp`), the shape and path cells
+  (`view_cells.cpp`, `shape_cells.cpp`, `path_cells.cpp`) and the run-time `#VIEW_PIVOT_DIM`
+  `DimByName` (`compile_view_steps.cpp`). All are inside `ProgramArea`'s window and now covered.
+- VPL: `VPLCompiler::resolveDimension` and its lowerings mint on the core, but the VPL executor
+  never marks or releases the arena, so nothing is dropped.
+- VLace: `makeDim` lowers to `DimByName` with the mint flag (`vlace/lower_xanadu.cpp`); it runs
+  under the caller's executor, so it is covered when that is VQL and unaffected otherwise.
+- VAgent: the turn's `release(m0)` (`vagent/executor.cpp`) can roll back a core mint, which is why
+  its dimensions are filed at genesis and `resolveDimension` refuses an unfiled name under a live
+  mark (`vagent/meta.cpp`, `vagent/genesis.cpp`). Not changed.
+- `VortexHost::resolveDimension` and `MultiStoreCoordinator::resolveDimension` mint outside any
+  program mark.
+
 ## 5. Owner decisions
 
 Decided on 2026-11-11:

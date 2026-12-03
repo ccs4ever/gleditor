@@ -42,6 +42,9 @@ protected:
   zigzag::DimRef edge  = engine.resolveDimension("d.edge");
   zigzag::DimRef fwd   = engine.resolveDimension("d.fwd");
   zigzag::DimRef bwd   = engine.resolveDimension("d.bwd");
+  // Named before the snapshots: the first query to name a dimension keeps its
+  // program, which a test of "no effect" must not mistake for an effect.
+  zigzag::DimRef absent = engine.resolveDimension("d.absent");
 
   // Subjects hang off home along d.items so `##/+d.items` streams them.
   std::vector<CellRef> subjects;

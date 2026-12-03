@@ -50,7 +50,8 @@ public:
   ProgramArea(zigzag::vortex::VortexVM &vm,
               std::optional<std::string> &retained)
       : vm_(vm), retainedSink_(retained), mark_(vm.core().arena().mark()),
-        dimensionsBefore_(vm.core().arena().dimensions().size()) {}
+        dimensionsBefore_(vm.core().arena().dimensions().size()),
+        coreDimensionsBefore_(coreDimensionCount()) {}
 
   /// The program is compiled and attached to home; what the run writes from
   /// here is the run's. Attaching it wrote home (a +d.spin entry and a cursor
@@ -65,7 +66,7 @@ public:
     if (settled_) return;
     // A run that fails after a committed mutation keeps that mutation, as it
     // did before: release() would undo it.
-    if (mintedDimensions()) {
+    if (mintedArenaDimensions()) {
       retainedSink_ = std::string{dimensionReason};
       retain();
     } else if (wroteOlderCell()) {
@@ -250,8 +251,26 @@ public:
   }
 
 private:
-  [[nodiscard]] bool mintedDimensions() const {
+  /// The core files its dimensions as cells on d.dims, which the arena's own
+  /// table never sees, so a mint by the compiler or a run-time DimByName is
+  /// counted on the rank itself. A release shortens the rank by exactly what
+  /// the program minted, so an equal count means no dimension was named.
+  [[nodiscard]] std::size_t coreDimensionCount() const {
+    const auto &core = vm_.core();
+    return static_cast<std::size_t>(std::ranges::distance(
+        zigzag::rank(core.arena(), core.dims().dims, core.dims().dims)));
+  }
+
+  [[nodiscard]] bool mintedArenaDimensions() const {
     return vm_.core().arena().dimensions().size() != dimensionsBefore_;
+  }
+
+  /// A successful run answers for every dimension it named. A failed one
+  /// publishes nothing that holds a dimension's number, so only the arena's
+  /// own table (a committed mutation's names) keeps its program.
+  [[nodiscard]] bool mintedDimensions() const {
+    return mintedArenaDimensions() ||
+           coreDimensionCount() != coreDimensionsBefore_;
   }
 
   [[nodiscard]] bool wroteOlderCell() const {
@@ -282,6 +301,7 @@ private:
   zigzag::Mark mark_;
   std::optional<zigzag::Mark> runMark_;
   std::size_t dimensionsBefore_;
+  std::size_t coreDimensionsBefore_;
   bool settled_{false};
 };
 
@@ -561,12 +581,6 @@ QueryExecutor::executeVortex(const QueryExpression &query,
       area.retain();
       programKept      = true;
       programRetained_ = "session mount roots are program slots";
-    } else if (result.mintedDimension) {
-      // A shape rule or path step names its dimension by number (d.vql.dim),
-      // and the arena's own count of dimensions does not see the core's.
-      area.retain();
-      programKept      = true;
-      programRetained_ = "the compile named a dimension a shape or path keeps";
     } else {
       std::vector<std::vector<zigzag::CellRef> *> alsoLive;
       for (auto &[name, values] : published) alsoLive.push_back(&values);
