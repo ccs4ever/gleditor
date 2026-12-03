@@ -321,7 +321,7 @@ private:
     // §5.8's owner-relative fields: a member body's bare `var` name
     // resolves on the runtime owner (installed frame / mounted
     // instance), not any compile-time cell — recorded per-expression
-    // so emit can pick the #FIND/#SET hop instead of a slot read.
+    // so emit can pick the #FIND/#FIELD_SET hop instead of a slot read.
     // Locals and parameters still shadow the owner's names.
     if (ownerFields_) {
       if (const auto field = ownerFields_->find(expression.text);
@@ -1421,7 +1421,7 @@ private:
         return emit(left, leftValue, emit(right, output, continuation));
       const auto rightValue = temporary();
       if (op == ":=" || op == "<-") {
-        // An owner-relative field write: #SET walks the runtime owner's
+        // An owner-relative field write: #FIELD_SET walks the runtime owner's
         // +d.step rank for the +d.name-matched holder and writes the
         // produced value into it — resolved(left) names no cell here,
         // so this branch must precede every resolved() use below. The

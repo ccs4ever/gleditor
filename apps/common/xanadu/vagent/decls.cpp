@@ -138,7 +138,7 @@ struct Lowerer {
     // §5.8's owner convention: inside a skill or behavior's member
     // walk every emitted head declares a trailing `$owner` Cell
     // parameter — the dispatcher binds the runtime owner cell there,
-    // and bare field names lower to #FIND/#SET hops on it instead of
+    // and bare field names lower to #FIND/#FIELD_SET hops on it instead of
     // compile-time cells. The slot is unconditional so dispatch stays
     // uniform when the owner declares no fields.
     std::vector<Parameter> effective = params;

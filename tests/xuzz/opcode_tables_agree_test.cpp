@@ -77,8 +77,7 @@ static_assert(everyNameIsCanonical(),
               "a mnemonic is not UPPER_SNAKE_CASE (the one spelling both VQL "
               "and VPL print)");
 
-// Every mnemonic is the enumerator's name in snake case, with the one
-// historical exception the table documents (FieldSet prints as SET).
+// Every mnemonic is the enumerator's name in snake case, without exception.
 constexpr bool snakeOf(const std::string_view identifier,
                        const std::string_view name) {
   std::size_t at = 0;
@@ -97,13 +96,12 @@ constexpr bool snakeOf(const std::string_view identifier,
 }
 constexpr bool namesFollowIdentifiers() {
   for (const auto &row : opcodeTable)
-    if (row.kind != OpcodeKind::FieldSet && !snakeOf(row.identifier, row.name))
-      return false;
+    if (!snakeOf(row.identifier, row.name)) return false;
   return true;
 }
 static_assert(namesFollowIdentifiers(),
               "a mnemonic is not its enumerator in snake case: a new opcode's "
-              "name should be derivable, so only FieldSet is excepted");
+              "name should be derivable");
 
 // A row that refuses mesh and export on its own account must not also claim to
 // run in a mesh: the two answers would contradict.
