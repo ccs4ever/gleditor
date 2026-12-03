@@ -598,7 +598,6 @@ void reclaimSweep(const Options &options) {
   }
 }
 
-
 /// Arena growth of nested shapes against depth, split into minting the handle,
 /// compiling and running a query that applies it, and what a collection leaves
 /// when only the final handle is held. Composed nests re-write the whole inner
@@ -643,8 +642,8 @@ void growthSweep(const Options &options) {
                 << '\n';
       return;
     }
-    const auto mint       = bench.handleCells;
-    const auto figure     = bench.measure("##/d.items[$held]");
+    const auto mint   = bench.handleCells;
+    const auto figure = bench.measure("##/d.items[$held]");
     if (!figure.ok)
       std::cout << "# " << kind << ' ' << depth
                 << " apply not measured: " << figure.error << '\n';
@@ -671,7 +670,7 @@ void growthSweep(const Options &options) {
     const auto dropped = clean.engine.reclaim(none);
     const auto text    = [](const auto &report) {
       return report ? std::to_string(report->cellsAfter)
-                    : std::string{"declined"};
+                       : std::string{"declined"};
     };
     std::cout << kind << '\t' << depth << '\t' << mint << '\t'
               << figure.compileCells << '\t' << eval << '\t' << kept << '\t'
@@ -679,10 +678,8 @@ void growthSweep(const Options &options) {
               << static_cast<double>(mint) / static_cast<double>(depth * depth)
               << '\n';
   };
-  for (const std::size_t d : {1, 2, 4, 8, 16, 32, 48, 49, 64})
-    run(false, d);
-  for (const std::size_t d : {1, 2, 4, 8, 16, 32, 64})
-    run(true, d);
+  for (const std::size_t d : {1, 2, 4, 8, 16, 32, 48, 49, 64}) run(false, d);
+  for (const std::size_t d : {1, 2, 4, 8, 16, 32, 64}) run(true, d);
 }
 
 } // namespace

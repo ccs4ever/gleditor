@@ -13,7 +13,15 @@
  *    was made, a fresh copy captured by value;
  *  - a d.vql.void edge to the rule itself: the expression yielded no value, so
  *    nothing matches it;
- *  - one d.vql.nested edge to a shape cell, for a nested shape target;
+ *  - one d.vql.nested edge, for a nested shape target. It reaches either a
+ *    shape cell the rule owns (a literal nest, copied by value), or an Int64
+ *    box naming a held shape handle by number (a composed nest: the target was
+ *    a variable holding that handle). The box is the d.vql.dim pattern: a cell
+ *    has one neighbour a side, so a link straight to the handle would take it
+ *    from every other rule that shares it. Every reader follows the box and
+ *    checks the handle's own witness, so what a composed nest matches is what
+ *    copying its rules would have matched, at seven cells a level instead of
+ *    a copy of everything beneath it;
  *  - a d.vql.late edge to the rule itself: the shape was made where its
  *    consumers re-evaluate the target (a loop body, a function body), so no
  *    value was captured and the cells hold none. The consumer in the same
@@ -93,16 +101,48 @@ findShapeDimensions(const zigzag::vortex::VortexCore &core);
 /// Names every shape dimension, minting those not yet there.
 ShapeDimensions ensureShapeDimensions(zigzag::vortex::VortexCore &core);
 
+/// What a rule's d.vql.nested edge reaches.
+struct NestedShape {
+  /// The shape cell: the rule's own copy, or the handle a box names.
+  zigzag::CellRef shape{};
+  /// The reference box, when the nest is a shared handle and not a copy.
+  std::optional<zigzag::CellRef> box;
+};
+
+/// The nested shape of @p rule, or nothing when it has none. A box's number is
+/// not checked here: it may name a cell since released, and a reader refuses
+/// that by name.
+[[nodiscard]] std::optional<NestedShape>
+nestedShapeOf(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
+              zigzag::CellRef rule);
+
+/// Makes @p rule's nested edge a fresh box naming the held handle @p handle.
+void linkSharedShape(zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
+                     zigzag::CellRef rule, zigzag::CellRef handle);
+
+/// Points @p box at @p handle after the cell it named was renumbered.
+void rewriteSharedShape(zigzag::ArenaManifold &arena, zigzag::CellRef box,
+                        zigzag::CellRef handle);
+
+/// The reference boxes of @p shape and of the shapes it owns, not of those it
+/// shares: a shared handle is reclaimed, carried and rewritten as a handle in
+/// its own right, so following it here would rewrite its boxes twice. A nest
+/// deeper than @p maxDepth answers the refusal instead.
+[[nodiscard]] std::expected<std::vector<zigzag::CellRef>, std::string>
+sharedShapeBoxes(const zigzag::ArenaManifold &arena,
+                 const ShapeDimensions &dims, zigzag::CellRef shape,
+                 std::size_t maxDepth = defaultShapeMaxDepth);
+
 /// Records, on @p shape, the release epoch it was minted in.
 void recordShapeWitness(zigzag::ArenaManifold &arena,
                         const ShapeDimensions &dims, zigzag::CellRef shape);
 
-/// Records the witness of each shape of @p handles, and of every shape nested
-/// under it, afresh. For handles a program's release re-minted: the copies were
-/// born in a later epoch than the one the compiler recorded. Only for cells
-/// this run made, as refreshViewWitnesses is. A nest deeper than @p maxDepth
-/// is refused by name (the reason is returned), as the compiler refuses to
-/// write one.
+/// Records the witness of each shape of @p handles, and of every shape it owns,
+/// afresh; a shared handle keeps its own, as it is not a cell this run made.
+/// For handles a program's release re-minted: the copies were born in a later
+/// epoch than the one the compiler recorded. Only for cells this run made, as
+/// refreshViewWitnesses is. A nest deeper than @p maxDepth is refused by name
+/// (the reason is returned), as the compiler refuses to write one.
 [[nodiscard]] std::optional<std::string>
 refreshShapeWitnesses(zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
                       std::span<const zigzag::CellRef> handles,
@@ -129,8 +169,9 @@ hasLateRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
             zigzag::CellRef shape, std::size_t maxDepth = defaultShapeMaxDepth);
 
 /// The dimension edge boxes (view_cells.hpp) of every dimension or nested rule
-/// of @p shape and of every shape nested under it: what reclamation reaches
-/// before a move and rewrites after it. A nest deeper than @p maxDepth answers
+/// of @p shape and of every shape it owns (not one it shares, which is a
+/// handle with boxes of its own): what reclamation reaches before a move and
+/// rewrites after it. A nest deeper than @p maxDepth answers
 /// the refusal instead.
 [[nodiscard]] std::expected<std::vector<zigzag::CellRef>, std::string>
 ruleDimensionBoxes(const zigzag::ArenaManifold &arena,

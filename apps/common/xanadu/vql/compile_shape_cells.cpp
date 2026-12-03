@@ -157,6 +157,34 @@ bool sameScalar(const ScalarLiteral &left, const ScalarLiteral &right) {
   return left.value == right.value;
 }
 
+/// Rules in @p shape and in every shape nested in it: what writing them as
+/// cells would charge against the ceiling.
+std::size_t ruleCount(const ShapeLiteral &shape) {
+  std::size_t count = shape.rules.size();
+  for (const ShapeRule &entry : shape.rules)
+    if (const auto *spec = std::get_if<DimensionShapeRule>(&entry.rule))
+      if (spec->targetValue)
+        if (const auto *inner = std::get_if<std::shared_ptr<ShapeLiteral>>(
+                &spec->targetValue->kind);
+            inner && *inner)
+          count += ruleCount(**inner);
+  return count;
+}
+
+/// How many shapes deep @p shape nests below itself: what fillShapeCells
+/// would reach as its depth.
+std::size_t nestingLevels(const ShapeLiteral &shape) {
+  std::size_t deepest = 0;
+  for (const ShapeRule &entry : shape.rules)
+    if (const auto *spec = std::get_if<DimensionShapeRule>(&entry.rule))
+      if (spec->targetValue)
+        if (const auto *inner = std::get_if<std::shared_ptr<ShapeLiteral>>(
+                &spec->targetValue->kind);
+            inner && *inner)
+          deepest = std::max(deepest, 1 + nestingLevels(**inner));
+  return deepest;
+}
+
 /// Equality of two plain shapes (plainShape holds for both).
 bool sameShape(const ShapeLiteral &left, const ShapeLiteral &right) {
   const auto sameTarget = [](const std::shared_ptr<ValueExpr> &one,
@@ -394,7 +422,14 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
       return false;
     }
     if (variableHoldsHandle(name)) {
-      nest(shapeOfVariable(name));
+      // Expanded first, whichever way it is nested: this is what refuses a
+      // stale, late, path-bearing or mixed handle by name.
+      const ShapeLiteral inner = shapeOfVariable(name);
+      if (const auto handle = singleHeldShape(name)) {
+        shareHeldShape(rule, *handle, inner, dims, depth, rulesLeft);
+      } else {
+        nest(inner);
+      }
       return true;
     }
   }
@@ -407,6 +442,51 @@ bool VQLCompiler::captureShapeTarget(const CellRef rule,
   if (mint == ShapeMint::Binding) return false;
   emitShapeTargetCapture(rule, spec, dims);
   return false;
+}
+
+std::optional<CellRef>
+VQLCompiler::singleHeldShape(const std::string &name) const {
+  const std::vector<CellRef> *cells = nullptr;
+  std::vector<CellRef> one;
+  if (const auto found = streamBindings_.find(name);
+      found != streamBindings_.end()) {
+    cells = &found->second;
+  } else if (const auto found = varBindings_.find(name);
+             found != varBindings_.end() && found->second) {
+    one.push_back(*found->second);
+    cells = &one;
+  }
+  // A stream of several handles concatenates their rules into a shape that no
+  // one handle holds, so only that is copied.
+  if (!cells || cells->size() != 1) return std::nullopt;
+  const CellRef cell = cells->front();
+  // A handle made where its consumers re-read the target holds no value for
+  // it; the copy takes the expression and reads it where it is consumed here.
+  if (handleKindOf(cell) != HandleKind::Shape || lateHandles_.contains(cell))
+    return std::nullopt;
+  const auto dims = findShapeDimensions(core_);
+  if (!dims || !carriesShapeMarker(core_.arena(), cell) ||
+      staleShapeReason(core_.arena(), *dims, cell, shapeLimits_.maxDepth))
+    return std::nullopt;
+  return cell;
+}
+
+void VQLCompiler::shareHeldShape(const CellRef rule, const CellRef handle,
+                                 const ShapeLiteral &inner,
+                                 const ShapeDimensions &dims,
+                                 const std::size_t depth,
+                                 std::size_t &rulesLeft) {
+  // The ceilings are the copy's, so a shape refused when it was copied is
+  // refused when it is shared: what changes is the cells, not what is allowed.
+  if (depth + 1 + nestingLevels(inner) > shapeLimits_.maxDepth)
+    refuseTarget(std::format("VQL shape value exceeds maximum nesting depth {}",
+                             shapeLimits_.maxDepth));
+  const std::size_t rules = ruleCount(inner);
+  if (rules > rulesLeft)
+    refuseTarget(std::format("VQL shape value exceeds maximum size {} rules",
+                             shapeLimits_.maxRules));
+  rulesLeft -= rules;
+  linkSharedShape(core_.arena(), dims, rule, handle);
 }
 
 void VQLCompiler::linkPathTarget(const CellRef rule,

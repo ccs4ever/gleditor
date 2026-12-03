@@ -194,7 +194,10 @@ private:
     };
     const auto target = edge(dims_.target);
     const bool voided = edge(dims_.voided) == rule.cell;
-    const auto nested = edge(dims_.nested);
+    // A copy or a shared handle alike: the handle's own rules are charged and
+    // read below as a copy's would be, and its witness was checked, with every
+    // level's, before the first rule was read.
+    const auto nested = nestedShapeOf(arena_, dims_, rule.cell);
     const auto via    = edge(dims_.via);
 
     // One walk per candidate for a path target, whichever sign is tried.
@@ -226,7 +229,7 @@ private:
         if (!equal) return refuse(equal.error().message);
         return *equal;
       }
-      if (nested) return holds(*found, *nested, depth + 1);
+      if (nested) return holds(*found, nested->shape, depth + 1);
       if (walked) {
         const auto equal = pathTargetMatches(core_, walked->cells, *found);
         if (!equal) return refuse(equal.error().message);

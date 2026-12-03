@@ -714,6 +714,39 @@ TEST_F(VQLShapeHoldsTest, NestedRulesAreChargedToo) {
   EXPECT_EQ(inner.cycles, 1 + 1 + 2);
 }
 
+// A composed nest reads its inner rules through a d.vql.nested box instead of
+// a copy of them, and they cost what the copy's cost: one cycle each.
+TEST_F(VQLShapeHoldsTest, ASharedNestsRulesAreChargedAsTheCopysAre) {
+  const auto literal  = handleOf("let $s := { +d.tag: { +d.sub, +d.tag } } "
+                                  "return $s");
+  const auto composed = handleOf("let $in := { +d.sub, +d.tag }; "
+                                 "let $s := { +d.tag: $in } return $s");
+  const auto copied   = ranWithin(b, literal, 1000);
+  const auto shared   = ranWithin(b, composed, 1000);
+  ASSERT_TRUE(copied.execution.success && shared.execution.success);
+  EXPECT_EQ(shared.cycles, copied.cycles);
+  EXPECT_EQ(shared.cycles, 1 + 1 + 2);
+  EXPECT_EQ(shared.holds, copied.holds);
+}
+
+TEST_F(VQLShapeHoldsTest, ADeepComposedNestIsChargedPerRuleAndStoppedByFuel) {
+  std::string script          = "let $s0 := { +d.tag };";
+  constexpr std::size_t depth = 8;
+  for (std::size_t level = 1; level <= depth; ++level)
+    script += " let $s" + std::to_string(level) + " := { +d.sub: $s" +
+              std::to_string(level - 1) + " };";
+  const auto handle = handleOf(script + " return $s" + std::to_string(depth));
+  // No candidate has d.sub, so only the outermost rule is read: the walk stops
+  // at the first failing link, whatever lies beneath.
+  const auto first = ranWithin(a, handle, 1000);
+  ASSERT_TRUE(first.execution.success) << first.execution.errorMessage;
+  EXPECT_EQ(first.cycles, 1 + 1);
+  // The rule read is still charged, so a fuel of one runs out on it.
+  const auto spent = ranWithin(a, handle, 1);
+  EXPECT_FALSE(spent.execution.success);
+  EXPECT_EQ(spent.execution.errorMessage, "Exceeded max cycles");
+}
+
 TEST_F(VQLShapeHoldsTest, APathTargetsStepsAreChargedWithItsRule) {
   const auto one = handleOf("let $s := { +d.tag: /+d.ref[1] } return $s");
   const auto two =
