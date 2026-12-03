@@ -963,3 +963,10 @@ composed nests (diagnose, a diagnosis is running) (§11.4).
 | D3  | W1     | Compile-time refusals reach callers as `std::invalid_argument` (`vql_engine.cpp:174`); 3 tests expect `std::runtime_error` | Throw a `QueryRefusal` that derives from `std::runtime_error` for "unsupported or unknown" (runtime-shaped) refusals, and keep `invalid_argument` for malformed source. |
 | D4  | W2/W3  | New opcodes or stdlib found by the spikes                                                                                  | Approve each separately, as per standing practice.                                                                                                                      |
 | D5  | W0.1   | Land the OpenSSL port on `main` first and merge it in, or on this branch                                                   | `main` first, since `main` is equally broken.                                                                                                                           |
+
+`std:shape` (P5) built (2026-12-02, §11.5 of `vql-shape-dispatch-design.md`, branch `stdshape`,
+commit `c9f6ceb9`): two Vortex wrappers over `ShapeHolds`, `std:shape/holds` (candidate number,
+handle, three ceilings, answers Bool) and `std:shape/first` (anchor number, dimension, direction,
+handle, three ceilings, answers `found` and a cell number). No opcode, VM or host change; the handle
+and ceilings pass straight into the opcode, so the witness checks, the unmarked-number refusal and
+the per-rule cycle charge apply unchanged. Tests: `tests/xuzz/vql_std_shape_test.cpp`.

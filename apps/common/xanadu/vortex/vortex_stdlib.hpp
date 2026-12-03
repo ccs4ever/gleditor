@@ -539,6 +539,7 @@ private:
   void buildBridgeModule(CellRef mod);
   void buildXuzzModule(CellRef mod);
   void buildXuduModule(CellRef mod);
+  void buildShapeModule(CellRef mod);
 
   VortexCore &core_;
   VortexVM &vm_;
