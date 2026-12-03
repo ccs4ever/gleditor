@@ -3038,7 +3038,4 @@ witnesses on every captured binding (§8.3). Every per-candidate computed rule i
 "per-candidate computed rules need route (b)" until a spike finds use cases and the owner approves
 it.
 
-*Behaviour changes.* `let $s := { +d.label := $x/value() }` with `$x` unbound now refuses at the
-`let`, naming the rule, where it used to mint a view rule and refuse at `##{ $s }`.
-
 Tests: `tests/xuzz/vql_computed_shape_test.cpp`.
