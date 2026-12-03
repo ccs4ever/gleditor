@@ -791,23 +791,36 @@ TEST_F(VQLShapeHoldsTest, ASmallShapeStillPassesUnderTheDefaultFuel) {
   EXPECT_EQ(run.holds, true);
 }
 
-TEST(VQLShapeHoldsOpcodeTest, VagentRefusesItByOrdinalNotByArityRow) {
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core{arena};
-  zigzag::vortex::VortexVM vm{core};
+// P4: vagent knows the opcode's five operands and one output, so a graph that
+// holds it validates, and the same graph runs and answers.
+TEST_F(VQLShapeHoldsTest, VagentValidatesAndRunsAGraphHoldingIt) {
   auto binds = xanadu::vagent::mintMetaBindSet(arena, core, arena.makeCell(),
                                                arena.makeCell());
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(core, vm, *binds);
-  EXPECT_EQ(arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ApplyShape));
+  const auto handle    = handleOf("let $s := { +d.tag: \"red\" } return $s");
+  const auto [op, out] = mint(a, handle, ShapeLimits{});
+  const auto ret       = vm.mintOpcode(OpcodeKind::Return);
+  ASSERT_TRUE(arena.link(op, core.dims().spin, DimVector::POS, ret));
+  const auto report = meta.validate(op, {.runReachable = true});
+  EXPECT_TRUE(report.ok) << report.detail;
+  const auto done = vm.run(vm.spawnCursor(op), 100000);
+  ASSERT_TRUE(done.success) << done.errorMessage;
+  EXPECT_EQ(answerIn(out), true);
+}
+
+TEST_F(VQLShapeHoldsTest, VagentRefusesAShapeHoldsWithTheWrongOperandCount) {
+  auto binds = xanadu::vagent::mintMetaBindSet(arena, core, arena.makeCell(),
+                                               arena.makeCell());
+  ASSERT_TRUE(binds.has_value());
+  xanadu::vagent::MetaRuntime meta(core, vm, *binds);
   const auto op = vm.mintOpcode(OpcodeKind::ShapeHolds);
-  for (int operand = 0; operand < 5; ++operand)
+  for (int operand = 0; operand < 4; ++operand)
     core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindOutput(op, arena.makeCell());
   const auto report = meta.validate(op, {.runReachable = false});
   EXPECT_FALSE(report.ok);
-  EXPECT_THAT(report.detail, HasSubstr("absent from the arity table"));
+  EXPECT_THAT(report.detail, HasSubstr("wing arity differs"));
 }
 
 } // namespace

@@ -800,20 +800,20 @@ Q7. **vagent.** *Settled by the approval of P4:* the arity rows are in scope, th
 The owner ruled on the design as follows. Each ruling is recorded with what it changes in this
 document and what it costs, since a ruling that adds work should say so.
 
-| item | ruling                 | what it changes                                                                                                             |
-| ---- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| P1   | approved               | `ShapeHolds` is built; (c) is the run-time predicate half, not a candidate. Q1 falls away.                                  |
-| P2   | approved               | `ShapeProject` is approved as an opcode; whether it has a consumer rides on S2 (§4.3 item 4).                               |
-| P3   | approved               | The 4096 and 128 ceilings become a `defaultSettingSpecs()` entry; prerequisite of P1.                                       |
-| P4   | approved               | vagent arity rows for P1/P2: reverses my recommendation, adds an S pass and makes vagent a caller of shape ops. Settles Q7. |
-| P5   | approved               | `std:shape` is in scope, after the opcodes (§4.3 item 5), reusing existing stdlib per governance.                           |
-| Q1   | moot                   | Follows from P1.                                                                                                            |
-| Q3   | undecided pending cost | Spike S2 (§7.1) ordered. Nothing in P2's implementation starts before its decision rule is applied.                         |
-| Q4   | yes                    | Own cards W1 and W2 (§7.2, §7.3), not folded into the shape cards, so each is accepted or rejected on its own evidence.     |
-| Q5   | analysis requested     | §8, with a recommendation and no decision.                                                                                  |
-| Q2   | open                   | P3 bounds the charge but does not choose the unit price.                                                                    |
-| Q6   | open                   | §8 assumes session-local shapes.                                                                                            |
-| Q7   | settled by P4          | See above.                                                                                                                  |
+| item | ruling                  | what it changes                                                                                                             |
+| ---- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| P1   | approved                | `ShapeHolds` is built; (c) is the run-time predicate half, not a candidate. Q1 falls away.                                  |
+| P2   | approved                | `ShapeProject` is approved as an opcode; whether it has a consumer rides on S2 (§4.3 item 4).                               |
+| P3   | approved                | The 4096 and 128 ceilings become a `defaultSettingSpecs()` entry; prerequisite of P1.                                       |
+| P4   | approved, built (§11.7) | vagent arity rows for P1/P2: reverses my recommendation, adds an S pass and makes vagent a caller of shape ops. Settles Q7. |
+| P5   | approved                | `std:shape` is in scope, after the opcodes (§4.3 item 5), reusing existing stdlib per governance.                           |
+| Q1   | moot                    | Follows from P1.                                                                                                            |
+| Q3   | undecided pending cost  | Spike S2 (§7.1) ordered. Nothing in P2's implementation starts before its decision rule is applied.                         |
+| Q4   | yes                     | Own cards W1 and W2 (§7.2, §7.3), not folded into the shape cards, so each is accepted or rejected on its own evidence.     |
+| Q5   | analysis requested      | §8, with a recommendation and no decision.                                                                                  |
+| Q2   | open                    | P3 bounds the charge but does not choose the unit price.                                                                    |
+| Q6   | open                    | §8 assumes session-local shapes.                                                                                            |
+| Q7   | settled by P4           | See above.                                                                                                                  |
 
 Net price of the rulings: five approved items (three core-adjacent, one config, one stdlib), two
 spikes, two witness cards. Nothing in them changes the static path (D4): a program whose shapes are
@@ -2529,8 +2529,9 @@ sharing is an optimisation to take if the cell count of path-heavy shapes shows 
 measures it). Open question for the owner: keep the copy, or build the box.
 
 **Not built here:** a VQL consumer other than the bare predicate (so `apply_shape` with a path
-target, S2's reader, is still to do); the vagent arity row (P4); `ShapeProject` (P2). (W2's
-requirement that a witness be present on a shape handle was the fourth item here; it is built, §10.)
+target, S2's reader, is still to do); the vagent arity row (P4, built, §11.7); `ShapeProject` (P2).
+(W2's requirement that a witness be present on a shape handle was the fourth item here; it is built,
+§10.)
 
 ## 10. Built: cards W1 and W2, the witness holes (2026-12-02, branch `witness`)
 
@@ -2780,3 +2781,33 @@ Tests: `tests/xuzz/vql_shape_consumers_test.cpp` (15 tests: held, variable-held 
 assignment against the inline literal and `ShapeHolds`, per-subject paths, the refusals above, deep
 composed predicates against their literal nests at depths 1 to 12, a handle held across queries, a
 braced target, cycle growth and the cycle limit, and a stale shared handle).
+
+### 11.7 Card P4, vagent arity rows built (2026-12-03, branch `p4arity`)
+
+Two rows in the arity table `mintMetaBindSet` mints (`apps/common/xanadu/vagent/meta.cpp`), and
+nothing else: no opcode, no VM change, no change to what `ApplyPath` or `ShapeHolds` do.
+
+| opcode (ordinal)   | inputs                                                       | outputs | variadic |
+| ------------------ | ------------------------------------------------------------ | ------- | -------- |
+| `ApplyPath` (100)  | subjects, path handle number, step ceiling                   | 1       | no       |
+| `ShapeHolds` (101) | candidate, handle number, rule, depth and path-step ceilings | 1       | no       |
+
+- *Why these counts.* They are the counts the VM enforces (`executeStreamOpcode`'s `applyInputs` and
+  `executeShapeHolds`' `shapeHoldsInputs`), so a graph vagent accepts is one the VM does not refuse
+  for arity. Both are fixed, so a missing or extra operand still refuses by "wing arity differs".
+- *The forgery worry that kept `CellOfInt`, `IntOfCell` and `EpochOfCell` out.* Those three turn a
+  constant number into a reference. These two take a number but only read through it, and refuse at
+  run time a number that is not a cell's own birth operation or whose epoch witness is missing or
+  stale (`ApplyPath`: "names no cell of this arena"; `ShapeHolds`: the marker and witness checks of
+  §10). A forged number therefore reaches a refusal and no foreign cell. Neither is on the impure
+  list, as `ProjectTopology` and `VqlMaskProbe` are not: they write no Structure operation.
+- *`ShapeProject` (P2)* is not built, so it has no row; the row is owed with the opcode.
+- *Unchanged.* Mesh-impure, not exportable and the stdlib refusal of raw calls stand, as does the
+  decode ceiling (101) that vagent, the VM and the mesh share.
+
+Tests: `tests/xuzz/vagent_arity_test.cpp` (both kinds leave the deliberately-refused list; operand
+and output counts, exact and not variadic; not impure), `tests/xuzz/vql_shape_holds_test.cpp` and
+`tests/xuzz/vql_path_value_test.cpp` (a graph holding the opcode validates run-reachable and then
+runs to the same answer as a direct step; the wrong operand count refuses), and
+`tests/xuzz/opcode_tables_agree_test.cpp`, which walks every ordinal and checks the VM decode, the
+mesh decode, the VQL and VPL mnemonics (named once each, none past the top) and vagent's ceiling.
