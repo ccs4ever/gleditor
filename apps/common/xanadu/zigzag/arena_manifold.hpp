@@ -379,6 +379,12 @@ struct PromotionBudget {
   gleditor::cpp26::optional<
       gleditor::cpp26::function_ref<ShadowCommit(CellRef)>>
       commitShadowed{};
+  /// Ephemeral reference cells (OpHandle) the caller vouches name a cell of
+  /// this walk, relocated like a marked relocation handle. A reference cell
+  /// made by a layer that writes no marker (Vortex's makeReference) is
+  /// otherwise refused; the caller, which knows what the cell is for, says so
+  /// here instead of promote guessing from an OpHandle's kind alone.
+  std::span<const CellRef> relocatedHandles{};
 };
 
 /// What promote() produced: the state the store reached, and the real CellRef

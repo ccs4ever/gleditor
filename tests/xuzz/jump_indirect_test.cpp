@@ -312,26 +312,70 @@ std::string exportRefusal(Graph &g) {
   return message;
 }
 
-// The other persistence road, promote(), copies no operand wing and no
-// relocation for a reference cell (the same walk over a plain Halt with one
-// input also loses its input), so a promoted JumpIndirect would name nothing
-// once loaded. The host refuses it by name and writes nothing.
-TEST(JumpIndirectTest, PromoteAndAttachRefusesAProgramWithAnIndirectJump) {
+// promoteAndAttachToStore, the road the zigzag palette persists a program by,
+// relocates the reference cell through the same map exportProgram does, so a
+// persisted JumpIndirect names the persisted instruction once loaded.
+TEST(JumpIndirectTest, APromotedProgramWithAnIndirectJumpReloadsAndRuns) {
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  CellRef entry{};
+  {
+    xanadu::Store store(scroll);
+    const auto genesis = store.sliceGenesis({});
+    const auto base    = store.rebuildManifold(genesis);
+    VortexHost host(&base);
+    auto &ctx        = host.primaryContext();
+    const auto halt  = ctx.vm.mintOpcode(OpcodeKind::Halt);
+    const auto fail  = ctx.vm.mintOpcode(OpcodeKind::Fail);
+    const auto jump  = ctx.vm.mintOpcode(OpcodeKind::JumpIndirect);
+    const auto value = ctx.arena.makeScalarCell(std::int64_t{7});
+    const auto hold  = ctx.core.makeReference(halt);
+    ASSERT_TRUE(hold);
+    ctx.core.bindInput(jump, *hold);
+    ctx.core.bindInput(halt, value);
+    zigzag::expectWritten(
+        ctx.arena.link(jump, ctx.core.dims().spin, DimVector::POS, fail));
+    const auto promoted = host.promoteAndAttachToStore(
+        jump, zigzag::noCell, "d.spin", DimVector::POS, store, genesis);
+    ASSERT_TRUE(promoted);
+    entry = promoted->cells.front();
+    store.save((temporary.path / "program").string());
+  }
+  xanadu::Store reloaded(scroll);
+  reloaded.load((temporary.path / "program").string());
+  const auto manifold =
+      reloaded.rebuildManifold(reloaded.primaryCurrentVersion());
+  VortexHost host(&manifold);
+  auto &ctx = host.primaryContext();
+  ASSERT_EQ(ctx.vm.getOpcodeKind(entry), OpcodeKind::JumpIndirect);
+  const auto halt = ctx.arena.handleTarget(ctx.core.inputsOf(entry).front());
+  ASSERT_TRUE(halt);
+  ASSERT_EQ(ctx.vm.getOpcodeKind(*halt), OpcodeKind::Halt);
+  const auto cursor = ctx.vm.spawnCursor(entry, "promoted-jump-indirect");
+  const auto result = ctx.vm.run(cursor, 1000);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  const auto cell = ctx.vm.resultCell(ctx.core.inputsOf(*halt).front());
+  ASSERT_TRUE(cell);
+  EXPECT_EQ(ctx.arena.asInt64(*cell), std::optional<std::int64_t>{7});
+}
+
+// A raw Int64 standing as a reference is refused by the shared walk, so the
+// palette road refuses it by name and writes nothing, as export does.
+TEST(JumpIndirectTest, APromotedNumberOperandIsRefusedAndWritesNothing) {
   VortexHost host(nullptr);
-  auto &core      = host.primaryContext().core;
-  const auto halt = host.primaryContext().vm.mintOpcode(OpcodeKind::Halt);
-  const auto jump =
-      host.primaryContext().vm.mintOpcode(OpcodeKind::JumpIndirect);
-  const auto holder = core.makeReference(halt);
-  ASSERT_TRUE(holder);
-  core.bindInput(jump, *holder);
+  auto &ctx       = host.primaryContext();
+  const auto halt = ctx.vm.mintOpcode(OpcodeKind::Halt);
+  const auto jump = ctx.vm.mintOpcode(OpcodeKind::JumpIndirect);
+  ctx.core.bindInput(jump,
+                     ctx.arena.makeScalarCell(static_cast<std::int64_t>(halt)));
   auto scroll = std::make_shared<xanadu::UserPermascroll>();
   xanadu::Store store(scroll);
   const auto before   = store.opCount();
   const auto promoted = host.promoteAndAttachToStore(
       jump, zigzag::noCell, "d.spin", DimVector::POS, store, store.latest());
   EXPECT_FALSE(promoted);
-  EXPECT_EQ(store.opCount(), before) << "a refusal writes nothing";
+  EXPECT_EQ(store.opCount(), before);
 }
 
 TEST(JumpIndirectTest, ANumberOperandRefusesExportByName) {

@@ -2955,6 +2955,11 @@ std::optional<Promoted> promote(xanadu::Store &store,
   // The reachable subgraph, in discovery order. Reachability from the answer is
   // what makes "promote the answer, not the search" a graph walk: a failed
   // branch's cells are not reachable from a cell the answer names.
+  const std::unordered_set<CellRef> vouched(budget.relocatedHandles.begin(),
+                                            budget.relocatedHandles.end());
+  const auto relocates = [&](const CellRef cell) {
+    return vouched.contains(cell) || xanadu::isCellRelocationHandle(from, cell);
+  };
   std::vector<CellRef> order{root};
   std::vector<CellRef> frontier{root};
   std::unordered_set<CellRef> seen{root};
@@ -2982,7 +2987,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
         from.isProxy(current)) {
       continue;
     }
-    if (xanadu::isCellRelocationHandle(from, current)) {
+    if (relocates(current)) {
       const auto target = from.handleTarget(current);
       if (!target || !from.contains(*target)) return std::nullopt;
       if (seen.insert(*target).second) order.push_back(*target);
@@ -3026,9 +3031,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
       const auto target = from.handleTarget(cell);
       if (!target) return std::nullopt;
       if (isEphemeral(*target)) {
-        if (!xanadu::isCellRelocationHandle(from, cell) ||
-            !seen.contains(*target))
-          return std::nullopt;
+        if (!relocates(cell) || !seen.contains(*target)) return std::nullopt;
         deferred.push_back(cell);
         continue;
       }

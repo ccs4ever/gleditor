@@ -760,3 +760,50 @@ The finding of 13.3 was made by reading. It is now shown by running, and closed.
   shape is not yet current (C3). Dynamic view handles keep their source and view boxes, which this
   step does not relocate: they are not in the card. No opcode, no link-semantics change, no format
   change.
+
+## 14. Built: one relocation map for the two persistence roads (2026-12-03, branch `promotefix`)
+
+**The bug.** `VortexHost::promoteAndAttachToStore`, which the zigzag VQL palette calls to persist a
+compiled program, did not persist a runnable program. The first report said `promote` writes no
+operand wing at all. The tests (`tests/xuzz/promote_program_test.cpp`) show a narrower and worse
+fact. Each wing slot (`+d.grab` inputs, `-d.grab` outputs) is linked, so promote minted it, but a
+slot is an Int64 that names its operand by arena cell number. Promote copied the number verbatim, so
+the persisted slot held a number with `ephemeralBit` set, and the operand cell it named is reachable
+by no link, so promote never minted it either. After save and load the program had the right opcodes
+and operand counts and every operand pointed at nothing.
+
+- **Evidence, before the fix.** Four VQL programs, compiled by a host bound to the slice's manifold
+  as the palette does, persisted, saved, loaded into a fresh store and run from the attach link. A
+  dimension program (`##/+d.created%"Compiled"`) and a control-flow program (`for ... where ...`)
+  ran with `IteratorNext input is not an iterator`; a constant program (`return %"hello"`) with
+  `EndMutationGroup token is not the current activation's top group`; an arithmetic program
+  (`def pure ... 1 + 2`) with `IteratorNext input is not an iterator`. Each produced no result where
+  the unpersisted run produced one. Lost: the operand cells (constants, targets, results), the wing
+  slots' numbers (raw arena numbers survived), control-target opcode cells, and dimension operands.
+  A reference cell (`OpHandle`) is a separate failure: promote refuses any ephemeral one without the
+  `d.mesh.relocation` marker, and `makeReference` writes none, so a `JumpIndirect` could not be
+  promoted at all (the stopgap refusal of section 12).
+- **The fix.** One road, as the owner asked: `collectProgramRelocations`
+  (`vortex/program_export.{hpp,cpp}`) is the walk that used to sit inside `exportProgram`, now
+  returning what each wing slot, dimension operand, descriptor record and reference cell names, with
+  every by-name refusal it already made. `exportProgram` reads it; `promoteAndAttachToStore` reads
+  the same result, hands the named cells to `promote` as extra roots so they are minted, and after
+  promote rewrites each slot to the persisted number of what it names. Refused alternative: routing
+  through `exportProgram` itself. It writes a whole standalone arena as new cells and refuses a
+  base-backed arena, while the palette's arena is a copy-on-write view over the document; making it
+  attach would rebuild promote's base mapping beside promote. Refused alternative: teaching
+  `ArenaManifold::promote` about wings. It would carry Vortex's operand layout into the zigzag
+  layer.
+- **One parameter.** `PromotionBudget::relocatedHandles` lets a caller vouch that named ephemeral
+  reference cells are to be relocated like marked ones. It is how the `JumpIndirect` holder gets
+  through; it changes no link semantics.
+- **Deleted.** The `JumpIndirect` refusal and its frontier walk in `promoteAndAttachToStore`, and
+  the walk's duplicate copy inside `exportProgram`. `JumpIndirectTest` promotes, saves, loads and
+  runs one; a number standing as the operand is refused by name and writes nothing.
+- **Raw Int64 references that remain.** The wing slots themselves, the dimension operands and the
+  descriptor `referenceCells` are Int64s relocated through the map. This is the one existing
+  mechanism, not a new one; cards C1 and C6 (handle operands and boxes becoming reference cells)
+  retire it, and the map is the single place to change. A computed `CellOfInt` and similar operands
+  are still refused by name.
+- **Not touched.** No opcode, no format version, no A-class refusal, no `ArenaManifold` link
+  semantics. ||||||| 93cc2f50
