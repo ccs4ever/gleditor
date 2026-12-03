@@ -1112,6 +1112,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
                                      ? 1 + closureLimits_.maxCaptureStreams
                                  : kind == OpcodeKind::CheckClosureCall
                                      ? 3 + closureLimits_.maxAppliedStreams
+                                 : kind == OpcodeKind::ApplyLens
+                                     ? applyLensPutInputs
                                      : 4 + 2 * closureLimits_.maxAppliedStreams;
   const auto rawInputWing =
       closureWing(core_, opcode, DimVector::POS, inputLimit,
@@ -1119,7 +1121,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   if (!rawInputWing) return fail(rawInputWing.error().message);
   const auto rawOutputWing = closureWing(
       core_, opcode, DimVector::NEG,
-      kind == OpcodeKind::CreateClosure || kind == OpcodeKind::CheckClosureCall
+      kind == OpcodeKind::CreateClosure || kind == OpcodeKind::CheckClosureCall ||
+              kind == OpcodeKind::ApplyLens
           ? 1
           : frameLimits_.maxDescriptorRecords,
       closureLimits_.maxMetadataRelations);
@@ -1141,6 +1144,9 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   for (const auto slot : *rawOutputWing)
     if (closureOperandHasPipeline(core_, slot))
       return fail("closure opcodes do not support parameter pipelines");
+
+  if (kind == OpcodeKind::ApplyLens)
+    return executeApplyLens(opcode, cursor, inputs, outputs, continuation);
 
   if (kind == OpcodeKind::CreateClosure) {
     if (!acceptsOperands(OpcodeKind::CreateClosure, inputs.size(),
@@ -1400,21 +1406,59 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
                 "empty");
   if (const auto stale = heldClosureStaleReason(core_, *handle))
     return fail("ApplyClosure: " + *stale);
-  const auto value = closureValue(*handle);
+  std::vector<CellRef> nameSlots;
+  std::vector<CellRef> applicationArguments;
+  nameSlots.reserve(rawArgumentCount);
+  applicationArguments.reserve(rawArgumentCount);
+  for (std::size_t index = 0; index < rawArgumentCount; ++index) {
+    nameSlots.push_back(inputs[4 + index * 2]);
+    applicationArguments.push_back(inputs[5 + index * 2]);
+  }
+  return applyClosureValue(
+      {.who       = "ApplyClosure",
+       .handle    = *handle,
+       .mode      = mode,
+       .context   = inputs[2],
+       .arguments = applicationArguments,
+       .nameSlots = &nameSlots},
+      outputs, opcode, cursor, continuation);
+}
+
+
+ExecutionResult VortexVM::applyClosureValue(
+    const ClosureApplication &application, const std::vector<CellRef> &outputs,
+    const CellRef opcode, const CellRef cursor,
+    const std::optional<CellRef> continuation) {
+  const std::string who{application.who};
+  const auto fail = [opcode](std::string message) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = std::move(message)};
+  };
+  auto &arena      = core_.arena();
+  const auto mode  = application.mode;
+  const auto value = closureValue(application.handle);
   if (!value) return fail(value.error().message);
-  if (!value->descriptor) return fail("ApplyClosure closure has no descriptor");
+  if (!value->descriptor) return fail(who + " closure has no descriptor");
   const auto descriptor = closureDescriptor(*value->descriptor);
   if (!descriptor) return fail(descriptor.error().message);
-  std::vector<CellRef> nameSlots;
-  nameSlots.reserve(rawArgumentCount);
-  for (std::size_t index = 0; index < rawArgumentCount; ++index)
-    nameSlots.push_back(inputs[4 + index * 2]);
-  const auto names = readClosureActualNames(
-      arena, nameSlots, closureLimits_.maxMetadataBytes,
-      closureLimits_.maxMetadataRelations, core_.dims().runtimeObjectClaim,
-      streamSlots_, iteratorSlots_,
-      [this](const CellRef cell) { return getOpcodeKind(cell); },
-      [this](const CellRef cell) { return isGroupsPort(cell); });
+  const std::size_t rawArgumentCount = application.arguments.size();
+  const auto names = application.nameSlots
+                         ? readClosureActualNames(
+                               arena, *application.nameSlots,
+                               closureLimits_.maxMetadataBytes,
+                               closureLimits_.maxMetadataRelations,
+                               core_.dims().runtimeObjectClaim, streamSlots_,
+                               iteratorSlots_,
+                               [this](const CellRef cell) {
+                                 return getOpcodeKind(cell);
+                               },
+                               [this](const CellRef cell) {
+                                 return isGroupsPort(cell);
+                               })
+                         : std::expected<std::vector<std::string>,
+                                         ClosureDescriptorError>{
+                               std::vector<std::string>(rawArgumentCount)};
   if (!names) return fail(names.error().message);
   auto actualMapping = mapClosureActualNames(arena, *descriptor, *names);
   if (!actualMapping) return fail(actualMapping.error().message);
@@ -1425,21 +1469,21 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   if (effectiveArgumentCount < descriptor->minFormalCount ||
       (!descriptor->variadicFormalIndex &&
        effectiveArgumentCount > descriptor->maxFormalCount))
-    return fail("ApplyClosure argument count is outside the closure arity");
+    return fail(who + " argument count is outside the closure arity");
   if (!descriptor->frameDescriptor)
-    return fail("ApplyClosure descriptor has no frame");
+    return fail(who + " descriptor has no frame");
   const auto frame = frameDescriptor(*descriptor->frameDescriptor);
   if (!frame) return fail(frame.error().message);
   if (outputs.size() != frame->resultPorts.size())
-    return fail("ApplyClosure output arity does not match frame results");
+    return fail(who + " output arity does not match frame results");
   if (std::ranges::any_of(outputs, [this](const CellRef output) {
         return isGroupsPort(output);
       }))
-    return fail("ApplyClosure output cannot target a private Groups port");
+    return fail(who + " output cannot target a private Groups port");
 
-  const CellRef contextSlot = inputs[2];
+  const CellRef contextSlot = application.context;
   if (iteratorSlots_.contains(contextSlot))
-    return fail("ApplyClosure hidden context iterator is unsupported");
+    return fail(who + " hidden context iterator is unsupported");
   std::array<std::size_t, closureStreamCapacity> sourceCounts{};
   std::size_t contextCount = 0;
   std::size_t sourceRefs   = 0;
@@ -1449,21 +1493,21 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       if (!arena.contains(cell) ||
           !addWithin(count, 1, closureLimits_.maxInvocationRefs))
         throw std::length_error(
-            "ApplyClosure invocation-reference limit exceeded");
+            who + " invocation-reference limit exceeded");
     });
   };
   try {
     countStream(contextSlot, contextCount);
     if (!addWithin(sourceRefs, contextCount, closureLimits_.maxInvocationRefs))
-      return fail("ApplyClosure invocation-reference limit exceeded");
+      return fail(who + " invocation-reference limit exceeded");
     for (std::size_t index = 0; index < rawArgumentCount; ++index) {
-      const CellRef source = inputs[5 + index * 2];
+      const CellRef source = application.arguments[index];
       if (iteratorSlots_.contains(source))
-        return fail("ApplyClosure iterator arguments are unsupported");
+        return fail(who + " iterator arguments are unsupported");
       countStream(source, sourceCounts[index]);
       if (!addWithin(sourceRefs, sourceCounts[index],
                      closureLimits_.maxInvocationRefs))
-        return fail("ApplyClosure invocation-reference limit exceeded");
+        return fail(who + " invocation-reference limit exceeded");
     }
   } catch (const std::exception &error) {
     return fail(error.what());
@@ -1481,7 +1525,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   std::size_t groupHeaders = actualMapping->restActuals.size();
   if (contextualRest &&
       !addWithin(groupHeaders, 1, closureLimits_.maxInvocationRefs))
-    return fail("ApplyClosure invocation-reference limit exceeded");
+    return fail(who + " invocation-reference limit exceeded");
   if (std::ranges::any_of(descriptor->frameInputs, [](const auto &input) {
         return input.source == ClosureInputSource::AppliedRestGroups;
       })) {
@@ -1489,18 +1533,18 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     for (const auto actual : actualMapping->restActuals)
       if (!addWithin(payloadUnits, sourceCounts[actual],
                      frameLimits_.maxRetainedGroupsReferences))
-        return fail("ApplyClosure retained-Groups reference limit exceeded");
+        return fail(who + " retained-Groups reference limit exceeded");
     if (contextualRest && !addWithin(payloadUnits, contextCount,
                                      frameLimits_.maxRetainedGroupsReferences))
-      return fail("ApplyClosure retained-Groups reference limit exceeded");
+      return fail(who + " retained-Groups reference limit exceeded");
   }
   std::size_t capturedRefs = 0;
   for (const auto &source : value->captures)
     if (!addWithin(capturedRefs, source.size(),
                    closureLimits_.maxInvocationRefs))
-      return fail("ApplyClosure invocation-reference limit exceeded");
+      return fail(who + " invocation-reference limit exceeded");
   if (!addWithin(sourceRefs, capturedRefs, closureLimits_.maxInvocationRefs))
-    return fail("ApplyClosure invocation-reference limit exceeded");
+    return fail(who + " invocation-reference limit exceeded");
 
   std::size_t fanoutRefs = 0;
   for (std::size_t index = 0; index < descriptor->frameInputs.size(); ++index) {
@@ -1517,7 +1561,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
           if (actualMapping->actualFormals[actual] == frameMapping.index &&
               !addWithin(count, sourceCounts[actual],
                          closureLimits_.maxInvocationRefs))
-            return fail("ApplyClosure mapped-reference limit exceeded");
+            return fail(who + " mapped-reference limit exceeded");
       }
       break;
     case ClosureInputSource::Context:
@@ -1530,34 +1574,34 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       for (const auto actual : actualMapping->restActuals)
         if (!addWithin(count, sourceCounts[actual],
                        closureLimits_.maxInvocationRefs))
-          return fail("ApplyClosure mapped-reference limit exceeded");
+          return fail(who + " mapped-reference limit exceeded");
       if (contextualRest &&
           !addWithin(count, contextCount, closureLimits_.maxInvocationRefs))
-        return fail("ApplyClosure mapped-reference limit exceeded");
+        return fail(who + " mapped-reference limit exceeded");
       break;
     case ClosureInputSource::AppliedRestGroups:
       count = groupHeaders;
       for (const auto actual : actualMapping->restActuals)
         if (!addWithin(count, sourceCounts[actual],
                        closureLimits_.maxInvocationRefs))
-          return fail("ApplyClosure mapped-reference limit exceeded");
+          return fail(who + " mapped-reference limit exceeded");
       if (contextualRest &&
           !addWithin(count, contextCount, closureLimits_.maxInvocationRefs))
-        return fail("ApplyClosure mapped-reference limit exceeded");
+        return fail(who + " mapped-reference limit exceeded");
       break;
     }
     if (frame->argumentPorts[index].kind == FramePortKind::Cell && count > 1)
-      return fail("ApplyClosure cell frame source contains multiple cells");
+      return fail(who + " cell frame source contains multiple cells");
     if (!addWithin(fanoutRefs, count, closureLimits_.maxInvocationRefs))
-      return fail("ApplyClosure mapped-reference limit exceeded");
+      return fail(who + " mapped-reference limit exceeded");
   }
   std::size_t retainedAndMappedRefs = sourceRefs;
   if (!addWithin(retainedAndMappedRefs, groupHeaders,
                  closureLimits_.maxInvocationRefs))
-    return fail("ApplyClosure invocation-reference limit exceeded");
+    return fail(who + " invocation-reference limit exceeded");
   if (!addWithin(retainedAndMappedRefs, fanoutRefs,
                  closureLimits_.maxInvocationRefs))
-    return fail("ApplyClosure aggregate-reference limit exceeded");
+    return fail(who + " aggregate-reference limit exceeded");
   for (std::size_t index = 0; index < sourceRefs; ++index) arena.consumeWork();
   for (std::size_t index = 0; index < fanoutRefs; ++index) arena.consumeWork();
 
@@ -1575,7 +1619,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     if (!formal) restGroups.emplace_back();
     auto &target = formal ? applied.at(*formal) : restGroups.back();
     target.reserve(sourceCounts[index]);
-    forEachResultCell(inputs[5 + index * 2], [&](const CellRef cell) {
+    forEachResultCell(application.arguments[index], [&](const CellRef cell) {
       arena.consumeWork();
       target.push_back(cell);
     });

@@ -859,6 +859,29 @@ private:
                       bool alwaysSkipStoreRefIndex);
   ExecutionResult executeClosureOpcodeBody(OpcodeKind kind, CellRef opcode,
                                            CellRef cursor);
+  /// One application of a closure, resolved: the part of ApplyClosure that
+  /// ApplyLens shares, so a lens's callback runs exactly as the same closure
+  /// would run applied by hand (arity, capture and cycle charging included).
+  struct ClosureApplication {
+    /// The opcode's spelling in refusals.
+    std::string_view who;
+    CellRef handle{};
+    ClosureCallMode mode{ClosureCallMode::Explicit};
+    CellRef context{};
+    std::span<const CellRef> arguments;
+    /// One slot per argument holding its label; null when every argument is
+    /// positional.
+    const std::vector<CellRef> *nameSlots{nullptr};
+  };
+  ExecutionResult applyClosureValue(const ClosureApplication &application,
+                                    const std::vector<CellRef> &outputs,
+                                    CellRef opcode, CellRef cursor,
+                                    std::optional<CellRef> continuation);
+  /// ApplyLens (opcode 104); vortex_apply_lens.cpp.
+  ExecutionResult executeApplyLens(CellRef opcode, CellRef cursor,
+                                   const std::vector<CellRef> &inputs,
+                                   const std::vector<CellRef> &outputs,
+                                   std::optional<CellRef> continuation);
   ExecutionResult executeRestoreBindings(CellRef opcode, CellRef cursor);
   ExecutionResult executeVqlFieldProbe(CellRef opcode,
                                        std::vector<CellValue> &outputs);

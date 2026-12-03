@@ -278,6 +278,7 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   versionVars_.clear();
   constantCells_.clear();
   sessionCells_.clear();
+  runtimeLensSlots_.clear();
   guardSteps_        = false;
   viewGuardsSkipped_ = false;
   viewDimensions_.reset();

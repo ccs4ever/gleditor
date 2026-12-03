@@ -650,6 +650,26 @@ private:
   std::vector<zigzag::CellRef>
   compileLensApplication(const SignedDimensionStep &step, const LensPair &lens,
                          zigzag::CellRef source, bool hasContext);
+  /// V6 item 3. A lens that is a value at run time, not syntax: its callbacks
+  /// are closures (captures taken at creation), the get closure's root carries
+  /// a lens record that reaches the put closure's root (held_closure.hpp), and
+  /// applying it emits ApplyLens. Chosen when a callback captures a variable or
+  /// the lens is made inside a def or closure; any other lens stays static.
+  zigzag::CellRef compileRuntimeLens(const LensPair &pair);
+  /// Whether @p cell is known, now, to be a run-time lens: made by this
+  /// compile, or a session cell that carries a lens record.
+  [[nodiscard]] bool isRuntimeLens(zigzag::CellRef cell) const;
+  /// `$source/$lens` and `$source/$lens%value` over run-time lens cells. The
+  /// same refusals as compileLensApplication, by the same words.
+  std::vector<zigzag::CellRef>
+  compileRuntimeLensApplication(const SignedDimensionStep &step,
+                                std::span<const zigzag::CellRef> lens,
+                                zigzag::CellRef source, bool hasContext);
+  std::vector<zigzag::CellRef>
+  emitApplyLens(std::span<const zigzag::CellRef> lens, zigzag::CellRef source,
+                std::optional<zigzag::CellRef> replacement);
+  /// Cells this compile made as run-time lenses (their slots hold the root).
+  std::unordered_set<zigzag::CellRef> runtimeLensSlots_;
   std::optional<zigzag::CellRef> compileShapeValue(const ShapeLiteral &shape,
                                                    zigzag::CellRef ctxCell);
   /// Q-SHAPEVAR, compile_shape_value.cpp. A shape is syntax: it is expanded

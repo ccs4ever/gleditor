@@ -89,6 +89,16 @@ public:
     }
     drain();
     image.nodes = std::move(nodes_);
+    // The callbacks of a lens are two closures; the get root is the lens, so
+    // capturing it captures the put root it reaches through the record. The
+    // put root is captured on its own (its own witness is checked in run()),
+    // which is why a lens needs no change in settle or reclaim.
+    if (const auto lens = lensOf(vm_.core(), root)) {
+      image.lens = HeldLensPart{};
+      if (lens->put)
+        image.lens->put = std::make_shared<const HeldClosureImage>(
+            Capturer(vm_, nodeLimit_).run(*lens->put));
+    }
     return image;
   }
 
@@ -347,6 +357,107 @@ captureClosure(const VortexVM &vm, const CellRef closureValue,
   }
 }
 
+namespace {
+
+/// The cells of one closure image and the closure value over them, with the
+/// witness box. The caller owns the savepoint, the dimension naming and the
+/// pruning on a throw.
+std::expected<CellRef, HeldClosureRefusal>
+assembleOne(VortexVM &vm, const HeldClosureImage &image,
+            const DimRef heldDimension) {
+  auto &core  = vm.core();
+  auto &arena = core.arena();
+  std::vector<CellRef> cellOf(image.nodes.size());
+  // Data and instruction cells first, then frames (a frame names its entry
+  // and locals, and a body may name the frame back, so frames are reserved
+  // before any wiring), then descriptors, then the edges.
+  for (std::size_t at = 0; at < image.nodes.size(); ++at) {
+    arena.consumeWork();
+    if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at]))
+      cellOf[at] = makeCopy(arena, data->image);
+    else if (const auto *op = std::get_if<HeldOpNode>(&image.nodes[at])) {
+      cellOf[at] = makeCopy(arena, op->image);
+      vm.setOpcodeKind(cellOf[at], op->kind);
+    } else if (std::holds_alternative<HeldFrameNode>(image.nodes[at])) {
+      const auto reserved = vm.reserveFrameDescriptor();
+      if (!reserved)
+        return std::unexpected(HeldClosureRefusal{reserved.error().message});
+      cellOf[at] = *reserved;
+    }
+  }
+  const auto ports = [&](const std::vector<HeldFramePort> &held) {
+    std::vector<FramePort> out;
+    for (const auto &p : held) out.emplace_back(cellOf[p.slot], p.kind);
+    return out;
+  };
+  for (std::size_t at = 0; at < image.nodes.size(); ++at) {
+    const auto *frame = std::get_if<HeldFrameNode>(&image.nodes[at]);
+    if (!frame) continue;
+    FrameDescriptorSpec spec{.entry         = cellOf[frame->entry],
+                             .argumentPorts = ports(frame->argumentPorts),
+                             .resultPorts   = ports(frame->resultPorts)};
+    for (const auto local : frame->locals)
+      spec.locals.push_back(cellOf[local]);
+    if (const auto done = vm.finalizeFrameDescriptor(cellOf[at], spec); !done)
+      return std::unexpected(HeldClosureRefusal{done.error().message});
+  }
+  const auto specOf = [&](const HeldDescriptorNode &node) {
+    ClosureDescriptorSpec spec{.captureStreamCount = node.captureStreamCount,
+                               .minFormalCount     = node.minFormalCount,
+                               .maxFormalCount     = node.maxFormalCount,
+                               .frameInputs        = node.frameInputs,
+                               .variadicFormalIndex =
+                                   node.variadicFormalIndex,
+                               .formalNames = node.formalNames};
+    if (node.frame) spec.frameDescriptor = cellOf[*node.frame];
+    return spec;
+  };
+  for (std::size_t at = 0; at < image.nodes.size(); ++at) {
+    const auto *node = std::get_if<HeldDescriptorNode>(&image.nodes[at]);
+    if (!node) continue;
+    const auto made = vm.makeClosureDescriptor(specOf(*node));
+    if (!made)
+      return std::unexpected(HeldClosureRefusal{made.error().message});
+    cellOf[at] = *made;
+  }
+  for (std::size_t at = 0; at < image.nodes.size(); ++at) {
+    if (const auto *op = std::get_if<HeldOpNode>(&image.nodes[at])) {
+      if (op->next)
+        expectWritten(arena.link(cellOf[at], core.dims().spin, DimVector::POS,
+                                 cellOf[*op->next]));
+      for (const auto input : op->inputs)
+        core.bindInput(cellOf[at], cellOf[input]);
+      for (const auto output : op->outputs)
+        core.bindOutput(cellOf[at], cellOf[output]);
+      for (const auto condition : op->preconditions)
+        core.attachPrecondition(cellOf[at], cellOf[condition]);
+      for (const auto condition : op->postconditions)
+        core.attachPostcondition(cellOf[at], cellOf[condition]);
+    } else if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at]);
+               data && data->pipeline) {
+      core.attachPipeline(cellOf[at], cellOf[*data->pipeline]);
+    }
+  }
+  std::vector<std::vector<CellRef>> actuals;
+  for (const auto &stream : image.captures) {
+    auto &cells = actuals.emplace_back();
+    for (const auto index : stream) {
+      arena.consumeWork();
+      cells.push_back(cellOf[index]);
+    }
+  }
+  const auto value = vm.makeClosureValue(cellOf[image.descriptor], actuals);
+  if (!value)
+    return std::unexpected(HeldClosureRefusal{value.error().message});
+  const auto epoch  = arena.epochOfCell(*value);
+  const CellRef box = arena.makeScalarCell(
+      static_cast<std::int64_t>(epoch.value_or(arena.releaseEpoch())));
+  expectWritten(arena.link(*value, heldDimension, DimVector::POS, box));
+  return *value;
+}
+
+}  // namespace
+
 std::expected<CellRef, HeldClosureRefusal>
 assembleClosure(VortexVM &vm, const HeldClosureImage &image,
                 const WorkCharge charge) {
@@ -361,96 +472,27 @@ assembleClosure(VortexVM &vm, const HeldClosureImage &image,
   // cell, which a rollback would undo while the name is meant to stay.
   const DimRef heldDimension =
       core.findOrMintDimension(heldClosureDimensionName);
+  const std::optional<DimRef> lensDimension =
+      image.lens ? std::optional{core.findOrMintDimension(
+                       heldLensDimensionName)}
+                 : std::nullopt;
   try {
     zigzag::ArenaSavepoint savepoint(arena);
-    std::vector<CellRef> cellOf(image.nodes.size());
-    // Data and instruction cells first, then frames (a frame names its entry
-    // and locals, and a body may name the frame back, so frames are reserved
-    // before any wiring), then descriptors, then the edges.
-    for (std::size_t at = 0; at < image.nodes.size(); ++at) {
-      arena.consumeWork();
-      if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at]))
-        cellOf[at] = makeCopy(arena, data->image);
-      else if (const auto *op = std::get_if<HeldOpNode>(&image.nodes[at])) {
-        cellOf[at] = makeCopy(arena, op->image);
-        vm.setOpcodeKind(cellOf[at], op->kind);
-      } else if (std::holds_alternative<HeldFrameNode>(image.nodes[at])) {
-        const auto reserved = vm.reserveFrameDescriptor();
-        if (!reserved)
-          return std::unexpected(HeldClosureRefusal{reserved.error().message});
-        cellOf[at] = *reserved;
+    const auto root = assembleOne(vm, image, heldDimension);
+    if (!root) return std::unexpected(root.error());
+    if (image.lens) {
+      // The record is a cell of its own, as the witness box is, so a second
+      // link on the root cannot evict a neighbour.
+      const CellRef record = arena.makeCell();
+      expectWritten(arena.link(*root, *lensDimension, DimVector::POS, record));
+      if (image.lens->put) {
+        const auto put = assembleOne(vm, *image.lens->put, heldDimension);
+        if (!put) return std::unexpected(put.error());
+        expectWritten(arena.link(record, *lensDimension, DimVector::POS, *put));
       }
     }
-    const auto ports = [&](const std::vector<HeldFramePort> &held) {
-      std::vector<FramePort> out;
-      for (const auto &p : held) out.emplace_back(cellOf[p.slot], p.kind);
-      return out;
-    };
-    for (std::size_t at = 0; at < image.nodes.size(); ++at) {
-      const auto *frame = std::get_if<HeldFrameNode>(&image.nodes[at]);
-      if (!frame) continue;
-      FrameDescriptorSpec spec{.entry         = cellOf[frame->entry],
-                               .argumentPorts = ports(frame->argumentPorts),
-                               .resultPorts   = ports(frame->resultPorts)};
-      for (const auto local : frame->locals)
-        spec.locals.push_back(cellOf[local]);
-      if (const auto done = vm.finalizeFrameDescriptor(cellOf[at], spec); !done)
-        return std::unexpected(HeldClosureRefusal{done.error().message});
-    }
-    const auto specOf = [&](const HeldDescriptorNode &node) {
-      ClosureDescriptorSpec spec{.captureStreamCount = node.captureStreamCount,
-                                 .minFormalCount     = node.minFormalCount,
-                                 .maxFormalCount     = node.maxFormalCount,
-                                 .frameInputs        = node.frameInputs,
-                                 .variadicFormalIndex =
-                                     node.variadicFormalIndex,
-                                 .formalNames = node.formalNames};
-      if (node.frame) spec.frameDescriptor = cellOf[*node.frame];
-      return spec;
-    };
-    for (std::size_t at = 0; at < image.nodes.size(); ++at) {
-      const auto *node = std::get_if<HeldDescriptorNode>(&image.nodes[at]);
-      if (!node) continue;
-      const auto made = vm.makeClosureDescriptor(specOf(*node));
-      if (!made)
-        return std::unexpected(HeldClosureRefusal{made.error().message});
-      cellOf[at] = *made;
-    }
-    for (std::size_t at = 0; at < image.nodes.size(); ++at) {
-      if (const auto *op = std::get_if<HeldOpNode>(&image.nodes[at])) {
-        if (op->next)
-          expectWritten(arena.link(cellOf[at], core.dims().spin, DimVector::POS,
-                                   cellOf[*op->next]));
-        for (const auto input : op->inputs)
-          core.bindInput(cellOf[at], cellOf[input]);
-        for (const auto output : op->outputs)
-          core.bindOutput(cellOf[at], cellOf[output]);
-        for (const auto condition : op->preconditions)
-          core.attachPrecondition(cellOf[at], cellOf[condition]);
-        for (const auto condition : op->postconditions)
-          core.attachPostcondition(cellOf[at], cellOf[condition]);
-      } else if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at]);
-                 data && data->pipeline) {
-        core.attachPipeline(cellOf[at], cellOf[*data->pipeline]);
-      }
-    }
-    std::vector<std::vector<CellRef>> actuals;
-    for (const auto &stream : image.captures) {
-      auto &cells = actuals.emplace_back();
-      for (const auto index : stream) {
-        arena.consumeWork();
-        cells.push_back(cellOf[index]);
-      }
-    }
-    const auto value = vm.makeClosureValue(cellOf[image.descriptor], actuals);
-    if (!value)
-      return std::unexpected(HeldClosureRefusal{value.error().message});
-    const auto epoch  = arena.epochOfCell(*value);
-    const CellRef box = arena.makeScalarCell(
-        static_cast<std::int64_t>(epoch.value_or(arena.releaseEpoch())));
-    expectWritten(arena.link(*value, heldDimension, DimVector::POS, box));
     savepoint.commit();
-    return *value;
+    return *root;
   } catch (const std::exception &) {
     vm.pruneAssemblyState();
     throw;
@@ -463,6 +505,21 @@ holdClosure(VortexVM &vm, const CellRef closureValue,
   const auto image = captureClosure(vm, closureValue, nodeLimit);
   if (!image) return std::unexpected(image.error());
   return assembleClosure(vm, *image);
+}
+
+std::optional<DimRef> heldLensDimension(const VortexCore &core) {
+  return core.findDimension(heldLensDimensionName);
+}
+
+std::optional<LensParts> lensOf(const VortexCore &core, const CellRef cell) {
+  const auto dimension = heldLensDimension(core);
+  if (!dimension) return std::nullopt;
+  const auto &arena = core.arena();
+  if (!arena.contains(cell)) return std::nullopt;
+  const auto record = arena.linked(cell, *dimension, DimVector::POS);
+  if (!record) return std::nullopt;
+  return LensParts{.get = cell,
+                   .put = arena.linked(*record, *dimension, DimVector::POS)};
 }
 
 std::optional<DimRef> heldClosureDimension(const VortexCore &core) {
