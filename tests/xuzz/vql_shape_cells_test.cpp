@@ -94,7 +94,8 @@ struct VQLShapeCellsTest : testing::Test {
       view.target        = neighbour(*rule, d.target);
       view.voided        = neighbour(*rule, d.voided) == rule;
       view.late          = neighbour(*rule, d.late) == rule;
-      view.nested        = neighbour(*rule, d.nested);
+      if (const auto nested = xanadu::vql::nestedShapeOf(arena, d, *rule))
+        view.nested = nested->shape;
       if (const auto to = neighbour(*rule, d.to))
         view.binder = arena.textOf(*to);
       rules.push_back(std::move(view));
@@ -159,6 +160,11 @@ TEST_F(VQLShapeCellsTest, NestedThroughAShapeVariable) {
   ASSERT_EQ(rules.size(), 1u);
   ASSERT_TRUE(rules[0].nested.has_value());
   EXPECT_EQ(rulesOf(*rules[0].nested).front().dimension, "d.tag");
+  // The variable's own handle, shared by a box: not a copy of its rules.
+  EXPECT_EQ(*rules[0].nested, engine.getVariable("inner").front());
+  EXPECT_TRUE(
+      xanadu::vql::nestedShapeOf(arena, dims(), *neighbour(handle, dims().rule))
+          ->box.has_value());
 }
 
 TEST_F(VQLShapeCellsTest, LiteralTargetIsAFreshScalarPerShape) {

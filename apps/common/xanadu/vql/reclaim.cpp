@@ -182,7 +182,11 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
             views.push_back({cell, parts->sourceBox, parts->source,
                              parts->viewBox, parts->view});
           }
-        if (shapeDims && compiledShapes_.contains(cell) &&
+        // Not only the handles the compiler's table records: a handle a host
+        // bound, or one a box names after its variable was dropped, is a live
+        // shape with a witness all the same, and a box inside it names cells
+        // that must be kept and followed.
+        if (shapeDims &&
             arena().linked(cell, shapeDims->marker, zigzag::DimVector::POS) &&
             !staleShapeReason(arena(), *shapeDims, cell,
                               shapeLimits_.maxDepth)) {
@@ -193,6 +197,13 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
           // rewritten once it has moved.
           if (const auto boxes = ruleDimensionBoxes(arena(), *shapeDims, cell,
                                                     shapeLimits_.maxDepth))
+            for (const auto box : *boxes)
+              if (const auto named = arena().asInt64(box))
+                reach(static_cast<zigzag::CellRef>(*named));
+          // A box naming a shared handle the same way: it keeps that handle,
+          // and its cells, alive when only this outer handle is held.
+          if (const auto boxes = sharedShapeBoxes(arena(), *shapeDims, cell,
+                                                  shapeLimits_.maxDepth))
             for (const auto box : *boxes)
               if (const auto named = arena().asInt64(box))
                 reach(static_cast<zigzag::CellRef>(*named));
@@ -300,10 +311,22 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
     if (moved.contains(was)) rewriteDimensionEdge(arena(), box, to(was));
   };
   if (shapeDims)
-    for (const auto shape : shapes)
+    for (const auto shape : shapes) {
       if (const auto boxes = ruleDimensionBoxes(arena(), *shapeDims, shape,
                                                 shapeLimits_.maxDepth))
         for (const auto box : *boxes) follow(box);
+      // The same for a shared handle, which each box names by its old number.
+      // Each handle is in `shapes` once and its boxes are read once, so a
+      // handle that moved to a number another moved handle left is not moved
+      // twice.
+      if (const auto boxes = sharedShapeBoxes(arena(), *shapeDims, shape,
+                                              shapeLimits_.maxDepth))
+        for (const auto box : *boxes)
+          if (const auto named = arena().asInt64(box)) {
+            const auto was = static_cast<zigzag::CellRef>(*named);
+            if (moved.contains(was)) rewriteSharedShape(arena(), box, to(was));
+          }
+    }
   if (pathDims)
     for (const auto path : paths)
       for (const auto box : stepDimensionBoxes(arena(), *pathDims, path))
