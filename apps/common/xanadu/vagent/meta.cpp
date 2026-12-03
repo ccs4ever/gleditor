@@ -150,11 +150,14 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       {static_cast<std::int64_t>(OpcodeKind::Halt), 0, 0},
       {static_cast<std::int64_t>(OpcodeKind::Nop), 0, 0},
       // The ceiling scalar above is ShapeHolds, the enum's last ordinal.
-      // CellOfInt/IntOfCell/EpochOfCell/ApplyPath/ShapeHolds are decodable
-      // (the ceiling reaches them) but stay absent: a constant number would
-      // forge a reference to any cell, and vagent neither mints nor consumes
-      // a path or shape handle (they are VQL session cells), so those two have
-      // no arity row (P4's, a separate approval).
+      // CellOfInt/IntOfCell/EpochOfCell are decodable (the ceiling reaches
+      // them) but stay absent: a constant number would forge a reference to
+      // any cell. ApplyPath and ShapeHolds do take a handle number, but
+      // each refuses at run time a number that is not a cell's own birth
+      // operation or whose epoch witness is stale, so a forged number
+      // reaches a refusal and not a foreign cell; P4 approved their rows.
+      {static_cast<std::int64_t>(OpcodeKind::ApplyPath), 3, 1},
+      {static_cast<std::int64_t>(OpcodeKind::ShapeHolds), 5, 1},
       // Host-state operations and closure operations remain absent from this
       // table; a kind absent here makes validation refuse it by ordinal. The
       // two kinds below are variadic: `in` is the fixed head and kVariadic

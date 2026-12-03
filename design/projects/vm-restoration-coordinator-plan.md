@@ -954,6 +954,12 @@ arena work limit refused (§11.3). Cards approved, not started: `ProgramArea::mi
 ignoring core dimensions in general (confirm, fix); suspected quadratic arena growth with deep
 composed nests (diagnose, a diagnosis is running) (§11.4).
 
+Card P4 built (2026-12-03, §11.7 of `vql-shape-dispatch-design.md`, branch `p4arity`): vagent arity
+rows for `ApplyPath` (3 inputs, 1 output) and `ShapeHolds` (5 inputs, 1 output), both fixed. No
+opcode, VM or behaviour change; the earlier "vagent has no arity row" statements above are
+superseded. `ShapeProject` (P2) is unbuilt and owes its row. A new test,
+`tests/xuzz/opcode_tables_agree_test.cpp`, checks every opcode name table against the top ordinal.
+
 ## 5a. Original decision table (before W0)
 
 | Id  | Before | Decision                                                                                                                   | Recommendation                                                                                                                                                          |
