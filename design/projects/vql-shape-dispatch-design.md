@@ -274,6 +274,245 @@ Report ops executed and fuel per candidate test, wall time per call, program siz
 frame-copy count for nested depth (the open counted tables). No number appears in this document
 until that probe has run.
 
+### 2.6 The §2.5 probe, run (2026-12-02, branch `probe25`)
+
+The probe of §2.5 ran against the tree as built (`965edea8`, which has P1 `ShapeHolds` and R-C). Its
+figures replace "no measurement is quoted" for the rows below; nothing else in this document is
+re-argued from them except where this section says so. The tool is `tools/vql-shape-probe.cpp`
+(`make vql-shape-probe`, a Release `-O3` build, headless; the target sits beside
+`vql-rank-benchmark`), and the corpus and subjects are generated, not fixtures, so no fixture
+regeneration is involved.
+
+**What it measured, and what it could not.** Three of the §2.5 candidates exist, and one does not:
+
+- *static lowering* is `##/d.items[{ rules }]`, compiled and run;
+- *the (c) opcode* is `ShapeHolds` (opcode 101) driven on its own, one call per candidate, as
+  `tests/xuzz/vql_shape_holds_test.cpp` drives it, so the figure has no rank walk in it;
+- *the (a)/(b) graph interpreter* was **not measured**: S1 has not built it, and §2.5 said to
+  measure it "only if S1 builds it". §2.6.4 prices it by a bound instead of a figure.
+
+For each row: 16 candidates on a rank, 31 timed runs after 5 warm-ups, the median taken. Ops are
+`totalCycles` per run; fuel is the smallest arena work budget under which the run still succeeds
+(the arena exposes no counter, so it is bisected; `consumeWork` is the unit); program size is the
+opcode count of the compiled program and the cells the compile minted; the frame-copy count is the
+`InvokeFrame`/`ReturnFrame` opcodes in the compiled program. A `[true]` predicate over the same rank
+is the baseline (37 opcodes, 126 cells, 23.7 ops, 6.9 fuel and 29 to 33 µs per candidate) and is
+subtracted from the static column; the opcode column has no baseline in it.
+
+**Machine and load, stated because the clock figures depend on them.** 32 logical cores, Linux 7.3,
+clang++ `-O3 -g`. Another agent was building in a sibling worktree throughout; the 1-minute load
+average read 2.5 at the start of the full run and 13 to 17 by its end. The baseline row, which is
+the same program in every case, spread 29.3 to 33.4 µs per candidate (about ±7 percent), which is
+the noise floor of every clock figure below. Ops, fuel, opcodes and cells are deterministic and do
+not move with load; they carry the argument, and the microseconds only order the rows. Two full runs
+agree to that floor, except where a row says otherwise.
+
+#### 2.6.1 The figures
+
+Per candidate. "Static" is net of the baseline. Handle cells are what minting the shape as a held
+handle adds to the arena; static lowering mints none that outlive the query.
+
+| shape                                  | static ops | static fuel | static µs | opcode ops | opcode fuel | opcode µs | handle cells |
+| -------------------------------------- | ---------: | ----------: | --------: | ---------: | ----------: | --------: | -----------: |
+| presence, 1 rule                       |        2.1 |         3.1 |       1.2 |          1 |           2 |      21.7 |            7 |
+| presence, 8 rules                      |       30.1 |        24.1 |        55 |          1 |          16 |      46.5 |           42 |
+| presence, 64 rules                     |        254 |         192 |       434 |          1 |         128 |       329 |          322 |
+| presence, 4096 rules (4096 dims)       |     16,382 |      12,288 |    31,400 |          1 |       8,192 |   588,000 |       20,482 |
+| presence, 4096 rules, one dim repeated |     16,382 |      12,288 |  ~30,000† |          1 |       8,192 |    11,600 |       20,482 |
+| target, 1 rule                         |        7.3 |         9.1 |        11 |          1 |           8 |      22.6 |            8 |
+| target, 8 rules                        |       70.3 |        72.1 |       119 |          1 |          64 |      45.2 |           50 |
+| target, 64 rules                       |        574 |         684 |       911 |          1 |         620 |       341 |          386 |
+| target, 64 rules, first fails half     |        290 |         346 |       445 |          1 |         345 |       259 |          386 |
+| nested literal, depth 1                |       13.3 |         6.1 |        19 |          1 |           4 |      24.8 |           14 |
+| nested literal, depth 8                |       90.3 |        27.1 |       123 |          1 |          18 |      47.3 |           63 |
+| nested literal, depth 16               |        178 |        51.1 |       266 |          1 |          34 |      67.6 |          119 |
+| wildcard-led, 8 rules                  |       32.2 |        43.2 |      56.5 |          1 |          36 |      42.9 |           47 |
+| exact `{!*, ...}`, 8 rules             |       45.1 |        61.1 |      78.4 |          1 |          40 |      48.0 |           57 |
+| exact `{!*, ...}`, 64 rules            |        269 |         397 |       506 |          1 |         264 |       353 |          337 |
+| nested composed, depth 8               |    refused |     refused |   refused |          1 |          18 |      43.0 |          315 |
+| nested composed, depth 64              |    refused |     refused |   refused |          1 |         130 |       201 |       15,015 |
+| path target `{ +d.q0: /+d.ref[1] }`    |    refused |     refused |   refused |          1 |          10 |      23.7 |           14 |
+| computed target `{ +d.q0: $v }`        |    refused |     refused |   refused |          1 |           8 |      24.0 |            8 |
+
+† the two runs disagreed by 2.5 times on this one row under different load; the ops and fuel, which
+are exact, are what to read. Agreement of the answer, not just of timing, was checked on every row
+where both paths run: the count of passing candidates was identical in all of them (16 of 16, or 8
+of 16 for the half-failing row), which is a smoke check and not the §4.1 differential.
+
+Program size. A static predicate compiles to about four opcodes and 21 cells per rule (presence,
+4096 rules: 16,420 opcodes and 86,138 cells against 37 and 126 for the baseline; 64 rules: 292 and
+1,466), and the program is released with the query. The one compiled `ShapeHolds` consumer measured
+(the path-target row, end to end through `[$held]`) is 38 opcodes and 137 cells, 11 cells over the
+baseline, whatever the shape's size. The shape's own size moves into the handle: 5 cells per
+presence rule, 6 per target rule, 7 per nest level, each plus 2, which is what R-C collects and what
+§7.4 keeps alive while the handle is held. Compile time was not timed.
+
+Frame copies. Zero in every compiled program (the `frame ops` column of the tool's output is 0 in
+every row). The opcode has none by construction: nesting is a C++ recursion under the depth ceiling
+(`shape_holds.cpp`, `Reader::holds`), and a depth-64 composed nest costs the same one opcode. The
+"open counted tables" of §2.5 do not arise for (c); they arise only for (a)/(b).
+
+#### 2.6.2 What the figures say
+
+**1. The opcode is one VM op whatever the shape; static lowering is about four ops per presence
+rule, nine per target rule and eleven per nest level.** That is the cost the design priced as "the
+per-rule graph cost of (a) and (b)", now measured for the static form. Fuel is closer: the opcode
+spends 0.65 of static's fuel on presence and nested shapes and 0.9 on target rules, because it still
+charges one unit per rule read and per neighbour probe (`shape_holds.cpp:48`, `:170`).
+
+**2. On the clock the opcode has a fixed cost of about 22 µs per call and a per-rule cost of 3.5 to
+5 µs; static lowering has no fixed cost and about 7 µs per presence rule, 14 µs per target rule.**
+The fixed part is the same in four unrelated rows (21.7, 22.6, 23.7, 24.0 µs, one rule each), so it
+is the call and not the shape. It was not profiled; the likely part is `findShapeDimensions` and
+`findPathDimensions` (`vortex_vm.cpp:1125-1126`), which resolve their dimensions by name on every
+call. Where the lines cross, from the rows measured (1 and 8 rules, depth 1 and 8, so the crossing
+is interpolated and is not itself a measurement): presence shapes somewhere below 8 rules (at 8 the
+opcode is already 15 percent faster, inside the noise), target shapes between 1 and 8 (twice as slow
+at 1, 2.6 times faster at 8, and about 2 to 3 rules by the per-rule slopes), nested literals at
+about depth 1 (24.8 against 19 µs, equal within noise). Above that the opcode is 2.6 times faster at
+8 target rules, 2.6 times at depth 8 and 3.9 times at depth 16, and 1.3 times at 64 presence rules.
+Below it, a one-rule target shape costs twice as much through the opcode (22.6 against 11 µs) and a
+one-rule presence shape about an order of magnitude more (21.7 against about 1 µs). Measured through
+the compiler, the one real consumer adds 25.5 µs per candidate over the baseline (55.0 against 29.5
+µs).
+
+**3. A cost that is not in the opcode's own arithmetic: each rule is resolved to its dimension by
+name, by a linear scan of the dimension directory, twice per rule per candidate.** `Reader::holds`
+calls `core_.findDimension(rule.dimension)` at `shape_holds.cpp:69` (the mask build) and at `:167`
+(the rule's match), and `VortexCore::findDimension` filters the whole directory
+(`vortex_core.cpp:91-96`). Static lowering resolves each name once, at compile time. The effect is
+large and the probe isolates it three ways: the same 64-rule presence shape goes from 329 µs per
+candidate to 28,475 µs when the arena holds 4,096 unrelated dimensions (the static program rose 1.8
+times, 434 to 794 µs net, under a heavier machine load in that run; the opcode rose 87 times); a
+4,096-rule shape over 4,096 distinct dimensions costs 588,000 µs per candidate, 143 µs per rule,
+against 11,600 µs, 2.8 µs per rule, when the same 4,096 rules repeat one dimension; and the time per
+rule over the distinct-dimension rows grows with the rule count (3.5, 4.9, then 143 µs) where it
+should be flat. The slope is about 54 ns per directory entry scanned. A real arena has tens to
+hundreds of dimensions, so the factor is around 1 to 2 there and is not what decides the choice
+today, but it is a cost the ceiling of 4096 rules already makes reachable and static lowering does
+not have.
+
+**4. The opcode's work is invisible to the cycle budget, and only the arena's fuel limit sees it.**
+A static 4096-rule predicate is 16,406 ops per candidate against the default
+`QueryExecutionOptions::maxCycles` of 100,000 (`execution.hpp:36`), so it is refused with "Exceeded
+max cycles" beyond six candidates; that refusal appeared in the probe (the R-C row at 4096 rules).
+The opcode is 1 cycle per candidate, so the same query is never refused for cycles. Its cost is
+charged to arena work (`consumeWork`), but the arena's limit is set only by the mesh
+(`mesh_evaluator.cpp:1098`, `mesh_actor.cpp:200`, `:330`), not by the VQL engine. In a VQL session
+the opcode is therefore bounded by the rule ceiling alone: 0.6 s per candidate at the 4096-dimension
+worst case above, with no refusal and no cancellation point shorter than the run. This is what the
+cycle budget exists to stop, moved out of its sight.
+
+**5. Today `ShapeHolds` is emitted for one kind of shape only, so the probe's "held" row is static
+lowering.** `emitShapeHoldsForPathTargets` returns no opcode unless a rule has a path target
+(`compile_shape_cells.cpp:446-452`, called from `compile_shape_predicate.cpp:178`, `:202`). A held
+plain shape through `[$held]` expands the compile-time table entry and lowers statically: the probe
+shows it as the static program plus six opcodes for the variable (74 against 68, 298 against 292),
+with identical fuel. So in §3's terms the (d) selection rule at the consumer is what is missing, and
+the opcode is reached only where static lowering cannot go.
+
+**6. What the opcode reaches that static lowering refuses, measured.** A composed nest
+(`{ +d.n: $s0 }` built from held handles) is refused by every static consumer ("compiled shape
+predicates support only scalar literal or nested literal targets") and works through the opcode to
+depth 64 in one op and 130 fuel. A nested *literal* is capped much lower than `vql.shape.max_depth`:
+the deepest the probe could write was **49** levels, because the frame-eligibility walk's AST depth
+budget of 256 (`frame_eligibility.hpp:24`) is spent at about five AST levels per shape level, so the
+128 ceiling of D5 and the depth 64 of §2.5 are reachable only by composition. A computed target
+(`{ +d.q0: $v }`) mints a handle (8 cells) and the opcode answers it, but both static lowering and
+the compiled `[$held]` consumer refuse it ("only a shape-valued variable is lowered here"), so the
+consumer wiring for that row is still to do. The path-target row ran end to end.
+
+**7. Composition is expensive in cells.** A depth-64 composed nest is 65 held shapes of 7 cells each
+by the handle arithmetic, 455 cells, and the arena grew by 15,015 across the minting query (about
+231 per shape, roughly the 33 average children each intermediate carries). I take this to be each
+`let`'s binding being carried out with its nested children at settle, which is quadratic in depth; I
+did not confirm the cause. A user who nests beyond 49 by composition pays for it in cells until R-C
+collects them.
+
+#### 2.6.3 R-C: renumbering at query boundaries, as it touches the opcode
+
+The probe ran R-C's `reclaim()` with one held shape and some unheld churn, headless, five rounds,
+median. Machine and load as above.
+
+| held shape           | churn (queries) | cells before | cells after | reclaim µs |
+| -------------------- | --------------: | -----------: | ----------: | ---------: |
+| 1 rule               |              50 |          428 |          85 |         32 |
+| 64 rules             |              50 |        1,814 |       1,471 |        116 |
+| 4096 rules           |              50 |       90,518 |      90,175 |      4,868 |
+| 1 rule, much garbage |           2,000 |       14,078 |          85 |        119 |
+
+- **The cost follows the live set, not the garbage.** 13,993 cells of garbage cleared in 119 µs
+  against 32 µs for 343 cells, with the held shape the same size; the 4096-rule shape, whose 20,482
+  cells are live, is what costs 4.9 ms. That is §7.4 option C's "O(live)" as measured.
+- **The answer survives it.** The held shape tested the same 16 of 16 candidates before and after in
+  the three rows that run; the 4096-rule row is refused for cycles both times (§2.6.2 item 4), so
+  nothing is claimed for it. This is a smoke check over a shape every candidate passes; the check
+  that tells the passing from the failing is `tests/xuzz/vql_reclaim_shapeholds_test.cpp`, which
+  holds a path-target shape across 300 collections.
+- **No compiled `ShapeHolds` straddles a renumbering.** The handle number is a program constant
+  (`compile_shape_cells.cpp:489-493`) and reclaim declines while a program, script statement or mark
+  is live (`ReclaimDeclined::Reason::MarksOutstanding`, `vql_engine.hpp:122-130`), so a constant is
+  re-read from the re-keyed table at every compile. The window that remains is a number held by the
+  *host* across a collection, and that is what `registerRoot` is for.
+- **A stale number is refused only when the opcode is the reader.** The VM refuses a handle number
+  that no longer names its own birth cell ("a shape handle names no cell of this arena",
+  `vortex_vm.cpp:1116-1123`) and a recycled-but-marked one by witness, while the *variable* route
+  (`[$stale]` over a plain number) reads the reused cell as an ordinary value and passes every
+  candidate, which the RECLAIM tests pin as observed behaviour. That is the wiring's concern (W2's
+  "a witness must be present"), not the opcode's.
+
+#### 2.6.4 Options, priced on the figures, and the alternatives refused
+
+| option                                                                     | what the figures say                                                                                                                                                                                                                                                                   | price                                                                                                                                                                                                          |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Opcode only, for every shape**                                        | Loses to static below some 8 presence rules and 2 to 3 target rules (a fixed 22 µs); wins 1.3 to 3.9 times above. Makes the dimension scan (§2.6.2 item 3) and the missing cycle charge (item 4) the common path.                                                                      | VQL consumer wiring only. Refused: the common shape is a handful of rules, where static is cheaper.                                                                                                            |
+| **B. Static where known, opcode where static cannot (the (d) rule of §3)** | Static lowering stays the oracle and the fast path for literal shapes; the opcode serves path targets, composition, computed targets and nests deeper than 49, which are exactly the rows static refuses. No row is slower than today.                                                 | The consumer-site selection already specified (§3.2). No core change. **Recommended.**                                                                                                                         |
+| **C. Opcode for every shape above a rule-count threshold**                 | Would pick up the 2.6 to 3.9 times for 8 or more target rules and for deep nests, at the price of two code paths that must agree on shapes both can run. The threshold is a magic number the corpus only brackets (between 1 and 8) and the host's dimension count moves it.           | VQL-only; needs a setting under P3's rule (no naked numbers). Refused for now: the gain is a clock figure within noise of a 22 µs fixed cost, and the oracle already doubles. Revisit if the fixed cost falls. |
+| **D. Build the (a)/(b) graph for the cases it can cover**                  | Not measured. Bounded below by static: a graph interpreter does at least the ops static does (about 4 per presence rule) plus a variable rule loop, and for nests a frame per level (the open frame-copy cost). It cannot beat static, and the opcode beats static above some 8 rules. | M (S1). Refused as a candidate for the run-time path on that bound; S1 survives only as the differential oracle of §4.1.                                                                                       |
+| **E. Resolve the rule's dimension through a cell, not a name**             | Removes the per-rule directory scan: the rule would carry a link to its dimension cell on a new dimension, read in O(1). Predicts the 4096-dimension rows falling to the repeated-dimension figure (2.8 µs per rule).                                                                  | **A new dimension and a change to the shape-cell layout and its reader: core-adjacent, needs its own approval (§2.6.5).**                                                                                      |
+| **F. Cache the name-to-dimension map in the VM or the core**               | Same effect for repeat calls, without a layout change; stale when a dimension is minted or the arena is swapped by R-C (the epoch must key it).                                                                                                                                        | A VM or `VortexCore` change: core, needs its own approval. Refused as the first choice: a cache keyed on epochs is the pattern R-C had to close for handles, and E has no key to get wrong.                    |
+| **G. Per-call local map inside `Reader`**                                  | One scan of the directory per call builds name to dimension for all rules: O(D + rules) instead of O(D × rules). Stays in `shape_holds.cpp` (VQL), but pays O(D) per candidate, so at 4096 dimensions it is 4096 steps per candidate rather than 64 × 4096 × 2.                        | VQL-only, no approval needed; a partial fix, worth taking if E is refused.                                                                                                                                     |
+| **H. Charge cycles for the opcode in proportion to rules read**            | Would put the opcode back under `maxCycles` (item 4) and make the 4096 row refuse like static does, rather than run for seconds.                                                                                                                                                       | VM change: core, own approval. Alternative with no core change: have the VQL engine set the arena work limit for a run, as the mesh does.                                                                      |
+
+Refused outright, with reasons: *measure (a)/(b) by building it here* (the probe is read and test
+only, and S1 owns that build); *raise the frame-eligibility depth budget so literals reach 128* (it
+bounds the compiler's own recursion for every query, and composition already reaches the ceiling
+through the opcode); *lower `vql.shape.max_depth` to 49 to match* (it would make a ceiling users
+work around, against standing preference, where it is today only a ceiling the literal syntax cannot
+reach).
+
+#### 2.6.5 Core changes the probe found it would need, none built
+
+Nothing here was built, and the probe made no change under `apps/`. The ones that follow from it
+each need the owner's separate approval, in the order they matter:
+
+1. **E, a dimension cell on each rule** (new VQL dimension, e.g. a link from a rule to the cell of
+   the dimension it names; changes `compile_shape_cells.cpp`, `shape_holds.cpp` and the handle's
+   cell count by one per rule). Justification: §2.6.2 item 3. Without it, G is the fallback.
+1. **H, charging cycles for rule reads** (VM). Justification: §2.6.2 item 4. The no-core alternative
+   is the engine setting an arena work limit per run.
+1. **F**, only if E is refused and G proves not enough.
+
+#### 2.6.6 Recommendation, for the owner to rule on
+
+1. **Keep §3's (d)+(c), and treat this probe as having confirmed the *selection rule* by cost as
+   well as by sealing**: static where the shape is known, `ShapeHolds` where it is not. Reason: the
+   opcode is slower than static below some 8 presence rules (a fixed 22 µs per call) and faster
+   above, and the rows it alone can answer (composition, computed and path targets, nests deeper
+   than 49) are exactly the ones static refuses. Rule: do not route a statically known shape through
+   it (option B, not A or C).
+1. **Rule on E before wiring more consumers**: whether a rule links its dimension as a cell. It is
+   one extra cell per rule against a cost of 54 ns per directory entry per rule per candidate, and
+   it is the user's standing preference (cells and dimensions over side tables). If refused, take G,
+   which is VQL-only.
+1. **Rule on the cycle charge (H) or on the engine setting a work limit**: today a VQL session has
+   no bound on the opcode but the 4096 rule ceiling, and the probe saw 0.6 s per candidate at the
+   worst case. This is a correctness-of-budget question, not a speed one.
+1. **Do not build the (a)/(b) graph as a run-time path**; keep S1 only as the oracle for §4.1 (the
+   bound in D). That removes the frame-copy question from this design.
+1. **Note for S2 and the P-items:** `ShapeProject` (P2) would pay the same fixed cost and the same
+   dimension scan; decide E first so P2 is built once.
+
 ## 3. Recommendation
 
 **Adopt (d) with (c) as the run-time half, and spike (a) first for the cases it can cover.** The
