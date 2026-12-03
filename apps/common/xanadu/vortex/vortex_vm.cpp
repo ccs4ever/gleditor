@@ -3536,7 +3536,7 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::FieldSet: {
-    // #SET subject name value: Find's write twin — the subject operand's
+    // #FIELD_SET subject name value: Find's write twin — the subject operand's
     // int names a term cell; walk its +d.step rank for the member whose
     // +d.name text matches and replace that member's content. A missing
     // member or unbound subject yields false so the write's caller can
