@@ -1,6 +1,8 @@
 #include "common/xanadu/vortex/program_export.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <set>
@@ -9,6 +11,9 @@
 
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
+#include "common/xanadu/vql/path_cells.hpp"
+#include "common/xanadu/vql/shape_cells.hpp"
+#include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -28,6 +33,92 @@ std::optional<std::string> boundedArenaText(const ArenaManifold &arena,
   const auto text = arena.textOf(cell);
   if (text.size() != bytes) return std::nullopt;
   return text;
+}
+
+// Interim declaration of the Int64 boxes that hold a cell number, which export
+// relocates by edge dimension and owner. This is the ONE place that names them;
+// card C6 turns each into a reference cell the generic reference map already
+// relocates, and deletes this table, the scan below and its refusals with it.
+enum class BoxNames : std::uint8_t {
+  Dimension, ///< a dimension cell, whose text is the box owner's text
+  Handle,    ///< a shared shape handle
+};
+struct BoxEdge {
+  std::string_view dimension;
+  BoxNames names;
+};
+constexpr std::array boxEdges{
+    // Shape rules, path steps and view rules all write their dimension edge
+    // here (view_cells.hpp), so one entry covers the three.
+    BoxEdge{xanadu::vql::dimensionEdgeDimension, BoxNames::Dimension},
+    BoxEdge{xanadu::vql::shapeNestedDimension, BoxNames::Handle},
+};
+
+/// Registers every declared box of the arena for relocation, and refuses a box
+/// that names nothing it can relocate. A box is read through the edge's own
+/// dimension text, so a box another core wrote is found as well.
+void collectBoxes(const ArenaManifold &arena,
+                  std::map<CellRef, DimRef> &dimensionOperands,
+                  std::map<CellRef, CellRef> &referenceOperands) {
+  for (const auto &cell : arena.cells()) {
+    for (const auto &link : arena.dimensionsOf(cell.birthOp)) {
+      const auto *declared = std::ranges::find(boxEdges, arena.textOf(link.dim),
+                                               &BoxEdge::dimension);
+      if (declared == boxEdges.end()) continue;
+      const auto target = link.neighbor(DimVector::POS);
+      if (!target) continue;
+      // A literal nest is the rule's own shape cell and holds no number.
+      const auto number = arena.asInt64(*target);
+      if (!number) continue;
+      const std::string where{" (cell " + std::to_string(cell.birthOp) + ")"};
+      if (*number < 0 ||
+          static_cast<std::uint64_t>(*number) >
+              std::numeric_limits<CellRef>::max() ||
+          !arena.contains(static_cast<CellRef>(*number)))
+        throw std::runtime_error("export refuses a " +
+                                 std::string{declared->dimension} +
+                                 " box that names no cell" + where +
+                                 ": the cell it named was released");
+      const auto named = static_cast<CellRef>(*number);
+      if (declared->names == BoxNames::Dimension) {
+        if (arena.textOf(named) != arena.textOf(cell.birthOp))
+          throw std::runtime_error(
+              "export refuses a d.vql.dim box naming a cell of another name" +
+              where);
+        dimensionOperands.emplace(*target, static_cast<DimRef>(named));
+      } else {
+        referenceOperands.emplace(*target, named);
+      }
+    }
+  }
+}
+
+/// Refuses, by name, a shape or path anywhere in the arena whose boxes cannot
+/// be trusted. Export writes the whole arena, so one stale handle blocks it.
+void refuseUntrustedShapes(const VortexCore &core) {
+  const auto &arena = core.arena();
+  const auto shape  = xanadu::vql::findShapeDimensions(core);
+  const auto path   = xanadu::vql::findPathDimensions(core);
+  for (const auto &cell : arena.cells()) {
+    const auto handle = cell.birthOp;
+    const auto where  = " (cell " + std::to_string(handle) + ")";
+    if (shape && xanadu::vql::carriesShapeMarker(arena, handle)) {
+      if (const auto stale =
+              xanadu::vql::staleShapeReason(arena, *shape, handle))
+        throw std::runtime_error("export refuses a stale shape" + where + ": " +
+                                 *stale);
+      const auto late = xanadu::vql::hasLateRule(arena, *shape, handle);
+      if (!late) throw std::runtime_error(late.error());
+      if (*late)
+        throw std::runtime_error(
+            "export refuses a late shape" + where +
+            ": its rule target is read where it is consumed, not stored");
+    }
+    if (path && xanadu::vql::isPathCell(arena, *path, handle))
+      if (const auto stale = xanadu::vql::stalePathReason(arena, *path, handle))
+        throw std::runtime_error("export refuses a stale path" + where + ": " +
+                                 *stale);
+  }
 }
 
 void addFrameReferences(const VortexVM &vm, const CellRef descriptor,
@@ -331,6 +422,8 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
             " operand is a constant Int64 cell number that export cannot "
             "relocate");
   }
+  refuseUntrustedShapes(core);
+  collectBoxes(arena, dimensionOperands, referenceOperands);
   for (const auto &[operand, axis] : dimensionOperands)
     referenceOperands.emplace(operand, axis);
   for (const auto cursor : vm.activeCursors())
