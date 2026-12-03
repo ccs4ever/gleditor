@@ -99,63 +99,14 @@ void collectClosureReferences(const VortexCore &core, const VortexVM &vm,
 
 } // namespace
 
-xanadu::MicroversionId
-exportProgram(const VortexCore &core, const VortexVM &vm,
-              std::span<const CellRef> opcodes, xanadu::Store &store,
-              std::optional<xanadu::MicroversionId> parent) {
+ProgramRelocations collectProgramRelocations(const VortexCore &core,
+                                             const VortexVM &vm,
+                                             std::span<const CellRef> opcodes) {
   using zigzag::CellRef;
   using zigzag::DimRef;
   using zigzag::DimVector;
   using zigzag::vortex::OpcodeKind;
   const auto &arena = core.arena();
-  if (arena.base())
-    throw std::runtime_error(
-        "export of a base-backed query requires a source binding");
-  if (vm.hasActiveGuards() || vm.hasLiveGroupsState() ||
-      std::ranges::any_of(vm.choiceStack(), [](const auto &choice) {
-        return !choice.guardStacks.empty() ||
-               !choice.pendingGuardChecks.empty() ||
-               !choice.guardScopes.empty() || !choice.mutationGroups.empty();
-      }))
-    throw std::runtime_error("export of live or restorable guards/groups "
-                             "requires persisted runtime state");
-  if (vm.hasActiveFrames())
-    throw std::runtime_error(
-        "export of a live activation frame requires persisted runtime state");
-
-  // A plain choice point (an alternative, a mark and a path) lives in the VM's
-  // own stack, not in a cell, so an export would drop it without a word.
-  if (!vm.choiceStack().empty())
-    throw std::runtime_error(
-        "export of a live choice point requires persisted runtime state");
-
-  // A return frame is a reference cell (an OpHandle) on the cursor's d.stack,
-  // naming the instruction Return resumes at. It could be relocated like a
-  // JumpIndirect's, but a live frame also needs the cursor's stack and program
-  // counter to resume, which this export does not claim to restore, so a
-  // program that stopped inside a Call is refused.
-  for (const auto &cell : arena.cells())
-    if (arena.linked(cell.birthOp, core.dims().stack, DimVector::POS))
-      throw std::runtime_error("export of a live return frame (cell " +
-                               std::to_string(cell.birthOp) +
-                               ") requires persisted runtime state");
-
-  const auto originalEntry =
-      arena.linked(core.home(), core.dims().spin, DimVector::POS);
-  const auto bindings    = vm.snapshotBindings(originalEntry);
-  const bool hasBindings = !bindings.cellReferences.empty() ||
-                           !bindings.streams.empty() ||
-                           !bindings.iterators.empty();
-  if (hasBindings && !originalEntry)
-    throw std::runtime_error(
-        "runtime bindings require an executable home.spin entry");
-  if (hasBindings && !core.dims().runtimeObjectClaim)
-    throw std::runtime_error("Vortex runtime-object dimension is unavailable");
-
-  if (std::ranges::any_of(vm.choiceStack(),
-                          [](const auto &choice) { return choice.scoped; }))
-    throw std::runtime_error(
-        "export of a live scoped choice requires persisted runtime state");
   // Validate before appending operations. A dimension operand is a reference
   // encoded as a scalar, whereas ordinary integer payloads must stay integers.
   std::map<CellRef, DimRef> dimensionOperands;
@@ -333,6 +284,75 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   }
   for (const auto &[operand, axis] : dimensionOperands)
     referenceOperands.emplace(operand, axis);
+  return ProgramRelocations{
+      .instructions      = std::vector<CellRef>(visitedInstructions.begin(),
+                                                visitedInstructions.end()),
+      .references        = std::move(referenceOperands),
+      .referenceHolders  = std::move(referenceHolders),
+      .dimensionOperands = std::move(dimensionOperands)};
+}
+
+xanadu::MicroversionId
+exportProgram(const VortexCore &core, const VortexVM &vm,
+              std::span<const CellRef> opcodes, xanadu::Store &store,
+              std::optional<xanadu::MicroversionId> parent) {
+  using zigzag::CellRef;
+  using zigzag::DimRef;
+  using zigzag::DimVector;
+  using zigzag::vortex::OpcodeKind;
+  const auto &arena = core.arena();
+  if (arena.base())
+    throw std::runtime_error(
+        "export of a base-backed query requires a source binding");
+  if (vm.hasActiveGuards() || vm.hasLiveGroupsState() ||
+      std::ranges::any_of(vm.choiceStack(), [](const auto &choice) {
+        return !choice.guardStacks.empty() ||
+               !choice.pendingGuardChecks.empty() ||
+               !choice.guardScopes.empty() || !choice.mutationGroups.empty();
+      }))
+    throw std::runtime_error("export of live or restorable guards/groups "
+                             "requires persisted runtime state");
+  if (vm.hasActiveFrames())
+    throw std::runtime_error(
+        "export of a live activation frame requires persisted runtime state");
+
+  // A plain choice point (an alternative, a mark and a path) lives in the VM's
+  // own stack, not in a cell, so an export would drop it without a word.
+  if (!vm.choiceStack().empty())
+    throw std::runtime_error(
+        "export of a live choice point requires persisted runtime state");
+
+  // A return frame is a reference cell (an OpHandle) on the cursor's d.stack,
+  // naming the instruction Return resumes at. It could be relocated like a
+  // JumpIndirect's, but a live frame also needs the cursor's stack and program
+  // counter to resume, which this export does not claim to restore, so a
+  // program that stopped inside a Call is refused.
+  for (const auto &cell : arena.cells())
+    if (arena.linked(cell.birthOp, core.dims().stack, DimVector::POS))
+      throw std::runtime_error("export of a live return frame (cell " +
+                               std::to_string(cell.birthOp) +
+                               ") requires persisted runtime state");
+
+  const auto originalEntry =
+      arena.linked(core.home(), core.dims().spin, DimVector::POS);
+  const auto bindings    = vm.snapshotBindings(originalEntry);
+  const bool hasBindings = !bindings.cellReferences.empty() ||
+                           !bindings.streams.empty() ||
+                           !bindings.iterators.empty();
+  if (hasBindings && !originalEntry)
+    throw std::runtime_error(
+        "runtime bindings require an executable home.spin entry");
+  if (hasBindings && !core.dims().runtimeObjectClaim)
+    throw std::runtime_error("Vortex runtime-object dimension is unavailable");
+
+  if (std::ranges::any_of(vm.choiceStack(),
+                          [](const auto &choice) { return choice.scoped; }))
+    throw std::runtime_error(
+        "export of a live scoped choice requires persisted runtime state");
+  const auto relocations        = collectProgramRelocations(core, vm, opcodes);
+  const auto &dimensionOperands = relocations.dimensionOperands;
+  const auto &referenceHolders  = relocations.referenceHolders;
+  auto referenceOperands        = relocations.references;
   for (const auto cursor : vm.activeCursors())
     if (const auto target = vm.getCursorOpcode(cursor))
       referenceOperands.emplace(cursor, *target);

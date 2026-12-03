@@ -1066,3 +1066,11 @@ frame is a reference too. vicon entry and return use `Call` and `Return`. Export
 capture relocate the references. VAgent's `RunCall` and `RunResume` fail targets still read Int64
 and wait for the owner. No format change, no link-semantics change, the A-class refusals and route
 (b) untouched.
+
+Card PROMOTEFIX built (2026-12-03, section 14 of `vortex-export-relocation.md`, branch
+`promotefix`): `promoteAndAttachToStore`, which the zigzag palette calls, persisted programs whose
+operand slots held raw arena numbers and whose operand cells were never minted, so a reloaded
+program failed to run. It now shares `exportProgram`'s relocation walk
+(`collectProgramRelocations`), so there is one relocation map for both roads; the `JumpIndirect`
+refusal is lifted. No opcode, no format change, no link-semantics change, the A-class refusals
+untouched. The Int64 wing slots stay for cards C1 and C6.
