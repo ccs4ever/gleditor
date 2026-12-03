@@ -681,6 +681,14 @@ private:
   /// Captures one rule's target onto @p rule as the data its kind names; see
   /// shape_cells.hpp for the four forms.
   /// True when the target is a nested shape.
+  /// The one shape handle variable @p name holds, when a rule may link to it
+  /// instead of copying its rules: a single, witnessed, not-late handle.
+  std::optional<zigzag::CellRef> singleHeldShape(const std::string &name) const;
+  /// Links @p rule's nested edge to the held @p handle, charging the ceilings
+  /// as copying @p inner (its expansion) would have.
+  void shareHeldShape(zigzag::CellRef rule, zigzag::CellRef handle,
+                      const ShapeLiteral &inner, const ShapeDimensions &dims,
+                      std::size_t depth, std::size_t &rulesLeft);
   bool captureShapeTarget(zigzag::CellRef rule, const DimensionShapeRule &spec,
                           const ShapeDimensions &dims, ShapeMint mint,
                           std::size_t depth, std::size_t &rulesLeft);

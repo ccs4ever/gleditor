@@ -11,7 +11,8 @@
  *
  *  - d.vql.target: a scalar captured by value, compared by value;
  *  - d.vql.void: nothing was captured, so nothing matches;
- *  - d.vql.nested: a nested shape the neighbour must hold in turn;
+ *  - d.vql.nested: a nested shape the neighbour must hold in turn, the rule's
+ *    own copy or a shared handle named by a box (shape_cells.hpp);
  *  - d.vql.via: a path (path_cells.hpp) walked from the candidate, which must
  *    reach exactly one cell, equal by value to the neighbour (Q10, Q11);
  *  - a `$name` binder on d.vql.to, which only requires the neighbour.

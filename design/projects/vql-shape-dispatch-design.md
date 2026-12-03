@@ -2631,14 +2631,86 @@ VM (`VortexVM::chargeCycle`, `vortex_vm.cpp`), and `run()` folds the surcharge i
 new refusal and no arena work limit was added. A step called directly, outside `run()`, has no
 budget and is counted but not stopped, as before. The figures before and after are in §2.6.7.
 
-### 11.4 Approved follow-up cards (status: H built, the rest not started)
+### 11.4 Approved follow-up cards (status: H, the nested edge and P5 built, the rest not started)
 
 1. **`ProgramArea::mintedDimensions` and core dimensions.** It is suspected to ignore core
    dimensions in general, not only the shape dimension: confirm, then fix.
-1. **Arena growth with deep composed nests: diagnosed, fix approved as the next card after H.** A
-   composed nest copies the inner rules by value (`compile_shape_cells.cpp`, `nest` and
-   `shapeOfVariable`), so the cells grow as $7(n+1)(n+2)/2$: 15,015 at depth 64. A reclaim recovers
-   it only when the intermediate variables are dropped (561 cells). The owner approved a
-   `d.vql.nested` edge that links to a held, witnessed handle instead of copying it; it is the next
-   card, after H. Until then the workaround is to drop the intermediate variables. The diagnosis is
-   on branch `arenagrowth`, commit `dc629190`.
+
+1. **Arena growth with deep composed nests: built (2026-12-02, branch `shapenested`, commit
+   `552a824a`).** A rule whose target is a variable holding exactly one witnessed, non-late shape
+   handle now carries a `d.vql.nested` edge to an Int64 box naming that handle, instead of a copy of
+   its rules (`compile_shape_cells.cpp`, `singleHeldShape`, `shareHeldShape`). A literal nest is
+   still the rule's own copy. The ceilings are charged as the copy was (depth and rule count of the
+   inner expansion), so what was refused is still refused.
+
+   - *Box, and why.* `link()` evicts a neighbour and a cell has one a side, so a direct link would
+     take the handle from every other rule that shares it (the same reason as §7.5.9). A reader
+     tells a box from a copy by the Int64 value (`nestedShapeOf`). Cost: one cell a level.
+   - *Readers* follow the box and check the inner handle's own witness in the same pre-walk:
+     `staleShapeReason`, `hasLateRule`, `viaTargets`, `ShapeHolds`. A missing or stale inner witness
+     refuses "a shape nested in a handle has no epoch witness", and a box naming no cell refuses by
+     name. `refreshShapeWitnesses` and `ruleDimensionBoxes` do not follow it: a shared handle is
+     refreshed and rewritten as a handle in its own right.
+   - *Reclaim* reaches each box's handle, so only the outer handle held keeps the whole nest alive,
+     and rewrites the box from `Reclaimed::moved` after the swap. Handles are now walked whether or
+     not the compiler's table records them (a host-bound handle's boxes were unreached before).
+   - *Settle* carries a program-minted shared handle out with the shape that names it, once, and
+     points each copied box at the copy (`ProgramArea::settle`); an older handle is left in place.
+   - *Cycles:* rules read through the box are charged one each as before; §2.6.7's counts are
+     unchanged (a shared nest costs what the copy cost; `ASharedNestsRulesAreChargedAsTheCopysAre`).
+   - *Depth beyond 3:* the "compiled shape predicates support only scalar literal or nested literal
+     targets" refusal is the static lowering reading the literal table, not the cells. The edge does
+     not remove it, but a run-time `ShapeHolds` apply of a deep composed handle is now cheap in
+     cells.
+
+   Measured with `vql-shape-probe --growth` (cells added by minting the handle, composed nest):
+
+   | depth | copy by value | `d.vql.nested` |
+   | ----: | ------------: | -------------: |
+   |     1 |            24 |             17 |
+   |     2 |            48 |             26 |
+   |     4 |           120 |             44 |
+   |     8 |           360 |             80 |
+   |    16 |         1,224 |            152 |
+   |    32 |         4,488 |            296 |
+   |    64 |        17,160 |            584 |
+
+   The copy column includes the §7.5.9 dimension box (15,015 without it). The growth is nine cells a
+   level. Held-only reclaim at depth 64 keeps 716 cells (the whole shared nest is alive, as it must
+   be), where copying left 652. *Refused alternative:* keep copying by value and ask users to drop
+   intermediate variables; it costs $O(n^2)$ cells and a lasting leak until they do.
+
+### 11.5 Card P5, `std:shape` built (2026-12-02, branch `stdshape`, commit `c9f6ceb9`)
+
+`std:shape` is two Vortex graphs minted by `VortexStdLib::buildShapeModule` (`vortex_stdlib.cpp`),
+registered in `bootstrap` beside the other modules. Nothing new in C++ beyond that registration: no
+opcode, no change to `ShapeHolds`, no VM change, no host function. The approved set is `holds` and
+`first`; the design named no wrapper list, so this is the proposal that was built.
+
+| wrapper | parameters, in order                                                                | answers                     |
+| ------- | ----------------------------------------------------------------------------------- | --------------------------- |
+| `holds` | candidate number, handle, `maxRules`, `maxDepth`, `maxPathSteps`                    | Bool                        |
+| `first` | anchor number, dimension, direction, handle, `maxRules`, `maxDepth`, `maxPathSteps` | `found` Bool, `cell` number |
+
+- *Why Vortex.* `holds` is `Nop`, `CellOfInt`, `ShapeHolds`. `first` is `Nop`, `CellOfInt`,
+  `RankBegin`, then `IteratorNext`, `BranchFalseCell` and `ShapeHolds` in a loop: control flow
+  around the one predicate, the rank walk view dispatch uses. The entry is a `Nop` because
+  `VortexStdLib::call` refuses a cell-number opcode as an entry (`RawStdlibCallsRefuseIt`); the
+  graphs are also callable from a program through `routineInputs`.
+- *What it does not do.* The handle and the three ceilings go straight into `ShapeHolds`' operands,
+  so the marker, the epoch witnesses (nested boxes included), the unmarked-number refusal and the
+  per-rule cycle charge of card H all apply as they do to the bare opcode. The wrappers hold no
+  default ceilings: a caller passes the values it read from the settings (P3), so no number is
+  written in the stdlib. Only the candidate (`holds`) and the anchor (`first`) are numbers, turned
+  into references by `CellOfInt`; `first`'s candidates are the iterator's own references.
+- *`first`.* Walks the rank after the anchor along a dimension and direction and stops at the first
+  cell `ShapeHolds` accepts. `found` is the iterator's presence flag and `cell` its item slot, so an
+  exhausted rank answers `found` false and no stale cell. It is a call-time loop: through
+  `VortexStdLib::call` it runs under that call's 100-cycle cap, so a long rank needs a program that
+  runs it under its own budget. A run stopped inside the loop leaves its iterator owning the VM's
+  one stream cursor until the cursor is retired (existing VM rule).
+- *Cost.* `holds` is the opcode's cycles plus two (the entry and the `CellOfInt`).
+- *Refused, not built.* A `filter` wrapper: it would mint a stream or a chain of cells, and
+  `std:functional/filter` copies values, which loses the cell identity `ShapeHolds` tests.
+- Tests: `tests/xuzz/vql_std_shape_test.cpp` (answers equal to the opcode, charges, fuel, unmarked
+  numbers, stale and missing witnesses, a composed `d.vql.nested` shape).

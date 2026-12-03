@@ -64,6 +64,7 @@ struct Options {
   bool s2{false};
   /// Only the S2 shapes whose name contains this text; empty runs them all.
   std::string s2Filter;
+  bool growthOnly{false};
 };
 
 std::optional<Options> parseOptions(const int argc, char **argv) {
@@ -81,6 +82,10 @@ std::optional<Options> parseOptions(const int argc, char **argv) {
     }
     if (arg == "--s2") {
       options.s2 = true;
+      continue;
+    }
+    if (arg == "--growth") {
+      options.growthOnly = true;
       continue;
     }
     if (arg == "--reclaim-only") {
@@ -1162,6 +1167,90 @@ void runS2(const Options &options) {
     }
 }
 
+/// Arena growth of nested shapes against depth, split into minting the handle,
+/// compiling and running a query that applies it, and what a collection leaves
+/// when only the final handle is held. Composed nests re-write the whole inner
+/// shape at each level (nest() in captureShapeTarget), so the mint total is
+/// expected to grow with the square of the depth, the literal nest with the
+/// depth.
+void growthSweep(const Options &options) {
+  std::cout << "\n# arena growth, cells added\n"
+               "kind\tdepth\tmint\tcompile\teval\tarena_after_mint\t"
+               "reclaim_all_vars\treclaim_held_only\tmint/depth^2\n";
+  const auto run = [&](const bool composed, const std::size_t depth) {
+    const char *kind = composed ? "composed" : "literal";
+    Row row;
+    row.name     = "growth";
+    row.nest     = depth;
+    row.composed = composed;
+    if (!composed) {
+      std::string open, close;
+      for (std::size_t i = 0; i < depth; ++i) {
+        open += "+d.n: { ";
+        close += " }";
+      }
+      row.rules = open + "+d.leaf" + close;
+    }
+    auto local       = options;
+    local.candidates = 1;
+    Bench bench(row, local);
+    bench.engine.setShapeLimits({.reclaimTriggerCells = std::size_t{1} << 30});
+    // The first shape of a session names the d.vql.* dimensions, which keeps
+    // that query's program and pins the arena below it; warm up so the nest
+    // under test is not that query.
+    (void)bench.engine.tryExecute("let $warm := { +d.warm } return $warm");
+    bench.engine.clearVariables();
+    std::string error;
+    try {
+      if (!bench.hold(row, error)) {
+        std::cout << kind << '\t' << depth << "\tREFUSED: " << error << '\n';
+        return;
+      }
+    } catch (const std::exception &thrown) {
+      std::cout << kind << '\t' << depth << "\tREFUSED: " << thrown.what()
+                << '\n';
+      return;
+    }
+    const auto mint   = bench.handleCells;
+    const auto figure = bench.measure("##/d.items[$held]");
+    if (!figure.ok)
+      std::cout << "# " << kind << ' ' << depth
+                << " apply not measured: " << figure.error << '\n';
+    const auto beforeEval = bench.arena.cellCount();
+    (void)bench.engine.tryExecute("##/d.items[$held]");
+    const auto eval = bench.arena.cellCount() - beforeEval;
+    // The measurements above touch the arena outside the engine, which pins
+    // everything below (beginQuery), so a collection is read from a second,
+    // untouched session.
+    Bench clean(row, local);
+    clean.engine.setShapeLimits({.reclaimTriggerCells = std::size_t{1} << 30});
+    (void)clean.engine.tryExecute("let $warm := { +d.warm } return $warm");
+    clean.engine.clearVariables();
+    (void)clean.hold(row, error);
+    std::vector<CellRef> none;
+    const auto kept = clean.arena.cellCount();
+    const auto all  = clean.engine.reclaim(none);
+    // The $s_i of a composed nest are session variables and so roots. Dropping
+    // all but the final handle says what is a lasting leak once the session no
+    // longer names the intermediates.
+    const auto held = clean.engine.getVariable("held");
+    clean.engine.clearVariables();
+    clean.engine.setVariable("held", held);
+    const auto dropped = clean.engine.reclaim(none);
+    const auto text    = [](const auto &report) {
+      return report ? std::to_string(report->cellsAfter)
+                       : std::string{"declined"};
+    };
+    std::cout << kind << '\t' << depth << '\t' << mint << '\t'
+              << figure.compileCells << '\t' << eval << '\t' << kept << '\t'
+              << text(all) << '\t' << text(dropped) << '\t'
+              << static_cast<double>(mint) / static_cast<double>(depth * depth)
+              << '\n';
+  };
+  for (const std::size_t d : {1, 2, 4, 8, 16, 32, 48, 49, 64}) run(false, d);
+  for (const std::size_t d : {1, 2, 4, 8, 16, 32, 64}) run(true, d);
+}
+
 } // namespace
 
 int main(const int argc, char **argv) {
@@ -1173,6 +1262,10 @@ int main(const int argc, char **argv) {
             << ", timed repeats: " << options->repeats << '\n';
   if (options->s2) {
     runS2(*options);
+    return 0;
+  }
+  if (options->growthOnly) {
+    growthSweep(*options);
     return 0;
   }
   if (options->reclaimOnly) {
