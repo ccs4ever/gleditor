@@ -29,9 +29,9 @@ class Reader {
 public:
   Reader(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
          const PathDimensions &path, const ShapeLimits &limits,
-         const ShapeMaskProbe probe)
+         const ShapeMaskProbe probe, const ShapeCycleCharge charge)
       : core_(core), arena_(core.arena()), dims_(shape), pathDims_(path),
-        limits_(limits), probe_(probe) {}
+        limits_(limits), probe_(probe), charge_(charge) {}
 
   std::expected<bool, std::string>
   holds(const CellRef candidate, const CellRef shape, const std::size_t depth) {
@@ -47,6 +47,7 @@ public:
               std::format("VQL shape value exceeds maximum size {} rules",
                           limits_.maxRules));
         ++rulesRead_;
+        if (!charge_()) return refuse(std::string{outOfCycles});
         arena_.consumeWork();
         auto rule = read(cell);
         if (!rule) return std::unexpected{std::move(rule.error())};
@@ -111,6 +112,9 @@ public:
   }
 
 private:
+  static constexpr std::string_view outOfCycles =
+      "VQL ShapeHolds ran out of cycles";
+
   static std::unexpected<std::string> refuse(std::string message) {
     return std::unexpected{std::move(message)};
   }
@@ -204,8 +208,9 @@ private:
       if (const auto stale = stalePathReason(arena_, pathDims_, *via))
         return refuse(*stale + std::format(" (target of shape rule '{}')",
                                            rule.dimension));
-      auto walk = walkPath(core_, pathDims_, candidate, *via,
-                           {.maxSteps = limits_.maxPathSteps});
+      auto walk =
+          walkPath(core_, pathDims_, candidate, *via,
+                   {.maxSteps = limits_.maxPathSteps, .chargeStep = charge_});
       if (!walk) return refuse(walk.error().message);
       walked = std::move(*walk);
     }
@@ -242,6 +247,7 @@ private:
   const PathDimensions &pathDims_;
   const ShapeLimits &limits_;
   ShapeMaskProbe probe_;
+  ShapeCycleCharge charge_;
   std::size_t rulesRead_{0};
 };
 
@@ -251,7 +257,7 @@ std::expected<bool, std::string>
 shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
            const PathDimensions &path, const CellRef candidate,
            const CellRef handle, const ShapeLimits &limits,
-           const ShapeMaskProbe probe) {
+           const ShapeMaskProbe probe, const ShapeCycleCharge charge) {
   auto &arena = core.arena();
   if (!arena.contains(candidate))
     return std::unexpected{
@@ -274,7 +280,8 @@ shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
     if (isPathCell(arena, path, via))
       if (const auto stale = stalePathReason(arena, path, via))
         return std::unexpected{*stale};
-  return Reader{core, shape, path, limits, probe}.holds(candidate, handle, 0);
+  return Reader{core, shape, path, limits, probe, charge}.holds(candidate,
+                                                                handle, 0);
 }
 
 } // namespace xanadu::vql

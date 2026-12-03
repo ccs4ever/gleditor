@@ -1045,6 +1045,9 @@ private:
                                    std::vector<CellValue> &outputs);
   ExecutionResult executeEpochOfCell(CellRef opcode,
                                      std::vector<CellValue> &outputs);
+  /// One more VM cycle for the running step; false when run()'s budget cannot
+  /// pay it, the same exhaustion run() ends in.
+  [[nodiscard]] bool chargeCycle() noexcept;
   ExecutionResult executeShapeHolds(CellRef opcode,
                                     std::vector<CellValue> &outputs);
   ExecutionResult executeIntOfCell(CellRef opcode,
@@ -1168,6 +1171,13 @@ private:
   std::vector<std::uint16_t> oraclePath_;
   std::size_t oracleCursor_{0};
   std::uint64_t totalCycles_{0};
+  /// Cycles an opcode charged beyond the step's own, and how many more the
+  /// running step may charge before run()'s budget is spent. run() sets the
+  /// room and folds the surcharge into its count, so work an opcode does in
+  /// proportion to its input stays under the one budget; a step called
+  /// directly has no room set and is unmetered, as it is without run().
+  std::uint64_t cycleSurcharge_{0};
+  std::optional<std::uint64_t> cycleRoom_;
   std::function<void(std::string_view deweyPrefix)> cutCallback_;
   /// Tracks the funnel-guard slot's owner so ~VortexVM only releases
   /// what this VM installed — a second VM over the same core that

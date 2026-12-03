@@ -8,9 +8,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -117,9 +119,14 @@ struct VQLShapeHoldsTest : testing::Test {
     std::optional<bool> holds;
   };
 
-  /// One ShapeHolds run with the ceilings given, as the compiler emits it.
-  Answer ask(const CellRef candidate, const CellRef handle,
-             const ShapeLimits &limits = {}) {
+  /// A ShapeHolds opcode with the ceilings given, as the compiler emits it,
+  /// and the cell it answers in.
+  struct Minted {
+    CellRef op;
+    CellRef out;
+  };
+  Minted mint(const CellRef candidate, const CellRef handle,
+              const ShapeLimits &limits) {
     const auto out = arena.makeCell();
     const auto op  = vm.mintOpcode(OpcodeKind::ShapeHolds);
     core.bindInput(op, candidate);
@@ -131,11 +138,41 @@ struct VQLShapeHoldsTest : testing::Test {
     core.bindInput(op, arena.makeScalarCell(
                            static_cast<std::int64_t>(limits.maxPathSteps)));
     core.bindOutput(op, out);
+    return {.op = op, .out = out};
+  }
+
+  [[nodiscard]] std::optional<bool> answerIn(const CellRef out) const {
+    if (const auto value = core.render(out))
+      if (const auto *flag = std::get_if<bool>(&*value)) return *flag;
+    return std::nullopt;
+  }
+
+  /// One ShapeHolds run with the ceilings given, as the compiler emits it.
+  Answer ask(const CellRef candidate, const CellRef handle,
+             const ShapeLimits &limits = {}) {
+    const auto [op, out] = mint(candidate, handle, limits);
     Answer answer{.execution = vm.step(vm.spawnCursor(op)), .holds = {}};
-    if (answer.execution.success)
-      if (const auto value = core.render(out))
-        if (const auto *flag = std::get_if<bool>(&*value)) answer.holds = *flag;
+    if (answer.execution.success) answer.holds = answerIn(out);
     return answer;
+  }
+
+  /// One run() of the opcode under @p maxCycles, and the cycles it cost.
+  struct Metered {
+    zigzag::vortex::ExecutionResult execution;
+    std::uint64_t cycles;
+    std::optional<bool> holds;
+  };
+  Metered ranWithin(const CellRef candidate, const CellRef handle,
+                    const std::size_t maxCycles,
+                    const ShapeLimits &limits = {}) {
+    const auto [op, out] = mint(candidate, handle, limits);
+    const auto before    = vm.totalCycles();
+    Metered metered{.execution = vm.run(vm.spawnCursor(op), maxCycles),
+                    .cycles    = 0,
+                    .holds     = {}};
+    metered.cycles = vm.totalCycles() - before;
+    if (metered.execution.success) metered.holds = answerIn(out);
+    return metered;
   }
 
   /// The four candidates a, b, c, d as the opcode answers them.
@@ -638,6 +675,84 @@ TEST(VQLShapeHoldsOpcodeTest, ExportRefusesAProgramTestingAShapeByName) {
   std::error_code ignored;
   fs::remove_all(dir, ignored);
   EXPECT_THAT(message, HasSubstr("cannot export ShapeHolds"));
+}
+
+// -- the cycle charge (card H)
+// ----------------------------------------------------------
+
+/// A shape of @p count presence rules, each on a dimension of its own.
+std::string presenceShape(const std::size_t count) {
+  std::string rules;
+  for (std::size_t at = 0; at < count; ++at)
+    rules += (at == 0 ? "+d.r" : ", +d.r") + std::to_string(at);
+  return "let $s := { " + rules + " } return $s";
+}
+
+TEST_F(VQLShapeHoldsTest, CyclesGrowWithTheNumberOfRulesRead) {
+  // Nothing has these dimensions, so the fold fails at the first rule's link,
+  // yet every rule was read to build the mask: the charge is for the read.
+  std::vector<std::uint64_t> cycles;
+  for (const std::size_t count : {1u, 4u, 16u, 64u}) {
+    const auto handle = handleOf(presenceShape(count));
+    const auto run    = ranWithin(a, handle, 1000);
+    ASSERT_TRUE(run.execution.success) << run.execution.errorMessage;
+    EXPECT_EQ(run.cycles, 1 + count);
+    cycles.push_back(run.cycles);
+  }
+  EXPECT_TRUE(std::ranges::is_sorted(cycles, std::less_equal<>{}));
+}
+
+TEST_F(VQLShapeHoldsTest, NestedRulesAreChargedToo) {
+  const auto flat   = handleOf("let $s := { +d.tag, +d.sub } return $s");
+  const auto nested = handleOf("let $s := { +d.tag: { +d.sub, +d.tag } } "
+                               "return $s");
+  const auto outer  = ranWithin(b, flat, 1000);
+  const auto inner  = ranWithin(b, nested, 1000);
+  ASSERT_TRUE(outer.execution.success && inner.execution.success);
+  EXPECT_EQ(outer.cycles, 1 + 2);
+  // b holds the outer rule, so its neighbour's two rules are read as well.
+  EXPECT_EQ(inner.cycles, 1 + 1 + 2);
+}
+
+TEST_F(VQLShapeHoldsTest, APathTargetsStepsAreChargedWithItsRule) {
+  const auto one = handleOf("let $s := { +d.tag: /+d.ref[1] } return $s");
+  const auto two =
+      handleOf("let $s := { +d.tag: /+d.items[1]/+d.items[1] } return $s");
+  const auto single = ranWithin(a, one, 1000);
+  const auto pair   = ranWithin(a, two, 1000);
+  ASSERT_TRUE(single.execution.success && pair.execution.success);
+  // The step's own cycle, the rule, and each step of the path walked.
+  EXPECT_EQ(single.cycles, 1 + 1 + 1);
+  EXPECT_EQ(pair.cycles, 1 + 1 + 2);
+}
+
+TEST_F(VQLShapeHoldsTest, AFuelLimitStopsALargeShapeByTheUsualExhaustion) {
+  const auto handle = handleOf(presenceShape(200));
+  const auto spent  = ranWithin(a, handle, 50);
+  EXPECT_FALSE(spent.execution.success);
+  // The words run() itself ends in, which the query layer sorts as a budget.
+  EXPECT_EQ(spent.execution.errorMessage, "Exceeded max cycles");
+  EXPECT_LE(spent.cycles, 50u);
+  // The same run with the cycles it needs completes.
+  EXPECT_TRUE(ranWithin(a, handle, 300).execution.success);
+}
+
+TEST_F(VQLShapeHoldsTest, AFuelLimitStopsAViaPathWalkToo) {
+  const auto handle =
+      handleOf("let $s := { +d.tag: /+d.items[1]/+d.items[1]/+d.items[1] } "
+               "return $s");
+  const auto spent = ranWithin(a, handle, 4);
+  EXPECT_FALSE(spent.execution.success);
+  EXPECT_EQ(spent.execution.errorMessage, "Exceeded max cycles");
+  EXPECT_TRUE(ranWithin(a, handle, 20).execution.success);
+}
+
+TEST_F(VQLShapeHoldsTest, ASmallShapeStillPassesUnderTheDefaultFuel) {
+  const auto handle = handleOf("let $s := { +d.tag: \"red\", +d.ref } "
+                               "return $s");
+  const auto run    = ranWithin(a, handle, 100000);
+  ASSERT_TRUE(run.execution.success) << run.execution.errorMessage;
+  EXPECT_EQ(run.holds, true);
 }
 
 TEST(VQLShapeHoldsOpcodeTest, VagentRefusesItByOrdinalNotByArityRow) {
