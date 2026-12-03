@@ -1052,8 +1052,15 @@ capture, collection and assembly, with the witness rebuilt; a stale held closure
 link-semantics change, route (b) and export relocation untouched. Waiting on item 3 (`ApplyLens`,
 opcode 104).
 
+Card V6-3 built (2026-12-03, §11.14 of `vql-shape-dispatch-design.md`, branch `applylens`): opcode
+104 `APPLY_LENS` applies a held lens at run time; a lens is a held get closure plus a lens record
+that reaches the put closure, carried by the unchanged settle and reclaim through the held-closure
+image. A lens with captured variables, or made in a def or closure body, is now a run-time value;
+lenses the static path handled stay static. V6 (lens closures) is complete. Not built, not approved:
+route (b), export of shape or path handles, nested closures.
+
 Card JUMPIND built (2026-12-03, section 12 of `vortex-export-relocation.md`, branch `jumpind`): one
-new opcode, `JumpIndirect` (104), jumps to the instruction a reference cell names, so `std:goal`
+new opcode, `JumpIndirect` (105), jumps to the instruction a reference cell names, so `std:goal`
 continuations are references and the VM's Int64 control-target reader is deleted; Call's return
 frame is a reference too. vicon entry and return use `Call` and `Return`. Export and held-closure
 capture relocate the references. VAgent's `RunCall` and `RunResume` fail targets still read Int64

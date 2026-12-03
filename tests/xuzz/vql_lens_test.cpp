@@ -224,19 +224,19 @@ TEST_F(VQLLensTest, ALensFromAnotherEngineIsNotStaticallyKnown) {
   }
 }
 
-TEST_F(VQLLensTest, CallbackFreeVariablesAreRefusedAtBindTime) {
-  EXPECT_THAT(refusalOf(R"(
+// V6 item 3 lifted the refusal of a callback that uses a variable: the lens is
+// a run-time value whose closures take it at creation (vql_apply_lens_test).
+// A variable that is not bound anywhere still refuses, by name.
+TEST_F(VQLLensTest, CallbackFreeVariablesMakeARunTimeLensNotATableEntry) {
+  engine.setVariable("item", arena.makeCell("x"));
+  EXPECT_EQ(textOf(R"(
     let $k := "bound"
     let $l := lens(get: \(.) $k)
-    return $l)"),
-              testing::HasSubstr("lens callback captures $k"));
-  EXPECT_THAT(refusalOf(R"(let $l := lens(get: \(.) ./value(),
-                                         put: \(c, v) $c/value($rate))
-                           return $l)"),
-              testing::HasSubstr("captures $rate"));
-  EXPECT_THAT(refusalOf(R"(let $l := lens(get: \(.) $nosuch) return $l)"),
-              testing::HasSubstr("captures $nosuch"));
+    return $item/$l)"),
+            "bound");
   EXPECT_EQ(engine.shapeCount(), 0u);
+  EXPECT_FALSE(
+      refusalOf(R"(let $l := lens(get: \(.) $nosuch) return $l)").empty());
 }
 
 TEST_F(VQLLensTest, UseSiteRebindingCannotChangeACallbackBecauseItHasNone) {
@@ -257,15 +257,13 @@ TEST_F(VQLLensTest, LensEscapingThroughAClosureIsRefusedByName) {
               testing::HasSubstr("lens value $editable is not statically"));
 }
 
-TEST_F(VQLLensTest, LensReturnedFromADefIsRefusedByName) {
+TEST_F(VQLLensTest, LensReturnedFromADefIsAppliedAsARunTimeValue) {
   engine.setVariable("item", arena.makeCell("x"));
-  EXPECT_THAT(refusalOf(R"(def mk() := lens(get: \(.) ./value());
-                           let $l := mk()
-                           return $item/$l)"),
-              testing::HasSubstr("lens value is not statically known"));
-  EXPECT_THAT(refusalOf(R"(def mk() := lens(get: \(.) ./value());
-                           $item/mk())"),
-              testing::HasSubstr("lens value is not statically known"));
+  EXPECT_EQ(textOf(R"(def mk() := lens(get: \(.) ./value());
+                      let $l := mk()
+                      return $item/$l)"),
+            "x");
+  EXPECT_EQ(engine.shapeCount(), 0u);
 }
 
 TEST_F(VQLLensTest, UnsupportedModifiersOnALensStepRefuseByName) {

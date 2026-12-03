@@ -318,7 +318,22 @@ enum class OpcodeKind : std::uint8_t {
   // exportable, the handle being a cell number of the evaluating session's
   // arena. Appended to preserve persisted opcode-kind integers.
   ShapeProject,
-  // (104) jump to the opcode cell a reference cell names, read at run time.
+  // (104) Apply a held lens at run time. Inputs: the lens (a held closure's
+  // root, the get: callback, carrying the lens record on d.vortex.lens), the
+  // subject, and for a write the replacement; one output, what the callback
+  // answers. Two inputs read through get; three write through put (a lens with
+  // no put refuses by name). The callback is the held closure, run as
+  // ApplyClosure runs one: the subject is its context for get and, with the
+  // replacement, its two actuals for put, and the callback's own cycles are the
+  // caller's. The lens root and the put root are each checked against their
+  // d.vortex.held witness before any work, and a lens that is stale, is not a
+  // lens, or has no put is refused by name with nothing minted. ApplyLens
+  // itself charges one cycle for the dispatch and one per link read it makes
+  // to find the callback. Not mesh-pure and not exportable: the lens is a cell
+  // number of the evaluating session's arena, as a path or shape handle is.
+  // Appended to preserve persisted opcode-kind integers.
+  ApplyLens,
+  // (105) jump to the opcode cell a reference cell names, read at run time.
   // One input: the holder, a cell whose value is a reference (an OpHandle)
   // to an instruction. Where Jump's operand is the instruction itself, this
   // one's is a cell a program may overwrite, so a generator's continuation or

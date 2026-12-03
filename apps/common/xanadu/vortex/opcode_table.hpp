@@ -185,6 +185,9 @@ inline constexpr std::string_view kMeshApplyShape =
 inline constexpr std::string_view kMeshShapeProject =
     "Vortex mesh does not support ShapeProject: a shape handle is a cell of "
     "the evaluating session's arena and has no sealed form";
+inline constexpr std::string_view kMeshApplyLens =
+    "Vortex mesh does not support ApplyLens: a held lens is a cell of the "
+    "evaluating session's arena and has no sealed form";
 inline constexpr std::string_view kMeshProjectTopology =
     "Vortex mesh does not support ProjectTopology: it mints cells on every "
     "run";
@@ -204,6 +207,10 @@ inline constexpr std::string_view kExportShapeProject =
 inline constexpr std::string_view kExportApplyShape =
     "cannot export ApplyShape: a shape handle is a cell of this session's "
     "arena and has no exported form";
+inline constexpr std::string_view kExportApplyLens =
+    "cannot export ApplyLens: a held lens is a cell of this session's arena "
+    "and has no exported form";
+
 inline constexpr std::string_view kRawFrameOrClosure =
     "stdlib raw calls do not support frame or closure opcodes";
 inline constexpr std::string_view kRawGuards =
@@ -1114,7 +1121,22 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRefusal     = kMeshShapeProject,
                       .exportRefusal   = kExportShapeProject,
                       .rawCallRefusal  = kRawCellNumber};
-  case OpcodeKind::JumpIndirect: // 104
+  case OpcodeKind::ApplyLens: // 104
+    // Closure family: it applies a held closure, so the VM runs it where it
+    // runs ApplyClosure and refuses it wherever closure opcodes are refused
+    // (a condition, a parameter pipeline, a raw stdlib call). Two inputs read,
+    // three write; the executor refuses any other count by name because an
+    // OperandCount cannot say "two or three".
+    return OpcodeInfo{.kind           = OpcodeKind::ApplyLens,
+                      .identifier     = "ApplyLens",
+                      .name           = "APPLY_LENS",
+                      .in             = atLeast(2),
+                      .out            = exactly(1),
+                      .family         = Family::Closure,
+                      .meshRefusal    = kMeshApplyLens,
+                      .exportRefusal  = kExportApplyLens,
+                      .rawCallRefusal = kRawFrameOrClosure};
+  case OpcodeKind::JumpIndirect: // 105
     return OpcodeInfo{.kind          = OpcodeKind::JumpIndirect,
                       .identifier    = "JumpIndirect",
                       .name          = "JUMP_INDIRECT",

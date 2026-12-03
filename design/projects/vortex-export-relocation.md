@@ -382,7 +382,7 @@ The owner accepted option B, "the xanadulogical way". It is built as follows. Pa
 The owner approved one new opcode for computed control targets, with the target held as a reference
 and never an integer. Paths are under `apps/common/xanadu/vortex/` unless they say otherwise.
 
-- **The opcode.** `JumpIndirect`, `JUMP_INDIRECT`, the next append-only number (104 when built; one
+- **The opcode.** `JumpIndirect`, `JUMP_INDIRECT`, the next append-only number (105 once ApplyLens took 104; one
   enumerator in `opcode_kind.hpp`, one row in `opcode_table.hpp`, no other table edited). One input,
   no outputs, `Family::Plain`, not impure. The name is the enumerator in snake case, as the table's
   naming test requires, and says what differs from `Jump`: the operand is read through a reference.

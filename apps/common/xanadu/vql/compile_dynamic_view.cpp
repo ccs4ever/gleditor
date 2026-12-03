@@ -9,10 +9,12 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 
 namespace xanadu::vql {
 using zigzag::CellRef;
+using zigzag::DimRef;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
 
@@ -55,9 +57,20 @@ bool isCallbackLens(const FunctionInvocation &fn) {
                      "VQL lens(...): " + message);
 }
 
+/// The callbacks of a lens and the variables they use from their binding scope.
+struct ParsedLens {
+  LensPair pair;
+  /// Sorted and unique. A static lens compiles its callbacks where it is
+  /// applied, so a free variable would be read from the use site's bindings,
+  /// not the binding scope's: silently the wrong value. A lens with any is
+  /// therefore a run-time lens, whose closures capture them at creation.
+  std::vector<std::string> captured;
+};
+
 /// Reads `lens(get: \(...) ..., put: \(..., ...) ...)`. Neither callback is
-/// compiled here; the step that applies the lens compiles them.
-LensPair lensCallbacks(const FunctionInvocation &fn) {
+/// compiled here; the step that applies the lens (or the closures a run-time
+/// lens makes) compiles them.
+ParsedLens lensCallbacks(const FunctionInvocation &fn) {
   if (fn.args.size() != fn.argNames.size())
     refuseLensForm("get: and put: callbacks must both be named");
   LensPair pair;
@@ -82,6 +95,7 @@ LensPair lensCallbacks(const FunctionInvocation &fn) {
   if (pair.put && pair.put->params.size() != 2)
     refuseLensForm("put: takes exactly two parameters (the source cell and "
                    "the replacement)");
+  std::vector<std::string> captured;
   for (const auto *callback : {pair.get.get(), pair.put.get()}) {
     if (!callback) continue;
     // The frame scope walker records a form's captures before it declines
@@ -91,12 +105,8 @@ LensPair lensCallbacks(const FunctionInvocation &fn) {
     if (!scope)
       throw QueryRefusal(QueryErrorCategory::Unsupported,
                          "VQL lens(...): " + scope.error().message);
-    // A callback is compiled where the lens is applied, so a free variable
-    // would be read from the use site's bindings, not the binding scope's:
-    // silently the wrong value. Callbacks therefore take everything they use
-    // through their parameters.
-    std::vector<std::string> captured(scope->freeCaptureNames.begin(),
-                                      scope->freeCaptureNames.end());
+    captured.insert(captured.end(), scope->freeCaptureNames.begin(),
+                    scope->freeCaptureNames.end());
     captured.insert(captured.end(),
                     scope->requiredDefaultCaptureBindings.begin(),
                     scope->requiredDefaultCaptureBindings.end());
@@ -106,13 +116,42 @@ LensPair lensCallbacks(const FunctionInvocation &fn) {
     captured.insert(captured.end(),
                     scope->omittedRestRequiredDefaultCaptureBindings.begin(),
                     scope->omittedRestRequiredDefaultCaptureBindings.end());
-    std::ranges::sort(captured);
-    if (!captured.empty())
-      refuseLensForm("lens callback captures $" + captured.front() +
-                     " from its binding scope; lens callbacks may not "
-                     "capture variables");
   }
-  return pair;
+  std::ranges::sort(captured);
+  captured.erase(std::ranges::unique(captured).begin(), captured.end());
+  return {.pair = std::move(pair), .captured = std::move(captured)};
+}
+
+/// The replacement a `%value` step carries, as the expression put is given.
+ValueExpr replacementOf(const CreateValue &create, const std::string &spelled) {
+  // Spec 4.5: a bare % allocates and initialises nothing, so it carries no
+  // replacement for put to write.
+  if (create.kind == CreateValue::Kind::Empty ||
+      (create.kind == CreateValue::Kind::Expression && !create.expr))
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       "VQL lens " + spelled +
+                           " needs a replacement value after %; a bare % "
+                           "carries none");
+  if (create.kind == CreateValue::Kind::Expression) return *create.expr;
+  return ValueExpr{.kind = ScalarLiteral{create.literal}};
+}
+
+/// What the static and the run-time application both refuse on the step
+/// itself, by the same words.
+void refuseLensStepModifiers(const SignedDimensionStep &step,
+                             const bool hasContext) {
+  const std::string spelled = step.dimName;
+  if (!hasContext)
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       "VQL lens " + spelled +
+                           " is applied to a source cell with /, and has none "
+                           "here");
+  if (step.direction != zigzag::DimVector::POS || step.isBidir ||
+      step.placement != Placement::Default)
+    throw QueryRefusal(QueryErrorCategory::Unsupported,
+                       "VQL lens " + spelled +
+                           " does not take a direction, bidirectional or "
+                           "placement modifier");
 }
 
 } // namespace
@@ -658,17 +697,7 @@ VQLCompiler::compileLensApplication(const SignedDimensionStep &step,
                                     const LensPair &lens, const CellRef source,
                                     const bool hasContext) {
   const std::string spelled = step.dimName;
-  if (!hasContext)
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "VQL lens " + spelled +
-                           " is applied to a source cell with /, and has none "
-                           "here");
-  if (step.direction != zigzag::DimVector::POS || step.isBidir ||
-      step.placement != Placement::Default)
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "VQL lens " + spelled +
-                           " does not take a direction, bidirectional or "
-                           "placement modifier");
+  refuseLensStepModifiers(step, hasContext);
   if (step.creates.empty()) {
     const DefDeclaration get{
         .name   = "#vql-lens-get-" + std::to_string(allOps_.size()),
@@ -687,17 +716,7 @@ VQLCompiler::compileLensApplication(const SignedDimensionStep &step,
   // same bracket `%` creation uses.
   std::vector<CellRef> sources;
   for (const CreateValue &create : step.creates) {
-    // Spec 4.5: a bare % allocates and initialises nothing, so it carries no
-    // replacement for put to write.
-    if (create.kind == CreateValue::Kind::Empty ||
-        (create.kind == CreateValue::Kind::Expression && !create.expr))
-      throw QueryRefusal(QueryErrorCategory::Unsupported,
-                         "VQL lens " + spelled +
-                             " needs a replacement value after %; a bare % "
-                             "carries none");
-    ValueExpr replacement{.kind = ScalarLiteral{create.literal}};
-    if (create.kind == CreateValue::Kind::Expression)
-      replacement = *create.expr;
+    const ValueExpr replacement = replacementOf(create, spelled);
     const DefDeclaration put{
         .name   = "#vql-lens-put-" + std::to_string(allOps_.size()),
         .params = lens.put->params,
@@ -725,18 +744,117 @@ std::vector<CellRef>
 VQLCompiler::compileLensCall(const FunctionInvocation &fn,
                              const std::optional<CellRef> /*context*/) {
   if (!isCallbackLens(fn)) refuseProviderLens(fn);
+  const auto parsed = lensCallbacks(fn);
   // A call hands its result back as a fresh run-time cell, not the handle the
   // table knows, so a lens made inside a function body could not be resolved
-  // where the caller applies it.
-  if (compilingFrameDefinition_ || !activeCalls_.empty())
-    throw QueryRefusal(QueryErrorCategory::Unsupported,
-                       "VQL lens value is not statically known: a lens "
-                       "created inside a function body cannot be returned "
-                       "from it; bind it with let in the query body");
-  const CellRef handle = registerLens(lensCallbacks(fn));
+  // where the caller applies it: it is a run-time lens. So is one whose
+  // callbacks use a variable, because the static path compiles them where the
+  // lens is applied and would read the use site's binding of it.
+  if (compilingFrameDefinition_ || !activeCalls_.empty() ||
+      !parsed.captured.empty())
+    return {compileRuntimeLens(parsed.pair, parsed.captured)};
+  const CellRef handle = registerLens(parsed.pair);
   GLEDITOR_LOG_DEBUG("vql.compile", "lens registered as handle {}",
                      static_cast<std::uint64_t>(handle));
   return {handle};
+}
+
+CellRef
+VQLCompiler::compileRuntimeLens(const LensPair &pair,
+                                const std::vector<std::string> &captured) {
+  // A closure would capture nothing for a name nothing binds, and the lens
+  // would answer silently wrong; the static path refused it, so this does.
+  for (const std::string &name : captured)
+    if (!streamBindings_.contains(name) && !varBindings_.contains(name) &&
+        !functorBindings_.contains(name))
+      throw QueryRefusal(QueryErrorCategory::Unsupported,
+                         "VQL lens(...): a callback uses $" + name +
+                             ", which is not bound where the lens is made");
+  constexpr std::int64_t forward = 1;
+  // Named at compile time like the view and path dimensions: the cells that
+  // link on it are made when the program runs.
+  const DimRef dimension =
+      core_.findOrMintDimension(zigzag::vortex::heldLensDimensionName);
+  const auto link = [&](const CellRef from, const CellRef to) {
+    const CellRef op = emitOp(OpcodeKind::Link, "#LENS_LINK");
+    emitInput(op, from);
+    emitInputConstant(op, static_cast<std::int64_t>(dimension));
+    emitInputConstant(op, forward);
+    emitInput(op, to);
+  };
+  // A callback the closure syntax cannot hold (a put that creates cells with %,
+  // say) is refused here by name; the lens is then only available as a static
+  // one, which needs no captured variable and no def around it.
+  const auto asClosure = [&](const PathLambda &lambda,
+                             const std::string_view which) {
+    try {
+      return compileClosureLambda(lambda);
+    } catch (const std::invalid_argument &error) {
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "VQL lens(...): the " + std::string{which} +
+              ": callback cannot be a closure (" + error.what() +
+              "), so this lens cannot be a run-time value; made at the top "
+              "of a query and using no variable from outside it, it is "
+              "static");
+    }
+  };
+  const CellRef get = asClosure(*pair.get, "get");
+  // The record is boxed fresh by every run, because the lens is made each time
+  // the enclosing body runs and a shared constant would be linked twice.
+  const CellRef record = core_.arena().makeCell();
+  const CellRef box    = emitOp(OpcodeKind::VqlBoxScalar, "#LENS_RECORD");
+  emitInputConstant(box, std::int64_t{0});
+  emitOutput(box, record);
+  link(get, record);
+  if (pair.put) link(record, asClosure(*pair.put, "put"));
+  runtimeLensSlots_.insert(get);
+  return get;
+}
+
+bool VQLCompiler::isRuntimeLens(const CellRef cell) const {
+  if (runtimeLensSlots_.contains(cell)) return true;
+  return sessionCells_.contains(cell) &&
+         zigzag::vortex::lensOf(core_, cell).has_value();
+}
+
+std::vector<CellRef>
+VQLCompiler::emitApplyLens(const std::span<const CellRef> lens,
+                           const CellRef source,
+                           const std::optional<CellRef> replacement) {
+  const CellRef lensStream = normalizeFrameStream(lens);
+  const std::array<CellRef, 1> subject{source};
+  const CellRef subjectStream = normalizeFrameStream(subject);
+  const CellRef op            = emitOp(OpcodeKind::ApplyLens, "#APPLY_LENS");
+  emitInput(op, lensStream);
+  emitInput(op, subjectStream);
+  if (replacement) emitInput(op, *replacement);
+  const CellRef result = core_.arena().makeCell();
+  dynamicStreams_.insert(result);
+  emitOutput(op, result);
+  return {result};
+}
+
+std::vector<CellRef> VQLCompiler::compileRuntimeLensApplication(
+    const SignedDimensionStep &step, const std::span<const CellRef> lens,
+    const CellRef source, const bool hasContext) {
+  const std::string spelled = step.dimName;
+  refuseLensStepModifiers(step, hasContext);
+  if (step.creates.empty()) return emitApplyLens(lens, source, std::nullopt);
+  // One put per replacement, each in its own mutation group, as the static
+  // path does, so a callback that fails after writing leaves nothing half
+  // applied.
+  std::vector<CellRef> sources;
+  for (const CreateValue &create : step.creates) {
+    const ValueExpr replacement = replacementOf(create, spelled);
+    const auto values           = compileArgument(replacement, source);
+    const CellRef stream        = normalizeFrameStream(values);
+    const CellRef group         = beginMutationGroup("#LENS_PUT_GROUP");
+    (void)emitApplyLens(lens, source, stream);
+    endMutationGroup(group, "#LENS_PUT_GROUP_END");
+    sources.push_back(source);
+  }
+  return sources;
 }
 
 std::optional<CellRef>
