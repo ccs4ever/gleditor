@@ -2351,7 +2351,7 @@ answers to, so fuel, the S2 measure of 11.1, sees it.
 *Refused.* The engine setting an arena work limit per run: it is a second budget beside fuel, it
 measures a different thing from what the VM reports, and every host would have to set it.
 
-### 11.3.1 Card H, built (2026-12-02, branch `shapefuel`, commit HASH)
+### 11.3.1 Card H, built (2026-12-02, branch `shapefuel`, commit `7122e83c`)
 
 `ShapeHolds` now charges the run's cycle budget: the step's own cycle plus **one cycle per rule
 read**, at every nesting depth, and one per step of a `d.vql.via` path it walks. The opcode asks the
