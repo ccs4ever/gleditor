@@ -2361,7 +2361,7 @@ VM (`VortexVM::chargeCycle`, `vortex_vm.cpp`), and `run()` folds the surcharge i
 new refusal and no arena work limit was added. A step called directly, outside `run()`, has no
 budget and is counted but not stopped, as before. The figures before and after are in §2.6.7.
 
-### 11.4 Approved follow-up cards (status: H and the nested edge built, the rest not started)
+### 11.4 Approved follow-up cards (status: H, the nested edge and P5 built, the rest not started)
 
 1. **`ProgramArea::mintedDimensions` and core dimensions.** It is suspected to ignore core
    dimensions in general, not only the shape dimension: confirm, then fix.
@@ -2409,3 +2409,38 @@ budget and is counted but not stopped, as before. The figures before and after a
    level. Held-only reclaim at depth 64 keeps 716 cells (the whole shared nest is alive, as it must
    be), where copying left 652. *Refused alternative:* keep copying by value and ask users to drop
    intermediate variables; it costs $O(n^2)$ cells and a lasting leak until they do.
+
+### 11.5 Card P5, `std:shape` built (2026-12-02, branch `stdshape`, commit `c9f6ceb9`)
+
+`std:shape` is two Vortex graphs minted by `VortexStdLib::buildShapeModule` (`vortex_stdlib.cpp`),
+registered in `bootstrap` beside the other modules. Nothing new in C++ beyond that registration: no
+opcode, no change to `ShapeHolds`, no VM change, no host function. The approved set is `holds` and
+`first`; the design named no wrapper list, so this is the proposal that was built.
+
+| wrapper | parameters, in order                                                                | answers                     |
+| ------- | ----------------------------------------------------------------------------------- | --------------------------- |
+| `holds` | candidate number, handle, `maxRules`, `maxDepth`, `maxPathSteps`                    | Bool                        |
+| `first` | anchor number, dimension, direction, handle, `maxRules`, `maxDepth`, `maxPathSteps` | `found` Bool, `cell` number |
+
+- *Why Vortex.* `holds` is `Nop`, `CellOfInt`, `ShapeHolds`. `first` is `Nop`, `CellOfInt`,
+  `RankBegin`, then `IteratorNext`, `BranchFalseCell` and `ShapeHolds` in a loop: control flow
+  around the one predicate, the rank walk view dispatch uses. The entry is a `Nop` because
+  `VortexStdLib::call` refuses a cell-number opcode as an entry (`RawStdlibCallsRefuseIt`); the
+  graphs are also callable from a program through `routineInputs`.
+- *What it does not do.* The handle and the three ceilings go straight into `ShapeHolds`' operands,
+  so the marker, the epoch witnesses (nested boxes included), the unmarked-number refusal and the
+  per-rule cycle charge of card H all apply as they do to the bare opcode. The wrappers hold no
+  default ceilings: a caller passes the values it read from the settings (P3), so no number is
+  written in the stdlib. Only the candidate (`holds`) and the anchor (`first`) are numbers, turned
+  into references by `CellOfInt`; `first`'s candidates are the iterator's own references.
+- *`first`.* Walks the rank after the anchor along a dimension and direction and stops at the first
+  cell `ShapeHolds` accepts. `found` is the iterator's presence flag and `cell` its item slot, so an
+  exhausted rank answers `found` false and no stale cell. It is a call-time loop: through
+  `VortexStdLib::call` it runs under that call's 100-cycle cap, so a long rank needs a program that
+  runs it under its own budget. A run stopped inside the loop leaves its iterator owning the VM's
+  one stream cursor until the cursor is retired (existing VM rule).
+- *Cost.* `holds` is the opcode's cycles plus two (the entry and the `CellOfInt`).
+- *Refused, not built.* A `filter` wrapper: it would mint a stream or a chain of cells, and
+  `std:functional/filter` copies values, which loses the cell identity `ShapeHolds` tests.
+- Tests: `tests/xuzz/vql_std_shape_test.cpp` (answers equal to the opcode, charges, fuel, unmarked
+  numbers, stale and missing witnesses, a composed `d.vql.nested` shape).
