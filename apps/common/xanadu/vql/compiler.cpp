@@ -440,15 +440,8 @@ CellRef VQLCompiler::emitInputConstant(CellRef op, const CellValue &val) {
   return c;
 }
 
-DimRef VQLCompiler::dimensionForEdge(const std::string_view name) {
-  if (const auto found = core_.findDimension(name)) return *found;
-  dimensionMinted_ = true;
-  return core_.mintDimension(name);
-}
-
 CompilationResult VQLCompiler::compile(const QueryExpression &query,
                                        const CompilationOptions &options) {
-  dimensionMinted_ = false;
   try {
     return compileOnce(query, options, false);
   } catch (const ViewDimensionsNeededEarlier &) {
@@ -577,7 +570,6 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
         .cursor           = cursor,
         .resultSlots      = lastResultCells_,
         .shapes           = shapeHandles_,
-        .mintedDimension  = dimensionMinted_,
     };
     for (const auto &[name, slots] : streamBindings_) {
       if (name == ".") continue;
