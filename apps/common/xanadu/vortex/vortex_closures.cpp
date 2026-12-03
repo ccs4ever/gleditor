@@ -1142,7 +1142,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       return fail("closure opcodes do not support parameter pipelines");
 
   if (kind == OpcodeKind::CreateClosure) {
-    if (inputs.empty() || outputs.size() != 1)
+    if (!acceptsOperands(OpcodeKind::CreateClosure, inputs.size(),
+                         outputs.size()))
       return fail("CreateClosure requires a descriptor, capture sources, and "
                   "one output");
     if (cellReferences_.contains(rawInputs.front()) ||
@@ -1224,7 +1225,8 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
   }
 
   if (kind == OpcodeKind::CheckClosureCall) {
-    if (inputs.size() < 3 || outputs.size() != 1)
+    if (!acceptsOperands(OpcodeKind::CheckClosureCall, inputs.size(),
+                         outputs.size()))
       return fail(
           "CheckClosureCall requires callee, mode, count and one output");
     const CellRef calleeSlot = inputs[0];

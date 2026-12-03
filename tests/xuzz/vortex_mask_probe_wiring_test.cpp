@@ -66,10 +66,8 @@ TEST(VortexMaskProbeWiringTest, RawStdlibCallsRefuseTheProbe) {
 }
 
 TEST(VortexMaskProbeWiringTest, TheNameTablesKnowTheProbe) {
-  EXPECT_EQ(xanadu::vpl::VPLCompiler::opcodeMnemonic(OpcodeKind::VqlMaskProbe),
+  EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::VqlMaskProbe),
             "VQL_MASK_PROBE");
-  EXPECT_EQ(xanadu::vql::VQLCompiler::opcodeMnemonic(OpcodeKind::VqlMaskProbe),
-            "VQLMASKPROBE");
 }
 
 TEST(VortexMaskProbeWiringTest, VagentCeilingReachesTheProbeAndStopsThere) {
@@ -94,7 +92,7 @@ TEST(VortexMaskProbeWiringTest, VagentCeilingReachesTheProbeAndStopsThere) {
 
   // One ordinal further is not an op at all.
   const auto beyond = h.arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ShapeProject) + 1);
+      static_cast<std::int64_t>(zigzag::vortex::opcodeCount));
   const auto unknown = meta.validate(beyond, {.runReachable = false});
   EXPECT_FALSE(unknown.ok);
   EXPECT_NE(unknown.detail.find("not an op cell"), std::string::npos)
