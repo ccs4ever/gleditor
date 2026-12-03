@@ -1119,13 +1119,14 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       closureWing(core_, opcode, DimVector::POS, inputLimit,
                   closureLimits_.maxMetadataRelations);
   if (!rawInputWing) return fail(rawInputWing.error().message);
-  const auto rawOutputWing = closureWing(
-      core_, opcode, DimVector::NEG,
-      kind == OpcodeKind::CreateClosure || kind == OpcodeKind::CheckClosureCall ||
-              kind == OpcodeKind::ApplyLens
-          ? 1
-          : frameLimits_.maxDescriptorRecords,
-      closureLimits_.maxMetadataRelations);
+  const auto rawOutputWing =
+      closureWing(core_, opcode, DimVector::NEG,
+                  kind == OpcodeKind::CreateClosure ||
+                          kind == OpcodeKind::CheckClosureCall ||
+                          kind == OpcodeKind::ApplyLens
+                      ? 1
+                      : frameLimits_.maxDescriptorRecords,
+                  closureLimits_.maxMetadataRelations);
   if (!rawOutputWing) return fail(rawOutputWing.error().message);
   const auto &rawInputs = *rawInputWing;
   auto inputs           = rawInputs;
@@ -1414,21 +1415,20 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
     nameSlots.push_back(inputs[4 + index * 2]);
     applicationArguments.push_back(inputs[5 + index * 2]);
   }
-  return applyClosureValue(
-      {.who       = "ApplyClosure",
-       .handle    = *handle,
-       .mode      = mode,
-       .context   = inputs[2],
-       .arguments = applicationArguments,
-       .nameSlots = &nameSlots},
-      outputs, opcode, cursor, continuation);
+  return applyClosureValue({.who       = "ApplyClosure",
+                            .handle    = *handle,
+                            .mode      = mode,
+                            .context   = inputs[2],
+                            .arguments = applicationArguments,
+                            .nameSlots = &nameSlots},
+                           outputs, opcode, cursor, continuation);
 }
 
-
-ExecutionResult VortexVM::applyClosureValue(
-    const ClosureApplication &application, const std::vector<CellRef> &outputs,
-    const CellRef opcode, const CellRef cursor,
-    const std::optional<CellRef> continuation) {
+ExecutionResult
+VortexVM::applyClosureValue(const ClosureApplication &application,
+                            const std::vector<CellRef> &outputs,
+                            const CellRef opcode, const CellRef cursor,
+                            const std::optional<CellRef> continuation) {
   const std::string who{application.who};
   const auto fail = [opcode](std::string message) {
     return ExecutionResult{.success       = false,
@@ -1443,22 +1443,16 @@ ExecutionResult VortexVM::applyClosureValue(
   const auto descriptor = closureDescriptor(*value->descriptor);
   if (!descriptor) return fail(descriptor.error().message);
   const std::size_t rawArgumentCount = application.arguments.size();
-  const auto names = application.nameSlots
-                         ? readClosureActualNames(
-                               arena, *application.nameSlots,
-                               closureLimits_.maxMetadataBytes,
-                               closureLimits_.maxMetadataRelations,
-                               core_.dims().runtimeObjectClaim, streamSlots_,
-                               iteratorSlots_,
-                               [this](const CellRef cell) {
-                                 return getOpcodeKind(cell);
-                               },
-                               [this](const CellRef cell) {
-                                 return isGroupsPort(cell);
-                               })
-                         : std::expected<std::vector<std::string>,
-                                         ClosureDescriptorError>{
-                               std::vector<std::string>(rawArgumentCount)};
+  const auto names =
+      application.nameSlots
+          ? readClosureActualNames(
+                arena, *application.nameSlots, closureLimits_.maxMetadataBytes,
+                closureLimits_.maxMetadataRelations,
+                core_.dims().runtimeObjectClaim, streamSlots_, iteratorSlots_,
+                [this](const CellRef cell) { return getOpcodeKind(cell); },
+                [this](const CellRef cell) { return isGroupsPort(cell); })
+          : std::expected<std::vector<std::string>, ClosureDescriptorError>{
+                std::vector<std::string>(rawArgumentCount)};
   if (!names) return fail(names.error().message);
   auto actualMapping = mapClosureActualNames(arena, *descriptor, *names);
   if (!actualMapping) return fail(actualMapping.error().message);
@@ -1492,8 +1486,7 @@ ExecutionResult VortexVM::applyClosureValue(
       arena.consumeWork();
       if (!arena.contains(cell) ||
           !addWithin(count, 1, closureLimits_.maxInvocationRefs))
-        throw std::length_error(
-            who + " invocation-reference limit exceeded");
+        throw std::length_error(who + " invocation-reference limit exceeded");
     });
   };
   try {

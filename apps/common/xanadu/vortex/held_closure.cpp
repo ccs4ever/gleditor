@@ -403,19 +403,17 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
     FrameDescriptorSpec spec{.entry         = cellOf[frame->entry],
                              .argumentPorts = ports(frame->argumentPorts),
                              .resultPorts   = ports(frame->resultPorts)};
-    for (const auto local : frame->locals)
-      spec.locals.push_back(cellOf[local]);
+    for (const auto local : frame->locals) spec.locals.push_back(cellOf[local]);
     if (const auto done = vm.finalizeFrameDescriptor(cellOf[at], spec); !done)
       return std::unexpected(HeldClosureRefusal{done.error().message});
   }
   const auto specOf = [&](const HeldDescriptorNode &node) {
-    ClosureDescriptorSpec spec{.captureStreamCount = node.captureStreamCount,
-                               .minFormalCount     = node.minFormalCount,
-                               .maxFormalCount     = node.maxFormalCount,
-                               .frameInputs        = node.frameInputs,
-                               .variadicFormalIndex =
-                                   node.variadicFormalIndex,
-                               .formalNames = node.formalNames};
+    ClosureDescriptorSpec spec{.captureStreamCount  = node.captureStreamCount,
+                               .minFormalCount      = node.minFormalCount,
+                               .maxFormalCount      = node.maxFormalCount,
+                               .frameInputs         = node.frameInputs,
+                               .variadicFormalIndex = node.variadicFormalIndex,
+                               .formalNames         = node.formalNames};
     if (node.frame) spec.frameDescriptor = cellOf[*node.frame];
     return spec;
   };
@@ -423,8 +421,7 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
     const auto *node = std::get_if<HeldDescriptorNode>(&image.nodes[at]);
     if (!node) continue;
     const auto made = vm.makeClosureDescriptor(specOf(*node));
-    if (!made)
-      return std::unexpected(HeldClosureRefusal{made.error().message});
+    if (!made) return std::unexpected(HeldClosureRefusal{made.error().message});
     cellOf[at] = *made;
   }
   for (std::size_t at = 0; at < image.nodes.size(); ++at) {
@@ -454,8 +451,7 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
     }
   }
   const auto value = vm.makeClosureValue(cellOf[image.descriptor], actuals);
-  if (!value)
-    return std::unexpected(HeldClosureRefusal{value.error().message});
+  if (!value) return std::unexpected(HeldClosureRefusal{value.error().message});
   const auto epoch  = arena.epochOfCell(*value);
   const CellRef box = arena.makeScalarCell(
       static_cast<std::int64_t>(epoch.value_or(arena.releaseEpoch())));
@@ -463,7 +459,7 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
   return *value;
 }
 
-}  // namespace
+} // namespace
 
 std::expected<CellRef, HeldClosureRefusal>
 assembleClosure(VortexVM &vm, const HeldClosureImage &image,
@@ -480,9 +476,9 @@ assembleClosure(VortexVM &vm, const HeldClosureImage &image,
   const DimRef heldDimension =
       core.findOrMintDimension(heldClosureDimensionName);
   const std::optional<DimRef> lensDimension =
-      image.lens ? std::optional{core.findOrMintDimension(
-                       heldLensDimensionName)}
-                 : std::nullopt;
+      image.lens
+          ? std::optional{core.findOrMintDimension(heldLensDimensionName)}
+          : std::nullopt;
   try {
     zigzag::ArenaSavepoint savepoint(arena);
     const auto root = assembleOne(vm, image, heldDimension);

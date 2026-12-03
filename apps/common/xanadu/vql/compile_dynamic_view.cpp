@@ -752,14 +752,24 @@ VQLCompiler::compileLensCall(const FunctionInvocation &fn,
   // lens is applied and would read the use site's binding of it.
   if (compilingFrameDefinition_ || !activeCalls_.empty() ||
       !parsed.captured.empty())
-    return {compileRuntimeLens(parsed.pair)};
+    return {compileRuntimeLens(parsed.pair, parsed.captured)};
   const CellRef handle = registerLens(parsed.pair);
   GLEDITOR_LOG_DEBUG("vql.compile", "lens registered as handle {}",
                      static_cast<std::uint64_t>(handle));
   return {handle};
 }
 
-CellRef VQLCompiler::compileRuntimeLens(const LensPair &pair) {
+CellRef
+VQLCompiler::compileRuntimeLens(const LensPair &pair,
+                                const std::vector<std::string> &captured) {
+  // A closure would capture nothing for a name nothing binds, and the lens
+  // would answer silently wrong; the static path refused it, so this does.
+  for (const std::string &name : captured)
+    if (!streamBindings_.contains(name) && !varBindings_.contains(name) &&
+        !functorBindings_.contains(name))
+      throw QueryRefusal(QueryErrorCategory::Unsupported,
+                         "VQL lens(...): a callback uses $" + name +
+                             ", which is not bound where the lens is made");
   constexpr std::int64_t forward = 1;
   // Named at compile time like the view and path dimensions: the cells that
   // link on it are made when the program runs.

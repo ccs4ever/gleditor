@@ -655,7 +655,8 @@ private:
   /// a lens record that reaches the put closure's root (held_closure.hpp), and
   /// applying it emits ApplyLens. Chosen when a callback captures a variable or
   /// the lens is made inside a def or closure; any other lens stays static.
-  zigzag::CellRef compileRuntimeLens(const LensPair &pair);
+  zigzag::CellRef compileRuntimeLens(const LensPair &pair,
+                                     const std::vector<std::string> &captured);
   /// Whether @p cell is known, now, to be a run-time lens: made by this
   /// compile, or a session cell that carries a lens record.
   [[nodiscard]] bool isRuntimeLens(zigzag::CellRef cell) const;

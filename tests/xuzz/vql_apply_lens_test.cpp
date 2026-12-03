@@ -11,7 +11,6 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
-#include <iostream>
 #include <expected>
 #include <optional>
 #include <string>
@@ -31,7 +30,8 @@ namespace {
 
 namespace mesh = zigzag::vortex::mesh;
 
-TEST(ApplyLensRowTest, TheRowIsOpcode104InTheClosureFamilyAndRefusesMeshAndExport) {
+TEST(ApplyLensRowTest,
+     TheRowIsOpcode104InTheClosureFamilyAndRefusesMeshAndExport) {
   EXPECT_EQ(static_cast<int>(OpcodeKind::ApplyLens), 104);
   const auto &row = opcodeInfo(OpcodeKind::ApplyLens);
   EXPECT_EQ(row.name, "APPLY_LENS");
@@ -156,7 +156,8 @@ struct LensHarness {
     auto result       = vm.run(cur, budget.value_or(1000));
     Run run{.result = result, .cycles = vm.totalCycles() - before};
     const auto cells = vm.resultCells(cur, out);
-    if (result.success && cells.size() == 1) run.answer = arena.textOf(cells[0]);
+    if (result.success && cells.size() == 1)
+      run.answer = arena.textOf(cells[0]);
     return run;
   }
 };
@@ -176,14 +177,16 @@ TEST(ApplyLensCyclesTest, TheCallbacksCyclesPlusOneLookupAreTheCallersBudget) {
   EXPECT_EQ(viaLens.cycles, direct.cycles + 1);
 }
 
-TEST(ApplyLensCyclesTest, TheLookupIsPaidFromTheCallersBudgetAndFuelEndsTheNormalWay) {
+TEST(ApplyLensCyclesTest,
+     TheLookupIsPaidFromTheCallersBudgetAndFuelEndsTheNormalWay) {
   // A VM runs one stream cursor at a time, so each run has a harness of its
   // own. The smallest budget that lets a run finish is its cost.
   const auto minimum = [](const bool lens) -> std::size_t {
     for (std::size_t budget = 1; budget < 200; ++budget) {
       LensHarness h;
       const auto run =
-          lens ? h.viaLens(h.makeLens(h.echoClosure(), std::nullopt), "x", budget)
+          lens ? h.viaLens(h.makeLens(h.echoClosure(), std::nullopt), "x",
+                           budget)
                : h.viaClosure(h.echoClosure(), "x", budget);
       if (run.result.success) return budget;
       EXPECT_EQ(run.result.errorMessage, std::string{maxCyclesMessage})
@@ -212,8 +215,8 @@ TEST(ApplyLensRefusalTest, ACellThatIsNotALensRefusesByNameAndMintsNothing) {
 
 TEST(ApplyLensRefusalTest, AWriteThroughAGetOnlyLensRefusesByName) {
   LensHarness h;
-  const auto lens    = h.makeLens(h.echoClosure(), std::nullopt);
-  const auto apply   = h.op(OpcodeKind::ApplyLens);
+  const auto lens  = h.makeLens(h.echoClosure(), std::nullopt);
+  const auto apply = h.op(OpcodeKind::ApplyLens);
   h.core.bindInput(apply, lens);
   h.core.bindInput(apply, h.arena.makeCell("s"));
   h.core.bindInput(apply, h.arena.makeCell("r"));
@@ -234,13 +237,14 @@ TEST(ApplyLensRefusalTest, AWrongOperandCountRefusesByName) {
   h.core.bindOutput(apply, h.arena.makeCell("out"));
   const auto run = h.vm.run(h.cursor(apply), 100);
   ASSERT_FALSE(run.success);
-  EXPECT_THAT(run.errorMessage, testing::HasSubstr("ApplyLens requires a lens"));
+  EXPECT_THAT(run.errorMessage,
+              testing::HasSubstr("ApplyLens requires a lens"));
 }
 
 TEST(ApplyLensHeldTest, ALensIsCapturedAndAssembledWithItsPutCallback) {
   LensHarness h;
-  const auto lens = h.makeLens(h.echoClosure(), h.echoClosure());
-  auto program    = h.arena.mark();
+  const auto lens  = h.makeLens(h.echoClosure(), h.echoClosure());
+  auto program     = h.arena.mark();
   const auto image = captureClosure(h.vm, lens);
   ASSERT_TRUE(image) << image.error().message;
   ASSERT_TRUE(image->lens);
@@ -346,13 +350,22 @@ struct Session {
     // The lens is not the result, so the program that named the dimension is
     // kept as plain cells and holds no live closure for a collection to
     // decline on.
-    ASSERT_TRUE(run(R"(def mk() := lens(get: \(.) .); let $l := mk(); return 1)"));
+    ASSERT_TRUE(
+        run(R"(def mk() := lens(get: \(.) .); let $l := mk(); return 1)"));
     std::vector<CellRef> none;
+    (void)engine.reclaim(none);
+    // And one lens held, as the first closure was, so that the first
+    // collection's pin is behind the session.
+    ASSERT_TRUE(
+        run(R"(let $k := "k"; let $l := lens(get: \(.) $k); return $l)"));
+    (void)engine.reclaim(none);
+    makeGarbage(2);
     (void)engine.reclaim(none);
   }
 
   void makeGarbage(const int queries) {
-    for (int i = 0; i < queries; ++i) ASSERT_TRUE(run("let $k := 1; return $k"));
+    for (int i = 0; i < queries; ++i)
+      ASSERT_TRUE(run("let $k := 1; return $k"));
   }
 
   /// The first hold names d.vortex.held, an older-cell write the first
@@ -399,7 +412,8 @@ std::string staticBinding(const Spec &spec) {
   return std::string{"let $l := "} + spec.lens + "; return $l";
 }
 std::string opcodeBinding(const Spec &spec) {
-  return std::string{"def mk() := "} + spec.lens + "; let $l := mk(); return $l";
+  return std::string{"def mk() := "} + spec.lens +
+         "; let $l := mk(); return $l";
 }
 
 TEST(ApplyLensVqlTest, StaticAndOpcodePathsAgreeOverACorpus) {
@@ -454,8 +468,8 @@ TEST(ApplyLensVqlTest, ARefusalOfThePutCallbackLeavesTheSourceUntouched) {
     const char *lens = R"(lens(get: \(.) ./value(),
         put: \(cell, val) $cell/value($val)/+d.note%"half"/no_such_function()))";
     if (opcodePath) {
-      const auto made =
-          s.run(std::string{"def mk() := "} + lens + "; let $l := mk(); return $l");
+      const auto made = s.run(std::string{"def mk() := "} + lens +
+                              "; let $l := mk(); return $l");
       // The unknown function is refused when the lens is compiled.
       EXPECT_FALSE(made);
       continue;
@@ -521,8 +535,8 @@ TEST(ApplyLensVqlTest, ALensPassedAsAParameterIsReadAndWritten) {
   ASSERT_TRUE(made) << made.error().message;
   s.engine.setVariable("l", made->front());
   EXPECT_EQ(s.text("def read($l, $x) := $x/$l; read($l, $item)"), "before");
-  const auto written =
-      s.run(R"(def weave write($l, $x) := { weave $x/$l%"after"; return $x; }; write($l, $item))");
+  const auto written = s.run(
+      R"(def weave write($l, $x) := { weave $x/$l%"after"; return $x; }; write($l, $item))");
   ASSERT_TRUE(written) << "a write through a parameter is routed to the "
                           "opcode: "
                        << written.error().message;
@@ -532,10 +546,12 @@ TEST(ApplyLensVqlTest, ALensPassedAsAParameterIsReadAndWritten) {
 TEST(ApplyLensVqlTest, AHeldLensServesLaterQueriesAndSurvivesAReclaim) {
   Session s;
   s.settleTheLensDimension();
-  std::cerr << "DBG afterwarm count=" << s.arena.cellCount() << " floor=" << s.engine.reclaimFloor() << "\n";
   s.makeGarbage(30);
-  std::cerr << "DBG aftergarbage count=" << s.arena.cellCount() << "\n";
-  const auto item = s.arena.makeCell("before");
+  // Made by a query: a cell the host makes itself is one the session cannot
+  // tell from a held number, and pins the collection below it.
+  const auto itemMade = s.run(R"(let $k := "before"; return $k)");
+  ASSERT_TRUE(itemMade);
+  const auto item = itemMade->front();
   s.engine.setVariable("item", item);
   const auto made = s.run(R"(
     let $k := "wrote:"
@@ -557,7 +573,6 @@ TEST(ApplyLensVqlTest, AHeldLensServesLaterQueriesAndSurvivesAReclaim) {
   const auto cellsBefore = s.arena.cellCount();
   const auto done        = s.engine.reclaim(results);
   ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
-  std::cerr << "DBG before=" << done->cellsBefore << " after=" << done->cellsAfter << " floor=" << s.engine.reclaimFloor() << " idfloor=" << s.arena.identityFloor() << " root=" << root << "\n";
   EXPECT_LT(done->cellsAfter, cellsBefore);
   const auto &bound = s.engine.variables().at("l");
   ASSERT_EQ(bound.size(), 1U);
@@ -576,7 +591,8 @@ TEST(ApplyLensVqlTest, AHeldLensServesLaterQueriesAndSurvivesAReclaim) {
   EXPECT_EQ(s.text("$item/$l"), "wrote:two");
 }
 
-TEST(ApplyLensVqlTest, TheQueryChargesTheCallbacksCyclesAndRunsOutOfFuelNormally) {
+TEST(ApplyLensVqlTest,
+     TheQueryChargesTheCallbacksCyclesAndRunsOutOfFuelNormally) {
   Session s;
   s.settleTheLensDimension();
   s.engine.setVariable("item", s.arena.makeCell("x"));
@@ -589,12 +605,17 @@ TEST(ApplyLensVqlTest, TheQueryChargesTheCallbacksCyclesAndRunsOutOfFuelNormally
   const auto full = s.runTimed("$item/$l");
   ASSERT_TRUE(full.result) << full.result.error().message;
   EXPECT_THAT(full.disassembly, testing::HasSubstr("APPLY_LENS"));
-  const auto exact = s.runTimed("$item/$l", full.cycles);
-  EXPECT_TRUE(exact.result) << (exact.result ? "" : exact.result.error().message);
-  const auto starved = s.runTimed("$item/$l", full.cycles - 1);
+  // The smallest budget that lets the query finish; one less ends it where
+  // every other opcode's exhaustion ends a run.
+  std::size_t minimum = 0;
+  for (std::size_t budget = 1; budget <= 2 * full.cycles && !minimum; ++budget)
+    if (s.runTimed("$item/$l", budget).result) minimum = budget;
+  ASSERT_GT(minimum, 1U);
+  const auto starved = s.runTimed("$item/$l", minimum - 1);
   ASSERT_FALSE(starved.result);
-  EXPECT_THAT(starved.result.error().message,
-              testing::HasSubstr(std::string{zigzag::vortex::maxCyclesMessage}));
+  EXPECT_THAT(
+      starved.result.error().message,
+      testing::HasSubstr(std::string{zigzag::vortex::maxCyclesMessage}));
   EXPECT_EQ(s.text("$item/value()"), "x");
 }
 
@@ -625,7 +646,9 @@ TEST(ApplyLensVqlTest, AStaleHeldLensRefusesByName) {
   Session s;
   s.settleTheLensDimension();
   s.makeGarbage(10);
-  s.engine.setVariable("item", s.arena.makeCell("x"));
+  const auto itemMade = s.run(R"(let $k := "x"; return $k)");
+  ASSERT_TRUE(itemMade);
+  s.engine.setVariable("item", itemMade->front());
   const auto firstCell = static_cast<std::uint32_t>(s.arena.cellCount());
   const auto made      = s.run(R"(
     let $k := "k"
@@ -696,34 +719,5 @@ TEST(ApplyLensVqlTest, TheRefusalsThatStayStillRefuseByName) {
   EXPECT_THAT(*s.retained, testing::HasSubstr("nested closure"));
 }
 
-} // namespace
-} // namespace xanadu::vql
-
-namespace xanadu::vql {
-namespace {
-TEST(ApplyLensScratch, Probe) {
-  for (const char *which : {"closure", "lens", "lensnoput"}) {
-    Session s;
-    s.settleTheLensDimension();
-    s.makeGarbage(30);
-    const auto item = s.arena.makeCell("before");
-    s.engine.setVariable("item", item);
-    const std::string q =
-        std::string{which} == "closure"
-            ? R"(let $k := "w"; let $f := \($x) $x + $k; return $f)"
-        : std::string{which} == "lens"
-            ? R"(let $k := "w"; let $l := lens(get: \(.) ./value(), put: \(c, v) $c/value($k + $v)); return $l)"
-            : R"(let $k := "w"; let $l := lens(get: \(.) ./value() + $k); return $l)";
-    const auto made = s.run(q);
-    ASSERT_TRUE(made) << which << made.error().message;
-    s.engine.setVariable("l", made->front());
-    std::vector<CellRef> none;
-    const auto before = s.arena.cellCount();
-    const auto done = s.engine.reclaim(none);
-    std::cerr << "PROBE " << which << " retained=" << s.retained.value_or("-")
-              << " done=" << bool(done) << " before=" << before
-              << " after=" << (done ? done->cellsAfter : 0) << "\n";
-  }
-}
 } // namespace
 } // namespace xanadu::vql

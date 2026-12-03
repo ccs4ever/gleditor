@@ -12,10 +12,11 @@
 
 namespace zigzag::vortex {
 
-ExecutionResult VortexVM::executeApplyLens(
-    const CellRef opcode, const CellRef cursor,
-    const std::vector<CellRef> &inputs, const std::vector<CellRef> &outputs,
-    const std::optional<CellRef> continuation) {
+ExecutionResult
+VortexVM::executeApplyLens(const CellRef opcode, const CellRef cursor,
+                           const std::vector<CellRef> &inputs,
+                           const std::vector<CellRef> &outputs,
+                           const std::optional<CellRef> continuation) {
   const auto fail = [opcode](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
@@ -74,10 +75,9 @@ ExecutionResult VortexVM::executeApplyLens(
   // static lowering compiles it.
   const std::array<CellRef, 2> putActuals{inputs[1], write ? inputs[2] : 0};
   return applyClosureValue(
-      {.who       = "ApplyLens",
-       .handle    = callback,
-       .mode      = write ? ClosureCallMode::Explicit
-                          : ClosureCallMode::Contextual,
+      {.who    = "ApplyLens",
+       .handle = callback,
+       .mode = write ? ClosureCallMode::Explicit : ClosureCallMode::Contextual,
        .context   = inputs[1],
        .arguments = write ? std::span<const CellRef>{putActuals}
                           : std::span<const CellRef>{},
