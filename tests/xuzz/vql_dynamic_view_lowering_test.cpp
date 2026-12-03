@@ -29,6 +29,11 @@ struct VQLDynamicViewLoweringTest : testing::Test {
     urgent              = arena.makeCell("urgent");
     const auto priority = engine.resolveDimension("d.priority");
     const auto assignee = engine.resolveDimension("d.assignee");
+    // A dimension a query names for the first time keeps that query's program
+    // (the core files it as a cell the release would take), so every step
+    // dimension is named here and the programs below differ only in what is
+    // under test.
+    (void)engine.resolveDimension("d.1");
     zigzag::expectWritten(arena.link(source, priority, false, high));
     zigzag::expectWritten(arena.link(high, priority, false, urgent));
     zigzag::expectWritten(

@@ -30,9 +30,14 @@ struct VqlViewEpochGraphTest : testing::Test {
 
   void SetUp() override {
     const auto priority = engine.resolveDimension("d.priority");
-    const auto high     = arena.makeCell("high");
-    const auto urgent   = arena.makeCell("urgent");
-    const auto home     = engine.core().home();
+    // A dimension a query names for the first time keeps that query's program
+    // (the core files it as a cell the release would take), so every step
+    // dimension is named here and the programs below differ only in what is
+    // under test.
+    (void)engine.resolveDimension("d.1");
+    const auto high   = arena.makeCell("high");
+    const auto urgent = arena.makeCell("urgent");
+    const auto home   = engine.core().home();
     zigzag::expectWritten(arena.link(home, priority, false, high));
     zigzag::expectWritten(arena.link(high, priority, false, urgent));
     source = arena.makeCell("task");
