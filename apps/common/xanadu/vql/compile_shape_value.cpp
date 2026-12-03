@@ -9,6 +9,7 @@
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/invocation.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 #include <algorithm>
 #include <format>
@@ -170,18 +171,24 @@ const ShapeLiteral &VQLCompiler::shapeOfHandle(const CellRef cell,
                     "shape in the query that uses it");
     }
     // A path target is held in the cells only (the table's copy names a
-    // variable): ShapeHolds walks it, and no static lowering can.
+    // variable): ShapeHolds walks it, and apply_shape applies it to its subject
+    // (ApplyPath), which is the one static consumer that reads a path.
     if (const auto dims = findShapeDimensions(core_)) {
       const auto vias =
           viaTargets(core_.arena(), *dims, cell, shapeLimits_.maxDepth);
       if (!vias) refuseShape(vias.error() + " (shape value '$" + name + "')");
-      if (!vias->empty())
-        refuseShape("shape value '$" + name +
-                    "' has a path target (d.vql.via), which only a test of the "
-                    "whole shape reads (a bare `[$" +
-                    name +
-                    "]` predicate): it cannot be composed, applied or "
-                    "projected");
+      if (!vias->empty()) {
+        if (!shapePathTargetsAllowed_)
+          refuseShape(
+              "shape value '$" + name +
+              "' has a path target (d.vql.via), which only a test of the "
+              "whole shape reads (a bare `[$" +
+              name +
+              "]` predicate) or apply_shape assigns: it cannot be composed, "
+              "nested, projected or used by another consumer");
+        recordViaPaths(cell, std::get<ShapeLiteral>(shapeHandles_.at(cell)),
+                       name);
+      }
     }
     return std::get<ShapeLiteral>(shapeHandles_.find(cell)->second);
   case HandleKind::UnrecordedShape:
@@ -204,6 +211,49 @@ const ShapeLiteral &VQLCompiler::shapeOfHandle(const CellRef cell,
     break;
   }
   throw std::logic_error("shapeOfHandle was given a plain cell");
+}
+
+void VQLCompiler::recordViaPaths(const CellRef cell, const ShapeLiteral &table,
+                                 const std::string &name) {
+  const auto dims = findShapeDimensions(core_);
+  if (!dims) return;
+  const auto &arena    = core_.arena();
+  const auto pathDims  = ensurePathDimensions(core_);
+  const auto first     = arena.linked(cell, dims->rule, zigzag::DimVector::POS);
+  std::size_t recorded = 0;
+  std::size_t index    = 0;
+  if (first)
+    for (const CellRef rule : zigzag::rank(arena, *first, dims->rule)) {
+      const std::size_t at = index++;
+      const auto path = arena.linked(rule, dims->via, zigzag::DimVector::POS);
+      if (!path) continue;
+      // The cells and the table are written from the same expanded rules in
+      // the same order, so the rule at this position is the table's.
+      const auto *spec =
+          at < table.rules.size()
+              ? std::get_if<DimensionShapeRule>(&table.rules[at].rule)
+              : nullptr;
+      if (!spec || !spec->targetValue)
+        refuseShape("shape value '$" + name +
+                    "' has a path target that its recorded rules do not "
+                    "match (the session was changed since it was made)");
+      if (!isPathCell(arena, pathDims, *path))
+        refuseShape("shape value '$" + name +
+                    "' has a path target that is not a rootless path");
+      if (const auto stale = stalePathReason(arena, pathDims, *path))
+        refuseShape(*stale + " (path target of shape value '$" + name + "')");
+      shapeViaPaths_[spec->targetValue.get()] = *path;
+      ++recorded;
+    }
+  const auto all = viaTargets(arena, *dims, cell, shapeLimits_.maxDepth)
+                       .value_or(std::vector<CellRef>{});
+  // A path under a nested shape is not on a rule apply_shape assigns, and a
+  // nested target is refused by apply_shape in any case: say which it is.
+  if (recorded != all.size())
+    refuseShape("shape value '$" + name +
+                "' has a path target inside a nested shape, which is tested "
+                "as a whole (a bare `[$" +
+                name + "]` predicate) and not assigned");
 }
 
 ShapeLiteral VQLCompiler::expandShape(const ShapeLiteral &shape) {

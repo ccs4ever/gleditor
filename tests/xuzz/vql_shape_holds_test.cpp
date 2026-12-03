@@ -352,12 +352,15 @@ TEST_F(VQLShapeHoldsTest, AFreeVariableInAPathTargetStaysRefused) {
               HasSubstr("closed functor"));
 }
 
-TEST_F(VQLShapeHoldsTest, StaticConsumersRefuseAPathShapeByName) {
+TEST_F(VQLShapeHoldsTest,
+       StaticConsumersOtherThanApplyShapeRefuseAPathShapeByName) {
   const auto handle = handleOf("let $s := { +d.tag: /+d.ref[1] } return $s");
   engine.setVariable("held", handle);
   EXPECT_THAT(refusal("##/d.items[{ $held, +d.items }]"),
               HasSubstr("path target"));
-  EXPECT_THAT(refusal("apply_shape($a, $held)"), HasSubstr("path target"));
+  EXPECT_THAT(refusal("project($a, $held)"), HasSubstr("path target"));
+  // apply_shape alone reads a path target (it applies it to each subject, see
+  // vql_shape_consumers_test.cpp), so it is no longer refused for one.
 }
 
 // -- ceilings

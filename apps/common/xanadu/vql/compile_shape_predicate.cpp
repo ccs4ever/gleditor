@@ -18,10 +18,13 @@ using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
 
 namespace {
+using HeldTargets = std::unordered_map<const ValueExpr *, CellRef>;
+
 std::size_t validateShape(const ShapeLiteral &shape, std::size_t depth,
                           std::unordered_set<const ShapeLiteral *> &active,
                           std::size_t &remainingValidationNodes,
-                          const ShapeLimits &limits) {
+                          const ShapeLimits &limits,
+                          const HeldTargets &heldTargets) {
   if (depth > limits.maxDepth) {
     throw std::invalid_argument(
         std::format("compiled shape predicates exceed maximum nesting depth {}",
@@ -73,6 +76,9 @@ std::size_t validateShape(const ShapeLiteral &shape, std::size_t depth,
           dimension->isBidir && !dimension->negated ? 2 : 1;
       add(copies);
       if (!dimension->targetValue) continue;
+      // Tested by one run-time op per candidate; the reader charges its own
+      // rule reads and honours the same ceilings.
+      if (heldTargets.contains(dimension->targetValue.get())) continue;
 
       const auto &target = dimension->targetValue->kind;
       if (std::holds_alternative<ScalarLiteral>(target)) {
@@ -85,8 +91,9 @@ std::size_t validateShape(const ShapeLiteral &shape, std::size_t depth,
             "compiled shape predicates support only scalar literal or nested "
             "literal targets");
       }
-      const auto nestedSize = validateShape(**nested, depth + 1, active,
-                                            remainingValidationNodes, limits);
+      const auto nestedSize =
+          validateShape(**nested, depth + 1, active, remainingValidationNodes,
+                        limits, heldTargets);
       // Legacy !dimension rules ignore their target after checking absence.
       // Validate that target, but do not charge code that will not be emitted.
       if (!dimension->negated) {
@@ -175,7 +182,7 @@ VQLCompiler::shapePredicateOfCell(const CellRef value,
   // the shape it stands for, wherever it was computed.
   const std::array<CellRef, 1> held{value};
   if (const auto holds =
-          emitShapeHoldsForPathTargets(held, candidate, "(a call result)"))
+          emitShapeHoldsForRunTimeShape(held, candidate, "(a call result)"))
     return holds;
   expandedPredicateShapes_.push_back(
       expandPredicateShape(shapeOfHandle(value, "(a call result)")));
@@ -199,7 +206,7 @@ VQLCompiler::compileShapePredicateValue(const ValueExpr &expression,
     else if (const auto found = varBindings_.find(name);
              found != varBindings_.end() && found->second)
       held = {*found->second};
-    if (const auto holds = emitShapeHoldsForPathTargets(held, candidate, name))
+    if (const auto holds = emitShapeHoldsForRunTimeShape(held, candidate, name))
       return holds;
     expandedPredicateShapes_.push_back(
         expandPredicateShape(shapeOfVariable(name)));
@@ -253,6 +260,18 @@ ShapeLiteral VQLCompiler::expandPredicateShape(const ShapeLiteral &shape) {
     auto *dimension = std::get_if<DimensionShapeRule>(&entry.rule);
     if (!dimension || !dimension->targetValue) continue;
     const ValueExpr &target = *dimension->targetValue;
+    // A target naming a handle the run-time reader must test stays a name:
+    // its rules are the cells', and are read there.
+    if (const auto *spelled = std::get_if<std::string>(&target.kind)) {
+      const std::string name =
+          spelled->starts_with('$') ? spelled->substr(1) : *spelled;
+      if (!functorBindings_.contains(name))
+        if (const auto handle = runTimeShapeHandle(cellsHeldBy(name), name)) {
+          dimension->targetValue = std::make_shared<ValueExpr>(target);
+          shapeHoldsTargets_.emplace(dimension->targetValue.get(), *handle);
+          continue;
+        }
+    }
     std::optional<ShapeLiteral> inner;
     if (const auto *nested =
             std::get_if<std::shared_ptr<ShapeLiteral>>(&target.kind);
@@ -301,8 +320,9 @@ CellRef VQLCompiler::compileShapePredicate(const ShapeLiteral &written,
   // shape, so a variable lowers as the literal it stands for.
   const ShapeLiteral &shape = resolvedPredicateShape(written);
   std::unordered_set<const ShapeLiteral *> active;
-  const auto expanded = validateShape(
-      shape, 1, active, remainingShapePredicateValidationNodes_, shapeLimits_);
+  const auto expanded =
+      validateShape(shape, 1, active, remainingShapePredicateValidationNodes_,
+                    shapeLimits_, shapeHoldsTargets_);
   if (expanded > remainingShapePredicateRules_) {
     throw std::invalid_argument(std::format(
         "compiled query exceeds maximum expanded shape predicate size {}",
@@ -442,6 +462,10 @@ CellRef VQLCompiler::compileShapePredicateImpl(const ShapeLiteral &shape,
     CellRef matches;
     if (resolved.scalarTarget) {
       matches = compareTarget(neighbor, *resolved.scalarTarget);
+    } else if (const auto held =
+                   shapeHoldsTargets_.find(rule.targetValue.get());
+               held != shapeHoldsTargets_.end()) {
+      matches = emitShapeHolds(neighbor, held->second);
     } else {
       const auto *nested =
           std::get_if<std::shared_ptr<ShapeLiteral>>(&rule.targetValue->kind);

@@ -2714,3 +2714,69 @@ opcode, no change to `ShapeHolds`, no VM change, no host function. The approved 
   `std:functional/filter` copies values, which loses the cell identity `ShapeHolds` tests.
 - Tests: `tests/xuzz/vql_std_shape_test.cpp` (answers equal to the opcode, charges, fuel, unmarked
   numbers, stale and missing witnesses, a composed `d.vql.nested` shape).
+
+### 11.6 Card APPLYSHAPE: static consumers and shapes the reader owns (built 2026-12-02)
+
+The card asked two things inside the approval boundary (no opcode, no run-time `apply_shape`
+mutation, no P2): path-target shapes in the compiled consumers where the lowering can resolve them,
+and deep composed nests through the existing `ShapeHolds` where only a predicate is needed.
+
+**Built** (branch `applyshape`).
+
+- *(a) `apply_shape` assigns a held path target* (`compile_semantic_shape.cpp`,
+  `compile_shape_value.cpp`). While `apply_shape` resolves its shape, `shapeOfHandle` no longer
+  refuses a handle with `d.vql.via` rules: `recordViaPaths` reads each path cell from the handle's
+  cells, checks it is a rootless path with a live epoch witness (refusing by name otherwise) and
+  records it against the table rule's target expression, which every flattened copy of the rule
+  shares. The lowering then applies the path to each subject with the existing `ApplyPath` opcode
+  (`emitApplyPath`, whose run-time witness check and walker charges apply) and requires exactly one
+  cell (`emitExactlyOneCell`: "reaches no cell" and "reaches several cells" assertions). The mask,
+  the reciprocal-collision check and the mutation group are the existing ones. A handle composed in
+  braces (`{ $held, +d.tag }`) works for the same reason. The records are per call and restored on
+  exit, so a nested call cannot clear them and no other consumer sees them.
+- *(b) a shape that only the reader can test is tested by it* (`compile_shape_cells.cpp`,
+  `compile_shape_predicate.cpp`). `runTimeShapeHandle` replaces the path-only test: a single held
+  handle with a path target, or one that shares another handle by a `d.vql.nested` box, lowers to
+  `ShapeHolds` as a bare predicate (`[$s]`, quantifiers, `?$s`), and as the target of a braced
+  predicate rule (`[{ +d.n: $held }]`: the target stays a name and the neighbour is tested with
+  `ShapeHolds`, validated as one rule, charged at run time). The cause of the old refusal was that
+  the compile-time table keeps a composed target as the *name* of a variable in the scope the handle
+  was made in, which a later query does not have; the cells do not need the name. It is now routed
+  by what the cells hold, not by a depth, so there is no new depth constant. The static lowering
+  stands for every shape with neither a path target nor a box. Refusals by name keep their messages:
+  stale, late, unmarked, a stream of several handles one of which has a path target.
+- *Cycles.* `ShapeHolds` charges one cycle per rule read through a box as before; a deep composed
+  predicate is stopped by the executor's cycle limit, and a path assignment charges the walker's own
+  per-link cycles.
+
+**Refused, by name, and why.**
+
+- `project` of any shape with a target, a path target included: `project` takes a mask and refuses
+  every target (scalar ones too), so a path target is refused as "path target (d.vql.via)", not
+  lowered. A target-filtering `project` is P2, which is not built.
+- A path target on a nested rule, in `apply_shape`: nested assignment is unsupported, and the path
+  is tested whole by `ShapeHolds`.
+- A path target composed into a shape that is then nested or minted under another rule
+  (`{ +d.n: $held }`) or composed into a bare predicate beside other rules: refused as before, since
+  no handle holds the combination.
+- A path that reaches nothing or several cells when assigned: a run-time assertion (the reader
+  answers no match for nothing, and refuses several, Q10).
+
+**Waits on the opcode decision.** Run-time `apply_shape` of a handle (a handle not known while the
+query is compiled, a handle from another session, a computed or late rule) needs a new mutation
+opcode, since `compileSemanticShapeCall` emits `VqlMaskLinks` and `Link` with fixed-arity operands
+and no reader takes a rule cell. It would have to cover: the subject stream; the handle number and
+the three ceilings, as `ShapeHolds` takes them; the marker and epoch witnesses of the handle, every
+nested shape and every path; the mask, folded from the rule rank as `planMaskRemovalsFor` does, over
+a stripped copy of the rules; per assignment rule (a signed, non-negated, non-bidirectional
+dimension rule) the target read by kind, namely a scalar boxed fresh per subject (`VqlBoxScalar`'s
+reading), a path applied to the subject (`ApplyPath`'s walker) with the exactly-one rule, and the
+void and binder kinds as no assignment; refusal of nested, pivot, computed and late rules; the
+`d.clone` refusal; the reciprocal-collision check across subjects and rules; one mutation group so a
+refusal leaves the subject untouched; one cycle per rule read and the walker's own charges;
+mesh-impure and not exportable, as `ShapeHolds` is. Run-time `project` (P2) waits on the S2 verdict.
+
+Tests: `tests/xuzz/vql_shape_consumers_test.cpp` (15 tests: held, variable-held and composed path
+assignment against the inline literal and `ShapeHolds`, per-subject paths, the refusals above, deep
+composed predicates against their literal nests at depths 1 to 12, a handle held across queries, a
+braced target, cycle growth and the cycle limit, and a stale shared handle).

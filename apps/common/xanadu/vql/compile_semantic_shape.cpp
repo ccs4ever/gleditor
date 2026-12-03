@@ -92,6 +92,38 @@ VQLCompiler::compileProject(const FunctionInvocation &fn,
   return {result};
 }
 
+CellRef VQLCompiler::emitExactlyOneCell(const CellRef stream,
+                                        const std::string &what) {
+  const auto begin = emitOp(OpcodeKind::StreamBegin, "#SHAPE_PATH_BEGIN");
+  emitInput(begin, stream);
+  const CellRef iterator = core_.arena().makeCell();
+  emitOutput(begin, iterator);
+  const auto next = emitOp(OpcodeKind::IteratorNext, "#SHAPE_PATH_FIRST");
+  emitInput(next, iterator);
+  const CellRef item    = core_.arena().makeCell();
+  const CellRef present = core_.arena().makeCell();
+  emitOutput(next, item);
+  emitOutput(next, present);
+  const auto some = emitOp(OpcodeKind::Assert, "#SHAPE_PATH_SOME");
+  emitInput(some, present);
+  emitInputConstant(some, what + " reaches no cell; expected one");
+  const auto extra = emitOp(OpcodeKind::IteratorNext, "#SHAPE_PATH_EXTRA");
+  emitInput(extra, iterator);
+  const CellRef extraItem    = core_.arena().makeCell();
+  const CellRef extraPresent = core_.arena().makeCell();
+  emitOutput(extra, extraItem);
+  emitOutput(extra, extraPresent);
+  const auto single = emitOp(OpcodeKind::Not, "#SHAPE_PATH_SINGLE");
+  emitInput(single, extraPresent);
+  const CellRef exactlyOne = core_.arena().makeCell();
+  emitOutput(single, exactlyOne);
+  const auto only = emitOp(OpcodeKind::Assert, "#SHAPE_PATH_ONLY");
+  emitInput(only, exactlyOne);
+  emitInputConstant(only, "one cardinality violation: " + what +
+                              " reaches several cells; expected one");
+  return item;
+}
+
 std::vector<CellRef> VQLCompiler::compileSemanticShapeStep(
     const PathStep &step, const CellRef current, const bool hasContext) {
   const auto &fn = std::get<FunctionInvocation>(step.selector);
@@ -105,7 +137,23 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   if (fn.args.size() != 2) refuse(fn.name + " requires 2 argument(s)");
   // A literal, a shape variable or a shape-returning call, expanded while
   // compiling: the graph never carries a shape (compile_shape_value.cpp).
-  const auto resolved = resolveShapeValue(fn.args[1]);
+  // apply_shape alone reads a handle's path targets (it applies each path to
+  // its subject); project takes a mask and refuses every target. The records
+  // are this call's, so a call nested in an argument cannot clear them.
+  const bool assigns      = fn.name == "apply_shape";
+  auto outerPaths         = std::exchange(shapeViaPaths_, {});
+  const bool outerAllowed = std::exchange(shapePathTargetsAllowed_, assigns);
+  const struct Restore {
+    VQLCompiler &compiler;
+    decltype(outerPaths) &paths;
+    bool allowed;
+    ~Restore() {
+      compiler.shapeViaPaths_           = std::move(paths);
+      compiler.shapePathTargetsAllowed_ = allowed;
+    }
+  } restore{*this, outerPaths, outerAllowed};
+  const auto resolved      = resolveShapeValue(fn.args[1]);
+  shapePathTargetsAllowed_ = false;
   if (!resolved)
     refuse(fn.name + " requires a shape literal, a shape variable or a call "
                      "of a function whose body is a shape literal");
@@ -235,6 +283,17 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   // evaluation, which is what a scalar target always meant.
   const auto resolveTarget = [&](const DimensionShapeRule &rule,
                                  const CellRef subject) {
+    // A path target is applied to this subject, as a rootless path is, and
+    // must reach exactly one cell: the link has one partner, and ShapeHolds
+    // refuses a path that reaches several.
+    if (const auto path = shapeViaPaths_.find(rule.targetValue.get());
+        path != shapeViaPaths_.end()) {
+      const std::array<CellRef, 1> from{subject};
+      const auto reached = emitApplyPath(from, path->second);
+      return emitExactlyOneCell(reached.front(),
+                                "the path target of shape rule '" +
+                                    rule.dimName + "' for a subject");
+    }
     const auto arguments = compileArgument(*rule.targetValue, subject);
     if (std::holds_alternative<ScalarLiteral>(rule.targetValue->kind) &&
         arguments.size() == 1) {
