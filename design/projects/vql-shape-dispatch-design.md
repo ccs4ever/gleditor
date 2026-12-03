@@ -1911,6 +1911,8 @@ while cell identity stays live. That distinction matters in §8.2.
 
 ### 8.3 The alternative: capture by reference, or re-evaluate at use
 
+Route (b) is **refused** (owner ruling, §8.3.1, 2026-12-03).
+
 Each computed rule would hold an expression, and the target would be evaluated each time the shape
 is applied or tested. What it requires:
 
@@ -1930,6 +1932,11 @@ is applied or tested. What it requires:
   spec §4.12's closure work already provides, than as hidden laziness inside a shape literal.
 
 #### 8.3.1 Route (b) use-case spike (2026-12-03, branch `routeb`, read-only)
+
+**Owner ruling (2026-12-03): route (b) is REFUSED.** The spike found no compelling case. The refusal
+wording stays. Revisit only for a concrete workflow that the cheaper alternatives below do not
+serve: repeated-binder equality in `ShapeHolds`, targets in `project`, and a documented two-step
+query. Each of those needs its own approval.
 
 *Question.* The owner asked, at §11.10, whether there is a compelling use case for route (b): a
 computed rule whose expression reads the candidate (`+d.x := ./...`), or which is minted in a loop
@@ -2010,11 +2017,12 @@ an epoch witness on the closure. `ShapeHolds` stays the only run-time predicate:
 supplies a *target value* for one rule, and the neighbour comparison remains `VqlCompare` Equal
 inside the opcode, so there is still one test and no second predicate language.
 
-**Recommendation.** Do not build route (b). Keep the refusal and its wording. If a pull appears,
-fund the cheaper routes first: (i) a repeated-binder equality inside `ShapeHolds` for cases 1 to 3
-(a separate approval, since it changes shape binders), (ii) targets in `project` (P2 follow-up) for
-case 6, and (iii) a documented two-step query for case 5. Revisit route (b) only with a concrete
-workflow that none of these serves and that someone outside this repository depends on.
+**Recommendation (adopted as the ruling above).** Do not build route (b). Keep the refusal and its
+wording. If a pull appears, fund the cheaper routes first: (i) a repeated-binder equality inside
+`ShapeHolds` for cases 1 to 3 (a separate approval, since it changes shape binders), (ii) targets in
+`project` (P2 follow-up) for case 6, and (iii) a documented two-step query for case 5. Revisit route
+(b) only with a concrete workflow that none of these serves and that someone outside this repository
+depends on.
 
 ### 8.4 What each choice needs recorded
 

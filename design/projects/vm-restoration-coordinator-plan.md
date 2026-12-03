@@ -1018,3 +1018,9 @@ VM decode and operand checks, mesh, export, stdlib raw calls and vagent derive f
 print its one UPPER_SNAKE mnemonic, and the "fill the mnemonic gaps" card is absorbed. User-visible
 text changes are the disassembly mnemonics. Runs before V6 item 3: ApplyLens is a row plus its VM
 body.
+
+Route (b) refused (2026-12-03, owner ruling, §8.3.1 of `vql-shape-dispatch-design.md`, branch
+`routeb`): the use-case spike found no compelling case, so closure re-entry per candidate is not
+built and the refusal wording stays. Revisit only for a concrete workflow that the cheaper
+alternatives do not serve; each of them (repeated-binder equality in `ShapeHolds`, targets in
+`project`, a documented two-step query) needs its own approval.
