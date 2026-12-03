@@ -637,6 +637,17 @@ public:
   [[nodiscard]] bool executionLimited() const noexcept {
     return workRemaining_.has_value();
   }
+  /// The work fuel left, or nullopt when work is unlimited. Read and restored
+  /// by the one caller that must not spend the run's fuel: settle and reclaim
+  /// holding a closure (WorkCharge::Uncharged).
+  [[nodiscard]] std::optional<std::size_t> workRemaining() const noexcept {
+    return workRemaining_;
+  }
+  /// Const as consumeWork() is: the fuel is accounting, not the arena's cells.
+  void
+  restoreWorkRemaining(const std::optional<std::size_t> work) const noexcept {
+    workRemaining_ = work;
+  }
   void consumeWork() const {
     if (workRemaining_) {
       if (*workRemaining_ == 0)

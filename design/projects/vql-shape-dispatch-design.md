@@ -3292,3 +3292,105 @@ closure's cells and rewrite its integer references. Nested closures captured by 
 the open case there. Item 3: `ApplyLens` as an enumerator, an `opcode_table.hpp` row and its VM
 body, with `mesh_lens_channel` unchanged. A held closure created from a lens needs the lens to hold
 its closure first.
+
+### 11.13 Card V6-2, settle and reclaim carry a held closure (built 2026-12-03, branch `v6settle`)
+
+The second of the three owner-approved core changes. Settle and reclaim no longer pin the program or
+the arena because of a closure; a stale held closure refuses by name where it is applied. No opcode
+was added, no `ArenaManifold` link semantics changed, route (b) and export relocation were not
+touched. Item 3 (`ApplyLens`, opcode 104) is still owed.
+
+*Settle.* `ProgramArea::settle` (`vql/execution.cpp`) finds each result or binding that is a closure
+root the program minted, calls `captureClosure` while its cells exist, removes the root from the set
+`CopyOut` re-mints (which refuses a runtime object, `arena_copy_out.cpp`, and is unchanged),
+releases the program, and calls `assembleClosure` after the release. The new root joins
+`replacements`, so every holder (the results, the session's bindings) is rewritten by the one
+`applyCopyOut` the other copies use. A closure shared by a result and a binding, or two closures
+sharing a capture, are each captured once and each own their captured cells (a by-value copy per
+closure, as §11.12 ruled). Two refusals keep the old behaviour, by name, in
+`programRetainedBecause()`: an image that cannot be read (the capture's own message), and an
+enclosing program area still outstanding (`assembleClosure` refuses under a mark and refusing after
+the release would lose the closure, so it is asked for before). A closure result no longer retains
+the program: for `let $k := 10; let $f := \($x) $x + $k; return $f` the arena grew by 148 cells on
+the unmodified base (whole program kept) and by 112 now, which is the closure and the dimension its
+first hold names; a second identical query adds one cell fewer, and a collection finds nothing else
+above the pin (tested). The held closure already older than the program is still shared by number,
+as in §11.12.
+
+*Reclaim.* `VQLEngine::reclaim` (`vql/reclaim.cpp`) moves a held closure as a whole instead of
+declining. For each root that is a held closure above the arena's floor it reads the image first,
+leaves the root out of the roots so its cells are garbage, runs the unchanged
+`ArenaManifold::reclaim`, prunes the lent VM's assembly state for the dead cells, and assembles each
+image again after the swap. The integer references inside the closure (descriptor, frame, operand
+and capture cells) are rewritten because the closure is built again from an image that holds no
+number, not because a second walker patches them in place; a second enumerator of every
+number-bearing cell would have to stay equal to `captureClosure`'s and the image already is that
+enumeration. The new root joins the same old-to-new map the shape boxes use, so `env_`, the results,
+the host roots and the mounts are rekeyed through one `to()`. `ReclaimReport::cellsAfter` and the
+pin floor now count the assembled cells, which are survivors. A closure whose image cannot be read
+(a captured cell that has since gained a link, a stale witness) stays a root and the collection
+declines on it as before (`Unmovable`, tested). `VQLEngine::attachVm` lends the running query's VM,
+because a second VM over the core would replace the first one's write guard; with none attached
+reclaim makes a short-lived one, which is right only when no other VM runs over that core. *Known
+cost:* the first hold in a session names `d.vortex.held`, which writes the `d.dims` tail (an older
+cell), and the arena reports `LinkedFromOlderCell` for the first collection after it, which pins
+what is below the dimension, the first closure included. This is the same pin any first dimension
+costs; the closures held after it move freely. A VM other than the lent one that assembled a closure
+keeps stale entries for its cells until it prunes; opcode kinds are also read from cell content,
+which is why a fresh VM runs a moved closure.
+
+*Work fuel.* Capture and assembly charge one unit per node. Settle and reclaim are the engine's
+bookkeeping after a run, and the mesh and host evaluators run settle under execution limits and then
+read the answer: fuel spent holding a closure is taken from that read, and an exhausted budget after
+the release would lose a closure already read. Both therefore pass `WorkCharge::Uncharged`, which
+suspends the fuel for the call and restores it (`ArenaManifold::workRemaining` and
+`restoreWorkRemaining`, accessors only; the walk stays bounded by the node limit). A direct caller
+of `captureClosure` or `assembleClosure` pays, as before.
+
+*Behaviour change, by design (§11.12 by-value rule).* A closure that captured a plain session cell
+(`let $f := \($x) $saved`) used to answer that very cell, because the live closure captures by
+identity and settle kept the program. A held closure answers a copy with equal content. A captured
+cell that is linked (a position in a store or slice) is refused by capture, so the program is kept
+and identity holds there. `vql_session_binding_publication_test` now compares text for that case.
+
+*The witness.* The witness is the box §11.12 added: the release epoch the root was minted in. Moving
+builds a new root, so its box records the epoch it was built in, and `heldClosureIsCurrent` is true
+after every move. What it catches is a number that moved without the closure being rebuilt, here an
+`ArenaManifold::reclaim` the engine did not run: the root slides to a new number and a later epoch
+while the box still records the old one. `heldClosureStaleReason` (`held_closure.cpp`) is the one
+reading. `ApplyClosure` and `CheckClosureCall` call it before parsing the closure
+(`vortex_closures.cpp`) and fail with
+`held closure N is stale: it was assembled in release epoch a and the arena now reports b ...`;
+`captureClosure` calls it first and refuses the same way, so a stale closure is neither run nor
+copied (tested by forcing a foreign reclaim, minting over the old numbers, and applying). An
+ordinary closure value has no box and is untouched, so the check costs one dimension lookup per
+apply.
+
+*Nested closures: refused by name.* The smaller honest step. Supporting a closure captured by a held
+closure means capturing recursively into the image and assembling the inner one first, which needs a
+stream-capture slot that names a closure (an integer reference) to be rewritten at assembly: that is
+a second kind of node and a cycle policy (a closure that captures itself through a variable),
+neither of which a result of this card needs. `captureClosure` refuses a captured cell that is a
+runtime object ("a nested closure is refused"), settle then keeps the program for that result
+exactly as before and says why, and the closure still runs (tested with `\($y) $f($y)`).
+
+*Tests.* `tests/xuzz/held_closure_test.cpp`: a closure result is held and retains nothing; a
+collection after it finds no program cell; two closures sharing a capture; a nested closure keeps
+the program by name; a bound closure survives a collection renumbered with the same result and the
+same cycle count; a held closure that cannot be read declines by name; a stale held closure refuses
+by name on apply and on capture. Three tests of other files asserted retention and were updated to
+the held behaviour: `vql_program_release_closure_test` (a closure result, a bound closure),
+`vql_program_release_runtime_object_test` (a closure returned by application) and the identity check
+in `vql_session_binding_publication_test`. The item-1 test
+`ReclaimDeclinesByNameWhileARootReachesAHeldClosure` asserted the old behaviour and is replaced by
+the renumbering test and the decline-by-name test; `AVqlLambdaIsHeldAndCalledAfterItsProgramIsGone`
+no longer expects a retained program.
+
+*Refused alternatives.* (1) An in-place move that rewrites each integer reference: a second
+enumeration of number-bearing cells that must match capture's. (2) Re-keying the witness box on move
+instead of rebuilding: it would let a number that moved behind the engine's back read as current.
+(3) A VM per collection: it replaces the running VM's write guard.
+
+*Owed to item 3.* `ApplyLens` as an enumerator, its `opcode_table.hpp` row and VM body, with
+`mesh_lens_channel` unchanged; a lens that holds its closure calls `holdClosure` (or settle's path)
+and may rely on `heldClosureStaleReason`. Nested closures stay refused until a card needs them.
