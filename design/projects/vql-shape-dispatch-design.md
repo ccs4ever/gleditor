@@ -1911,6 +1911,8 @@ while cell identity stays live. That distinction matters in §8.2.
 
 ### 8.3 The alternative: capture by reference, or re-evaluate at use
 
+Route (b) is **refused** (owner ruling, §8.3.1, 2026-12-03).
+
 Each computed rule would hold an expression, and the target would be evaluated each time the shape
 is applied or tested. What it requires:
 
@@ -1928,6 +1930,99 @@ is applied or tested. What it requires:
 - It *would* give the "live" reading some users expect, and make a shape a true thunk. A first-class
   live value is better expressed as an explicit closure the user writes (`$f`) and applies, which
   spec §4.12's closure work already provides, than as hidden laziness inside a shape literal.
+
+#### 8.3.1 Route (b) use-case spike (2026-12-03, branch `routeb`, read-only)
+
+**Owner ruling (2026-12-03): route (b) is REFUSED.** The spike found no compelling case. The refusal
+wording stays. Revisit only for a concrete workflow that the cheaper alternatives below do not
+serve: repeated-binder equality in `ShapeHolds`, targets in `project`, and a documented two-step
+query. Each of those needs its own approval.
+
+*Question.* The owner asked, at §11.10, whether there is a compelling use case for route (b): a
+computed rule whose expression reads the candidate (`+d.x := ./...`), or which is minted in a loop
+or function body, evaluated per candidate by VM re-entry. *Method.* Sources read: the VQL spec
+(§4.8, §4.10.2), this document, the dynamic-view tests, `vql_computed_shape_test.cpp` (the refusals
+themselves), `view-system.md`, `ux_workflow_real_work.md`, the system-xanadoc and vlace/vicon/vlog
+documents. *No example below was run*: no build was made. An alternative is "tested" only where a
+test in the tree already shows the form; the rest is read from the spec and marked.
+
+**What a per-candidate rule would mean.** `ShapeHolds` tests equality only (a neighbour's value
+against a target), so a per-candidate predicate rule is "the neighbour along `d.x` equals a function
+of the candidate". A per-candidate assignment rule (`apply_shape`) writes a function of each
+subject. Reading is already served: a dynamic view evaluates `+d.x := ./...` against each source,
+lazily, for path projections (§4.10.2, `vql_dynamic_view_computed_test.cpp`). What is refused is the
+rule inside a *shape value* given to `ShapeHolds`, `apply_shape` or `project`.
+
+**The finding that matters most.** Most "per-candidate" wishes are *per-anchor*: the expression
+reads the cell the walk started from or a variable, not the candidate. `first` from an anchor with
+`{ +d.owner := $anchor/+d.owner }` is route (a) and works. Only an expression that reads `./` is
+route (b).
+
+| #   | case, with the VQL wanted                                                         | alternative                                                                                     | how often              | class      |
+| --- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------- | ---------- |
+| 1   | self-equality filter: `##/d.items[{ +d.owner := ./+d.assignee }]`                 | comparison predicate `##/d.items[./+d.owner = ./+d.assignee]` (the spec's predicate form)       | common                 | NOT NEEDED |
+| 2   | join through a neighbour: `[{ +d.team := ./+d.lead/+d.team }]`                    | the same, as a path comparison in a predicate or `where`                                        | occasional             | NOT NEEDED |
+| 3   | adjacent duplicates: `##/d.seq*[{ +d.next := ./value() }]`                        | `[./+d.next/value() = ./value()]`; or a repeated binder, which is unification, not re-entry     | rare                   | NOT NEEDED |
+| 4   | anchor-relative first: `first($a, d.tab, +, { +d.owner := $a/+d.owner })`         | built, route (a), by value                                                                      | common                 | NOT NEEDED |
+| 5   | materialise a derived dimension: `apply_shape($tasks, { +d.label := ./value() })` | a dynamic view for reads (tested); for a write, `for $t in $tasks` and a per-cell write (unrun) | occasional             | CONVENIENT |
+| 6   | `project($t, { *, +d.label := ./value() })`, a detached copy with a derived field | dynamic view `$t{ *, +d.label := ./value() }` (tested); `project` refuses every target (§11.6)  | occasional             | CONVENIENT |
+| 7   | reusable per-candidate predicate held in a variable and passed to a function      | a closure `\(.) ./+d.a = ./+d.b` or a `def`; §8.3 already says a live value is a closure        | occasional             | NOT NEEDED |
+| 8   | rules minted in a loop: `for $i in $xs let $s := { +d.n := $i/+d.k }`             | by value cannot be captured (one handle cell per loop); build the shape per turn from a `def`   | rare                   | NOT NEEDED |
+| 9   | saved filters, smart folders, settings validation in system xanadocs              | store the query text and compile at use; range rules are inequalities, which shapes cannot say  | none found in the docs | NOT NEEDED |
+| 10  | xuzz link selection and navigation, view dispatch (`view-system.md`)              | C++ and keymap routines over constant or settings-valued rules (route (a) already)              | none found             | NOT NEEDED |
+| 11  | VPL grids and vlace/vicon/vlog per-cell formulas                                  | those languages own per-element computation; none asks VQL shapes for it                        | none found             | NOT NEEDED |
+
+**Verdict: no case is COMPELLING.** The strongest is 5, and its gap is atomicity and the reciprocal
+collision check that `apply_shape`'s one mutation group gives and a loop of writes does not. A
+two-step query (compute the values in one query into variables, then assign) keeps both. The
+second-strongest, 6, is a refusal of `project` itself (it takes no targets), which route (b) would
+not fix. Cases 1 to 3 are the commonest wishes and are all non-linear patterns, "two places agree",
+which belong to unification: a repeated binder inside one `ShapeHolds` evaluation (spec §4.8.2 shows
+`+d.tag: $t`; a shape binder is refused today as "field binding in a shape"). That route needs no
+re-entry, no closure and no V6, and it would keep the wildcard family.
+
+**What (b) would cost, for any of them.**
+
+- *Re-entry per candidate per computed rule.* `ShapeHolds` charges one cycle per rule (§2.6.7: 2
+  cycles for one rule). A re-entered closure adds its own graph cycles per candidate, so a computed
+  rule is priced by its expression, not by the rule count; the §11.1 bound (median 0.25, worst 1.0
+  of the operation's cost) would have to be re-ruled for such rules, since the ratio is unbounded.
+- *Cycle charging* must be to the caller's budget (a callee that ran free would defeat `maxCycles`),
+  and a run stopped inside re-entry leaves a partly evaluated predicate, which must be a refusal and
+  not "no match".
+- *The wildcard family is lost* for such shapes (§8.3): the static lowering cannot read an
+  expression, so `*`, `!*` and exact masks beside a computed rule would route to the slow opcode.
+- *Purity.* A predicate must not mint cells or write. The closure body must be refused if it holds
+  any such op, and the test needs a purity check VQL does not make today.
+- *Lifetime and witnesses.* A closure descriptor dies with its program (V6's blocker), and every
+  captured binding needs a witness (§8.3); the by-value copy is what removes both.
+- *Sealing.* The result depends on when the test runs, so memoisation and sealed artifacts are not
+  sound, as for `ShapeHolds` (already mesh-impure).
+
+**Test-shaped examples.** None, since no case is compelling. For the record, case 5 is the one an
+override would be checked against: store with cells `a` (value "x"), `b` (value "y") on `d.items`;
+`apply_shape($items, { +d.label := ./value() })` then `$items/+d.label/value()` answers `x y`; with
+one subject whose expression yields two values, the whole call is refused and no subject is touched
+(the atomicity case 5 stands on).
+
+**Minimum opcode, if the owner overrides.** `ShapeHoldsComputed` is not recommended; if built it
+would be `ShapeHolds`'s operands plus a closure cell, with these rules. Operands: candidate, handle
+(as `ShapeHolds`), the three ceilings, plus one `maxReentryCycles`. The closure must be a pure,
+captureless-or-by-value-captured graph from V6 items 1 to 3, with one cell parameter (the candidate)
+and one scalar result. Cycles: the callee's cycles are charged to the caller, capped by
+`maxReentryCycles` per candidate, so total cost is bounded by `candidates x rules x cap`; exceeding
+the cap refuses by name. Refused: a closure that mints, writes or reads a stream (one value, or
+refuse), a nested computed rule, a computed rule beside a pivot or late rule, and any handle without
+an epoch witness on the closure. `ShapeHolds` stays the only run-time predicate: the closure
+supplies a *target value* for one rule, and the neighbour comparison remains `VqlCompare` Equal
+inside the opcode, so there is still one test and no second predicate language.
+
+**Recommendation (adopted as the ruling above).** Do not build route (b). Keep the refusal and its
+wording. If a pull appears, fund the cheaper routes first: (i) a repeated-binder equality inside
+`ShapeHolds` for cases 1 to 3 (a separate approval, since it changes shape binders), (ii) targets in
+`project` (P2 follow-up) for case 6, and (iii) a documented two-step query for case 5. Revisit route
+(b) only with a concrete workflow that none of these serves and that someone outside this repository
+depends on.
 
 ### 8.4 What each choice needs recorded
 
