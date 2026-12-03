@@ -694,13 +694,25 @@ private:
                           std::size_t depth, std::size_t &rulesLeft);
   /// Emits the graph that evaluates a computed target once and writes a fresh
   /// scalar copy (or the void marker) onto @p rule.
-  /// ShapeHolds for a shape variable's cells when one of its rules has a path
-  /// target (d.vql.via), which no static lowering can read; absent when none
-  /// does, so the literal lowering stands.
+  /// The handle @p held stands for when only the run-time reader can test it:
+  /// one of its rules has a path target (d.vql.via), which no static lowering
+  /// can read, or shares another handle by a box (d.vql.nested), which the
+  /// compile-time table holds only as the name of a variable in the scope it
+  /// was made in. Absent when neither does, so the literal lowering stands.
+  /// Refuses by name what the reader would refuse at run time.
   std::optional<zigzag::CellRef>
-  emitShapeHoldsForPathTargets(std::span<const zigzag::CellRef> held,
-                               zigzag::CellRef candidate,
-                               const std::string &name);
+  runTimeShapeHandle(std::span<const zigzag::CellRef> held,
+                     const std::string &name);
+  /// The cells variable @p name holds, whichever way it is bound.
+  std::vector<zigzag::CellRef> cellsHeldBy(const std::string &name) const;
+  /// One ShapeHolds op testing @p candidate against the handle @p handle.
+  zigzag::CellRef emitShapeHolds(zigzag::CellRef candidate,
+                                 zigzag::CellRef handle);
+  /// ShapeHolds for @p held when runTimeShapeHandle says it needs one.
+  std::optional<zigzag::CellRef>
+  emitShapeHoldsForRunTimeShape(std::span<const zigzag::CellRef> held,
+                                zigzag::CellRef candidate,
+                                const std::string &name);
   /// A rule's path target (d.vql.via): a rule-owned copy of @p steps.
   void linkPathTarget(zigzag::CellRef rule, const DimensionShapeRule &spec,
                       const ShapeDimensions &dims,
@@ -714,6 +726,15 @@ private:
                               const ShapeDimensions &dims);
   void appendShapeRules(ShapeLiteral &result, const ShapeLiteral &from);
   ShapeLiteral shapeOfVariable(const std::string &name);
+  /// Records the path cell of each of @p cell's path-target rules against the
+  /// target expression of the table rule it was made from, for apply_shape.
+  /// Refuses by name a path that is stale or not rootless, and a path target
+  /// that is not on a top-level rule (a nested shape is not assigned).
+  void recordViaPaths(zigzag::CellRef cell, const ShapeLiteral &table,
+                      const std::string &name);
+  /// The one cell @p stream holds, or a run-time assertion naming @p what.
+  zigzag::CellRef emitExactlyOneCell(zigzag::CellRef stream,
+                                     const std::string &what);
   /// The rules a marked handle stands for; refuses a handle with no record.
   const ShapeLiteral &shapeOfHandle(zigzag::CellRef cell,
                                     const std::string &name);
@@ -989,6 +1010,17 @@ private:
   std::size_t nextContractValidatorId_{};
   bool compilingGraphContract_{false};
   std::unordered_map<const ValueExpr *, zigzag::CellRef> shapeTargetConstants_;
+  /// A target expression of an expanded predicate shape that names a handle
+  /// only the run-time reader can test; the predicate emits ShapeHolds for the
+  /// neighbour instead of inlining the rules.
+  std::unordered_map<const ValueExpr *, zigzag::CellRef> shapeHoldsTargets_;
+  /// While apply_shape resolves its shape: a handle's path targets (d.vql.via)
+  /// are read from its cells and recorded here instead of refused. The key is
+  /// the rule's target expression, which every copy of the table's rule shares,
+  /// so the lowering finds the path cell a flattened rule reads. Any other
+  /// consumer finds the flag clear and refuses a path target by name.
+  bool shapePathTargetsAllowed_{false};
+  std::unordered_map<const ValueExpr *, zigzag::CellRef> shapeViaPaths_;
   /// Handle cell to expanded shape (decision D4: shapes are syntax, so the
   /// compiler resolves them and the VM never holds one). Seeded from
   /// CompilationOptions::initialShapes and grown only by registerShape, so it

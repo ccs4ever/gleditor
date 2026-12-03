@@ -524,10 +524,19 @@ void VQLCompiler::linkPathValue(const CellRef rule,
   linkPathTarget(rule, spec, dims, *steps);
 }
 
+std::vector<CellRef> VQLCompiler::cellsHeldBy(const std::string &name) const {
+  if (const auto found = streamBindings_.find(name);
+      found != streamBindings_.end())
+    return found->second;
+  if (const auto found = varBindings_.find(name);
+      found != varBindings_.end() && found->second)
+    return {*found->second};
+  return {};
+}
+
 std::optional<CellRef>
-VQLCompiler::emitShapeHoldsForPathTargets(const std::span<const CellRef> held,
-                                          const CellRef candidate,
-                                          const std::string &name) {
+VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
+                                const std::string &name) {
   if (held.empty() || std::ranges::any_of(held, [&](const CellRef cell) {
         return handleKindOf(cell) != HandleKind::Shape;
       }))
@@ -536,12 +545,20 @@ VQLCompiler::emitShapeHoldsForPathTargets(const std::span<const CellRef> held,
   if (!dims) return std::nullopt;
   const auto &arena = core_.arena();
   std::vector<CellRef> paths;
+  bool shares = false;
   for (const CellRef handle : held) {
     const auto found = viaTargets(arena, *dims, handle, shapeLimits_.maxDepth);
     if (!found) refuseTarget(found.error() + " (shape value '$" + name + "')");
     paths.insert(paths.end(), found->begin(), found->end());
+    // A rule that shares another handle names it by its box, which the static
+    // table cannot follow (it holds the inner shape as a variable's name, in
+    // the scope the handle was made in): only the run-time reader does.
+    const auto boxes =
+        sharedShapeBoxes(arena, *dims, handle, shapeLimits_.maxDepth);
+    if (!boxes) refuseTarget(boxes.error() + " (shape value '$" + name + "')");
+    shares = shares || !boxes->empty();
   }
-  if (paths.empty()) return std::nullopt;
+  if (paths.empty() && (!shares || held.size() != 1)) return std::nullopt;
   if (held.size() != 1)
     refuseTarget("VQL shape value '$" + name +
                  "' is several shapes, one with a path target: a shape with a "
@@ -557,8 +574,9 @@ VQLCompiler::emitShapeHoldsForPathTargets(const std::span<const CellRef> held,
   if (!late) refuseTarget(late.error() + " (shape value '$" + name + "')");
   if (*late || lateHandles_.contains(handle))
     refuseTarget("VQL shape value '$" + name +
-                 "' has a path target and a rule whose target is read at each "
-                 "use: the cells hold no value for it");
+                 "' is tested by the run-time reader (it has a path target or "
+                 "shares another shape) and has a rule whose target is read "
+                 "at each use: the cells hold no value for it");
   const auto pathDims = ensurePathDimensions(core_);
   for (const CellRef path : paths) {
     if (!isPathCell(arena, pathDims, path))
@@ -567,7 +585,11 @@ VQLCompiler::emitShapeHoldsForPathTargets(const std::span<const CellRef> held,
     if (const auto stale = stalePathReason(arena, pathDims, path))
       refuseTarget(*stale + " (path target of shape value '$" + name + "')");
   }
+  return handle;
+}
 
+CellRef VQLCompiler::emitShapeHolds(const CellRef candidate,
+                                    const CellRef handle) {
   const CellRef op = emitOp(OpcodeKind::ShapeHolds, "#SHAPE_HOLDS");
   emitInput(op, candidate);
   // The handle is a constant of this program, checked by the opcode against
@@ -579,6 +601,15 @@ VQLCompiler::emitShapeHoldsForPathTargets(const std::span<const CellRef> held,
   const CellRef result = core_.arena().makeCell();
   emitOutput(op, result);
   return result;
+}
+
+std::optional<CellRef>
+VQLCompiler::emitShapeHoldsForRunTimeShape(const std::span<const CellRef> held,
+                                           const CellRef candidate,
+                                           const std::string &name) {
+  const auto handle = runTimeShapeHandle(held, name);
+  if (!handle) return std::nullopt;
+  return emitShapeHolds(candidate, *handle);
 }
 
 void VQLCompiler::emitShapeTargetCapture(const CellRef rule,

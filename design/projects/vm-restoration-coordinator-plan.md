@@ -970,3 +970,10 @@ handle, three ceilings, answers Bool) and `std:shape/first` (anchor number, dime
 handle, three ceilings, answers `found` and a cell number). No opcode, VM or host change; the handle
 and ceilings pass straight into the opcode, so the witness checks, the unmarked-number refusal and
 the per-rule cycle charge apply unchanged. Tests: `tests/xuzz/vql_std_shape_test.cpp`.
+
+Card APPLYSHAPE built (2026-12-02, §11.6 of `vql-shape-dispatch-design.md`, branch `applyshape`):
+`apply_shape` assigns a held handle's path targets by `ApplyPath` per subject (exactly one cell),
+and a handle with a path target or a `d.vql.nested` box is tested by `ShapeHolds` as a predicate or
+a braced rule's target, which lifts the deep-composed-nest refusal. `project` of a target stays
+refused by name. No opcode, VM or core change. Waiting on the opcode decision: run-time
+`apply_shape` mutation (§11.6 lists what it must cover) and P2.
