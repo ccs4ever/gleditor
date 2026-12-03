@@ -42,6 +42,8 @@
 #include <string_view>
 #include <vector>
 
+#include <gleditor/cpp26.hpp>
+
 #include "common/xanadu/vql/ast.hpp"
 #include "common/xanadu/vql/shape_limits.hpp"
 #include "common/xanadu/vql/view_cells.hpp"
@@ -178,6 +180,10 @@ struct PathWalkBudget {
   /// Cell reads the whole walk may make; absent means maxSteps times the cells
   /// one step could reach, which no honest path exceeds.
   std::optional<std::size_t> maxVisits;
+  /// Called once per step before it is walked; false means the caller's cycles
+  /// are spent and the walk ends refused as FuelExhausted. Absent for a walk
+  /// that is charged to the arena's fuel alone.
+  std::optional<gleditor::cpp26::function_ref<bool()>> chargeStep;
 };
 
 /// The cells a walk reached, in walk order with duplicates kept (a stream, as

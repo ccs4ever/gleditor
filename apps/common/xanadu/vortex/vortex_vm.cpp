@@ -29,6 +29,10 @@ namespace zigzag::vortex {
 
 namespace {
 
+// What run() ends in when its cycles are spent; an opcode that charges beyond
+// its own step ends in the same words, which callers classify as a budget.
+constexpr std::string_view maxCyclesMessage = "Exceeded max cycles";
+
 constexpr std::size_t maxParameterPipelineInstructions = 1000;
 
 bool sourceMutatingPrimitive(const OpcodeKind kind,
@@ -1052,6 +1056,13 @@ ExecutionResult VortexVM::executeEpochOfCell(const CellRef opcode,
   }
 }
 
+bool VortexVM::chargeCycle() noexcept {
+  if (cycleRoom_ && cycleSurcharge_ >= *cycleRoom_) return false;
+  ++cycleSurcharge_;
+  ++totalCycles_;
+  return true;
+}
+
 ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
                                             std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message) {
@@ -1146,9 +1157,20 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
       if (!plan) return std::unexpected{plan.error()};
       return !plan->removals.empty();
     };
-    const auto answer =
-        xanadu::vql::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
-                                static_cast<CellRef>(*handle), limits, probe);
+    // One cycle per rule read, nested rules and path steps included, so the
+    // run's cycle budget bounds the evaluation as it bounds every other opcode.
+    bool spent        = false;
+    const auto charge = [&] {
+      if (chargeCycle()) return true;
+      spent = true;
+      return false;
+    };
+    const auto answer = xanadu::vql::shapeHolds(
+        core_, *shapeDims, *pathDims, *candidate, static_cast<CellRef>(*handle),
+        limits, probe, charge);
+    if (spent)
+      return ExecutionResult{.success      = false,
+                             .errorMessage = std::string{maxCyclesMessage}};
     if (!answer) return fail(answer.error());
     outputs.emplace_back(*answer);
     return {};
@@ -5366,6 +5388,17 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
             .errorMessage =
                 "execution cursor does not match the active scoped choice"};
   }
+  // A run nested in an opcode meters its own steps and hands the outer step's
+  // room back.
+  struct RoomRestore {
+    VortexVM &vm;
+    std::optional<std::uint64_t> room;
+    std::uint64_t surcharge;
+    ~RoomRestore() {
+      vm.cycleRoom_      = room;
+      vm.cycleSurcharge_ = surcharge;
+    }
+  } const restoreRoom{*this, cycleRoom_, cycleSurcharge_};
   for (std::size_t i = 0; i < maxCycles; ++i) {
     if (stopToken.stop_requested()) {
       abortOwnedMutationGroups(cursor, std::nullopt);
@@ -5437,15 +5470,18 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
                              .failingClause     = std::nullopt,
                              .errorMessage      = "Halted"};
     }
-    auto res = step(cursor);
+    cycleRoom_      = maxCycles - i - 1;
+    cycleSurcharge_ = 0;
+    auto res        = step(cursor);
     if (!res.success) {
       return res;
     }
+    i += static_cast<std::size_t>(cycleSurcharge_);
   }
   return ExecutionResult{.success           = false,
                          .contractViolation = ContractViolationKind::None,
                          .failingClause     = std::nullopt,
-                         .errorMessage      = "Exceeded max cycles"};
+                         .errorMessage      = std::string{maxCyclesMessage}};
 }
 
 std::size_t VortexVM::stepScheduler(std::stop_token stopToken) {

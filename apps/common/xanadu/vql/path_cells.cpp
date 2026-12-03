@@ -339,6 +339,9 @@ std::expected<PathWalk, PathRefusal> walkPath(zigzag::vortex::VortexCore &core,
   };
 
   for (const PathStepSpec &step : *steps) {
+    if (budget.chargeStep && !(*budget.chargeStep)())
+      return refuse(PathRefusalKind::FuelExhausted,
+                    "VQL a path walk ran out of cycles");
     // readPath set the cell from each step's d.vql.dim edge; a spec nothing
     // read from cells has none and cannot be walked.
     if (!step.cell)
