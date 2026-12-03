@@ -25,6 +25,7 @@
 #include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace {
@@ -309,6 +310,28 @@ std::string exportRefusal(Graph &g) {
   }
   EXPECT_EQ(store.latest(), before) << "a refusal writes nothing";
   return message;
+}
+
+// The other persistence road, promote(), copies no operand wing and no
+// relocation for a reference cell (the same walk over a plain Halt with one
+// input also loses its input), so a promoted JumpIndirect would name nothing
+// once loaded. The host refuses it by name and writes nothing.
+TEST(JumpIndirectTest, PromoteAndAttachRefusesAProgramWithAnIndirectJump) {
+  VortexHost host(nullptr);
+  auto &core      = host.primaryContext().core;
+  const auto halt = host.primaryContext().vm.mintOpcode(OpcodeKind::Halt);
+  const auto jump =
+      host.primaryContext().vm.mintOpcode(OpcodeKind::JumpIndirect);
+  const auto holder = core.makeReference(halt);
+  ASSERT_TRUE(holder);
+  core.bindInput(jump, *holder);
+  auto scroll = std::make_shared<xanadu::UserPermascroll>();
+  xanadu::Store store(scroll);
+  const auto before   = store.opCount();
+  const auto promoted = host.promoteAndAttachToStore(
+      jump, zigzag::noCell, "d.spin", DimVector::POS, store, store.latest());
+  EXPECT_FALSE(promoted);
+  EXPECT_EQ(store.opCount(), before) << "a refusal writes nothing";
 }
 
 TEST(JumpIndirectTest, ANumberOperandRefusesExportByName) {

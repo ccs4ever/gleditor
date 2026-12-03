@@ -464,8 +464,7 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
         core.attachPrecondition(cellOf[at], cellOf[condition]);
       for (const auto condition : op->postconditions)
         core.attachPostcondition(cellOf[at], cellOf[condition]);
-    } else if (const auto *data =
-                   std::get_if<HeldDataNode>(&image.nodes[at])) {
+    } else if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at])) {
       if (data->pipeline)
         core.attachPipeline(cellOf[at], cellOf[*data->pipeline]);
       if (data->names && !core.setReference(cellOf[at], cellOf[*data->names]))

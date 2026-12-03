@@ -423,3 +423,9 @@ and never an integer. Paths are under `apps/common/xanadu/vortex/` unless they s
   jumps inside the copy; a holder naming no instruction refuses.
 - **Format.** No on-disk shape changed: a reference cell is an ordinary `SetValue` with an existing
   kind, and the sample stores hold no exported indirect jump. `opsSegmentFormatVersion` stays 3.
+- **Promotion.** `zigzag::promote` copies no operand wing and no relocation for a reference cell (a
+  plain `Halt` with one input loses its input the same way), so `promoteAndAttachToStore` refuses a
+  program containing a `JumpIndirect` by name and writes nothing; `exportProgram` is the road that
+  relocates it, and `JumpIndirectTest` round-trips it through export, save, load and run.
+- **Still Int64.** VAgent `RunCall` / `RunResume` fail targets and the head box still read Int64;
+  converting them needs owner approval.

@@ -8,6 +8,7 @@
 #include <format>
 #include <iostream>
 #include <thread>
+#include <unordered_set>
 
 #include <gleditor/logging.hpp>
 
@@ -644,6 +645,29 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
     const xanadu::MicroversionId &parent) {
   if (entryOpcode == noCell || !primary_.arena.contains(entryOpcode)) {
     return std::nullopt;
+  }
+
+  // promote() carries no relocation for a reference cell, and an operand
+  // wing is not among what it copies, so a persisted JumpIndirect would name
+  // no instruction once loaded. Refuse it by name rather than persist a jump
+  // that goes nowhere; exportProgram is the road that relocates it.
+  {
+    std::unordered_set<CellRef> seen{entryOpcode};
+    std::vector<CellRef> frontier{entryOpcode};
+    for (std::size_t at = 0; at < frontier.size(); ++at) {
+      const auto kind = primary_.vm.getOpcodeKind(frontier[at]);
+      if (kind == OpcodeKind::JumpIndirect) {
+        GLEDITOR_LOG_WARN("vortex.edit",
+                          "cannot promote JumpIndirect (cell {}): its "
+                          "reference is relocated by exportProgram only",
+                          frontier[at]);
+        return std::nullopt;
+      }
+      if (const auto next = primary_.arena.linked(
+              frontier[at], primary_.core.dims().spin, DimVector::POS);
+          next && seen.insert(*next).second)
+        frontier.push_back(*next);
+    }
   }
 
   auto promoted = zigzag::promote(store, parent, primary_.arena, entryOpcode);

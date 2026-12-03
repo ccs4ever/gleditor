@@ -467,7 +467,7 @@ TEST(TransportAndOrParallelTest,
 
     // Entry: Choice(bind1) -> bind0
     const CellRef choiceOp = vm.mintOpcode(OpcodeKind::Choice, "choice_root");
-        core.bindInput(choiceOp, bind1);
+    core.bindInput(choiceOp, bind1);
     std::ignore = arena.link(choiceOp, core.dims().spin, DimVector::POS, bind0);
     return choiceOp;
   };
