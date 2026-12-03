@@ -1,0 +1,189 @@
+/**
+ * @file held_closure.hpp
+ * @brief A closure kept by the session, assembled outside any program area.
+ *
+ * A closure's descriptor, frame, body and captured environment are arena cells,
+ * and a program area releases every cell minted after its mark, so a closure a
+ * query made dies with the query (or pins the whole program, which is what
+ * settle does today). A *held* closure is the same object assembled from a
+ * by-value image of the closure, at a point where no mark is outstanding: every
+ * cell of it sits below the next program's mark, so a release cannot take it
+ * and the VM calls it with the ordinary ApplyClosure.
+ *
+ * Capture and assembly are two steps because the source dies with its program:
+ * capture() is read-only and may run inside the program area, assemble() runs
+ * after the release and refuses while a mark is outstanding. hold() is the two
+ * together for a source that is still there.
+ *
+ * Captures are by value. A captured cell becomes a fresh cell with the same
+ * content and value and no links; what may and may not be captured is listed
+ * on capture() and each refusal names its cell. The image owns copies and no
+ * cell number, so it stays valid whatever happens to the source.
+ *
+ * Cells and dimensions, not a blob. A held closure is the closure value the
+ * VM already reads, plus one link on d.vortex.held from its root to a box cell
+ * holding the release epoch the root was minted in. The box is a cell of its
+ * own, as d.vql.dim's boxes are, so the link cannot evict a neighbour; the
+ * epoch is the witness a later card (copy-out and reclaim of a held closure)
+ * reads to tell the closure it recorded from a number reused after a release.
+ *
+ * Not mesh-pure and not exportable: a held closure is applied by ApplyClosure
+ * or CheckClosureCall, whose rows in opcode_table.hpp refuse the mesh, and
+ * exportProgram refuses a session that holds one. Copy-out, settle and reclaim
+ * of a held closure are the next card; until then settle shares it by number
+ * (it is older than every program mark) and reclaim declines by name while a
+ * root reaches it (VQLEngine's Unmovable), see vql-shape-dispatch-design.md
+ * section 11.12.
+ */
+#ifndef COMMON_XANADU_VORTEX_HELD_CLOSURE_HPP
+#define COMMON_XANADU_VORTEX_HELD_CLOSURE_HPP
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "common/xanadu/vortex/vortex_vm.hpp"
+
+namespace zigzag::vortex {
+
+/// The dimension a held closure's root links on, to its epoch box.
+inline constexpr std::string_view heldClosureDimensionName = "d.vortex.held";
+
+/// Most nodes (cells that are not captures) one image may hold. A closure body
+/// is a few dozen cells; the bound is there so a pathological graph refuses by
+/// name instead of walking the arena, and is a ceiling on one closure, not on
+/// how many a session holds.
+inline constexpr std::size_t defaultHeldClosureNodeLimit = 65'536;
+
+/// Why a closure could not be held, in words that name the cell or the rule.
+struct HeldClosureRefusal {
+  std::string message;
+};
+
+/// A cell copied by value: content, kind and bits, and no links.
+struct HeldCellImage {
+  xanadu::ValueKind kind{xanadu::ValueKind::None};
+  std::uint64_t bits{};
+  std::string text;
+};
+
+/// A plain operand, local or captured cell. A pipeline head rides on it when
+/// the cell heads one (the +d.spin link a parameter cell carries).
+struct HeldDataNode {
+  HeldCellImage image;
+  std::optional<std::size_t> pipeline;
+};
+
+/// An instruction cell and its code edges, by node index.
+struct HeldOpNode {
+  OpcodeKind kind{};
+  HeldCellImage image;
+  std::optional<std::size_t> next;
+  std::vector<std::size_t> inputs;
+  std::vector<std::size_t> outputs;
+  std::vector<std::size_t> preconditions;
+  std::vector<std::size_t> postconditions;
+};
+
+struct HeldFramePort {
+  std::size_t slot{};
+  FramePortKind kind{FramePortKind::Cell};
+};
+
+struct HeldFrameNode {
+  std::size_t entry{};
+  std::vector<std::size_t> locals;
+  std::vector<HeldFramePort> argumentPorts;
+  std::vector<HeldFramePort> resultPorts;
+};
+
+struct HeldDescriptorNode {
+  std::optional<std::size_t> frame;
+  std::size_t captureStreamCount{};
+  std::size_t minFormalCount{};
+  std::size_t maxFormalCount{};
+  std::vector<ClosureFrameInput> frameInputs;
+  std::optional<std::size_t> variadicFormalIndex;
+  std::optional<std::vector<std::optional<std::string>>> formalNames;
+};
+
+using HeldNode =
+    std::variant<HeldDataNode, HeldOpNode, HeldFrameNode, HeldDescriptorNode>;
+
+/// An owned, by-value copy of one closure value: no cell number of any arena.
+struct HeldClosureImage {
+  std::vector<HeldNode> nodes;
+  std::size_t descriptor{};
+  /// One list of data-node indices per captured stream, in stream order.
+  std::vector<std::vector<std::size_t>> captures;
+};
+
+/**
+ * @brief Read @p closureValue into an image. Read-only: legal inside a program
+ * area, which is where the source usually still is.
+ *
+ * Copied by value: the closure's descriptor, its frame descriptors (the frame
+ * and every frame or closure descriptor the body names), the body's
+ * instructions and their code edges, and every operand, local and captured
+ * cell. Refused, each naming its cell:
+ *  - a captured or operand cell that has any link (a live cell of a store or
+ *    a slice: its position is not a value), other than a pipeline head on an
+ *    operand;
+ *  - a captured cell that is a runtime object (a closure value, a bindings
+ *    record: it names cells by number);
+ *  - an operand that is a closure value or bindings record;
+ *  - a cell that is a proxy, a quote occurrence, quotes store bytes, or holds
+ *    a handle (OpHandle, ExternRef, ForeignOpHandle, or any kind that is not
+ *    None, Bool, Int64, Double or Timestamp);
+ *  - an instruction whose opcode-table row refuses export (a numeric control
+ *    target or a run-time handle names a cell number that a copy would leave
+ *    pointing at the source), or that is memoized;
+ *  - a cell used as an instruction in one place and as data in another;
+ *  - an image larger than @p nodeLimit.
+ */
+[[nodiscard]] std::expected<HeldClosureImage, HeldClosureRefusal>
+captureClosure(const VortexVM &vm, CellRef closureValue,
+               std::size_t nodeLimit = defaultHeldClosureNodeLimit);
+
+/**
+ * @brief Mint @p image as session-owned cells and return the closure value.
+ *
+ * Refused while a mark is outstanding: a cell minted under a mark is that
+ * program's, which is exactly what this exists to avoid. All or nothing: a
+ * refusal leaves the arena as it was (the dimension d.vortex.held, named on
+ * first use, stays; it is a name, not a cell of the closure).
+ */
+[[nodiscard]] std::expected<CellRef, HeldClosureRefusal>
+assembleClosure(VortexVM &vm, const HeldClosureImage &image);
+
+/// captureClosure() then assembleClosure(), for a source that is still there
+/// and a point where no mark is outstanding.
+[[nodiscard]] std::expected<CellRef, HeldClosureRefusal>
+holdClosure(VortexVM &vm, CellRef closureValue,
+            std::size_t nodeLimit = defaultHeldClosureNodeLimit);
+
+/// The dimension d.vortex.held, if any closure was ever held in this arena.
+[[nodiscard]] std::optional<DimRef>
+heldClosureDimension(const VortexCore &core);
+
+/// Whether @p cell is the root of a held closure, and the epoch it was minted
+/// in when it is. @p heldDimension is heldClosureDimension() of the same core,
+/// passed in so a scan of many cells resolves it once.
+[[nodiscard]] std::optional<ArenaManifold::ReleaseEpoch>
+heldClosureEpoch(const ArenaManifold &arena, DimRef heldDimension,
+                 CellRef cell);
+
+/// True when the held closure @p cell is still the cell it was assembled as:
+/// its recorded epoch is the one the arena reports for it now.
+[[nodiscard]] bool heldClosureIsCurrent(const ArenaManifold &arena,
+                                        DimRef heldDimension, CellRef cell);
+
+} // namespace zigzag::vortex
+
+#endif // COMMON_XANADU_VORTEX_HELD_CLOSURE_HPP

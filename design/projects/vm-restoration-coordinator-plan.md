@@ -1018,3 +1018,12 @@ VM decode and operand checks, mesh, export, stdlib raw calls and vagent derive f
 print its one UPPER_SNAKE mnemonic, and the "fill the mnemonic gaps" card is absorbed. User-visible
 text changes are the disassembly mnemonics. Runs before V6 item 3: ApplyLens is a row plus its VM
 body.
+
+Card V6-1 built (2026-12-03, §11.12 of `vql-shape-dispatch-design.md`, branch `v6desc`): a closure
+can be assembled as session-owned cells outside the program area (`vortex/held_closure.{hpp,cpp}`,
+capture then assemble, by value, one `d.vortex.held` epoch box on the root), survives its program's
+release and is called by the unchanged `ApplyClosure`. Export refuses a session that holds one;
+`ApplyClosure` and `CheckClosureCall` already refuse the mesh. Settle shares it by number, reclaim
+declines by name while a root reaches it. No opcode, no `ArenaManifold` link-semantics change, no
+lens refusal lifted. Waiting on item 2 (copy-out, settle and reclaim carry a held closure, with a
+witness each) and then item 3 (`ApplyLens`, opcode 104).
