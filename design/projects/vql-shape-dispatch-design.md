@@ -2964,3 +2964,78 @@ non-handles, the rule ceiling, malformed operands, the `1 + rules + cells` cycle
 `ShapeProject` and `1 + cells` of `ProjectTopology`, spent cycles in the fold and in the copy, a
 cycle-limited query, and every name table), `opcode_tables_agree_test.cpp` and the ceiling constants
 of six other tests moved to 103.
+
+### 11.10 Card COMPUTEDVAL, computed rules by value (built 2026-12-03, branch `computedval`)
+
+*Approval.* The owner approved route (a) of §8: a computed rule `+d.x := expr` is evaluated once,
+where the shape is minted, and its value is stored in the shape's cells as an ordinary target. §8.2
+is the reading; §8.3 (route (b), closure re-entry per candidate) is **not approved and nothing was
+built toward it**. No opcode, no VM re-entry, no change to `ArenaManifold` link semantics or reclaim
+and no opcode table row was needed. Pivot and late rules keep their refusals.
+
+*What a computed rule is now.* At the mint of a shape (`fillShapeCells`, `capturesByValue` in
+`compile_shape_cells.cpp`) a computed rule whose expression reads no candidate and which is made
+outside a loop or function body is written exactly as the plain rule `+d.x: expr` is: the rule cell,
+its `d.vql.dim` edge, one fresh scalar on `d.vql.target`, kind `dim`. It is the same
+`emitShapeTargetCapture` graph code (§8.2's one-value iterator pair and `VqlBoxScalar` copy), with
+two differences set by `TargetCapture::Computed`: an empty result refuses instead of becoming the
+`d.vql.void` rule, and the messages name the computed rule.
+
+*What the expression may reference at mint.* Anything the query compiler can evaluate where the
+shape is made, in the scope there: bound variables (scalars and cells), paths rooted at a variable
+or at `##`, functions and arithmetic, version pins (read at the pin and frozen). A cell is read for
+its scalar, so a cell-valued result is copied (§8.2, "the value is copied, not the cell").
+
+*What it may not reference, and the refusal.*
+
+| expression                                               | refusal (by name)                                                                                           |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| reads the candidate (`./...`, a partial path or functor) | kept as a dynamic-view rule; every shape reader refuses: "per-candidate computed rules need route (b)"      |
+| an unbound `$name`                                       | "computed shape rule 'd.x' names $t, which is not bound: a computed rule reads a value and never binds one" |
+| a name holding a path, shape or view handle              | "... holds a path, shape or view handle and not a scalar"                                                   |
+| a shape literal or a closure                             | "... has a shape or a closure as its value ... Per-candidate computed rules need route (b)"                 |
+| made in a loop, function body or frame                   | not captured (one handle cell serves every turn); readers refuse with the route (b) wording                 |
+| zero values                                              | run-time assertion "computed shape rule 'd.x' yields no value; ... expected one"                            |
+| several values                                           | run-time assertion "one cardinality violation: computed shape rule 'd.x' yields several values"             |
+| a handle reached through a path (no scalar content)      | not detected: copied as the empty text it reads as, as a plain `d.x: expr` target is (a known limit)        |
+
+Zero is refused where a plain rule keeps it as `d.vql.void` ("never matches", spec l.666): `:=`
+asserts a value, so an empty one is an authoring error and a presence-only or never-matching rule
+must not appear from it silently. The mint is one graph run, so every refusal leaves no shape: the
+program stops before the rule is linked to a handle that is returned.
+
+*Witnessing a cell-valued result.* The stored target is never the source cell: it is a fresh scalar
+child of the rule, so it needs no witness of its own and lives and dies with the handle, whose epoch
+witness (W2) is checked by every reader as for a literal shape. Editing or releasing the source cell
+cannot change or dangle the shape (`ACellValuedResultIsCopiedAndTheHandleStaysWitnessed`).
+
+*Cost, charged at mint.* The evaluation, the one-value check and the copy are graph ops of the
+program that makes the shape, so they are charged against that run's cycle budget and fuel as any
+ops are; a mint that runs out of cycles ends in the usual `Exceeded max cycles` with no shape. A
+reader pays what it pays for a literal rule: one cycle per rule read (§11.3), no extra read and no
+VM re-entry. Measured by `ACostIsChargedAtTheMintAndAReaderPaysALiterals`: the mint costs more than
+a literal's, the `[$s]` read of a computed and of a literal shape cost the same cycles.
+
+*How readers see it.* `ShapeHolds` (101) and `ApplyShape` (102) read a `dim` rule with a scalar
+target, so a computed rule matches and assigns as `+d.x: value`. `ShapeProject` (103) refuses it as
+it refuses every target: "project accepts dimension masks; use apply_shape for target assignments",
+naming the rule. The static lowering keeps reading the table, where a computed expression would be
+read again at the consumer, so a held shape with a computed rule is routed to the opcodes
+(`holdsComputedRule`, in `runTimeShapeHandle` and `runTimeApplyShapeHandle`): the cells hold the
+value and the opcode reads it. A dynamic view still reads the table's expression, per source, as
+before (§4.10.2): the same `{ +d.x := ... }` literal is a shape value here and a view rule there.
+
+*Composition, and one limit.* A computed shape nested as a target of another (`{ +d.ref: $inner }`)
+is shared by a `d.vql.nested` box and read through it, so the value stays the one captured. A shape
+composed by spread (`{ $inner, +d.z }`) is a new literal: its computed rule is evaluated again in
+the composing scope, as a plain `+d.x: $n` target already is (§11.4, the compile-time table keeps
+expressions). The value is then the one of the composition, not of `$inner`; nest it to keep the
+captured value.
+
+*Refused alternative.* Route (b): hold the expression in the shape and re-enter the VM for each
+candidate. It needs a code value per rule (V6's closure lifetime), a reader that can run code and
+witnesses on every captured binding (§8.3). Every per-candidate computed rule is refused with
+"per-candidate computed rules need route (b)" until a spike finds use cases and the owner approves
+it.
+
+Tests: `tests/xuzz/vql_computed_shape_test.cpp`.
