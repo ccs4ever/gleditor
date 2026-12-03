@@ -481,7 +481,7 @@ TEST(VQLPathValueOpcodeTest, TheDecodeCeilingReachesItAndStopsThere) {
                 static_cast<std::int64_t>(OpcodeKind::ShapeHolds))),
             OpcodeKind::ShapeHolds);
   EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ApplyShape) + 1)));
+      static_cast<std::int64_t>(OpcodeKind::ShapeProject) + 1)));
 }
 
 TEST(VQLPathValueOpcodeTest, TheNameTablesKnowIt) {
@@ -583,7 +583,7 @@ TEST(VQLPathValueOpcodeTest, VagentRefusesAnApplyPathWithTheWrongOperandCount) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(core, vm, *binds);
   EXPECT_EQ(arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ApplyShape));
+            static_cast<std::int64_t>(OpcodeKind::ShapeProject));
   const auto op = vm.mintOpcode(OpcodeKind::ApplyPath);
   core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));

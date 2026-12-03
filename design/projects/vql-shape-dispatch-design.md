@@ -800,20 +800,20 @@ Q7. **vagent.** *Settled by the approval of P4:* the arity rows are in scope, th
 The owner ruled on the design as follows. Each ruling is recorded with what it changes in this
 document and what it costs, since a ruling that adds work should say so.
 
-| item | ruling                  | what it changes                                                                                                             |
-| ---- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| P1   | approved                | `ShapeHolds` is built; (c) is the run-time predicate half, not a candidate. Q1 falls away.                                  |
-| P2   | approved                | `ShapeProject` is approved as an opcode; whether it has a consumer rides on S2 (§4.3 item 4).                               |
-| P3   | approved                | The 4096 and 128 ceilings become a `defaultSettingSpecs()` entry; prerequisite of P1.                                       |
-| P4   | approved, built (§11.7) | vagent arity rows for P1/P2: reverses my recommendation, adds an S pass and makes vagent a caller of shape ops. Settles Q7. |
-| P5   | approved                | `std:shape` is in scope, after the opcodes (§4.3 item 5), reusing existing stdlib per governance.                           |
-| Q1   | moot                    | Follows from P1.                                                                                                            |
-| Q3   | undecided pending cost  | Spike S2 (§7.1) ordered. Nothing in P2's implementation starts before its decision rule is applied.                         |
-| Q4   | yes                     | Own cards W1 and W2 (§7.2, §7.3), not folded into the shape cards, so each is accepted or rejected on its own evidence.     |
-| Q5   | analysis requested      | §8, with a recommendation and no decision.                                                                                  |
-| Q2   | open                    | P3 bounds the charge but does not choose the unit price.                                                                    |
-| Q6   | open                    | §8 assumes session-local shapes.                                                                                            |
-| Q7   | settled by P4           | See above.                                                                                                                  |
+| item | ruling                  | what it changes                                                                                                                 |
+| ---- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| P1   | approved                | `ShapeHolds` is built; (c) is the run-time predicate half, not a candidate. Q1 falls away.                                      |
+| P2   | approved, built (§11.9) | `ShapeProject` is approved as an opcode; whether it has a consumer rode on S2 (§4.3 item 4), and the owner accepted S2 (§11.9). |
+| P3   | approved                | The 4096 and 128 ceilings become a `defaultSettingSpecs()` entry; prerequisite of P1.                                           |
+| P4   | approved, built (§11.7) | vagent arity rows for P1/P2: reverses my recommendation, adds an S pass and makes vagent a caller of shape ops. Settles Q7.     |
+| P5   | approved                | `std:shape` is in scope, after the opcodes (§4.3 item 5), reusing existing stdlib per governance.                               |
+| Q1   | moot                    | Follows from P1.                                                                                                                |
+| Q3   | undecided pending cost  | Spike S2 (§7.1) ordered. Nothing in P2's implementation starts before its decision rule is applied.                             |
+| Q4   | yes                     | Own cards W1 and W2 (§7.2, §7.3), not folded into the shape cards, so each is accepted or rejected on its own evidence.         |
+| Q5   | analysis requested      | §8, with a recommendation and no decision.                                                                                      |
+| Q2   | open                    | P3 bounds the charge but does not choose the unit price.                                                                        |
+| Q6   | open                    | §8 assumes session-local shapes.                                                                                                |
+| Q7   | settled by P4           | See above.                                                                                                                      |
 
 Net price of the rulings: five approved items (three core-adjacent, one config, one stdlib), two
 spikes, two witness cards. Nothing in them changes the static path (D4): a program whose shapes are
@@ -821,13 +821,13 @@ all static stays byte-identical, which is the acceptance gate the later cards in
 
 ### 6.1 Second round, 2026-11-20
 
-| item | ruling                             | what it changes                                                                                                                            |
-| ---- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| P2   | gated on S2: accepted              | `ShapeProject` is built only if S2's decision rule (§7.1) is met; D1 and D2 are unaffected either way.                                     |
-| Q5   | capture by value at mint: accepted | D2 as revised. Four conditions: fresh scalar copy, exactly one value, empty never matches, an unbound `$name` stays a binder (§8.6).       |
-| Q8   | option (a) accepted (third round)  | No "apply only when absent" form in a shape literal; a `:=` default there refuses at mint by name; defaults stay lazy in contracts (§8.7). |
-| Q9   | forbid accepted (third round)      | A subject-relative computed target in a first-class shape value refuses at mint by name. The inline-at-consumer form stays (§8.7, §8.9).   |
-| RP1  | analysis requested (third round)   | The owner's rootless partial path as a target: analysed and priced in §8.9, with a recommendation and no approval taken.                   |
+| item | ruling                               | what it changes                                                                                                                            |
+| ---- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| P2   | gated on S2: accepted, built (§11.9) | `ShapeProject` is built only if S2's decision rule (§7.1) is met; D1 and D2 are unaffected either way.                                     |
+| Q5   | capture by value at mint: accepted   | D2 as revised. Four conditions: fresh scalar copy, exactly one value, empty never matches, an unbound `$name` stays a binder (§8.6).       |
+| Q8   | option (a) accepted (third round)    | No "apply only when absent" form in a shape literal; a `:=` default there refuses at mint by name; defaults stay lazy in contracts (§8.7). |
+| Q9   | forbid accepted (third round)        | A subject-relative computed target in a first-class shape value refuses at mint by name. The inline-at-consumer form stays (§8.7, §8.9).   |
+| RP1  | analysis requested (third round)     | The owner's rootless partial path as a target: analysed and priced in §8.9, with a recommendation and no approval taken.                   |
 
 Cost: nothing in D1 grows beyond one marker edge (`d.vql.void`); the by-value ruling applies to
 match and assignment targets and does not touch defaults. Q8 (a) costs nothing: it is a refusal
@@ -2877,3 +2877,90 @@ and 0.016) because that figure priced the fold alone and this the whole program,
 included.
 
 *Not built:* `ShapeProject` (P2), which keeps its refusal.
+
+### 11.9 Card P2, `ShapeProject` built (2026-12-03, branch `p2project`, commit `bb7dfc35`)
+
+*What the design required.* P2 (§3.2) is one opcode: `ShapeProject(stream, shape) -> stream`, the
+`project` of a handle read at run time. It folds the rule rank to an `EdgeSelection` (the fold of
+`compileProject`) and calls the unchanged `copyTopology`; same family as `ProjectTopology` (mints
+cells each run, not mesh-pure, refused at seal by name). `project` takes a mask only, so P2 as
+written does not lift the refusal of a rule with a target: it is lifted for the handle's *source* (a
+handle the static lowering cannot read), not for targets. A target-filtering `project` would be a
+different operation and is not built; both paths refuse it by name. Nothing else was needed: no
+change to `ArenaManifold` link semantics, to reclaim, or a second opcode.
+
+*The owner's condition.* S2 (§7.1.1.5) failed the cost bound at one scored case, on cycles alone:
+4096 rules over 1,041 cells, ratio 13.3, while fuel and wall were about 0.001. The owner accepted
+the bound as met on the condition that P2 charge one cycle per cell it copies, as card H charges
+`ShapeHolds` one per rule read (§11.3), so cycles reflect the copy work. That is built for **both**
+paths so they stay comparable: `copyTopology` takes an optional charge (`TopologyCharge`), asked
+once for each distinct cell the walk finds, which is each cell the copy will mint. It is asked
+during the walk, before the first copy is minted, so a run out of cycles ends in the usual
+`Exceeded max cycles` with no cell and no trail left behind (`ArenaManifold` is untouched; a new
+`TopologyCopyRefusal::OutOfCycles` carries it back). `VortexVM::projectStream` is the one body
+`ProjectTopology` and `ShapeProject` share, so what they copy and what it costs cannot differ.
+
+- *Opcode 103, `ShapeProject`,* appended after `ApplyShape` (102); no number moved. Five inputs, the
+  subject stream, the handle's cell number and the three ceilings (as `ApplyShape` takes them), one
+  stream output of detached copies. `VortexVM::readShapeOperands` now checks those operands for both
+  opcodes. Body: `vortex_shape_project.cpp`; the plan: `vql/shape_project.{hpp,cpp}`
+  (`planShapeProject`), over `readHandleRules` in `vql/shape_rules.cpp`, the rule reader
+  `planShapeApply` now shares (witnesses of the handle, nested shapes and paths before the first
+  rule, one cycle per rule, the rule ceiling).
+- *Refused by name:* a rule with any target (scalar, path, void, binder, nested: "project accepts
+  dimension masks; use apply_shape for target assignments", naming the rule), a pivot, computed or
+  late rule, a handle or nested shape or path whose marker or witness is missing or stale, a number
+  that is no shape handle, the rule ceiling. A refusal leaves no cell.
+- *Routing:* `runTimeApplyShapeHandle(expression, projects)` from `compileSemanticShapeCall`, the
+  same predicate `apply_shape` uses: a bare variable holding exactly one handle the compile-time
+  table has no record of, or one that shares another by a box. The plan is read once with no budget
+  where the query is compiled, so every refusal is raised before anything is minted. Every shape the
+  static lowering reads stays static, a path target included (refused as before).
+- *Name tables:* VQL `SHAPEPROJECT`, VPL `SHAPE_PROJECT`, the VM and mesh decode ceilings, the
+  stdlib raw-call refusal, `exportProgram` ("cannot export ShapeProject"), `mesh_evaluator` impure
+  and refused at seal, all by name, and `opcode_tables_agree_test.cpp` passes with no gap added.
+- *vagent:* an arity row, 5 in, 1 out, fixed, and the ceiling scalar moves to 103 (P4's "owes a
+  row"). **Purity decided as `ProjectTopology` is: not on the impure list.** It mints cells and
+  writes no link of any existing cell; `ApplyShape` is impure because it writes links. A forged
+  number reaches a refusal, as `ShapeHolds`' does.
+
+*Effect of the per-cell charge on existing tests and limits.* None of the 5,263 `xuzz_test` tests,
+267 `zigzag_test` or 841 `gleditor_test` tests that passed before changed result (the same 11, 1 and
+1 failures as the baseline); no existing test pinned a `ProjectTopology` cycle count, and no limit
+was raised. The default executor budget (`QueryExecutionOptions::maxCycles`, 100,000) now bounds a
+`project` at about that many copied cells, where before a copy of any size cost one cycle; that is
+the intended effect, and the new tests pin it (a copy of N cells costs `1 + N`, a spent budget mints
+nothing). Cycle counts of every `project` program rise by its copy size and by nothing else.
+
+*S2 against the real opcode* (`vql-shape-probe --s2`, one run, data in `.logs/w1/p2/project1.tsv`;
+the probe now lowers `project(##/d.items, $held)` through a second engine and runs the whole
+program, so overhead is the opcode program less the static program over the same subjects, which is
+the rule reading alone; differential: agrees on all 68 `project` cases, rollback ok). Over the 60
+scored cases (8 excluded by the 10x rule):
+
+| overhead / static program | median |  worst | bound            |
+| ------------------------- | -----: | -----: | ---------------- |
+| cycles (primary)          | 0.0191 | 3.0386 | 0.25 median, 1.0 |
+| arena fuel                | 0.0044 | 0.1304 | 0.25 median, 1.0 |
+| wall                      | 0.0126 | 0.3016 | 0.25 median, 1.0 |
+
+*The 4096-rule, 1,041-cell case.* Static program cycles went from 307 to 1,348 (the old 307 plus
+1,041 copied cells), so the ratio fell from 13.3 to **3.04**; fuel is 0.0010 (4,096 of 4,266,167)
+and wall is below the noise (the opcode program ran faster than the static one in that row, 7.3 s
+against 12.5 s, so the clamped overhead is 0). It is still above the literal 1.0 on cycles, because
+4,096 rule reads are 4,096 cycles against a copy of 1,041 cells: the charge brings the ratio near
+the rules-to-cells ratio of the case (3.9) and cannot do more, as each is one cycle per unit. The
+owner accepted the bound as met on the charge being built (above), so this is a finding for the
+record and not a reopened gate. Every other scored case is at most 0.765 on cycles
+(`exact {!*, +...}` over 64 rules and 18 cells), and the median over the 59 other scored cases is
+0.018. Wall figures are from one run under a load average that moved from 3 to 14 while it ran;
+cycles and fuel are deterministic.
+
+Tests: `tests/xuzz/vql_shape_project_opcode_test.cpp` (24 tests: 28 shapes against the static
+program over one, two and four subjects, composed handles to depth 12, a handle held across queries,
+static handles staying static, targets and shared nests refused by both paths with nothing left
+behind, late and pivot rules, stale and missing witnesses of the handle and of a nested shape,
+non-handles, the rule ceiling, malformed operands, the `1 + rules + cells` cycle count of
+`ShapeProject` and `1 + cells` of `ProjectTopology`, spent cycles in the fold and in the copy, a
+cycle-limited query, and every name table), `opcode_tables_agree_test.cpp` and the ceiling constants
+of six other tests moved to 103.

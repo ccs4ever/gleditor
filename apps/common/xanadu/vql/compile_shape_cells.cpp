@@ -7,6 +7,7 @@
 // only the handle: a stored shape, a result, a value that crossed a query.
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/shape_apply.hpp"
+#include "common/xanadu/vql/shape_project.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -590,7 +591,8 @@ VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
 }
 
 std::optional<CellRef>
-VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression) {
+VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression,
+                                     const bool projects) {
   const auto *spelled = std::get_if<std::string>(&expression.kind);
   if (!spelled) return std::nullopt;
   const std::string name = bareName(*spelled);
@@ -620,8 +622,16 @@ VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression) {
   }
   // Specialise time: the plan is read now, with no budget, so whatever the
   // opcode would refuse when it runs (a stale witness, a nested, pivot,
-  // computed or late rule, the clone dimension) is refused here by name.
+  // computed or late rule, the clone dimension, and for project any target) is
+  // refused here by name.
   const auto pathDims = ensurePathDimensions(core_);
+  if (projects) {
+    const auto selection = planShapeProject(core_, *dims, pathDims, handle,
+                                            shapeLimits_, [] { return true; });
+    if (!selection)
+      refuseTarget(selection.error() + " (shape value '$" + name + "')");
+    return handle;
+  }
   const auto plan = planShapeApply(core_, *dims, pathDims, handle, shapeLimits_,
                                    [] { return true; });
   if (!plan) refuseTarget(plan.error() + " (shape value '$" + name + "')");

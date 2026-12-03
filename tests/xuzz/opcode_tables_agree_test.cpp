@@ -32,7 +32,7 @@ namespace {
 namespace mesh = zigzag::vortex::mesh;
 using Wire     = xanadu::bencode::Value;
 
-constexpr auto kTopKind              = OpcodeKind::ApplyShape;
+constexpr auto kTopKind              = OpcodeKind::ShapeProject;
 constexpr auto kTopOrdinal           = static_cast<std::int64_t>(kTopKind);
 constexpr std::int64_t kOrdinalSpace = 256; // OpcodeKind is a uint8_t
 

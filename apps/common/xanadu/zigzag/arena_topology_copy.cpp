@@ -80,7 +80,8 @@ std::optional<std::uint32_t> spaceOfStore(const ArenaManifold &arena,
 std::expected<std::vector<CellRef>, TopologyCopyRefused>
 copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
              const EdgeSelection &selection, const DimRef cloneDim,
-             const std::optional<DimRef> runtimeObjectClaim) {
+             const std::optional<DimRef> runtimeObjectClaim,
+             const std::optional<TopologyCharge> charge) {
   const auto refuse = [](const TopologyCopyRefusal why, const CellRef cell) {
     return std::unexpected{TopologyCopyRefused{.reason = why, .cell = cell}};
   };
@@ -103,6 +104,8 @@ copyTopology(ArenaManifold &arena, const std::span<const CellRef> subjects,
       -> std::expected<std::size_t, TopologyCopyRefused> {
     if (const auto found = indexOf.find(source); found != indexOf.end())
       return found->second;
+    if (charge && !(*charge)())
+      return refuse(TopologyCopyRefusal::OutOfCycles, source);
     arena.consumeWork();
     if (!arena.contains(source))
       return refuse(TopologyCopyRefusal::UnknownSubject, source);

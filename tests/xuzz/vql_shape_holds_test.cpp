@@ -614,7 +614,7 @@ TEST(VQLShapeHoldsOpcodeTest, TheDecodeCeilingReachesItAndStopsThere) {
                 static_cast<std::int64_t>(OpcodeKind::ShapeHolds))),
             OpcodeKind::ShapeHolds);
   EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(
-      static_cast<std::int64_t>(OpcodeKind::ApplyShape) + 1)));
+      static_cast<std::int64_t>(OpcodeKind::ShapeProject) + 1)));
   EXPECT_TRUE(vm.registerProgramOps(std::vector<CellRef>{arena.makeScalarCell(
       static_cast<std::int64_t>(OpcodeKind::ShapeHolds))}));
 }

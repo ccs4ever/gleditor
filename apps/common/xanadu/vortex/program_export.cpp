@@ -245,6 +245,10 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
       throw std::runtime_error(
           "cannot export ShapeHolds: a shape handle is a cell of this "
           "session's arena and has no exported form");
+    if (*kind == OpcodeKind::ShapeProject)
+      throw std::runtime_error(
+          "cannot export ShapeProject: a shape handle is a cell of this "
+          "session's arena and has no exported form");
     if (*kind == OpcodeKind::ApplyShape)
       throw std::runtime_error(
           "cannot export ApplyShape: a shape handle is a cell of this "

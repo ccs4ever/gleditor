@@ -323,6 +323,8 @@ VQLCompiler::opcodeMnemonic(zigzag::vortex::OpcodeKind kind) noexcept {
     return "SHAPEHOLDS";
   case OpcodeKind::ApplyShape:
     return "APPLYSHAPE";
+  case OpcodeKind::ShapeProject:
+    return "SHAPEPROJECT";
   case OpcodeKind::EpochOfCell:
     return "EPOCHOFCELL";
   default:

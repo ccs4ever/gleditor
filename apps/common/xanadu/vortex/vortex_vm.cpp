@@ -175,7 +175,7 @@ bool readsHostState(const OpcodeKind kind) noexcept {
          kind == OpcodeKind::Hypertime || kind == OpcodeKind::CellOfInt ||
          kind == OpcodeKind::IntOfCell || kind == OpcodeKind::EpochOfCell ||
          kind == OpcodeKind::ApplyPath || kind == OpcodeKind::ShapeHolds ||
-         kind == OpcodeKind::ApplyShape;
+         kind == OpcodeKind::ApplyShape || kind == OpcodeKind::ShapeProject;
 }
 
 double toDouble(const CellValue &val) {
@@ -330,7 +330,7 @@ VortexVM::registerProgramOps(std::span<const CellRef> enumeration) {
     // ceiling with the generated-vocabulary bound in meta.cpp.
     if (!kind || *kind < 0 ||
         static_cast<std::uint64_t>(*kind) >
-            static_cast<std::uint64_t>(OpcodeKind::ApplyShape)) {
+            static_cast<std::uint64_t>(OpcodeKind::ShapeProject)) {
       return std::unexpected("registerProgramOps: recorded cell " +
                              std::to_string(opCell) +
                              " does not decode to an opcode kind");
@@ -607,7 +607,7 @@ std::optional<OpcodeKind> VortexVM::getOpcodeKind(CellRef opCell) const {
   auto val = core_.arena().asInt64(opCell);
   if (val && *val >= 0 &&
       static_cast<std::uint64_t>(*val) <=
-          static_cast<std::uint64_t>(OpcodeKind::ApplyShape)) {
+          static_cast<std::uint64_t>(OpcodeKind::ShapeProject)) {
     return static_cast<OpcodeKind>(*val);
   }
   return std::nullopt;
@@ -3971,6 +3971,7 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::ProjectTopology:
   case OpcodeKind::ApplyPath:
   case OpcodeKind::ApplyShape:
+  case OpcodeKind::ShapeProject:
     return executeStreamOpcode(kind, opcode, outputs, cursor);
   case OpcodeKind::Jump: {
     if (!inputs.empty() && cursor) {

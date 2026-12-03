@@ -93,6 +93,27 @@ VQLCompiler::compileProject(const FunctionInvocation &fn,
 }
 
 std::vector<CellRef>
+VQLCompiler::compileShapeProjectOpcode(const FunctionInvocation &fn,
+                                       const CellRef handle,
+                                       const std::optional<CellRef> context) {
+  const auto subjects = compileArgument(fn.args[0], context);
+  const CellRef input = normalizeFrameStream(subjects);
+  const CellRef op    = emitOp(OpcodeKind::ShapeProject, "#SHAPE_PROJECT");
+  emitInput(op, input);
+  // The handle is a constant of this program, checked by the opcode against
+  // its own witnesses each time it runs, as ShapeHolds' is. No mutation group:
+  // the copy writes no existing cell, as ProjectTopology's does not.
+  emitInputConstant(op, static_cast<std::int64_t>(handle));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxRules));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxDepth));
+  emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));
+  const CellRef result = core_.arena().makeCell();
+  dynamicStreams_.insert(result);
+  emitOutput(op, result);
+  return {result};
+}
+
+std::vector<CellRef>
 VQLCompiler::compileApplyShapeOpcode(const FunctionInvocation &fn,
                                      const CellRef handle,
                                      const std::optional<CellRef> context) {
@@ -179,9 +200,9 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   // A handle only the run-time opcode can apply is applied by it; every shape
   // the static lowering reads still lowers statically, which is the table's
   // reading of syntax and not the cells' (compile_shape_cells.cpp).
-  if (assigns)
-    if (const auto handle = runTimeApplyShapeHandle(fn.args[1]))
-      return compileApplyShapeOpcode(fn, *handle, context);
+  if (const auto handle = runTimeApplyShapeHandle(fn.args[1], !assigns))
+    return assigns ? compileApplyShapeOpcode(fn, *handle, context)
+                   : compileShapeProjectOpcode(fn, *handle, context);
   const auto resolved      = resolveShapeValue(fn.args[1]);
   shapePathTargetsAllowed_ = false;
   if (!resolved)

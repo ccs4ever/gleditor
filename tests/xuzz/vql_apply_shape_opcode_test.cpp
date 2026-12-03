@@ -750,14 +750,16 @@ TEST(VQLApplyShapeTablesTest, TheDecodeCeilingsReachItAndStopThere) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   zigzag::vortex::VortexVM vm{core};
-  const auto top = static_cast<std::int64_t>(OpcodeKind::ApplyShape);
-  EXPECT_EQ(vm.getOpcodeKind(arena.makeScalarCell(top)),
+  // ApplyShape is no longer the top ordinal (ShapeProject follows it), so the
+  // decode must reach it and go on past it to the one that is.
+  const auto here = static_cast<std::int64_t>(OpcodeKind::ApplyShape);
+  EXPECT_EQ(vm.getOpcodeKind(arena.makeScalarCell(here)),
             OpcodeKind::ApplyShape);
-  EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(top + 1)));
   EXPECT_TRUE(
-      vm.registerProgramOps(std::vector<CellRef>{arena.makeScalarCell(top)}));
-  EXPECT_FALSE(vm.registerProgramOps(
-      std::vector<CellRef>{arena.makeScalarCell(top + 1)}));
+      vm.registerProgramOps(std::vector<CellRef>{arena.makeScalarCell(here)}));
+  const auto top = static_cast<std::int64_t>(OpcodeKind::ShapeProject);
+  EXPECT_EQ(top, here + 1);
+  EXPECT_FALSE(vm.getOpcodeKind(arena.makeScalarCell(top + 1)));
 }
 
 TEST(VQLApplyShapeTablesTest, TheNameTablesKnowItOnce) {
@@ -837,7 +839,7 @@ TEST(VQLApplyShapeTablesTest, VagentHoldsItsArityRowAndCountsItImpure) {
   ASSERT_TRUE(binds.has_value());
   xanadu::vagent::MetaRuntime meta(core, vm, *binds);
   EXPECT_EQ(arena.asInt64(binds->validate.linkedCeiling),
-            static_cast<std::int64_t>(OpcodeKind::ApplyShape));
+            static_cast<std::int64_t>(OpcodeKind::ShapeProject));
   const auto shaped = [&](const std::size_t inputs, const std::size_t outputs,
                           const xanadu::vagent::MetaValidateOptions options) {
     const auto op = vm.mintOpcode(OpcodeKind::ApplyShape);

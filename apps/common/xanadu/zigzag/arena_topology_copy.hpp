@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include <gleditor/cpp26.hpp>
+
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -36,6 +38,7 @@ enum class TopologyCopyRefusal : std::uint8_t {
   RuntimeObject,   ///< a closure or bindings record, which holds cell
                    ///< references as integers a copy would leave dangling
   AllocationLimit, ///< the copy would not fit under the arena's cell limit
+  OutOfCycles, ///< the host's cycle charge refused a cell, so none is minted
 };
 
 [[nodiscard]] constexpr const char *toString(TopologyCopyRefusal why) noexcept {
@@ -50,6 +53,8 @@ enum class TopologyCopyRefusal : std::uint8_t {
     return "runtime object, which names cells by reference";
   case TopologyCopyRefusal::AllocationLimit:
     return "copy exceeds the arena's cell allocation limit";
+  case TopologyCopyRefusal::OutOfCycles:
+    return "the run's cycles were spent before the copy was";
   }
   return "unknown";
 }
@@ -79,10 +84,20 @@ struct TopologyCopyRefused {
  * which mints the proxy standing for it, and that proxy stays. Each cell and
  * each edge probed consumes work, which bounds a copy by the arena's execution
  * limits.
+ *
+ * @p charge, when given, is asked once for each distinct cell the walk finds,
+ * which is each cell the copy will mint, and answers false when the host's
+ * cycles are spent. It is asked during the walk, before anything is minted, so
+ * a refusal for cycles leaves no copy behind. The copy's size is not known
+ * until the walk has found it, and the walk is where the work is, so this is
+ * where a host can charge for the copy and still stop it.
  */
+using TopologyCharge = gleditor::cpp26::function_ref<bool()>;
+
 [[nodiscard]] std::expected<std::vector<CellRef>, TopologyCopyRefused>
 copyTopology(ArenaManifold &arena, std::span<const CellRef> subjects,
              const EdgeSelection &selection, DimRef cloneDim,
-             std::optional<DimRef> runtimeObjectClaim = std::nullopt);
+             std::optional<DimRef> runtimeObjectClaim = std::nullopt,
+             std::optional<TopologyCharge> charge     = std::nullopt);
 
 } // namespace zigzag

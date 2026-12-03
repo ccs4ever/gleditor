@@ -625,9 +625,6 @@ void reclaimSweep(const Options &options) {
 // unlink and link (apply_shape). Nothing in the core is edited.
 // ---------------------------------------------------------------------------
 
-/// Cycles one rule read charges: the ShapeHolds precedent (design 2.6.7), so
-/// the fold is priced as P2 would be.
-constexpr std::size_t cyclesPerRuleRead = 1;
 /// The 10x exclusion of the owner's ratio (design 11.1).
 constexpr std::size_t exclusionFactor = 10;
 /// Warm-up runs of the S2 mode; each run is made under a mark and released.
@@ -823,26 +820,6 @@ foldRules(zigzag::vortex::VortexCore &core,
   return folded;
 }
 
-/// The mask applied as VqlMaskLinks does for a plain local owner: every link
-/// the mask does not keep is unlinked. Probe-side emulation over the public
-/// arena API; it is not the opcode.
-void applyMask(zigzag::ArenaManifold &arena, const Folded &folded,
-               const CellRef owner) {
-  const auto run = arena.dimensionsOf(owner);
-  const std::vector<zigzag::DimLink> snapshot(run.begin(), run.end());
-  for (const auto &link : snapshot)
-    for (const auto direction : {DimVector::POS, DimVector::NEG}) {
-      if (!link.neighbor(direction)) continue;
-      const auto rule = folded.masks.find(link.dim);
-      const auto side = direction == DimVector::POS ? 0U : 1U;
-      const bool keep = rule != folded.masks.end()
-                            ? rule->second[side].value_or(folded.keepByDefault)
-                            : folded.keepByDefault;
-      if (!keep)
-        zigzag::expectWritten(arena.unlink(owner, link.dim, direction));
-    }
-}
-
 double medianOf(std::vector<double> values) {
   std::ranges::sort(values);
   return values.empty() ? 0.0 : values[values.size() / 2];
@@ -882,9 +859,9 @@ struct S2Result {
   bool ran{false};
   bool agrees{false};
   std::string note;
-  std::uint64_t staticCycles{0}, foldCycles{0};
-  std::size_t staticFuel{0}, foldFuel{0}, copyFuel{0};
-  double staticUs{0}, foldUs{0}, copyUs{0};
+  std::uint64_t staticCycles{0}, foldCycles{0}, opcodeCycles{0};
+  std::size_t staticFuel{0}, foldFuel{0}, copyFuel{0}, opcodeFuel{0};
+  double staticUs{0}, foldUs{0}, copyUs{0}, opcodeUs{0};
   std::size_t cellsMinted{0};
   bool rollbackOk{true};
   std::size_t linksChanged{0};
@@ -962,13 +939,15 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     return vm.run(*compiled.cursor, cycleCeiling).success;
   };
 
-  // apply_shape: the real ApplyShape opcode, which a second engine (one whose
-  // table has no record of the handle) lowers `apply_shape($subjects, $held)`
-  // to. The prototype fold below stands for project only.
+  // The real opcode: ApplyShape for apply_shape, ShapeProject for project,
+  // which a second engine (one whose table has no record of the handle)
+  // lowers `apply_shape($subjects, $held)` and `project($subjects, $held)` to.
+  // The prototype fold below survives only to give project's copy-alone
+  // denominators their edge selection.
   xanadu::vql::VQLEngine opcodeEngine(core);
   zigzag::vortex::VortexVM opcodeVm(core);
   xanadu::vql::CompilationResult opcodeCompiled;
-  if (shape.assigns) {
+  {
     opcodeEngine.setVariable("held", handle);
     xanadu::vql::VQLCompiler opcodeCompiler(opcodeEngine.coordinator(),
                                             opcodeVm);
@@ -977,15 +956,19 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     opcodeOptions.initialShapes   = opcodeEngine.compilerShapes();
     opcodeOptions.limits.shape    = opcodeEngine.shapeLimits();
     try {
-      opcodeCompiled = opcodeCompiler.compile("apply_shape(##/d.items, $held)",
-                                              opcodeOptions);
+      opcodeCompiled = opcodeCompiler.compile(
+          std::string{shape.assigns ? "apply_shape" : "project"} +
+              "(##/d.items, $held)",
+          opcodeOptions);
     } catch (const std::exception &thrown) {
       result.note = std::string{"opcode path refused: "} + thrown.what();
       return result;
     }
     if (!opcodeCompiled.success || !opcodeCompiled.entryOpcode ||
         !opcodeCompiled.cursor ||
-        opcodeCompiled.disassembly.find("APPLYSHAPE") == std::string::npos) {
+        opcodeCompiled.disassembly.find(shape.assigns ? "APPLYSHAPE"
+                                                      : "SHAPEPROJECT") ==
+            std::string::npos) {
       result.note = "opcode path not lowered: " + opcodeCompiled.errorMessage;
       return result;
     }
@@ -1017,10 +1000,12 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     (void)arena.release(mark);
   }
 
-  // The prototype's output over the same arena, and the differential.
-  FoldStats stats;
+  // The opcode's output over the same arena, and the differential. For
+  // project the overhead is what the opcode program costs beyond the static
+  // one: the same subject walk and the same copy, charged the same, plus the
+  // rule reading (section 7.1.1 defines overhead as the fold alone).
   std::string protoShape;
-  if (shape.assigns) {
+  {
     const auto mark         = arena.mark();
     const auto cyclesBefore = opcodeVm.totalCycles();
     if (!runOpcode()) {
@@ -1028,50 +1013,23 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
       (void)arena.release(mark);
       return result;
     }
-    result.foldCycles   = opcodeVm.totalCycles() - cyclesBefore;
-    protoShape          = canonical(arena, fixture.rank);
-    result.linksChanged = 0;
-    (void)arena.release(mark);
-  } else {
-    const auto mark   = arena.mark();
-    const auto folded = foldRules(core, *dims, handle, shape.assigns, stats);
-    if (!folded) {
-      result.note = "prototype refused: " + folded.error();
-      (void)arena.release(mark);
-      return result;
-    }
-    if (shape.assigns) {
-      for (const CellRef member : fixture.rank) {
-        std::vector<CellRef> targets;
-        for (const auto &assignment : folded->assignments)
-          targets.push_back(arena.makeCell(arena.textOf(assignment.target)));
-        applyMask(arena, *folded, member);
-        for (std::size_t i = 0; i < folded->assignments.size(); ++i) {
-          const auto &edge = folded->assignments[i].edge;
-          zigzag::expectWritten(
-              arena.link(member, edge.dim, edge.dir, targets[i]));
-        }
-        result.linksChanged += folded->assignments.size();
-      }
-      protoShape = canonical(arena, fixture.rank);
-    } else {
-      const auto copied = zigzag::copyTopology(
-          arena, fixture.rank, folded->selection, core.dims().clone,
-          core.dims().runtimeObjectClaim);
-      if (!copied) {
-        result.note = "prototype copy refused";
-        (void)arena.release(mark);
-        return result;
-      }
-      protoShape = canonical(arena, *copied);
-    }
+    result.opcodeCycles = opcodeVm.totalCycles() - cyclesBefore;
+    std::vector<CellRef> out;
+    for (const auto slot : opcodeCompiled.resultSlots)
+      for (const CellRef cell : opcodeVm.resultCells(slot)) out.push_back(cell);
+    protoShape =
+        shape.assigns ? canonical(arena, fixture.rank) : canonical(arena, out);
     (void)arena.release(mark);
   }
-  result.agrees = staticShape == protoShape;
+  result.foldCycles = shape.assigns
+                          ? result.opcodeCycles
+                          : (result.opcodeCycles > result.staticCycles
+                                 ? result.opcodeCycles - result.staticCycles
+                                 : 0);
+  result.agrees     = staticShape == protoShape;
   if (!result.agrees && std::getenv("S2_DEBUG"))
     std::cerr << "static: " << staticShape << "\nproto:  " << protoShape
               << '\n';
-  if (!shape.assigns) result.foldCycles = stats.rulesRead * cyclesPerRuleRead;
 
   // Rollback: after a release the subjects are as they were.
   {
@@ -1098,36 +1056,20 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
       return ok;
     };
   };
-  const auto foldOnce = [&]() -> bool {
-    FoldStats scratch;
-    try {
-      return foldRules(core, *dims, handle, shape.assigns, scratch).has_value();
-    } catch (const std::exception &) {
-      return false;
-    }
-  };
   result.staticFuel = fuelOf(arena, underMark(runStatic));
-  result.foldFuel   = shape.assigns ? fuelOf(arena, underMark(runOpcode))
-                                    : fuelOf(arena, foldOnce);
+  result.opcodeFuel = fuelOf(arena, underMark(runOpcode));
+  result.foldFuel   = shape.assigns ? result.opcodeFuel
+                                    : (result.opcodeFuel > result.staticFuel
+                                           ? result.opcodeFuel - result.staticFuel
+                                           : 0);
 
   result.staticUs =
       timedUnderMark(arena, options.repeats, [&] { return runStatic(); });
-  {
-    std::vector<double> times;
-    if (shape.assigns) {
-      result.foldUs =
-          timedUnderMark(arena, options.repeats, [&] { return runOpcode(); });
-    } else {
-      for (std::size_t run = 0; run < s2Warmups + options.repeats; ++run) {
-        const auto start = Clock::now();
-        const bool ok    = foldOnce();
-        const auto spent = Clock::now() - start;
-        if (!ok) return result;
-        if (run >= s2Warmups) times.push_back(microseconds(spent));
-      }
-      result.foldUs = medianOf(times);
-    }
-  }
+  result.opcodeUs =
+      timedUnderMark(arena, options.repeats, [&] { return runOpcode(); });
+  result.foldUs = shape.assigns
+                      ? result.opcodeUs
+                      : std::max(0.0, result.opcodeUs - result.staticUs);
   if (!shape.assigns) {
     FoldStats scratch;
     const auto folded   = foldRules(core, *dims, handle, false, scratch);
@@ -1187,7 +1129,7 @@ void runS2(const Options &options) {
             << "shape\tsubjects\tvalence\trules\tcells\texcluded\tagree\t"
                "rollback\tstatic_cycles\tfold_cycles\tstatic_fuel\tfold_fuel\t"
                "copy_fuel\tstatic_us\tfold_us\tcopy_us\tcells_minted\t"
-               "links_changed\tnote\n";
+               "links_changed\topcode_cycles\topcode_fuel\topcode_us\tnote\n";
   const std::vector<S2Subjects> subjectSets{
       {1, 2}, {1, 16}, {16, 2}, {16, 16}, {16, 64}, {256, 16}, {256, 64}};
   for (const auto &shape : s2Shapes())
@@ -1215,7 +1157,8 @@ void runS2(const Options &options) {
                 << '\t' << r.foldCycles << '\t' << r.staticFuel << '\t'
                 << r.foldFuel << '\t' << r.copyFuel << '\t' << r.staticUs
                 << '\t' << r.foldUs << '\t' << r.copyUs << '\t' << r.cellsMinted
-                << '\t' << r.linksChanged << '\t' << r.note << '\n';
+                << '\t' << r.linksChanged << '\t' << r.opcodeCycles << '\t'
+                << r.opcodeFuel << '\t' << r.opcodeUs << '\t' << r.note << '\n';
     }
 }
 
