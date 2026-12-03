@@ -927,6 +927,15 @@ private:
                            const std::vector<CellValue> &values,
                            bool preserveTypedRegisters = false);
   [[nodiscard]] CellValue inputValue(CellRef input) const;
+  /// The opcode cell @p kind's control-target operand names, when that operand
+  /// is the opcode cell itself (the static form every compiler emits).
+  [[nodiscard]] std::optional<CellRef>
+  directControlTarget(std::span<const CellRef> inCells, OpcodeKind kind) const;
+  /// Where Jump, Branch or Call goes: the direct target, else the Int64 an
+  /// operand written at run time holds (a generator's continuation).
+  [[nodiscard]] CellRef
+  controlTargetCell(OpcodeKind kind, std::span<const CellRef> inCells,
+                    std::span<const CellValue> inputs) const;
 
   VortexCore &core_;
   std::unordered_map<CellRef, OpcodeKind> opcodeMap_;

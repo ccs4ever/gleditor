@@ -1792,13 +1792,11 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
   const auto lit = [this](const std::int64_t v) {
     return core_.arena().makeScalarCell(v);
   };
-  // A Jump/Branch/Choice target travels as an operand cell's *value*: the VM
-  // renders the cell and takes the integer as the op to run -- the same
-  // idiom vortex_logic_test.cpp drives #Choice with.
-  const auto opref = [this](const CellRef target) {
-    return core_.arena().makeScalarCell(static_cast<std::int64_t>(target));
-  };
-  const auto spin = [this](const CellRef a, const CellRef b) {
+  // A static Jump/Branch/Choice target is the opcode cell itself, so export
+  // relocates it with the rest of the graph. Only the `cont` operands below
+  // are numbers: a caller writes its continuation into one at run time.
+  const auto opref = [](const CellRef target) { return target; };
+  const auto spin  = [this](const CellRef a, const CellRef b) {
     zigzag::expectWritten(
         core_.arena().link(a, core_.dims().spin, DimVector::POS, b));
   };

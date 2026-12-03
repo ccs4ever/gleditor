@@ -673,6 +673,36 @@ TEST(SegmentedOpsSpoolTest, aSegmentWhoseNodesAreADifferentSizeIsRefused) {
   EXPECT_EQ(spool.size(), 0U);
 }
 
+TEST(SegmentedOpsSpoolTest, aVersionTwoSegmentIsRefusedNamingBothVersions) {
+  // Version 2 holds control operands that name their target by number; this
+  // build reads the target as the opcode cell, so the old file must not load.
+  constexpr std::uint32_t controlNumbersVersion = 2;
+  static_assert(controlNumbersVersion < xanadu::opsSegmentFormatVersion);
+  const auto dir = scratchDir("controlnumbers");
+  std::vector<CompactOpNode> nodes(1);
+
+  xanadu::OpsSegmentHeader old;
+  old.signature     = xanadu::opsSegmentSignature;
+  old.formatVersion = controlNumbersVersion;
+  old.headerBytes   = xanadu::opsSegmentHeaderBytes;
+  old.nodeSize      = sizeof(CompactOpNode);
+  old.firstOpIndex  = 1;
+  old.nodeCount     = nodes.size();
+  writeSegmentFileByHand(dir / "v2.ops", nodes, 1, old);
+
+  SegmentedOpsSpool spool;
+  try {
+    std::ignore = spool.addSealedSegment(dir / "v2.ops");
+    FAIL() << "a version 2 segment must be refused";
+  } catch (const xanadu::OpsSegmentUnreadable &e) {
+    EXPECT_THAT(std::string{e.what()},
+                testing::HasSubstr(std::to_string(controlNumbersVersion)));
+    EXPECT_THAT(std::string{e.what()}, testing::HasSubstr(std::to_string(
+                                           xanadu::opsSegmentFormatVersion)));
+  }
+  EXPECT_EQ(spool.size(), 0U);
+}
+
 TEST(SegmentedOpsSpoolTest, aHeaderThisBuildDoesNotUnderstandIsRefused) {
   const auto dir = scratchDir("unknown");
   std::vector<CompactOpNode> nodes(1);

@@ -72,10 +72,9 @@ CellRef op2(CompileContext &ctx, FrameScope &scope, Chain &chain,
 }
 
 // Backtracks. A real Jump (not a branch on a constant) so the intent reads in a
-// graph dump; the target is named by a static Int64 cell, as Jump requires.
+// graph dump; its target is the shared Fail op itself.
 void emitFailNow(CompileContext &ctx, FrameScope &scope, Chain &chain) {
-  const std::array<CellRef, 1> inputs{
-      emitConstant(ctx, chain, static_cast<std::int64_t>(scope.failOp))};
+  const std::array<CellRef, 1> inputs{scope.failOp};
   appendOp(ctx, chain, OpcodeKind::Jump, inputs);
 }
 
