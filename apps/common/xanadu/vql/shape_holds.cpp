@@ -18,6 +18,8 @@ struct Rule {
   CellRef cell{};
   std::string kind;
   std::string dimension;
+  /// The rule's dimension, from its d.vql.dim edge; absent for a wildcard.
+  std::optional<DimRef> dimensionCell;
   bool negated{false};
   bool bidirectional{false};
   DimVector direction{DimVector::POS};
@@ -66,10 +68,7 @@ public:
         masks.clear();
         continue;
       }
-      const auto dimension = core_.findDimension(rule.dimension);
-      // A dimension the core does not name has no links to keep or remove.
-      if (!dimension) continue;
-      auto &mask = masks[*dimension];
+      auto &mask = masks[*rule.dimensionCell];
       if (rule.negated)
         mask = {false, false};
       else if (rule.bidirectional)
@@ -156,6 +155,15 @@ private:
     rule.negated       = *negated;
     rule.bidirectional = *bidirectional;
     rule.direction     = zigzag::fromSign(*sign);
+    if (rule.kind != shapeKindWildcard) {
+      // One link and one text compare, not a search of every dimension. A
+      // rule without the edge is a malformed or older shape and is refused,
+      // as a shape without a witness is (W2).
+      const auto found = readDimensionEdge(
+          arena_, dims_.dim, cell, "a shape rule '" + rule.dimension + "'");
+      if (!found) return std::unexpected{found.error()};
+      rule.dimensionCell = *found;
+    }
     return rule;
   }
 
@@ -164,12 +172,13 @@ private:
                                              const std::size_t depth) {
     // The neighbour along the rule's dimension and one sign, read as
     // ProbeLink reads it: one unit of work, minting a proxy for a foreign cell.
-    const auto dimension = core_.findDimension(rule.dimension);
+    // Set by read() for every rule that is not a wildcard, and a wildcard
+    // never reaches here.
+    const DimRef dimension = *rule.dimensionCell;
     const auto neighbour =
         [&](const DimVector direction) -> std::optional<CellRef> {
       arena_.consumeWork();
-      if (!dimension) return std::nullopt;
-      return arena_.linkedMinting(candidate, *dimension, direction);
+      return arena_.linkedMinting(candidate, dimension, direction);
     };
     if (rule.negated) {
       // Absence on both signs, whatever the target says: the legacy `!d.x`.
@@ -249,7 +258,8 @@ shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
         std::string{"VQL ShapeHolds was given a candidate that is not a cell"}};
   if (!carriesShapeMarker(arena, handle))
     return std::unexpected{std::format(
-        "VQL a shape handle names no shape: cell {} carries no shape marker",
+        "VQL cell {} is not a shape handle: it names no shape, for it carries "
+        "no shape marker (a number is never read as a plain value here)",
         handle)};
   // One walk of the handle and everything nested in it, so a nested shape
   // whose number was reused is refused before any rule is read.

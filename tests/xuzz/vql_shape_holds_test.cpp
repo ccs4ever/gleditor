@@ -417,6 +417,37 @@ TEST_F(VQLShapeHoldsTest, ANestedShapesStaleWitnessRefusesToo) {
   EXPECT_THAT(refused(b, handle), HasSubstr("nested in a handle"));
 }
 
+// W2: a witness must be present. A handle copied by value, or rebuilt from
+// its number, carries no epoch rank, and absent is refused, not unchecked.
+TEST_F(VQLShapeHoldsTest, AHandleWithoutAWitnessRefusesAtRunTimeByName) {
+  const auto handle = handleOf("let $s := { +d.tag } return $s");
+  ASSERT_TRUE(
+      arena.unlink(handle, shapeDims().epoch, DimVector::POS).has_value());
+  EXPECT_THAT(refused(a, handle), HasSubstr("no epoch witness"));
+}
+
+TEST_F(VQLShapeHoldsTest,
+       ANestedShapeWithoutAWitnessCannotHideUnderAValidOuter) {
+  const auto handle = handleOf("let $s := { +d.tag: { +d.sub } } return $s");
+  const auto rule   = *arena.linked(handle, shapeDims().rule, DimVector::POS);
+  const auto nested = *arena.linked(rule, shapeDims().nested, DimVector::POS);
+  ASSERT_TRUE(
+      arena.unlink(nested, shapeDims().epoch, DimVector::POS).has_value());
+  EXPECT_THAT(refused(b, handle), HasSubstr("nested in a handle"));
+  EXPECT_THAT(refused(b, handle), HasSubstr("no epoch witness"));
+}
+
+TEST_F(VQLShapeHoldsTest, ACopiedHandleWithItsMarkerButNoWitnessRefuses) {
+  const auto handle = handleOf("let $s := { +d.tag } return $s");
+  // The copy a host makes by value: marker and rules, none of the witness.
+  const auto copy = arena.makeCell("copy");
+  ASSERT_TRUE(arena.link(copy, shapeDims().marker, DimVector::POS, copy));
+  ASSERT_TRUE(
+      arena.link(copy, shapeDims().rule, DimVector::POS,
+                 *arena.linked(handle, shapeDims().rule, DimVector::POS)));
+  EXPECT_THAT(refused(a, copy), HasSubstr("no epoch witness"));
+}
+
 TEST_F(VQLShapeHoldsTest, AStalePathTargetWitnessRefusesAtRunTime) {
   const auto handle  = handleOf("let $s := { +d.tag: /+d.ref[1] } return $s");
   const auto rule    = *arena.linked(handle, shapeDims().rule, DimVector::POS);
@@ -478,6 +509,25 @@ TEST_F(VQLShapeHoldsTest, ANumberThatIsNotAShapeOrNamesNothingRefuses) {
   static_cast<void>(handleOf("let $s := { +d.tag } return $s"));
   EXPECT_THAT(refused(a, 1ull << 30), HasSubstr("names no cell"));
   EXPECT_THAT(refused(a, b), HasSubstr("names no shape"));
+}
+
+TEST_F(VQLShapeHoldsTest, AnUnmarkedNumberIsRefusedAsNotAShapeHandle) {
+  const auto shape = handleOf("let $s := { +d.tag: \"red\" } return $s");
+  const auto path  = handleOf("let $p := /+d.ref; return $p");
+  // Past the arena, and at an ordinary cell: neither is read as a value.
+  EXPECT_THAT(refused(a, 1ull << 30), HasSubstr("not a shape handle"));
+  EXPECT_THAT(refused(a, b), HasSubstr("not a shape handle"));
+  // A reused number names an ordinary cell that was minted after the release.
+  const auto mark = arena.mark();
+  const auto gone = arena.makeCell("made, then released");
+  ASSERT_TRUE(arena.release(mark));
+  const auto reused = arena.makeCell("an ordinary cell");
+  ASSERT_EQ(reused, gone);
+  EXPECT_THAT(refused(a, gone), HasSubstr("not a shape handle"));
+  // A path handle where a shape is expected.
+  EXPECT_THAT(refused(a, path), HasSubstr("not a shape handle"));
+  // A valid handle still answers.
+  EXPECT_TRUE(ask(a, shape, {}).execution.success);
 }
 
 TEST_F(VQLShapeHoldsTest, ALateRuleRefusesByNameInsteadOfReadingAsPresence) {

@@ -59,7 +59,7 @@ struct VQLPathCellsTest : testing::Test {
   CellRef mint(const std::string &source, std::size_t max = ceiling) {
     const auto steps = parsed(source);
     EXPECT_TRUE(steps.has_value()) << source;
-    const auto path = mintPath(arena, dims(), *steps, max);
+    const auto path = mintPath(engine.core(), dims(), *steps, max);
     EXPECT_TRUE(path.has_value()) << source;
     return path.value_or(zigzag::noCell);
   }
@@ -100,7 +100,7 @@ TEST_F(VQLPathCellsTest, AMintedPathDecodesBackToItsSteps) {
   const auto steps  = parsed(source);
   ASSERT_TRUE(steps.has_value());
   ASSERT_EQ(steps->size(), 5u);
-  const auto path = mintPath(arena, dims(), *steps, ceiling);
+  const auto path = mintPath(engine.core(), dims(), *steps, ceiling);
   ASSERT_TRUE(path.has_value());
   const auto back = readPath(arena, dims(), *path, ceiling);
   ASSERT_TRUE(back.has_value());
@@ -111,7 +111,7 @@ TEST_F(VQLPathCellsTest, AMintedPathDecodesBackToItsSteps) {
   EXPECT_EQ((*back)[0].clamp->end, 1);
   const std::vector<PathStepSpec> open{
       {.dimension = "d.fwd", .clamp = RangeClamp{.start = 2}}};
-  const auto openPath = mintPath(arena, dims(), open, ceiling);
+  const auto openPath = mintPath(engine.core(), dims(), open, ceiling);
   ASSERT_TRUE(openPath.has_value());
   const auto openBack = readPath(arena, dims(), *openPath, ceiling);
   ASSERT_TRUE(openBack.has_value());
@@ -147,7 +147,7 @@ TEST_F(VQLPathCellsTest, AFreeVariableRefusesByNameAndMintsNothing) {
   // The mint refuses it too when handed the step directly, ahead of any cell.
   const std::vector<PathStepSpec> steps{{.dimension = "d.fwd"},
                                         {.dimension = "$n"}};
-  const auto minted = mintPath(arena, dims(), steps, ceiling);
+  const auto minted = mintPath(engine.core(), dims(), steps, ceiling);
   ASSERT_FALSE(minted.has_value());
   EXPECT_EQ(minted.error().kind, PathRefusalKind::FreeVariable);
   EXPECT_THAT(minted.error().message, testing::HasSubstr("$n"));
@@ -164,7 +164,7 @@ TEST_F(VQLPathCellsTest, AnythingBeyondTheFunctorTierRefusesByName) {
         << source << ": " << refused.error().message;
   }
   const std::vector<PathStepSpec> none;
-  const auto empty = mintPath(arena, dims(), none, ceiling);
+  const auto empty = mintPath(engine.core(), dims(), none, ceiling);
   ASSERT_FALSE(empty.has_value());
   EXPECT_EQ(empty.error().kind, PathRefusalKind::NoSteps);
 }
@@ -173,14 +173,14 @@ TEST_F(VQLPathCellsTest, MoreStepsThanTheCeilingRefuseAndMintNothing) {
   const auto steps = parsed("/+d.fwd/+d.fwd/+d.fwd");
   ASSERT_TRUE(steps.has_value());
   const auto before  = arena.cellCount();
-  const auto refused = mintPath(arena, dims(), *steps, 2);
+  const auto refused = mintPath(engine.core(), dims(), *steps, 2);
   ASSERT_FALSE(refused.has_value());
   EXPECT_EQ(refused.error().kind, PathRefusalKind::TooManySteps);
   EXPECT_THAT(refused.error().message,
               testing::AllOf(testing::HasSubstr("3 steps"),
                              testing::HasSubstr("maximum of 2")));
   EXPECT_EQ(arena.cellCount(), before);
-  EXPECT_TRUE(mintPath(arena, dims(), *steps, 3).has_value());
+  EXPECT_TRUE(mintPath(engine.core(), dims(), *steps, 3).has_value());
 
   // A ceiling lowered after the mint is obeyed by every later read.
   const auto path = mint("/+d.fwd/+d.fwd/+d.fwd");
@@ -256,11 +256,15 @@ TEST_F(VQLPathCellsTest, ResultsAreZeroOneOrMany) {
   EXPECT_THAT(walk(chain[3], mint("/+d.fwd")), IsEmpty());
   EXPECT_EQ(walk(chain[0], mint("/+d.fwd[1]")).size(), 1u);
   EXPECT_EQ(walk(chain[0], mint("/+d.fwd")).size(), 3u);
-  // A dimension no one has named reaches nothing and mints nothing.
-  const auto dims = arena.cellCount();
-  EXPECT_THAT(walk(chain[0], mint("/+d.never_named")), IsEmpty());
-  EXPECT_FALSE(engine.core().findDimension("d.never_named").has_value());
-  (void)dims;
+  // A dimension no one has named is named by the mint, which writes its cell
+  // on the step's d.vql.dim edge; the walk then reaches nothing and mints
+  // nothing, so a link written along it later is seen as it would have been by
+  // a search by text.
+  const auto unnamed = mint("/+d.never_named");
+  ASSERT_TRUE(engine.core().findDimension("d.never_named").has_value());
+  const auto cells = arena.cellCount();
+  EXPECT_THAT(walk(chain[0], unnamed), IsEmpty());
+  EXPECT_EQ(arena.cellCount(), cells);
 }
 
 TEST_F(VQLPathCellsTest, TheWalkReadsOnlyAndReportsItsVisits) {
@@ -411,12 +415,12 @@ TEST(VQLPathSettings, AHostReadsTheCeilingFromTheStoreAndHandsItToTheMint) {
   auto &core      = host.vqlEngine().core();
   const auto dims = ensurePathDimensions(core);
   const auto three =
-      mintPath(core.arena(), dims,
+      mintPath(core, dims,
                std::vector<PathStepSpec>(3, PathStepSpec{.dimension = "d.fwd"}),
                host.vqlEngine().shapeLimits().maxPathSteps);
   EXPECT_TRUE(three.has_value());
   const auto four =
-      mintPath(core.arena(), dims,
+      mintPath(core, dims,
                std::vector<PathStepSpec>(4, PathStepSpec{.dimension = "d.fwd"}),
                host.vqlEngine().shapeLimits().maxPathSteps);
   ASSERT_FALSE(four.has_value());

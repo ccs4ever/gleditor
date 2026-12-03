@@ -92,12 +92,13 @@ void applyClamp(std::vector<CellRef> &cells, const RangeClamp &clamp) {
 std::optional<PathDimensions>
 findPathDimensions(const zigzag::vortex::VortexCore &core) {
   PathDimensions dims;
-  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 6> names{{
+  const std::array<std::pair<zigzag::DimRef *, std::string_view>, 7> names{{
       {&dims.marker, pathMarkerDimension},
       {&dims.step, pathStepDimension},
       {&dims.dir, viewDirDimension},
       {&dims.bidir, viewBidirDimension},
       {&dims.clamp, pathClampDimension},
+      {&dims.dim, dimensionEdgeDimension},
       {&dims.epoch, viewEpochDimension},
   }};
   for (const auto &[slot, name] : names) {
@@ -115,6 +116,7 @@ PathDimensions ensurePathDimensions(zigzag::vortex::VortexCore &core) {
       .dir    = core.findOrMintDimension(viewDirDimension),
       .bidir  = core.findOrMintDimension(viewBidirDimension),
       .clamp  = core.findOrMintDimension(pathClampDimension),
+      .dim    = core.findOrMintDimension(dimensionEdgeDimension),
       .epoch  = core.findOrMintDimension(viewEpochDimension),
   };
 }
@@ -147,9 +149,10 @@ classifyFunctorPath(const PathExpression &expression) {
 }
 
 std::expected<CellRef, PathRefusal>
-mintPath(zigzag::ArenaManifold &arena, const PathDimensions &dims,
+mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
          const std::span<const PathStepSpec> steps,
          const std::size_t maxSteps) {
+  auto &arena = core.arena();
   if (steps.empty())
     return refuse(PathRefusalKind::NoSteps, "VQL a rootless path has no steps");
   // Every refusal comes before the first cell, so a refused path leaves the
@@ -175,6 +178,8 @@ mintPath(zigzag::ArenaManifold &arena, const PathDimensions &dims,
   for (const PathStepSpec &spec : steps) {
     const CellRef step = arena.makeCell(spec.dimension);
     zigzag::expectWritten(arena.link(previous, dims.step, false, step));
+    writeDimensionEdge(arena, dims.dim, step,
+                       core.findOrMintDimension(spec.dimension));
     zigzag::expectWritten(
         arena.link(step, dims.dir, false,
                    arena.makeScalarCell(static_cast<std::int64_t>(
@@ -191,6 +196,16 @@ mintPath(zigzag::ArenaManifold &arena, const PathDimensions &dims,
     previous = step;
   }
   return path;
+}
+
+std::vector<CellRef> stepDimensionBoxes(const zigzag::ArenaManifold &arena,
+                                        const PathDimensions &dims,
+                                        const CellRef path) {
+  std::vector<CellRef> boxes;
+  for (const CellRef step : zigzag::rankAfter(arena, path, dims.step))
+    if (const auto box = dimensionEdgeBox(arena, dims.dim, step))
+      boxes.push_back(*box);
+  return boxes;
 }
 
 bool isPathCell(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
@@ -231,8 +246,10 @@ std::expected<std::vector<PathStepSpec>, PathRefusal>
 readPath(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
          const CellRef path, const std::size_t maxSteps) {
   if (!isPathCell(arena, dims, path))
-    return refuse(PathRefusalKind::NotAPath,
-                  "VQL the cell is not a rootless path value");
+    return refuse(
+        PathRefusalKind::NotAPath,
+        "VQL the cell is not a path handle: it is not a rootless path "
+        "value (it carries no path marker)");
   if (auto stale = stalePathReason(arena, dims, path))
     return refuse(PathRefusalKind::Stale, std::move(*stale));
 
@@ -261,6 +278,10 @@ readPath(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
                       .bidirectional = *bidir,
                       .clamp         = std::nullopt};
     if (spec.dimension.empty()) return damaged("a step names no dimension");
+    const auto dimension =
+        readDimensionEdge(arena, dims.dim, step, "a rootless path step");
+    if (!dimension) return refuse(PathRefusalKind::NotAPath, dimension.error());
+    spec.cell = *dimension;
     if (const auto startCell = arena.linked(step, dims.clamp, DimVector::POS)) {
       const auto start = arena.asInt64(*startCell);
       if (!start) return damaged("a clamp's start is not an integer");
@@ -318,8 +339,12 @@ std::expected<PathWalk, PathRefusal> walkPath(zigzag::vortex::VortexCore &core,
   };
 
   for (const PathStepSpec &step : *steps) {
-    const auto dim = core.findDimension(step.dimension);
-    if (!dim) return PathWalk{.cells = {}, .visits = walk.visits};
+    // readPath set the cell from each step's d.vql.dim edge; a spec nothing
+    // read from cells has none and cannot be walked.
+    if (!step.cell)
+      return refuse(PathRefusalKind::NotAPath,
+                    "VQL a path step has no dimension cell (d.vql.dim)");
+    const auto dim = step.cell;
     // Both walks of a bidirectional step, positive first, as the compiled step
     // yields them.
     const std::array<DimVector, 2> both{DimVector::POS, DimVector::NEG};

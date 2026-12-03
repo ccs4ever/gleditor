@@ -514,6 +514,12 @@ QueryExecutor::executeVortex(const QueryExpression &query,
       area.retain();
       programKept      = true;
       programRetained_ = "session mount roots are program slots";
+    } else if (result.mintedDimension) {
+      // A shape rule or path step names its dimension by number (d.vql.dim),
+      // and the arena's own count of dimensions does not see the core's.
+      area.retain();
+      programKept      = true;
+      programRetained_ = "the compile named a dimension a shape or path keeps";
     } else {
       std::vector<std::vector<zigzag::CellRef> *> alsoLive;
       for (auto &[name, values] : published) alsoLive.push_back(&values);

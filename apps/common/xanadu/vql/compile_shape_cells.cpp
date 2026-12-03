@@ -208,11 +208,8 @@ VQLCompiler::heldShapeEqualTo(const ShapeLiteral &expanded) const {
         !sameShape(expanded, *literal))
       continue;
     // A witness must be there and must still be the cell's own epoch: a number
-    // reused by a later cell is not the shape it names. Requiring one here is
-    // stricter than the readers, which only refuse a wrong one (W2).
-    if (!arena.linked(cell, dims->epoch, zigzag::DimVector::POS) ||
-        staleShapeReason(arena, *dims, cell, shapeLimits_.maxDepth))
-      continue;
+    // reused by a later cell is not the shape it names.
+    if (staleShapeReason(arena, *dims, cell, shapeLimits_.maxDepth)) continue;
     found = cell;
   }
   return found;
@@ -268,6 +265,11 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
                    std::get_if<DimensionShapeRule>(&entry.rule)) {
       rule = mintRule(arena, dims, spec->dimName, spec->negated, spec->isBidir,
                       spec->direction);
+      // Named in the core now, minted if need be: a rule made before its
+      // dimension exists must still see links written along it later, as the
+      // search by text it replaces did.
+      writeDimensionEdge(arena, dims.dim, rule,
+                         dimensionForEdge(spec->dimName));
       const bool nested =
           captureShapeTarget(rule, *spec, dims, mint, depth, rulesLeft);
       linkKind(arena, dims, rule, nested ? shapeKindNested : shapeKindDim);
@@ -416,8 +418,8 @@ void VQLCompiler::linkPathTarget(const CellRef rule,
   // a box). The rule owns a copy of the steps instead: a mint under the
   // ceiling, covered by the shape's own settle copy-out and witness refresh.
   const auto pathDims = ensurePathDimensions(core_);
-  const auto path =
-      mintPath(core_.arena(), pathDims, steps, shapeLimits_.maxPathSteps);
+  for (const PathStepSpec &step : steps) (void)dimensionForEdge(step.dimension);
+  const auto path = mintPath(core_, pathDims, steps, shapeLimits_.maxPathSteps);
   if (!path)
     refuseTarget("VQL shape rule '" + spec.dimName +
                  "': " + path.error().message);

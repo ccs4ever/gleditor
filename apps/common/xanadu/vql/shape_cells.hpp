@@ -23,6 +23,14 @@
  *    cell that rootless path reaches from the candidate. The path is shared by
  *    reference, never copied, and read by ShapeHolds under its own epoch
  *    witness; a path with a free variable is a closure and is refused at mint;
+ *
+ * Every dimension, nested or not, rule (kind dim or nested) also carries one
+ * d.vql.dim edge to a box naming its dimension cell (view_cells.hpp), written
+ * when the shape is made, so a reader follows one link and never searches for
+ * the dimension by the rule's text. A rule without one is refused by name.
+ *
+ * What a rule carries beyond that is exactly one of the above, or:
+ *
  *  - a d.vql.to cell holding a `$name` that was not bound where the shape was
  *    made, which is a binder and not a read.
  *
@@ -74,6 +82,7 @@ struct ShapeDimensions {
   zigzag::DimRef nested{};
   zigzag::DimRef late{};
   zigzag::DimRef via{};
+  zigzag::DimRef dim{};
   zigzag::DimRef epoch{};
 };
 
@@ -103,7 +112,9 @@ refreshShapeWitnesses(zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
 /// witness is not a number, or names an epoch other than the one the cell is
 /// in now (the number was released and reused), or it nests deeper than
 /// @p maxDepth, which only cells written by hand can. A shape with no witness
-/// at all is not refused here: requiring one is card W2's.
+/// at all is refused too, at every level (card W2): absent is not "unchecked".
+[[nodiscard]] std::string shapeWitnessMissingReason(bool outermost);
+
 [[nodiscard]] std::optional<std::string>
 staleShapeReason(const zigzag::ArenaManifold &arena,
                  const ShapeDimensions &dims, zigzag::CellRef shape,
@@ -116,6 +127,15 @@ staleShapeReason(const zigzag::ArenaManifold &arena,
 [[nodiscard]] std::expected<bool, std::string>
 hasLateRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
             zigzag::CellRef shape, std::size_t maxDepth = defaultShapeMaxDepth);
+
+/// The dimension edge boxes (view_cells.hpp) of every dimension or nested rule
+/// of @p shape and of every shape nested under it: what reclamation reaches
+/// before a move and rewrites after it. A nest deeper than @p maxDepth answers
+/// the refusal instead.
+[[nodiscard]] std::expected<std::vector<zigzag::CellRef>, std::string>
+ruleDimensionBoxes(const zigzag::ArenaManifold &arena,
+                   const ShapeDimensions &dims, zigzag::CellRef shape,
+                   std::size_t maxDepth = defaultShapeMaxDepth);
 
 /// The path cells the rules of @p shape, and of every shape nested under it,
 /// take as their targets (d.vql.via), in walk order. A shape with any is tested

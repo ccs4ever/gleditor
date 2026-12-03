@@ -1120,8 +1120,9 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
                            ? arena.slot(static_cast<CellRef>(*handle))
                            : std::nullopt;
     if (!named || named->birthOp != static_cast<CellRef>(*handle))
-      return fail("VQL a shape handle names no cell of this arena: the cell it "
-                  "was made with was released");
+      return fail(
+          "VQL a number that is not a shape handle: it names no cell of "
+          "this arena, for the cell it was made with was released");
     const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
     const auto pathDims  = xanadu::vql::findPathDimensions(core_);
     if (!shapeDims || !pathDims)

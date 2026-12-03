@@ -639,9 +639,9 @@ be read in; and a target relative to the subject stays refused (Q9). A cell read
 late rule by name, not take it for presence-only. Reading a rank or a nested edge of cells it did
 not write uses `zigzag::rank` (ends at a dead end, a self-link, a ring closing on its start, or the
 traversal bound) and a seen-set across nested edges, so a hand-built cyclic shape is walked once
-(superseded by SHAPEWALK below: the nested edge is bounded by the depth ceiling instead).
-Path, functor and closure targets (`d.vql.via`, RP1) refuse by name. The price is cells: a one-rule
-shape is seven (handle, witness, five for the rule), and a rebound variable leaves them behind as it
+(superseded by SHAPEWALK below: the nested edge is bounded by the depth ceiling instead). Path,
+functor and closure targets (`d.vql.via`, RP1) refuse by name. The price is cells: a one-rule shape
+is seven (handle, witness, five for the rule), and a rebound variable leaves them behind as it
 always left its cell, so three growth tests now bound that by the shape's own footprint, not by one
 scalar. The shape dimensions are named when the engine is made, as the marker was, so the first
 shape of a session keeps no program.
@@ -651,14 +651,15 @@ Gate R (2026-11-20, shared branch at `7717d58e`, adding SHAPEPRED, SHAPECELLS an
 Evidence and Subscription baseline (EvidenceIrcController 1, EvidenceIrcTransport 2,
 EvidenceWorkflow 5, Subscription 3). `gleditor_test` and `zigzag_test` show one failure each
 (`UiWidgetTest`, `EvidencePanelTest`), as in every gate since K. The per-card counts were not
-recorded at their merges; the figures here are the gate's, and `ArrayfiladeBenchmarkTest.
-VQLPredicatePushdownPruning` is load-flaky and passes alone. Rulings with these cards:
+recorded at their merges; the figures here are the gate's, and
+`ArrayfiladeBenchmarkTest. VQLPredicatePushdownPruning` is load-flaky and passes alone. Rulings with
+these cards:
 
 - **SHAPEPRED** (merge `df0967b6`): a shape handle is marked (a one-cell closed rank on
   `d.vql.shape`), so a handle the table has no record of refuses by name in a bare or braced
   predicate instead of reading as a value, and a shape used as a value (an operand, a builtin
-  argument, an anchor, a step, an `if` condition) refuses with "a shape value cannot be used as".
-  A shape named by a variable or returned by a definition lowers like the literal. The frame
+  argument, an anchor, a step, an `if` condition) refuses with "a shape value cannot be used as". A
+  shape named by a variable or returned by a definition lowers like the literal. The frame
   eligibility widening on bare variables was removed.
 - **SHAPECELLS** (merge `eb529878`): the paragraph above. Rulings: Q5 capture by value at mint with
   four conditions; Q8 refuses a `:=` default at parse; Q9 refuses a subject-relative target at mint;
@@ -669,9 +670,9 @@ VQLPredicatePushdownPruning` is load-flaky and passes alone. Rulings with these 
   rank cycle protection; card RECLAIM defined (§7.4 of `vql-shape-dispatch-design.md`) because a
   one-rule shape leaves seven cells per query that nothing reclaims.
 
-Measured on `shapewalk` merged with RP-PATH (`3ff3b5e1`): `xuzz_test` 5084 tests, 11 baseline failures
-plus load-flaky timing benchmarks that pass alone (Vortex `MemoizedVsUnmemoized...` fails about one
-run in three under load); `zigzag_test` 268 with 1 failure, `gleditor_test` 842 with 1.
+Measured on `shapewalk` merged with RP-PATH (`3ff3b5e1`): `xuzz_test` 5084 tests, 11 baseline
+failures plus load-flaky timing benchmarks that pass alone (Vortex `MemoizedVsUnmemoized...` fails
+about one run in three under load); `zigzag_test` 268 with 1 failure, `gleditor_test` 842 with 1.
 
 SHAPEWALK and RECLAIM stages R0 and R-E (2026-11-20, branch `shapewalk`, from `7717d58e`): the sixth
 and seventh rounds (§6.1.3 of the design), no core change. `walkShapes` drops its seen-set: a rule
@@ -840,23 +841,23 @@ returned with `return $p` (minted under the ceiling; a free variable refuses by 
 session variable, and is passed to a def by expanding its steps (the copy case, so no handle number
 is baked into a frame). `settle()` carries a returned path out of the released program and
 `refreshPathWitnesses` rewrites its epoch scalar, as for shapes; a handle the session already holds
-is shared as is. Wiring a path as a shape target (`d.vql.via`) was not built here; P1 below did it. The two `compile_functor.cpp` refusals gate version-pinned
-and master-dereferenced functor anchors, which have no meaning for a path, so they stay, reworded;
-the run-time cases §8.10 describes were the refusals at `return $functor` and at applying a bound
-variable, which are lifted. `equalByValue` is now one exported function
-(`vortex_comparison.hpp`). Path handles grew the arena by a fixed number of cells each until RECLAIM
-R-C (below); the rate test now names the trigger it holds below, and a footprint test holds the
-bound above it.
+is shared as is. Wiring a path as a shape target (`d.vql.via`) was not built here; P1 below did it.
+The two `compile_functor.cpp` refusals gate version-pinned and master-dereferenced functor anchors,
+which have no meaning for a path, so they stay, reworded; the run-time cases §8.10 describes were
+the refusals at `return $functor` and at applying a bound variable, which are lifted. `equalByValue`
+is now one exported function (`vortex_comparison.hpp`). Path handles grew the arena by a fixed
+number of cells each until RECLAIM R-C (below); the rate test now names the trigger it holds below,
+and a footprint test holds the bound above it.
 
-RECLAIM R-C (2026-12-02, branch `reclaim`, from `0a414d11`): the arena of a VQL session is
-collected from its roots at a query boundary, as `vql-shape-dispatch-design.md` §7.4 specifies
-(status paragraph of 2026-12-02 there: roots, the floor, refusals, epochs, trigger, measurements
-and the open questions). `ArenaManifold::reclaim` copies what the roots reach into fresh storage
-and swaps it in, refused while a mark is outstanding; `VQLEngine::reclaim` re-keys the handle
-table, variables, mounts and witnesses and rewrites a view handle's boxes; the trigger is the
-setting `vql.reclaim.trigger_cells`. No opcode, dimension, `CompactOpNode` or VM change was made.
-The arena footprint of a session is now a function of its live set (new
-tests `arena_reclaim_test.cpp`, `vql_reclaim_test.cpp`, and the shape and path footprint tests).
+RECLAIM R-C (2026-12-02, branch `reclaim`, from `0a414d11`): the arena of a VQL session is collected
+from its roots at a query boundary, as `vql-shape-dispatch-design.md` §7.4 specifies (status
+paragraph of 2026-12-02 there: roots, the floor, refusals, epochs, trigger, measurements and the
+open questions). `ArenaManifold::reclaim` copies what the roots reach into fresh storage and swaps
+it in, refused while a mark is outstanding; `VQLEngine::reclaim` re-keys the handle table,
+variables, mounts and witnesses and rewrites a view handle's boxes; the trigger is the setting
+`vql.reclaim.trigger_cells`. No opcode, dimension, `CompactOpNode` or VM change was made. The arena
+footprint of a session is now a function of its live set (new tests `arena_reclaim_test.cpp`,
+`vql_reclaim_test.cpp`, and the shape and path footprint tests).
 
 RECLAIM R-C rulings (2026-12-02, branch `reclaim`, merged with `shapeholds`): collection stays on by
 default with the trigger 16384, and hosts must bind, pass as context, register or raise (rule in
@@ -869,19 +870,44 @@ it.
 
 P1 ShapeHolds (2026-12-02, branch `shapeholds`, from `0a414d11`): the opcode and the `d.vql.via`
 wiring, §9 of `vql-shape-dispatch-design.md`. **Opcode 101**, appended after `ApplyPath` (100); the
-decode ceilings of the VM, the mesh and vagent moved to it. `ShapeHolds(candidate, handle, max_rules,
-max_depth, max_path_steps) -> Bool` folds a shape handle's rule rank as the compiled predicate does
-(`vql/shape_holds.cpp`): scalar targets by value, `d.vql.void` never matching, a binder a presence
-test, nested shapes recursively, wildcard and exact forms through the mask planner `VqlMaskProbe`
-shares (`planMaskRemovalsFor`, split out of `planMaskRemovals`), and a `d.vql.via` target by
-`walkPath` from the candidate, one cell reached compared by value. Epoch witnesses are checked at
-specialise time, at run time (shape, nested shapes and path targets) and refreshed at settle
-copy-out. Classified not mesh-pure and not exportable, both refusing by name; no vagent arity row.
-Path targets (inline functor, `let`-bound functor, held path value) now mint instead of refusing; a
-free variable and a closure stay refused. A held shape with a path target is tested by a bare
-`[$s]` predicate and refused by name by every static consumer. The rule owns a copy of the path
-rather than sharing it by a box (a deviation from §8.10's "share where possible"; owner question
-recorded in §9). Tests: `tests/xuzz/vql_shape_holds_test.cpp`.
+decode ceilings of the VM, the mesh and vagent moved to it.
+`ShapeHolds(candidate, handle, max_rules, max_depth, max_path_steps) -> Bool` folds a shape handle's
+rule rank as the compiled predicate does (`vql/shape_holds.cpp`): scalar targets by value,
+`d.vql.void` never matching, a binder a presence test, nested shapes recursively, wildcard and exact
+forms through the mask planner `VqlMaskProbe` shares (`planMaskRemovalsFor`, split out of
+`planMaskRemovals`), and a `d.vql.via` target by `walkPath` from the candidate, one cell reached
+compared by value. Epoch witnesses are checked at specialise time, at run time (shape, nested shapes
+and path targets) and refreshed at settle copy-out. Classified not mesh-pure and not exportable,
+both refusing by name; no vagent arity row. Path targets (inline functor, `let`-bound functor, held
+path value) now mint instead of refusing; a free variable and a closure stay refused. A held shape
+with a path target is tested by a bare `[$s]` predicate and refused by name by every static
+consumer. The rule owns a copy of the path rather than sharing it by a box (a deviation from §8.10's
+"share where possible"; owner question recorded in §9). Tests:
+`tests/xuzz/vql_shape_holds_test.cpp`.
+
+S1 spike for shape dispatch (2026-12-02, §7.5 of `vql-shape-dispatch-design.md`, branch `spike-s1`):
+a Vortex interpreter for the shape predicate agrees with `ShapeHolds` where it answers, serves none
+of what `ShapeHolds` refuses, and costs about 30x per rule, 71 cells and 1.9k fuel per call. Owner
+rulings: `ShapeHolds` is the only run-time shape predicate and `std:shape` (P5) holds thin wrappers
+that call it, never re-implementing the fold; pivot, computed and late rules stay refused as
+predicates (computed waits for V6 lens closures); a `d.vql.dim` rule-to-dimension edge is approved
+as its own later card; the prototype is dropped, not kept as an oracle.
+
+`d.vql.dim` edge (2026-12-02, branch `vqldim`, from `af153085`, §7.5.9 of
+`vql-shape-dispatch-design.md`): each dimension or nested shape rule and each path step now names
+its dimension cell on `d.vql.dim`, so `ShapeHolds` and `walkPath` follow one link instead of
+searching the `d.dims` rank by text. The edge is an Int64 box per rule, not a link to the dimension,
+because a link evicts and a dimension has one neighbour a side. A missing or wrong edge refuses by
+name (W2's ruling), never a search; reclamation reaches and rewrites the boxes; a dimension minted
+by a compile keeps its program (`CompilationResult::mintedDimension`). 4096 rules over 4096
+dimensions fell from 536 ms to 4.3 ms, a 64-rule shape beside 4096 unrelated dimensions from 13.5 ms
+to 52 µs; fuel is unchanged. No opcode, VM or `CompactOpNode` change. Tests:
+`tests/xuzz/vql_dim_edge_test.cpp`.
+
+Handle refusal (2026-12-02, branch `handlerefuse`, from `f7cc4d60`), owner-approved: wherever a
+shape or path handle is expected, an operand that is not a marked handle of that kind is refused by
+name and never read as a plain value (`ShapeHolds`, `ApplyPath`, and the compile-time consumers).
+The bare `[$s]` predicate is ambiguous by grammar and unchanged; see §10 of the design.
 
 ## 5a. Original decision table (before W0)
 

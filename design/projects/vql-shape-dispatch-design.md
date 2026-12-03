@@ -741,25 +741,25 @@ value outside shapes: `let $p := /+d.fwd[1]` kept past compile, applied as `/$p`
 seven approval items of §8.10 are each APPROVED (later in the same round).
 
 Q14. **Does the loop guard keep any refusal?** *Accepted 2026-11-20 (sixth round, §6.1.3); built in
-`9d813896`.* The fifth round
-loosens the SHAPECELLS guard so `def g($x) := {*, +d.tag: $x}; g(##)` works (§6.1.2). Which refusal
-remains is for the owner: the recommendation in §8.9 is that a handle made in a function body or
-loop of the *same* query is read where it is made, and only a handle carried to a *later* query
-(`lateHandles_`, `compile_shape_value.cpp:156-165` on the shapecells branch) keeps the refusal.
+`9d813896`.* The fifth round loosens the SHAPECELLS guard so `def g($x) := {*, +d.tag: $x}; g(##)`
+works (§6.1.2). Which refusal remains is for the owner: the recommendation in §8.9 is that a handle
+made in a function body or loop of the *same* query is read where it is made, and only a handle
+carried to a *later* query (`lateHandles_`, `compile_shape_value.cpp:156-165` on the shapecells
+branch) keeps the refusal.
 
 Q15. **Split P1 so the walker lands first?** *Yes (sixth round, §6.1.3): P1b lands first,
-standalone.* RP2 depends on P1b's walker and on nothing else
-in P1 (§4.3). Splitting approved P1 into a walker card and a fold card changes no scope but reorders
-an approved item; it is asked rather than assumed.
+standalone.* RP2 depends on P1b's walker and on nothing else in P1 (§4.3). Splitting approved P1
+into a walker card and a fold card changes no scope but reorders an approved item; it is asked
+rather than assumed.
 
-Q16. **Does "standard rank cycle protection" drop the `seen` set in `walkShapes`?** *Accepted
-(sixth round, §6.1.3), with one change to the recommendation: the nested edge is bounded by the P3
-ceiling and refuses by name, as below. Built on `shapewalk`.* The
-ruling (§6.1.2) is to walk until the end or until the starting cell is reached, which `zigzag::rank`
-already does for a rank. The `seen` set also guards the `d.vql.nested` edge, which is not a rank: a
-shape nesting itself would recurse until the depth ceiling (128, P3). Recommendation: keep `rank`
-for the rule rank, and keep a depth-bounded recursion on `nested` using P3's ceiling instead of a
-set, so that the ruling is followed to the letter and the bound is still a number.
+Q16. **Does "standard rank cycle protection" drop the `seen` set in `walkShapes`?** *Accepted (sixth
+round, §6.1.3), with one change to the recommendation: the nested edge is bounded by the P3 ceiling
+and refuses by name, as below. Built on `shapewalk`.* The ruling (§6.1.2) is to walk until the end
+or until the starting cell is reached, which `zigzag::rank` already does for a rank. The `seen` set
+also guards the `d.vql.nested` edge, which is not a rank: a shape nesting itself would recurse until
+the depth ceiling (128, P3). Recommendation: keep `rank` for the rule rank, and keep a depth-bounded
+recursion on `nested` using P3's ceiling instead of a set, so that the ruling is followed to the
+letter and the bound is still a number.
 
 Q17. **RECLAIM stage choice.** *Accepted, the recommended path (seventh round, §6.1.3).* R0 and R-E
 are built in the card SHAPEWALK; R-C is built in the card RECLAIM-C, on branch `reclaim` (§7.4,
@@ -851,12 +851,12 @@ its second. Nothing here changes the static path (D4).
 Rulings on Q14 to Q17, the questions the fifth round left. They are built by the card SHAPEWALK plus
 RECLAIM stages R0 and R-E, on branch `shapewalk`.
 
-| item | ruling                         | what it changes                                                                                                                                                                                                                                                                                                                                                   |
-| ---- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Q14  | accepted                       | After loosening, only a later query naming a handle with a `d.vql.late` rule refuses. Already built in `9d813896`.                                                                                                                                                                                                                                                |
-| Q15  | yes                            | P1 is split: the P1b walker lands first, standalone, ahead of the fold, so RP2 waits on nothing else of P1 (§4.3).                                                                                                                                                                                                                                                |
+| item | ruling                         | what it changes                                                                                                                                                                                                                                                                                                                                                 |
+| ---- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q14  | accepted                       | After loosening, only a later query naming a handle with a `d.vql.late` rule refuses. Already built in `9d813896`.                                                                                                                                                                                                                                              |
+| Q15  | yes                            | P1 is split: the P1b walker lands first, standalone, ahead of the fold, so RP2 waits on nothing else of P1 (§4.3).                                                                                                                                                                                                                                              |
 | Q16  | accepted                       | `walkShapes` drops its `seen` set on the nested edge. A rule rank is walked with `zigzag::rank` (to the end, or until the starting cell is reached). Nested-edge recursion is bounded by the P3 ceiling `vql.shape.max_depth` and refuses by name past it. A shape that nests itself therefore refuses at the ceiling rather than being walked once, as it was. |
-| Q17  | accepted, the recommended path | R0 (a bounded-footprint test replacing the bounded-rate tests) and R-E (interning, VQL-only, S) are built now, in SHAPEWALK. R-C (a reachability copy from the session roots plus an arena swap) is a later card, after the walker and before RP2 reaches a user. It is not built.                                                                                |
+| Q17  | accepted, the recommended path | R0 (a bounded-footprint test replacing the bounded-rate tests) and R-E (interning, VQL-only, S) are built now, in SHAPEWALK. R-C (a reachability copy from the session roots plus an arena swap) is a later card, after the walker and before RP2 reaches a user. It is not built.                                                                              |
 
 Cost and what the rulings change.
 
@@ -866,10 +866,10 @@ Cost and what the rulings change.
   writes, so only a reader of cells it did not write meets the refusal. The three readers
   (`staleShapeReason`, `hasLateRule`, `refreshShapeWitnesses`) take the ceiling and report the
   refusal in their result instead of throwing, so none changes meaning for a well-formed shape.
-- Q17 builds the part of RECLAIM that needs no core change. R-E turns a repeated query's seven
-  cells into none, but a stream of distinct shapes still grows the arena, which is R-C's. The rate
-  tests that asserted a per-query bound are replaced by footprint tests (§7.4); where growth remains
-  that only R-C can fix, an honest rate test stays, named as awaiting it.
+- Q17 builds the part of RECLAIM that needs no core change. R-E turns a repeated query's seven cells
+  into none, but a stream of distinct shapes still grows the arena, which is R-C's. The rate tests
+  that asserted a per-query bound are replaced by footprint tests (§7.4); where growth remains that
+  only R-C can fix, an honest rate test stays, named as awaiting it.
 
 ## 7. Spike and card definitions ordered by the rulings
 
@@ -1095,27 +1095,27 @@ differs from the plan above, in order.
   handle holds in Int64 boxes (its source and its view) are the one reference the arena cannot see,
   so the engine names them while the arena marks (the single place a new handle kind registers its
   root-following, as §7.4 asked). A `d.vql.via` rule target needs no root: P1 links the rule to a
-  path cell it owns, so the walk reaches the path through the link and names it to the callback
-  like any other path (the test `ARulesOwnPathCellIsReachedAndItsWitnessRefreshed` holds this). A
-  link's own dimension cell is reached and renumbered too, since any cell may be a dimension.
+  path cell it owns, so the walk reaches the path through the link and names it to the callback like
+  any other path (the test `ARulesOwnPathCellIsReachedAndItsWitnessRefreshed` holds this). A link's
+  own dimension cell is reached and renumbered too, since any cell may be a dimension.
 - **The floor, and what never moves.** A cell number is a dense index, and the VM, the arena's own
   tables and the host all hold some. The collector therefore renumbers only the tail above a floor
   that is the larger of two things. (1) `ArenaManifold::identityFloor()`: one past the last cell
   that the arena's own structures name (dimensions, space store cells, proxies, quote occurrences,
   shadows of base cells, provenance, the bound-dimension sets, the stores rank tail). (2) The
-  session's pin floor: when a query starts and the arena's size is not the size this session left
-  it at, someone else minted cells (a host, another session, a retained program), and everything
-  below the new size is pinned for good. A query that keeps its program (a dimension named, an
-  older cell written, a `CopyOut` refusal, mount roots) never reaches the collection, so the next
-  query pins it. What is collectible is therefore exactly what `settle()` re-minted since the last
-  pin: handles and results, which is the leak §7.4 measured.
-- **Refusals, each by name and changing nothing.** `MarksOutstanding` (a program, a script or a
-  host mark is live; not a pin, the next boundary tries again), `WatchesActive` (a subscription
-  holds result cells by number; not a pin), `Unmovable` (a reached cell is a runtime object or
-  names one: it holds cell numbers as integers; pins) and `LinkedFromOlderCell` (a cell below the
-  floor links into the tail, so its owner may hold the number; pins). Pinning is the conservative
-  answer to a refusal that would repeat: the arena stops asking, as the footprint stops being
-  bounded only for the cells it could not move.
+  session's pin floor: when a query starts and the arena's size is not the size this session left it
+  at, someone else minted cells (a host, another session, a retained program), and everything below
+  the new size is pinned for good. A query that keeps its program (a dimension named, an older cell
+  written, a `CopyOut` refusal, mount roots) never reaches the collection, so the next query pins
+  it. What is collectible is therefore exactly what `settle()` re-minted since the last pin: handles
+  and results, which is the leak §7.4 measured.
+- **Refusals, each by name and changing nothing.** `MarksOutstanding` (a program, a script or a host
+  mark is live; not a pin, the next boundary tries again), `WatchesActive` (a subscription holds
+  result cells by number; not a pin), `Unmovable` (a reached cell is a runtime object or names one:
+  it holds cell numbers as integers; pins) and `LinkedFromOlderCell` (a cell below the floor links
+  into the tail, so its owner may hold the number; pins). Pinning is the conservative answer to a
+  refusal that would repeat: the arena stops asking, as the footprint stops being bounded only for
+  the cells it could not move.
 - **Epochs.** The plan said the swap advances the epoch like the existing assignment, failing every
   old witness. Built narrower and stricter: the cells below the first dead or moved cell are the
   very cells they were and keep their epoch, so a witness a host holds on a pinned handle is still
@@ -1133,8 +1133,8 @@ differs from the plan above, in order.
 - **Measured** (`CollectionShrinksTheFootprintAgainstNoCollection`, 3000 distinct one-rule shapes
   bound and dropped, Release build, loaded machine): no collection 24044 cells; trigger 64, 51
   cells; the default trigger, 7667 cells (the arena at the end of the stream sits anywhere from the
-  live set to the trigger above it). Wall time was within noise across the three (about 0.08 ms
-  per query, collections included), so the walk is not visible against a query's own cost at these
+  live set to the trigger above it). Wall time was within noise across the three (about 0.08 ms per
+  query, collections included), so the walk is not visible against a query's own cost at these
   sizes. No claim is made for an arena of millions of live cells.
 - **Where a collection may not run, as built.** Only in `QueryExecutor::executeVortex` after the
   program is released and the session's tables are published, never inside a script statement, a
@@ -1216,6 +1216,302 @@ case the owner observed and R0 proves it. Approve R-C as the real bound and sche
 walker and before RP2 reaches a user: RP2's mint then registers one more root kind instead of
 inheriting the leak. Do not take D or F. If the owner prefers one stage, take R-C, not R-E: R-E is a
 rate reduction, R-C is the bound. Estimates: R0 S, R-E S, R-C M to L. This is Q17.
+
+### 7.5 Spike S1: can the non-exact predicate be an interpreter in Vortex (run 2026-12-02)
+
+*Question (§3, §4.3 item 2).* Build the (a) interpreter, a Vortex graph over opcodes that existed
+before P1, for the predicate half; measure it against the C++ `ShapeHolds` fold (§9) on the same
+cells; say what it would still need and what it would cost. Read and test only: the prototype
+(branch `spike-s1`, a test assembled over `VortexVM::mintOpcode`, `bindInput` and `bindOutput`, the
+way `compile_view_steps.cpp:90-340` assembles the view fold) was a throwaway, and the owner ruled it
+dropped (7.5.8); this section is its whole record. Two corrections to the question as it was handed
+over. First, "non-exact" does not mean "what `ShapeHolds` refuses": wildcard and exact shapes are
+*served* by `ShapeHolds` (it calls the same mask planner as `VqlMaskProbe`,
+`shape_holds.cpp:76-104`); what it refuses by name is a pivot rule, a computed rule and a late rule
+(`shape_holds.cpp:119-160`). Second, the coordinator plan's "S1" is the semantic-builtins card
+(`project` and `apply_shape`), already merged; this S1 is §3's.
+
+#### 7.5.1 What was built
+
+One frame, recursive through `InvokeFrame` for a nested target (the pattern of
+`vortex_frame_test.cpp` "RecursiveGraphPreservesEveryCallerLocal"), about 110 instructions. Per call
+it resets two shared counters; per frame it bumps the depth counter and checks it against the
+ceiling, compares the shape's `d.vql.epoch` witness with `EpochOfCell` (four ops), walks the rule
+rank with `RankBegin` and `IteratorNext`, and bumps and checks the whole-nest rule counter. Per rule
+it reads the kind, refuses anything but `dim` and `nested`, refuses `d.vql.late` by `SameCell`
+against the rule itself, resolves the dimension from the rule's text with `DimByName`, reads
+negation, bidirection and direction with `Link`, probes both signs with `ProbeLink`, and decides by
+the rule's one target form: void never matches, a scalar is compared by `VqlCompare`, a nested shape
+is a recursive `InvokeFrame`, otherwise the link is the whole test. Absence ignores the target, as
+`shape_holds.cpp:166-170` does.
+
+*Correct where it answers.* Over flat presence, flat target and nested (depth 1 and 8) shapes, each
+with a holding and a failing candidate, it answers as `ShapeHolds` does
+(`TheInterpreterAgreesWithShapeHoldsOnTheCorpus`). Refusals it makes by name match `ShapeHolds`'s in
+kind: late (`WhatEachFoldRefuses`, printed by the `Refusal*` tests).
+
+*Not built:* path targets (`d.vql.via`), by choice, since `ApplyPath` (opcode 100) already walks a
+path from a handle box and a ceiling, so the walk exists; only counting "exactly one cell" would be
+new graph. Unknown-dimension handling (it refuses; `ShapeHolds` treats it as no link).
+
+#### 7.5.2 Feasibility, by shape class
+
+| class                                | in Vortex over existing opcodes?              | why                                                                                                                                                                        |
+| ------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| presence, absence, bidirection       | yes, built                                    | `ProbeLink`, `StreamBegin`/`IteratorNext` as presence, `Or`/`Not`                                                                                                          |
+| scalar target, void target, `$name`  | yes, built                                    | `VqlCompare` of the neighbour with the captured cell; void is `SameCell(rule)`                                                                                             |
+| nested target                        | yes, built, with a ceiling the C++ path lacks | `InvokeFrame` on the same descriptor; see 7.5.4                                                                                                                            |
+| path target (`d.vql.via`)            | yes in principle, not built                   | `ApplyPath` plus a count                                                                                                                                                   |
+| wildcard `{*,...}`, `{}`, `{!*,...}` | **no**                                        | needs the mask pair list built from the rule rank; `VqlMaskProbe`'s pair count is its operand count (`vortex_streams.cpp:726-728`) and no opcode enumerates a cell's links |
+| pivot rule                           | not a primitive problem                       | `ShapeHolds` and the compiled predicate both define no predicate meaning for it (`shape_holds.cpp:128-136`)                                                                |
+| computed rule                        | not a primitive problem                       | the cells hold only the fact that the rule is computed; the expression is syntax (`compile_shape_cells.cpp:285-288`), and §2.4 item 3 refuses serialising it               |
+| late rule                            | not a primitive problem                       | the cells hold no value (`shape_cells.hpp`, d.vql.late)                                                                                                                    |
+
+The first finding is therefore that **an interpreter written in Vortex serves none of the cases
+`ShapeHolds` refuses today.** Pivot, computed and late are missing *semantics or data*, which no
+implementation language supplies; they need an owner ruling on what a pivot or computed rule means
+as a test, or lens closures (V6) for the computed one. The cases an interpreter cannot serve and
+`ShapeHolds` can (the wildcard family) are the opposite set. Worse, the prototype shows a silent
+divergence: for `{}` (no rules) the rule loop never runs and the interpreter answers *true* where
+`ShapeHolds` answers false (exact, `RefusalExact`). An interpreter must therefore read "no rule
+cell" as a refusal, which costs a presence test of its own.
+
+#### 7.5.3 Measured cost
+
+Release build (the Makefile default, `-O3 -g`, clang++), `xuzz_test` headless, one case per process
+so the dimension table does not carry the cost of earlier cases, machine load average 0.8 to 1.3 on
+32 cores over the run (one other agent building in a sibling worktree earlier in the session; none
+at the time of these runs). Wall time is a mean over 100 runs (5 above 512 rules, 10 for nested) of
+spawning a cursor and running the program, on one holding candidate. Ops is the count of `step()`
+calls including the final `Halt`; fuel is the least work budget under which the program still
+succeeds, by bisection; cells is the arena growth per call. The failing candidate (missing the last
+rule) costs the same to within 1% except in nested-1.
+
+| shape                                | ShapeHolds ops / fuel / cells / µs | interpreter ops / fuel / cells / µs                       | wall ratio |
+| ------------------------------------ | ---------------------------------- | --------------------------------------------------------- | ---------- |
+| 1 presence rule                      | 1 / 3 / 1 / 22                     | 81 / 1889 / 71 / 195                                      | 8.8x       |
+| 1 target rule                        | 1 / 7 / 1 / 40                     | 77 / 1893 / 71 / 185                                      | 4.6x       |
+| 8 presence rules                     | 1 / 17 / 1 / 50                    | 508 / 2141 / 71 / 918                                     | 18x        |
+| 8 target rules                       | 1 / 49 / 1 / 57                    | 476 / 2173 / 71 / 955                                     | 17x        |
+| 64 presence rules                    | 1 / 129 / 1 / 405                  | 3924 / 4157 / 71 / 6644                                   | 16x        |
+| 64 target rules                      | 1 / 385 / 1 / 418                  | 3668 / 4413 / 71 / 6534                                   | 16x        |
+| 512 presence rules, 8 dimensions     | 1 / 1025 / 1 / 1534                | 31252 / 20285 / 71 / 52484                                | 34x        |
+| 512 target rules, 8 dimensions       | 1 / 3073 / 1 / 1676                | 29204 / 22333 / 71 / 51314                                | 31x        |
+| 512 presence rules, 512 dimensions   | 1 / 1025 / 1 / 13736               | 31252 / 20285 / 71 / 58522                                | 4.3x       |
+| 4096 presence rules, 4096 dimensions | 1 / 8193 / 1 / 779502              | 249876 / 149309 / 71 / 810255                             | 1.04x      |
+| 4096 target rules, 4096 dimensions   | 1 / 24577 / 1 / 874695             | 233492 / 165693 / 71 / 858791                             | 0.98x      |
+| nested depth 1 (2 rules)             | 1 / 5 / 1 / 25                     | 159 / 3783 / 141 / 372                                    | 15x        |
+| nested depth 8 (9 rules)             | 1 / 19 / 1 / 48                    | answered in the agreement test; timing run stopped, 7.5.4 | n/a        |
+
+Reading the table, in order of how much it matters:
+
+1. **The rule-reading cost, once it is not hidden, is 30x.** With few dimensions (the realistic
+   shape) `ShapeHolds` costs about 3 µs per rule and the interpreter about 100 µs, about 60 ops and
+   40 fuel per rule against one op and 2 to 6 fuel for the whole shape. The 4x to 18x at small sizes
+   is the same 100 µs per rule plus a fixed entry cost, below.
+1. **Both folds are dominated, at many distinct dimensions, by the same thing: finding a dimension
+   by its text.** A rule cell holds the dimension as text (`shape_holds.cpp:132`), and
+   `VortexCore::findDimension` walks the `d.dims` rank comparing text (`vortex_core.cpp:91-96`), so
+   each rule costs O(dimensions in the core). 512 rules over 512 dimensions is 9x slower than over
+   8; 4096 over 4096 takes 0.78 s, and the interpreter's `DimByName` pays the same lookup
+   (`vortex_vm.cpp:3236-3239`), which is why the large rows converge. This is not an interpreter
+   cost and not new, but it is the largest cost either path has and it sits in the data half: a
+   `d.vql.dim` edge from the rule to the dimension *cell* (cells and dimensions, as the standing
+   preference says, in place of text) would remove it for both. Offered as a finding, not asked for
+   here; D1 owns the rule layout.
+1. **Fixed entry cost: 1.9k fuel and 71 cells per call.** One `InvokeFrame` mints the frame's locals
+   (70 in this prototype, the slots every op writes) and charges fuel per local at entry (the 1884
+   to 1893 fuel for one rule is almost all of it; `ShapeHolds` charges 3). A nested level pays it
+   again: depth 1 is 141 cells and 3.8k fuel. A query that tests N candidates pays it N times, and
+   the cells are not reclaimed until the query's program area is released (`execution.cpp:40-228`).
+1. **A frame-backing ceiling bounds calls per VM.** Calling the one-rule interpreter in a loop on
+   one VM stops with "activation frame backing-cell limit exceeded" after 14,979 calls and 1,378,090
+   cells added (`FrameLimits::maxBackingCells` is 1,048,576, `vortex_vm.hpp:391-397`; about 70
+   backing cells per call). The C++ opcode has no such limit and mints no cell. A stream of ten
+   thousand candidates is within a factor of two of that ceiling for the *flat* case. Ceilings users
+   work around are what the owner rejects (`feedback_no_ceilings`).
+
+#### 7.5.4 Witnesses, ceilings, fuel
+
+*Witnesses.* Expressible, and the same primitives view dispatch uses: `CellOfInt` on the handle box,
+`EpochOfCell` against `d.vql.epoch`, `Eq`, `Assert` (the pattern at
+`compile_view_steps.cpp:140-200`). The interpreter checks each shape as it is entered, four ops a
+frame, so a stale nested shape is refused only if the walk reaches it; `ShapeHolds` walks every
+nested shape and every path target before reading any rule (`shape_holds.cpp:241-266`) so an earlier
+rule's failure cannot hide a stale one. The two therefore *answer differently*: false against a
+refusal. Matching it needs a second pre-walk graph. The same ordering gap applies to the by-name
+refusals (a wildcard rule is refused only when reached).
+
+*Ceilings.* Rule and depth ceilings are counters in shared cells (a cell that is not a frame local),
+reset by two ops at entry and checked with `Lte` and `Assert`. They work flat and at depth 1 and 8.
+At depth 24 the prototype's rule counter tripped the ceiling although the nest has 25 rules against
+4096, and at depth 8 the timing loop reached the frame-backing limit within about 35 calls; I did
+not diagnose either, so **I do not claim shared counters survive deep frame recursion**. Both are
+evidence that the interpreter's ceilings would need a design of their own (frame ports instead of
+shared cells), and the C++ fold's `rulesRead_` is one member. Also, the VQL compiler already refuses
+a nest of 64 rules deep at source ("frame eligibility AST depth budget exhausted"; 48 mints), so a
+depth the interpreter would have to support beyond what a query can write exists only for hand-built
+cells.
+
+*Fuel.* The interpreter charges about 36 fuel per rule against 2 to 6, so a work budget sized for
+`ShapeHolds` at the 4096-rule ceiling (8,193 to 24,577) is a fifth to a fifteenth of what the
+interpreter needs (149,309 to 165,693). Fuel also fails to see the lookup that dominates wall time
+in both: 4096 rules over 4096 dimensions is 8,193 fuel for 780 ms, because `findDimension` calls no
+`consumeWork`. That is an accounting gap in the C++ path too, and Q2's unit price should be read
+with it.
+
+#### 7.5.5 Primitives it would need (each a core change, none built, each needs its own approval)
+
+1. **A link-enumerating or rank-driven mask probe** (`VqlMaskProbe` over a rule rank, or an opcode
+   listing a cell's dimensions). Why: the wildcard family, §2.2. Price: it *is* the mask half of
+   `ShapeHolds`; with it the interpreter is a Vortex wrapper around C++ for the hard part and Vortex
+   for the easy part. M, core.
+1. **Frame entry that does not mint a cell per local, or a ceiling that counts live frames and not
+   cells ever backed.** Why: 71 cells and 1.9k fuel per call, and the 14,979-call stop (7.5.3).
+   Price: touches `vortex_frames.cpp` and the rollback journal; the existing frame tests hold its
+   cost to what the frame changes (`frameTableEntriesCopied`). L, core.
+1. **Frame ports for a shared counter**, or a reusable `std:shape` convention for threading the rule
+   and depth counters through `InvokeFrame` arguments. Why: 7.5.4. Probably no opcode, but an owner
+   decision on convention. S.
+1. **Nothing for pivot, computed or late.** They need rulings (a predicate meaning for pivot;
+   closures from V6 for computed; late cannot be served from cells at all).
+
+#### 7.5.6 RECLAIM R-C
+
+An interpreter in a `std:` package is cells in the core arena below any query mark: its ops, its
+constants, its frame descriptor, its two counters. R-C collects from roots and swaps the arena,
+advancing the epoch (§7.4 option C), so the interpreter must be *reachable from a root* (the
+`+d.stdlib` module rank is the natural one) and everything that names it by number must be re-keyed
+or witnessed: the descriptor is a direct graph reference in `InvokeFrame` and `ReturnFrame` inputs
+(`vortex_frames.cpp:689-690`), the counters are plain cells, and a retained program that holds the
+old descriptor number (`retain()`, §7.4) dangles after a collection unless it calls through the
+module name each query. Three rules follow: bind through the module registry once per query and
+cache nothing across queries; keep no mutable state in the interpreter's cells between calls (the
+counters are reset by the caller, as built); and register the module as a root in R-C's roots
+protocol, which is one more kind in the "one place" §7.4 already requires. The per-call frame locals
+(7.5.3) are query-lifetime garbage released with the program area and cost R-C nothing, but they are
+the reason the *footprint test* of §7.4 must run the interpreter over a long candidate stream.
+`ShapeHolds` has none of these obligations: it holds no cell across queries.
+
+#### 7.5.7 Options priced, and what is refused
+
+| option                                                                            | cost                                                                                            | verdict                                                                                                             |
+| --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| A. Keep `ShapeHolds` as the one run-time predicate; no `std:shape` interpreter    | nothing                                                                                         | **recommended**                                                                                                     |
+| B. Ship the interpreter as the predicate half of `std:shape` (P5)                 | 30x rule cost, 71 cells and 1.9k fuel per call, a 15k-call ceiling, a second fold to keep equal | refused: serves nothing `ShapeHolds` refuses, and costs the ceiling users hit                                       |
+| C. Keep it as a test oracle only, under `tests/`                                  | the prototype as it stands, about 400 lines                                                     | refused by the owner: dropped, not kept; the two divergences are tested on `ShapeHolds` itself instead              |
+| D. Build the 7.5.5 primitives so a Vortex interpreter is viable                   | two core changes, M and L                                                                       | refused for now: the end state is a Vortex wrapper around a C++ mask probe and a C++ frame, so the C++ fold remains |
+| E. Pad `VqlMaskProbe` to a maximum arity so the wildcard family can run in Vortex | 4096 pairs per site, a sentinel for "no edge"                                                   | refused, already by §2.4 item 1                                                                                     |
+
+#### 7.5.8 Recommendation, and the owner's rulings
+
+1. **Ruled: `ShapeHolds` is the only run-time shape predicate**, and `std:shape` (P5) holds thin
+   wrappers that call it and never re-implement the fold. S1 therefore answers §3's "what
+   `std:shape` contains besides thin wrappers" with: nothing.
+1. **Ruled: pivot, computed and late rules stay refused as predicates.** The computed rule waits for
+   V6 lens closures; no predicate meaning is given to a pivot rule, and a late rule cannot be served
+   from cells.
+1. **Ruled: a `d.vql.dim` rule-to-dimension edge is approved as its own later card** (7.5.3 item 2).
+   It removes the one cost that dominates both folds at scale and is a cells-and-dimensions answer;
+   it is a rule-layout change owned by D1, and the card needs its own scope and gate.
+1. **Ruled: the prototype is dropped, not kept as an oracle.** It stays on `spike-s1` only as
+   history. Its two divergences are worth a test on `ShapeHolds` itself (`{}` is exact, and a stale
+   nested shape is refused before an earlier rule's failure).
+
+The prototype's measurements were taken with `xuzz_test` headless, one case per process, over cases
+`presence|target,N[,DIMS]` and `nested,M`; they are not reproducible from this tree.
+
+#### 7.5.9 Built: the `d.vql.dim` edge (2026-12-02, branch `vqldim`, from `af153085`)
+
+The approved card (7.5.8 item 3). What landed, where it differs from the one-line proposal, and what
+it cost.
+
+**The edge is a box, not a link to the dimension.** `link()` evicts what either end held, and a cell
+has one neighbour a side, so a rule linked to its dimension cell on `d.vql.dim` would take that
+dimension's single negative neighbour from every earlier rule over it (the same reason §9 gives for
+copying a path). Each dimension or nested rule therefore carries one `d.vql.dim` edge to a fresh
+Int64 box holding the dimension cell's number, the pattern view handles use (`CellOfInt`). The
+eviction never arises and 512 rules over eight dimensions each keep theirs
+(`ManyRulesOverOneDimensionEachKeepTheirEdge`). Cost: one cell per rule (six beside the rule's text,
+three flags and kind, where there were five). A path step carries the same edge. The helpers are
+shared (`writeDimensionEdge`, `readDimensionEdge`, `dimensionEdgeBox`, `rewriteDimensionEdge`,
+`view_cells.cpp`); `ShapeDimensions::dim` and `PathDimensions::dim` are one dimension, named with
+the others when the engine is made.
+
+**Mint.** `fillShapeCells` writes the edge at every level for a dimension and a nested rule;
+`mintPath` writes it on each step and now takes the core, since it names the dimension (minting it
+if new). A wildcard has no dimension and no edge; pivot and computed rules are refused as predicates
+before any dimension is read and get none. A dimension that does not exist when the shape is made is
+minted then, so a link written along it later is seen as the search by text would have seen it
+(`ADimensionNamedLaterThanTheShapeIsStillSeen`). That mint is the *program's* until settle, and
+`ProgramArea` counts only the arena's own dimensions, not the core's: the first version lost the
+cell at release and left a dangling number. The compiler now reports a minted edge dimension
+(`CompilationResult::mintedDimension`) and the executor keeps the program for that query, as it does
+for a run that names a dimension. Once.
+
+**Readers changed.** `Reader` in `shape_holds.cpp` reads the edge once per rule into `Rule`, and
+both former sites of `findDimension` (the mask pass and `ruleHolds`) use it; `walkPath` takes each
+step's dimension from `PathStepSpec::cell`, which `readPath` sets from the edge.
+`planMaskRemovalsFor` needed no change: it takes dimension numbers from its caller and never read a
+name. The static consumers (`viaTargets`, `hasLateRule`, `staleShapeReason`,
+`refreshShapeWitnesses`) read no dimension at all, and the compile-time lowerings read the
+compiler's own literal table, so none changed.
+
+**A missing or wrong edge refuses by name, never falls back to a search.** The reader reports "a
+shape rule 'd.x' is damaged: it has no d.vql.dim edge", or that the box is not a number, names no
+cell, or names a cell of another name (a one-compare check that the number still means this rule's
+dimension). This follows W2: absent is not "unchecked", and a text search behind it would hide the
+malformed shape and keep the cost. Like the late refusal it fires when the rule is read, not in a
+pre-walk, so a nested shape whose earlier sibling fails first is refused only if reached. The price
+is that a shape made before this card, or by hand, is refused: nothing is persisted, so none exists
+outside tests (the one hand-built path test now goes through `mintPath`).
+
+**Copy-out, reclamation, interning.**
+
+- *Settle copy-out:* the box is a plain scalar, copied with the rule. A dimension is older than the
+  program or, if the program named it, the program is kept (above), so the copied box needs no
+  remap. Tested by every test that reads the edge of a settled handle.
+- *R-C:* registered dimensions sit under the identity floor and never move, but a plain cell used as
+  a dimension does (34009885). The box is invisible to the arena, so `namedBy` reaches the number
+  for every live shape's rules and every live path's steps, and after the swap the boxes of moved
+  dimensions are rewritten from `Reclaimed::moved`. `ACellUsedAsADimensionIsReachedByTheEdgeAlone`
+  has the edge as the only thing keeping the dimension alive and checks it moved and still reads;
+  `TheEdgeFollowsTheMoveAndTheShapeStillHolds` answers before and after.
+- *Interning:* unchanged. The edge is a pure function of the rules, so equal shapes still intern to
+  one handle (`EqualShapesStillInternToOneHandleAndHoldAsBefore`).
+
+**Fuel.** Nothing new is charged. The rule's one unit already covers its own O(1) reads (kind, three
+flags, now the edge); what the lookup used to cost was an O(dimensions) walk that charged nothing,
+and that walk is gone, so no uncharged work remains in the rule read. No VM cycle charge was added
+(a separate ruling).
+
+**Measured.** Release (`-O3 -g`, clang++), `xuzz_test` headless, one case per process, median of 31
+runs after 5 warm-up, `ShapeHolds` called directly on a holding candidate
+(`VQLDimEdgeMeasureTest.DISABLED_Measure`, case `kind,rules,dims,unrelated`). Machine load average
+13 to 25 before (a sibling build) and 5 to 9 after, 32 cores; ops is 1 and fuel is unchanged in
+every row, so only time moved.
+
+| case                                       | fuel | µs before | µs after | ratio |
+| ------------------------------------------ | ---- | --------- | -------- | ----- |
+| presence, 1 rule, 8 dims                   | 2    | 20.9      | 24.7     | 0.8x  |
+| presence, 8 rules, 8 dims                  | 16   | 42.9      | 27.6     | 1.6x  |
+| presence, 64 rules, 8 dims                 | 128  | 180       | 87       | 2.1x  |
+| presence, 512 rules, 8 dims                | 1024 | 1301      | 228      | 5.7x  |
+| presence, 4096 rules, 4096 dims            | 8192 | 535645    | 4331     | 124x  |
+| nested depth 1                             | 4    | 25.4      | 22.0     | 1.2x  |
+| presence, 64 rules, 8 dims, 4096 unrelated | 128  | 13524     | 51.5     | 262x  |
+| presence, 1 rule, 1 dim, 4096 unrelated    | 2    | 217       | 21.7     | 10x   |
+
+The 4096-rule case went from 535 ms (780 ms when S1 measured it) to 4.3 ms, about 1 µs a rule, the
+cost of reading six cells. The unrelated-dimensions case is the §2.6 probe's: a 64-rule shape no
+longer pays for dimensions it does not name. The one-rule row is within the noise of the load.
+
+**The fixed cost the probe suspected.** Of the roughly 22 µs a call costs at one rule,
+`findShapeDimensions` and `findPathDimensions` (twenty `findDimension` scans per call) are not the
+cause here: one rule over 4096 unrelated dimensions costs 21.7 µs, the same as over none, because
+those dimensions are named when the engine is made and sit at the head of the `d.dims` rank. They
+would cost O(dimensions) each in a core where they were named late; that is a separate fix (cache
+the two structs per VM) and is not made here. What the 22 µs is made of was not profiled.
 
 ## 8. Q5: computed shape targets read as capture-by-value at mint
 
@@ -1915,11 +2211,11 @@ What landed, and where it differs from what the sections above proposed.
   every nested shape (`staleShapeReason`), then each path target's witness, before reading a rule.
   *Settle copy-out:* a rule's path is a child of the shape, so it is carried out with it and
   `refreshPathWitnesses` rewrites its epoch from the `replaced` map, as for a returned path.
-- **`d.vql.via` wiring** (`compile_shape_cells.cpp`): an inline closed functor (`{+d.tag: /+d.ref}`),
-  a `let`-bound functor and a variable holding a path value are all minted as a path cell linked
-  from the rule on `d.vql.via`. A `$name` inside the path stays refused (it is a closure, V6); a
-  closure target stays refused; a late rule still refuses only when a later query names the handle.
-  The `d.vql.via` dimension is named with the others when the engine is made.
+- **`d.vql.via` wiring** (`compile_shape_cells.cpp`): an inline closed functor
+  (`{+d.tag: /+d.ref}`), a `let`-bound functor and a variable holding a path value are all minted as
+  a path cell linked from the rule on `d.vql.via`. A `$name` inside the path stays refused (it is a
+  closure, V6); a closure target stays refused; a late rule still refuses only when a later query
+  names the handle. The `d.vql.via` dimension is named with the others when the engine is made.
 - **Consumers.** The one VQL consumer is the bare predicate (`[$s]`, `where $s`, `?$s`) of a held
   shape with a path target, which lowers to `ShapeHolds`. Every static consumer (`apply_shape`,
   `project`, composition inside a braced shape, a nested target) refuses such a shape by name, since
@@ -1931,12 +2227,53 @@ path (`mintPath` from the steps, under the ceiling) in every case and never shar
 box is an Int64 cell number plus a recorded epoch, and a shared path minted by a program has to be
 added to `settle()`'s live set and its box rewritten, which touches `ProgramArea`; the copy needs
 none of that, because a child of the shape is carried and re-witnessed by the machinery that already
-does so. The price is the path's own cells per path rule (its marker, its witness and a few cells per step)
-instead of one box and one scalar. It stays within the ruling's own "copy
-where not", and sharing is an optimisation to take if the cell count of path-heavy shapes shows up
-(RECLAIM R-C measures it). Open question for the owner: keep the copy, or build the box.
+does so. The price is the path's own cells per path rule (its marker, its witness and a few cells
+per step) instead of one box and one scalar. It stays within the ruling's own "copy where not", and
+sharing is an optimisation to take if the cell count of path-heavy shapes shows up (RECLAIM R-C
+measures it). Open question for the owner: keep the copy, or build the box.
 
 **Not built here:** a VQL consumer other than the bare predicate (so `apply_shape` with a path
-target, S2's reader, is still to do); the vagent arity row (P4); `ShapeProject` (P2); W2's
-requirement that a witness be present on a shape handle.
+target, S2's reader, is still to do); the vagent arity row (P4); `ShapeProject` (P2). (W2's
+requirement that a witness be present on a shape handle was the fourth item here; it is built, §10.)
 
+## 10. Built: cards W1 and W2, the witness holes (2026-12-02, branch `witness`)
+
+**W1 (views) was already built when the card was picked up.** Gate P's EPOCHREAD card is the
+in-graph check §7.2 asks for: the shared resolve routine in `compile_view_steps.cpp` reads the
+handle's `d.vql.epoch` rank, requires both witnesses to be present Int64s, and compares each with
+`EpochOfCell` of the source and view the boxes name, refusing by name (`viewWitnessMissingReason`,
+`viewNumberReusedReason`). Every consumer of a handle's cells goes through that routine, so the
+"copied by value" case refuses at the step. The coordinator plan's gate O line ("a handle copied by
+value without its witnesses is unchecked") was superseded by gate P and is stale. The pin (57 ops
+per step site, 183 for a one-step program) already includes the check, so nothing was re-measured or
+re-pinned. What was missing was the acceptance test for the integer round trip:
+`VqlViewEpochGraphTest.AHandleRebuiltFromItsNumbersRefusesOnEveryBlindRoute` (fresh boxes holding
+live numbers, no witness rank, stored in the data, stepped through every blind route).
+
+**W2 (shapes).** `staleShapeReason` no longer treats a missing `d.vql.epoch` as "unchecked": a shape
+with no witness, at the handle or at any nested level, is refused by name
+(`shapeWitnessMissingReason`: "has no epoch witness"). Every reader goes through it: the
+compile-time consumers (`shapeOfHandle`, `emitShapeHoldsForPathTargets`), the `ShapeHolds` opcode
+(handle and every nested shape, before any rule is read), the interning lookup (`heldShapeEqualTo`,
+which had its own stricter test, now redundant and removed) and the collector's liveness test. The
+wrap half was already complete: `registerShape` writes the witness through `fillShapeCells` at every
+level, for compile-time and run-time shapes alike, so no minting site changed. Tests:
+`vql_shape_holds_test.cpp` (handle, nested and copied-by-value handle at run time),
+`vql_shape_cells_test.cpp` (every static consumer, nested, interning).
+
+**The stale-number hole (owner ruling, handle-refuse card).** A stale handle number that now names
+an *ordinary* cell carries no shape marker, so no witness is consulted. The owner ruled that
+wherever a shape handle or a path handle is *expected*, an operand that is not a marked handle of
+that kind is refused by name ("is not a shape handle", "is not a path handle") and never read as a
+plain value. Built for the run-time route: `ShapeHolds` (a number past the arena, one naming an
+ordinary cell, a path handle where a shape is expected) and `ApplyPath` (the same, and a shape
+handle where a path is expected) refuse as above; the compile-time consumers of a handle-expecting
+position (`shapeOfHandle`, `shapeOfVariable`, nested targets, `apply_shape`, `project`, composition,
+`emitShapeHoldsForPathTargets`) already refused an unmarked operand and now say so by name. Tests:
+`vql_shape_holds_test.cpp`, `vql_path_value_test.cpp`. **One position is ambiguous and was not
+changed:** a bare `[$s]` predicate. The grammar lets a variable there be a plain value (its
+truthiness) as well as a shape, so a variable bound to an ordinary cell is a legal value and the
+compiler cannot tell it from a stale handle number;
+`AStaleViaShapeNumberAtAReusedNumberIsNotTheShape` still answers `{a,b}` and now says why. Closing
+it needs a further ruling (for example a handle table keyed by epoch-qualified references, or a
+typed marker on a variable that held a handle).

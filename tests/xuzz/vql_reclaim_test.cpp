@@ -78,10 +78,11 @@ TEST_F(VQLReclaimTest, DistinctShapesHaveAFootprintTheLiveSetDecides) {
     distinctShape(round);
     peak = std::max(peak, arena.cellCount());
   }
-  // One rule with a literal target is a handle, its witness, five cells for
-  // the rule and one for the target; the live set is one of those, and a
-  // collection runs once the arena has grown by the trigger.
-  constexpr std::size_t cellsOfOneShape = 1 + 1 + 5 + 1;
+  // One rule with a literal target is a handle, its witness, six cells for
+  // the rule (its text, three flags, its kind and its d.vql.dim box) and one
+  // for the target; the live set is one of those, and a collection runs once
+  // the arena has grown by the trigger.
+  constexpr std::size_t cellsOfOneShape = 1 + 1 + 6 + 1;
   EXPECT_LE(peak, baseline + cellsOfOneShape + trigger + 2 * cellsOfOneShape);
   EXPECT_LE(arena.cellCount(), baseline + cellsOfOneShape + trigger);
   EXPECT_GT(arena.releaseEpoch(), epoch) << "no collection ran";
@@ -261,7 +262,7 @@ TEST_F(VQLReclaimTest, ARulesOwnPathCellIsReachedAndItsWitnessRefreshed) {
   const auto steps =
       readPath(arena, *pathDims, engine.getVariable("p").front(), 64);
   ASSERT_TRUE(steps.has_value());
-  const auto owned = mintPath(arena, *pathDims, *steps, 64);
+  const auto owned = mintPath(core, *pathDims, *steps, 64);
   ASSERT_TRUE(owned.has_value());
   const auto first = arena.linked(handle, shapeDims().rule, DimVector::POS);
   ASSERT_TRUE(first.has_value());

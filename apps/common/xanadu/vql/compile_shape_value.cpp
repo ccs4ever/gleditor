@@ -133,7 +133,8 @@ ShapeLiteral VQLCompiler::shapeOfVariable(const std::string &name) {
   }
   if (!known)
     refuseShape("shape value '$" + name +
-                "' is not statically known: it is bound to cells the compiler "
+                "' is not a shape handle and is not statically known: it is "
+                "bound to cells that carry no shape marker, which the compiler "
                 "did not record as shapes (a value computed at run time, or a "
                 "handle from another session)");
   if (other)
