@@ -977,6 +977,16 @@ real opcode: cycles median 0.019, worst 3.04 (4096 rules over 1,041 cells, down 
 accepted by the owner on this charge), next worst 0.765; fuel worst 0.130; wall worst 0.30.
 `project` with a target filter is not built (P2's design does not cover it).
 
+Card COMPUTEDVAL built (2026-12-03, §11.10 of `vql-shape-dispatch-design.md`, branch `computedval`):
+the owner-approved route (a) of §8. A computed shape rule `+d.x := expr` that reads no candidate is
+evaluated once where the shape is minted and stored as an ordinary `d.vql.target` scalar, so
+`ShapeHolds`, `ApplyShape` and `ShapeProject` read it as a literal's (the last refuses it as any
+target). Zero or several values, a non-scalar, a handle, a shape or closure value and an unbound
+name refuse by name; a rule that reads the candidate, or is made in a loop or function body, stays a
+dynamic-view rule and every shape reader refuses it with "per-candidate computed rules need route
+(b)". Route (b), closure re-entry, is not approved and not built. No opcode, VM, `ArenaManifold` or
+opcode-table change. Tests: `tests/xuzz/vql_computed_shape_test.cpp`.
+
 ## 5a. Original decision table (before W0)
 
 | Id  | Before | Decision                                                                                                                   | Recommendation                                                                                                                                                          |

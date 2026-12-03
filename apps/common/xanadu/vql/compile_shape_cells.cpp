@@ -187,6 +187,20 @@ std::size_t nestingLevels(const ShapeLiteral &shape) {
   return deepest;
 }
 
+/// True when @p shape, or a shape nested in one of its targets, has a computed
+/// rule.
+bool hasComputedRule(const ShapeLiteral &shape) {
+  return std::ranges::any_of(shape.rules, [](const ShapeRule &entry) {
+    if (std::holds_alternative<VirtualDimensionDefRule>(entry.rule))
+      return true;
+    const auto *spec = std::get_if<DimensionShapeRule>(&entry.rule);
+    if (!spec || !spec->targetValue) return false;
+    const auto *inner =
+        std::get_if<std::shared_ptr<ShapeLiteral>>(&spec->targetValue->kind);
+    return inner && *inner && hasComputedRule(**inner);
+  });
+}
+
 /// Equality of two plain shapes (plainShape holds for both).
 bool sameShape(const ShapeLiteral &left, const ShapeLiteral &right) {
   const auto sameTarget = [](const std::shared_ptr<ValueExpr> &one,
@@ -219,6 +233,13 @@ bool sameShape(const ShapeLiteral &left, const ShapeLiteral &right) {
 }
 
 } // namespace
+
+bool VQLCompiler::holdsComputedRule(const CellRef handle) const {
+  const auto found = shapeHandles_.find(handle);
+  if (found == shapeHandles_.end()) return false;
+  const auto *literal = std::get_if<ShapeLiteral>(&found->second);
+  return literal && hasComputedRule(*literal);
+}
 
 std::optional<CellRef>
 VQLCompiler::heldShapeEqualTo(const ShapeLiteral &expanded) const {
@@ -312,11 +333,30 @@ void VQLCompiler::fillShapeCells(const CellRef shape,
           arena.link(rule, dims.to, false, arena.makeCell(pivot->toDim)));
     } else if (const auto *computed =
                    std::get_if<VirtualDimensionDefRule>(&entry.rule)) {
-      // The expression is syntax the compiler lowers where the view is
-      // stepped; only the fact that the rule is computed is data.
-      rule = mintRule(arena, dims, computed->dimName, false, false,
-                      computed->direction);
-      linkKind(arena, dims, rule, viewKindComputed);
+      if (capturesByValue(*computed, mint)) {
+        // Route (a) of the design's section 8: the expression is evaluated
+        // once, here, and the rule is an ordinary dimension rule whose target
+        // is the copy. Every reader then makes plain reads.
+        rule = mintRule(arena, dims, computed->dimName, false, false,
+                        computed->direction);
+        writeDimensionEdge(arena, dims.dim, rule,
+                           resolveDimension(computed->dimName));
+        emitShapeTargetCapture(
+            rule,
+            DimensionShapeRule{.direction   = computed->direction,
+                               .dimName     = computed->dimName,
+                               .targetValue = computed->expr},
+            dims, TargetCapture::Computed);
+        linkKind(arena, dims, rule, shapeKindDim);
+      } else {
+        // A rule that reads the candidate (or is made where the one handle
+        // serves many turns) is syntax the compiler lowers where a view is
+        // stepped; only the fact that the rule is computed is data, and every
+        // shape reader refuses it by name (route (b)).
+        rule = mintRule(arena, dims, computed->dimName, false, false,
+                        computed->direction);
+        linkKind(arena, dims, rule, viewKindComputed);
+      }
     } else {
       throw std::invalid_argument(
           "a shape's rules are expanded before they are written as cells");
@@ -548,6 +588,10 @@ VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
   const auto &arena = core_.arena();
   std::vector<CellRef> paths;
   bool shares = false;
+  // A computed rule's value is held in the cells only (the table keeps the
+  // expression for a dynamic view), so the cells' reader tests it.
+  const bool computed = std::ranges::any_of(
+      held, [&](const CellRef cell) { return holdsComputedRule(cell); });
   for (const CellRef handle : held) {
     const auto found = viaTargets(arena, *dims, handle, shapeLimits_.maxDepth);
     if (!found) refuseTarget(found.error() + " (shape value '$" + name + "')");
@@ -560,11 +604,12 @@ VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
     if (!boxes) refuseTarget(boxes.error() + " (shape value '$" + name + "')");
     shares = shares || !boxes->empty();
   }
-  if (paths.empty() && (!shares || held.size() != 1)) return std::nullopt;
+  if (paths.empty() && !computed && (!shares || held.size() != 1))
+    return std::nullopt;
   if (held.size() != 1)
     refuseTarget("VQL shape value '$" + name +
-                 "' is several shapes, one with a path target: a shape with a "
-                 "path target is tested as a whole, not combined");
+                 "' is several shapes, one with a path target or a computed "
+                 "rule: such a shape is tested as a whole, not combined");
 
   // Specialise time: what a reader would refuse at run time is refused here,
   // where the author is, naming the shape.
@@ -614,7 +659,9 @@ VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression,
     const auto boxes =
         sharedShapeBoxes(core_.arena(), *dims, handle, shapeLimits_.maxDepth);
     if (!boxes) refuseTarget(boxes.error() + " (shape value '$" + name + "')");
-    if (boxes->empty()) return std::nullopt;
+    // A computed rule was evaluated once where the shape was made and its
+    // value is in the cells; the table's expression would be read again here.
+    if (boxes->empty() && !holdsComputedRule(handle)) return std::nullopt;
     break;
   }
   default:
@@ -662,9 +709,59 @@ VQLCompiler::emitShapeHoldsForRunTimeShape(const std::span<const CellRef> held,
   return emitShapeHolds(candidate, *handle);
 }
 
+bool VQLCompiler::capturesByValue(const VirtualDimensionDefRule &rule,
+                                  const ShapeMint mint) {
+  // A scratch handle for one body's expansion evaluates nothing, as a target
+  // is not evaluated for it.
+  if (mint == ShapeMint::Binding || !rule.expr) return false;
+  const ValueExpr &expr = *rule.expr;
+  // What a value is not: data in a cell. A shape or a closure is a different
+  // handle kind (nest a shape under a plain rule; a closure is code and needs
+  // route (b), evaluation for each candidate).
+  if (std::holds_alternative<std::shared_ptr<ShapeLiteral>>(expr.kind) ||
+      std::holds_alternative<std::shared_ptr<PathLambda>>(expr.kind) ||
+      std::holds_alternative<std::shared_ptr<RuntimeClosureInvocation>>(
+          expr.kind))
+    refuseTarget(
+        "VQL computed shape rule '" + rule.dimName +
+        "' has a shape or a closure as its value: a computed rule is "
+        "captured by value, once, where the shape is made, and holds one "
+        "scalar. Per-candidate computed rules need route (b) (closure "
+        "re-entry), which is not built");
+  // Reads the candidate: there is no candidate to read when the shape is made.
+  // It stays a dynamic-view rule, which only a path projection answers.
+  if (relativeToSubject(expr)) return false;
+  // Made where the one handle cell serves many turns or calls: a value written
+  // to it would be overwritten by the next, so no value is captured.
+  if (compilingFrameDefinition_ || !activeCalls_.empty() || loopDepth_ > 0)
+    return false;
+  // `+d.x: $t` binds an unbound name; `:=` only reads, so an unbound name has
+  // nothing to read and is not taken for a binder.
+  if (const auto *spelled = std::get_if<std::string>(&expr.kind)) {
+    const std::string name = bareName(*spelled);
+    if (!functorBindings_.contains(name) && !varBindings_.contains(name) &&
+        !streamBindings_.contains(name))
+      refuseTarget("VQL computed shape rule '" + rule.dimName + "' names $" +
+                   name +
+                   ", which is not bound: a computed rule reads a value and "
+                   "never binds one (write `" +
+                   rule.dimName + ": $" + name + "` to bind)");
+    if (functorBindings_.contains(name) || variableHoldsHandle(name))
+      refuseTarget(
+          "VQL computed shape rule '" + rule.dimName + "' names $" + name +
+          ", which holds a path, shape or view handle and not a scalar: a "
+          "computed rule is captured by value as one scalar (a path target is "
+          "written `" +
+          rule.dimName + ": $" + name + "`)");
+  }
+  return true;
+}
+
 void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
                                          const DimensionShapeRule &spec,
-                                         const ShapeDimensions &dims) {
+                                         const ShapeDimensions &dims,
+                                         const TargetCapture mode) {
+  const bool computed = mode == TargetCapture::Computed;
   // The handle is one cell for every call of a body or turn of a loop that
   // makes it, so a target written to it at run time would be overwritten by
   // the next one and the earlier shape would silently change. Nothing is
@@ -673,7 +770,8 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
   // table and evaluate it where they are, as they did before shapes were
   // cells, and the rule says so (d.vql.late) so a reader of the cells alone
   // refuses it by name instead of taking it for a presence-only rule.
-  if (compilingFrameDefinition_ || !activeCalls_.empty() || loopDepth_ > 0) {
+  if (!computed &&
+      (compilingFrameDefinition_ || !activeCalls_.empty() || loopDepth_ > 0)) {
     zigzag::expectWritten(core_.arena().link(rule, dims.late, false, rule));
     lateTargetMade_ = true;
     return;
@@ -703,9 +801,14 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
   emitOutput(single, exactlyOne);
   const auto assertion = emitOp(OpcodeKind::Assert, "#SHAPE_TARGET_ASSERT");
   emitInput(assertion, exactlyOne);
-  emitInputConstant(assertion,
-                    "one cardinality violation: the target of shape rule '" +
-                        spec.dimName + "' yields several values; expected one");
+  emitInputConstant(
+      assertion,
+      computed
+          ? "one cardinality violation: computed shape rule '" + spec.dimName +
+                "' yields several values; it is captured by value, so "
+                "expected one"
+          : "one cardinality violation: the target of shape rule '" +
+                spec.dimName + "' yields several values; expected one");
 
   const CellRef empty = mintOpcode(OpcodeKind::Nop, "#SHAPE_TARGET_EMPTY");
   const CellRef done  = mintOpcode(OpcodeKind::Nop, "#SHAPE_TARGET_DONE");
@@ -729,12 +832,23 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
   emitInput(jump, done);
 
   appendOpcode(empty);
-  // The rule is its own marker, as a handle is its own shape marker.
-  const auto mark = emitOp(OpcodeKind::Link, "#SHAPE_TARGET_VOID");
-  emitInput(mark, rule);
-  emitInputConstant(mark, static_cast<std::int64_t>(dims.voided));
-  emitInputConstant(mark, static_cast<std::int64_t>(1));
-  emitInput(mark, rule);
+  if (computed) {
+    // A target that yields nothing is the spec's "never matches" (a void
+    // rule), but a computed rule is written as an assertion of a value, so an
+    // empty one is an authoring error to refuse, not a rule to keep.
+    const auto none = emitOp(OpcodeKind::Assert, "#SHAPE_COMPUTED_EMPTY");
+    emitInputConstant(none, false);
+    emitInputConstant(none, "computed shape rule '" + spec.dimName +
+                                "' yields no value; it is captured by value, "
+                                "so expected one");
+  } else {
+    // The rule is its own marker, as a handle is its own shape marker.
+    const auto mark = emitOp(OpcodeKind::Link, "#SHAPE_TARGET_VOID");
+    emitInput(mark, rule);
+    emitInputConstant(mark, static_cast<std::int64_t>(dims.voided));
+    emitInputConstant(mark, static_cast<std::int64_t>(1));
+    emitInput(mark, rule);
+  }
   appendOpcode(done);
 }
 

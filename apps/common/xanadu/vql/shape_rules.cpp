@@ -22,7 +22,15 @@ readShapeRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
   if (!kindCell) return damaged("it has no kind");
   rule.kind      = arena.textOf(*kindCell);
   rule.dimension = arena.textOf(cell);
-  if (rule.kind == viewKindPivot || rule.kind == viewKindComputed)
+  if (rule.kind == viewKindComputed)
+    return std::unexpected{std::format(
+        "VQL a shape with a computed rule '{}' cannot be {}: the rule is "
+        "evaluated for each candidate (or was made in a loop or function "
+        "body), and a shape holds only values captured once where it is made. "
+        "Per-candidate computed rules need route (b), closure re-entry, which "
+        "is not built",
+        rule.dimension, consumer)};
+  if (rule.kind == viewKindPivot)
     return std::unexpected{std::format(
         "VQL a shape with a {} rule cannot be {}: the rule is read where the "
         "shape is used, as compiled shape predicates do not support pivot or "
