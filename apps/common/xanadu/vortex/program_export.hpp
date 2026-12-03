@@ -12,7 +12,7 @@
 namespace zigzag::vortex {
 
 /// What a program's operand wings and reference cells name, found by walking
-/// its instructions once. Both persistence roads read this one map: a wing slot
+/// its instructions once and scanning the arena for reference cells. Both persistence roads read this one map: a wing slot
 /// is an Int64 naming an arena cell, a reference holder is an OpHandle naming
 /// an instruction, and neither survives a move to a store unless it is
 /// rewritten by what it names. Throws std::runtime_error, by name, for what no
@@ -24,9 +24,11 @@ struct ProgramRelocations {
   /// A slot that names a cell by number (a wing slot, a descriptor record,
   /// a dimension operand) and the cell it names.
   std::map<CellRef, CellRef> references;
-  /// A reference cell (OpHandle) a JumpIndirect reads, and the instruction it
-  /// names.
+  /// Every reference cell (OpHandle) of the arena and the cell it names: a
+  /// JumpIndirect's holder, a shape rule's dimension, a shared handle.
   std::map<CellRef, CellRef> referenceHolders;
+  /// The holders among `referenceHolders` that name a dimension.
+  std::map<CellRef, DimRef> dimensionHolders;
   /// The slots among `references` that name a dimension.
   std::map<CellRef, DimRef> dimensionOperands;
 };

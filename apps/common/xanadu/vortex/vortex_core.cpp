@@ -442,10 +442,7 @@ void VortexCore::bindOutput(CellRef opcode, CellRef target) {
 }
 
 std::optional<CellRef> VortexCore::makeReference(const CellRef target) {
-  if (!arena_.contains(target)) return std::nullopt;
-  const CellRef holder = arena_.makeCell();
-  if (!setReference(holder, target)) return std::nullopt;
-  return holder;
+  return arena_.makeReference(target);
 }
 
 bool VortexCore::setReference(const CellRef holder, const CellRef target) {

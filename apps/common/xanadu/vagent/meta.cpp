@@ -103,9 +103,9 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   // absent and validation refuses it by ordinal: the host-state and closure
   // operations, and CellOfInt/IntOfCell/EpochOfCell, whose constant operand
   // would forge a reference to any cell. ApplyPath, ShapeHolds, ApplyShape and
-  // ShapeProject do take a handle number but each refuses at run time a number
-  // that is not a cell's own birth operation or whose epoch witness is stale,
-  // so a forged number reaches a refusal and not a foreign cell (P4 approved
+  // ShapeProject take a handle cell, which each refuses at run time unless it
+  // carries the shape or path marker and its epoch witness holds, so a cell
+  // that is no handle reaches a refusal and not a foreign cell (P4 approved
   // their rows).
   const auto stepDim   = core.dims().step;
   CellRef tableTail    = binds.validate.arityTable;

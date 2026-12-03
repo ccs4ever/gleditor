@@ -24,7 +24,8 @@ enum class CopyOutRefusal : std::uint8_t {
   LinkedCell, ///< links to a cell that outlives the release, or on a dimension
               ///< the release un-names
   DimensionCell, ///< is an arena dimension, which release() un-names
-  HandleValue,   ///< its value is a handle into the program being released
+  HandleValue,   ///< its value is a handle that names no cell, or a kind of
+                 ///< handle (extern or foreign) a copy cannot restate
   RuntimeObject, ///< claims to be a runtime object (a closure or bindings
                  ///< record), which names cells by integer reference
 };
@@ -40,7 +41,7 @@ enum class CopyOutRefusal : std::uint8_t {
   case CopyOutRefusal::DimensionCell:
     return "dimension cell";
   case CopyOutRefusal::HandleValue:
-    return "handle-valued cell";
+    return "handle-valued cell that names no cell";
   case CopyOutRefusal::RuntimeObject:
     return "runtime object, which names program cells by reference";
   }
@@ -125,6 +126,9 @@ private:
     CellRef source{noCell};
     std::uint8_t valueKind{0};
     std::uint64_t valueBits{0};
+    /// The cell a reference cell names, to be re-pointed at its copy when the
+    /// program minted it.
+    std::optional<CellRef> names;
     std::vector<Piece> run;
     /// Set for a cell quoting a store's spans, which stay addressed there.
     std::optional<std::uint32_t> quoteSpace;

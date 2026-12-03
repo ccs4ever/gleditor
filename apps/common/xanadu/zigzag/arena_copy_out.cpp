@@ -82,14 +82,25 @@ std::expected<CopyOut, CopyOutRefused> CopyOut::capture(
         return refuse(CopyOutRefusal::RuntimeObject);
     }
     const auto kind = static_cast<xanadu::ValueKind>(slot->valueKind);
-    if (kind == xanadu::ValueKind::OpHandle ||
-        kind == xanadu::ValueKind::ExternRef ||
+    if (kind == xanadu::ValueKind::ExternRef ||
         kind == xanadu::ValueKind::ForeignOpHandle)
       return refuse(CopyOutRefusal::HandleValue);
+    std::optional<CellRef> names;
+    if (kind == xanadu::ValueKind::OpHandle) {
+      // A reference to nothing cannot be carried faithfully. One to a cell the
+      // program minted is carried with the cell it names and re-pointed at the
+      // copy; one to an older cell keeps naming it, which the release leaves
+      // where it is.
+      names = arena.handleTarget(ref);
+      if (!names || !arena.contains(*names))
+        return refuse(CopyOutRefusal::HandleValue);
+      enqueue(*names);
+    }
 
     Described described{.source    = ref,
                         .valueKind = slot->valueKind,
-                        .valueBits = slot->valueBits};
+                        .valueBits = slot->valueBits,
+                        .names     = names};
     if (const auto quote = arena.quotedContent(ref)) {
       // Bytes quoted from a store stay where they are, so the copy names the
       // same space; a space attached since the mark is detached by release().
@@ -162,6 +173,14 @@ CopyOut::materialize(ArenaManifold &arena) const {
           described.valueBits));
     replacements.emplace(described.source, fresh);
   }
+  // A reference last of the values: what it names is a fresh cell only now.
+  for (const auto &described : cells_)
+    if (described.names)
+      if (const auto moved = replacements.find(*described.names);
+          moved != replacements.end())
+        expectWritten(arena.setValueBits(replacements.at(described.source),
+                                         xanadu::ValueKind::OpHandle,
+                                         moved->second));
   // Links last: an edge needs both of its ends to exist.
   for (const auto &described : cells_)
     for (const auto &edge : described.edges)

@@ -1,8 +1,9 @@
 /**
  * @file vortex_export_boxes_test.cpp
- * @brief Export relocates the Int64 boxes of shapes and paths, and refuses
- *        untrusted ones arena-wide (design/projects/vortex-export-relocation.md
- *        section 13, card C0).
+ * @brief Export carries the reference cells of shapes and paths through the one
+ *        reference map, and refuses untrusted shapes arena-wide
+ *        (design/projects/vortex-export-relocation.md section 13, cards C0 and
+ *        C6).
  */
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -116,16 +117,16 @@ TEST_F(VortexExportBoxesTest, ShapeAndPathBoxesNameTheirCellsAfterReload) {
       const auto edge = loaded.textOf(link.dim);
       if (edge == dimensionEdgeDimension) {
         ++dimBoxes;
-        // The same check every reader makes: the number names a cell whose
-        // text is the rule's, so an off-by-N box is refused or wrong here.
+        // The same check every reader makes: the reference names a cell whose
+        // text is the rule's, so a box that was not relocated is refused here.
         const auto read =
             readDimensionEdge(loaded, link.dim, cell.birthOp, "export test");
         EXPECT_TRUE(read.has_value()) << (read ? "" : read.error());
-      } else if (edge == shapeNestedDimension && loaded.asInt64(*target)) {
+      } else if (edge == shapeNestedDimension && loaded.handleTarget(*target)) {
         ++nestedBoxes;
-        const auto named = static_cast<CellRef>(*loaded.asInt64(*target));
+        const auto named = *loaded.handleTarget(*target);
         EXPECT_TRUE(carriesShapeMarker(loaded, named))
-            << "a nested box names a cell that is not a shape handle";
+            << "a nested reference names a cell that is not a shape handle";
       }
     }
   }

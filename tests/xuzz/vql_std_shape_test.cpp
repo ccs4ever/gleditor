@@ -93,9 +93,9 @@ struct StdShapeTest : testing::Test {
     const auto out = arena.makeCell();
     const auto op  = vm.mintOpcode(OpcodeKind::ShapeHolds);
     core.bindInput(op, candidate);
-    for (const auto operand :
-         {number(handle), number(limits.maxRules), number(limits.maxDepth),
-          number(limits.maxPathSteps)})
+    core.bindInput(op, handle);
+    for (const auto operand : {number(limits.maxRules), number(limits.maxDepth),
+                               number(limits.maxPathSteps)})
       core.bindInput(op, arena.makeScalarCell(operand));
     core.bindOutput(op, out);
     const auto before = vm.totalCycles();

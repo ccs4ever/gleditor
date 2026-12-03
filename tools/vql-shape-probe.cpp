@@ -327,9 +327,9 @@ struct Bench {
       const auto out = arena.makeCell();
       const auto op  = vm.mintOpcode(zigzag::vortex::OpcodeKind::ShapeHolds);
       core.bindInput(op, candidate);
+      core.bindInput(op, held.front());
       for (const auto operand :
-           {static_cast<std::int64_t>(held.front()),
-            static_cast<std::int64_t>(limits.maxRules),
+           {static_cast<std::int64_t>(limits.maxRules),
             static_cast<std::int64_t>(limits.maxDepth),
             static_cast<std::int64_t>(limits.maxPathSteps)})
         core.bindInput(op, arena.makeScalarCell(operand));

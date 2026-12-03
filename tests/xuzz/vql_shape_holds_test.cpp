@@ -130,7 +130,7 @@ struct VQLShapeHoldsTest : testing::Test {
     const auto out = arena.makeCell();
     const auto op  = vm.mintOpcode(OpcodeKind::ShapeHolds);
     core.bindInput(op, candidate);
-    core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+    core.bindInput(op, handle);
     core.bindInput(
         op, arena.makeScalarCell(static_cast<std::int64_t>(limits.maxRules)));
     core.bindInput(
@@ -405,15 +405,14 @@ TEST_F(VQLShapeHoldsTest, ANegativeCeilingOrAMissingOperandRefuses) {
   const auto handle = handleOf("let $s := { +d.tag } return $s");
   const auto op     = vm.mintOpcode(OpcodeKind::ShapeHolds);
   core.bindInput(op, a);
-  core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+  core.bindInput(op, handle);
   core.bindOutput(op, arena.makeCell());
   const auto short_ = vm.step(vm.spawnCursor(op));
   EXPECT_FALSE(short_.success);
   EXPECT_THAT(short_.errorMessage, HasSubstr("ceilings"));
   const auto negative = vm.mintOpcode(OpcodeKind::ShapeHolds);
   core.bindInput(negative, a);
-  core.bindInput(negative,
-                 arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+  core.bindInput(negative, handle);
   for (const std::int64_t value :
        {std::int64_t{-1}, std::int64_t{1}, std::int64_t{1}})
     core.bindInput(negative, arena.makeScalarCell(value));

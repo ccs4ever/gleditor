@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <format>
 #include <limits>
+#include <stdexcept>
 
 namespace xanadu::vql {
 using zigzag::CellRef;
@@ -202,9 +203,14 @@ std::optional<std::string> staleHandleReason(const zigzag::ArenaManifold &arena,
 
 void writeDimensionEdge(zigzag::ArenaManifold &arena, const zigzag::DimRef edge,
                         const CellRef owner, const zigzag::DimRef dimension) {
-  zigzag::expectWritten(
-      arena.link(owner, edge, false,
-                 arena.makeScalarCell(static_cast<std::int64_t>(dimension))));
+  // A reference cell and not a link to the dimension, which would evict: a
+  // cell has one neighbour a side, so the second of many rules over one
+  // dimension would steal it from the first.
+  const auto box = arena.makeReference(dimension);
+  if (!box)
+    throw std::logic_error(
+        "a dimension edge was written for a dimension that is no cell");
+  zigzag::expectWritten(arena.link(owner, edge, false, *box));
 }
 
 std::expected<zigzag::DimRef, std::string>
@@ -218,28 +224,13 @@ readDimensionEdge(const zigzag::ArenaManifold &arena, const zigzag::DimRef edge,
   };
   const auto box = arena.linked(owner, edge, DimVector::POS);
   if (!box) return damaged("it has no d.vql.dim edge");
-  const auto number = arena.asInt64(*box);
-  if (!number || *number < 0 ||
-      static_cast<std::uint64_t>(*number) > std::numeric_limits<CellRef>::max())
-    return damaged("its d.vql.dim edge is not a cell number");
-  const auto dimension = static_cast<zigzag::DimRef>(*number);
-  if (!arena.contains(dimension))
+  const auto dimension = arena.handleTarget(*box);
+  if (!dimension) return damaged("its d.vql.dim edge is not a reference");
+  if (!arena.contains(*dimension))
     return damaged("its d.vql.dim edge names no cell");
-  if (arena.textOf(dimension) != arena.textOf(owner))
+  if (arena.textOf(*dimension) != arena.textOf(owner))
     return damaged("its d.vql.dim edge names a cell of another name");
-  return dimension;
-}
-
-std::optional<CellRef> dimensionEdgeBox(const zigzag::ArenaManifold &arena,
-                                        const zigzag::DimRef edge,
-                                        const CellRef owner) {
-  return arena.linked(owner, edge, DimVector::POS);
-}
-
-void rewriteDimensionEdge(zigzag::ArenaManifold &arena, const CellRef box,
-                          const CellRef dimension) {
-  zigzag::expectWritten(arena.setValueBits(
-      box, xanadu::ValueKind::Int64, static_cast<std::uint64_t>(dimension)));
+  return *dimension;
 }
 
 } // namespace xanadu::vql

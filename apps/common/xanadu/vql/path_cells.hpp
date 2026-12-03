@@ -140,12 +140,6 @@ classifyFunctorSteps(std::span<const PathStep> steps);
 mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
          std::span<const PathStepSpec> steps, std::size_t maxSteps);
 
-/// The dimension edge boxes of @p path's steps, for reclamation to reach and
-/// rewrite. Walks the step rank with the standard rank protection.
-[[nodiscard]] std::vector<zigzag::CellRef>
-stepDimensionBoxes(const zigzag::ArenaManifold &arena,
-                   const PathDimensions &dims, zigzag::CellRef path);
-
 /// True when @p cell carries the path marker, by the dimension's number.
 [[nodiscard]] bool isPathCell(const zigzag::ArenaManifold &arena,
                               const PathDimensions &dims, zigzag::CellRef cell);

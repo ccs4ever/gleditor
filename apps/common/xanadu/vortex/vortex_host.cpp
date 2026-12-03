@@ -666,15 +666,16 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
                       refusal.what());
     return std::nullopt;
   }
+  // What a slot names is reached by no link, so promote is handed it as a
+  // root. A reference cell is vouched for instead: promote follows it to what
+  // it names when a link or a slot reaches the holder, so a shape's boxes
+  // travel with the shape and unreachable ones are left behind.
   std::vector<CellRef> reached;
   std::vector<CellRef> holders;
   for (const auto &[slot, target] : relocations.references)
     reached.push_back(target);
-  for (const auto &[holder, target] : relocations.referenceHolders) {
+  for (const auto &[holder, target] : relocations.referenceHolders)
     holders.push_back(holder);
-    reached.push_back(holder);
-    reached.push_back(target);
-  }
   auto promoted = zigzag::promote(
       store, parent, primary_.arena, entryOpcode,
       zigzag::PromotionBudget{.relocatedHandles = holders}, reached);

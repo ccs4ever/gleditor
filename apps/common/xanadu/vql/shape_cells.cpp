@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <stdexcept>
 #include <vector>
 
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -72,23 +73,19 @@ std::optional<NestedShape> nestedShapeOf(const zigzag::ArenaManifold &arena,
                                          const CellRef rule) {
   const auto edge = arena.linked(rule, dims.nested, DimVector::POS);
   if (!edge) return std::nullopt;
-  // A copy is a shape cell and carries no value; a reference is an Int64 box.
-  if (const auto named = arena.asInt64(*edge))
-    return NestedShape{.shape = static_cast<CellRef>(*named), .box = *edge};
+  // A copy is a shape cell and carries no value; a shared handle is a
+  // reference cell naming it.
+  if (const auto named = arena.handleTarget(*edge))
+    return NestedShape{.shape = *named, .box = *edge};
   return NestedShape{.shape = *edge, .box = std::nullopt};
 }
 
 void linkSharedShape(zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
                      const CellRef rule, const CellRef handle) {
-  zigzag::expectWritten(
-      arena.link(rule, dims.nested, false,
-                 arena.makeScalarCell(static_cast<std::int64_t>(handle))));
-}
-
-void rewriteSharedShape(zigzag::ArenaManifold &arena, const CellRef box,
-                        const CellRef handle) {
-  zigzag::expectWritten(arena.setValueBits(box, xanadu::ValueKind::Int64,
-                                           static_cast<std::uint64_t>(handle)));
+  const auto box = arena.makeReference(handle);
+  if (!box)
+    throw std::logic_error("a shared shape handle is no cell of this arena");
+  zigzag::expectWritten(arena.link(rule, dims.nested, false, *box));
 }
 
 namespace {
@@ -218,27 +215,6 @@ viaTargets(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
   if (const auto refused = walkRefusal(ended, maxDepth))
     return std::unexpected(*refused);
   return paths;
-}
-
-std::expected<std::vector<CellRef>, std::string>
-ruleDimensionBoxes(const zigzag::ArenaManifold &arena,
-                   const ShapeDimensions &dims, const CellRef shape,
-                   const std::size_t maxDepth) {
-  std::vector<CellRef> boxes;
-  const auto ended = walkShapes(
-      arena, dims, shape,
-      [&](const CellRef level) {
-        const auto first = arena.linked(level, dims.rule, DimVector::POS);
-        if (!first) return false;
-        for (const CellRef rule : zigzag::rank(arena, *first, dims.rule))
-          if (const auto box = dimensionEdgeBox(arena, dims.dim, rule))
-            boxes.push_back(*box);
-        return false;
-      },
-      maxDepth, false);
-  if (const auto refused = walkRefusal(ended, maxDepth))
-    return std::unexpected(*refused);
-  return boxes;
 }
 
 std::expected<std::vector<CellRef>, std::string>

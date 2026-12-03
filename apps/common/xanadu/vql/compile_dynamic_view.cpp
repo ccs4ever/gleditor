@@ -255,9 +255,10 @@ VQLCompiler::emitApplyPath(const std::span<const CellRef> subjects,
   const CellRef input = normalizeFrameStream(subjects);
   const CellRef op    = emitOp(OpcodeKind::ApplyPath, "#APPLY_PATH");
   emitInput(op, input);
-  // The handle is the path cell's number: a constant of this program, checked
-  // by the opcode against the path's own epoch witness each time it runs.
-  emitInputConstant(op, static_cast<std::int64_t>(path));
+  // The path cell itself is the operand, so export relocates it with the rest
+  // of the graph; the opcode checks it against the path's own epoch witness
+  // each time it runs.
+  emitInput(op, path);
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));
   const CellRef result = core_.arena().makeCell();
   dynamicStreams_.insert(result);

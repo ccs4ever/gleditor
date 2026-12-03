@@ -850,6 +850,17 @@ public:
   CellRef makeScalarCell(bool value);
   CellRef makeScalarCell(std::int64_t value);
 
+  /**
+   * @brief Mint a cell of its own whose value is a reference to @p target.
+   *
+   * The xanadulogical form of "a cell that names another cell": it holds no
+   * number a reader could mistake for data, evicts nothing (a link would, since
+   * a cell has one neighbour a side), and is carried wherever references are
+   * (reclaim() renumbers it, a copy-out re-points it, export and promote
+   * relocate it). nullopt when @p target is no cell of this arena.
+   */
+  [[nodiscard]] std::optional<CellRef> makeReference(CellRef target);
+
   /// Append @p text to the scratch buffer and answer its span.
   xanadu::PrimediaSpan intern(std::string_view text);
 

@@ -99,11 +99,11 @@ TEST_F(VQLDimEdgeTest, EveryRuleAtEveryLevelNamesItsDimensionCell) {
   const auto wild  = make("{ *, +d.a }");
   const auto rules = rulesOf(wild);
   ASSERT_EQ(rules.size(), 2U);
-  EXPECT_FALSE(dimensionEdgeBox(arena, shape().dim, rules[0]).has_value());
-  EXPECT_TRUE(dimensionEdgeBox(arena, shape().dim, rules[1]).has_value());
+  EXPECT_FALSE(arena.linked(rules[0], shape().dim, DimVector::POS).has_value());
+  EXPECT_TRUE(arena.linked(rules[1], shape().dim, DimVector::POS).has_value());
 }
 
-// A link evicts, so the edge is a box per rule: many rules over one dimension
+// A link evicts, so the edge is a reference cell per rule: many rules over one dimension
 // must each keep theirs.
 TEST_F(VQLDimEdgeTest, ManyRulesOverOneDimensionEachKeepTheirEdge) {
   const auto handle = make("{ +d.p, +d.p, ~d.p, +d.p: 1 }");
@@ -167,8 +167,9 @@ TEST_F(VQLDimEdgeTest, AMissingEdgeInANestedShapeIsRefused) {
 TEST_F(VQLDimEdgeTest, AnEdgeNamingAnotherDimensionIsRefusedNotTrusted) {
   const auto handle = make("{ +d.a }");
   (void)engine.resolveDimension("d.other");
-  const auto box = *dimensionEdgeBox(arena, shape().dim, rulesOf(handle)[0]);
-  rewriteDimensionEdge(arena, box, *core.findDimension("d.other"));
+  const auto box = *arena.linked(rulesOf(handle)[0], shape().dim, DimVector::POS);
+  zigzag::expectWritten(arena.setValueBits(
+      box, xanadu::ValueKind::OpHandle, *core.findDimension("d.other")));
   const auto refused = holds(arena.makeCell("c"), handle);
   ASSERT_FALSE(refused.has_value());
   EXPECT_THAT(refused.error(), HasSubstr("another name"));
@@ -207,9 +208,10 @@ struct VQLDimEdgeReclaimTest : VQLDimEdgeTest {
     held = make("{ +d.hand }");
     engine.setVariable("held", held);
     axis           = arena.makeCell("d.hand");
-    const auto box = dimensionEdgeBox(arena, shape().dim, rulesOf(held)[0]);
+    const auto box = arena.linked(rulesOf(held)[0], shape().dim, DimVector::POS);
     ASSERT_TRUE(box.has_value());
-    rewriteDimensionEdge(arena, *box, axis);
+    zigzag::expectWritten(
+        arena.setValueBits(*box, xanadu::ValueKind::OpHandle, axis));
   }
 };
 
@@ -319,8 +321,8 @@ TEST(VQLDimEdgeMeasureTest, DISABLED_Measure) {
   const auto out     = arena.makeCell();
   const auto op      = vm.mintOpcode(zigzag::vortex::OpcodeKind::ShapeHolds);
   core.bindInput(op, candidate);
-  for (const auto operand : {static_cast<std::int64_t>(handle),
-                             static_cast<std::int64_t>(limits.maxRules),
+  core.bindInput(op, handle);
+  for (const auto operand : {static_cast<std::int64_t>(limits.maxRules),
                              static_cast<std::int64_t>(limits.maxDepth),
                              static_cast<std::int64_t>(limits.maxPathSteps)})
     core.bindInput(op, arena.makeScalarCell(operand));

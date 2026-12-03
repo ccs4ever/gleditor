@@ -100,10 +100,10 @@ VQLCompiler::compileShapeProjectOpcode(const FunctionInvocation &fn,
   const CellRef input = normalizeFrameStream(subjects);
   const CellRef op    = emitOp(OpcodeKind::ShapeProject, "#SHAPE_PROJECT");
   emitInput(op, input);
-  // The handle is a constant of this program, checked by the opcode against
-  // its own witnesses each time it runs, as ShapeHolds' is. No mutation group:
-  // the copy writes no existing cell, as ProjectTopology's does not.
-  emitInputConstant(op, static_cast<std::int64_t>(handle));
+  // The handle's own cell is the operand, checked by the opcode against its own
+  // witnesses each time it runs, as ShapeHolds' is. No mutation group: the copy
+  // writes no existing cell, as ProjectTopology's does not.
+  emitInput(op, handle);
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxRules));
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxDepth));
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));
@@ -124,9 +124,9 @@ VQLCompiler::compileApplyShapeOpcode(const FunctionInvocation &fn,
   const CellRef input = normalizeFrameStream(subjects);
   const CellRef op    = emitOp(OpcodeKind::ApplyShape, "#APPLY_SHAPE_RUNTIME");
   emitInput(op, input);
-  // The handle is a constant of this program, checked by the opcode against
-  // its own witnesses each time it runs, as ShapeHolds' is.
-  emitInputConstant(op, static_cast<std::int64_t>(handle));
+  // The handle's own cell is the operand, checked by the opcode against its own
+  // witnesses each time it runs, as ShapeHolds' is.
+  emitInput(op, handle);
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxRules));
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxDepth));
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));
