@@ -676,9 +676,20 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
     reached.push_back(target);
   for (const auto &[holder, target] : relocations.referenceHolders)
     holders.push_back(holder);
-  auto promoted = zigzag::promote(
-      store, parent, primary_.arena, entryOpcode,
-      zigzag::PromotionBudget{.relocatedHandles = holders}, reached);
+  // The opcodes find their dimensions by name on the d.dims rank, which
+  // export carries whole with the arena; promote has the dimensions this
+  // session minted onto the store's rank so a core over the reload finds them.
+  // The arena's own rank is the one list of them: a dimension is a cell.
+  std::vector<CellRef> carried;
+  for (const CellRef dim :
+       zigzag::rankAfter(primary_.arena, primary_.core.dims().dims,
+                         primary_.core.dims().dims))
+    if (zigzag::isEphemeral(dim)) carried.push_back(dim);
+  auto promoted =
+      zigzag::promote(store, parent, primary_.arena, entryOpcode,
+                      zigzag::PromotionBudget{.relocatedHandles  = holders,
+                                              .carriedDimensions = carried},
+                      reached);
   if (!promoted || promoted->cells.empty()) {
     return std::nullopt;
   }

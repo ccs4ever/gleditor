@@ -1133,3 +1133,10 @@ cells are base cells and fresh by definition, so nothing is re-minted), and `App
 role") was `ArenaManifold::promote` respooling a typed scalar's text and dropping the record's role;
 a labelled scalar now keeps its text and gets its value in a second pass. Capture of the four handle
 opcodes stays refused by name (a closure image has no shape image). No format change.
+
+Card "promote dimensions" built (2026-12-04, section 21 of `vortex-export-relocation.md`, branch
+`promotedims`): `ArenaManifold::promote` already filed each dimension a written link runs along onto
+the destination's `d.dims` rank, and now re-finds one that is already on the rank by name instead of
+minting a second cell for it. The four shape and path opcodes and `ApplyLens` run after a promoted
+reload as they ran where they were built; their pins in `opcode_roundtrip_test.cpp` and
+`handle_export_run_test.cpp` are equalities. No format change.

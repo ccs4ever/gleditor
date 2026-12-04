@@ -76,7 +76,9 @@ struct Slice {
 };
 
 /// What a run left behind that a user can see: the texts of the result slots,
-/// then the texts along d.created from home.
+/// then the texts along d.created from home, the dimension found by name on
+/// the d.dims rank, or by the arena's own name table where the base manifold
+/// has no reader for the rank's text.
 std::vector<std::string> observe(const VortexHost &host,
                                  const std::vector<CellRef> &slots) {
   const auto &ctx   = host.primaryContext();
@@ -87,7 +89,9 @@ std::vector<std::string> observe(const VortexHost &host,
       seen.push_back(arena.textOf(cell));
   seen.emplace_back("|");
   if (const auto home = arena.home())
-    if (const auto dim = arena.dimensionNamed("d.created")) {
+    if (const auto dim = ctx.core.findDimension("d.created").or_else([&] {
+          return arena.dimensionNamed("d.created");
+        })) {
       auto at = arena.linked(*home, *dim, DimVector::POS);
       for (std::size_t guard = 0; at && guard < 64; ++guard) {
         seen.push_back(arena.textOf(*at));

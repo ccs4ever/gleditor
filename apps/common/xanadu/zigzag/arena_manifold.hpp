@@ -385,6 +385,12 @@ struct PromotionBudget {
   /// otherwise refused; the caller, which knows what the cell is for, says so
   /// here instead of promote guessing from an OpHandle's kind alone.
   std::span<const CellRef> relocatedHandles{};
+  /// Dimensions the caller says the promoted cells depend on by name although
+  /// no written link runs along them (a program's opcode finds its dimensions
+  /// on the d.dims rank at run time). Each ephemeral one is minted and filed
+  /// on the destination's rank like a dimension a link runs along, or
+  /// re-found there by name when the rank already has it.
+  std::span<const CellRef> carriedDimensions{};
 };
 
 /// What promote() produced: the state the store reached, and the real CellRef

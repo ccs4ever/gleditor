@@ -1322,8 +1322,6 @@ const std::vector<Gap> &gaps() {
       "operand is a constant Int64 cell number that export cannot relocate";
   constexpr std::string_view staleDimension =
       "refused: ProjectTopology edge operand does not name a dimension";
-  constexpr std::string_view noShape = "was ever made here";
-  constexpr std::string_view noLens  = "it carries no lens record";
   static const std::vector<Gap> pinned{
       // Export refuses these by name, though their table rows say exportable:
       // the one operand is a number naming a cell, which no road relocates.
@@ -1342,15 +1340,6 @@ const std::vector<Gap> &gaps() {
       {OpcodeKind::Linked, Road::Promote, "Linked\n  out \nHalt"},
       {OpcodeKind::ProjectTopology, Road::Export, staleDimension},
       {OpcodeKind::ProjectTopology, Road::Promote, staleDimension},
-      // Promote does not carry what export does (section 17, gap 2): the
-      // d.dims rank the four handle opcodes find their dimensions on.
-      {OpcodeKind::ApplyPath, Road::Promote, noShape},
-      {OpcodeKind::ShapeHolds, Road::Promote, noShape},
-      {OpcodeKind::ApplyShape, Road::Promote, noShape},
-      {OpcodeKind::ShapeProject, Road::Promote, noShape},
-      // The same gap for a lens: d.vortex.lens is named on the d.dims rank,
-      // which promote does not rebuild, so lensOf() finds no record.
-      {OpcodeKind::ApplyLens, Road::Promote, noLens},
   };
   return pinned;
 }
