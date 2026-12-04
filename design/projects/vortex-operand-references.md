@@ -1,7 +1,9 @@
 # Vortex operand references: making every wing slot a reference, not a cell number
 
-Status: research and design only. Nothing was built and no benchmark was run. Branch `operandrefs`,
-based on `feature/vql-completion` at `1fc09b53` (the `promotefix` merge). Every claim about code
+Status: research and design, plus stages 0 and 1 built (2026-12-04, branch `slotaccess`, section 11).
+Stage 2 onward is not built. The sections below were written before stage 0 and say "no benchmark
+was run"; section 11 holds the numbers. Branch `operandrefs`, based on `feature/vql-completion` at
+`1fc09b53` (the `promotefix` merge). Every claim about code
 cites `path:line` at that commit; paths are under `apps/common/xanadu/` unless they say otherwise.
 Counts come from `grep` over the tree at that commit and are stated as line counts, not as sites a
 person would edit.
@@ -469,3 +471,143 @@ Per the standing ruling that each core or standard-library change needs its own 
 1. Should the per-op `std::vector` allocations in `wingOf` and `VortexVM::inputsOf` be a separate
    card after stage 0 measures them?
 1. Should the reclaim copy check (section 4.2) be a stage 1 test, before the flip?
+
+## 11. Stages 0 and 1: results (2026-12-04, branch `slotaccess`)
+
+The owner approved stages 0 and 1 on 2026-12-04. Stage 2 (flip the representation, delete the
+fallback, bump the ops format) and everything after it remain unapproved.
+
+### 11.1 Stage 0: the baseline
+
+- `VortexBenchmarkTest.OperandFetchThroughput` (`tests/xuzz/vortex_benchmark_test.cpp`) times
+  `inputsOf` then `outputsOf` on every opcode of a compiled VQL program (the rank query and its
+  filtered form: 86 opcodes, 161 slots) and on 64 hand-built ops of 3 inputs and 1 output (256
+  slots). Each sample is 200 sweeps; the printed figure is the median of 21 samples, nanoseconds per
+  `inputsOf`+`outputsOf` pair. It asserts no bound (the machine is not fixed) and prints
+  `[ BENCHMARK ]` lines like its neighbours.
+- `tools/vql-rank-benchmark` (`make vql-rank-benchmark`, which is not in the default `make`), rank
+  size 256, 30 repeats, plain and `--functor`. The figure is `median_run_us` of one 2,065-cycle run.
+
+Baseline, `feature/vql-completion` at `c809a367` plus the benchmark test, nothing else running on
+this worktree (median of 5 runs):
+
+| measure                                    |    median | runs                           |
+| ------------------------------------------ | --------: | ------------------------------ |
+| operand fetch, compiled VQL (ns per pair)  |     148.7 | 183.9 144.5 137.8 161.3 148.7  |
+| operand fetch, 3 in 1 out (ns per pair)    |     295.2 | 299.8 271.2 264.3 295.2 305.8  |
+| `vql-rank-benchmark` plain (`median_run_us`) |    2877.5 | 3441 2747 2921 2877 2920       |
+| `vql-rank-benchmark --functor`             |    2909.0 | 3490 2807 2909 2912 2805       |
+
+The first run of each series is cold and runs high.
+
+### 11.2 Stage 1: what changed
+
+One accessor pair and one slot lister, in the Vortex core layer
+(`vortex/vortex_core.{hpp,cpp}`, namespace `zigzag::vortex`):
+
+- `slotTarget(arena, slot) -> std::optional<CellRef>`: the one decode of a slot. It is nullopt for a
+  cell that is not an `Int64`, a negative value, or a value wider than a `CellRef`. It says what the
+  cell holds, not whether that cell exists; a caller that needs a live target adds
+  `arena.contains`.
+- `makeSlot(arena, target) -> CellRef`: the one writer of a slot's value, so reader and writer are
+  a pair that stage 2 flips together.
+- `VortexCore::wingSlots(opcode, side)`: the slot cells of a wing, lazily (a `RankView`), where
+  `inputsOf`/`outputsOf` list what the slots name.
+
+Readers and writers routed through them:
+
+| site                                                                                      | before                                           | after                                  |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------- |
+| `VortexCore::wingOf`                                                                      | inline `asInt64` lambda, own rank walk           | `slotTarget` + `wingSlots`             |
+| `VortexCore::bindInput`/`bindOutput`                                                      | `makeScalarCell(int64)`                          | `makeSlot`                             |
+| `program_export.cpp` wing loop                                                            | own walk, own range checks                       | `wingSlots` + `slotTarget` + `contains` |
+| `vagent/compiler.cpp` `bindIn`, `bindOut`, `bindInCapture`, `bindInNamed`                 | `makeScalarCell(int64)`                          | `makeSlot`                             |
+| `vagent/records.hpp` `refCell`                                                            | `makeScalarCell(int64)`                          | `makeSlot`                             |
+| `vagent/lineage.cpp` `restate`, `harvestRelocationTargets`, the marked-ref harvest        | `asInt64` + `static_cast<CellRef>`               | `slotTarget`                           |
+| `vagent/p16.cpp` re-kind ceremony                                                         | `asInt64` + `static_cast<CellRef>`               | `slotTarget`                           |
+| `vagent_fragment_test.cpp` (3 lines), `vagent_lineage_test.cpp` (2 lines)                 | `asInt64` compared with a cast                   | `slotTarget`                           |
+
+`vagent/fragment.cpp` has no slot decode: the plan's citation (`:387-410`) is the recipe writer,
+which records slots but never reads one.
+
+Not converted, on purpose: the other `Int64`-carried references in VAgent that are not wing slots
+(the `+d.owner`/`+d.holder` scope arms at `lineage.cpp:106`, the ops-member positions at
+`lineage.cpp:331`, the jump/branch/dimension convention cells at `compiler.cpp:1150-1169`, the
+callsite argument cell at `:2086`, `records.hpp:104`). They are separate classes of reference that
+stage 2 does not flip (section 6.3); routing them through a slot accessor would claim a uniformity
+they do not have. They belong to the stage 4 cards.
+
+`program_export`'s wing loop kept its loud cycle refusal: the rank view stops quietly at a ring or
+a self-link, so the loop also refuses a wing whose last slot still has a successor.
+
+No representation change, no format change, no fixture.
+
+### 11.3 Where `wingOf` guesses: every case that reaches the fallback
+
+The guess is now one named function, `VortexCore::slotIsOperand`, with a trace-level log line in
+the `vortex.slot` category. To find every case, a temporary `stderr` line was put in it and all
+three test binaries (`xuzz_test` 5,486 tests, `zigzag_test`, `gleditor_test`) were run against a
+full `make` (so the child processes the end-to-end tests launch carried it too, though their
+stderr is captured). It was removed afterwards.
+
+It was reached 5 times, in 2 tests, and nowhere else:
+
+| test                                                                                         | hits | what the slot is                                                       |
+| -------------------------------------------------------------------------------------------- | ---: | ---------------------------------------------------------------------- |
+| `TransportAndOrParallelTest.Model1OracleRecomputationFastForwardsWithoutPushingAncestorChoicePoints` |    4 | a plain (valueless) cell hung on the wing by hand: not an `Int64`      |
+| `TransportAndOrParallelTest.Model2ShadowDeltaPrefixPreservesParentLogicBindingsAtDepthGreaterThanOne` |    1 | the same                                                               |
+
+Both are in `tests/xuzz/transport_and_or_parallel_test.cpp` (`:456`, `:465`, `:633`, `:635`),
+which link the operand cell itself onto `+d.grab` instead of calling `bindInput`. No compiler,
+stdlib builder, VAgent emitter or CLI path hit it: every production slot is an `Int64` naming a
+live cell. The two sub-cases of the guess are:
+
+1. The slot is not an `Int64`: read as the operand itself through its clone master. Reached by the
+   two tests above.
+1. The slot is an `Int64` that names no cell the arena holds (negative, wider than a `CellRef`, or
+   past the arena's last cell): also read as the operand itself. Reached by nothing in the suite.
+
+The third behaviour is the ambiguity of section 5: an `Int64` operand cell hung on the wing whose
+number happens to name a live cell is read as a reference. No test or producer does this.
+`VortexCoreTest.AWingSlotThatNamesNoCellIsReadAsTheOperandItself` now pins all three, so removing
+the fallback (stage 2, a separate approval) shows up as a deliberate test change. The evidence says
+the fallback can be deleted if the two transport tests are changed to build their wings with
+`bindInput`; that is the whole cost found.
+
+### 11.4 After: stage 1 is not neutral, it is faster
+
+The machine was heavily loaded when the after run was made (load average 36 on 32 cores, other
+agents building), so absolute numbers are about 1.5 times the quiet baseline and the baseline
+column above cannot be compared with them. The comparison that holds is an interleaved A/B: the
+stage 0 binaries and the stage 1 binaries alternated, 9 pairs, median of 9, same load.
+
+| measure                                   | before (`c809a367`) | after (stage 1) |   change |
+| ----------------------------------------- | ------------------: | --------------: | -------: |
+| operand fetch, compiled VQL (ns per pair) |               240.7 |           173.9 |    -28 % |
+| operand fetch, 3 in 1 out (ns per pair)   |               421.1 |           257.6 |    -39 % |
+| `vql-rank-benchmark` plain (us)           |              4640.5 |          4282.4 |     -8 % |
+| `vql-rank-benchmark --functor` (us)       |              4654.8 |          4315.3 |     -7 % |
+
+The cause is in the old lambda, not the new one. `wingOf` ended its chain with
+`.value_or(masterOf(slot))`, and `value_or` evaluates its argument eagerly, so every slot paid a
+`cloneMaster` walk whether or not the slot was a reference. The fallback now runs only when needed
+(`slotIsOperand`). That is a free consequence of making the guess a named branch, and it prices the
+guess: it was about a third of operand fetch. The rank benchmark moves less because most of its
+time is in the VM around the fetch. Stage 2's flip should be compared against the "after" column.
+
+### 11.5 Linked's row
+
+`Linked`'s row said `in = exactly(4)` while the VAgent compiler emits six operands for a filtered
+step (`vagent/compiler.cpp:1727-1735`, the filter's dimension and direction after the follow flag),
+and the VM reads at most six (`vortex_vm.cpp:3464-3480`). The table is the truth, so the row is now
+`pairsAfter(4)`: four, then any whole number of (dimension, direction) pairs. The table cannot say
+"four or six", so it also admits eight and ten, which the VM ignores rather than refuses; the row
+carries that comment.
+
+What relied on the old count: `vagent`'s `validate` reads `in.fixed` and the stride from the table
+`mintMetaBindSet` fills, so a filtered `Linked` in a fragment was refused by arity before and is
+accepted now (`VagentArityTest.LinkedTakesFourOperandsAndAFilterPairAndOneOutput` pins it);
+`program_export` consults `in.fixed` for the optional filter dimension (`dimensionOperands`
+`{1, 4}`) and does not call `acceptsOperands` for `Linked`, so export was never refused by the
+count. `OpcodeTablesAgreeTest.LinkedAcceptsTheFilterPairAndNothingBetween` pins the row. Nothing
+else read it: `kCountChecked` does not list `Linked`.
