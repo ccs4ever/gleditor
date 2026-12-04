@@ -1058,6 +1058,155 @@ ExecutionResult VortexVM::executeEpochOfCell(const CellRef opcode,
   }
 }
 
+ExecutionResult
+VortexVM::executeMakeReference(const CellRef opcode,
+                               std::vector<CellValue> &outputs) {
+  const auto fail = [opcode](std::string message) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = std::move(message)};
+  };
+  try {
+    const auto inputs = inputsOf(opcode);
+    const auto slots  = outputsOf(opcode);
+    const auto typed  = [this](const CellRef slot) {
+      return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
+    };
+    const auto hasPipeline = [this](const CellRef slot) {
+      return core_.hasPipeline(slot);
+    };
+    if (const auto refusal = conversionShapeRefusal(
+            OpcodeKind::MakeReference, inputs, slots, isMemoized(opcode),
+            !core_.preconditionsOf(opcode).empty() ||
+                !core_.postconditionsOf(opcode).empty(),
+            std::ranges::any_of(inputs, typed) ||
+                std::ranges::any_of(slots, typed),
+            std::ranges::any_of(inputs, hasPipeline) ||
+                std::ranges::any_of(slots, hasPipeline)))
+      return fail(*refusal);
+    if (!core_.arena().contains(slots.front()))
+      return fail("MakeReference output slot is missing");
+    if (isGroupsPort(inputs.front()) || isGroupsPort(slots.front()))
+      return fail("MakeReference cannot use a private Groups port");
+    // The operand is a cell, read as the cell it is or the one a reference
+    // slot names; a number held in a scalar is never taken for a cell, which
+    // is what keeps a constant from naming a cell by number.
+    const auto target =
+        resolveCell(inputs, {}, cellReferences_, 0, core_.arena());
+    if (!target)
+      return fail("MakeReference operand is not a cell in the arena");
+    core_.arena().consumeWork();
+    const auto made = core_.makeReference(*target);
+    if (!made) return fail("MakeReference operand is not a cell in the arena");
+    outputs.emplace_back(static_cast<std::int64_t>(*made));
+    return {};
+  } catch (const std::exception &error) {
+    return fail(error.what());
+  }
+}
+
+ExecutionResult
+VortexVM::executeCellOfReference(const CellRef opcode,
+                                 std::vector<CellValue> &outputs) {
+  const auto fail = [opcode](std::string message) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = std::move(message)};
+  };
+  try {
+    const auto inputs = inputsOf(opcode);
+    const auto slots  = outputsOf(opcode);
+    const auto typed  = [this](const CellRef slot) {
+      return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
+    };
+    const auto hasPipeline = [this](const CellRef slot) {
+      return core_.hasPipeline(slot);
+    };
+    if (const auto refusal = conversionShapeRefusal(
+            OpcodeKind::CellOfReference, inputs, slots, isMemoized(opcode),
+            !core_.preconditionsOf(opcode).empty() ||
+                !core_.postconditionsOf(opcode).empty(),
+            std::ranges::any_of(inputs, typed) ||
+                std::ranges::any_of(slots, typed),
+            std::ranges::any_of(inputs, hasPipeline) ||
+                std::ranges::any_of(slots, hasPipeline)))
+      return fail(*refusal);
+    if (!core_.arena().contains(slots.front()))
+      return fail("CellOfReference output slot is missing");
+    if (isGroupsPort(inputs.front()) || isGroupsPort(slots.front()))
+      return fail("CellOfReference cannot use a private Groups port");
+    const auto holder =
+        resolveCell(inputs, {}, cellReferences_, 0, core_.arena());
+    if (!holder)
+      return fail("CellOfReference operand is not a cell in the arena");
+    const auto named = core_.referenceTarget(*holder);
+    if (!named) return fail("CellOfReference operand is not a reference cell");
+    core_.arena().consumeWork();
+    // A reference whose cell was released answers the absent reference, as an
+    // unknown number does for CellOfInt: whether it is fresh is
+    // FreshnessOfCell's question, and the holder asks it.
+    outputs.emplace_back(core_.arena().contains(*named)
+                             ? static_cast<std::int64_t>(*named)
+                             : static_cast<std::int64_t>(noCell));
+    return {};
+  } catch (const std::exception &error) {
+    return fail(error.what());
+  }
+}
+
+ExecutionResult
+VortexVM::executeFreshnessOfCell(const CellRef opcode,
+                                 std::vector<CellValue> &outputs) {
+  const auto fail = [opcode](std::string message) {
+    return ExecutionResult{.success       = false,
+                           .failingClause = opcode,
+                           .errorMessage  = std::move(message)};
+  };
+  try {
+    const auto inputs = inputsOf(opcode);
+    const auto slots  = outputsOf(opcode);
+    if (!acceptsOperands(OpcodeKind::FreshnessOfCell, inputs.size(),
+                         slots.size()))
+      return fail("FreshnessOfCell expects two inputs and one output");
+    if (std::ranges::find(inputs, slots.front()) != inputs.end())
+      return fail("FreshnessOfCell output must not alias an input");
+    if (isMemoized(opcode)) return fail("FreshnessOfCell cannot be memoized");
+    if (!core_.preconditionsOf(opcode).empty() ||
+        !core_.postconditionsOf(opcode).empty())
+      return fail("FreshnessOfCell does not support pre/postconditions");
+    const auto typed = [this](const CellRef slot) {
+      return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
+    };
+    if (std::ranges::any_of(inputs, typed) || typed(slots.front()))
+      return fail("FreshnessOfCell requires scalar reference slots");
+    if (std::ranges::any_of(
+            inputs,
+            [this](const CellRef slot) { return core_.hasPipeline(slot); }) ||
+        core_.hasPipeline(slots.front()))
+      return fail("FreshnessOfCell does not support parameter pipelines");
+    if (!core_.arena().contains(slots.front()))
+      return fail("FreshnessOfCell output slot is missing");
+    if (std::ranges::any_of(
+            inputs,
+            [this](const CellRef slot) { return isGroupsPort(slot); }) ||
+        isGroupsPort(slots.front()))
+      return fail("FreshnessOfCell cannot use a private Groups port");
+
+    // An absent cell and an absent witness are answers, not faults: the
+    // arena's rule names what each means, and the routine refuses by that name.
+    const auto named =
+        resolveCell(inputs, {}, cellReferences_, 0, core_.arena());
+    const auto box = resolveCell(inputs, {}, cellReferences_, 1, core_.arena());
+    core_.arena().consumeWork();
+    const auto outcome = named ? core_.arena().freshness(*named, box)
+                               : ArenaManifold::Freshness::NoCell;
+    outputs.emplace_back(std::string{ArenaManifold::toString(outcome)});
+    return {};
+  } catch (const std::exception &error) {
+    return fail(error.what());
+  }
+}
+
 bool VortexVM::chargeCycle() noexcept {
   if (cycleRoom_ && cycleSurcharge_ >= *cycleRoom_) return false;
   ++cycleSurcharge_;
@@ -3072,6 +3221,12 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     return executeIntOfCell(opcode, outputs);
   case OpcodeKind::EpochOfCell:
     return executeEpochOfCell(opcode, outputs);
+  case OpcodeKind::MakeReference:
+    return executeMakeReference(opcode, outputs);
+  case OpcodeKind::CellOfReference:
+    return executeCellOfReference(opcode, outputs);
+  case OpcodeKind::FreshnessOfCell:
+    return executeFreshnessOfCell(opcode, outputs);
   case OpcodeKind::ShapeHolds:
     return executeShapeHolds(opcode, outputs);
   case OpcodeKind::CreateClosure:
@@ -5076,6 +5231,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
           opcodeInfo(kind).family == Family::Probe ||
           kind == OpcodeKind::CellOfInt || kind == OpcodeKind::IntOfCell ||
           kind == OpcodeKind::EpochOfCell || kind == OpcodeKind::ShapeHolds ||
+          kind == OpcodeKind::MakeReference ||
+          kind == OpcodeKind::CellOfReference ||
+          kind == OpcodeKind::FreshnessOfCell ||
           kind == OpcodeKind::ScopedChoice ||
           kind == OpcodeKind::VqlFieldProbe ||
           kind == OpcodeKind::RelationNext) {

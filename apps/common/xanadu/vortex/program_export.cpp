@@ -332,8 +332,9 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
             static_cast<std::uint64_t>(*value) >
                 std::numeric_limits<DimRef>::max() ||
             !arena.contains(static_cast<DimRef>(*value)))
-          throw std::runtime_error(
-              "structural dimension operand is not relocatable");
+          throw std::runtime_error("structural dimension operand of " +
+                                   std::string{row.identifier} +
+                                   " is not relocatable");
         dimensionOperands.emplace(inputs[slot], static_cast<DimRef>(*value));
       }
     }

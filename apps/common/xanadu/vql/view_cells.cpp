@@ -73,50 +73,23 @@ bool carriesForeignViewMarker(const zigzag::ArenaManifold &arena,
   return !dims || !arena.linked(cell, dims->marker, DimVector::POS);
 }
 
-std::optional<HandleParts> handleParts(const zigzag::ArenaManifold &arena,
-                                       const ViewDimensions &dims,
-                                       const CellRef cell) {
+std::optional<ViewEnds> viewEndsOf(const zigzag::ArenaManifold &arena,
+                                   const ViewDimensions &dims,
+                                   const CellRef cell) {
   if (!arena.contains(cell)) return std::nullopt;
   const auto sourceBox = arena.linked(cell, dims.marker, DimVector::POS);
   const auto viewBox   = arena.linked(cell, dims.of, DimVector::POS);
   if (!sourceBox || !viewBox) return std::nullopt;
-  const auto cellNamedBy = [&](const CellRef box) -> std::optional<CellRef> {
-    const auto number = arena.asInt64(box);
-    if (!number || *number < 0 ||
-        static_cast<std::uint64_t>(*number) >
-            std::numeric_limits<CellRef>::max())
-      return std::nullopt;
-    const auto named = static_cast<CellRef>(*number);
-    if (!arena.contains(named)) return std::nullopt;
-    return named;
-  };
-  const auto source = cellNamedBy(*sourceBox);
-  const auto view   = cellNamedBy(*viewBox);
-  if (!source || !view) return std::nullopt;
-  return HandleParts{.source    = *source,
-                     .view      = *view,
-                     .sourceBox = *sourceBox,
-                     .viewBox   = *viewBox};
+  const auto source = arena.handleTarget(*sourceBox);
+  const auto view   = arena.handleTarget(*viewBox);
+  if (!source || !view || !arena.contains(*source) || !arena.contains(*view))
+    return std::nullopt;
+  return ViewEnds{.source = *source, .view = *view};
 }
 
 } // namespace xanadu::vql
 
 namespace xanadu::vql {
-
-namespace {
-
-/// The cell a box names, without requiring that it still exists (a stale
-/// number is what the witness is for).
-std::optional<CellRef> numberIn(const zigzag::ArenaManifold &arena,
-                                const CellRef box) {
-  const auto number = arena.asInt64(box);
-  if (!number || *number < 0 ||
-      static_cast<std::uint64_t>(*number) > std::numeric_limits<CellRef>::max())
-    return std::nullopt;
-  return static_cast<CellRef>(*number);
-}
-
-} // namespace
 
 void recordViewWitnesses(zigzag::ArenaManifold &arena,
                          const ViewDimensions &dims,
@@ -124,10 +97,10 @@ void recordViewWitnesses(zigzag::ArenaManifold &arena,
   for (const CellRef cell : cells) {
     if (!arena.contains(cell)) continue;
     if (arena.linked(cell, dims.epoch, DimVector::POS)) continue;
-    const auto parts = handleParts(arena, dims, cell);
-    if (!parts) continue;
+    const auto ends = viewEndsOf(arena, dims, cell);
+    if (!ends) continue;
     CellRef previous = cell;
-    for (const CellRef named : {parts->source, parts->view}) {
+    for (const CellRef named : {ends->source, ends->view}) {
       const auto witness = arena.mintWitness(named);
       if (!witness) break;
       zigzag::expectWritten(arena.link(previous, dims.epoch, false, *witness));
@@ -140,17 +113,28 @@ void refreshViewWitnesses(zigzag::ArenaManifold &arena,
                           const ViewDimensions &dims,
                           const std::span<const CellRef> cells) {
   for (const CellRef cell : cells) {
-    const auto parts = handleParts(arena, dims, cell);
-    if (!parts) continue;
+    const auto ends = viewEndsOf(arena, dims, cell);
+    if (!ends) continue;
     const auto first = arena.linked(cell, dims.epoch, DimVector::POS);
     const auto second =
         first ? arena.linked(*first, dims.epoch, DimVector::POS) : std::nullopt;
     if (!first || !second) continue;
     for (const auto &[witness, named] :
-         {std::pair{*first, parts->source}, std::pair{*second, parts->view}}) {
+         {std::pair{*first, ends->source}, std::pair{*second, ends->view}}) {
       arena.refreshWitness(witness, named);
     }
   }
+}
+
+bool viewHandleIsFresh(const zigzag::ArenaManifold &arena,
+                       const ViewDimensions &dims, const CellRef handle,
+                       const ViewEnds &ends) {
+  const auto first = arena.linked(handle, dims.epoch, DimVector::POS);
+  const auto second =
+      first ? arena.linked(*first, dims.epoch, DimVector::POS) : std::nullopt;
+  using Freshness = zigzag::ArenaManifold::Freshness;
+  return arena.freshness(ends.source, first) == Freshness::Fresh &&
+         arena.freshness(ends.view, second) == Freshness::Fresh;
 }
 
 std::string viewWitnessMissingReason() {
@@ -163,39 +147,6 @@ std::string viewNumberReusedReason(const std::string_view what) {
   return "VQL a dynamic view handle's " + std::string{what} +
          " cell was released and its number reused: the handle no longer "
          "names the cell it was made with";
-}
-
-std::optional<std::string> staleHandleReason(const zigzag::ArenaManifold &arena,
-                                             const ViewDimensions &dims,
-                                             const CellRef cell) {
-  if (!arena.contains(cell)) return std::nullopt;
-  const auto sourceBox = arena.linked(cell, dims.marker, DimVector::POS);
-  const auto viewBox   = arena.linked(cell, dims.of, DimVector::POS);
-  if (!sourceBox || !viewBox) return std::nullopt;
-  const auto first = arena.linked(cell, dims.epoch, DimVector::POS);
-  const auto second =
-      first ? arena.linked(*first, dims.epoch, DimVector::POS) : std::nullopt;
-  const auto check = [&](const CellRef box,
-                         const std::optional<CellRef> witness,
-                         const char *what) -> std::optional<std::string> {
-    const auto named = numberIn(arena, box);
-    if (!named) return std::nullopt;
-    switch (arena.freshness(*named, witness)) {
-    case zigzag::ArenaManifold::Freshness::Fresh:
-      return std::nullopt;
-    case zigzag::ArenaManifold::Freshness::NoCell:
-      return std::string{"VQL a dynamic view handle's "} + what +
-             " cell is no longer a cell: it was released";
-    case zigzag::ArenaManifold::Freshness::Unrecorded:
-    case zigzag::ArenaManifold::Freshness::NotANumber:
-      return viewWitnessMissingReason();
-    case zigzag::ArenaManifold::Freshness::Released:
-      return viewNumberReusedReason(what);
-    }
-    return std::nullopt;
-  };
-  if (const auto why = check(*sourceBox, first, "source")) return why;
-  return check(*viewBox, second, "view");
 }
 
 void writeDimensionEdge(zigzag::ArenaManifold &arena, const zigzag::DimRef edge,

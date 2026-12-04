@@ -569,10 +569,10 @@ private:
   emitViewStep(const PathStep &step, std::span<const zigzag::CellRef> stream,
                bool hasContext, std::span<const PathStep> rest,
                const ViewDimensions &dims);
-  /// A fresh handle over the cell @p source holds, of the view whose number is
-  /// the raw Int64 @p viewNumber; returns the slot that holds the handle.
-  zigzag::CellRef emitViewHandle(zigzag::CellRef source,
-                                 zigzag::CellRef viewNumber,
+  /// A fresh handle over the cell @p source holds, of the view the reference
+  /// slot @p view names; returns the slot that holds the handle. Its two boxes
+  /// are reference cells (MakeReference), never numbers.
+  zigzag::CellRef emitViewHandle(zigzag::CellRef source, zigzag::CellRef view,
                                  const ViewDimensions &dims);
   zigzag::CellRef emitLinkRead(zigzag::CellRef from, zigzag::DimRef dimension);
   zigzag::CellRef emitBinary(zigzag::vortex::OpcodeKind kind,
@@ -623,7 +623,7 @@ private:
   struct ViewRoutines {
     zigzag::CellRef resolveEntry{}, resolveHandle{}, resolveSource{},
         resolveView{}, resolveNumber{};
-    zigzag::CellRef wrapEntry{}, wrapSource{}, wrapNumber{}, wrapHandle{};
+    zigzag::CellRef wrapEntry{}, wrapSource{}, wrapView{}, wrapHandle{};
     zigzag::CellRef foldEntry{}, foldView{}, foldName{}, foldDirection{},
         foldMint{}, foldAllowed{}, foldPhysical{}, foldComputed{};
   };

@@ -1147,3 +1147,11 @@ so its two round-trip pins are equalities. `CellOfInt` and `EpochOfCell` carry t
 the table (`exportRefusal` plus `computedOperand`: refused for a constant operand only, a computed
 one exports), and the hand-written text is gone. vagent `validate` accepts `CellOfInt` over a
 computed operand, so a dynamic `run` body validates; a constant stays refused. No format change.
+
+Card view-handle built (2026-12-04, section 23 of `vortex-export-relocation.md`, branch `viewrefs`):
+dynamic view handles' source and view boxes are `OpHandle` reference cells made by the new
+`MakeReference` and read by `CellOfReference`, and the view's in-graph freshness check is the arena
+rule through `FreshnessOfCell`. `handleParts`, `staleHandleReason`, the Int64 view boxes and the
+hand-written view-box rewrites in `reclaim.cpp` and `execution.cpp` are deleted. Ordinals 106 to 108
+are appended, so no format change.
+

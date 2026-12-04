@@ -10,7 +10,10 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/zigzag/arena_manifold.hpp"
+
 namespace xanadu::vql {
+using zigzag::ArenaManifold;
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
@@ -126,12 +129,20 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     emitOutput(make, target);
     return target;
   };
-  const auto cellOf = [&](const CellRef reference, const CellRef target,
-                          const std::string &gone) {
-    const auto convert = emitOp(OpcodeKind::CellOfInt, "#VIEW_CELL");
-    emitInput(convert, reference);
-    emitOutput(convert, target);
-    emitRequire(emitCellPresence(target), gone);
+  // A reference cell naming @p cell: the handle's box. It holds no number a
+  // reader could mistake for data, and export and promote relocate it.
+  const auto reference = [&](const CellRef cell, const CellRef target) {
+    const auto make = emitOp(OpcodeKind::MakeReference, "#VIEW_REFERENCE");
+    emitInput(make, cell);
+    emitOutput(make, target);
+    return target;
+  };
+  // The cell a box names, or the VM's absent reference when it was released:
+  // whether it is the cell the handle was made over is freshness()'s question.
+  const auto cellOf = [&](const CellRef box, const CellRef target) {
+    const auto read = emitOp(OpcodeKind::CellOfReference, "#VIEW_CELL");
+    emitInput(read, box);
+    emitOutput(read, target);
   };
   // The graph's own comparison of a cell's epoch now with the one recorded.
   const auto epochOf = [&](const CellRef cell) {
@@ -141,12 +152,6 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     emitOutput(observe, epoch);
     return epoch;
   };
-  const auto epochUnchanged = [&](const CellRef cell, const CellRef recorded,
-                                  const std::string &reused) {
-    emitRequire(
-        emitBinary(OpcodeKind::Eq, epochOf(cell), recorded, "#VIEW_EPOCH_SAME"),
-        reused);
-  };
   const CellRef falseConst = emitConstant(CellValue(false));
 
   // -- resolve: a handle to its source, its view and the view's number.
@@ -155,65 +160,65 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
   routines.resolveView   = slot();
   routines.resolveNumber = slot();
   {
-    // Link answers the Int64 box's neighbour, and a CellOfInt of it is a
-    // reference to the cell the box names, or the VM's own absent-cell
-    // reference when there is none: presence, not a number, is what is asked.
-    const CellRef marker = emitLinkRead(routines.resolveHandle, dims.marker);
-    cellOf(marker, routines.resolveSource,
-           "VQL a dynamic view handle names a source that is no longer a "
-           "cell: the cell it was made over was released");
-    const CellRef ofBox = emitLinkRead(routines.resolveHandle, dims.of);
-    cellOf(ofBox, routines.resolveView,
-           "VQL a dynamic view handle names a view that is no longer a cell: "
-           "the cell it was made with was released");
-    numberOf(routines.resolveView, routines.resolveNumber);
+    // Link answers the reference cell a box is, and CellOfReference reads the
+    // cell it names (or the absent reference when it was released).
+    cellOf(emitLinkRead(routines.resolveHandle, dims.marker),
+           routines.resolveSource);
+    cellOf(emitLinkRead(routines.resolveHandle, dims.of), routines.resolveView);
 
-    // The numbers just read are only as good as the epochs recorded beside
-    // them: a cell released and its number minted again answers a later
-    // epoch. Every handle carries that witness (source's epoch, then the
-    // view's): the wrap step writes it, and the compiler writes it for a
-    // handle it mints as a constant. One without a valid witness was not made
-    // here, so nothing says what its numbers name and it is refused, as the
-    // host refuses it.
-    const std::string missing = viewWitnessMissingReason();
-    const CellRef zero        = emitConstant(CellValue(std::int64_t{0}));
-    // Add and Sub coerce text, booleans and doubles, so it is the two together
-    // that hold only for an Int64: Add keeps an Int64 equal to itself and a
-    // Sub of two Int64s is an Int64 zero.
-    const auto isInt64 = [&](const CellRef value) {
-      const CellRef sum =
-          emitBinary(OpcodeKind::Add, value, zero, "#VIEW_WITNESS_ADD");
-      const CellRef difference =
-          emitBinary(OpcodeKind::Sub, value, value, "#VIEW_WITNESS_SUB");
-      return emitBinary(
-          OpcodeKind::And,
-          emitBinary(OpcodeKind::Eq, sum, value, "#VIEW_WITNESS_SAME"),
-          emitBinary(OpcodeKind::Eq, difference, zero, "#VIEW_WITNESS_ZERO"),
-          "#VIEW_WITNESS_INT");
-    };
+    // What the boxes name is only as good as the epochs recorded beside them:
+    // a cell released and its number minted again answers a later epoch. The
+    // witness is the source's epoch then the view's, written by the wrap step
+    // or by the compiler. The arena's one rule (ArenaManifold::freshness)
+    // judges each, and the routine refuses by the outcome's name.
     const CellRef sourceEpoch =
         emitLinkRead(routines.resolveHandle, dims.epoch);
-    emitRequire(emitCellPresence(sourceEpoch), missing);
     const CellRef viewEpoch = emitLinkRead(sourceEpoch, dims.epoch);
-    emitRequire(emitCellPresence(viewEpoch), missing);
-    emitRequire(emitBinary(OpcodeKind::And, isInt64(sourceEpoch),
-                           isInt64(viewEpoch), "#VIEW_WITNESS_VALID"),
-                missing);
-    epochUnchanged(routines.resolveSource, sourceEpoch,
-                   viewNumberReusedReason("source"));
-    epochUnchanged(routines.resolveView, viewEpoch,
-                   viewNumberReusedReason("view"));
+    const auto outcomeText  = [&](const ArenaManifold::Freshness outcome) {
+      return emitConstant(
+          CellValue(std::string{ArenaManifold::toString(outcome)}));
+    };
+    const auto refuseOutcome = [&](const CellRef outcome,
+                                   const ArenaManifold::Freshness refused,
+                                   const std::string &message) {
+      emitRequire(emitBinary(OpcodeKind::Neq, outcome, outcomeText(refused),
+                             "#VIEW_FRESHNESS_IS"),
+                  message);
+    };
+    const auto judge = [&](const CellRef named, const CellRef witness,
+                           const std::string &gone, const char *what) {
+      const CellRef outcome = slot();
+      const auto ask = emitOp(OpcodeKind::FreshnessOfCell, "#VIEW_FRESHNESS");
+      emitInput(ask, named);
+      emitInput(ask, witness);
+      emitOutput(ask, outcome);
+      refuseOutcome(outcome, ArenaManifold::Freshness::NoCell, gone);
+      for (const auto missing : {ArenaManifold::Freshness::Unrecorded,
+                                 ArenaManifold::Freshness::NotANumber})
+        refuseOutcome(outcome, missing, viewWitnessMissingReason());
+      refuseOutcome(outcome, ArenaManifold::Freshness::Released,
+                    viewNumberReusedReason(what));
+    };
+    judge(routines.resolveSource, sourceEpoch,
+          "VQL a dynamic view handle names a source that is no longer a "
+          "cell: the cell it was made over was released",
+          "source");
+    judge(routines.resolveView, viewEpoch,
+          "VQL a dynamic view handle names a view that is no longer a cell: "
+          "the cell it was made with was released",
+          "view");
+    // Only a view known to be a cell has a number to give.
+    numberOf(routines.resolveView, routines.resolveNumber);
     routines.resolveEntry = finish();
   }
 
-  // -- wrap: a reached cell to a handle of the view whose number is given.
+  // -- wrap: a reached cell to a handle of the view the reference slot names.
   routines.wrapSource = slot();
-  routines.wrapNumber = slot();
+  routines.wrapView   = slot();
   routines.wrapHandle = slot();
   {
-    const CellRef sourceBox =
-        box(numberOf(routines.wrapSource, slot()), slot());
-    const CellRef viewBox = box(routines.wrapNumber, slot());
+    const CellRef sourceBox = reference(routines.wrapSource, slot());
+    const CellRef viewBox   = reference(routines.wrapView, slot());
     // The handle's own text is a display copy taken now; a step reads the
     // live source through the box, never this copy.
     const CellRef copy = slot();
@@ -233,7 +238,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     // the view are in now, read by the graph. Only the new handle and two new
     // boxes are linked, so nothing is written onto the view or the source.
     const CellRef sourceEpochBox = box(epochOf(routines.wrapSource), slot());
-    const CellRef viewEpochBox   = box(epochOf(routines.wrapNumber), slot());
+    const CellRef viewEpochBox   = box(epochOf(routines.wrapView), slot());
     for (const auto &[from, to] :
          {std::pair{routines.wrapHandle, sourceEpochBox},
           std::pair{sourceEpochBox, viewEpochBox}}) {
@@ -363,8 +368,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
   return *viewRoutines_;
 }
 
-CellRef VQLCompiler::emitViewHandle(const CellRef source,
-                                    const CellRef viewNumber,
+CellRef VQLCompiler::emitViewHandle(const CellRef source, const CellRef view,
                                     const ViewDimensions &dims) {
   const ViewRoutines &routines = viewRoutines(dims);
   // One handle per reach, never looked up and reused: handles are minted
@@ -374,9 +378,9 @@ CellRef VQLCompiler::emitViewHandle(const CellRef source,
   const auto arguments = emitOp(OpcodeKind::CopyCellRefs, "#VIEW_WRAP_SOURCE");
   emitInput(arguments, source);
   emitOutput(arguments, routines.wrapSource);
-  const auto number = emitOp(OpcodeKind::Add, "#VIEW_WRAP_NUMBER");
-  emitInput(number, viewNumber);
-  emitOutput(number, routines.wrapNumber);
+  const auto viewIn = emitOp(OpcodeKind::CopyCellRefs, "#VIEW_WRAP_VIEW");
+  emitInput(viewIn, view);
+  emitOutput(viewIn, routines.wrapView);
   emitCallRoutine(routines.wrapEntry);
   // The slot is the routine's and is overwritten by the next wrap, so the
   // caller appends what it holds before wrapping again.
@@ -413,9 +417,9 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
     // lookup finds it.
     (void)resolveDimension(dimension->dimName);
     for (const CellRef cell : stream) {
-      const auto parts = handleParts(core_.arena(), dims, cell);
-      if (!parts) continue;
-      const auto found = shapeHandles_.find(parts->view);
+      const auto ends = viewEndsOf(core_.arena(), dims, cell);
+      if (!ends) continue;
+      const auto found = shapeHandles_.find(ends->view);
       if (found == shapeHandles_.end()) continue;
       const auto *computed = std::get_if<ComputedViewRules>(&found->second);
       if (!computed) continue;
@@ -424,7 +428,7 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
         if (rule.dimName == dimension->dimName &&
             rule.direction == dimension->direction)
           match = &rule;
-      const auto number = static_cast<std::int64_t>(parts->view);
+      const auto number = static_cast<std::int64_t>(ends->view);
       if (match && std::ranges::none_of(candidates, [&](const auto &seen) {
             return seen.view == number;
           }))
@@ -469,6 +473,9 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
       emitAppendStream(out, compileSelector(step, source, hasContext));
     } else {
       const CellRef viewNumber = emitRawCopy(routines.resolveNumber);
+      // The view as a reference, copied out of the routine's slot like the
+      // rest: the handles this step wraps are of this view.
+      const CellRef viewRef = emitReferenceCopy(routines.resolveView);
       emitWrite(routines.foldName, CellValue(dimension->dimName));
       emitWrite(routines.foldDirection,
                 CellValue(static_cast<std::int64_t>(
@@ -538,7 +545,7 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
       const DimOperand target = DimOperand::fromSlot(physical);
       const auto wrapInto     = [&](const CellRef reached) {
         const std::array<CellRef, 1> handle{
-            emitViewHandle(reached, viewNumber, dims)};
+            emitViewHandle(reached, viewRef, dims)};
         emitAppendStream(out, handle);
       };
       if (!dimension->creates.empty()) {
