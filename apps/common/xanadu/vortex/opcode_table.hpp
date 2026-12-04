@@ -138,8 +138,20 @@ struct OpcodeInfo {
   /// Why a mesh artifact may not hold it, when a reason beyond the generic one
   /// is worth naming.
   std::optional<std::string_view> meshRefusal;
-  /// The operand that is a control target, for the six opcodes that have one.
+  /// The operand that is a control target, for the opcodes that have one.
   std::optional<ControlTarget> controlTarget;
+  /// The operand that names the head a run goes to (RunCall, RunResume), as a
+  /// cell and never as a number. Fixed at mint it is the module symbol, or the
+  /// head itself, that the compiler bound; a head chosen at run time is the
+  /// reference CellOfInt publishes from the Code value that names it, which the
+  /// VM reads through its cell-reference channel. Export follows it to the
+  /// callee's entry instruction so the body relocates with the caller.
+  std::optional<std::uint8_t> headOperand;
+  /// The operand that holds a dimension: a cell whose Int64 is the dimension's
+  /// number, relocated by what it names rather than by its bits. A dimension is
+  /// identified by name across a save or a genesis, so this is not a cell
+  /// reference the way a control target or a head is.
+  std::optional<std::uint8_t> dimensionOperand;
   /// Set exactly when export refuses the opcode; the text is the refusal.
   std::optional<std::string_view> exportRefusal;
   /// Set exactly when a raw stdlib call refuses the opcode.
@@ -378,7 +390,8 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRunnable       = true,
                       .impure             = true,
                       .vagentValidates    = true,
-                      .sourceMutatingFrom = 4};
+                      .sourceMutatingFrom = 4,
+                      .dimensionOperand   = 1};
   case OpcodeKind::Break: // 17
     return OpcodeInfo{.kind               = OpcodeKind::Break,
                       .identifier         = "Break",
@@ -388,7 +401,8 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRunnable       = true,
                       .impure             = true,
                       .vagentValidates    = true,
-                      .sourceMutatingFrom = 3};
+                      .sourceMutatingFrom = 3,
+                      .dimensionOperand   = 1};
   case OpcodeKind::New: // 18
     return OpcodeInfo{.kind               = OpcodeKind::New,
                       .identifier         = "New",
@@ -398,7 +412,8 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRunnable       = true,
                       .impure             = true,
                       .vagentValidates    = true,
-                      .sourceMutatingFrom = 3};
+                      .sourceMutatingFrom = 3,
+                      .dimensionOperand   = 1};
   case OpcodeKind::Value: // 19
     return OpcodeInfo{.kind               = OpcodeKind::Value,
                       .identifier         = "Value",
@@ -699,12 +714,13 @@ describe(const OpcodeKind kind) noexcept {
                       .out        = exactly(1),
                       .stream     = true};
   case OpcodeKind::RankBegin: // 55
-    return OpcodeInfo{.kind       = OpcodeKind::RankBegin,
-                      .identifier = "RankBegin",
-                      .name       = "RANK_BEGIN",
-                      .in         = exactly(3),
-                      .out        = exactly(1),
-                      .stream     = true};
+    return OpcodeInfo{.kind             = OpcodeKind::RankBegin,
+                      .identifier       = "RankBegin",
+                      .name             = "RANK_BEGIN",
+                      .in               = exactly(3),
+                      .out              = exactly(1),
+                      .stream           = true,
+                      .dimensionOperand = 1};
   case OpcodeKind::IteratorNext: // 56
     return OpcodeInfo{.kind       = OpcodeKind::IteratorNext,
                       .identifier = "IteratorNext",
@@ -741,13 +757,14 @@ describe(const OpcodeKind kind) noexcept {
                       .out        = exactly(0),
                       .family     = Family::Resume};
   case OpcodeKind::ProbeLink: // 61
-    return OpcodeInfo{.kind         = OpcodeKind::ProbeLink,
-                      .identifier   = "ProbeLink",
-                      .name         = "PROBE_LINK",
-                      .in           = exactly(3),
-                      .out          = exactly(1),
-                      .family       = Family::Probe,
-                      .meshRunnable = true};
+    return OpcodeInfo{.kind             = OpcodeKind::ProbeLink,
+                      .identifier       = "ProbeLink",
+                      .name             = "PROBE_LINK",
+                      .in               = exactly(3),
+                      .out              = exactly(1),
+                      .family           = Family::Probe,
+                      .meshRunnable     = true,
+                      .dimensionOperand = 1};
   case OpcodeKind::InvokeFrame: // 62
     return OpcodeInfo{.kind           = OpcodeKind::InvokeFrame,
                       .identifier     = "InvokeFrame",
@@ -948,7 +965,11 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(4),
                       .out             = exactly(0),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .controlTarget =
+                          ControlTarget{.operand = 2, .transfers = true},
+                      .headOperand      = 0,
+                      .dimensionOperand = 1};
   case OpcodeKind::RunResume: // 85
     return OpcodeInfo{.kind            = OpcodeKind::RunResume,
                       .identifier      = "RunResume",
@@ -956,7 +977,10 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true},
+                      .headOperand = 0};
   case OpcodeKind::RelationNext: // 86
     return OpcodeInfo{.kind           = OpcodeKind::RelationNext,
                       .identifier     = "RelationNext",

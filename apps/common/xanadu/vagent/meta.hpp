@@ -300,26 +300,22 @@ public:
   [[nodiscard]] std::optional<CellRef> graphRoot(CellRef attach) const;
 
   /// `run(c, args)`'s engine half: operand is the *head* (the `Code`
-  /// value's referent — the caller's slot stays head-valued per §6.2;
-  /// `runBox` takes the ref-box and derefs its `int64`). Refused when the
+  /// value's referent — the caller's slot stays head-valued per §6.2).
+  /// Refused when the
   /// operand carries no `+d.entry`/`+d.values` descriptor (the
   /// headless-`run` arm — a `def` symbol's `+d.values` names an entry op,
   /// never a head), on descriptor arity mismatch, or when the descriptor
   /// lacks the `result`/`produced` records. Spills `result`/`produced`,
   /// pushes the `#Call` frame (the `vortex_vm.cpp:854-893` shape: frame
-  /// `Int64` = successor op, pushed on the cursor's `+d.stack`), binds
-  /// each argument by parameter name on the frame's `d.vars`/`d.values`,
-  /// jumps to `+d.entry`, then restores the spill and reports `produced`.
-  /// `cursor` absent spawns a fresh cursor — the kernel-simulable shape.
+  /// is a reference cell naming the successor op, pushed on the cursor's
+  /// `+d.stack`), binds each argument by parameter name on the frame's
+  /// `d.vars`/`d.values`, jumps to `+d.entry`, then restores the spill and
+  /// reports `produced`. `cursor` absent spawns a fresh cursor — the
+  /// kernel-simulable shape.
   [[nodiscard]] MetaRunOutcome
   runFragment(CellRef head, const std::vector<CellValue> &args,
               std::optional<CellRef> cursor = std::nullopt,
               std::size_t maxCycles         = 100'000);
-  /// The ref-box spelling: `int64` referent of @p box must name a head.
-  [[nodiscard]] MetaRunOutcome
-  runBox(CellRef box, const std::vector<CellValue> &args,
-         std::optional<CellRef> cursor = std::nullopt,
-         std::size_t maxCycles         = 100'000);
 
   // -- The belief store (actor-executor §3.1/§3.8)
   // ------------------------------

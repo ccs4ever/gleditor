@@ -807,3 +807,59 @@ and operand counts and every operand pointed at nothing.
   are still refused by name.
 - **Not touched.** No opcode, no format version, no A-class refusal, no `ArenaManifold` link
   semantics. ||||||| 93cc2f50
+
+## 15. Built: the run pair takes cells (2026-12-03, branch `runcallref`)
+
+The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell numbers to cells,
+"the xanadulogical way". Paths are under `apps/common/xanadu/` unless they say otherwise.
+
+- **The operand map.** `RunCall` has four inputs and `RunResume` two. Before: the head box
+  (`RunCall` 0, `RunResume` 0) was an Int64 cell holding a head or module-symbol number; the fail
+  target (`RunCall` 2, `RunResume` 1) an Int64 cell holding an opcode number; the args rank
+  (`RunCall` 3) an Int64 cell holding a cell number; the entry dimension (`RunCall` 1) an Int64 cell
+  holding `d.entry`'s number. Writers: `vagent/compiler.cpp` `emitRunDynamic` and `emitMemberCall`
+  (each through the `reference()` helper); readers: the two cases in `vortex/vortex_vm.cpp`, by
+  `toInt`.
+- **Converted.** The fail target, the args rank and a member call's module symbol are bound as the
+  cell itself, as option B binds a Jump target: nothing is written at run time. A head chosen at run
+  time is the Code value's number, which the compiler now turns into a reference with the existing
+  `CellOfInt` (a fresh temp whose cell-reference is the head) before `RunCall`; the VM reads head
+  operands through `resolveCell` and so never reads a number. No new opcode: `CellOfInt` was already
+  there. Its row stays without `vagentValidates`, because `vortex_cell_int_test` pins vagent's
+  refusal of it by ordinal (a constant number would let a vagent graph read any cell by number), so
+  the meta verb `validate` now refuses a fragment body that holds a dynamic `run` ("absent from the
+  arity table"). Running such a body is unaffected. Whether `validate` should accept a `CellOfInt`
+  whose operand is computed is the owner's call.
+- **Not converted: the dimension.** `RunCall`'s entry dimension stays a cell whose Int64 is
+  `d.entry`'s number, as `Link`'s dimension does. A dimension is re-found by name at genesis and
+  persisted by name at export, so binding the dimension cell directly would strand the wing slot on
+  a stale number. It is read as a number, named by the table, and is the one integer left.
+- **One table.** `OpcodeInfo` gained `headOperand` (RunCall 0, RunResume 0) and `dimensionOperand`.
+  `controlTarget` now also describes the fail target of both (`transfers` true: the opcode goes
+  there when the run is refused). Every consumer of the control-target field (the VM's pipeline
+  skip, export's walk, the mesh seal, the VPL and vagent validators, held-closure capture) now sees
+  the two fail targets with no list of its own. Export's hand-written dimension-operand list
+  (`Link`, `New`, `Break`, `RankBegin`, `ProbeLink`) was moved into `dimensionOperand`, so `RunCall`
+  joins it without a second list. The VPL mask opcodes' dimension pairs are still named in
+  `program_export.cpp`.
+- **Genesis.** No genesis code named these slots: the old operand cells were ordinary ref-records
+  (`+d.refs`), re-kinded by P16 and written back by rule (e). They are gone, and the wing slots that
+  replace them are the ordinary ref-records every other bound operand already has, so (e) and reify
+  handle them unchanged. The Code literal's `run`-role name-record still rewrites the Code value's
+  Int64 head, which `CellOfInt` reads at run time. The dead `MetaRuntime::runBox`, which read a head
+  box as an Int64, is deleted.
+- **Export.** Fail targets, head cells and args ranks relocate through the operand wing. The walk
+  now follows a `RunCall` into its callee's entry instruction (through the module symbol's
+  `+d.values` when the operand is a symbol), so the body is validated and relocated; before, a
+  callee body was exported with its operands unrelocated. Refusals lifted: none existed to lift, but
+  an exported run pair used to write the dimension and the fail target as stale numbers without a
+  word. Refusals kept, each by name: a fail target that is not an opcode cell ("its control target
+  is a computed value, not an opcode cell"); a `RunCall` whose head is chosen at run time ("its head
+  is chosen at run time, not a head fixed at mint"), because the Code value that carries it is a
+  number export cannot relocate; a live return frame; a live choice point.
+- **Promotion.** Untouched. If promote is routed through `exportProgram`, a dynamic `run` will be
+  refused by the rule above until Code values are references.
+- **Format.** No on-disk shape changed: the operands are ordinary cells and `SetValue` kinds.
+  `opsSegmentFormatVersion` stays 3, and no fixture is regenerated.
+- **Still Int64.** The Code value itself (a head number in a VAgent local) and the entry dimension.
+  Making Code values references is VAgent's value model and is for the owner. ||||||| 551e9568
