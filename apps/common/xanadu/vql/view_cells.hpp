@@ -89,19 +89,28 @@ findViewDimensions(const zigzag::vortex::VortexCore &core);
 /// Names every view dimension, minting those not yet there.
 ViewDimensions ensureViewDimensions(zigzag::vortex::VortexCore &core);
 
-/// The two cells a handle names. Both are read from the handle's own boxes.
-struct HandleParts {
+/// The two cells a handle names, read from its two reference cells (the boxes
+/// on d.vql.marker and d.vql.of): no number is parsed, and a box that names no
+/// cell is no handle.
+struct ViewEnds {
   zigzag::CellRef source{};
   zigzag::CellRef view{};
-  zigzag::CellRef sourceBox{};
-  zigzag::CellRef viewBox{};
 };
 
 /// What @p cell names when it is a handle whose boxes name cells the arena
 /// holds; nullopt for a plain cell and for a marker without its boxes.
-[[nodiscard]] std::optional<HandleParts>
-handleParts(const zigzag::ArenaManifold &arena, const ViewDimensions &dims,
-            zigzag::CellRef cell);
+[[nodiscard]] std::optional<ViewEnds>
+viewEndsOf(const zigzag::ArenaManifold &arena, const ViewDimensions &dims,
+           zigzag::CellRef cell);
+
+/// Whether every cell @p ends names is still the cell @p handle's witness was
+/// taken for, by the arena's one rule (ArenaManifold::freshness). For a holder
+/// that has to decide before it moves cells; the graph asks the same rule with
+/// FreshnessOfCell.
+[[nodiscard]] bool viewHandleIsFresh(const zigzag::ArenaManifold &arena,
+                                     const ViewDimensions &dims,
+                                     zigzag::CellRef handle,
+                                     const ViewEnds &ends);
 
 /// Records, on each handle of @p cells that has none, the epochs of the cells
 /// its boxes name. The graph writes a handle's witness itself when it wraps one
@@ -122,21 +131,14 @@ void refreshViewWitnesses(zigzag::ArenaManifold &arena,
                           const ViewDimensions &dims,
                           std::span<const zigzag::CellRef> cells);
 
-/// Why a handle with no usable witness is refused: the one text the host check
-/// and the check the handle's resolution makes in the graph both give.
+/// Why a handle with no usable witness is refused, by the graph's resolution of
+/// a handle.
 [[nodiscard]] std::string viewWitnessMissingReason();
 
-/// Why @p cell, if a handle, can no longer be trusted: a box names no cell, or
-/// a cell whose epoch is not the one recorded (the number was released and
-/// reused), or the witness itself is missing or not a number.
-[[nodiscard]] std::optional<std::string>
-staleHandleReason(const zigzag::ArenaManifold &arena,
-                  const ViewDimensions &dims, zigzag::CellRef cell);
-
-/// What a handle refuses with when the number its @p what box ("source" or
-/// "view") holds now names a cell of a later release epoch than the one
-/// recorded beside it. Shared by the host check and the check the handle's
-/// resolution makes in the graph, so the two say the same thing.
+/// What a handle refuses with when the cell its @p what box ("source" or
+/// "view") names is now a cell of a later release epoch than the one recorded
+/// beside it: the number was released and reused. The graph's resolution of a
+/// handle refuses with it.
 [[nodiscard]] std::string viewNumberReusedReason(std::string_view what);
 
 /// True when @p cell carries a link on a dimension named like the marker.

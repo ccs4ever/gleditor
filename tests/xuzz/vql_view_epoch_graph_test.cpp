@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -72,15 +73,16 @@ struct VqlViewEpochGraphTest : testing::Test {
     return {};
   }
 
-  /// Repoints one of the handle's boxes at @p number, as a handle made over a
-  /// cell that was released and whose number was handed out again.
+  /// Repoints one of the handle's reference boxes at @p number, as a handle
+  /// made over a cell that was released and whose number was handed out
+  /// again.
   void repoint(const std::string &dimension, const std::int64_t number) {
     const auto box = arena.linked(handle, engine.resolveDimension(dimension),
                                   zigzag::DimVector::POS);
     ASSERT_TRUE(box.has_value());
-    ASSERT_TRUE(engine.core()
-                    .writeValue(*box, 0, std::nullopt,
-                                zigzag::vortex::CellValue{number})
+    ASSERT_TRUE(arena
+                    .setValueBits(*box, xanadu::ValueKind::OpHandle,
+                                  static_cast<std::uint64_t>(number))
                     .has_value());
   }
 
@@ -196,30 +198,51 @@ TEST_F(VqlViewEpochGraphTest, AStaleHandleWithoutAWitnessIsRefusedNotAnswered) {
     EXPECT_THAT(refusalOf(query), testing::HasSubstr(noWitness)) << route;
 }
 
-TEST_F(VqlViewEpochGraphTest,
-       AHandleRebuiltFromItsNumbersRefusesOnEveryBlindRoute) {
-  // The integer round trip W1 closes: both boxes are fresh Int64 cells holding
-  // the numbers a live handle names (what IntOfCell yields and CellOfInt takes
-  // back), the cell is stored in the data, and no witness rank was copied.
-  // Every number is a live cell, so only the missing witness can refuse it.
-  const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
-  const auto parts = xanadu::vql::handleParts(arena, dims, handle);
-  ASSERT_TRUE(parts.has_value());
+/// Stores a copy of the handle made of boxes @p box makes for the two cells it
+/// names, in place of the handle in the data, and no witness rank.
+static void
+rebuildHandle(zigzag::ArenaManifold &arena, VQLEngine &engine,
+              const zigzag::CellRef source, const zigzag::CellRef handle,
+              const std::function<zigzag::CellRef(zigzag::CellRef)> &box) {
+  const auto dims = *xanadu::vql::findViewDimensions(engine.core());
+  const auto ends = xanadu::vql::viewEndsOf(arena, dims, handle);
+  ASSERT_TRUE(ends.has_value());
   const auto rebuilt = arena.makeCell("rebuilt");
-  zigzag::expectWritten(arena.link(
-      rebuilt, dims.marker, false,
-      arena.makeScalarCell(static_cast<std::int64_t>(parts->source))));
   zigzag::expectWritten(
-      arena.link(rebuilt, dims.of, false,
-                 arena.makeScalarCell(static_cast<std::int64_t>(parts->view))));
+      arena.link(rebuilt, dims.marker, false, box(ends->source)));
+  zigzag::expectWritten(arena.link(rebuilt, dims.of, false, box(ends->view)));
   ASSERT_TRUE(arena
                   .unlink(source, engine.resolveDimension("d.held"),
                           zigzag::DimVector::POS)
                   .has_value());
   zigzag::expectWritten(
       arena.link(source, engine.resolveDimension("d.held"), false, rebuilt));
+}
+
+TEST_F(VqlViewEpochGraphTest,
+       AHandleRebuiltFromItsCellsRefusesOnEveryBlindRoute) {
+  // Both boxes are fresh reference cells naming the live cells a handle names,
+  // the cell is stored in the data, and no witness rank was copied. Every box
+  // names a live cell, so only the missing witness can refuse it.
+  rebuildHandle(arena, engine, source, handle,
+                [&](const zigzag::CellRef named) {
+                  return arena.makeReference(named).value();
+                });
   for (const auto &[route, query] : blindRoutes)
     EXPECT_THAT(refusalOf(query), testing::HasSubstr(noWitness)) << route;
+}
+
+TEST_F(VqlViewEpochGraphTest, AHandleWhoseBoxesAreNumbersRefusesByName) {
+  // The integer round trip W1 closed, and now the box is not a number at all:
+  // a box that is an Int64 holding a live cell's number is not a reference
+  // cell, so reading it is refused by name and no number is taken for a cell.
+  rebuildHandle(arena, engine, source, handle,
+                [&](const zigzag::CellRef named) {
+                  return arena.makeScalarCell(static_cast<std::int64_t>(named));
+                });
+  for (const auto &[route, query] : blindRoutes)
+    EXPECT_THAT(refusalOf(query), testing::HasSubstr("not a reference cell"))
+        << route;
 }
 
 TEST_F(VqlViewEpochGraphTest, ASecondWitnessMissingIsNotReadAsEpochZero) {
@@ -253,7 +276,7 @@ TEST_F(VqlViewEpochGraphTest, TheWitnessOfAMintedHandleIsItsCellsEpochs) {
   // it was wrapped in the program or its view was carried out of one.
   const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
   const auto check = [&](const zigzag::CellRef minted, const char *what) {
-    const auto parts = xanadu::vql::handleParts(arena, dims, minted);
+    const auto parts = xanadu::vql::viewEndsOf(arena, dims, minted);
     ASSERT_TRUE(parts.has_value()) << what;
     const auto first = arena.linked(minted, dims.epoch, zigzag::DimVector::POS);
     ASSERT_TRUE(first.has_value()) << what;
@@ -279,7 +302,7 @@ TEST_F(VqlViewEpochGraphTest, TheWitnessOfAMintedHandleIsItsCellsEpochs) {
 
 TEST_F(VqlViewEpochGraphTest, WrappingAHandleWritesNoOlderCell) {
   const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
-  const auto parts = xanadu::vql::handleParts(arena, dims, handle);
+  const auto parts = xanadu::vql::viewEndsOf(arena, dims, handle);
   ASSERT_TRUE(parts.has_value());
   const auto edges = [&](const zigzag::CellRef cell) {
     return arena.dimensionsOf(cell).size();

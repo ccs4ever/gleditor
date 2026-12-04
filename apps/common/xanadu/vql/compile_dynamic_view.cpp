@@ -409,12 +409,10 @@ VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
     // A source the session already holds needs no run-time work: the handle
     // and its two boxes are program cells like the view, copied out with it.
     const CellRef handle = arena.makeCell(arena.textOf(owner));
+    zigzag::expectWritten(arena.link(handle, dims.marker, false,
+                                     arena.makeReference(owner).value()));
     zigzag::expectWritten(
-        arena.link(handle, dims.marker, false,
-                   arena.makeScalarCell(static_cast<std::int64_t>(owner))));
-    zigzag::expectWritten(
-        arena.link(handle, dims.of, false,
-                   arena.makeScalarCell(static_cast<std::int64_t>(view))));
+        arena.link(handle, dims.of, false, arena.makeReference(view).value()));
     // The graph reads this witness when the handle is stepped in the same
     // run, as it reads any other: the epochs are known here.
     recordViewWitnesses(arena, dims, std::array{handle});
@@ -429,10 +427,11 @@ VQLCompiler::lowerDynamicView(const ShapeLiteral &shape,
         runTimeOwners,
         "VQL a projection over a dynamic view handle is not compiled to "
         "Vortex: project the source cell instead");
-    const CellRef viewNumber =
-        emitConstant(CellValue(static_cast<std::int64_t>(view)));
-    const auto wrapped = emitMap(runTimeOwners, [&](const CellRef owner) {
-      return std::vector<CellRef>{emitViewHandle(owner, viewNumber, dims)};
+    // The view is a cell of this program, so the handle's box names it as one
+    // (a reference cell) and export relocates it with the program.
+    const CellRef viewRef = emitReferenceCopy(view);
+    const auto wrapped    = emitMap(runTimeOwners, [&](const CellRef owner) {
+      return std::vector<CellRef>{emitViewHandle(owner, viewRef, dims)};
     });
     handles.insert(handles.end(), wrapped.begin(), wrapped.end());
   }

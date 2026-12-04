@@ -265,6 +265,11 @@ inline constexpr std::string_view kMeshJumpIndirect =
     "the evaluating arena and has no sealed form";
 inline constexpr std::string_view kRawCellNumber =
     "stdlib raw calls do not support cell-number conversions";
+inline constexpr std::string_view kMeshCellReference =
+    "Vortex mesh does not support reference cells: a reference is a cell of "
+    "the evaluating arena and has no sealed form";
+inline constexpr std::string_view kRawCellReference =
+    "stdlib raw calls do not support cell-reference operands";
 inline constexpr std::string_view kRawMaskMutation =
     "stdlib raw calls do not support shape projection mutations";
 inline constexpr std::string_view kRawScopedChoice =
@@ -1208,6 +1213,38 @@ describe(const OpcodeKind kind) noexcept {
                       .controlTarget = ControlTarget{.operand      = 0,
                                                      .transfers    = true,
                                                      .viaReference = true}};
+  case OpcodeKind::MakeReference: // 106
+    // No `computedOperand`: the operand is a cell, never a number, so no
+    // constant can name a cell by number through it. A constant operand is the
+    // program's own cell, which export relocates like any operand.
+    return OpcodeInfo{.kind               = OpcodeKind::MakeReference,
+                      .identifier         = "MakeReference",
+                      .name               = "MAKE_REFERENCE",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .readsHostState     = true,
+                      .publishesReference = true,
+                      .meshRefusal        = kMeshCellReference,
+                      .rawCallRefusal     = kRawCellReference};
+  case OpcodeKind::CellOfReference: // 107
+    return OpcodeInfo{.kind               = OpcodeKind::CellOfReference,
+                      .identifier         = "CellOfReference",
+                      .name               = "CELL_OF_REFERENCE",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .readsHostState     = true,
+                      .publishesReference = true,
+                      .meshRefusal        = kMeshCellReference,
+                      .rawCallRefusal     = kRawCellReference};
+  case OpcodeKind::FreshnessOfCell: // 108
+    return OpcodeInfo{.kind           = OpcodeKind::FreshnessOfCell,
+                      .identifier     = "FreshnessOfCell",
+                      .name           = "FRESHNESS_OF_CELL",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshCellReference,
+                      .rawCallRefusal = kRawCellReference};
   }
   return std::nullopt;
 }

@@ -789,6 +789,12 @@ private:
                                    std::vector<CellValue> &outputs);
   ExecutionResult executeEpochOfCell(CellRef opcode,
                                      std::vector<CellValue> &outputs);
+  ExecutionResult executeMakeReference(CellRef opcode,
+                                       std::vector<CellValue> &outputs);
+  ExecutionResult executeCellOfReference(CellRef opcode,
+                                         std::vector<CellValue> &outputs);
+  ExecutionResult executeFreshnessOfCell(CellRef opcode,
+                                         std::vector<CellValue> &outputs);
   /// One more VM cycle for the running step; false when run()'s budget cannot
   /// pay it, the same exhaustion run() ends in.
   [[nodiscard]] bool chargeCycle() noexcept;

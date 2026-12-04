@@ -344,6 +344,31 @@ enum class OpcodeKind : std::uint8_t {
   // relocates a reference that names an instruction of the program.
   // Appended to preserve persisted opcode-kind integers.
   JumpIndirect,
+
+  // Cell -> reference cell: one cell (or a reference slot, read through to the
+  // cell it names) in; a new reference cell (an OpHandle,
+  // ArenaManifold::makeReference) out, published as a reference slot. It never
+  // reads a number: the operand is a cell, so a program cannot name a cell it
+  // was not handed, whatever constant it carries. An absent operand is refused
+  // by name. Appended to preserve persisted opcode-kind integers.
+  MakeReference,
+
+  // Reference cell -> cell: the inverse of MakeReference. One cell naming a
+  // reference cell (the box a Link read answers) in; the cell it names out,
+  // published as a reference slot, or the VM's absent reference when that cell
+  // was released (an answer, as CellOfInt's absent number is). An operand that
+  // is not a reference cell is refused by name. Appended to preserve persisted
+  // opcode-kind integers.
+  CellOfReference,
+
+  // Cell x optional witness box -> text: ArenaManifold::freshness as a graph
+  // operation, so a routine can refuse by name what the arena's one rule
+  // found. Input 0 is the cell a holder's reference names (absent answers
+  // "NoCell"), input 1 the scalar box recorded beside it (absent answers
+  // "Unrecorded" for an arena cell). One text out: the enumerator's name
+  // (Fresh, NoCell, Unrecorded, NotANumber, Released). Pure read of host state;
+  // not mesh-pure. Appended to preserve persisted opcode-kind integers.
+  FreshnessOfCell,
 };
 
 } // namespace zigzag::vortex

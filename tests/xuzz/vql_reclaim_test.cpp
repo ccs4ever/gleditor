@@ -473,7 +473,9 @@ TEST_F(VQLReclaimViewTest, ViewHandlesHaveAFootprintTheLiveSetDecides) {
   ASSERT_EQ(held.size(), 1u);
   const auto dims = findViewDimensions(engine.core());
   ASSERT_TRUE(dims.has_value());
-  EXPECT_FALSE(staleHandleReason(arena, *dims, held.front()).has_value());
+  const auto ends = viewEndsOf(arena, *dims, held.front());
+  ASSERT_TRUE(ends.has_value());
+  EXPECT_TRUE(viewHandleIsFresh(arena, *dims, held.front(), *ends));
 }
 
 TEST_F(VQLReclaimViewTest,
@@ -484,7 +486,7 @@ TEST_F(VQLReclaimViewTest,
   const auto dims = findViewDimensions(engine.core());
   ASSERT_TRUE(dims.has_value());
   const auto before = engine.getVariable("v").front();
-  const auto parts  = handleParts(arena, *dims, before);
+  const auto parts  = viewEndsOf(arena, *dims, before);
   ASSERT_TRUE(parts.has_value());
   (void)engine.execute("let $w := 1 return $w");
   engine.setShapeLimits({.reclaimTriggerCells = 1u << 20});
@@ -494,13 +496,13 @@ TEST_F(VQLReclaimViewTest,
   EXPECT_LT(arena.cellCount(), cells);
 
   const auto held = engine.getVariable("v").front();
-  const auto now  = handleParts(arena, *dims, held);
+  const auto now  = viewEndsOf(arena, *dims, held);
   ASSERT_TRUE(now.has_value());
   // The view the handle names moved with it: the box was rewritten, and the
   // witness taken for the cell's new epoch rather than the old one.
   EXPECT_NE(now->view, parts->view);
   EXPECT_EQ(arena.textOf(now->source), "task");
-  EXPECT_FALSE(staleHandleReason(arena, *dims, held).has_value());
+  EXPECT_TRUE(viewHandleIsFresh(arena, *dims, held, *now));
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "low");
 }
 
