@@ -3183,6 +3183,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
   // a refusal leaves the store exactly as it was.
   std::unordered_map<CellRef, CellRef> real;
   real.reserve(order.size());
+  std::vector<std::pair<CellRef, std::uint64_t>> labelled;
   Promoted out{.version = parent, .cells = {}};
   out.cells.reserve(order.size());
 
@@ -3253,8 +3254,39 @@ std::optional<Promoted> promote(xanadu::Store &store,
     }
     const auto kind = from.valueKindOf(arena);
 
+    // A scalar that carries text other than its own rendering is a record: the
+    // text is its role (a closure descriptor's "count.min-formals") and the
+    // value its payload. makeScalarCell would respool the rendering and drop
+    // the role, so such a cell is minted as text and given its value after.
+    const auto scalarBits = [&]() -> std::optional<std::uint64_t> {
+      switch (kind) {
+      case xanadu::ValueKind::Double:
+        return xanadu::canonicalDoubleBits(from.asDouble(arena).value_or(0.0));
+      case xanadu::ValueKind::Bool:
+        return from.asBool(arena).value_or(false) ? 1U : 0U;
+      case xanadu::ValueKind::Int64:
+        return std::bit_cast<std::uint64_t>(from.asInt64(arena).value_or(0));
+      default:
+        return std::nullopt;
+      }
+    }();
+    const bool labelledScalar =
+        scalarBits && spans.size() == 1 &&
+        from.textOf(arena) !=
+            (xanadu::ValueKind::Double == kind
+                 ? xanadu::scalarValue(from.asDouble(arena).value_or(0.0)).text
+             : xanadu::ValueKind::Bool == kind
+                 ? xanadu::scalarValue(from.asBool(arena).value_or(false)).text
+                 : xanadu::scalarValue(from.asInt64(arena).value_or(0)).text);
+
     xanadu::MicroversionId minted = out.version;
-    if (xanadu::ValueKind::Double == kind) {
+    if (labelledScalar) {
+      if (spans.front().scroll == xanadu::scratchScroll)
+        minted = store.makeCell(out.version, from.scratchTextOf(spans.front()));
+      else
+        minted = store.makeCell(out.version, spans.front());
+      labelled.emplace_back(arena, *scalarBits);
+    } else if (xanadu::ValueKind::Double == kind) {
       // R6's deferred half, written here: bits *and* a rendering.
       minted =
           store.makeScalarCell(out.version, from.asDouble(arena).value_or(0.0));
@@ -3308,6 +3340,18 @@ std::optional<Promoted> promote(xanadu::Store &store,
         out.version = store.spliceCellSpan(out.version, realCell, at, 0, span);
       }
       at += span.length;
+    }
+  }
+
+  if (!labelled.empty()) {
+    auto current = store.rebuildManifold(out.version);
+    for (const auto &[cell, bits] : labelled) {
+      const auto born    = real.at(cell);
+      const auto content = current.contentOf(born);
+      const std::vector<xanadu::PrimediaSpan> spans(content.begin(),
+                                                    content.end());
+      out.version = store.setValue(out.version, born, spans.front(),
+                                   from.valueKindOf(cell), bits);
     }
   }
 

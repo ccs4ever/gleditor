@@ -30,8 +30,7 @@ namespace {
 
 namespace mesh = zigzag::vortex::mesh;
 
-TEST(ApplyLensRowTest,
-     TheRowIsOpcode104InTheClosureFamilyAndRefusesMeshAndExport) {
+TEST(ApplyLensRowTest, TheRowIsOpcode104InTheClosureFamilyAndRefusesTheMesh) {
   EXPECT_EQ(static_cast<int>(OpcodeKind::ApplyLens), 104);
   const auto &row = opcodeInfo(OpcodeKind::ApplyLens);
   EXPECT_EQ(row.name, "APPLY_LENS");
@@ -45,9 +44,7 @@ TEST(ApplyLensRowTest,
   EXPECT_FALSE(row.meshRunnable);
   ASSERT_TRUE(row.meshRefusal);
   EXPECT_NE(row.meshRefusal->find("ApplyLens"), std::string_view::npos);
-  EXPECT_FALSE(row.exportable());
-  ASSERT_TRUE(row.exportRefusal);
-  EXPECT_NE(row.exportRefusal->find("ApplyLens"), std::string_view::npos);
+  EXPECT_TRUE(row.exportable());
   EXPECT_TRUE(row.rawCallRefusal);
   EXPECT_EQ(opcodeInfoNamed("APPLY_LENS")->kind, OpcodeKind::ApplyLens);
   // JumpIndirect was appended after it, so it is no longer the last opcode.

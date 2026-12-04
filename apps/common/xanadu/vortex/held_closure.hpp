@@ -27,9 +27,10 @@
  * epoch is the witness a later card (copy-out and reclaim of a held closure)
  * reads to tell the closure it recorded from a number reused after a release.
  *
- * Not mesh-pure and not exportable: a held closure is applied by ApplyClosure
- * or CheckClosureCall, whose rows in opcode_table.hpp refuse the mesh, and
- * exportProgram refuses a session that holds one.
+ * Not mesh-pure: a held closure is applied by ApplyClosure or CheckClosureCall,
+ * whose rows in opcode_table.hpp refuse the mesh. It is exportable: it is
+ * ordinary cells, so exportProgram writes it with the rest and a loaded arena
+ * finds it fresh (its cells are base cells); only a stale one is refused.
  *
  * Settle carries a closure a query made out by capture() before the release and
  * assemble() after it, and reclaim moves a held closure the same way (capture,

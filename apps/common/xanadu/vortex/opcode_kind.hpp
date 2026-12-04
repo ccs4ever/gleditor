@@ -329,8 +329,9 @@ enum class OpcodeKind : std::uint8_t {
   // d.vortex.held witness before any work, and a lens that is stale, is not a
   // lens, or has no put is refused by name with nothing minted. ApplyLens
   // itself charges one cycle for the dispatch and one per link read it makes
-  // to find the callback. Not mesh-pure and not exportable: the lens is a cell
-  // number of the evaluating session's arena, as a path or shape handle is.
+  // to find the callback. Not mesh-pure: the lens is a cell number of the
+  // evaluating session's arena. Exportable: the lens is a held closure, cells
+  // of the arena, and export writes it with the program.
   // Appended to preserve persisted opcode-kind integers.
   ApplyLens,
   // (105) jump to the opcode cell a reference cell names, read at run time.

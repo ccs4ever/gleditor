@@ -177,17 +177,18 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   // The dimension cells that references name, so they join the exported axes.
   std::map<CellRef, DimRef> dimensionHolders;
   std::vector<CellRef> instructions(opcodes.begin(), opcodes.end());
-  // A held closure is session-owned cells that a program does not name and an
-  // import would not rebuild: its body and captures are copies this arena made
-  // outside any program, so an export would write a closure whose provenance
-  // the store cannot show. Refused here, before anything is written.
+  // A held closure is an ordinary closure value and a witness box, all cells
+  // of this arena, so export writes it with the rest: its body is walked and
+  // relocated below like any closure's. What cannot travel is a closure whose
+  // number now names other cells, so a stale one is refused by name. The
+  // box's epoch is session state: a loaded arena's cells are base cells,
+  // fresh by definition (ArenaManifold::freshness).
   const auto heldDimension = heldClosureDimension(core);
   for (const auto &cell : arena.cells()) {
-    if (heldDimension &&
-        arena.linked(cell.birthOp, *heldDimension, DimVector::POS))
-      throw std::runtime_error("export refuses a held closure (cell " +
-                               std::to_string(cell.birthOp) +
-                               "): it is session-owned and not exportable");
+    if (heldDimension)
+      if (const auto stale = heldClosureStaleReason(core, cell.birthOp))
+        throw std::runtime_error("export refuses a stale held closure (cell " +
+                                 std::to_string(cell.birthOp) + "): " + *stale);
     if (const auto claimDimension = core.dims().runtimeObjectClaim;
         claimDimension &&
         arena.linked(cell.birthOp, *claimDimension, DimVector::POS))
