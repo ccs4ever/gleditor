@@ -107,39 +107,6 @@ public:
       const auto dense = vm_.core().arena().denseOf(cell);
       return dense && *dense < mark_.cellCount;
     };
-    // A handle names its source and its view by number. A number is not
-    // carried by re-minting, so what it names must either outlive the program
-    // or be carried with the handle: a view the program minted is added to the
-    // live set (and the handle's box rewritten once it has a new cell), and a
-    // source the program minted keeps the whole program, for it is not a cell
-    // anyone asked to keep.
-    struct ViewToCarry {
-      zigzag::CellRef handle;
-      zigzag::CellRef view;
-    };
-    std::vector<ViewToCarry> carried;
-    const auto viewDims = findViewDimensions(vm_.core());
-    if (viewDims) {
-      for (const auto cell : live) {
-        const auto parts = handleParts(vm_.core().arena(), *viewDims, cell);
-        if (!parts) continue;
-        if (!olderThanProgram(parts->source)) {
-          retain();
-          return RetainedProgram{std::format(
-              "a dynamic view handle (cell {}) names a source cell the "
-              "program minted (cell {}), which the release would take",
-              cell, parts->source)};
-        }
-        if (!olderThanProgram(parts->view)) {
-          carried.push_back({cell, parts->view});
-        }
-      }
-      // Appended once the walk is over: growing the vector being walked would
-      // invalidate the walk.
-      for (const auto &entry : carried)
-        if (std::ranges::find(live, entry.view) == live.end())
-          live.push_back(entry.view);
-    }
     // A closure the program minted is a result or binding that would pin the
     // whole program, since its integers name program cells. It is carried as
     // a held closure instead: read into a by-value image now, while its cells
@@ -241,23 +208,6 @@ public:
       replacements.emplace(held.root, *made);
     }
     replaced = replacements;
-    // The copied handle's box still holds the old view's number; the view was
-    // carried out with it, so the box is pointed at the copy.
-    for (const auto &[handle, view] : carried) {
-      const auto movedHandle = replacements.find(handle);
-      const auto movedView   = replacements.find(view);
-      if (movedHandle == replacements.end() || movedView == replacements.end())
-        throw std::logic_error(
-            "a dynamic view handle's view was not carried out with it");
-      const auto box = vm_.core().arena().linked(
-          movedHandle->second, viewDims->of, zigzag::DimVector::POS);
-      if (!box || !vm_.core().writeValue(
-                      *box, 0, std::nullopt,
-                      zigzag::vortex::CellValue{
-                          static_cast<std::int64_t>(movedView->second)}))
-        throw std::logic_error(
-            "a dynamic view handle's view box could not be rewritten");
-    }
     zigzag::applyCopyOut(replacements, cells);
     for (auto *extra : alsoLive) zigzag::applyCopyOut(replacements, *extra);
     return std::nullopt;

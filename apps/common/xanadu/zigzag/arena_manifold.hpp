@@ -1007,6 +1007,25 @@ public:
     Released,   ///< the number was released and a later cell took it
   };
 
+  /// The enumerator's own name: what a graph operation answers with, so a
+  /// routine compares by name and no number stands for an outcome.
+  [[nodiscard]] static constexpr std::string_view
+  toString(const Freshness outcome) noexcept {
+    switch (outcome) {
+    case Freshness::Fresh:
+      return "Fresh";
+    case Freshness::NoCell:
+      return "NoCell";
+    case Freshness::Unrecorded:
+      return "Unrecorded";
+    case Freshness::NotANumber:
+      return "NotANumber";
+    case Freshness::Released:
+      return "Released";
+    }
+    return {};
+  }
+
   /// Whether @p recorded, taken from epochOfCell(@p ref) earlier, still
   /// names @p ref: a base cell always, an arena cell while its epoch is the
   /// recorded one. For a holder that keeps the epoch in a table of its own.

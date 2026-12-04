@@ -294,18 +294,17 @@ TEST_F(VQLDynamicViewRuntimeTest, AViewRetainedWithItsProgramStillSteps) {
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "high,urgent");
 }
 
-TEST_F(VQLDynamicViewRuntimeTest, ASourceTheProgramMintedKeepsTheProgram) {
+TEST_F(VQLDynamicViewRuntimeTest,
+       ASourceTheProgramMintedIsCarriedWithTheHandle) {
   warm();
-  // count() answers a fresh cell the program minted; a handle over it would
-  // name a cell the release is about to take.
+  // count() answers a fresh cell the program minted. The handle's box is a
+  // reference cell, which the release carries with its target, so the program
+  // is released and the handle names the copy.
   const auto made =
       executor.execute("##/+d.priority/count(){ d.1 <=> d.priority }");
   ASSERT_TRUE(made) << made.error().message;
   ASSERT_EQ(made->size(), 1u);
-  ASSERT_TRUE(executor.programRetainedBecause());
-  EXPECT_THAT(*executor.programRetainedBecause(),
-              testing::HasSubstr("dynamic view handle"));
-  EXPECT_THAT(*executor.programRetainedBecause(), testing::HasSubstr("minted"));
+  EXPECT_FALSE(executor.programRetainedBecause());
   engine.setVariable("v", *made);
   EXPECT_TRUE(arena.contains(made->front()));
   EXPECT_TRUE(engine.execute("$v/+d.1/value()").empty());
@@ -468,8 +467,8 @@ TEST_F(VQLDynamicViewRuntimeTest, TheStepProgramGrowsByABoundedAmountPerStep) {
   // with the witness itself checked to be two Int64s), so it costs nothing per
   // site: it is in the program once, and a one-step program is pinned at 183
   // ops (163 when the check only compared a witness that was present).
-  constexpr std::size_t opsPerStep    = 57;
-  constexpr std::size_t opsOneStepRun = 183;
+  constexpr std::size_t opsPerStep    = 58;
+  constexpr std::size_t opsOneStepRun = 171;
   const auto one                      = opsFor(1);
   EXPECT_EQ(one, opsOneStepRun);
   std::size_t previous = one;
@@ -494,10 +493,10 @@ void repoint(zigzag::ArenaManifold &arena, VQLEngine &engine,
   const auto box = arena.linked(handle, engine.resolveDimension(dimension),
                                 zigzag::DimVector::POS);
   ASSERT_TRUE(box.has_value());
-  ASSERT_TRUE(
-      engine.core()
-          .writeValue(*box, 0, std::nullopt, zigzag::vortex::CellValue{number})
-          .has_value());
+  ASSERT_TRUE(arena
+                  .setValueBits(*box, xanadu::ValueKind::OpHandle,
+                                static_cast<std::uint64_t>(number))
+                  .has_value());
 }
 } // namespace
 
@@ -539,9 +538,10 @@ TEST_F(VQLDynamicViewRuntimeTest, ANumberNamingNoCellSaysSo) {
   warm();
   const auto view = engine.execute("$task{ d.1 <=> d.priority }");
   ASSERT_EQ(view.size(), 1u);
-  const auto mark  = arena.mark();
-  const auto freed = static_cast<std::int64_t>(arena.makeCell("short lived"));
-  ASSERT_TRUE(arena.release(mark).has_value());
+  // A number no cell holds and the running query will not mint into: a
+  // released number would be handed out again by the query's own cells.
+  const auto freed =
+      static_cast<std::int64_t>(zigzag::ArenaManifold::refOf(1U << 20));
   repoint(arena, engine, view.front(), "d.vql.view", freed);
   engine.setVariable("v", view);
   const auto message = refusalOf("$v/+d.1/value()");
@@ -559,12 +559,12 @@ TEST_F(VQLDynamicViewRuntimeTest, AHandleWithoutAValidWitnessRefuses) {
   ASSERT_TRUE(box.has_value());
   // A forged handle: both boxes, no witness.
   const auto forged = arena.makeCell("forged");
+  zigzag::expectWritten(arena.link(forged,
+                                   engine.resolveDimension("d.vql.view"), false,
+                                   arena.makeReference(source).value()));
   zigzag::expectWritten(
-      arena.link(forged, engine.resolveDimension("d.vql.view"), false,
-                 arena.makeScalarCell(static_cast<std::int64_t>(source))));
-  zigzag::expectWritten(arena.link(forged, engine.resolveDimension("d.vql.of"),
-                                   false,
-                                   arena.makeScalarCell(*arena.asInt64(*box))));
+      arena.link(forged, engine.resolveDimension("d.vql.of"), false,
+                 arena.makeReference(*arena.handleTarget(*box)).value()));
   engine.setVariable("f", forged);
   EXPECT_THAT(refusalOf("$f/+d.1/value()"),
               testing::HasSubstr("epoch witness"));

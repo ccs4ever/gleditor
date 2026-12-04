@@ -1138,6 +1138,26 @@ std::vector<Recipe> recipes() {
          a.halt({a.step(OpcodeKind::EpochOfCell,
                         {a.num(static_cast<std::int64_t>(named))})});
        }});
+  // Reference cells: the target is a cell of the program, never a number.
+  add({OpcodeKind::MakeReference,
+       [](Asm &a) {
+         const auto made =
+             a.step(OpcodeKind::MakeReference, {a.text("a cell")});
+         a.halt({a.step(OpcodeKind::CellOfReference, {made})});
+       },
+       std::nullopt, Norm::CellNumber});
+  add({OpcodeKind::CellOfReference,
+       [](Asm &a) {
+         const auto holder = a.env.core.makeReference(a.text("a cell"));
+         a.halt({a.step(OpcodeKind::CellOfReference, {holder.value()})});
+       },
+       std::nullopt, Norm::CellNumber});
+  add({OpcodeKind::FreshnessOfCell, [](Asm &a) {
+         const auto named   = a.text("a cell");
+         const auto witness = a.num(
+             static_cast<std::int64_t>(a.env.arena.epochOfCell(named).value()));
+         a.halt({a.step(OpcodeKind::FreshnessOfCell, {named, witness})});
+       }});
   const auto termOf = [](Asm &a) {
     const auto term   = a.text("term");
     const auto member = a.text("seen");

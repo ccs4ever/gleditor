@@ -1153,3 +1153,71 @@ Three small changes the owner approved on 2026-12-04, all following from the fin
   `Linked`'s table row says exactly four operands while the compiler emits six with a filter; the VM
   and export accept both, and the row was not changed here.
 - **No format change.**
+
+## 23. Built: dynamic view handles are reference cells (2026-12-04, branch `viewrefs`)
+
+Finishes the last parts of sections 16 (C1/C6) and 18 (C3): the dynamic view handle's own boxes and
+its in-graph freshness check.
+
+- **Three opcodes, appended** (ordinals 106 to 108, so no persisted opcode integer moves and no
+  format version changes). `MakeReference` (106): one cell in, a new reference cell
+  (`ArenaManifold::makeReference`, an `OpHandle`) out, published as a reference slot.
+  `CellOfReference` (107): one cell naming a reference cell in, the cell it names out as a reference
+  slot (the VM's absent reference when that cell was released, as `CellOfInt` answers an unknown
+  number; a cell that is not a reference cell is refused by name). `FreshnessOfCell` (108): a cell and
+  an optional witness box in, the arena's `freshness()` outcome out as its own name text (`Fresh`,
+  `NoCell`, `Unrecorded`, `NotANumber`, `Released`; `ArenaManifold::toString`). An absent cell
+  answers `NoCell` and an absent box `Unrecorded`, answers and not faults, so a routine can refuse
+  by the outcome's name.
+- **Why three and not an extension.** Extending `CellOfInt` to read a reference cell would make an
+  "Int64 to cell" opcode answer for something that is not an Int64, and its `computedOperand` rule
+  would have to say which operand kind it applies to. A reference cell is a cell, so a separate
+  reading opcode has no number rule to carry. `FreshnessOfCell` returns text because a number would
+  be a second encoding of an enumeration the arena already names.
+- **Table rows.** All three: `readsHostState` (they read or mint host state, so never memoized or
+  run as a condition), mesh refused (a reference is a cell of the evaluating arena), raw stdlib
+  calls refused, exportable (no `exportRefusal`), no `captureRefusal`, not in vagent's `validate`
+  table. `MakeReference` and `CellOfReference` set `publishesReference`.
+- **The security rule.** `MakeReference` never reads a number. Its operand is resolved as a cell
+  (the cell the slot is, or the cell a reference slot names), so a scalar holding a live cell's
+  number yields a reference to the scalar itself, never to the cell the number names. `CellOfInt`
+  stays the only road from a number to a cell, with its `computedOperand` rule. So `MakeReference`
+  needs no `computedOperand`: a constant operand is the program's own cell, which export relocates as
+  any operand. `CellOfReference` refuses an Int64 operand as "not a reference cell". Tests pin both.
+- **The view routines.** The wrap routine makes the source and view boxes with `MakeReference`; the
+  resolve routine reads them with `CellOfReference`, then asks `FreshnessOfCell` of each end with the
+  witness chain it links from the handle, and refuses by outcome name (the same texts as before). The
+  hand-written `Add`/`Sub` Int64 check of a witness and the per-end `EpochOfCell` comparison are
+  gone; the witness boxes themselves are still the scalar boxes `mintWitness` makes. The compiler
+  mints a constant handle's boxes with `makeReference`, and a handle made at run time wraps the
+  program's own view cell (`CopyCellRefs`) instead of a constant number.
+- **Deleted, and why each is dead.** `handleParts` and `HandleParts` (read two Int64 boxes; the boxes
+  are references now, replaced by `viewEndsOf`, which reads `handleTarget` and carries no box cells);
+  `staleHandleReason` (host judgement of a handle's boxes: the compile-time call in `compile_steps`
+  only duplicated the graph's refusal of the same handle, and reclaim now asks the arena rule
+  directly through `viewHandleIsFresh`); `numberIn`; the Int64 view boxes; the hand-written box
+  rewrite in `reclaim.cpp` (the arena's own move renumbers references) and in `execution.cpp`'s
+  `settle` (the carry-the-view block and the `ViewToCarry` table, the same shape as C6's
+  `SharedToCarry`: `CopyOut` carries a reference cell). `refreshViewWitnesses` stays: a moved cell
+  has a new epoch, and a witness is data the holder keeps.
+- **Tests.** `view_handle_refs_test.cpp`: a constant number is not turned into a reference to its
+  cell; a number is not a reference cell; the freshness outcomes by name; a dynamic view stepped at
+  run time is exported, saved, loaded and run, and promoted, saved, loaded and run, equal to the live
+  run. `opcode_roundtrip_test.cpp`: a minimal program per new row. The view tests that forged or
+  repointed Int64 boxes now repoint reference cells, and a handle whose boxes are numbers is refused
+  by name.
+- **STOP, found by this card (not built, needs approval).** A dimension step through a view
+  (`##{ d.1 <=> d.priority }/+d.1/value()`) is refused at export and at promote:
+  "structural dimension operand of RankBegin is not relocatable". The fold chooses the physical
+  dimension at run time (`DimByName` output feeding the walk's `RankBegin`), and export requires a
+  `RankBegin` dimension operand to be a constant it can relocate. Relocating a computed dimension
+  operand is a change to `collectProgramRelocations` (a `computedOperand`-style rule for dimension
+  operands, as `CellOfInt` has for numbers), so it is not built here. The handle machinery itself,
+  the boxes, the resolve routine and the freshness check, exports, reloads and runs equal (a view
+  stepped through `value()`); the walk is pinned as a refusal by name in
+  `ViewHandleProgramTest.AViewWalkedAtRunTimeIsRefusedAtExportByName`, so closing it turns that into
+  an equality. The export message now names the opcode.
+- **Observed, not on this card.** A computed rule's candidate view is compared by the view cell's
+  number against a constant the compiler wrote (`emitViewStep`); that number is session-bound and
+  would be wrong after a reload. It needs the view compared as a cell (`SameCell`), a separate change.
+

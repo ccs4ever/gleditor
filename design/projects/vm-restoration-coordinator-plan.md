@@ -1170,3 +1170,12 @@ talk to; run tools/swarm-netns-test.sh"), 9 `PgBackendTest` (`GLEDITOR_PG_TEST_C
 "test/publication-swarm"), 1 `SqliteBackendTest.ColumnProvenanceWhenAvailable` (sqlite built
 without column metadata) and 1 `VortexClosureProfileTest` (set `GLEDITOR_CLOSURE_PROFILE=1`). A
 tree where `xudu-dump` is not built skips 10 more `XuduDumpTest`s; the gate had it built.
+
+
+Card view-handle built (2026-12-04, section 23 of `vortex-export-relocation.md`, branch `viewrefs`):
+dynamic view handles' source and view boxes are `OpHandle` reference cells made by the new
+`MakeReference` and read by `CellOfReference`, and the view's in-graph freshness check is the arena
+rule through `FreshnessOfCell`. `handleParts`, `staleHandleReason`, the Int64 view boxes and the
+hand-written view-box rewrites in `reclaim.cpp` and `execution.cpp` are deleted. Ordinals 106 to 108
+are appended, so no format change.
+

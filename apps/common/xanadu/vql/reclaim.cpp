@@ -202,10 +202,7 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   // What each live handle names, read before anything moves. A handle already
   // stale (its number was released and reused) is left alone: refreshing its
   // witness after the move would make it name whatever sits at the number.
-  struct ViewBoxes {
-    zigzag::CellRef handle, sourceBox, source, viewBox, view;
-  };
-  std::vector<ViewBoxes> views;
+  std::vector<zigzag::CellRef> views;
   std::vector<zigzag::CellRef> shapes;
   std::vector<zigzag::CellRef> paths;
   std::unordered_set<zigzag::CellRef> seen;
@@ -214,13 +211,11 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
           const gleditor::cpp26::function_ref<void(zigzag::CellRef)> reach) {
         if (!seen.insert(cell).second) return;
         if (viewDims)
-          if (const auto parts = handleParts(arena(), *viewDims, cell);
-              parts &&
-              !xanadu::vql::staleHandleReason(arena(), *viewDims, cell)) {
-            reach(parts->source);
-            reach(parts->view);
-            views.push_back({cell, parts->sourceBox, parts->source,
-                             parts->viewBox, parts->view});
+          if (const auto ends = viewEndsOf(arena(), *viewDims, cell);
+              ends && viewHandleIsFresh(arena(), *viewDims, cell, *ends)) {
+            reach(ends->source);
+            reach(ends->view);
+            views.push_back(cell);
           }
         // Not only the handles the compiler's table records: a handle a host
         // bound, or one a reference names after its variable was dropped, is a
@@ -318,20 +313,10 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   // The numbers a view handle holds in its boxes follow what they name, and
   // its witness is taken again for the cells' new epochs.
   std::vector<zigzag::CellRef> refresh;
-  for (const auto &entry : views) {
-    const auto write = [&](const zigzag::CellRef box,
-                           const zigzag::CellRef target) {
-      if (!moved.contains(target)) return;
-      if (!core().writeValue(
-              to(box), 0, std::nullopt,
-              zigzag::vortex::CellValue{static_cast<std::int64_t>(to(target))}))
-        throw std::logic_error(
-            "a dynamic view handle's box could not be rewritten");
-    };
-    write(entry.sourceBox, entry.source);
-    write(entry.viewBox, entry.view);
-    refresh.push_back(to(entry.handle));
-  }
+  // A handle's boxes are reference cells, which the arena's own move
+  // renumbered with every other reference; only the witnesses, which record the
+  // epoch of cells the move re-minted, are taken again.
+  for (const auto handle : views) refresh.push_back(to(handle));
   if (viewDims) refreshViewWitnesses(arena(), *viewDims, refresh);
   rekey(shapes);
   if (shapeDims)
