@@ -964,10 +964,15 @@ describe(const OpcodeKind kind) noexcept {
                       .out        = exactly(1),
                       .family     = Family::VqlScalar};
   case OpcodeKind::Linked: // 81
-    return OpcodeInfo{.kind              = OpcodeKind::Linked,
-                      .identifier        = "Linked",
-                      .name              = "LINKED",
-                      .in                = exactly(4),
+    return OpcodeInfo{.kind       = OpcodeKind::Linked,
+                      .identifier = "Linked",
+                      .name       = "LINKED",
+                      // subject, dimension, direction, follow; a filter adds
+                      // one (dimension, direction) pair. The table can say
+                      // "4 plus pairs" but not "4 or 6", so it also accepts
+                      // 8, which the VM never reads: the VM ignores the
+                      // excess pairs, it does not refuse them.
+                      .in                = pairsAfter(4),
                       .out               = exactly(1),
                       .meshRunnable      = true,
                       .vagentValidates   = true,

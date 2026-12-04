@@ -61,7 +61,7 @@ inline void unlinkRank(zigzag::ArenaManifold &arena, CellRef cell, DimRef dim) {
 [[nodiscard]] inline CellRef refCell(zigzag::ArenaManifold &arena,
                                      zigzag::vortex::VortexCore &core,
                                      CellRef ref) {
-  const auto cell = arena.makeScalarCell(static_cast<std::int64_t>(ref));
+  const auto cell = zigzag::vortex::makeSlot(arena, ref);
   zigzag::expectWritten(
       arena.link(cell, core.findOrMintDimension("d.mesh.relocation"),
                  zigzag::DimVector::POS, arena.makeCell("cell")));

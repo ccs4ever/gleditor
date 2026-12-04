@@ -457,7 +457,7 @@ agent MetaUser {
   bool cloneSlot = false;
   for (const auto slot :
        zigzag::rankAfter(h.arena, countCell, h.core.dims().clone)) {
-    if (h.arena.asInt64(slot) == static_cast<std::int64_t>(countCell))
+    if (zigzag::vortex::slotTarget(h.arena, slot) == countCell)
       cloneSlot = true;
   }
   EXPECT_TRUE(cloneSlot);
@@ -476,7 +476,7 @@ agent MetaUser {
     if (!slot) continue;
     const auto marked = h.arena.linked(member, dims.values, Posward);
     if (marked && *marked == *slot &&
-        h.arena.asInt64(*slot) == static_cast<std::int64_t>(countCell))
+        zigzag::vortex::slotTarget(h.arena, *slot) == countCell)
       captureMember = true;
   }
   EXPECT_TRUE(captureMember);
@@ -493,8 +493,7 @@ agent MetaUser {
   std::size_t cloneSlots = 0;
   for (const auto slot :
        zigzag::rankAfter(h.arena, countCell, h.core.dims().clone))
-    if (h.arena.asInt64(slot) == static_cast<std::int64_t>(countCell))
-      ++cloneSlots;
+    if (zigzag::vortex::slotTarget(h.arena, slot) == countCell) ++cloneSlots;
   EXPECT_EQ(cloneSlots, 2U)
       << "the copy's slot twin must re-append onto the same binding's "
          "+d.clone tail";

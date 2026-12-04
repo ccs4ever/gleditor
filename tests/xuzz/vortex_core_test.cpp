@@ -784,4 +784,59 @@ TEST(VortexCoreTest,
   EXPECT_EQ(h.core.render(output), CellValue{std::int64_t{123}});
 }
 
+TEST(VortexCoreTest, ASlotIsReadAndWrittenThroughOneAccessorPair) {
+  TestHarness h;
+  const auto operand = h.arena.makeScalarCell(std::int64_t{5});
+  const auto op      = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  h.core.bindInput(op, operand);
+  h.core.bindOutput(op, operand);
+
+  // The slot is a cell of its own that names the operand, and wingSlots lists
+  // those cells where inputsOf lists what they name.
+  for (const auto side : {DimVector::POS, DimVector::NEG}) {
+    std::vector<CellRef> slots;
+    for (const CellRef slot : h.core.wingSlots(op, side)) slots.push_back(slot);
+    ASSERT_EQ(slots.size(), 1u);
+    EXPECT_NE(slots.front(), operand);
+    EXPECT_EQ(slotTarget(h.arena, slots.front()), operand);
+  }
+  EXPECT_EQ(slotTarget(h.arena, makeSlot(h.arena, operand)), operand);
+  EXPECT_TRUE(h.core.wingSlots(h.arena.makeCell(), DimVector::POS).empty());
+}
+
+TEST(VortexCoreTest, ASlotTargetIsOnlyANumberThatFitsACellRef) {
+  TestHarness h;
+  EXPECT_FALSE(slotTarget(h.arena, h.arena.makeCell("text")));
+  EXPECT_FALSE(slotTarget(h.arena, h.arena.makeScalarCell(true)));
+  EXPECT_FALSE(slotTarget(h.arena, h.arena.makeScalarCell(std::int64_t{-1})));
+  EXPECT_FALSE(slotTarget(
+      h.arena,
+      h.arena.makeScalarCell(std::numeric_limits<std::int64_t>::max())));
+  // It says what the cell holds, not whether that cell exists.
+  const auto beyond = h.arena.makeScalarCell(std::int64_t{1} << 20);
+  EXPECT_EQ(slotTarget(h.arena, beyond), static_cast<CellRef>(1 << 20));
+}
+
+// wingOf's fallback, pinned so that removing it (a separate approval) is a
+// visible change: a slot that does not name a cell the arena holds is read as
+// the operand itself. The last case is the ambiguity the plan prices: an Int64
+// operand whose number happens to name a live cell is read as a reference.
+TEST(VortexCoreTest, AWingSlotThatNamesNoCellIsReadAsTheOperandItself) {
+  TestHarness h;
+  const auto op     = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  const auto text   = h.arena.makeCell("not a number");
+  const auto beyond = h.arena.makeScalarCell(std::int64_t{1} << 20);
+  const auto live =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(h.core.home()));
+  zigzag::expectWritten(
+      h.arena.link(op, h.core.dims().grab, DimVector::POS, text));
+  zigzag::expectWritten(
+      h.arena.link(text, h.core.dims().step, DimVector::POS, beyond));
+  zigzag::expectWritten(
+      h.arena.link(beyond, h.core.dims().step, DimVector::POS, live));
+
+  EXPECT_EQ(h.core.inputsOf(op),
+            (std::vector<CellRef>{text, beyond, h.core.home()}));
+}
+
 } // namespace

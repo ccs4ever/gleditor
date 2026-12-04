@@ -5,13 +5,16 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
+#include <string>
 #include <vector>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
@@ -245,3 +248,96 @@ TEST(VortexBenchmarkTest, SchedulerContentionScalesWithCursorCount) {
 }
 
 } // namespace
+
+namespace {
+
+struct OperandFetchTiming {
+  std::size_t slots{};
+  double nsPerOp{};
+};
+
+// Times inputsOf then outputsOf on every opcode, the pair each executed op
+// makes. Each sweep is one sample; the median of the samples is reported so a
+// scheduler hiccup does not move it.
+OperandFetchTiming timeOperandFetch(const VortexCore &core,
+                                    const std::vector<CellRef> &opcodes) {
+  constexpr std::size_t Warmups = 3;
+  constexpr std::size_t Samples = 21;
+  constexpr std::size_t Sweeps  = 200;
+  std::size_t slots             = 0;
+  for (const CellRef op : opcodes)
+    slots += core.inputsOf(op).size() + core.outputsOf(op).size();
+
+  std::vector<double> perOp;
+  perOp.reserve(Samples);
+  std::size_t sink = 0;
+  for (std::size_t sample = 0; sample < Warmups + Samples; ++sample) {
+    const auto t0 = std::chrono::steady_clock::now();
+    for (std::size_t sweep = 0; sweep < Sweeps; ++sweep)
+      for (const CellRef op : opcodes) {
+        sink += core.inputsOf(op).size();
+        sink += core.outputsOf(op).size();
+      }
+    const auto t1 = std::chrono::steady_clock::now();
+    if (sample >= Warmups)
+      perOp.push_back(
+          std::chrono::duration<double, std::nano>(t1 - t0).count() /
+          static_cast<double>(Sweeps * opcodes.size()));
+  }
+  EXPECT_GT(sink, 0U);
+  std::ranges::sort(perOp);
+  return {slots, perOp[perOp.size() / 2]};
+}
+
+} // namespace
+
+// Isolates operand fetch (the wing walk behind inputsOf/outputsOf) from
+// everything else the VM does, so a change to how a wing slot is stored can be
+// priced on its own. Compare the printed ns/op before and after such a change;
+// there is no absolute bound because the machine is not fixed.
+TEST(VortexBenchmarkTest, OperandFetchThroughput) {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  xanadu::vql::VQLCompiler compiler{core, vm};
+
+  // A realistic program: the compiled rank query the VQL rank benchmark runs,
+  // plus a filtered form so wings of 1 to 6 slots both appear.
+  const DimRef dimension = compiler.resolveDimension("d.bench");
+  CellRef tail           = core.home();
+  for (std::size_t i = 0; i < 16; ++i) {
+    const CellRef member = arena.makeCell();
+    zigzag::expectWritten(arena.link(tail, dimension, DimVector::POS, member));
+    tail = member;
+  }
+  std::vector<CellRef> opcodes;
+  for (const std::string query :
+       {"##/+d.bench", "let $f := /+d.bench; ##/$f[true][1,-1]"}) {
+    const auto compiled = compiler.compile(query);
+    ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    opcodes.insert(opcodes.end(), compiled.generatedOpcodes.begin(),
+                   compiled.generatedOpcodes.end());
+  }
+  ASSERT_FALSE(opcodes.empty());
+  const auto timing = timeOperandFetch(core, opcodes);
+  std::cout << "[ BENCHMARK ] VortexCore operand fetch (compiled VQL): "
+            << opcodes.size() << " opcodes, " << timing.slots
+            << " slots, median " << timing.nsPerOp
+            << " ns per inputsOf+outputsOf pair\n";
+
+  // A hand-built 3-input, 1-output op repeated: the shape of an arithmetic
+  // builder, free of compiler-specific wing layout.
+  std::vector<CellRef> built;
+  for (std::size_t i = 0; i < 64; ++i) {
+    const CellRef op = arena.makeCell();
+    for (std::size_t operand = 0; operand < 3; ++operand)
+      core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
+    core.bindOutput(op, arena.makeScalarCell(std::int64_t{0}));
+    built.push_back(op);
+  }
+  const auto builtTiming = timeOperandFetch(core, built);
+  std::cout << "[ BENCHMARK ] VortexCore operand fetch (3 in, 1 out): "
+            << built.size() << " opcodes, " << builtTiming.slots
+            << " slots, median " << builtTiming.nsPerOp
+            << " ns per inputsOf+outputsOf pair\n";
+}
