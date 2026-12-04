@@ -1070,15 +1070,14 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRefusal     = kMeshMaskProbe,
                       .rawCallRefusal  = kRawLinkProbe};
   case OpcodeKind::CellOfInt: // 97
-    return OpcodeInfo{.kind            = OpcodeKind::CellOfInt,
-                      .identifier      = "CellOfInt",
-                      .name            = "CELL_OF_INT",
-                      .in              = exactly(1),
-                      .out             = exactly(1),
-                      .vagentValidates = true,
-                      .readsHostState  = true,
-                      .meshRefusal     = kMeshCellOfInt,
-                      .rawCallRefusal  = kRawCellNumber};
+    return OpcodeInfo{.kind           = OpcodeKind::CellOfInt,
+                      .identifier     = "CellOfInt",
+                      .name           = "CELL_OF_INT",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshCellOfInt,
+                      .rawCallRefusal = kRawCellNumber};
   case OpcodeKind::IntOfCell: // 98
     return OpcodeInfo{.kind           = OpcodeKind::IntOfCell,
                       .identifier     = "IntOfCell",

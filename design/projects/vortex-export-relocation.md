@@ -808,7 +808,6 @@ and operand counts and every operand pointed at nothing.
 - **Not touched.** No opcode, no format version, no A-class refusal, no `ArenaManifold` link
   semantics. ||||||| 93cc2f50
 
-
 ## 15. Built: the run pair takes cells (2026-12-03, branch `runcallref`)
 
 The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell numbers to cells,
@@ -826,8 +825,11 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
   time is the Code value's number, which the compiler now turns into a reference with the existing
   `CellOfInt` (a fresh temp whose cell-reference is the head) before `RunCall`; the VM reads head
   operands through `resolveCell` and so never reads a number. No new opcode: `CellOfInt` was already
-  there and now says `vagentValidates`, so a fragment body that holds a dynamic `run` still
-  validates.
+  there. Its row stays without `vagentValidates`, because `vortex_cell_int_test` pins vagent's
+  refusal of it by ordinal (a constant number would let a vagent graph read any cell by number), so
+  the meta verb `validate` now refuses a fragment body that holds a dynamic `run` ("absent from the
+  arity table"). Running such a body is unaffected. Whether `validate` should accept a `CellOfInt`
+  whose operand is computed is the owner's call.
 - **Not converted: the dimension.** `RunCall`'s entry dimension stays a cell whose Int64 is
   `d.entry`'s number, as `Link`'s dimension does. A dimension is re-found by name at genesis and
   persisted by name at export, so binding the dimension cell directly would strand the wing slot on
@@ -860,5 +862,4 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
 - **Format.** No on-disk shape changed: the operands are ordinary cells and `SetValue` kinds.
   `opsSegmentFormatVersion` stays 3, and no fixture is regenerated.
 - **Still Int64.** The Code value itself (a head number in a VAgent local) and the entry dimension.
-  Making Code values references is VAgent's value model and is for the owner.
-||||||| 551e9568
+  Making Code values references is VAgent's value model and is for the owner. ||||||| 551e9568
