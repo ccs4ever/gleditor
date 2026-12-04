@@ -1115,3 +1115,14 @@ deleted, and `epochOfCell` now answers 0 for a base cell as its header said. The
 path round trips are equalities, and a stale handle still refuses by name. Not built: the in-graph
 dynamic-view comparison (needs an opcode) and C2's promote gap. No format change. C4 and C5
 untouched.
+
+Card C4 built (2026-12-04, section 19 of `vortex-export-relocation.md`, branch `c4roundtrip`): one
+table-driven test, `opcode_roundtrip_test.cpp`, gives every one of the 108 rows a minimal program and
+runs it live, exported and promoted (each saved, reloaded, run and compared), and refuses `ApplyLens`
+by its row's text. It found, and pins by name without fixing: `CellOfInt` and `EpochOfCell` refuse at
+export though their rows say exportable; `Find`, `FieldSet`, `Linked` and `ProjectTopology` read a
+number (a term's cell, a dimension) that export leaves unrelocated and answer differently after a
+reload; and promote refuses the closure trio after a reload ("unknown record role"), besides the four
+handle opcodes of section 17. Seven rows are covered only as a refusal for want of a program. No
+production code changed. C5 untouched.
+

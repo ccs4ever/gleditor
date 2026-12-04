@@ -974,3 +974,65 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
   `Released`. The existing stale tests of shapes, paths and held closures pass through the new
   reader unchanged. The promote refusals of section 17 (gap 2) are untouched.
 - **No format version changes.**
+
+## 19. Built: C4, a round trip for every row of the table (2026-12-04, branch `c4roundtrip`)
+
+`tests/xuzz/opcode_roundtrip_test.cpp` makes the "exportable" claim of the opcode table checkable
+row by row. It keeps no opcode list: it iterates `opcodeCount` and `opcodeInfo`, and a row with no
+minimal program is a failure by name, so a new opcode cannot slip through. Each program is run where
+it was built, then persisted by each of the two roads (`exportProgram`, and
+`promoteAndAttachToStore`), saved, loaded into a fresh arena and run again. What each run left
+behind is compared as text: the verdict, each instruction reached with the cells its outputs hold, a
+traversal's rank, the links of the plain cells it read and the VM's bindings. Cell numbers and clock
+readings that differ between arenas for good reason are rendered by what they name, or only as
+present (`Norm`). A row whose `exportRefusal` is set (only `ApplyLens`) is built and must be refused
+at export, and at promote, by the text the row carries.
+
+**Coverage.** 108 rows, 108 programs. 107 rows are exportable and 1 refuses.
+
+| road                         | equal to the live run | pinned (found not equal) |
+| ---------------------------- | --------------------- | ------------------------ |
+| `exportProgram`              | 101                   | 6                        |
+| `promoteAndAttachToStore`    | 94                    | 13                       |
+| refused by the row's own text | 1 (`ApplyLens`)       | none                     |
+
+Seven rows run live as a refusal and not as a success, so their equality is the equality of the
+refusal and not of an answer: `MatchContract`, `RequireContract` (a contract descriptor is made by
+the VQL compiler), `PinHistorical` (needs an attached historical space), `GroupBegin`, `GroupNext`
+(need a variadic frame port), `ApplyLens` and `Cut` (a program whose last step is the failure it
+tests). `VqlFieldProbe` runs but its probe needs a contract coordinator and returns nothing here.
+Building real programs for those is the open part of C4. `RelationNext` registers its provider on
+every machine that runs it, as the embedding does, because a provider is host state and is not part
+of a program.
+
+**Gaps, pinned by name and not fixed.** Each pin names the row, the road and the text observed
+instead of equality; a fix turns it into a failure that says to remove it.
+
+1. **A constant Int64 naming a cell, refused at export by name though the row says exportable**:
+   `CellOfInt` and `EpochOfCell` ("operand is a constant Int64 cell number that export cannot
+   relocate"). Both roads refuse. Loud and honest, but the table's `exportable()` is not the whole
+   truth for these two: the refusal depends on the operand and is not a row field.
+1. **A number naming a cell, exported unrelocated, answers differently and says nothing**, found by
+   running (not by reading):
+   - `Find` and `FieldSet` take the term's cell number as an Int64 operand. Live they find the member
+     (`seen`, `true`); after either road's reload they answer `false`.
+   - `Linked` takes its dimension (operand 1, and the filter dimension at 4) as an Int64. It is not in
+     the table's `dimensionOperand`, so it is not relocated: the reloaded traversal yields an empty
+     rank where the live one yields the member.
+   - `ProjectTopology`'s edge dimensions are Int64 operands in the same way, and the reloaded run is
+     refused ("edge operand does not name a dimension"), loudly but at run time and not at export.
+1. **Promote does not carry what export does** (section 17's gap 2, now measured): the four handle
+   opcodes find no shape or path after a promoted reload, and the closure trio (`CreateClosure`,
+   `CheckClosureCall`, `ApplyClosure`) is refused at run with "closure descriptor contains an unknown
+   record role", so the closure descriptor's records do not survive promotion. This one is new.
+
+**Pinned expected refusals that are not defects.** A `RunCall` whose head is chosen at run time is
+refused at export and at promote by name (section 15), tested separately. Capture of any handle
+opcode in a held closure, and `ApplyLens`, stay refused until C5.
+
+**What the first run of the test taught about observing.** The live arena makes a scalar without
+its spooled text, so `textOf` differs from a loaded store's for the same cell, and an opcode kind is
+decodable from any Int64, so a program's instructions are told from its data only by the table's
+`controlTarget`, not by decoding.
+
+No production code changed.
