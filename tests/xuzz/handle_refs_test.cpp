@@ -76,8 +76,8 @@ TEST(HandleRefsTableTest, ExactlyTheFourShapeAndPathOpcodesNameAHandleOperand) {
     EXPECT_EQ(handleOperandOf(kind), std::uint8_t{1});
     EXPECT_TRUE(opcodeInfo(kind).exportable())
         << "C2 lifted these rows: export carries the handle with its arena";
-    EXPECT_TRUE(opcodeInfo(kind).captureRefusal)
-        << "a held closure still has no image of a shape";
+    EXPECT_FALSE(opcodeInfo(kind).captureRefusal)
+        << "a held closure image carries the shape or path (section 24)";
   }
 }
 

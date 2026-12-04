@@ -1164,11 +1164,11 @@ its in-graph freshness check.
   (`ArenaManifold::makeReference`, an `OpHandle`) out, published as a reference slot.
   `CellOfReference` (107): one cell naming a reference cell in, the cell it names out as a reference
   slot (the VM's absent reference when that cell was released, as `CellOfInt` answers an unknown
-  number; a cell that is not a reference cell is refused by name). `FreshnessOfCell` (108): a cell and
-  an optional witness box in, the arena's `freshness()` outcome out as its own name text (`Fresh`,
-  `NoCell`, `Unrecorded`, `NotANumber`, `Released`; `ArenaManifold::toString`). An absent cell
-  answers `NoCell` and an absent box `Unrecorded`, answers and not faults, so a routine can refuse
-  by the outcome's name.
+  number; a cell that is not a reference cell is refused by name). `FreshnessOfCell` (108): a cell
+  and an optional witness box in, the arena's `freshness()` outcome out as its own name text
+  (`Fresh`, `NoCell`, `Unrecorded`, `NotANumber`, `Released`; `ArenaManifold::toString`). An absent
+  cell answers `NoCell` and an absent box `Unrecorded`, answers and not faults, so a routine can
+  refuse by the outcome's name.
 - **Why three and not an extension.** Extending `CellOfInt` to read a reference cell would make an
   "Int64 to cell" opcode answer for something that is not an Int64, and its `computedOperand` rule
   would have to say which operand kind it applies to. A reference cell is a cell, so a separate
@@ -1182,42 +1182,98 @@ its in-graph freshness check.
   (the cell the slot is, or the cell a reference slot names), so a scalar holding a live cell's
   number yields a reference to the scalar itself, never to the cell the number names. `CellOfInt`
   stays the only road from a number to a cell, with its `computedOperand` rule. So `MakeReference`
-  needs no `computedOperand`: a constant operand is the program's own cell, which export relocates as
-  any operand. `CellOfReference` refuses an Int64 operand as "not a reference cell". Tests pin both.
+  needs no `computedOperand`: a constant operand is the program's own cell, which export relocates
+  as any operand. `CellOfReference` refuses an Int64 operand as "not a reference cell". Tests pin
+  both.
 - **The view routines.** The wrap routine makes the source and view boxes with `MakeReference`; the
-  resolve routine reads them with `CellOfReference`, then asks `FreshnessOfCell` of each end with the
-  witness chain it links from the handle, and refuses by outcome name (the same texts as before). The
-  hand-written `Add`/`Sub` Int64 check of a witness and the per-end `EpochOfCell` comparison are
-  gone; the witness boxes themselves are still the scalar boxes `mintWitness` makes. The compiler
-  mints a constant handle's boxes with `makeReference`, and a handle made at run time wraps the
-  program's own view cell (`CopyCellRefs`) instead of a constant number.
-- **Deleted, and why each is dead.** `handleParts` and `HandleParts` (read two Int64 boxes; the boxes
-  are references now, replaced by `viewEndsOf`, which reads `handleTarget` and carries no box cells);
-  `staleHandleReason` (host judgement of a handle's boxes: the compile-time call in `compile_steps`
-  only duplicated the graph's refusal of the same handle, and reclaim now asks the arena rule
-  directly through `viewHandleIsFresh`); `numberIn`; the Int64 view boxes; the hand-written box
-  rewrite in `reclaim.cpp` (the arena's own move renumbers references) and in `execution.cpp`'s
-  `settle` (the carry-the-view block and the `ViewToCarry` table, the same shape as C6's
-  `SharedToCarry`: `CopyOut` carries a reference cell). `refreshViewWitnesses` stays: a moved cell
-  has a new epoch, and a witness is data the holder keeps.
+  resolve routine reads them with `CellOfReference`, then asks `FreshnessOfCell` of each end with
+  the witness chain it links from the handle, and refuses by outcome name (the same texts as
+  before). The hand-written `Add`/`Sub` Int64 check of a witness and the per-end `EpochOfCell`
+  comparison are gone; the witness boxes themselves are still the scalar boxes `mintWitness` makes.
+  The compiler mints a constant handle's boxes with `makeReference`, and a handle made at run time
+  wraps the program's own view cell (`CopyCellRefs`) instead of a constant number.
+- **Deleted, and why each is dead.** `handleParts` and `HandleParts` (read two Int64 boxes; the
+  boxes are references now, replaced by `viewEndsOf`, which reads `handleTarget` and carries no box
+  cells); `staleHandleReason` (host judgement of a handle's boxes: the compile-time call in
+  `compile_steps` only duplicated the graph's refusal of the same handle, and reclaim now asks the
+  arena rule directly through `viewHandleIsFresh`); `numberIn`; the Int64 view boxes; the
+  hand-written box rewrite in `reclaim.cpp` (the arena's own move renumbers references) and in
+  `execution.cpp`'s `settle` (the carry-the-view block and the `ViewToCarry` table, the same shape
+  as C6's `SharedToCarry`: `CopyOut` carries a reference cell). `refreshViewWitnesses` stays: a
+  moved cell has a new epoch, and a witness is data the holder keeps.
 - **Tests.** `view_handle_refs_test.cpp`: a constant number is not turned into a reference to its
   cell; a number is not a reference cell; the freshness outcomes by name; a dynamic view stepped at
-  run time is exported, saved, loaded and run, and promoted, saved, loaded and run, equal to the live
-  run. `opcode_roundtrip_test.cpp`: a minimal program per new row. The view tests that forged or
-  repointed Int64 boxes now repoint reference cells, and a handle whose boxes are numbers is refused
-  by name.
+  run time is exported, saved, loaded and run, and promoted, saved, loaded and run, equal to the
+  live run. `opcode_roundtrip_test.cpp`: a minimal program per new row. The view tests that forged
+  or repointed Int64 boxes now repoint reference cells, and a handle whose boxes are numbers is
+  refused by name.
 - **STOP, found by this card (not built, needs approval).** A dimension step through a view
-  (`##{ d.1 <=> d.priority }/+d.1/value()`) is refused at export and at promote:
-  "structural dimension operand of RankBegin is not relocatable". The fold chooses the physical
-  dimension at run time (`DimByName` output feeding the walk's `RankBegin`), and export requires a
-  `RankBegin` dimension operand to be a constant it can relocate. Relocating a computed dimension
-  operand is a change to `collectProgramRelocations` (a `computedOperand`-style rule for dimension
-  operands, as `CellOfInt` has for numbers), so it is not built here. The handle machinery itself,
-  the boxes, the resolve routine and the freshness check, exports, reloads and runs equal (a view
-  stepped through `value()`); the walk is pinned as a refusal by name in
+  (`##{ d.1 <=> d.priority }/+d.1/value()`) is refused at export and at promote: "structural
+  dimension operand of RankBegin is not relocatable". The fold chooses the physical dimension at run
+  time (`DimByName` output feeding the walk's `RankBegin`), and export requires a `RankBegin`
+  dimension operand to be a constant it can relocate. Relocating a computed dimension operand is a
+  change to `collectProgramRelocations` (a `computedOperand`-style rule for dimension operands, as
+  `CellOfInt` has for numbers), so it is not built here. The handle machinery itself, the boxes, the
+  resolve routine and the freshness check, exports, reloads and runs equal (a view stepped through
+  `value()`); the walk is pinned as a refusal by name in
   `ViewHandleProgramTest.AViewWalkedAtRunTimeIsRefusedAtExportByName`, so closing it turns that into
   an equality. The export message now names the opcode.
 - **Observed, not on this card.** A computed rule's candidate view is compared by the view cell's
   number against a constant the compiler wrote (`emitViewStep`); that number is session-bound and
-  would be wrong after a reload. It needs the view compared as a cell (`SameCell`), a separate change.
+  would be wrong after a reload. It needs the view compared as a cell (`SameCell`), a separate
+  change.
 
+## 24. Built: a held closure carries the shapes and paths its body applies (2026-12-04, branch `shapecapture`)
+
+Lifts the capture half of section 17's split: `ApplyPath`, `ShapeHolds`, `ApplyShape` and
+`ShapeProject` may stand in the body of a held closure.
+
+- **The choice: by value.** Two options were weighed. By reference, the image would hold `OpHandle`
+  reference cells to the live shape cells, which settle, reclaim, copy-out, export and promote
+  already carry since C6. It fails on lifetime, the ground the image exists for: capture runs inside
+  the program area and assembly after its release (section 11.12 of `vql-shape-dispatch-design.md`),
+  so a shape the query minted is gone at assembly and a reference to it would dangle; a shape older
+  than the program would survive, so the closure would behave differently by where the shape was
+  made, and a reclaim that moved the shape would need a second walker over closures. By value, the
+  image copies the shape or path with everything it owns, and assembly mints that copy. This is the
+  same ruling as section 11.10's route (a) for computed rules, which are evaluated once where the
+  shape is made and stored as a fresh scalar child (the value is copied, never the cell): a shape is
+  a value, a closure that holds one holds its own copy, and editing, releasing or reclaiming the
+  source cannot reach it. Route (b), re-entry per candidate, is not touched.
+- **The image.** A fifth node kind, `HeldGraphNode`, is one cell of a handle's graph: content and
+  value, its positive-direction links named by the dimension's text (the image holds no cell
+  number), a reference cell's target as another node (a shared nested shape) or as a dimension name
+  (a rule's or step's `d.vql.dim` box), and a `witnessed` flag. The handle operand of the four rows
+  (`OpcodeInfo::handleOperand`) is discovered as `Role::Graph` when it carries a shape or path
+  marker; the walk is closed over the shape and path dimensions (`ShapeDimensions`,
+  `PathDimensions`, the one list) and any link on another dimension is refused by name as a position
+  in a slice. A cell used as an operand and as a shape is refused as any role clash is. No new
+  dimension names and no table of them: the dimensions are read from the core.
+- **Freshness.** Capture asks the arena's `freshness()` of every marked or witnessed cell and
+  refuses by name ("shape or path cell N is stale (Released)"), so a handle whose number was
+  released and reused is never copied. The source's witness box is not copied: assembly mints the
+  copy's own with `mintWitness` and links it on `d.vql.epoch`, so the copy is fresh in the epoch it
+  was assembled in, a reclaim re-captures and re-assembles it with the closure, and an export or a
+  promote makes it a base cell, fresh by definition (section 18). Dimensions the image names are
+  found or minted before the assembly savepoint, as `d.vortex.held` is.
+- **Lifted.** The four `captureRefusal` rows and their `kCapture*` texts are deleted.
+  `held_closure.cpp` still reads the field, and no row sets it now; it stays as C2 made it, a place
+  for a future row that exports but cannot be copied by value. A handle operand that carries a link
+  and is neither a shape nor a path still refuses as any linked operand does.
+- **Not lifted.** A closure captured by a held closure (nested closures) stays refused, as does a
+  handle the program computes (`CellOfInt`), which export refuses by name already.
+- **Tests.** `handle_export_run_test.cpp`: each opcode over a plain, a nested and (not
+  `ShapeProject`) a path-step shape, in the body of a held closure, run live, exported and reloaded,
+  and promoted and reloaded, equal to the bare run; a stale handle refuses capture by name.
+  `held_closure_test.cpp`: a linked non-handle operand refuses; reclaim keeps a captured
+  `ApplyShape` closure alive and applying after the shape it was written over is garbage. The three
+  table tests say capturable.
+- **Found, not built.** A VQL lambda cannot put these opcodes in a body today: a shape variable
+  named inside `\($x) apply_shape($x, $s)` is a captured cell, and the compiler refuses it as "not a
+  shape handle and not statically known" (a literal shape in the body is expanded statically and
+  emits no opcode). So the opcodes reach a held closure through the VM (as the tests build them) and
+  through any front end that binds the handle cell as the operand. Settle runs the same
+  `captureClosure` and `assembleClosure` that reclaim and `holdClosure` do, which the tests cover,
+  but no VQL query can exercise settle over one of these bodies until the compiler binds a captured
+  handle as a constant operand; that is a compiler change, left for its own card.
+- **No format version changes.** A held closure is ordinary cells and dimensions.
