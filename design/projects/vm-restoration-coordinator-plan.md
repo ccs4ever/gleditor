@@ -1179,3 +1179,9 @@ rule through `FreshnessOfCell`. `handleParts`, `staleHandleReason`, the Int64 vi
 hand-written view-box rewrites in `reclaim.cpp` and `execution.cpp` are deleted. Ordinals 106 to 108
 are appended, so no format change.
 
+Card shape capture built (2026-12-04, section 24 of `vortex-export-relocation.md`, branch
+`shapecapture`): a held closure's body may apply `ApplyPath`, `ShapeHolds`, `ApplyShape` and
+`ShapeProject`. The image copies the shape or path with the rules, boxes, nested shapes and path
+steps it owns, by value (the route (a) ruling), and gives the copy a witness of its own; capture
+refuses a stale source by the arena's `freshness()`. The four `captureRefusal` rows are lifted and
+no row sets the field now. Nested closures stay refused. No format change.
