@@ -29,7 +29,7 @@ using zigzag::vortex::OpcodeKind;
 
 /// How many cycles a wrapper spends before ShapeHolds runs: its entry Nop and
 /// the CellOfInt that turns the candidate number into a cell reference.
-constexpr std::uint64_t holdsPrologue = 2;
+constexpr std::uint64_t holdsPrologue = 3;
 
 /// Items a, b, c, d hang off home on d.items; a, c and d are tagged red, b
 /// blue, and only b's tag has a d.sub neighbour.

@@ -225,12 +225,11 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
         // Not only the handles the compiler's table records: a handle a host
         // bound, or one a reference names after its variable was dropped, is a
         // live shape with a witness all the same. The references a shape holds
-        // (its rules' dimensions, a handle it shares) are reference cells, which
-        // the arena's own collection keeps and renumbers.
+        // (its rules' dimensions, a handle it shares) are reference cells,
+        // which the arena's own collection keeps and renumbers.
         if (shapeDims &&
             arena().linked(cell, shapeDims->marker, zigzag::DimVector::POS) &&
-            !staleShapeReason(arena(), *shapeDims, cell,
-                              shapeLimits_.maxDepth))
+            !staleShapeReason(arena(), *shapeDims, cell, shapeLimits_.maxDepth))
           shapes.push_back(cell);
         if (pathDims && isPathCell(arena(), *pathDims, cell) &&
             !stalePathReason(arena(), *pathDims, cell))

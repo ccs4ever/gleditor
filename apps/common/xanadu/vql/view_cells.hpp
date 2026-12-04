@@ -159,7 +159,8 @@ carriesForeignViewMarker(const zigzag::ArenaManifold &arena,
                          const std::optional<ViewDimensions> &dims,
                          zigzag::CellRef cell);
 
-/// Writes @p owner's dimension edge: a fresh reference cell naming @p dimension.
+/// Writes @p owner's dimension edge: a fresh reference cell naming @p
+/// dimension.
 void writeDimensionEdge(zigzag::ArenaManifold &arena, zigzag::DimRef edge,
                         zigzag::CellRef owner, zigzag::DimRef dimension);
 

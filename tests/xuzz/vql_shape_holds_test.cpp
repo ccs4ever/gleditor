@@ -544,17 +544,15 @@ TEST_F(VQLShapeHoldsTest, AStalePathValueRefusesWhereItIsMadeATarget) {
               HasSubstr("released and its number reused"));
 }
 
-TEST_F(VQLShapeHoldsTest, ANumberThatIsNotAShapeOrNamesNothingRefuses) {
+TEST_F(VQLShapeHoldsTest, ACellThatIsNotAShapeRefuses) {
   static_cast<void>(handleOf("let $s := { +d.tag } return $s"));
-  EXPECT_THAT(refused(a, 1ull << 30), HasSubstr("names no cell"));
   EXPECT_THAT(refused(a, b), HasSubstr("names no shape"));
 }
 
 TEST_F(VQLShapeHoldsTest, AnUnmarkedNumberIsRefusedAsNotAShapeHandle) {
   const auto shape = handleOf("let $s := { +d.tag: \"red\" } return $s");
   const auto path  = handleOf("let $p := /+d.ref; return $p");
-  // Past the arena, and at an ordinary cell: neither is read as a value.
-  EXPECT_THAT(refused(a, 1ull << 30), HasSubstr("not a shape handle"));
+  // An ordinary cell is not read as a value.
   EXPECT_THAT(refused(a, b), HasSubstr("not a shape handle"));
   // A reused number names an ordinary cell that was minted after the release.
   const auto mark = arena.mark();

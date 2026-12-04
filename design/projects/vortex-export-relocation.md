@@ -807,3 +807,33 @@ and operand counts and every operand pointed at nothing.
   are still refused by name.
 - **Not touched.** No opcode, no format version, no A-class refusal, no `ArenaManifold` link
   semantics. ||||||| 93cc2f50
+
+## 15. Built: C1 and C6, handles and boxes as reference cells (2026-12-03, branch `handlerefs`)
+
+- **C1.** `ApplyPath`, `ShapeHolds`, `ApplyShape` and `ShapeProject` take their handle as the handle
+  cell itself. A new `OpcodeInfo::handleOperand` field names the operand (index 1 on all four);
+  `VortexVM::handleCellOf` reads it, and the `Int64` form and `ShapeHolds`' `birthOp` check are
+  deleted. A scalar holding a handle's number is now refused as "not a shape handle". The std:shape
+  wrappers turn their numeric parameter into a reference with `CellOfInt` (one more cycle, so
+  `holdsPrologue` is 3). Export refuses a handle that is computed by the program, by name.
+- **C6.** The boxes that held cell numbers are `OpHandle` reference cells
+  (`ArenaManifold::makeReference`, `handleTarget`): `d.vql.dim` on shape rules and path steps, and
+  `d.vql.nested`. A reference cell and not a link, because a link evicts the cell's one neighbour a
+  side.
+- **Deleted.** C0's declaration (`BoxNames`, `BoxEdge`, `boxEdges`, `collectBoxes`), reclaim's shape
+  and path box rewriting, `rewriteSharedShape`, `rewriteDimensionEdge`, `ruleDimensionBoxes`,
+  `stepDimensionBoxes`, and `settle`'s `SharedToCarry` block and its depth parameter.
+- **Taught.** `reclaim` follows and renumbers `OpHandle` targets (and refuses `LinkedFromOlderCell`
+  when a reference below the floor names a cell that would move); `copy_out` carries them and no
+  longer refuses `OpHandle`, still refusing `ExternRef`, `ForeignOpHandle` and a reference naming no
+  cell; export and `promoteAndAttachToStore` take every reference cell from the one map
+  (`referenceHolders`, `dimensionHolders`), refusing one that names no cell.
+- **Format.** `opsSegmentFormatVersion` 3 to 4, version 3 refused by name, fixtures regenerated. The
+  operations of the checked-in fixtures are otherwise identical.
+- **Not built, needs approval.** Dynamic view handles' own source and view boxes (`numberIn` in
+  `vql/view_cells.cpp`, the wrap and resolve routines in `vql/compile_view_steps.cpp`) stay `Int64`,
+  with their hand-written rewrite in `reclaim.cpp` and `execution.cpp`. They are made *at run time*
+  from an `IntOfCell` result and read back with `CellOfInt`; no opcode makes a reference cell from a
+  cell reference or reads one back into a reference slot. It would need one: `MakeReference` (cell
+  reference in, reference cell out) with `VqlBoxScalar`'s or `CellOfInt`'s reading of it extended,
+  which is a new opcode and so is not built here. The A-class `exportRefusal` rows stay (C2).

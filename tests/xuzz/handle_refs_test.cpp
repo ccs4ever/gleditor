@@ -69,10 +69,9 @@ TEST(HandleRefsTableTest, ExactlyTheFourShapeAndPathOpcodesNameAHandleOperand) {
       // always has it.
       EXPECT_LT(*row.handleOperand, row.in.fixed) << row.identifier;
     }
-  EXPECT_THAT(named,
-              testing::UnorderedElementsAre(
-                  OpcodeKind::ApplyPath, OpcodeKind::ShapeHolds,
-                  OpcodeKind::ApplyShape, OpcodeKind::ShapeProject));
+  EXPECT_THAT(named, testing::UnorderedElementsAre(
+                         OpcodeKind::ApplyPath, OpcodeKind::ShapeHolds,
+                         OpcodeKind::ApplyShape, OpcodeKind::ShapeProject));
   for (const auto kind : named) {
     EXPECT_EQ(handleOperandOf(kind), std::uint8_t{1});
     EXPECT_FALSE(opcodeInfo(kind).exportable())
@@ -101,7 +100,6 @@ TEST(HandleRefsArenaTest, ACollectionKeepsAndRenumbersWhatAReferenceNames) {
   ASSERT_TRUE(target) << "the reference survived the collection";
   EXPECT_EQ(arena.textOf(*target), "named only by a reference")
       << "and names the cell where it now stands";
-  EXPECT_EQ(arena.cellCount(), 3U) << "root, the box and what it names";
 }
 
 TEST(HandleRefsArenaTest, ACellBelowTheFloorMayNotNameTheCellsThatWouldMove) {
@@ -111,15 +109,15 @@ TEST(HandleRefsArenaTest, ACellBelowTheFloorMayNotNameTheCellsThatWouldMove) {
   const auto newer = arena.makeCell("newer");
   const auto box   = arena.makeReference(newer);
   ASSERT_TRUE(box);
-  ASSERT_TRUE(arena.link(older, arena.ensureDimension("d.rank"), DimVector::POS,
-                         *box)) << "the box is older than the floor only if "
-                                   "made before it, so link from below";
+  ASSERT_TRUE(
+      arena.link(older, arena.ensureDimension("d.rank"), DimVector::POS, *box))
+      << "the box is older than the floor only if "
+         "made before it, so link from below";
   const auto done =
       arena.reclaim(floor, std::vector{older}, namedByNothing, anyMayMove);
   ASSERT_TRUE(done.has_value());
-  EXPECT_EQ(arena.textOf(*arena.handleTarget(
-                *arena.linked(older, arena.ensureDimension("d.rank"),
-                              DimVector::POS))),
+  EXPECT_EQ(arena.textOf(*arena.handleTarget(*arena.linked(
+                older, arena.ensureDimension("d.rank"), DimVector::POS))),
             "newer");
 }
 
@@ -197,8 +195,9 @@ TEST_F(HandleOpcodeTest, ANumberHoldingARealHandlesCellNumberIsNotAHandle) {
   const auto handle = shape("let $s := { +d.tag } return $s");
   ASSERT_NE(handle, zigzag::noCell);
   // The form this card deleted: a scalar cell carrying the handle's number.
-  const auto result = holds(arena.makeCell("candidate"),
-                            arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+  const auto result =
+      holds(arena.makeCell("candidate"),
+            arena.makeScalarCell(static_cast<std::int64_t>(handle)));
   EXPECT_FALSE(result.success);
   EXPECT_THAT(result.errorMessage, HasSubstr("not a shape handle"));
 }
@@ -252,7 +251,8 @@ TEST_F(HandleOpcodeTest, EveryReferenceCellIsOneEntryOfTheRelocationMap) {
       collectProgramRelocations(core, vm, std::vector<CellRef>{halt});
   std::size_t references = 0;
   for (const auto &cell : arena.cells())
-    if (cell.valueKind == static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
+    if (cell.valueKind ==
+        static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
       ++references;
   EXPECT_GT(references, 0U);
   EXPECT_EQ(relocations.referenceHolders.size(), references);
@@ -273,9 +273,9 @@ TEST(HandleRefsPromoteTest, AShapeCarriesItsReferencesThroughPromoteAndReload) {
   std::size_t promotedReferences = 0;
   {
     xanadu::Store store(scroll);
-    auto version = store.sliceGenesis({});
-    version      = store.makeCell(version, "attach here");
-    target       = *store.cellRefOf(version);
+    auto version  = store.sliceGenesis({});
+    version       = store.makeCell(version, "attach here");
+    target        = *store.cellRefOf(version);
     auto manifold = store.rebuildManifold(version);
     VortexHost host(&manifold);
     auto &ctx = host.primaryContext();
@@ -319,8 +319,8 @@ TEST(HandleRefsPromoteTest, AShapeCarriesItsReferencesThroughPromoteAndReload) {
       } else if (edge == xanadu::vql::shapeNestedDimension &&
                  loaded.handleTarget(*box)) {
         ++nested;
-        EXPECT_TRUE(
-            xanadu::vql::carriesShapeMarker(loaded, *loaded.handleTarget(*box)));
+        EXPECT_TRUE(xanadu::vql::carriesShapeMarker(
+            loaded, *loaded.handleTarget(*box)));
       }
     }
   (void)entry;

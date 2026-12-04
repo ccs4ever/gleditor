@@ -124,8 +124,7 @@ TEST_F(VQLNestedEdgeTest, ACompositionWritesABoxNamingTheHeldHandle) {
   // The handle the session holds as $s1, not a second one made for the nest.
   EXPECT_EQ(inner->shape, engine.getVariable("s1").front());
   EXPECT_TRUE(carriesShapeMarker(arena, inner->shape));
-  EXPECT_EQ(arena.asInt64(*inner->box),
-            static_cast<std::int64_t>(inner->shape));
+  EXPECT_EQ(arena.handleTarget(*inner->box), inner->shape);
   // A literal nest is still the rule's own copy.
   const auto literal = innerOf(run(literalShape(2)));
   ASSERT_TRUE(literal.has_value());
@@ -223,7 +222,7 @@ TEST_F(VQLNestedEdgeTest, ABoxNamingNoCellRefusesByName) {
   const auto inner = innerOf(outer);
   ASSERT_TRUE(inner.has_value() && inner->box.has_value());
   zigzag::expectWritten(
-      arena.setValueBits(*inner->box, xanadu::ValueKind::Int64,
+      arena.setValueBits(*inner->box, xanadu::ValueKind::OpHandle,
                          static_cast<std::uint64_t>(arena.cellCount() + 1000)));
   const auto refused = holds(chain(1), outer);
   ASSERT_FALSE(refused.has_value());
@@ -279,8 +278,7 @@ TEST_F(VQLNestedEdgeReclaimTest, OnlyTheOuterHandleHeldKeepsTheSharedOneAlive) {
   EXPECT_NE(inner->shape, innerBefore) << "the shared handle should have moved";
   EXPECT_TRUE(arena.contains(inner->shape));
   EXPECT_TRUE(carriesShapeMarker(arena, inner->shape));
-  EXPECT_EQ(arena.asInt64(*inner->box),
-            static_cast<std::int64_t>(inner->shape));
+  EXPECT_EQ(arena.handleTarget(*inner->box), inner->shape);
   EXPECT_FALSE(staleShapeReason(arena, shape(), moved).has_value());
   // Every level is still there, and answers as before.
   EXPECT_EQ(holds(engine.getVariable("cand").front(), moved), Answer{true});

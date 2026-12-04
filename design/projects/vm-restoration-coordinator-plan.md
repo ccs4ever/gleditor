@@ -1081,3 +1081,11 @@ program failed to run. It now shares `exportProgram`'s relocation walk
 (`collectProgramRelocations`), so there is one relocation map for both roads; the `JumpIndirect`
 refusal is lifted. No opcode, no format change, no link-semantics change, the A-class refusals
 untouched. The Int64 wing slots stay for cards C1 and C6. ||||||| 93cc2f50
+
+Cards C1 and C6 built (2026-12-03, section 15 of `vortex-export-relocation.md`, branch
+`handlerefs`): the four handle opcodes take the handle cell itself through a table field
+(`handleOperand`), and the shape, path and nested boxes are `OpHandle` reference cells that reclaim,
+copy-out, export and promote carry through the one relocation map; C0's box declaration and
+reclaim's hand-written box rewriting are deleted. Format version 4. Not built: the dynamic view
+handles' own boxes, which need a run-time reference-minting opcode (a new opcode, awaiting
+approval). C2, C3 and C5 untouched.

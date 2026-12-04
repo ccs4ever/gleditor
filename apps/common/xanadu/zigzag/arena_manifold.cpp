@@ -2837,7 +2837,8 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
   for (std::uint32_t dense = 0; dense < floor; ++dense) {
     const auto &cell = slots_[dense];
     // A reference is as much a claim on the number as a link is.
-    if (cell.valueKind == static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle) &&
+    if (cell.valueKind ==
+            static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle) &&
         isEphemeral(static_cast<CellRef>(cell.valueBits))) {
       const auto target = static_cast<CellRef>(cell.valueBits) & ~ephemeralBit;
       if (target >= floor && target < count)
@@ -2869,7 +2870,8 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
     const auto &cell = slots_[dense];
     // A reference cell keeps what it names alive, as a link does: the box a
     // shape rule holds on its dimension or a nested handle is such a cell.
-    if (cell.valueKind == static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
+    if (cell.valueKind ==
+        static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
       reach(static_cast<CellRef>(cell.valueBits));
     for (std::uint16_t i = 0; i < cell.linkCount; ++i) {
       const auto &link = links_[static_cast<std::size_t>(cell.linkOffset) + i];
@@ -2924,7 +2926,8 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
     // A reference follows what it names, wherever the holder itself sits
     // (below the floor a holder keeps its number but may not name the tail,
     // which the first walk refuses).
-    if (cell.valueKind == static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
+    if (cell.valueKind ==
+        static_cast<std::uint8_t>(xanadu::ValueKind::OpHandle))
       cell.valueBits = renumber(static_cast<CellRef>(cell.valueBits));
     const auto linkRun = static_cast<std::size_t>(cell.linkOffset);
     cell.linkOffset    = static_cast<std::uint32_t>(links.size());

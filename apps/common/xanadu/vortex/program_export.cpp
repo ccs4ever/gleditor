@@ -343,7 +343,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   refuseUntrustedShapes(core);
   // Every reference cell is relocated by what it names, whoever wrote it: the
   // one map, in place of a list of the boxes each core knows to write.
-  const auto dimensions = arena.dimensions();
   for (const auto &cell : arena.cells()) {
     if (static_cast<xanadu::ValueKind>(cell.valueKind) !=
         xanadu::ValueKind::OpHandle)
@@ -352,10 +351,11 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     if (!named || !arena.contains(*named))
       throw std::runtime_error(
           "export refuses a reference that names no cell (cell " +
-          std::to_string(cell.birthOp) +
-          "): the cell it named was released");
+          std::to_string(cell.birthOp) + "): the cell it named was released");
     referenceHolders.emplace(cell.birthOp, *named);
-    if (std::ranges::find(dimensions, *named) != dimensions.end())
+    // A dimension is the cell the core names by its text; the arena's own
+    // registry holds none of the core's dimensions.
+    if (core.findDimension(arena.textOf(*named)) == named)
       dimensionHolders.emplace(cell.birthOp, static_cast<DimRef>(*named));
   }
   for (const auto &[operand, axis] : dimensionOperands)

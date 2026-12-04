@@ -103,8 +103,8 @@ TEST_F(VQLDimEdgeTest, EveryRuleAtEveryLevelNamesItsDimensionCell) {
   EXPECT_TRUE(arena.linked(rules[1], shape().dim, DimVector::POS).has_value());
 }
 
-// A link evicts, so the edge is a reference cell per rule: many rules over one dimension
-// must each keep theirs.
+// A link evicts, so the edge is a reference cell per rule: many rules over one
+// dimension must each keep theirs.
 TEST_F(VQLDimEdgeTest, ManyRulesOverOneDimensionEachKeepTheirEdge) {
   const auto handle = make("{ +d.p, +d.p, ~d.p, +d.p: 1 }");
   const auto rules  = rulesOf(handle);
@@ -167,9 +167,10 @@ TEST_F(VQLDimEdgeTest, AMissingEdgeInANestedShapeIsRefused) {
 TEST_F(VQLDimEdgeTest, AnEdgeNamingAnotherDimensionIsRefusedNotTrusted) {
   const auto handle = make("{ +d.a }");
   (void)engine.resolveDimension("d.other");
-  const auto box = *arena.linked(rulesOf(handle)[0], shape().dim, DimVector::POS);
-  zigzag::expectWritten(arena.setValueBits(
-      box, xanadu::ValueKind::OpHandle, *core.findDimension("d.other")));
+  const auto box =
+      *arena.linked(rulesOf(handle)[0], shape().dim, DimVector::POS);
+  zigzag::expectWritten(arena.setValueBits(box, xanadu::ValueKind::OpHandle,
+                                           *core.findDimension("d.other")));
   const auto refused = holds(arena.makeCell("c"), handle);
   ASSERT_FALSE(refused.has_value());
   EXPECT_THAT(refused.error(), HasSubstr("another name"));
@@ -207,8 +208,9 @@ struct VQLDimEdgeReclaimTest : VQLDimEdgeTest {
                            " } return $t");
     held = make("{ +d.hand }");
     engine.setVariable("held", held);
-    axis           = arena.makeCell("d.hand");
-    const auto box = arena.linked(rulesOf(held)[0], shape().dim, DimVector::POS);
+    axis = arena.makeCell("d.hand");
+    const auto box =
+        arena.linked(rulesOf(held)[0], shape().dim, DimVector::POS);
     ASSERT_TRUE(box.has_value());
     zigzag::expectWritten(
         arena.setValueBits(*box, xanadu::ValueKind::OpHandle, axis));

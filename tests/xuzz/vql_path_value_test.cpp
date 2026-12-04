@@ -355,9 +355,8 @@ struct ApplyPathHarness {
   /// A handle that arrives as a number, as std:shape's callers pass one: the
   /// number is resolved to a reference by CellOfInt, the way a computed handle
   /// is, and the opcode refuses a reference that names no cell.
-  zigzag::vortex::ExecutionResult applyNumber(const CellRef subject,
-                                              const std::int64_t number,
-                                              CellRef &out) {
+  zigzag::vortex::ExecutionResult
+  applyNumber(const CellRef subject, const std::int64_t number, CellRef &out) {
     const CellRef reference = arena.makeCell();
     const auto resolve      = vm.mintOpcode(OpcodeKind::CellOfInt);
     core.bindInput(resolve, arena.makeScalarCell(number));
@@ -368,7 +367,8 @@ struct ApplyPathHarness {
     core.bindInput(op, reference);
     core.bindInput(op, arena.makeScalarCell(std::int64_t{8}));
     core.bindOutput(op, out);
-    zigzag::expectWritten(arena.link(resolve, core.dims().spin, DimVector::POS, op));
+    zigzag::expectWritten(
+        arena.link(resolve, core.dims().spin, DimVector::POS, op));
     return vm.run(vm.spawnCursor(resolve), 100);
   }
 };
@@ -408,7 +408,7 @@ TEST(VQLPathValueOpcodeTest, ARunTimeHandleThatNamesNoLivePathRefusesByName) {
 TEST(VQLPathValueOpcodeTest, APlainCellOperandIsNotAPath) {
   ApplyPathHarness h;
   static_cast<void>(h.mint("/+d.fwd"));
-  CellRef out = zigzag::noCell;
+  CellRef out       = zigzag::noCell;
   const auto result = h.apply(h.chain[0], h.chain[1], 8, out);
   EXPECT_FALSE(result.success);
   EXPECT_THAT(result.errorMessage, HasSubstr("not a rootless path"));
@@ -426,14 +426,15 @@ TEST(VQLPathValueOpcodeTest, AnOperandThatIsNotAPathHandleIsRefusedByName) {
   };
   // An ordinary cell and a shape handle where a path is expected: each is "not
   // a path handle", never read as a plain value.
-  EXPECT_THAT(refusedWith([](auto &h, auto, auto) { return h.chain[1]; })
-                  .errorMessage,
-              HasSubstr("not a path handle"));
+  EXPECT_THAT(
+      refusedWith([](auto &h, auto, auto) { return h.chain[1]; }).errorMessage,
+      HasSubstr("not a path handle"));
   EXPECT_THAT(
       refusedWith([](auto &, auto, auto shape) { return shape; }).errorMessage,
       HasSubstr("not a path handle"));
   // A valid handle still works.
-  EXPECT_TRUE(refusedWith([](auto &, auto path, auto) { return path; }).success);
+  EXPECT_TRUE(
+      refusedWith([](auto &, auto path, auto) { return path; }).success);
 }
 
 TEST(VQLPathValueOpcodeTest, AReleasedAndReusedCellIsNotThePath) {
@@ -443,7 +444,7 @@ TEST(VQLPathValueOpcodeTest, AReleasedAndReusedCellIsNotThePath) {
   ASSERT_TRUE(h.arena.release(mark));
   const auto reused = h.arena.makeCell("not a path");
   ASSERT_EQ(reused, path);
-  CellRef out = zigzag::noCell;
+  CellRef out       = zigzag::noCell;
   const auto result = h.apply(h.chain[0], path, 8, out);
   EXPECT_FALSE(result.success);
   EXPECT_THAT(result.errorMessage, HasSubstr("not a rootless path"));
@@ -467,8 +468,8 @@ TEST(VQLPathValueOpcodeTest, TheOpcodeChargesWorkAndRefusesWhenSpent) {
 
 TEST(VQLPathValueOpcodeTest, ANegativeOrMissingCeilingRefuses) {
   ApplyPathHarness h;
-  const auto path = h.mint("/+d.fwd");
-  CellRef out     = zigzag::noCell;
+  const auto path   = h.mint("/+d.fwd");
+  CellRef out       = zigzag::noCell;
   const auto result = h.apply(h.chain[0], path, -1, out);
   EXPECT_FALSE(result.success);
   EXPECT_THAT(result.errorMessage, HasSubstr("step ceiling"));

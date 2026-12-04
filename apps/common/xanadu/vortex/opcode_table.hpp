@@ -1087,7 +1087,7 @@ describe(const OpcodeKind kind) noexcept {
                       .stream          = true,
                       .readsHostState  = true,
                       .meshRefusal     = kMeshApplyPath,
-                      .handleOperand = 1,
+                      .handleOperand   = 1,
                       .exportRefusal   = kExportApplyPath,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ShapeHolds: // 101
@@ -1099,7 +1099,7 @@ describe(const OpcodeKind kind) noexcept {
                       .vagentValidates = true,
                       .readsHostState  = true,
                       .meshRefusal     = kMeshShapeHolds,
-                      .handleOperand = 1,
+                      .handleOperand   = 1,
                       .exportRefusal   = kExportShapeHolds,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ApplyShape: // 102
@@ -1114,7 +1114,7 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState     = true,
                       .sourceMutatingFrom = 0,
                       .meshRefusal        = kMeshApplyShape,
-                      .handleOperand = 1,
+                      .handleOperand      = 1,
                       .exportRefusal      = kExportApplyShape,
                       .rawCallRefusal     = kRawCellNumber};
   case OpcodeKind::ShapeProject: // 103
@@ -1127,7 +1127,7 @@ describe(const OpcodeKind kind) noexcept {
                       .stream          = true,
                       .readsHostState  = true,
                       .meshRefusal     = kMeshShapeProject,
-                      .handleOperand = 1,
+                      .handleOperand   = 1,
                       .exportRefusal   = kExportShapeProject,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ApplyLens: // 104

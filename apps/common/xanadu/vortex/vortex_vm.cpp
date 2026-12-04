@@ -1158,9 +1158,9 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
       spent = true;
       return false;
     };
-    const auto answer = xanadu::vql::shapeHolds(
-        core_, *shapeDims, *pathDims, *candidate, *handle,
-        limits, probe, charge);
+    const auto answer =
+        xanadu::vql::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
+                                *handle, limits, probe, charge);
     if (spent)
       return ExecutionResult{.success      = false,
                              .errorMessage = std::string{maxCyclesMessage}};
