@@ -637,17 +637,6 @@ std::vector<CellRef> MetaRuntime::parameterCells(CellRef descriptor) const {
   return result;
 }
 
-MetaRunOutcome MetaRuntime::runBox(CellRef box,
-                                   const std::vector<CellValue> &args,
-                                   std::optional<CellRef> cursor,
-                                   std::size_t maxCycles) {
-  const auto referent = arena().asInt64(box);
-  if (!referent)
-    return {MetaRunOutcome::Refusal::NotAHead, false, std::nullopt,
-            "run operand is not a ref box"};
-  return runFragment(static_cast<CellRef>(*referent), args, cursor, maxCycles);
-}
-
 MetaRunOutcome MetaRuntime::runFragment(CellRef head,
                                         const std::vector<CellValue> &args,
                                         std::optional<CellRef> cursor,
