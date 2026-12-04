@@ -1318,26 +1318,16 @@ std::vector<Recipe> recipes() {
 // Pinned gaps: round trips found not to come back equal.
 
 const std::vector<Gap> &gaps() {
-  constexpr std::string_view constantNumber =
-      "operand is a constant Int64 cell number that export cannot relocate";
   constexpr std::string_view staleDimension =
       "refused: ProjectTopology edge operand does not name a dimension";
   static const std::vector<Gap> pinned{
-      // Export refuses these by name, though their table rows say exportable:
-      // the one operand is a number naming a cell, which no road relocates.
-      {OpcodeKind::CellOfInt, Road::Export, constantNumber},
-      {OpcodeKind::EpochOfCell, Road::Export, constantNumber},
-      {OpcodeKind::CellOfInt, Road::Promote, "promote refused"},
-      {OpcodeKind::EpochOfCell, Road::Promote, "promote refused"},
       // These export without a word and answer differently after the reload:
-      // the number they read (a term's cell, a dimension) is exported as it
-      // was, and names nothing, or another cell, in the arena that loaded it.
+      // the number they read (a term's cell) is exported as it was, and names
+      // nothing, or another cell, in the arena that loaded it.
       {OpcodeKind::Find, Road::Export, "Find\n  out false\nHalt"},
       {OpcodeKind::Find, Road::Promote, "Find\n  out false\nHalt"},
       {OpcodeKind::FieldSet, Road::Export, "FieldSet\n  out false\nHalt"},
       {OpcodeKind::FieldSet, Road::Promote, "FieldSet\n  out false\nHalt"},
-      {OpcodeKind::Linked, Road::Export, "Linked\n  out \nHalt"},
-      {OpcodeKind::Linked, Road::Promote, "Linked\n  out \nHalt"},
       {OpcodeKind::ProjectTopology, Road::Export, staleDimension},
       {OpcodeKind::ProjectTopology, Road::Promote, staleDimension},
   };
@@ -1399,7 +1389,7 @@ TEST(OpcodeRoundTripTest, EachProgramRunsAsItsRowSaysWhereItWasBuilt) {
 TEST(OpcodeRoundTripTest, EachExportableRowExportsReloadsAndRunsTheSame) {
   for (const auto &recipe : recipes()) {
     const auto &row = opcodeInfo(recipe.kind);
-    if (!row.exportable() || !selected(recipe.kind)) continue;
+    if (row.exportRefusal || !selected(recipe.kind)) continue;
     SCOPED_TRACE(name(recipe.kind));
     const auto before = live(recipe);
     const auto after  = exported(recipe);
@@ -1417,7 +1407,7 @@ TEST(OpcodeRoundTripTest, EachExportableRowExportsReloadsAndRunsTheSame) {
 TEST(OpcodeRoundTripTest, EachExportableRowPromotesReloadsAndRunsTheSame) {
   for (const auto &recipe : recipes()) {
     const auto &row = opcodeInfo(recipe.kind);
-    if (!row.exportable() || !selected(recipe.kind)) continue;
+    if (row.exportRefusal || !selected(recipe.kind)) continue;
     SCOPED_TRACE(name(recipe.kind));
     const auto before = live(recipe);
     const auto after  = promoted(recipe);
@@ -1432,15 +1422,42 @@ TEST(OpcodeRoundTripTest, EachExportableRowPromotesReloadsAndRunsTheSame) {
   }
 }
 
-// No row refuses export any more (C5 lifted the last, ApplyLens); the loop is
-// what a future refusing row is held to, so it needs no row to exist.
+// CellOfInt and EpochOfCell carry the refusal for a constant cell number (their
+// `computedOperand`); their minimal programs name the cell with a constant, so
+// they are held here to the row's exact text, on both roads. A number computed
+// in the program is the next test.
 TEST(OpcodeRoundTripTest, ARowWithAnExportRefusalIsRefusedByExactlyThatText) {
+  std::size_t refusing = 0;
   for (const auto &recipe : recipes()) {
     const auto &row = opcodeInfo(recipe.kind);
-    if (row.exportable()) continue;
+    if (!row.exportRefusal) continue;
+    ++refusing;
     SCOPED_TRACE(name(recipe.kind));
     EXPECT_THAT(joined(exported(recipe)), HasSubstr(*row.exportRefusal));
     EXPECT_EQ(promoted(recipe), std::vector<std::string>{"promote refused"});
+  }
+  EXPECT_EQ(refusing, 2U) << "CellOfInt and EpochOfCell are the refusing rows";
+}
+
+// The refusal is for a constant only: the same conversion over a number the
+// program computes exports, reloads and answers as it did.
+TEST(OpcodeRoundTripTest,
+     ACellNumberComputedInTheProgramExportsAndRunsTheSame) {
+  const auto computed = [](const OpcodeKind kind) {
+    return Recipe{kind,
+                  [kind](Asm &a) {
+                    const auto number =
+                        a.step(OpcodeKind::IntOfCell, {a.text("a cell")});
+                    a.halt({a.step(kind, {number})});
+                  },
+                  std::nullopt, Norm::CellNumber};
+  };
+  for (const auto kind : {OpcodeKind::CellOfInt, OpcodeKind::EpochOfCell}) {
+    SCOPED_TRACE(name(kind));
+    const auto recipe = computed(kind);
+    const auto before = live(recipe);
+    ASSERT_EQ(before.front(), "ok") << joined(before);
+    EXPECT_EQ(exported(recipe), before) << joined(exported(recipe));
   }
 }
 

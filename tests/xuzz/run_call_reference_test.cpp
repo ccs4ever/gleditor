@@ -217,14 +217,15 @@ TEST(RunCallReferenceTest, TheTableDescribesTheOperandsOfTheRunPair) {
   EXPECT_TRUE(call.controlTarget->transfers);
   EXPECT_FALSE(call.controlTarget->viaReference);
   EXPECT_EQ(call.headOperand, std::optional<std::uint8_t>{0});
-  EXPECT_EQ(call.dimensionOperand, std::optional<std::uint8_t>{1});
+  EXPECT_EQ(call.dimensionOperands.size(), 1U);
+  EXPECT_EQ(call.dimensionOperands.front(), 1);
   EXPECT_FALSE(call.exportRefusal);
 
   const auto &resume = opcodeInfo(OpcodeKind::RunResume);
   ASSERT_TRUE(resume.controlTarget);
   EXPECT_EQ(resume.controlTarget->operand, 1);
   EXPECT_EQ(resume.headOperand, std::optional<std::uint8_t>{0});
-  EXPECT_FALSE(resume.dimensionOperand);
+  EXPECT_TRUE(resume.dimensionOperands.empty());
   EXPECT_FALSE(resume.exportRefusal);
 
   for (const auto kind : {OpcodeKind::RunCall, OpcodeKind::RunResume}) {

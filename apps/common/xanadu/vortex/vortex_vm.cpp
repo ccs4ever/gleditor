@@ -3614,7 +3614,8 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
         setCursorOpcode(*cursor, failOp);
         jumped = true;
       };
-      const DimRef entryDim = toInt(inputs[*opcodeInfo(kind).dimensionOperand]);
+      const DimRef entryDim =
+          toInt(inputs[opcodeInfo(kind).dimensionOperands.front()]);
       const auto argsCell =
           resolveCell(inCells, {}, cellReferences_, 3, core_.arena());
       auto headCell = resolveCell(inCells, {}, cellReferences_,
