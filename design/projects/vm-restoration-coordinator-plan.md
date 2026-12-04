@@ -1148,6 +1148,30 @@ the table (`exportRefusal` plus `computedOperand`: refused for a constant operan
 one exports), and the hand-written text is gone. vagent `validate` accepts `CellOfInt` over a
 computed operand, so a dynamic `run` body validates; a constant stays refused. No format change.
 
+Card slotaccess built (2026-12-04, section 11 of `vortex-operand-references.md`, branch
+`slotaccess`; stages 0 and 1 of that plan, approved by the owner the same day). Stage 0 added
+`VortexBenchmarkTest.OperandFetchThroughput` and recorded `tools/vql-rank-benchmark`. Stage 1 added
+one slot accessor pair (`slotTarget`, `makeSlot`) and `VortexCore::wingSlots`, and routed `wingOf`,
+the export wing loop, VAgent's slot readers and writers and five test lines through them; wingOf's
+"the slot is itself the operand" guess is now one named function, `slotIsOperand`. Evidence for the
+guess: across `xuzz_test`, `zigzag_test` and `gleditor_test` only two hand-wired tests in
+`transport_and_or_parallel_test.cpp` reach it, none through a compiler or builder, and the guess is
+pinned by a test. The fallback is not dropped (a separate approval). Stage 1 is faster, not neutral:
+the old `.value_or(masterOf(slot))` walked the clone rank for every slot (operand fetch 28 to 39 %
+quicker, rank benchmark 7 to 8 %, interleaved A/B under load). `Linked`'s row said `exactly(4)`
+while a filtered step carries six; it is now `pairsAfter(4)` and vagent `validate` accepts the
+filtered form. No format change, no stage 2 work.
+
+On the "28 unaccounted tests" of the last gate (5446 passed of 5485 with 11 failed): they are 28
+`GTEST_SKIP`s, not disabled tests (those are 13 more, `DISABLED_*` profile tests, which gtest does
+not count as run). All 28 skip for the environment: 12 swarm and mutable-name tests ("no peer to
+talk to; run tools/swarm-netns-test.sh"), 9 `PgBackendTest` (`GLEDITOR_PG_TEST_CONNINFO` unset), 4
+`PublicationOutboxNetworkTest` and 1 `MeshCheckpointNetworkTest` ("run make test/swarm" or
+"test/publication-swarm"), 1 `SqliteBackendTest.ColumnProvenanceWhenAvailable` (sqlite built
+without column metadata) and 1 `VortexClosureProfileTest` (set `GLEDITOR_CLOSURE_PROFILE=1`). A
+tree where `xudu-dump` is not built skips 10 more `XuduDumpTest`s; the gate had it built.
+
+
 Card view-handle built (2026-12-04, section 23 of `vortex-export-relocation.md`, branch `viewrefs`):
 dynamic view handles' source and view boxes are `OpHandle` reference cells made by the new
 `MakeReference` and read by `CellOfReference`, and the view's in-graph freshness check is the arena

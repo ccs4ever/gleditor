@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace zigzag::vortex {
 
@@ -118,6 +119,23 @@ resolve_range(std::size_t size, std::int64_t offset,
 
   return {static_cast<std::size_t>(from), static_cast<std::size_t>(to - from)};
 }
+
+/**
+ * The cell a wing slot (or any cell that carries a cell number the way a slot
+ * does) names, read from its Int64. This is the one decode of a slot: every
+ * reader goes through it, so a change to how a slot is stored is a change here.
+ *
+ * It answers "what number does this cell hold", not "is that a live cell":
+ * a negative value, a value wider than a CellRef, or a cell that is not an
+ * Int64 is nullopt, and a caller that needs the target to exist adds
+ * `arena.contains(*target)`.
+ */
+[[nodiscard]] std::optional<CellRef> slotTarget(const ArenaManifold &arena,
+                                                CellRef slot) noexcept;
+
+/// A new slot cell naming @p target: the one writer of a slot's value, so the
+/// reader above and this stay a pair.
+[[nodiscard]] CellRef makeSlot(ArenaManifold &arena, CellRef target);
 
 /**
  * @class VortexCore
@@ -283,6 +301,11 @@ public:
   [[nodiscard]] std::function<CellRef()> cloneGenerator(CellRef source);
 
   // -- Dual-Wing Calling Convention -------------------------------------------
+  /// The slot cells on @p opcode's input (POS) or output (NEG) wing, in rank
+  /// order and lazily: the cells themselves, not what they name. Read a slot
+  /// through slotTarget(); inputsOf()/outputsOf() resolve them to operands.
+  [[nodiscard]] zigzag::RankView<ArenaManifold>
+  wingSlots(CellRef opcode, DimVector side) const noexcept;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
   void bindInput(CellRef opcode, CellRef operand);
@@ -337,6 +360,10 @@ private:
   /// The operands on @p opcode's input (POS) or output (NEG) wing.
   [[nodiscard]] std::vector<CellRef> wingOf(CellRef opcode,
                                             DimVector side) const;
+  /// What a slot cell resolves to when slotTarget() does not name a cell the
+  /// arena holds: the slot is itself the operand, read through its clone
+  /// master. See the definition for every case that reaches it.
+  [[nodiscard]] CellRef slotIsOperand(CellRef slot) const;
   /// The conditions on @p opcode's pre (NEG) or post (POS) contract rank.
   [[nodiscard]] std::vector<CellRef> contractOf(CellRef opcode,
                                                 DimVector side) const;

@@ -93,9 +93,9 @@ public:
         // guard keeps the pass idempotent.
         continue;
       }
-      const auto pos = arena_.asInt64(cell);
-      if (!pos) continue;
-      const auto target = static_cast<CellRef>(*pos);
+      const auto named = zigzag::vortex::slotTarget(arena_, cell);
+      if (!named) continue;
+      const auto target = *named;
       // A content int naming no cell — a link tuple's ±1 direction
       // field — is a sign, not a position; verbatim Int64 is its right
       // spelling and OpHandle(<bogus ref>) would refuse promote

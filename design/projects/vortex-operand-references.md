@@ -1,0 +1,613 @@
+# Vortex operand references: making every wing slot a reference, not a cell number
+
+Status: research and design, plus stages 0 and 1 built (2026-12-04, branch `slotaccess`, section 11).
+Stage 2 onward is not built. The sections below were written before stage 0 and say "no benchmark
+was run"; section 11 holds the numbers. Branch `operandrefs`, based on `feature/vql-completion` at
+`1fc09b53` (the `promotefix` merge). Every claim about code
+cites `path:line` at that commit; paths are under `apps/common/xanadu/` unless they say otherwise.
+Counts come from `grep` over the tree at that commit and are stated as line counts, not as sites a
+person would edit.
+
+The owner's rule is "the xanadulogical way": a reference is a cell or a link, never an integer. The
+control targets (`vortex-export-relocation.md` §11, §12), the handle operands and boxes (cards C1
+and C6, branch `handlerefs`) and `RunCall`/`RunResume` (branch `runcallref`) follow it or are
+following it. The wing slot itself is the largest integer reference left, and this note prices
+converting it.
+
+## 1. Answer in brief
+
+- A wing slot is a bits-only scalar `Int64` cell that holds the operand's arena cell number
+  (`vortex/vortex_core.cpp:408-424`). Nothing else about a wing is numeric: the slots hang on
+  `+d.grab` and `+d.step` links. The VM never sees a slot cell, only what `VortexCore::wingOf`
+  resolves it to (`vortex_core.cpp:382-399`), so the reader side already has one choke point and the
+  writer side has one function (`bindInput`/`bindOutput`) that about 1,750 emit sites reach.
+- The slot cannot become a **link** to the operand. A cell has one posward and one negward neighbour
+  per dimension, so an operand that feeds several consumers (a shared literal, a result read twice,
+  a join point) can be linked from at most two slots per dimension. Ordinal dimensions do not help:
+  two consumers that read the operand at the same position collide. This is the same fan-in refusal
+  as §5.3 and §9 of the export note, and it applies to every link design (section 4.1).
+- The slot **can** be a **reference cell**: `ValueKind::OpHandle`, the arena's own typed reference,
+  already used by `JumpIndirect` and by return frames (`vortex_core.cpp:444-460`). Fan-out is free
+  because a reference cell is a value, not an edge. The VM's fetch cost does not change: the slot
+  cell is read once either way, and only the kind test differs. The arena's cell and link cost per
+  slot is identical. Promotion already follows such a cell to its target and relocates it
+  (`zigzag/arena_manifold.cpp:2988-2994`, `:3029-3050`), which is the root cause the `promotefix`
+  note found (`vortex-export-relocation.md` §14: "the operand cell it named is reachable by no
+  link").
+- Recommended: option B (the slot is an `OpHandle` reference cell), staged as (1) one slot accessor
+  that every reader goes through, (2) flip the representation in `bindInput`/`bindOutput`, the
+  reader and the two persistence roads together with an ops format version bump, (3) delete what the
+  flip makes dead in VAgent, (4) as separate cards, convert the other integer references (descriptor
+  records, dimension operands, cursor counters, boxes), after which the relocation map can be
+  deleted. The map is **not** deleted by slots alone (section 6.5).
+- A finding that stands on its own: `wingOf` guesses. A slot that holds an `Int64` which happens to
+  name a cell is read as a reference; any other slot "is itself the operand"
+  (`vortex_core.cpp:384-399`). A wing slot that is a data integer smaller than the cell count would
+  be silently misread. A typed reference removes the guess (section 5).
+
+## 2. How a wing is laid out today
+
+### 2.1 Slot cells and dimensions
+
+- The opcode cell has two wings on one dimension, `d.grab`, minted off home at genesis
+  (`vortex_core.cpp:53`; the model is `design/vortex-hyperstructural-runtime.md` §3.1). Inputs hang
+  posward (`+d.grab`), outputs negward (`-d.grab`). Within a wing the slots chain posward on
+  `d.step`. There is no ordinal dimension: position is rank order.
+- `bindInput` mints `arena_.makeScalarCell(static_cast<std::int64_t>(operand))`
+  (`vortex_core.cpp:413`), links the first slot to the opcode on `+d.grab` and each later slot to
+  the tail of the `d.step` rank (`:415-424`; `rankTail` is a walk, so binding is quadratic in
+  operand count, harmless at 2 to 10). `bindOutput` is the same on `-d.grab`
+  (`vortex_core.cpp:426-442`). Both refuse silently when either cell is not in the arena.
+- An arena scalar cell carries bits only and no content span (`arena_manifold.hpp`, the
+  `makeScalarCell` comment: "an arithmetic-heavy evaluation allocates no content at all"). A slot is
+  therefore one `CellSlot` (32 bytes, `zigzag/manifold.hpp:357`) plus one 12-byte `DimLink` for
+  `d.step`, and the first slot of a wing also has one for `d.grab` (`manifold.hpp:293-310`): 44
+  bytes per slot, 56 for the first. The slot count per op is the operand count.
+- The slot is not the operand. The operand is a separate cell: a literal scalar, a temporary, a
+  result, a dimension cell, a reference cell. The slot only says which. Shared operands are the
+  normal case: the stdlib and the compilers reuse one cell for many ops.
+- An exported or promoted program persists a slot as one `MakeCell` operation (64 bytes), one
+  `SetLink` for its chain edge (64 bytes), and, because the number is an arena number, one more
+  `SetValue` that rewrites the bits (`program_export.cpp:572-578`, after the first `SetValue` loop
+  at `:556-567`). Three operations per slot today.
+
+### 2.2 Operand counts, variadics and streams
+
+- The count is data on the opcode, not on the wing. `OpcodeInfo::in` and `out` are
+  `{fixed, stride}`; `stride == 0` means exactly `fixed`, a positive stride means `fixed` head slots
+  then any whole number of `stride`-sized groups (`vortex/opcode_table.hpp:44-70`).
+  `acceptsOperands` is the check and the validators, export and the mesh seal call it.
+- A variadic opcode is just a longer rank. The stdlib's variadic builders and the VQL/VPL emitters
+  append slots one by one; `VqlMaskLinks`'s dimension and keep-bits pairs are `stride == 2` groups
+  that export walks (`program_export.cpp:326-345`).
+- A stream or an iterator is a property of the **operand** cell, kept in VM maps keyed by the
+  operand's cell number (`streamSlots_`, `iteratorSlots_`, `cellReferences_` in `vortex_vm.hpp`).
+  The wing slot is invisible to them. `VortexVM::runtimeSlot` maps an operand to a frame-local
+  backing cell after `wingOf` has resolved it (`vortex_frames.cpp:358-377`). So a representation
+  change in the slot touches none of the stream, iterator, frame or group machinery.
+- Slots that are pipelines' heads: a parameter cell may head a `+d.spin` pipeline
+  (`design/vortex-hyperstructural-runtime.md` §3.2); the pipeline hangs on the **operand** cell, so
+  fan-out of an operand shares its pipeline, and export follows it (`program_export.cpp:289-291`).
+
+### 2.3 What is also an integer reference but is not a wing slot
+
+These share the relocation map and are out of scope for the flip, but decide whether the map can be
+deleted (section 6.5): frame descriptor records (`vortex_frames.cpp:90-105`), closure and bindings
+records (`vortex_closures.cpp:183`, `vortex_bindings.cpp:487`), dimension operands (the **operand
+cell** is an `Int64` holding a `DimRef`: `program_export.cpp:310-324`, `:346-368`), cursor program
+counters (`program_export.cpp:455-457`), the `d.vql.dim` and `d.vql.nested` boxes
+(`program_export.cpp:57-100`, in flight as C6), and VAgent's ref-boxes and convention cells
+(`vagent/compiler.cpp:1150-1175`).
+
+## 3. Who writes a slot, and who reads one
+
+### 3.1 Writers
+
+Everything in C++ that creates a slot goes through `VortexCore::bindInput`/`bindOutput`, with one
+exception (VAgent). Line counts from `grep -c` over `apps/` and `tests/`:
+
+| writer                                                                                        | `bindInput`/`bindOutput` lines |          emit-site lines through its wrapper |
+| --------------------------------------------------------------------------------------------- | -----------------------------: | -------------------------------------------: |
+| `vortex/vortex_stdlib.cpp` (builders: arithmetic, `std:goal`, scan, …)                        |                   408 (309+99) |                                            0 |
+| `vicon/compiler.cpp`                                                                          |                     96 (80+16) |                                            0 |
+| VQL: `vql/compiler.cpp:215,219` wrapper `emitInput`/`emitOutput`                              |                              2 |                  870 over 20 `compile_*.cpp` |
+| VPL: `vpl/compiler.cpp:277,282` wrapper                                                       |                              2 | 220 over 10 `lower_*.cpp` + `graph_emit.cpp` |
+| vlace: `vlace/lower_context.cpp:148,152` wrapper                                              |                              2 |                                           86 |
+| logic compiler (`vortex/logic_compile_core.cpp:404,405,553`)                                  |                              3 |                                            0 |
+| `vortex/held_closure.cpp:460,462` (assemble)                                                  |                              2 |                                            0 |
+| `vortex/mesh_evaluator.cpp:672,678` (hydrate)                                                 |                              2 |                                            0 |
+| `vortex/vortex_core.cpp:620,625` (`std:` entry builder), definitions                          |                              4 |                                            0 |
+| **VAgent** `vagent/compiler.cpp:1060-1105`: its own `bindIn`/`bindOut`/`bindInCapture`/`wing` |                   0 (own code) |                                81 call lines |
+| tests (62 files) and tools (`vql-shape-probe.cpp`)                                            |                          1,574 |                                            0 |
+
+Apps total: 525 lines that name `bindInput`/`bindOutput`, about 1,200 that reach it through a
+wrapper or `bindIn`. None of them passes anything but `(CellRef opcode, CellRef operand)`, so **a
+change that keeps that signature touches no call site**. Only the 6 functions in the first rows'
+bodies, the VAgent mirror, and tests that build a wing by hand change:
+
+- hand-built wings: `tests/xuzz/transport_and_or_parallel_test.cpp:456,465,633,635`,
+  `vortex_closure_test.cpp` (8 lines), `vagent_*` tests (about 60 lines naming `.grab`);
+- tests that read a slot as `Int64`: `vagent_fragment_test.cpp:460,479,496`,
+  `vagent_lineage_test.cpp:793,809`.
+
+VAgent's mirror matters because it is not a call into the core. `bindIn`/`bindOut` mint the same
+`Int64` slot and **also record it** in a per-body inventory (`recRef`, `EmissionRef`,
+`vagent/compiler.hpp:73-87`; `compiler.cpp:1060-1070`) so that reify can rebind it to a twin
+(`vagent/fragment.cpp:387-410`). `bindInCapture` (`compiler.cpp:1073-1085`) additionally appends the
+slot to the binding's `+d.clone` rank tail, so a captured binding is shared and not copied.
+
+### 3.2 Readers
+
+Through the accessor (`inputsOf`/`outputsOf`, which are `wingOf` plus `runtimeSlot`): about 130
+lines in 24 files under `apps/` and `tools/`: `vortex_vm.cpp` 59, `program_export.cpp` 10,
+`vortex_frames.cpp` 9, `vortex_string.cpp` 8, `vortex_core.cpp/.hpp` 10, `vortex_streams.cpp` 4,
+`vortex_resume.cpp` 4, `vagent/meta.cpp:533-534` and `:573`, the two compilers' operand helpers,
+`vortex_contracts.cpp:33-34`, `logic_relations.cpp`, `logic_compile_core.cpp`,
+`held_closure.cpp:309-313` (capture), `mesh_evaluator.cpp` (seal), `vortex_comparison.cpp:197`,
+`vpl/execution.cpp`, `vql/compile_call.cpp`, `tools/vql-rank-benchmark.cpp` and `tools/spikes/`.
+Tests: 116 lines. These never see the slot, so they do not change.
+
+Reading the slot cell directly, which does change:
+
+- `VortexCore::wingOf` itself (`vortex_core.cpp:382-399`). The only decoder.
+- `program_export.cpp:280-301`: walks both wings, asserts each slot is a non-negative `Int64` naming
+  a cell in the arena, registers `slot -> target` in `referenceOperands`, and follows the target's
+  pipeline.
+- `vortex_vm.cpp:3467-3520` and `:3657-3683`: ref-box lists on `+d.grab`/`+d.step` (they are
+  **boxes**, not wings: `Int64` records of an `OpcodeKind` that takes a list). Same shape, separate
+  card.
+- VAgent lineage and genesis: `vagent/lineage.cpp:150-175` (`restateRefSlots`), `:230-250`
+  (`harvestRelocationTargets`), `:500-515`, `vagent/records.hpp:55-70` (`refCell` marker),
+  `vagent/p16.cpp` (the re-kind ceremony), `vagent/fragment.cpp:387-410`. These exist because a
+  promote cannot see an `Int64` referent (section 6.3).
+- Closure, frame and bindings descriptors read their own `Int64` records
+  (`vortex_frames.cpp:194-232`, `vortex_closures.cpp:118,624,857,991`,
+  `vortex_bindings.cpp:205-210,568`). They are not wings, so they do not move with the flip.
+
+## 4. Design options
+
+### 4.1 Option A: the slot cell is a link to the operand (refused)
+
+The slot becomes a bare cell and a link along an operand dimension names the operand, either ordinal
+dimensions (`d.in.0`, `d.in.1`, …) or one dimension.
+
+- **Fan-out fails.** `ArenaManifold::link` maintains both ends and evicts what either end held
+  (`zigzag/arena_manifold.cpp:2172-2260`; the header says "exactly as Manifold::applyStructure()'s
+  SetLink does"). A slot linked posward to operand `X` on `d.in.0` sets `X`'s negward `d.in.0`
+  neighbour to that slot; a second consumer reading `X` at position 0 evicts the first. Using both
+  directions on one dimension gets two consumers, not N. A dimension per slot (the slot cell is a
+  cell, so it can name a dimension) puts `X`'s link run at one `DimLink` per consumer; the run
+  length is a `uint16` and `maxCellLinkRunCount` is 65,535 (`manifold.hpp:346,364`), a ceiling a
+  generated program with a shared constant can reach and then has to work around, which the owner's
+  "no ceilings users work around" ruling forbids. It also mints a dimension cell per consumer, which
+  the dimension directory (`d.dims`) then lists.
+- Seventeen `std:goal` holders already named one halt cell (`vortex-export-relocation.md` §12), so
+  fan-in is the common case, not the edge case.
+- **Hot path.** `linked(slot, dim)` scans the slot's link run, which is in `links_`, a different
+  array from the slot (`arena_manifold.cpp:1649-1705`), so the fetch reads two cache lines where it
+  reads one today, and a second link run (the operand's) is touched when the operand is read through
+  `linked(…, NEG)`. Estimated +1 cache miss per operand; unmeasured.
+- **Arena.** Per slot 32 + 12 (`d.step`) + 12 (the operand edge) + 12 on the operand: 68 bytes, 24
+  more than today. Persisted: `MakeCell`, `SetLink` (chain), `SetLink` (operand): three operations,
+  the same count as today but with no relocation rewrite.
+- **Format.** No `CompactOpNode` change, a version bump for the new meaning (the §11 precedent).
+- **Benefit it does have.** A link is a real edge, so promote and export walk it with no special
+  knowledge and `collectProgramRelocations` loses its wing loop. The cost is that it only works for
+  fan-out 1, which is not the data.
+
+### 4.2 Option B: the slot is a reference cell, `ValueKind::OpHandle` (recommended)
+
+The slot stays a bits-only cell, chained exactly as today. Its value kind is `OpHandle` and its bits
+name the operand: `core.makeReference`/`setReference`/`referenceTarget` already do this
+(`vortex_core.cpp:444-466`, `vortex_core.hpp:297-310`), so `bindInput` is `makeReference(operand)`
+followed by the same chain links.
+
+- **Fan-out works.** A reference cell is a value. Any number of slots may name one operand.
+- **Hot path: no change in indirections.** `wingOf` today reads the slot with `asInt64(slot)`
+  (`arena_manifold.cpp:1852-1873`: one `slot()` lookup, one kind compare, one `bit_cast`), then
+  `arena_.contains(ref)`. Option B replaces it with `handleTarget(slot)` (`:1875-1883`: the same
+  lookup, the same compare, a `static_cast`). Same cache line (`slots_`), same instruction count.
+  What dominates the fetch is outside the slot read: `wingOf` allocates a `std::vector` per call
+  (`std::ranges::to<std::vector>`, `vortex_core.cpp:398`), `VortexVM::inputsOf` walks it again
+  through `runtimeSlot` (an `activationFrames_.find` when a cursor is active,
+  `vortex_frames.cpp:358-371`), and each opcode calls both `inputsOf` and `outputsOf` (for example
+  `vortex_vm.cpp:801-802`). That is two heap allocations and at least `2 + n` `linked()` calls per
+  executed op. No benchmark isolates it: `VortexBenchmarkTest`
+  (`tests/xuzz/vortex_benchmark_test.cpp`) times link allocation and value splice, not operand
+  fetch, and `tools/layout-latency-probe.cpp` is a text-layout probe. `tools/vql-rank-benchmark.cpp`
+  measures repeated VM execution end to end and is the probe to run before and after (stage 0).
+- **Arena growth.** Zero per slot: still one cell plus the same links. Better, one fewer special
+  case: today `makeScalarCell(int64)` sets the kind `Int64` and the bits, and `makeReference` sets
+  `OpHandle` and the bits (`vortex_core.cpp:455`); both are `mintSlot` plus bits.
+- **Format.** No change to `CompactOpNode` (64 bytes, alignment, `offsetof(value) == 56`) and no new
+  `ValueKind` (`ops.hpp:155-163`). `OpHandle` already persists with the target as an op index that
+  the wire format carries as a `MicroversionId` (`store.cpp:3860-3866`, `:4041-4050`:
+  `structureValueTarget`), so a persisted reference is relocated by the existing store serialiser,
+  where an `Int64` is opaque to it. A program stored by the old reader has `Int64` slots the new
+  `wingOf` will not read; per AGENTS ("bump the version, don't carry a shim") bump
+  `opsSegmentFormatVersion` 3 to 4 (`segmented_ops_spool.hpp:58`) so old stores are refused by name,
+  as `ctltargets` did 2 to 3. No sample fixture holds a Vortex program (`grep` over
+  `tests/samples/`), so nothing is regenerated.
+- **Persisted cost.** `MakeCell` with kind `OpHandle` needs its target to exist when it is minted
+  (`Store::makeOpHandle` throws otherwise, `store.cpp:847-852`); a cycle (a loop's back edge held as
+  a slot) needs the delayed `SetValue` that promote already implements
+  (`arena_manifold.cpp:3029-3050`, `:3205-3270`), and export already does as its second loop. Net:
+  two operations per slot instead of three, because the bits are written once as the mapped
+  persisted target (the pattern at `program_export.cpp:566-570`, which today applies only to
+  `referenceHolders`).
+- **Reclaim, settle, copy-out.** None of them copies a wing. `ArenaManifold::compact()` rewrites
+  storage offsets, not cell numbers (`arena_manifold.cpp:2734-2780`). `copyOut` refuses an
+  `OpHandle` value, correctly: "its value is a handle into the program being released"
+  (`zigzag/arena_copy_out.cpp:85-88`, `arena_copy_out.hpp:37-38`), and a wing slot is part of the
+  program being released. Held closure capture and assembly go through `inputsOf`/`bindInput`
+  (`held_closure.cpp:309-313`, `:460-462`), so a held copy gets new slots made by the new
+  `bindInput` and nothing else is needed. One unverified risk: the VQL reclaim copy
+  (`zigzag/arena_topology_copy.cpp:45-48`) treats handle kinds specially; confirm a program
+  reachable from a root survives it before stage 2.
+- **Mesh.** The sealed artifact wire form names operands by artifact-local cell index
+  (`VortexInstruction::inputs`, hydrated at `mesh_evaluator.cpp:660-680`); the slot is rebuilt by
+  `bindInput` on each worker. No wire change.
+- **Does it delete the integer rewriting?** For wings, yes. The wing loop in
+  `collectProgramRelocations` (`program_export.cpp:280-301`) stops registering `slot -> target` and
+  only validates, and the slots are written by the generalised "an `OpHandle` is relocated by what
+  it names" rule that today covers `referenceHolders`. Promote follows an `OpHandle` that the caller
+  vouches for (`PromotionBudget::relocatedHandles`, `arena_manifold.cpp:2958-2962`, `:2988-2994`),
+  mints the target, and orders the mint (`:3029-3050`), so the operand cells that §14 found
+  unreachable are reached by the same walk, and the post-promote rewrite in
+  `promoteAndAttachToStore` (`vortex_host.cpp:660-700`) drops its wing half. See section 6.5 for
+  what remains.
+- **What B costs.** (1) `wingOf`'s `Int64` fallback ("the slot is itself the operand") must go or be
+  re-expressed (section 5). (2) The vouching list for promote is one `CellRef` per slot, built by
+  the same wing walk; a marker per slot (`d.mesh.relocation`, `vagent/records.hpp:55-70`) would add
+  a marker cell, a link and a `DimLink` per slot and is refused (section 7). (3) `ascii_visualizer`
+  and `zigzag_visualizer` print an `OpHandle` as `OpHandle (@target)`
+  (`vql/ascii_visualizer.cpp:694-698`), which is the right rendering and needs no change. (4) A slot
+  now reads as no `Int64` (`asInt64` returns nullopt), so every test that reads a slot as a number
+  changes (5 lines found).
+
+### 4.3 Option C: the operand cell is the slot (refused)
+
+Link the operand itself into the wing rank, `op +d.grab -> X +d.step -> Y`. `wingOf` already allows
+it (the fallback returns `masterOf(slot)`, `vortex_core.cpp:399`).
+
+- **Fan-out is impossible.** `X` has one `d.step` posward neighbour, so `X` can sit in one wing
+  once. A literal reused by two ops, or an operand read twice by one op, is the normal case.
+- It would also let an operand's own `d.step` links collide with whatever else ranks it on `d.step`
+  (every pipeline, every `d.step` list the stdlib builds).
+- Kept only as a **degenerate** read path for one reason: today's fallback. It is the ambiguity in
+  section 5, and B deletes it.
+
+### 4.4 Option D: the slot is a member of the operand's clone rank (refused)
+
+`vagent/compiler.cpp:1073-1085` (`bindInCapture`) already appends a slot to the binding's `+d.clone`
+rank tail, and `wingOf` falls back to `masterOf(slot)`. Made universal, every slot would be a clone
+of its operand. It is a link (so promote and export walk it) and fan-out works because a rank has no
+fixed arity.
+
+- **Hot path is worse than today and grows with fan-out.** `cloneMaster` follows `-d.clone` to the
+  head of the rank (`arena_manifold.cpp`, `cloneMaster`), O(position in the rank); the k-th consumer
+  of a shared constant walks k cells, and appending walks `rankTail` (O(N) per bind, quadratic to
+  compile N consumers). A constant used by a thousand ops is a thousand-cell chain.
+- **Identity is wrong.** A slot appended to the clone rank of an operand that is itself a clone
+  resolves to the group's master, not to the operand: `masterOf(slot)` loses which cell was named,
+  and the VM's per-operand maps (`streamSlots_`, `iteratorSlots_`, `cellReferences_`,
+  `localBacking`) are keyed by the operand cell. `d.clone` is "shared identity" for variables and
+  Vlog; using it for "is used by" conflates two meanings in one rank.
+- Writes through a clone resolve to the master (`writeValue`, `writeGuard_`), which is a semantic
+  change for output wings.
+
+### 4.5 Option E: a link carrying the use, via a per-use cell on a per-operand rank (refused)
+
+An operand-side "uses" rank on a dimension `d.use` whose members are the slot cells:
+`X +d.use -> slot1 +d.use -> slot2 …`. Unbounded fan-out, and a reverse index for free ("who reads
+X"). But a slot then belongs to **two** `d.use` ranks if it were also read from the opcode side, and
+the slot must still name which operand it points at: a slot's `d.use` predecessor chain ends at the
+operand, so reading it is a walk to the rank head, the same cost and the same identity problem as D.
+Refused with D.
+
+### 4.6 Options compared
+
+| option                 | fan-out | VM fetch cost                         | arena bytes per slot |           persisted ops per slot | `CompactOpNode` | version     | deletes wing rewriting |
+| ---------------------- | ------- | ------------------------------------- | -------------------: | -------------------------------: | --------------- | ----------- | ---------------------- |
+| today (`Int64` number) | yes     | 1 slot read                           |                   44 |          3 (make, link, rewrite) | unchanged       | n/a         | no                     |
+| A link per slot        | **no**  | 2 reads (slot, link run) +1 miss      |                   68 |             3 (make, link, link) | unchanged       | bump        | yes, but unusable      |
+| **B reference cell**   | yes     | 1 slot read, same cost                |                   44 | 2 (make, link; bits mapped once) | unchanged       | bump 3 to 4 | **yes** (wings)        |
+| C operand is the slot  | **no**  | none                                  |                   12 |                                1 | unchanged       | bump        | yes, but unusable      |
+| D clone-rank member    | yes     | O(rank position) walk; wrong identity |                   56 |                                3 | unchanged       | bump        | yes                    |
+| E per-operand use rank | yes     | O(rank position) walk                 |                   56 |                                3 | unchanged       | bump        | yes                    |
+
+The byte column is `CellSlot` 32 plus `DimLink` 12 per dimension the slot is on; the A column adds
+the operand edge on the slot and a second one on the operand. Persisted operation counts are from
+`exportProgram`'s two `SetValue` loops (`program_export.cpp:556-578`) and the `setLink` loop at the
+end.
+
+## 5. The guess in `wingOf`, and what a typed reference removes
+
+`wingOf` reads a slot's `Int64`, and **if it names a cell the arena can reach** it is a reference;
+otherwise "the slot is itself the operand" (`vortex_core.cpp:384-399`). The test is the value, not
+the kind. A slot that is itself an operand and holds the integer 7 in an arena of 100 cells resolves
+to cell 7. I did not find a writer that creates such a slot (`bindInput` always mints a reference
+slot; `bindInCapture` also mints an `Int64(binding)`), so the branch may be dead, but nothing proves
+it and no test pins it. A typed reference makes the question unnecessary: a slot is an `OpHandle` or
+it is refused by name. It is the same argument §9 of the export note made against "relocate any
+`Int64` that looks like an arena number", applied to the reader.
+
+## 6. Consequences, per area
+
+### 6.1 Blast radius, option B
+
+| area                     | files | approx. lines | what changes                                                                                     |
+| ------------------------ | ----: | ------------: | ------------------------------------------------------------------------------------------------ |
+| core accessor and writer |     2 |      about 40 | `bindInput`, `bindOutput`, `wingOf` in `vortex_core.{hpp,cpp}`; `slotTarget` accessor            |
+| export and promote       |     2 |      about 80 | `program_export.cpp` wing loop, generalised handle rule, `vortex_host.cpp:660-700` rewrite       |
+| VAgent                   |     7 |     about 250 | `compiler.cpp:1060-1105`, `fragment.cpp`, `lineage.cpp`, `records.hpp`, `p16.cpp`, `genesis.cpp` |
+| format version           |     1 |             2 | `segmented_ops_spool.hpp:58`, plus the by-name refusal text                                      |
+| tests                    |   ~12 |     about 150 | tests that read a slot as `Int64`, hand-built wings, the export/promote tests, a new slot test   |
+| call sites               |     0 |             0 | the 1,750 emit sites keep `(opcode, operand)`                                                    |
+
+No fixture is regenerated: `tests/samples/` holds no Vortex program, and `CompactOpNode` does not
+change. The two arena-level suites that assert layout are `tests/xuzz/vortex_core_test.cpp` (slot
+reads), `tests/xuzz/promote_program_test.cpp` and `jump_indirect_test.cpp` (persisted slots).
+
+### 6.2 Risk areas
+
+- **Performance.** The slot read is unchanged; the per-op allocations (section 4.2) are the real
+  cost and are independent of this change. Risk is that a surrounding cleanup is attributed to it,
+  hence stage 0.
+- **Mesh wire format.** Unchanged (section 4.2).
+- **VAgent genesis.** The largest risk. VAgent's fragments record each slot as a ref and replay it
+  by rebinding (`fragment.cpp:387-410`); an `OpHandle` slot must still be rebound to the twin, by
+  setting the handle bits instead of the `Int64`. The lineage restate and the P16 ceremony are
+  written for `Int64` and are partly deleted (section 6.3). `vagent_p15_test`, `vagent_p16_test`,
+  `vagent_lineage_test`, `vagent_fragment_test`, `vagent_genesis_test` gate it.
+- **Stdlib builders.** No change in call shape. Builders that read their own slot back (a handful
+  that call `arena.asInt64` on a wing slot) are found by the new `slotTarget` accessor refusing to
+  compile against `asInt64`; none was found by `grep` in `vortex_stdlib.cpp`.
+- **Promote.** The vouching list is the one new coupling. It must contain every slot cell the walk
+  will reach, or promote refuses the program by name ("a reference cell made by a layer that writes
+  no marker … is otherwise refused", `arena_manifold.hpp`, `relocatedHandles` comment).
+
+### 6.3 What VAgent can delete once slots are references
+
+The P16 ceremony re-kinds every marked `Int64` ref cell to `OpHandle`, publishes, then restores it,
+because "a live `OpHandle` slot reads as no `int64`, so no op may run while re-kinded cells stand"
+(`vagent/p16.cpp:9-30`). `restateRefSlots`/`harvestRelocationTargets` exist because "promote cannot
+see an `Int64`-carried referent" (`vagent/records.hpp:55-60`; `lineage.cpp:150-250`). For wing slots
+both are unnecessary once the slot is an `OpHandle` natively and is vouched for. They stay for the
+other four ref classes the inventory lists (a jump/branch/choice reference, a ref-box, a
+`dimConstant`, a callsite convention cell; `vagent/compiler.hpp:65-71`) until those convert. So the
+deletion is partial: wing slots leave the marker inventory, the harvest and the ceremony's slot set,
+and the rest of the machinery shrinks only as the other classes convert.
+
+### 6.4 Reclaim, settle, copy-out
+
+Covered in section 4.2. No path copies a wing; all copy a result. The VQL reclaim copy through
+`arena_topology_copy.cpp` is the one to check in stage 2.
+
+### 6.5 Can the relocation map's integer rewriting be deleted entirely
+
+Not by slots alone. `ProgramRelocations::references` (`program_export.hpp:26`) also carries:
+
+1. frame, closure and bindings descriptor records (`addFrameReferences`, `collectClosureReferences`,
+   `program_export.cpp:111-170`);
+1. dimension operands (the operand cell is an `Int64` naming a `DimRef`: `:310-324`, `:346-368`);
+1. cursor program counters (`:455-457`);
+1. the `d.vql.dim` / `d.vql.nested` boxes (`collectBoxes`, `:57-100`; C6, in flight).
+
+After B, `references` holds only these, `referenceHolders` becomes "every `OpHandle` in the arena"
+(so `collectProgramRelocations` no longer needs to discover them), and the map shrinks to a list of
+integers that name cells. Deleting it needs each of the four converted, each a separate card: (1)
+descriptor records as reference cells, (2) a dimension operand as a reference cell to the dimension,
+(3) the cursor counter as a reference on the cursor cell, (4) C6.
+
+## 7. Refused alternatives
+
+- **A link per slot, ordinal or not** (option A): fan-out breaks it and a per-consumer dimension has
+  a ceiling that users would work around.
+- **The operand is the slot** (C): fan-out is the normal case.
+- **A clone-rank member** (D, and E): O(rank position) per fetch, wrong identity.
+- **A marker per slot** (`d.mesh.relocation → "cell"`, as VAgent does for ref-boxes): one extra
+  cell, link and `DimLink` per slot (more than 100 bytes persisted) to tell promote what the slot's
+  kind already says. Vouching through `relocatedHandles` costs one `CellRef` in a span.
+- **Teach `ArenaManifold::promote` that a slot is a reference** (a layer-crossing change the
+  `promotefix` note refused: it would carry Vortex's operand layout into the zigzag layer), or make
+  promote treat every `OpHandle` as relocating: it is the guess `relocatedHandles` was added to
+  avoid ("promote guessing from an OpHandle's kind alone"). Kept as the fallback if building the
+  vouching list proves wasteful, and then it is its own core approval.
+- **A new `ValueKind` for operand slots.** `ValueKind` is a 3-bit field in `CompactOpNode::flags`
+  (`ops.hpp:149-165`), 8 values, 7 used. Spending the last one for a distinction `OpHandle` already
+  carries ("this cell names that cell") is not warranted.
+- **Keep `Int64`, declare it relocatable** (the export note's option A, §13.9): an integer that
+  names a cell is the thing the rule forbids.
+- **Remove the VM's two-vector fetch while doing this.** A separate optimisation; bundling it makes
+  the performance claim unmeasurable.
+
+## 8. Staged path
+
+Each stage is separately mergeable and testable; stage 2 is the only one with a format bump.
+
+- **Stage 0, baseline, no code.** Run `tools/vql-rank-benchmark` (and add a micro-benchmark in
+  `vortex_benchmark_test.cpp` that times `inputsOf`/`outputsOf` on a 3-operand op) headless under
+  the XDG redirect, record the numbers in this note. Without it no later cost claim holds.
+- **Stage 1, one accessor.** Add `VortexCore::slotTarget(CellRef slot) -> optional<CellRef>` and
+  `VortexCore::wingSlots(opcode, side)` and route `wingOf`, the export wing loop
+  (`program_export.cpp:280-301`) and VAgent's `restate`/`harvest` through them. No representation
+  change, so no format bump and no fixture. **This is the smallest step that pays for itself**: it
+  replaces four hand-written `asInt64`-names-a-cell decodes with one, makes the guess in section 5
+  visible in a single function (so it can be deleted or pinned by a test), and is the seam stage 2
+  flips.
+- **Stage 2, flip the representation.** `bindInput`/`bindOutput` mint `makeReference(operand)`;
+  `wingOf` and `slotTarget` read `handleTarget`; delete the `Int64` fallback (needs the VM-semantics
+  approval below); `program_export` validates and writes slots as reference holders and the wing
+  half of the map goes; `promoteAndAttachToStore` vouches for the slots and drops its wing rewrite;
+  VAgent's `bindIn`/`bindOut`/`wing` and `bindInCapture` mint the same kind; bump
+  `opsSegmentFormatVersion` 3 to 4; update the 5 tests that read a slot as a number. Re-run
+  `promote_program_test`, `jump_indirect_test`, `vortex_*_export_test`, the VAgent suites and the
+  E2E.
+- **Stage 3, delete the VAgent compensation for wing slots** (section 6.3): the slot half of the
+  marker inventory, `restateRefSlots`, and the P16 ceremony's slot set.
+- **Stage 4, other integer references, one card each** (section 6.5), after which
+  `ProgramRelocations::references` is empty and the map is deleted.
+
+## 9. Core changes, each needing its own approval
+
+Per the standing ruling that each core or standard-library change needs its own approval:
+
+1. `VortexCore::bindInput`/`bindOutput`/`wingOf` represent a slot as an `OpHandle` reference cell,
+   and `opsSegmentFormatVersion` 3 to 4 (stage 2). Justification: section 4.2.
+1. The VM-semantics change that a slot that is not a reference is refused by name, deleting the
+   "slot is itself the operand" fallback (stage 2). Justification: section 5.
+1. `promoteAndAttachToStore` vouches for every slot through `PromotionBudget::relocatedHandles` (no
+   `ArenaManifold` change). If the owner prefers promote to treat every `OpHandle` as relocating,
+   that is a separate `ArenaManifold::promote` approval (section 7).
+1. VAgent's recording and ceremony changes (stages 2 and 3).
+1. Each card of stage 4.
+
+## 10. Open questions for the owner
+
+1. Is an `OpHandle` reference cell the intended reading of "a cell or a link"? The export note
+   accepted it for `JumpIndirect` and return frames; this makes it the universal operand form.
+1. May the stage 1 accessor land first, on its own, as a pure refactor?
+1. Should the per-op `std::vector` allocations in `wingOf` and `VortexVM::inputsOf` be a separate
+   card after stage 0 measures them?
+1. Should the reclaim copy check (section 4.2) be a stage 1 test, before the flip?
+
+## 11. Stages 0 and 1: results (2026-12-04, branch `slotaccess`)
+
+The owner approved stages 0 and 1 on 2026-12-04. Stage 2 (flip the representation, delete the
+fallback, bump the ops format) and everything after it remain unapproved.
+
+### 11.1 Stage 0: the baseline
+
+- `VortexBenchmarkTest.OperandFetchThroughput` (`tests/xuzz/vortex_benchmark_test.cpp`) times
+  `inputsOf` then `outputsOf` on every opcode of a compiled VQL program (the rank query and its
+  filtered form: 86 opcodes, 161 slots) and on 64 hand-built ops of 3 inputs and 1 output (256
+  slots). Each sample is 200 sweeps; the printed figure is the median of 21 samples, nanoseconds per
+  `inputsOf`+`outputsOf` pair. It asserts no bound (the machine is not fixed) and prints
+  `[ BENCHMARK ]` lines like its neighbours.
+- `tools/vql-rank-benchmark` (`make vql-rank-benchmark`, which is not in the default `make`), rank
+  size 256, 30 repeats, plain and `--functor`. The figure is `median_run_us` of one 2,065-cycle run.
+
+Baseline, `feature/vql-completion` at `c809a367` plus the benchmark test, nothing else running on
+this worktree (median of 5 runs):
+
+| measure                                    |    median | runs                           |
+| ------------------------------------------ | --------: | ------------------------------ |
+| operand fetch, compiled VQL (ns per pair)  |     148.7 | 183.9 144.5 137.8 161.3 148.7  |
+| operand fetch, 3 in 1 out (ns per pair)    |     295.2 | 299.8 271.2 264.3 295.2 305.8  |
+| `vql-rank-benchmark` plain (`median_run_us`) |    2877.5 | 3441 2747 2921 2877 2920       |
+| `vql-rank-benchmark --functor`             |    2909.0 | 3490 2807 2909 2912 2805       |
+
+The first run of each series is cold and runs high.
+
+### 11.2 Stage 1: what changed
+
+One accessor pair and one slot lister, in the Vortex core layer
+(`vortex/vortex_core.{hpp,cpp}`, namespace `zigzag::vortex`):
+
+- `slotTarget(arena, slot) -> std::optional<CellRef>`: the one decode of a slot. It is nullopt for a
+  cell that is not an `Int64`, a negative value, or a value wider than a `CellRef`. It says what the
+  cell holds, not whether that cell exists; a caller that needs a live target adds
+  `arena.contains`.
+- `makeSlot(arena, target) -> CellRef`: the one writer of a slot's value, so reader and writer are
+  a pair that stage 2 flips together.
+- `VortexCore::wingSlots(opcode, side)`: the slot cells of a wing, lazily (a `RankView`), where
+  `inputsOf`/`outputsOf` list what the slots name.
+
+Readers and writers routed through them:
+
+| site                                                                                      | before                                           | after                                  |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------- |
+| `VortexCore::wingOf`                                                                      | inline `asInt64` lambda, own rank walk           | `slotTarget` + `wingSlots`             |
+| `VortexCore::bindInput`/`bindOutput`                                                      | `makeScalarCell(int64)`                          | `makeSlot`                             |
+| `program_export.cpp` wing loop                                                            | own walk, own range checks                       | `wingSlots` + `slotTarget` + `contains` |
+| `vagent/compiler.cpp` `bindIn`, `bindOut`, `bindInCapture`, `bindInNamed`                 | `makeScalarCell(int64)`                          | `makeSlot`                             |
+| `vagent/records.hpp` `refCell`                                                            | `makeScalarCell(int64)`                          | `makeSlot`                             |
+| `vagent/lineage.cpp` `restate`, `harvestRelocationTargets`, the marked-ref harvest        | `asInt64` + `static_cast<CellRef>`               | `slotTarget`                           |
+| `vagent/p16.cpp` re-kind ceremony                                                         | `asInt64` + `static_cast<CellRef>`               | `slotTarget`                           |
+| `vagent_fragment_test.cpp` (3 lines), `vagent_lineage_test.cpp` (2 lines)                 | `asInt64` compared with a cast                   | `slotTarget`                           |
+
+`vagent/fragment.cpp` has no slot decode: the plan's citation (`:387-410`) is the recipe writer,
+which records slots but never reads one.
+
+Not converted, on purpose: the other `Int64`-carried references in VAgent that are not wing slots
+(the `+d.owner`/`+d.holder` scope arms at `lineage.cpp:106`, the ops-member positions at
+`lineage.cpp:331`, the jump/branch/dimension convention cells at `compiler.cpp:1150-1169`, the
+callsite argument cell at `:2086`, `records.hpp:104`). They are separate classes of reference that
+stage 2 does not flip (section 6.3); routing them through a slot accessor would claim a uniformity
+they do not have. They belong to the stage 4 cards.
+
+`program_export`'s wing loop kept its loud cycle refusal: the rank view stops quietly at a ring or
+a self-link, so the loop also refuses a wing whose last slot still has a successor.
+
+No representation change, no format change, no fixture.
+
+### 11.3 Where `wingOf` guesses: every case that reaches the fallback
+
+The guess is now one named function, `VortexCore::slotIsOperand`, with a trace-level log line in
+the `vortex.slot` category. To find every case, a temporary `stderr` line was put in it and all
+three test binaries (`xuzz_test` 5,486 tests, `zigzag_test`, `gleditor_test`) were run against a
+full `make` (so the child processes the end-to-end tests launch carried it too, though their
+stderr is captured). It was removed afterwards.
+
+It was reached 5 times, in 2 tests, and nowhere else:
+
+| test                                                                                         | hits | what the slot is                                                       |
+| -------------------------------------------------------------------------------------------- | ---: | ---------------------------------------------------------------------- |
+| `TransportAndOrParallelTest.Model1OracleRecomputationFastForwardsWithoutPushingAncestorChoicePoints` |    4 | a plain (valueless) cell hung on the wing by hand: not an `Int64`      |
+| `TransportAndOrParallelTest.Model2ShadowDeltaPrefixPreservesParentLogicBindingsAtDepthGreaterThanOne` |    1 | the same                                                               |
+
+Both are in `tests/xuzz/transport_and_or_parallel_test.cpp` (`:456`, `:465`, `:633`, `:635`),
+which link the operand cell itself onto `+d.grab` instead of calling `bindInput`. No compiler,
+stdlib builder, VAgent emitter or CLI path hit it: every production slot is an `Int64` naming a
+live cell. The two sub-cases of the guess are:
+
+1. The slot is not an `Int64`: read as the operand itself through its clone master. Reached by the
+   two tests above.
+1. The slot is an `Int64` that names no cell the arena holds (negative, wider than a `CellRef`, or
+   past the arena's last cell): also read as the operand itself. Reached by nothing in the suite.
+
+The third behaviour is the ambiguity of section 5: an `Int64` operand cell hung on the wing whose
+number happens to name a live cell is read as a reference. No test or producer does this.
+`VortexCoreTest.AWingSlotThatNamesNoCellIsReadAsTheOperandItself` now pins all three, so removing
+the fallback (stage 2, a separate approval) shows up as a deliberate test change. The evidence says
+the fallback can be deleted if the two transport tests are changed to build their wings with
+`bindInput`; that is the whole cost found.
+
+### 11.4 After: stage 1 is not neutral, it is faster
+
+The machine was heavily loaded when the after run was made (load average 36 on 32 cores, other
+agents building), so absolute numbers are about 1.5 times the quiet baseline and the baseline
+column above cannot be compared with them. The comparison that holds is an interleaved A/B: the
+stage 0 binaries and the stage 1 binaries alternated, 9 pairs, median of 9, same load.
+
+| measure                                   | before (`c809a367`) | after (stage 1) |   change |
+| ----------------------------------------- | ------------------: | --------------: | -------: |
+| operand fetch, compiled VQL (ns per pair) |               240.7 |           173.9 |    -28 % |
+| operand fetch, 3 in 1 out (ns per pair)   |               421.1 |           257.6 |    -39 % |
+| `vql-rank-benchmark` plain (us)           |              4640.5 |          4282.4 |     -8 % |
+| `vql-rank-benchmark --functor` (us)       |              4654.8 |          4315.3 |     -7 % |
+
+The cause is in the old lambda, not the new one. `wingOf` ended its chain with
+`.value_or(masterOf(slot))`, and `value_or` evaluates its argument eagerly, so every slot paid a
+`cloneMaster` walk whether or not the slot was a reference. The fallback now runs only when needed
+(`slotIsOperand`). That is a free consequence of making the guess a named branch, and it prices the
+guess: it was about a third of operand fetch. The rank benchmark moves less because most of its
+time is in the VM around the fetch. Stage 2's flip should be compared against the "after" column.
+
+### 11.5 Linked's row
+
+`Linked`'s row said `in = exactly(4)` while the VAgent compiler emits six operands for a filtered
+step (`vagent/compiler.cpp:1727-1735`, the filter's dimension and direction after the follow flag),
+and the VM reads at most six (`vortex_vm.cpp:3464-3480`). The table is the truth, so the row is now
+`pairsAfter(4)`: four, then any whole number of (dimension, direction) pairs. The table cannot say
+"four or six", so it also admits eight and ten, which the VM ignores rather than refuses; the row
+carries that comment.
+
+What relied on the old count: `vagent`'s `validate` reads `in.fixed` and the stride from the table
+`mintMetaBindSet` fills, so a filtered `Linked` in a fragment was refused by arity before and is
+accepted now (`VagentArityTest.LinkedTakesFourOperandsAndAFilterPairAndOneOutput` pins it);
+`program_export` consults `in.fixed` for the optional filter dimension (`dimensionOperands`
+`{1, 4}`) and does not call `acceptsOperands` for `Linked`, so export was never refused by the
+count. `OpcodeTablesAgreeTest.LinkedAcceptsTheFilterPairAndNothingBetween` pins the row. Nothing
+else read it: `kCountChecked` does not list `Linked`.

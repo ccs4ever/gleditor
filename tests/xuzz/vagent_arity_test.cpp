@@ -147,6 +147,21 @@ TEST(VagentArityTest, VqlMaskProbeTakesOwnerDefaultAndMaskPairsAndOneOutput) {
         << outputs << " outputs";
 }
 
+TEST(VagentArityTest, LinkedTakesFourOperandsAndAFilterPairAndOneOutput) {
+  Harness h;
+  // subject, dimension, direction, follow, then the filter's dimension and
+  // direction: the six the VAgent compiler emits for a filtered step.
+  for (const std::size_t inputs : {4U, 6U}) {
+    const auto report = h.validateShape(OpcodeKind::Linked, inputs, 1);
+    EXPECT_TRUE(report.ok) << inputs << " inputs: " << report.detail;
+  }
+  for (const std::size_t inputs : {0U, 3U, 5U}) {
+    const auto report = h.validateShape(OpcodeKind::Linked, inputs, 1);
+    EXPECT_FALSE(report.ok) << inputs << " inputs";
+    EXPECT_NE(report.detail.find("arity"), std::string::npos) << report.detail;
+  }
+}
+
 TEST(VagentArityTest, ApplyPathTakesSubjectsHandleCeilingAndOneOutput) {
   Harness h;
   EXPECT_TRUE(h.validateShape(OpcodeKind::ApplyPath, 3, 1).ok);

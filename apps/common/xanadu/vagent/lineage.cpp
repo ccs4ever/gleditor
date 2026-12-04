@@ -155,12 +155,10 @@ restateRefSlots(Store &lineage, xanadu::MicroversionId version,
       stepDim == zigzag::noCell)
     return version;
   const auto restate = [&](zigzag::CellRef slot) {
-    const auto named = arena.asInt64(slot);
+    const auto named = zigzag::vortex::slotTarget(arena, slot);
     if (!named) return;
-    const auto position = twinOf(static_cast<zigzag::CellRef>(*named));
-    if (position == zigzag::noCell ||
-        position == static_cast<zigzag::CellRef>(*named))
-      return;
+    const auto position = twinOf(*named);
+    if (position == zigzag::noCell || position == *named) return;
     const auto foldSlot = twinOf(slot);
     if (foldSlot == zigzag::noCell) return;
     version = lineage.setValue(
@@ -236,9 +234,8 @@ markedRelocationSlots(ArenaManifold &arena) {
 harvestRelocationTargets(ArenaManifold &arena) {
   std::vector<zigzag::CellRef> targets;
   for (const auto slot : markedRelocationSlots(arena)) {
-    const auto named = arena.asInt64(slot);
-    if (named && zigzag::isEphemeral(static_cast<zigzag::CellRef>(*named)))
-      targets.push_back(static_cast<zigzag::CellRef>(*named));
+    const auto named = zigzag::vortex::slotTarget(arena, slot);
+    if (named && zigzag::isEphemeral(*named)) targets.push_back(*named);
   }
   return targets;
 }
@@ -509,10 +506,8 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
     if ((refDim && arena.linked(slot, *refDim, zigzag::DimVector::NEG)) ||
         (refForDim && arena.linked(slot, *refForDim, zigzag::DimVector::NEG)))
       continue;
-    const auto named = arena.asInt64(slot);
-    if (!named) continue;
-    const auto target = static_cast<CellRef>(*named);
-    if (zigzag::isEphemeral(target)) durable.push_back(target);
+    const auto target = zigzag::vortex::slotTarget(arena, slot);
+    if (target && zigzag::isEphemeral(*target)) durable.push_back(*target);
   }
   // Opt the same state-side shadows into committing edge-clears: the
   // `d.patch`/`d.code` rank unlinks unlearn/de-registration drop can now be
