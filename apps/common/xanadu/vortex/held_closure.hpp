@@ -20,6 +20,14 @@
  * on capture() and each refusal names its cell. The image owns copies and no
  * cell number, so it stays valid whatever happens to the source.
  *
+ * A shape or path a body applies (the handle operand of ApplyPath, ShapeHolds,
+ * ApplyShape and ShapeProject) is copied by value too, with the rules, boxes,
+ * nested shapes and path steps it owns, and the copy is given a witness of its
+ * own. That is the by-value ruling of computed shape rules (route (a): a value
+ * is copied where it is made, never shared), applied to the handle; a shape is
+ * not held by reference because a reference to a cell the source's program
+ * minted would dangle at the release this image exists to survive.
+ *
  * Cells and dimensions, not a blob. A held closure is the closure value the
  * VM already reads, plus one link on d.vortex.held from its root to a box cell
  * holding the release epoch the root was minted in. The box is a cell of its
@@ -142,8 +150,34 @@ struct HeldDescriptorNode {
   std::optional<std::vector<std::optional<std::string>>> formalNames;
 };
 
-using HeldNode =
-    std::variant<HeldDataNode, HeldOpNode, HeldFrameNode, HeldDescriptorNode>;
+/// One cell of a shape or path handle's graph (the rules, their boxes, the
+/// nested shapes, the path steps), copied by value. A handle is its cells, so
+/// the image carries them as it carries an operand: content and value, and the
+/// links between the copies named by the dimension's text, since the image
+/// holds no cell number of any arena.
+struct HeldGraphEdge {
+  std::string dimension;
+  std::size_t target{};
+};
+
+struct HeldGraphNode {
+  HeldCellImage image;
+  /// Positive-direction links only: the negative end of each is the other
+  /// copy's own entry.
+  std::vector<HeldGraphEdge> edges;
+  /// A reference cell (a shared nested shape): the graph node it names.
+  std::optional<std::size_t> names;
+  /// A reference cell naming a dimension (a rule's or step's d.vql.dim box):
+  /// the dimension's name, found again where the image is assembled.
+  std::optional<std::string> namesDimension;
+  /// The cell carried a freshness witness (it is a shape or a path). The copy
+  /// is a new cell, so it is given a witness of its own at assembly and the
+  /// source's box is not copied.
+  bool witnessed{false};
+};
+
+using HeldNode = std::variant<HeldDataNode, HeldOpNode, HeldFrameNode,
+                              HeldDescriptorNode, HeldGraphNode>;
 
 struct HeldClosureImage;
 
@@ -183,9 +217,14 @@ struct HeldClosureImage {
  *  - a cell that is a proxy, a quote occurrence, quotes store bytes, or holds
  *    a handle (OpHandle, ExternRef, ForeignOpHandle, or any kind that is not
  *    None, Bool, Int64, Double or Timestamp);
- *  - an instruction whose opcode-table row refuses export (a run-time handle
- *    names a cell number that a copy would leave pointing at the source), or
- *    that is memoized;
+ *  - an instruction whose opcode-table row refuses export, or that is
+ *    memoized or whose row carries a captureRefusal;
+ *  - a shape or path handle (the handle operand of ApplyPath, ShapeHolds,
+ *    ApplyShape and ShapeProject) is the one linked operand a closure may
+ *    hold: it is copied with every cell it owns (rules, boxes, nested shapes,
+ *    path steps) and given a witness of its own, and refused when the source
+ *    is not fresh (ArenaManifold::freshness) or links on a dimension that is
+ *    not one of the shape or path dimensions;
  *  - a control-flow instruction (Jump, Branch, Call, Choice and the cell
  *    forms) whose target is a number written at run time and not the
  *    instruction cell: the same copy would keep naming the source. A target

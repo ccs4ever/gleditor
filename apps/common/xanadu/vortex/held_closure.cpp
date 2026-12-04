@@ -6,6 +6,8 @@
 #include <unordered_set>
 
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vql/path_cells.hpp"
+#include "common/xanadu/vql/shape_cells.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -22,7 +24,7 @@ struct Refused {
   throw Refused{std::move(message)};
 }
 
-enum class Role : std::uint8_t { Data, Op, Frame, Descriptor };
+enum class Role : std::uint8_t { Data, Op, Frame, Descriptor, Graph };
 
 constexpr Role roleOf(const HeldNode &node) {
   return static_cast<Role>(node.index());
@@ -32,7 +34,8 @@ static_assert(
     std::is_same_v<std::variant_alternative_t<1, HeldNode>, HeldOpNode> &&
     std::is_same_v<std::variant_alternative_t<2, HeldNode>, HeldFrameNode> &&
     std::is_same_v<std::variant_alternative_t<3, HeldNode>,
-                   HeldDescriptorNode>);
+                   HeldDescriptorNode> &&
+    std::is_same_v<std::variant_alternative_t<4, HeldNode>, HeldGraphNode>);
 
 constexpr std::string_view roleName(const Role role) {
   switch (role) {
@@ -44,6 +47,8 @@ constexpr std::string_view roleName(const Role role) {
     return "a frame descriptor";
   case Role::Descriptor:
     return "a closure descriptor";
+  case Role::Graph:
+    return "a shape or path cell";
   }
   return "unknown";
 }
@@ -72,7 +77,9 @@ private:
 class Capturer {
 public:
   Capturer(const VortexVM &vm, const std::size_t nodeLimit)
-      : vm_(vm), arena_(vm.core().arena()), nodeLimit_(nodeLimit) {}
+      : vm_(vm), arena_(vm.core().arena()), nodeLimit_(nodeLimit),
+        shapeDims_(xanadu::vql::findShapeDimensions(vm.core())),
+        pathDims_(xanadu::vql::findPathDimensions(vm.core())) {}
 
   HeldClosureImage run(const CellRef root) {
     // First: a stale root's records may read as another closure's.
@@ -156,6 +163,8 @@ private:
       return add(HeldFrameNode{}, cell);
     case Role::Descriptor:
       return add(HeldDescriptorNode{}, cell);
+    case Role::Graph:
+      return add(HeldGraphNode{}, cell);
     }
     refuse("unknown node role");
   }
@@ -176,6 +185,9 @@ private:
         break;
       case Role::Descriptor:
         fillDescriptor(index, cell);
+        break;
+      case Role::Graph:
+        fillGraph(index, cell);
         break;
       }
     }
@@ -280,6 +292,8 @@ private:
          kind == OpcodeKind::PushGuard) &&
         at == 0)
       return Role::Frame;
+    if (handleOperandOf(kind) == at && carriesHandleMarker(operand))
+      return Role::Graph;
     if (isRuntimeObject(operand)) {
       if (!vm_.closureDescriptor(operand))
         refuse(std::format(
@@ -322,6 +336,114 @@ private:
     nodes_[index] = std::move(node);
   }
 
+  /// A shape or a path, by the marker's self-link. A handle operand that
+  /// carries none is read as any operand is, and refused if it is linked.
+  [[nodiscard]] bool carriesHandleMarker(const CellRef cell) const {
+    if (!arena_.contains(cell)) return false;
+    return (shapeDims_ &&
+            arena_.linked(cell, shapeDims_->marker, DimVector::POS)) ||
+           (pathDims_ &&
+            arena_.linked(cell, pathDims_->marker, DimVector::POS));
+  }
+
+  [[nodiscard]] bool isHandleDimension(const DimRef dimension) const {
+    const auto in = [&](const auto &dims, const auto... members) {
+      return dims && (((*dims).*members == dimension) || ...);
+    };
+    return in(shapeDims_, &xanadu::vql::ShapeDimensions::marker,
+              &xanadu::vql::ShapeDimensions::rule,
+              &xanadu::vql::ShapeDimensions::kind,
+              &xanadu::vql::ShapeDimensions::to,
+              &xanadu::vql::ShapeDimensions::neg,
+              &xanadu::vql::ShapeDimensions::bidir,
+              &xanadu::vql::ShapeDimensions::dir,
+              &xanadu::vql::ShapeDimensions::target,
+              &xanadu::vql::ShapeDimensions::voided,
+              &xanadu::vql::ShapeDimensions::nested,
+              &xanadu::vql::ShapeDimensions::late,
+              &xanadu::vql::ShapeDimensions::via,
+              &xanadu::vql::ShapeDimensions::dim,
+              &xanadu::vql::ShapeDimensions::epoch) ||
+           in(pathDims_, &xanadu::vql::PathDimensions::marker,
+              &xanadu::vql::PathDimensions::step,
+              &xanadu::vql::PathDimensions::dir,
+              &xanadu::vql::PathDimensions::bidir,
+              &xanadu::vql::PathDimensions::clamp,
+              &xanadu::vql::PathDimensions::dim,
+              &xanadu::vql::PathDimensions::epoch);
+  }
+
+  [[nodiscard]] bool isEpochDimension(const DimRef dimension) const {
+    return (shapeDims_ && shapeDims_->epoch == dimension) ||
+           (pathDims_ && pathDims_->epoch == dimension);
+  }
+
+  /// One cell of a handle's graph. By value like every other node: the shape
+  /// is copied with its rules and boxes, so the closure owns what it reads and
+  /// the source may be released, reclaimed or edited. The graph is closed over
+  /// the shape and path dimensions only; a link on any other dimension is a
+  /// position in a slice or a store, which a value does not have.
+  void fillGraph(const std::size_t index, const CellRef cell) {
+    HeldGraphNode node;
+    if (arena_.valueKindOf(cell) == xanadu::ValueKind::OpHandle) {
+      // A box: a rule's or step's d.vql.dim names a dimension, a shared nested
+      // shape names another handle. Neither is a number in the image.
+      const auto named = arena_.handleTarget(cell);
+      if (!named || !arena_.contains(*named))
+        refuse(std::format("shape reference cell {} names no cell", cell));
+      node.image = HeldCellImage{.kind = xanadu::ValueKind::OpHandle,
+                                 .bits = 0,
+                                 .text = arena_.textOf(cell)};
+      // A dimension is a cell on the d.dims rank, found again by its name.
+      const auto rank = vm_.core().dims().dims;
+      if (arena_.linked(*named, rank, DimVector::POS) ||
+          arena_.linked(*named, rank, DimVector::NEG))
+        node.namesDimension = arena_.textOf(*named);
+      else
+        node.names = discover(*named, Role::Graph);
+    } else {
+      node.image = imageOf(cell, "shape");
+    }
+    std::optional<CellRef> witness;
+    bool marked = false;
+    for (const auto &link : arena_.dimensionsOf(cell)) {
+      const auto pos = link.neighbor(DimVector::POS);
+      const auto neg = link.neighbor(DimVector::NEG);
+      if (!pos && !neg) continue;
+      if (!isHandleDimension(link.dim))
+        refuse(std::format(
+            "shape cell {} is linked on dimension {} ({}): a held closure "
+            "copies a shape or path with its own dimensions and cannot name "
+            "a live cell with a position",
+            cell, link.dim, arena_.textOf(link.dim)));
+      if ((shapeDims_ && link.dim == shapeDims_->marker) ||
+          (pathDims_ && link.dim == pathDims_->marker))
+        marked = true;
+      if (isEpochDimension(link.dim)) {
+        witness = pos;
+        continue;
+      }
+      if (neg) static_cast<void>(discover(*neg, Role::Graph));
+      if (pos)
+        node.edges.push_back(
+            HeldGraphEdge{.dimension = arena_.textOf(link.dim),
+                          .target    = discover(*pos, Role::Graph)});
+    }
+    if (marked || witness) {
+      // The arena's own rule: a cell it made is fresh while the epoch it was
+      // minted in is the recorded one, a base cell always, and a cell with no
+      // witness is refused.
+      const auto fresh = arena_.freshness(cell, witness);
+      if (fresh != ArenaManifold::Freshness::Fresh)
+        refuse(std::format(
+            "shape or path cell {} is stale ({}): its number was released "
+            "and reused, or it was not made by a query of this session",
+            cell, ArenaManifold::toString(fresh)));
+      node.witnessed = true;
+    }
+    nodes_[index] = std::move(node);
+  }
+
   void fillFrame(const std::size_t index, const CellRef cell) {
     const auto parsed = vm_.frameDescriptor(cell);
     if (!parsed)
@@ -361,6 +483,8 @@ private:
   const VortexVM &vm_;
   const ArenaManifold &arena_;
   std::size_t nodeLimit_;
+  std::optional<xanadu::vql::ShapeDimensions> shapeDims_;
+  std::optional<xanadu::vql::PathDimensions> pathDims_;
   std::vector<HeldNode> nodes_;
   std::unordered_map<CellRef, std::size_t> memo_;
   std::vector<std::pair<std::size_t, CellRef>> pending_;
@@ -396,6 +520,53 @@ captureClosure(const VortexVM &vm, const CellRef closureValue,
 
 namespace {
 
+/// The links, the references and the witness of one copied shape or path cell.
+/// The dimensions are found by name; assembleClosure names them before its
+/// savepoint, so none is minted here.
+std::optional<std::string> wireGraph(VortexVM &vm, const HeldGraphNode &node,
+                                     const std::vector<CellRef> &cellOf,
+                                     const std::size_t at) {
+  auto &core        = vm.core();
+  auto &arena       = core.arena();
+  const CellRef own = cellOf[at];
+  if (node.names && !core.setReference(own, cellOf[*node.names]))
+    return "a shape reference cell could not be pointed at its copy";
+  if (node.namesDimension) {
+    const auto dimension = core.findDimension(*node.namesDimension);
+    if (!dimension || !core.setReference(own, *dimension))
+      return std::format("dimension {} is not named in this arena",
+                         *node.namesDimension);
+  }
+  for (const auto &edge : node.edges) {
+    const auto dimension = core.findDimension(edge.dimension);
+    if (!dimension)
+      return std::format("dimension {} is not named in this arena",
+                         edge.dimension);
+    expectWritten(
+        arena.link(own, *dimension, DimVector::POS, cellOf[edge.target]));
+  }
+  if (node.witnessed) {
+    const auto epoch = core.findDimension(xanadu::vql::viewEpochDimension);
+    const auto box   = arena.mintWitness(own);
+    if (!epoch || !box) return "a shape cell could not be given a witness";
+    expectWritten(arena.link(own, *epoch, DimVector::POS, *box));
+  }
+  return std::nullopt;
+}
+
+/// The names of the dimensions @p image's shapes and paths are made of, so
+/// the caller can name them before it takes a savepoint.
+void graphDimensionNames(const HeldClosureImage &image,
+                         std::vector<std::string> &names) {
+  for (const auto &node : image.nodes) {
+    const auto *graph = std::get_if<HeldGraphNode>(&node);
+    if (!graph) continue;
+    for (const auto &edge : graph->edges) names.push_back(edge.dimension);
+    if (graph->namesDimension) names.push_back(*graph->namesDimension);
+    if (graph->witnessed) names.emplace_back(xanadu::vql::viewEpochDimension);
+  }
+}
+
 /// The cells of one closure image and the closure value over them, with the
 /// witness box. The caller owns the savepoint, the dimension naming and the
 /// pruning on a throw.
@@ -412,6 +583,8 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
     arena.consumeWork();
     if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at]))
       cellOf[at] = makeCopy(arena, data->image);
+    else if (const auto *graph = std::get_if<HeldGraphNode>(&image.nodes[at]))
+      cellOf[at] = makeCopy(arena, graph->image);
     else if (const auto *op = std::get_if<HeldOpNode>(&image.nodes[at])) {
       cellOf[at] = makeCopy(arena, op->image);
       vm.setOpcodeKind(cellOf[at], op->kind);
@@ -467,6 +640,10 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
         core.attachPrecondition(cellOf[at], cellOf[condition]);
       for (const auto condition : op->postconditions)
         core.attachPostcondition(cellOf[at], cellOf[condition]);
+    } else if (const auto *graph =
+                   std::get_if<HeldGraphNode>(&image.nodes[at])) {
+      if (const auto refused = wireGraph(vm, *graph, cellOf, at))
+        return std::unexpected(HeldClosureRefusal{*refused});
     } else if (const auto *data = std::get_if<HeldDataNode>(&image.nodes[at])) {
       if (data->pipeline)
         core.attachPipeline(cellOf[at], cellOf[*data->pipeline]);
@@ -513,6 +690,11 @@ assembleClosure(VortexVM &vm, const HeldClosureImage &image,
       image.lens
           ? std::optional{core.findOrMintDimension(heldLensDimensionName)}
           : std::nullopt;
+  std::vector<std::string> graphNames;
+  graphDimensionNames(image, graphNames);
+  if (image.lens && image.lens->put)
+    graphDimensionNames(*image.lens->put, graphNames);
+  for (const auto &name : graphNames) core.findOrMintDimension(name);
   try {
     zigzag::ArenaSavepoint savepoint(arena);
     const auto root = assembleOne(vm, image, heldDimension);

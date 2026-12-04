@@ -29,6 +29,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
@@ -152,6 +153,73 @@ Built build(const Env &env, const OpcodeKind kind, const Form form) {
   return built;
 }
 
+/// A closure whose body is @p kind over a subject the call supplies and the
+/// operands @p inputs after it (the first, the subject, is replaced). The body
+/// names the handle it is given, so holding the closure is what copies the
+/// shape or path into its image.
+CellRef closureOverOpcode(const Env &env, const OpcodeKind kind,
+                          const std::vector<CellRef> &inputs) {
+  // ShapeHolds tests one candidate; the other three take a stream.
+  const auto port    = kind == OpcodeKind::ShapeHolds ? FramePortKind::Cell
+                                                      : FramePortKind::Stream;
+  const auto subject = env.arena.makeCell("applied subject");
+  const auto answer  = env.arena.makeCell("answer");
+  const auto body    = env.vm.mintOpcode(kind);
+  env.core.bindInput(body, subject);
+  for (std::size_t at = 1; at < inputs.size(); ++at)
+    env.core.bindInput(body, inputs[at]);
+  env.core.bindOutput(body, answer);
+  const auto ret = env.vm.mintOpcode(OpcodeKind::ReturnFrame);
+  zigzag::expectWritten(
+      env.arena.link(body, env.core.dims().spin, DimVector::POS, ret));
+  const auto frame = env.vm.makeFrameDescriptor(
+      FrameDescriptorSpec{.entry         = body,
+                          .locals        = {subject, answer},
+                          .argumentPorts = {{subject, port}},
+                          .resultPorts   = {{answer, port}}});
+  EXPECT_TRUE(frame.has_value());
+  env.core.bindInput(ret, frame.value());
+  const auto descriptor = env.vm.makeClosureDescriptor(
+      ClosureDescriptorSpec{.frameDescriptor = frame.value(),
+                            .maxFormalCount  = 1,
+                            .frameInputs = {{ClosureInputSource::Applied, 0}}});
+  EXPECT_TRUE(descriptor.has_value());
+  const auto value = env.vm.makeClosureValue(descriptor.value(), {});
+  EXPECT_TRUE(value.has_value());
+  return value.value();
+}
+
+Built buildHeld(const Env &env, const OpcodeKind kind, const Form form) {
+  const auto direct = build(env, kind, form);
+  const auto value = closureOverOpcode(env, kind, env.core.inputsOf(direct.op));
+  const auto held  = holdClosure(env.vm, value);
+  EXPECT_TRUE(held.has_value()) << (held ? "" : held.error().message);
+
+  Built built;
+  built.subject = direct.subject;
+  built.out     = env.arena.makeCell();
+  built.op      = env.vm.mintOpcode(OpcodeKind::ApplyClosure);
+  env.core.bindInput(built.op, held.value());
+  env.core.bindInput(built.op,
+                     env.arena.makeScalarCell(
+                         static_cast<std::int64_t>(ClosureCallMode::Explicit)));
+  env.core.bindInput(built.op, env.arena.makeCell("context"));
+  env.core.bindInput(built.op, env.arena.makeScalarCell(std::int64_t{1}));
+  env.core.bindInput(built.op, env.arena.makeCell(""));
+  env.core.bindInput(built.op, built.subject);
+  env.core.bindOutput(built.op, built.out);
+  return built;
+}
+
+/// A way to build the program of one opcode, and where its subject is among
+/// the instruction's operands.
+struct Flavor {
+  Built (*make)(const Env &, OpcodeKind, Form);
+  std::size_t subjectAt;
+};
+constexpr Flavor bare{build, 0};
+constexpr Flavor inClosure{buildHeld, 5};
+
 /// Every link of what @p start reaches, as text.
 std::vector<std::string> describe(const ArenaManifold &arena,
                                   const std::vector<CellRef> &start) {
@@ -177,16 +245,17 @@ std::vector<std::string> describe(const ArenaManifold &arena,
 /// Runs @p op on a machine of its own (a stream opcode takes the one stream
 /// cursor) and reports what is observable: the verdict, the texts of the
 /// result cells, and the links of the subject and of the results.
-std::vector<std::string> runAndObserve(const Env &env, const CellRef op) {
+std::vector<std::string> runAndObserve(const Env &env, const CellRef op,
+                                       const std::size_t subjectAt = 0) {
   const auto inputs  = env.core.inputsOf(op);
   const auto outputs = env.core.outputsOf(op);
-  EXPECT_FALSE(inputs.empty());
+  EXPECT_GT(inputs.size(), subjectAt);
   EXPECT_EQ(outputs.size(), 1U);
   VortexVM machine{env.core};
   const auto result = machine.run(machine.spawnCursor(op, "handle-run"), 10000);
   std::vector<std::string> seen;
   seen.push_back(result.success ? "ok" : "refused: " + result.errorMessage);
-  std::vector<CellRef> roots{inputs.front()};
+  std::vector<CellRef> roots{inputs.at(subjectAt)};
   for (const auto cell : machine.resultCells(outputs.front())) {
     seen.push_back("result " + env.arena.textOf(cell));
     roots.push_back(cell);
@@ -205,17 +274,19 @@ std::string label(const OpcodeKind kind, const Form form) {
          std::to_string(static_cast<int>(form));
 }
 
-std::vector<std::string> runLive(const OpcodeKind kind, const Form form) {
+std::vector<std::string> runLive(const OpcodeKind kind, const Form form,
+                                 const Flavor flavor = bare) {
   ArenaManifold arena;
   VortexCore core{arena};
   VortexVM vm{core};
   const Env env{arena, core, vm};
-  return runAndObserve(env, build(env, kind, form).op);
+  return runAndObserve(env, flavor.make(env, kind, form).op, flavor.subjectAt);
 }
 
 /// Runs the entry of a saved store in a fresh arena over it.
 std::vector<std::string> runReloaded(xanadu::Store &reloaded,
-                                     const std::optional<CellRef> entry) {
+                                     const std::optional<CellRef> entry,
+                                     const std::size_t subjectAt) {
   const auto manifold =
       reloaded.rebuildManifold(reloaded.primaryCurrentVersion());
   ArenaManifold arena(&manifold, reloaded);
@@ -225,10 +296,11 @@ std::vector<std::string> runReloaded(xanadu::Store &reloaded,
       entry ? entry
             : arena.linked(core.home(), core.dims().spin, DimVector::POS);
   if (!start) return {"no entry"};
-  return runAndObserve(Env{arena, core, vm}, *start);
+  return runAndObserve(Env{arena, core, vm}, *start, subjectAt);
 }
 
-std::vector<std::string> runExported(const OpcodeKind kind, const Form form) {
+std::vector<std::string> runExported(const OpcodeKind kind, const Form form,
+                                     const Flavor flavor = bare) {
   TempDir temporary;
   auto scroll = std::make_shared<xanadu::UserPermascroll>(
       xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
@@ -237,7 +309,7 @@ std::vector<std::string> runExported(const OpcodeKind kind, const Form form) {
     VortexCore core{arena};
     VortexVM vm{core};
     const Env env{arena, core, vm};
-    const auto built = build(env, kind, form);
+    const auto built = flavor.make(env, kind, form);
     zigzag::expectWritten(
         arena.link(core.home(), core.dims().spin, DimVector::POS, built.op));
     xanadu::Store store(scroll);
@@ -247,10 +319,11 @@ std::vector<std::string> runExported(const OpcodeKind kind, const Form form) {
   }
   xanadu::Store reloaded(scroll);
   reloaded.load((temporary.path / "program").string());
-  return runReloaded(reloaded, std::nullopt);
+  return runReloaded(reloaded, std::nullopt, flavor.subjectAt);
 }
 
-std::vector<std::string> runPromoted(const OpcodeKind kind, const Form form) {
+std::vector<std::string> runPromoted(const OpcodeKind kind, const Form form,
+                                     const Flavor flavor = bare) {
   TempDir temporary;
   auto scroll = std::make_shared<xanadu::UserPermascroll>(
       xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
@@ -260,8 +333,9 @@ std::vector<std::string> runPromoted(const OpcodeKind kind, const Form form) {
     const auto genesis = store.sliceGenesis({});
     const auto base    = store.rebuildManifold(genesis);
     VortexHost host(&base);
-    auto &ctx           = host.primaryContext();
-    const auto built    = build(Env{ctx.arena, ctx.core, ctx.vm}, kind, form);
+    auto &ctx = host.primaryContext();
+    const auto built =
+        flavor.make(Env{ctx.arena, ctx.core, ctx.vm}, kind, form);
     const auto promoted = host.promoteAndAttachToStore(
         built.op, zigzag::noCell, "d.spin", DimVector::POS, store, genesis);
     EXPECT_TRUE(promoted.has_value())
@@ -272,7 +346,7 @@ std::vector<std::string> runPromoted(const OpcodeKind kind, const Form form) {
   }
   xanadu::Store reloaded(scroll);
   reloaded.load((temporary.path / "program").string());
-  return runReloaded(reloaded, entry);
+  return runReloaded(reloaded, entry, flavor.subjectAt);
 }
 
 class HandleExportRunTest : public testing::TestWithParam<OpcodeKind> {};
@@ -291,6 +365,53 @@ TEST_P(HandleExportRunTest, AnExportedProgramRunsAsBuiltAfterReload) {
     ASSERT_EQ(live.front(), "ok") << "the program must run where it was built";
     EXPECT_EQ(runExported(kind, form), live);
   }
+}
+
+// Section 24: the same opcode in the body of a held closure runs as it does
+// bare, live, after an export and a reload, and after a promote and a reload.
+// The closure image carries the shape or path (and the boxes and nested shapes
+// and path steps under it) by value, so nothing it names is the source's.
+TEST_P(HandleExportRunTest, ACapturedHandleRunsAsBareLiveAndAfterBothRoads) {
+  const auto kind = GetParam();
+  for (const auto form : forms) {
+    if (kind == OpcodeKind::ShapeProject && form == Form::PathStep) continue;
+    SCOPED_TRACE(label(kind, form));
+    const auto bareRun = runLive(kind, form);
+    ASSERT_EQ(bareRun.front(), "ok");
+    const auto held = runLive(kind, form, inClosure);
+    ASSERT_EQ(held.front(), "ok") << held.front();
+    // The closure answers what the opcode answers, and leaves the subject as
+    // the opcode leaves it: only the result cells' own text can differ.
+    EXPECT_EQ(held, bareRun);
+    EXPECT_EQ(runExported(kind, form, inClosure), held);
+    EXPECT_EQ(runPromoted(kind, form, inClosure), held);
+  }
+}
+
+// A shape or path whose witness names another epoch than its cell's own (its
+// number was released and reused) is not copied: capture asks the arena's
+// freshness() and refuses by name, so a closure never keeps a handle that no
+// longer names what it was made with.
+TEST_P(HandleExportRunTest, ACapturedHandleThatIsStaleRefusesByName) {
+  const auto kind = GetParam();
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  const Env env{arena, core, vm};
+  const auto built  = build(env, kind, Form::Plain);
+  const auto inputs = core.inputsOf(built.op);
+  const auto source = closureOverOpcode(env, kind, inputs);
+  ASSERT_TRUE(holdClosure(vm, source).has_value())
+      << "control: a fresh handle is held";
+  const auto dimension = core.findDimension(xanadu::vql::viewEpochDimension);
+  ASSERT_TRUE(dimension);
+  const auto witness = arena.linked(inputs[1], *dimension, DimVector::POS);
+  ASSERT_TRUE(witness);
+  ASSERT_TRUE(arena.setValueBits(*witness, xanadu::ValueKind::Int64, 12345));
+  const auto refused = holdClosure(vm, source);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_THAT(refused.error().message, HasSubstr("is stale"));
+  EXPECT_THAT(refused.error().message, HasSubstr("Released"));
 }
 
 // The base is fresh by definition, a cell this arena made is not: a handle
