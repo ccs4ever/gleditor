@@ -3911,21 +3911,23 @@ void VortexStdLib::buildXuduModule(CellRef mod) {
 
 // -- std:shape ----------------------------------------------------------------
 // Thin wrappers over ShapeHolds (VM opcode 101), the only run-time shape
-// predicate. A wrapper writes no rule logic: it only turns a number into the
-// cell reference ShapeHolds wants and hands every other operand through
-// untouched, so the handle is still checked there (marker, epoch witness,
-// nesting boxes) and each rule it reads still costs the run one cycle.
+// predicate. A wrapper writes no rule logic: it only turns the two numbers a
+// caller passes (the candidate and the handle) into the cell references
+// ShapeHolds wants and hands every other operand through untouched, so the
+// handle is still checked there (marker, epoch witness, nesting boxes) and each
+// rule it reads still costs the run one cycle.
 void VortexStdLib::buildShapeModule(CellRef mod) {
   // holds: candidate number, handle, maxRules, maxDepth, maxPathSteps -> bool
   {
-    auto &arena      = core_.arena();
-    CellRef cand     = arena.makeCell();
-    CellRef handle   = arena.makeCell();
-    CellRef maxRules = arena.makeCell();
-    CellRef maxDepth = arena.makeCell();
-    CellRef maxSteps = arena.makeCell();
-    CellRef ref      = arena.makeCell();
-    CellRef out      = arena.makeCell();
+    auto &arena       = core_.arena();
+    CellRef cand      = arena.makeCell();
+    CellRef handle    = arena.makeCell();
+    CellRef maxRules  = arena.makeCell();
+    CellRef maxDepth  = arena.makeCell();
+    CellRef maxSteps  = arena.makeCell();
+    CellRef ref       = arena.makeCell();
+    CellRef handleRef = arena.makeCell();
+    CellRef out       = arena.makeCell();
 
     // call() refuses a cell-number opcode as an entry, so the routine opens on
     // a Nop as the other std modules' dispatch entries do.
@@ -3933,13 +3935,23 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
     CellRef toRef = vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_CELL_OF_INT");
     core_.bindInput(toRef, cand);
     core_.bindOutput(toRef, ref);
+    // The handle number a caller passes becomes the reference ShapeHolds
+    // reads; a number naming no cell leaves a reference to none, which
+    // ShapeHolds refuses by name.
+    CellRef toHandle =
+        vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_HANDLE_CELL_OF_INT");
+    core_.bindInput(toHandle, handle);
+    core_.bindOutput(toHandle, handleRef);
     CellRef holds = vm_.mintOpcode(OpcodeKind::ShapeHolds, "#SHAPE_HOLDS");
-    for (const CellRef operand : {ref, handle, maxRules, maxDepth, maxSteps})
+    for (const CellRef operand : {ref, handleRef, maxRules, maxDepth, maxSteps})
       core_.bindInput(holds, operand);
     core_.bindOutput(holds, out);
 
     zigzag::expectWritten(arena.link(enter, core_.dims().spin, false, toRef));
-    zigzag::expectWritten(arena.link(toRef, core_.dims().spin, false, holds));
+    zigzag::expectWritten(
+        arena.link(toRef, core_.dims().spin, false, toHandle));
+    zigzag::expectWritten(
+        arena.link(toHandle, core_.dims().spin, false, holds));
 
     routineBindings_[enter] = {
         .inputParams  = {cand, handle, maxRules, maxDepth, maxSteps},
@@ -3954,24 +3966,29 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
   // `cell` is never a stale answer: it is the iterator's item slot, which
   // names no cell exactly when `found` is false.
   {
-    auto &arena      = core_.arena();
-    CellRef anchor   = arena.makeCell();
-    CellRef dim      = arena.makeCell();
-    CellRef dir      = arena.makeCell();
-    CellRef handle   = arena.makeCell();
-    CellRef maxRules = arena.makeCell();
-    CellRef maxDepth = arena.makeCell();
-    CellRef maxSteps = arena.makeCell();
-    CellRef from     = arena.makeCell();
-    CellRef iterator = arena.makeCell();
-    CellRef item     = arena.makeCell();
-    CellRef found    = arena.makeCell();
-    CellRef hit      = arena.makeCell();
+    auto &arena       = core_.arena();
+    CellRef anchor    = arena.makeCell();
+    CellRef dim       = arena.makeCell();
+    CellRef dir       = arena.makeCell();
+    CellRef handle    = arena.makeCell();
+    CellRef maxRules  = arena.makeCell();
+    CellRef maxDepth  = arena.makeCell();
+    CellRef maxSteps  = arena.makeCell();
+    CellRef from      = arena.makeCell();
+    CellRef handleRef = arena.makeCell();
+    CellRef iterator  = arena.makeCell();
+    CellRef item      = arena.makeCell();
+    CellRef found     = arena.makeCell();
+    CellRef hit       = arena.makeCell();
 
     CellRef enter = vm_.mintOpcode(OpcodeKind::Nop, "#SHAPE_FIRST_ENTER");
     CellRef toRef = vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_CELL_OF_INT");
     core_.bindInput(toRef, anchor);
     core_.bindOutput(toRef, from);
+    CellRef toHandle =
+        vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_HANDLE_CELL_OF_INT");
+    core_.bindInput(toHandle, handle);
+    core_.bindOutput(toHandle, handleRef);
     CellRef begin = vm_.mintOpcode(OpcodeKind::RankBegin, "#SHAPE_RANK_BEGIN");
     for (const CellRef operand : {from, dim, dir})
       core_.bindInput(begin, operand);
@@ -3985,14 +4002,16 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
     core_.bindInput(spent, found);
     core_.bindInput(spent, end);
     CellRef holds = vm_.mintOpcode(OpcodeKind::ShapeHolds, "#SHAPE_HOLDS");
-    for (const CellRef operand : {item, handle, maxRules, maxDepth, maxSteps})
+    for (const CellRef operand :
+         {item, handleRef, maxRules, maxDepth, maxSteps})
       core_.bindInput(holds, operand);
     core_.bindOutput(holds, hit);
     CellRef miss = vm_.mintOpcode(OpcodeKind::BranchFalseCell, "#SHAPE_MISS");
     core_.bindInput(miss, hit);
     core_.bindInput(miss, next);
 
-    const std::array chain{enter, toRef, begin, next, spent, holds, miss, end};
+    const std::array chain{enter, toRef, toHandle, begin, next,
+                           spent, holds, miss,     end};
     for (const auto [from_, to] : chain | std::views::adjacent<2>)
       zigzag::expectWritten(arena.link(from_, core_.dims().spin, false, to));
 

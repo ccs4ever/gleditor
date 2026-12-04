@@ -140,6 +140,11 @@ struct OpcodeInfo {
   std::optional<std::string_view> meshRefusal;
   /// The operand that is a control target, for the opcodes that have one.
   std::optional<ControlTarget> controlTarget;
+  /// The operand that is a shape or path handle: the handle's own cell, or a
+  /// reference cell a CellOfInt resolved, never a number. Being a wing slot
+  /// that names a cell, it relocates through the one reference map (export and
+  /// promote) like any operand, and the VM reads it through one resolver.
+  std::optional<std::uint8_t> handleOperand;
   /// The operand that names the head a run goes to (RunCall, RunResume), as a
   /// cell and never as a number. Fixed at mint it is the module symbol, or the
   /// head itself, that the compiler bound; a head chosen at run time is the
@@ -1106,6 +1111,7 @@ describe(const OpcodeKind kind) noexcept {
                       .stream          = true,
                       .readsHostState  = true,
                       .meshRefusal     = kMeshApplyPath,
+                      .handleOperand   = 1,
                       .exportRefusal   = kExportApplyPath,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ShapeHolds: // 101
@@ -1117,6 +1123,7 @@ describe(const OpcodeKind kind) noexcept {
                       .vagentValidates = true,
                       .readsHostState  = true,
                       .meshRefusal     = kMeshShapeHolds,
+                      .handleOperand   = 1,
                       .exportRefusal   = kExportShapeHolds,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ApplyShape: // 102
@@ -1131,6 +1138,7 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState     = true,
                       .sourceMutatingFrom = 0,
                       .meshRefusal        = kMeshApplyShape,
+                      .handleOperand      = 1,
                       .exportRefusal      = kExportApplyShape,
                       .rawCallRefusal     = kRawCellNumber};
   case OpcodeKind::ShapeProject: // 103
@@ -1143,6 +1151,7 @@ describe(const OpcodeKind kind) noexcept {
                       .stream          = true,
                       .readsHostState  = true,
                       .meshRefusal     = kMeshShapeProject,
+                      .handleOperand   = 1,
                       .exportRefusal   = kExportShapeProject,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ApplyLens: // 104
@@ -1276,6 +1285,12 @@ opcodeInfoNamed(const std::string_view name) noexcept {
 [[nodiscard]] constexpr std::optional<ControlTarget>
 controlTargetOf(const OpcodeKind kind) {
   return opcodeInfo(kind).controlTarget;
+}
+
+/// The handle operand of a shape or path opcode, when @p kind has one.
+[[nodiscard]] constexpr std::optional<std::uint8_t>
+handleOperandOf(const OpcodeKind kind) {
+  return opcodeInfo(kind).handleOperand;
 }
 
 /// The control-target operand of @p kind when it goes there now: the opcodes

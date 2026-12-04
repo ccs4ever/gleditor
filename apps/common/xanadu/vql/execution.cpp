@@ -85,8 +85,7 @@ public:
   std::optional<RetainedProgram>
   settle(std::vector<zigzag::CellRef> &cells,
          std::span<std::vector<zigzag::CellRef> *const> alsoLive,
-         std::unordered_map<zigzag::CellRef, zigzag::CellRef> &replaced,
-         const std::size_t maxShapeDepth) {
+         std::unordered_map<zigzag::CellRef, zigzag::CellRef> &replaced) {
     // A dimension the run named is a name the session keeps: release() would
     // un-name it while later queries still resolve it. The arena records
     // writes, not names, so this is the one question it cannot answer.
@@ -140,41 +139,6 @@ public:
       for (const auto &entry : carried)
         if (std::ranges::find(live, entry.view) == live.end())
           live.push_back(entry.view);
-    }
-    // A composed shape names the handle it shares by number in a box, as a
-    // dynamic view handle names its view. A handle the program minted is
-    // carried out with the shape that names it, once however many name it, and
-    // each copied box is pointed at the copy; one that is older stays where
-    // it is and its number holds.
-    struct SharedToCarry {
-      zigzag::CellRef box;
-      zigzag::CellRef handle;
-    };
-    std::vector<SharedToCarry> shared;
-    if (const auto shapeDims = findShapeDimensions(vm_.core())) {
-      std::unordered_set<zigzag::CellRef> walked;
-      // Index loop: carrying a handle appends it, and it may share in turn.
-      for (std::size_t at = 0; at < live.size(); ++at) {
-        const auto cell = live[at];
-        if (!carriesShapeMarker(vm_.core().arena(), cell) ||
-            !walked.insert(cell).second)
-          continue;
-        // A shape that cannot be walked is left to the capture, which copies
-        // what links reach and refuses what it cannot.
-        const auto boxes = sharedShapeBoxes(vm_.core().arena(), *shapeDims,
-                                            cell, maxShapeDepth);
-        if (!boxes) continue;
-        for (const auto box : *boxes) {
-          const auto named = vm_.core().arena().asInt64(box);
-          if (!named) continue;
-          const auto inner = static_cast<zigzag::CellRef>(*named);
-          if (!vm_.core().arena().contains(inner) || olderThanProgram(inner))
-            continue;
-          shared.push_back({box, inner});
-          if (std::ranges::find(live, inner) == live.end())
-            live.push_back(inner);
-        }
-      }
     }
     // A closure the program minted is a result or binding that would pin the
     // whole program, since its integers name program cells. It is carried as
@@ -293,16 +257,6 @@ public:
                           static_cast<std::int64_t>(movedView->second)}))
         throw std::logic_error(
             "a dynamic view handle's view box could not be rewritten");
-    }
-    for (const auto &[box, handle] : shared) {
-      const auto movedBox    = replacements.find(box);
-      const auto movedHandle = replacements.find(handle);
-      if (movedBox == replacements.end() || movedHandle == replacements.end())
-        throw std::logic_error(
-            "a shared shape handle was not carried out with the shape that "
-            "names it");
-      rewriteSharedShape(vm_.core().arena(), movedBox->second,
-                         movedHandle->second);
     }
     zigzag::applyCopyOut(replacements, cells);
     for (auto *extra : alsoLive) zigzag::applyCopyOut(replacements, *extra);
@@ -654,8 +608,7 @@ QueryExecutor::executeVortex(const QueryExpression &query,
     } else {
       std::vector<std::vector<zigzag::CellRef> *> alsoLive;
       for (auto &[name, values] : published) alsoLive.push_back(&values);
-      if (const auto refused = area.settle(cells, alsoLive, replaced,
-                                           compilation.limits.shape.maxDepth)) {
+      if (const auto refused = area.settle(cells, alsoLive, replaced)) {
         programKept      = true;
         programRetained_ = refused->because;
         GLEDITOR_LOG_DEBUG("vql.execution",

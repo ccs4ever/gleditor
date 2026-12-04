@@ -1082,7 +1082,6 @@ program failed to run. It now shares `exportProgram`'s relocation walk
 refusal is lifted. No opcode, no format change, no link-semantics change, the A-class refusals
 untouched. The Int64 wing slots stay for cards C1 and C6. ||||||| 93cc2f50
 
-
 Card RUNCALLREF built (2026-12-03, section 15 of `vortex-export-relocation.md`, branch
 `runcallref`): `RunCall` and `RunResume` take their head, fail target and args rank as cells; a head
 chosen at run time is a reference from the existing `CellOfInt`. The opcode table describes them
@@ -1090,4 +1089,11 @@ chosen at run time is a reference from the existing `CellOfInt`. The opcode tabl
 its dimension-operand list into the table and follows a run into its callee. Dynamic-head export is
 refused by name; the entry dimension and the Code value stay numbers. No new opcode, no format or
 link-semantics change, promote, the A-class refusals and route (b) untouched.
-||||||| 551e9568
+
+Cards C1 and C6 built (2026-12-03, section 16 of `vortex-export-relocation.md`, branch
+`handlerefs`): the four handle opcodes take the handle cell itself through a table field
+(`handleOperand`), and the shape, path and nested boxes are `OpHandle` reference cells that reclaim,
+copy-out, export and promote carry through the one relocation map; C0's box declaration and
+reclaim's hand-written box rewriting are deleted. Format version 4. Not built: the dynamic view
+handles' own boxes, which need a run-time reference-minting opcode (a new opcode, awaiting
+approval). C2, C3 and C5 untouched.

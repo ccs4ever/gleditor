@@ -47,8 +47,8 @@ inline constexpr std::string_view viewBaseDimension    = "d.vql.base";
 /// then the one its view was. A number held as an Int64 names the same cell
 /// only while the cell's epoch is the one recorded beside it.
 inline constexpr std::string_view viewEpochDimension = "d.vql.epoch";
-/// A shape rule's or path step's dimension edge: owner -> one box cell holding
-/// the number of the dimension cell the owner's text names. A box and not a
+/// A shape rule's or path step's dimension edge: owner -> one reference cell
+/// naming the dimension cell the owner's text names. A reference cell and not a
 /// link to the dimension itself, because a link evicts: a cell has one
 /// neighbour a side, so the second of many rules over one dimension would
 /// steal it from the first. Readers follow it instead of finding the dimension
@@ -159,29 +159,20 @@ carriesForeignViewMarker(const zigzag::ArenaManifold &arena,
                          const std::optional<ViewDimensions> &dims,
                          zigzag::CellRef cell);
 
-/// Writes @p owner's dimension edge: a fresh Int64 box naming @p dimension.
+/// Writes @p owner's dimension edge: a fresh reference cell naming @p
+/// dimension.
 void writeDimensionEdge(zigzag::ArenaManifold &arena, zigzag::DimRef edge,
                         zigzag::CellRef owner, zigzag::DimRef dimension);
 
 /// The dimension cell @p owner's edge names, or why it cannot be trusted: no
 /// edge (a shape or path made before the edge existed, or by hand), a box that
-/// is not a number, a number that names no cell, or a cell whose text is not
-/// the owner's (the dimension was renumbered and the box not rewritten).
-/// @p what names the owner in the message ("a shape rule", "a path step").
-/// Never searches by text: a missing edge is a refusal, not a slower read.
+/// is not a reference, a reference that names no cell, or a cell whose text is
+/// not the owner's. @p what names the owner in the message ("a shape rule", "a
+/// path step"). Never searches by text: a missing edge is a refusal, not a
+/// slower read.
 [[nodiscard]] std::expected<zigzag::DimRef, std::string>
 readDimensionEdge(const zigzag::ArenaManifold &arena, zigzag::DimRef edge,
                   zigzag::CellRef owner, std::string_view what);
-
-/// The box of @p owner's dimension edge, when it has one: what reclamation
-/// reaches and rewrites.
-[[nodiscard]] std::optional<zigzag::CellRef>
-dimensionEdgeBox(const zigzag::ArenaManifold &arena, zigzag::DimRef edge,
-                 zigzag::CellRef owner);
-
-/// Points @p box at @p dimension after the cell it named was renumbered.
-void rewriteDimensionEdge(zigzag::ArenaManifold &arena, zigzag::CellRef box,
-                          zigzag::CellRef dimension);
 
 } // namespace xanadu::vql
 

@@ -62,23 +62,17 @@ VortexVM::readShapeOperands(const OpcodeKind kind, const CellRef opcode,
     if (!value || *value < 0) return std::nullopt;
     return static_cast<std::size_t>(*value);
   };
-  const auto handle   = integerAt(1);
+  const auto handle   = handleCellOf(kind, inputs);
   const auto maxRules = count(2);
   const auto maxDepth = count(3);
   const auto maxSteps = count(4);
   if (!handle)
-    return refuse(who + "'s shape handle must be an Int64 shape cell number");
+    return refuse("VQL a handle operand that is not a shape handle: it names "
+                  "no cell of this arena (" +
+                  who + " takes the shape's own cell)");
   if (!maxRules || !maxDepth || !maxSteps)
     return refuse(who + "'s ceilings must be non-negative Int64 values");
-  // Only a cell's birth operation names it, as CellOfInt reads a number.
-  const auto named = *handle >= 0 && static_cast<std::uint64_t>(*handle) <=
-                                         std::numeric_limits<CellRef>::max()
-                         ? arena.slot(static_cast<CellRef>(*handle))
-                         : std::nullopt;
-  if (!named || named->birthOp != static_cast<CellRef>(*handle))
-    return refuse("VQL a number that is not a shape handle: it names no cell "
-                  "of this arena, for the cell it was made with was released");
-  return ShapeOperands{.handle   = static_cast<CellRef>(*handle),
+  return ShapeOperands{.handle   = *handle,
                        .maxRules = *maxRules,
                        .maxDepth = *maxDepth,
                        .maxSteps = *maxSteps};

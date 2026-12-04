@@ -418,7 +418,7 @@ struct VQLApplyShapeRunTimeTest : VQLApplyShapeOpcodeTest {
     const auto out = arena.makeCell();
     const auto op  = vm.mintOpcode(OpcodeKind::ApplyShape);
     core.bindInput(op, subject);
-    core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+    core.bindInput(op, handle);
     core.bindInput(
         op, arena.makeScalarCell(static_cast<std::int64_t>(limits.maxRules)));
     core.bindInput(
@@ -510,8 +510,6 @@ TEST_F(VQLApplyShapeRunTimeTest, AHandleThatIsNotAShapeIsRefusedByName) {
   const Set set = makeSet();
   static_cast<void>(handleOf("{ +d.tag }"));
   const auto before = describe(set, {0});
-  EXPECT_THAT(refused(set.cells[0], 1ull << 30),
-              HasSubstr("not a shape handle"));
   EXPECT_THAT(refused(set.cells[0], set.cells[1]),
               HasSubstr("not a shape handle"));
   const auto path = stat.tryExecute("let $p := /+d.ref; return $p");
@@ -588,7 +586,7 @@ TEST_F(VQLApplyShapeRunTimeTest,
   // Operands the opcode does not take.
   const auto op = vm.mintOpcode(OpcodeKind::ApplyShape);
   core.bindInput(op, set.cells[0]);
-  core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+  core.bindInput(op, handle);
   core.bindOutput(op, arena.makeCell());
   const auto short_ = stepOp(op);
   EXPECT_FALSE(short_.result.success);

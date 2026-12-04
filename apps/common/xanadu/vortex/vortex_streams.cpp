@@ -832,23 +832,15 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
       if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
       return std::nullopt;
     };
-    const auto handle  = integerAt(1);
+    const auto handle  = handleCellOf(OpcodeKind::ApplyPath, inputs);
     const auto ceiling = integerAt(2);
     if (!handle)
       return invalidStreamOperation(
-          "ApplyPath's path handle must be an Int64 path cell number");
+          "VQL a handle operand that is not a path handle: it names no cell of "
+          "this arena (ApplyPath takes the path's own cell)");
     if (!ceiling || *ceiling < 0)
       return invalidStreamOperation(
           "ApplyPath's step ceiling must be a non-negative Int64");
-    // Only a cell's birth operation names it, as CellOfInt reads a number.
-    const auto named = *handle >= 0 && static_cast<std::uint64_t>(*handle) <=
-                                           std::numeric_limits<CellRef>::max()
-                           ? core_.arena().slot(static_cast<CellRef>(*handle))
-                           : std::nullopt;
-    if (!named || named->birthOp != static_cast<CellRef>(*handle))
-      return invalidStreamOperation(
-          "VQL a number that is not a path handle: it names no cell of "
-          "this arena, for the cell it was made with was released");
     const auto dims = xanadu::vql::findPathDimensions(core_);
     if (!dims)
       return invalidStreamOperation(
@@ -872,7 +864,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     std::vector<CellRef> reached;
     for (const CellRef subject : subjects) {
       const auto walk = xanadu::vql::walkPath(
-          core_, *dims, subject, static_cast<CellRef>(*handle),
+          core_, *dims, subject, *handle,
           {.maxSteps = static_cast<std::size_t>(*ceiling)});
       if (!walk) return invalidStreamOperation(walk.error().message);
       reached.insert(reached.end(), walk->cells.begin(), walk->cells.end());

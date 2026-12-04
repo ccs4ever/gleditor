@@ -435,7 +435,7 @@ TEST_F(VQLComputedShapeTest, ACostIsChargedAtTheMintAndAReaderPaysALiterals) {
     const auto out = arena.makeCell();
     const auto op  = vm.mintOpcode(zigzag::vortex::OpcodeKind::ShapeHolds);
     core.bindInput(op, a);
-    core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+    core.bindInput(op, handle);
     const ShapeLimits limits{};
     core.bindInput(
         op, arena.makeScalarCell(static_cast<std::int64_t>(limits.maxRules)));

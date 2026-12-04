@@ -689,9 +689,10 @@ CellRef VQLCompiler::emitShapeHolds(const CellRef candidate,
                                     const CellRef handle) {
   const CellRef op = emitOp(OpcodeKind::ShapeHolds, "#SHAPE_HOLDS");
   emitInput(op, candidate);
-  // The handle is a constant of this program, checked by the opcode against
-  // the shape's own witness each time it runs.
-  emitInputConstant(op, static_cast<std::int64_t>(handle));
+  // The handle's own cell is the operand, so export relocates it with the rest
+  // of the graph; the opcode checks it against the shape's own witness each
+  // time it runs.
+  emitInput(op, handle);
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxRules));
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxDepth));
   emitInputConstant(op, static_cast<std::int64_t>(shapeLimits_.maxPathSteps));

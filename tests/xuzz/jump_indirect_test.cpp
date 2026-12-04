@@ -308,7 +308,8 @@ std::string exportRefusal(Graph &g) {
   } catch (const std::runtime_error &error) {
     message = error.what();
   }
-  EXPECT_EQ(store.latest(), before) << "a refusal writes nothing";
+  if (!message.empty())
+    EXPECT_EQ(store.latest(), before) << "a refusal writes nothing";
   return message;
 }
 
@@ -394,11 +395,22 @@ TEST(JumpIndirectTest, AReferenceToADataCellRefusesExportByName) {
   EXPECT_THAT(message, HasSubstr("not an instruction"));
 }
 
-TEST(JumpIndirectTest, AHandleNoJumpIndirectReadsStillRefusesExport) {
+TEST(JumpIndirectTest, AReferenceNoJumpIndirectReadsIsCarriedLikeAnyOther) {
   Graph g;
   (void)buildSkip(g);
   (void)g.reference(g.opcodes.front());
-  EXPECT_THAT(exportRefusal(g), HasSubstr("handle value"));
+  // Every reference cell is relocated by what it names, so one that nothing
+  // reads is no longer a refusal.
+  EXPECT_EQ(exportRefusal(g), "");
+}
+
+TEST(JumpIndirectTest, AReferenceNamingNoCellRefusesExportByName) {
+  Graph g;
+  (void)buildSkip(g);
+  const auto dangling = g.arena.makeCell("dangling");
+  ASSERT_TRUE(g.arena.setValueBits(dangling, xanadu::ValueKind::OpHandle,
+                                   std::uint64_t{1} << 20));
+  EXPECT_THAT(exportRefusal(g), HasSubstr("names no cell"));
 }
 
 TEST(JumpIndirectTest, ALiveReturnFrameStillRefusesExport) {

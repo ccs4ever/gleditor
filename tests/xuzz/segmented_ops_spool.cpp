@@ -703,6 +703,36 @@ TEST(SegmentedOpsSpoolTest, aVersionTwoSegmentIsRefusedNamingBothVersions) {
   EXPECT_EQ(spool.size(), 0U);
 }
 
+TEST(SegmentedOpsSpoolTest, aVersionThreeSegmentIsRefusedNamingBothVersions) {
+  // Version 3 holds shape and path handles as numbers in Int64 cells; this
+  // build reads them as reference cells, so the old file must not load.
+  constexpr std::uint32_t handleNumbersVersion = 3;
+  static_assert(handleNumbersVersion < xanadu::opsSegmentFormatVersion);
+  const auto dir = scratchDir("handlenumbers");
+  std::vector<CompactOpNode> nodes(1);
+
+  xanadu::OpsSegmentHeader old;
+  old.signature     = xanadu::opsSegmentSignature;
+  old.formatVersion = handleNumbersVersion;
+  old.headerBytes   = xanadu::opsSegmentHeaderBytes;
+  old.nodeSize      = sizeof(CompactOpNode);
+  old.firstOpIndex  = 1;
+  old.nodeCount     = nodes.size();
+  writeSegmentFileByHand(dir / "v3.ops", nodes, 1, old);
+
+  SegmentedOpsSpool spool;
+  try {
+    std::ignore = spool.addSealedSegment(dir / "v3.ops");
+    FAIL() << "a version 3 segment must be refused";
+  } catch (const xanadu::OpsSegmentUnreadable &e) {
+    EXPECT_THAT(std::string{e.what()},
+                testing::HasSubstr(std::to_string(handleNumbersVersion)));
+    EXPECT_THAT(std::string{e.what()}, testing::HasSubstr(std::to_string(
+                                           xanadu::opsSegmentFormatVersion)));
+  }
+  EXPECT_EQ(spool.size(), 0U);
+}
+
 TEST(SegmentedOpsSpoolTest, aHeaderThisBuildDoesNotUnderstandIsRefused) {
   const auto dir = scratchDir("unknown");
   std::vector<CompactOpNode> nodes(1);

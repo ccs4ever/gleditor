@@ -29,7 +29,7 @@ using zigzag::vortex::OpcodeKind;
 
 /// How many cycles a wrapper spends before ShapeHolds runs: its entry Nop and
 /// the CellOfInt that turns the candidate number into a cell reference.
-constexpr std::uint64_t holdsPrologue = 2;
+constexpr std::uint64_t holdsPrologue = 3;
 
 /// Items a, b, c, d hang off home on d.items; a, c and d are tagged red, b
 /// blue, and only b's tag has a d.sub neighbour.
@@ -93,9 +93,9 @@ struct StdShapeTest : testing::Test {
     const auto out = arena.makeCell();
     const auto op  = vm.mintOpcode(OpcodeKind::ShapeHolds);
     core.bindInput(op, candidate);
-    for (const auto operand :
-         {number(handle), number(limits.maxRules), number(limits.maxDepth),
-          number(limits.maxPathSteps)})
+    core.bindInput(op, handle);
+    for (const auto operand : {number(limits.maxRules), number(limits.maxDepth),
+                               number(limits.maxPathSteps)})
       core.bindInput(op, arena.makeScalarCell(operand));
     core.bindOutput(op, out);
     const auto before = vm.totalCycles();

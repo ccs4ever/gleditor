@@ -55,7 +55,15 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// programs whose control operands now mean something else, and replaying one
 /// would jump to a number read as a cell (R11: refuse, do not carry a reader
 /// for the old shape).
-inline constexpr std::uint32_t opsSegmentFormatVersion = 3;
+///
+/// Version 4: a shape or path handle operand is the handle's own cell, and the
+/// boxes that held a cell number (a rule's or step's d.vql.dim edge, a shared
+/// handle's d.vql.nested edge) are reference cells (OpHandle) naming it. The
+/// node layout did not change, but a version 3 segment holds those as Int64
+/// numbers, and reading one as a reference would follow a number that names
+/// whatever cell now sits there (R11: refuse, do not carry a reader for the
+/// old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 4;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.

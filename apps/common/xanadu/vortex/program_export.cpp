@@ -36,64 +36,6 @@ std::optional<std::string> boundedArenaText(const ArenaManifold &arena,
   return text;
 }
 
-// Interim declaration of the Int64 boxes that hold a cell number, which export
-// relocates by edge dimension and owner. This is the ONE place that names them;
-// card C6 turns each into a reference cell the generic reference map already
-// relocates, and deletes this table, the scan below and its refusals with it.
-enum class BoxNames : std::uint8_t {
-  Dimension, ///< a dimension cell, whose text is the box owner's text
-  Handle,    ///< a shared shape handle
-};
-struct BoxEdge {
-  std::string_view dimension;
-  BoxNames names;
-};
-constexpr std::array boxEdges{
-    // Shape rules, path steps and view rules all write their dimension edge
-    // here (view_cells.hpp), so one entry covers the three.
-    BoxEdge{xanadu::vql::dimensionEdgeDimension, BoxNames::Dimension},
-    BoxEdge{xanadu::vql::shapeNestedDimension, BoxNames::Handle},
-};
-
-/// Registers every declared box of the arena for relocation, and refuses a box
-/// that names nothing it can relocate. A box is read through the edge's own
-/// dimension text, so a box another core wrote is found as well.
-void collectBoxes(const ArenaManifold &arena,
-                  std::map<CellRef, DimRef> &dimensionOperands,
-                  std::map<CellRef, CellRef> &referenceOperands) {
-  for (const auto &cell : arena.cells()) {
-    for (const auto &link : arena.dimensionsOf(cell.birthOp)) {
-      const auto *declared = std::ranges::find(boxEdges, arena.textOf(link.dim),
-                                               &BoxEdge::dimension);
-      if (declared == boxEdges.end()) continue;
-      const auto target = link.neighbor(DimVector::POS);
-      if (!target) continue;
-      // A literal nest is the rule's own shape cell and holds no number.
-      const auto number = arena.asInt64(*target);
-      if (!number) continue;
-      const std::string where{" (cell " + std::to_string(cell.birthOp) + ")"};
-      if (*number < 0 ||
-          static_cast<std::uint64_t>(*number) >
-              std::numeric_limits<CellRef>::max() ||
-          !arena.contains(static_cast<CellRef>(*number)))
-        throw std::runtime_error("export refuses a " +
-                                 std::string{declared->dimension} +
-                                 " box that names no cell" + where +
-                                 ": the cell it named was released");
-      const auto named = static_cast<CellRef>(*number);
-      if (declared->names == BoxNames::Dimension) {
-        if (arena.textOf(named) != arena.textOf(cell.birthOp))
-          throw std::runtime_error(
-              "export refuses a d.vql.dim box naming a cell of another name" +
-              where);
-        dimensionOperands.emplace(*target, static_cast<DimRef>(named));
-      } else {
-        referenceOperands.emplace(*target, named);
-      }
-    }
-  }
-}
-
 /// Refuses, by name, a shape or path anywhere in the arena whose boxes cannot
 /// be trusted. Export writes the whole arena, so one stale handle blocks it.
 void refuseUntrustedShapes(const VortexCore &core) {
@@ -227,10 +169,13 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   // encoded as a scalar, whereas ordinary integer payloads must stay integers.
   std::map<CellRef, DimRef> dimensionOperands;
   std::map<CellRef, CellRef> referenceOperands;
-  // Reference cells (OpHandle) a JumpIndirect reads, each with the instruction
-  // it names: the only handle values an export carries, relocated by what they
-  // name.
+  // Every reference cell (OpHandle) of the arena and the cell it names: a
+  // JumpIndirect's holder, a shape rule's dimension, a shared handle. A
+  // reference is relocated by what it names, so no kind of box is declared
+  // here; one that names no cell is refused by name.
   std::map<CellRef, CellRef> referenceHolders;
+  // The dimension cells that references name, so they join the exported axes.
+  std::map<CellRef, DimRef> dimensionHolders;
   std::vector<CellRef> instructions(opcodes.begin(), opcodes.end());
   // A held closure is session-owned cells that a program does not name and an
   // import would not rebuild: its body and captures are copies this arena made
@@ -251,6 +196,8 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   }
   std::set<CellRef> visitedInstructions;
   std::vector<std::pair<CellRef, std::string_view>> numberOperands;
+  std::vector<std::pair<CellRef, std::string_view>> handleOperands;
+  std::optional<std::string_view> pendingRefusal;
   for (std::size_t index = 0; index < instructions.size(); ++index) {
     const auto opcode = instructions[index];
     arena.consumeWork();
@@ -322,10 +269,23 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
             ": its head is chosen at run time, not a head fixed at mint");
       instructions.push_back(*callee);
     }
-    // The table's exportRefusal rows: the run-time handle opcodes whose handle
-    // is a cell number of this arena.
-    if (const auto &refusal = opcodeInfo(*kind).exportRefusal)
-      throw std::runtime_error(std::string{*refusal});
+    // A shape or path opcode's handle is a cell in the operand wing, which the
+    // wing relocation below rewrites, so the handle travels like any operand.
+    // What cannot is a handle that is computed, a reference only a run
+    // resolves; that is checked once every output is known.
+    if (const auto at = handleOperandOf(*kind)) {
+      // An op with no such operand is a malformed program the VM refuses when
+      // it runs; there is no handle here to relocate or to find computed.
+      const auto inputs = core.inputsOf(opcode);
+      if (*at < inputs.size())
+        handleOperands.emplace_back(inputs[*at], opcodeInfo(*kind).identifier);
+    }
+    // The table's exportRefusal rows: the opcodes whose operands are still not
+    // exportable. Raised after the walk, so what a lifted row would also need
+    // (above) is refused by its own name first.
+    if (const auto &refusal = opcodeInfo(*kind).exportRefusal;
+        refusal && !pendingRefusal)
+      pendingRefusal = refusal;
     for (const auto side : {DimVector::POS, DimVector::NEG}) {
       auto slot = arena.linked(opcode, core.dims().grab, side);
       std::set<CellRef> seen;
@@ -408,7 +368,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       }
     }
   }
-  if (!numberOperands.empty()) {
+  if (!numberOperands.empty() || !handleOperands.empty()) {
     std::set<CellRef> computed;
     for (const auto opcode : visitedInstructions)
       for (const auto output : core.outputsOf(opcode)) computed.insert(output);
@@ -418,9 +378,32 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
             std::string{name} +
             " operand is a constant Int64 cell number that export cannot "
             "relocate");
+    for (const auto &[operand, name] : handleOperands)
+      if (computed.contains(operand))
+        throw std::runtime_error(
+            "cannot export " + std::string{name} +
+            ": its handle is computed by the program, so it names a cell only "
+            "in the session that ran it");
   }
+  if (pendingRefusal) throw std::runtime_error(std::string{*pendingRefusal});
   refuseUntrustedShapes(core);
-  collectBoxes(arena, dimensionOperands, referenceOperands);
+  // Every reference cell is relocated by what it names, whoever wrote it: the
+  // one map, in place of a list of the boxes each core knows to write.
+  for (const auto &cell : arena.cells()) {
+    if (static_cast<xanadu::ValueKind>(cell.valueKind) !=
+        xanadu::ValueKind::OpHandle)
+      continue;
+    const auto named = arena.handleTarget(cell.birthOp);
+    if (!named || !arena.contains(*named))
+      throw std::runtime_error(
+          "export refuses a reference that names no cell (cell " +
+          std::to_string(cell.birthOp) + "): the cell it named was released");
+    referenceHolders.emplace(cell.birthOp, *named);
+    // A dimension is the cell the core names by its text; the arena's own
+    // registry holds none of the core's dimensions.
+    if (core.findDimension(arena.textOf(*named)) == named)
+      dimensionHolders.emplace(cell.birthOp, static_cast<DimRef>(*named));
+  }
   for (const auto &[operand, axis] : dimensionOperands)
     referenceOperands.emplace(operand, axis);
   return ProgramRelocations{
@@ -428,6 +411,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
                                                 visitedInstructions.end()),
       .references        = std::move(referenceOperands),
       .referenceHolders  = std::move(referenceHolders),
+      .dimensionHolders  = std::move(dimensionHolders),
       .dimensionOperands = std::move(dimensionOperands)};
 }
 
@@ -505,10 +489,9 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     case xanadu::ValueKind::Timestamp:
       break;
     case xanadu::ValueKind::OpHandle:
-      if (referenceHolders.contains(cell.birthOp)) break;
-      throw std::runtime_error(
-          "export of a handle value that no JumpIndirect reads requires "
-          "relocation");
+      // Every reference cell is in the relocation map, which refused any that
+      // names no cell.
+      break;
     default:
       throw std::runtime_error("export of handle values requires relocation");
     }
@@ -520,6 +503,12 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   }
   for (const auto &[operand, axis] : dimensionOperands) {
     (void)operand;
+    axes.insert(axis);
+  }
+  // A dimension that only a reference names (a rule over a dimension nothing
+  // is linked on yet) is an axis all the same.
+  for (const auto &[holder, axis] : relocations.dimensionHolders) {
+    (void)holder;
     axes.insert(axis);
   }
   axes.insert(core.dims().grab);

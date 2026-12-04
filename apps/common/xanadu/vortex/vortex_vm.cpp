@@ -769,6 +769,14 @@ VortexVM::controlTargetCell(const OpcodeKind kind,
   return named;
 }
 
+std::optional<CellRef>
+VortexVM::handleCellOf(const OpcodeKind kind,
+                       const std::vector<CellRef> &inputs) const {
+  const auto at = handleOperandOf(kind);
+  if (!at) return std::nullopt;
+  return resolveCell(inputs, {}, cellReferences_, *at, core_.arena());
+}
+
 CellValue VortexVM::inputValue(const CellRef input) const {
   if (isGroupsPort(input))
     throw std::invalid_argument(
@@ -1104,7 +1112,7 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
       if (const auto *held = std::get_if<std::int64_t>(&value)) return *held;
       return std::nullopt;
     };
-    const auto handle = integerAt(1);
+    const auto handle = handleCellOf(OpcodeKind::ShapeHolds, inputs);
     const auto count = [&](const std::size_t at) -> std::optional<std::size_t> {
       const auto value = integerAt(at);
       if (!value || *value < 0) return std::nullopt;
@@ -1114,19 +1122,11 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
     const auto maxDepth = count(3);
     const auto maxSteps = count(4);
     if (!handle)
-      return fail(
-          "ShapeHolds's shape handle must be an Int64 shape cell number");
+      return fail("VQL a handle operand that is not a shape handle: it names "
+                  "no cell of this arena (ShapeHolds takes the shape's own "
+                  "cell)");
     if (!maxRules || !maxDepth || !maxSteps)
       return fail("ShapeHolds's ceilings must be non-negative Int64 values");
-    // Only a cell's birth operation names it, as CellOfInt reads a number.
-    const auto named = *handle >= 0 && static_cast<std::uint64_t>(*handle) <=
-                                           std::numeric_limits<CellRef>::max()
-                           ? arena.slot(static_cast<CellRef>(*handle))
-                           : std::nullopt;
-    if (!named || named->birthOp != static_cast<CellRef>(*handle))
-      return fail(
-          "VQL a number that is not a shape handle: it names no cell of "
-          "this arena, for the cell it was made with was released");
     const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
     const auto pathDims  = xanadu::vql::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
@@ -1158,9 +1158,9 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
       spent = true;
       return false;
     };
-    const auto answer = xanadu::vql::shapeHolds(
-        core_, *shapeDims, *pathDims, *candidate, static_cast<CellRef>(*handle),
-        limits, probe, charge);
+    const auto answer =
+        xanadu::vql::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
+                                *handle, limits, probe, charge);
     if (spent)
       return ExecutionResult{.success      = false,
                              .errorMessage = std::string{maxCyclesMessage}};

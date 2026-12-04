@@ -198,16 +198,6 @@ mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
   return path;
 }
 
-std::vector<CellRef> stepDimensionBoxes(const zigzag::ArenaManifold &arena,
-                                        const PathDimensions &dims,
-                                        const CellRef path) {
-  std::vector<CellRef> boxes;
-  for (const CellRef step : zigzag::rankAfter(arena, path, dims.step))
-    if (const auto box = dimensionEdgeBox(arena, dims.dim, step))
-      boxes.push_back(*box);
-  return boxes;
-}
-
 bool isPathCell(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
                 const CellRef cell) {
   return arena.contains(cell) &&

@@ -804,8 +804,15 @@ private:
   ExecutionResult executeShapeProject(CellRef opcode,
                                       const std::vector<CellRef> &inputs,
                                       const std::vector<CellRef> &slots);
+  /// The cell a shape or path opcode's handle operand names, read through the
+  /// table's handleOperand: the operand is the handle's own cell, or a
+  /// reference slot a CellOfInt resolved. No number is read as a handle, so
+  /// there is no birth-operation check to make: a cell the arena holds is a
+  /// cell. nullopt when the operand is absent or names no cell of this arena.
+  [[nodiscard]] std::optional<CellRef>
+  handleCellOf(OpcodeKind kind, const std::vector<CellRef> &inputs) const;
   /// What the two shape-handle stream opcodes (ApplyShape, ShapeProject) take
-  /// after their subjects: a handle's cell number and the three ceilings.
+  /// after their subjects: the handle's cell and the three ceilings.
   struct ShapeOperands {
     CellRef handle{};
     std::size_t maxRules{};
@@ -815,7 +822,7 @@ private:
   /// Checks the operand and output registers of the stream opcode called
   /// @p name (five inputs, one output that aliases none, no memo, conditions
   /// or pipelines) and reads the handle and ceilings; the refusal, by name,
-  /// when one is wrong or the number names no cell's birth operation.
+  /// when one is wrong or the handle operand names no cell of this arena.
   [[nodiscard]] std::expected<ShapeOperands, std::string>
   readShapeOperands(OpcodeKind kind, CellRef opcode,
                     const std::vector<CellRef> &inputs,

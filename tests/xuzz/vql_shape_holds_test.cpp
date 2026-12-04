@@ -130,7 +130,7 @@ struct VQLShapeHoldsTest : testing::Test {
     const auto out = arena.makeCell();
     const auto op  = vm.mintOpcode(OpcodeKind::ShapeHolds);
     core.bindInput(op, candidate);
-    core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+    core.bindInput(op, handle);
     core.bindInput(
         op, arena.makeScalarCell(static_cast<std::int64_t>(limits.maxRules)));
     core.bindInput(
@@ -405,15 +405,14 @@ TEST_F(VQLShapeHoldsTest, ANegativeCeilingOrAMissingOperandRefuses) {
   const auto handle = handleOf("let $s := { +d.tag } return $s");
   const auto op     = vm.mintOpcode(OpcodeKind::ShapeHolds);
   core.bindInput(op, a);
-  core.bindInput(op, arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+  core.bindInput(op, handle);
   core.bindOutput(op, arena.makeCell());
   const auto short_ = vm.step(vm.spawnCursor(op));
   EXPECT_FALSE(short_.success);
   EXPECT_THAT(short_.errorMessage, HasSubstr("ceilings"));
   const auto negative = vm.mintOpcode(OpcodeKind::ShapeHolds);
   core.bindInput(negative, a);
-  core.bindInput(negative,
-                 arena.makeScalarCell(static_cast<std::int64_t>(handle)));
+  core.bindInput(negative, handle);
   for (const std::int64_t value :
        {std::int64_t{-1}, std::int64_t{1}, std::int64_t{1}})
     core.bindInput(negative, arena.makeScalarCell(value));
@@ -545,17 +544,15 @@ TEST_F(VQLShapeHoldsTest, AStalePathValueRefusesWhereItIsMadeATarget) {
               HasSubstr("released and its number reused"));
 }
 
-TEST_F(VQLShapeHoldsTest, ANumberThatIsNotAShapeOrNamesNothingRefuses) {
+TEST_F(VQLShapeHoldsTest, ACellThatIsNotAShapeRefuses) {
   static_cast<void>(handleOf("let $s := { +d.tag } return $s"));
-  EXPECT_THAT(refused(a, 1ull << 30), HasSubstr("names no cell"));
   EXPECT_THAT(refused(a, b), HasSubstr("names no shape"));
 }
 
 TEST_F(VQLShapeHoldsTest, AnUnmarkedNumberIsRefusedAsNotAShapeHandle) {
   const auto shape = handleOf("let $s := { +d.tag: \"red\" } return $s");
   const auto path  = handleOf("let $p := /+d.ref; return $p");
-  // Past the arena, and at an ordinary cell: neither is read as a value.
-  EXPECT_THAT(refused(a, 1ull << 30), HasSubstr("not a shape handle"));
+  // An ordinary cell is not read as a value.
   EXPECT_THAT(refused(a, b), HasSubstr("not a shape handle"));
   // A reused number names an ordinary cell that was minted after the release.
   const auto mark = arena.mark();
