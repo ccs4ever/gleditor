@@ -2,6 +2,7 @@
 
 #include <bit>
 #include <iostream>
+#include <limits>
 #include <ranges>
 #include <utility>
 
@@ -379,22 +380,48 @@ VortexCore::baseDimensionNamed(const std::string_view name) const {
                                   : arena_.base()->dimensionNamed(name);
 }
 
+std::optional<CellRef> slotTarget(const ArenaManifold &arena,
+                                  const CellRef slot) noexcept {
+  const auto number = arena.asInt64(slot);
+  if (!number || *number < 0 ||
+      static_cast<std::uint64_t>(*number) > std::numeric_limits<CellRef>::max())
+    return std::nullopt;
+  return static_cast<CellRef>(*number);
+}
+
+CellRef makeSlot(ArenaManifold &arena, const CellRef target) {
+  return arena.makeScalarCell(static_cast<std::int64_t>(target));
+}
+
+zigzag::RankView<ArenaManifold>
+VortexCore::wingSlots(const CellRef opcode,
+                      const DimVector side) const noexcept {
+  return zigzag::rank(arena_, arena_.linked(opcode, dims_.grab, side),
+                      std::optional<DimRef>{dims_.step});
+}
+
+CellRef VortexCore::slotIsOperand(const CellRef slot) const {
+  // The value-guess wingOf has always made, kept visible in one place. A slot
+  // reaches here when its Int64 does not name a cell the arena holds, which is
+  // one of: (1) the slot is not an Int64 at all (a text or typed cell hung
+  // straight on the wing, as a hand-built program may do); (2) it is an Int64
+  // that is negative, wider than a CellRef, or beyond the arena's last cell.
+  // Either way the slot is read as the operand itself, through its clone
+  // master. The value decides, not the kind: an Int64 operand cell whose number
+  // happens to name a live cell is taken as a reference, which is the ambiguity
+  // design/projects/vortex-operand-references.md section 5 prices.
+  GLEDITOR_LOG_TRACE("vortex.slot", "slot {} is read as its own operand", slot);
+  return masterOf(slot);
+}
+
 std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
                                         const DimVector side) const {
-  // A wing slot holds either an operand reference -- an Int64 naming a cell
-  // the arena can reach -- or is itself the operand, read through its master.
   const auto operand = [this](const CellRef slot) {
-    return arena_.asInt64(slot)
-        .transform([](const std::int64_t v) { return static_cast<CellRef>(v); })
-        .and_then([this](const CellRef ref) {
-          return arena_.contains(ref) ? std::optional{ref} : std::nullopt;
-        })
-        .value_or(masterOf(slot));
+    const auto target = slotTarget(arena_, slot);
+    return target && arena_.contains(*target) ? *target : slotIsOperand(slot);
   };
-  const auto first = arena_.linked(opcode, dims_.grab, side);
-  if (!first) return {};
-  return zigzag::rank(arena_, *first, dims_.step) |
-         std::views::transform(operand) | std::ranges::to<std::vector>();
+  return wingSlots(opcode, side) | std::views::transform(operand) |
+         std::ranges::to<std::vector>();
 }
 
 std::vector<CellRef> VortexCore::inputsOf(CellRef opcode) const {
@@ -409,7 +436,7 @@ void VortexCore::bindInput(CellRef opcode, CellRef operand) {
   if (!arena_.contains(opcode) || !arena_.contains(operand)) {
     return;
   }
-  CellRef slot = arena_.makeScalarCell(static_cast<std::int64_t>(operand));
+  const CellRef slot = makeSlot(arena_, operand);
 
   // Link slot into opcode's input wing (+d.grab, then chain on +d.step)
   const auto first = arena_.linked(opcode, dims_.grab, DimVector::POS);
@@ -427,7 +454,7 @@ void VortexCore::bindOutput(CellRef opcode, CellRef target) {
   if (!arena_.contains(opcode) || !arena_.contains(target)) {
     return;
   }
-  CellRef slot = arena_.makeScalarCell(static_cast<std::int64_t>(target));
+  const CellRef slot = makeSlot(arena_, target);
 
   // Link slot into opcode's output wing (-d.grab, then chain on +d.step)
   const auto first = arena_.linked(opcode, dims_.grab, DimVector::NEG);

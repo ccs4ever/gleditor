@@ -289,24 +289,24 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
         !row.exportable() && !pendingRefusal)
       pendingRefusal = row.exportRefusal;
     for (const auto side : {DimVector::POS, DimVector::NEG}) {
-      auto slot = arena.linked(opcode, core.dims().grab, side);
       std::set<CellRef> seen;
-      while (slot) {
-        if (!seen.insert(*slot).second)
+      std::optional<CellRef> last;
+      for (const CellRef slot : core.wingSlots(opcode, side)) {
+        if (!seen.insert(slot).second)
           throw std::runtime_error("cyclic opcode parameter wing");
-        const auto target = arena.asInt64(*slot);
-        if (!target || *target < 0 ||
-            static_cast<std::uint64_t>(*target) >
-                std::numeric_limits<CellRef>::max() ||
-            !arena.contains(static_cast<CellRef>(*target)))
+        last                = slot;
+        const auto referent = slotTarget(arena, slot);
+        if (!referent || !arena.contains(*referent))
           throw std::runtime_error(
               "opcode parameter slot has no relocatable target");
-        referenceOperands.emplace(*slot, static_cast<CellRef>(*target));
-        if (const auto pipeline =
-                core.getPipelineHead(static_cast<CellRef>(*target)))
+        referenceOperands.emplace(slot, *referent);
+        if (const auto pipeline = core.getPipelineHead(*referent))
           instructions.push_back(*pipeline);
-        slot = arena.linked(*slot, core.dims().step, DimVector::POS);
       }
+      // The rank view stops quietly at a ring or a self-link; export must
+      // not, so a wing whose last slot still has a successor is cyclic.
+      if (last && arena.linked(*last, core.dims().step, DimVector::POS))
+        throw std::runtime_error("cyclic opcode parameter wing");
     }
     if (*kind == OpcodeKind::InvokeFrame || *kind == OpcodeKind::ReturnFrame ||
         *kind == OpcodeKind::PushGuard) {

@@ -790,9 +790,9 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto parked = zigzag::rankAfter(a0, image->agentCell, iDim) |
                       std::ranges::to<std::vector>();
   ASSERT_EQ(parked.size(), 1u);
-  const auto held = a0.asInt64(*slot);
+  const auto held = zigzag::vortex::slotTarget(a0, *slot);
   ASSERT_TRUE(held.has_value());
-  EXPECT_EQ(static_cast<CellRef>(*held), parked.front());
+  EXPECT_EQ(*held, parked.front());
   EXPECT_TRUE(a0.linked(*slot, reloc, Posward).has_value())
       << "storeVarRef left the var.slot holder unmarked";
 
@@ -806,14 +806,14 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto slot1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(slot1.has_value());
-  const auto restated = a1.asInt64(*slot1);
+  const auto restated = zigzag::vortex::slotTarget(a1, *slot1);
   ASSERT_TRUE(restated.has_value());
   const auto intention1 =
       zigzag::rankAfter(a1, c1->agentCell,
                         a1.dimensionNamed("d.intention").value()) |
       std::ranges::to<std::vector>();
   ASSERT_EQ(intention1.size(), 1u);
-  EXPECT_EQ(static_cast<CellRef>(*restated), intention1.front())
+  EXPECT_EQ(*restated, intention1.front())
       << "the slot names the intention's twin, not a dead position";
 }
 

@@ -1059,15 +1059,13 @@ private:
   // recorded — bindInput mints an int64 slot naming the operand, links
   // it +d.grab-first then +d.step-chained on the wing.
   CellRef bindIn(CellRef op, CellRef operand) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     wing(op, slot, false);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     wing(op, slot, true);
     recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
     return slot;
@@ -1080,8 +1078,7 @@ private:
   // cell is shared, never copied). The clone-rank append itself is
   // bookkeeping, not a recipe link tuple.
   CellRef bindInCapture(CellRef op, CellRef binding) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(binding)));
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), binding));
     const auto tail =
         zigzag::rankTail(core_.arena(), binding, core_.dims().clone);
     zigzag::expectWritten(core_.arena().link(tail, core_.dims().clone,
@@ -2082,8 +2079,7 @@ private:
   // entry op.
   CellRef bindInNamed(CellRef op, CellRef operand, std::string name,
                       std::string role, CellRef referent) {
-    const auto slot =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(operand)));
+    const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     wing(op, slot, false);
     if (body_)
       body_->refs.push_back({slot,

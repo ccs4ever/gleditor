@@ -298,6 +298,21 @@ constexpr OpcodeKind kCountChecked[] = {
     OpcodeKind::GroupBegin,   OpcodeKind::GroupNext,
 };
 
+// The compilers emit Linked with four operands, or six when the step has a
+// filter (subject, dimension, direction, follow, then the filter's dimension
+// and direction). The row is what export and vagent's validate consult, so it
+// must say both forms; it cannot say "exactly 4 or 6", so a group of two after
+// the head is the nearest honest statement.
+TEST(OpcodeTablesAgreeTest, LinkedAcceptsTheFilterPairAndNothingBetween) {
+  EXPECT_TRUE(acceptsOperands(OpcodeKind::Linked, 4, 1));
+  EXPECT_TRUE(acceptsOperands(OpcodeKind::Linked, 6, 1));
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 3, 1));
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 5, 1));
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 6, 2));
+  EXPECT_EQ(opcodeInfo(OpcodeKind::Linked).in.fixed, 4);
+  EXPECT_EQ(opcodeInfo(OpcodeKind::Linked).in.stride, 2);
+}
+
 TEST(OpcodeTablesAgreeTest, TheVmRefusesAnOperandCountOtherThanTheRows) {
   for (const auto kind : kCountChecked) {
     const auto &row = opcodeInfo(kind);
