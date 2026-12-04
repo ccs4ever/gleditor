@@ -3079,6 +3079,12 @@ std::optional<Promoted> promote(xanadu::Store &store,
       return std::nullopt;
     }
   }
+  // A carried dimension is a cell of the answer though no link reaches it.
+  for (const CellRef dim : budget.carriedDimensions) {
+    if (isEphemeral(dim) && from.contains(dim) && !from.isProxy(dim) &&
+        seen.insert(dim).second)
+      order.push_back(dim);
+  }
 
   // An arena cell has no operation yet. Explicit cell relocations may name
   // its eventual birth. Cycles acquire births before their values are set,
@@ -3183,6 +3189,46 @@ std::optional<Promoted> promote(xanadu::Store &store,
   // a refusal leaves the store exactly as it was.
   std::unordered_map<CellRef, CellRef> real;
   real.reserve(order.size());
+  // A dimension the evaluation minted may already be on the destination's
+  // d.dims rank, filed by an earlier promotion of a program built over the
+  // store as it was before. A dimension is named once on the rank, so it is
+  // re-found by name, as genesis does, and mapped to that cell instead of
+  // minting a second one that a by-name lookup could not tell from the first.
+  std::unordered_set<CellRef> refiled;
+  std::unordered_set<CellRef> taken;
+  {
+    std::vector<CellRef> carried;
+    for (const CellRef dim : budget.carriedDimensions)
+      if (isEphemeral(dim) && seen.contains(dim) &&
+          std::ranges::find(carried, dim) == carried.end())
+        carried.push_back(dim);
+    for (const CellRef arena : order) {
+      if (from.isProxy(arena) || !from.holdsOwn(arena)) continue;
+      for (const auto &edge : from.dimensionsOf(arena))
+        if (isEphemeral(edge.dim) && !from.isProxy(edge.dim) &&
+            std::ranges::find(carried, edge.dim) == carried.end())
+          carried.push_back(edge.dim);
+    }
+    const auto rankHead = store.dimsDimension();
+    const auto home     = store.homeCell();
+    if (!carried.empty() && rankHead && home) {
+      const auto filed = store.rebuildManifold(parent);
+      if (filed.contains(*home) && filed.contains(*rankHead)) {
+        for (const CellRef arena : carried) {
+          const auto name = from.textOf(arena);
+          const auto found =
+              zigzag::firstOf(zigzag::rank(filed, *home, *rankHead) |
+                              std::views::filter([&](const CellRef dim) {
+                                return filed.textOf(dim, store) == name;
+                              }));
+          if (found && taken.insert(*found).second) {
+            real.emplace(arena, *found);
+            refiled.insert(arena);
+          }
+        }
+      }
+    }
+  }
   std::vector<std::pair<CellRef, std::uint64_t>> labelled;
   Promoted out{.version = parent, .cells = {}};
   out.cells.reserve(order.size());
@@ -3191,6 +3237,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
     // A cell the overlay was only reading through already has a name in this
     // document, so promotion maps it to itself and mints nothing. Only what
     // the evaluation invented is new.
+    if (refiled.contains(arena)) continue;
     if (!isEphemeral(arena)) {
       real.emplace(arena, arena);
       continue;
@@ -3379,7 +3426,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
   out.cells.clear();
   out.arena.clear();
   for (const auto cell : order) {
-    if (isEphemeral(cell) && !ownStoreCell(cell)) {
+    if (isEphemeral(cell) && !ownStoreCell(cell) && !refiled.contains(cell)) {
       out.arena.push_back(cell);
       out.cells.push_back(real.at(cell));
     }
@@ -3396,6 +3443,10 @@ std::optional<Promoted> promote(xanadu::Store &store,
   // to let a caller avoid.
   auto known = store.rebuildManifold(out.version);
   std::unordered_set<CellRef> usedDimensions;
+  const std::unordered_set<CellRef> carriedHere(
+      budget.carriedDimensions.begin(), budget.carriedDimensions.end());
+  for (const CellRef dim : carriedHere)
+    if (isEphemeral(dim) && real.contains(dim)) usedDimensions.insert(dim);
   for (const CellRef arena : order) {
     const bool ownStoreProxy = ownStoreCell(arena).has_value();
     if (!from.holdsOwn(arena) || (from.isProxy(arena) && !ownStoreProxy)) {
@@ -3413,6 +3464,10 @@ std::optional<Promoted> promote(xanadu::Store &store,
     }
     const bool mayClear = policyHas(policy, ShadowCommit::Clears);
     for (const auto &edge : from.dimensionsOf(arena)) {
+      // A carried dimension's place on the arena's own rank is not copied: the
+      // destination's rank files it below, after whatever is already there.
+      if (carriedHere.contains(arena) && from.textOf(edge.dim) == "d.dims")
+        continue;
       // Net-state diff against the base: emit only edges whose posward target
       // changed. A shadow is a whole-cell copy, so shadow-vs-base is complete.
       // For a persistent shadow the base lookup sees the original edge; for a
@@ -3486,7 +3541,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
       known.contains(*dimsRank)) {
     for (const CellRef arena : order) {
       if (!isEphemeral(arena) || from.isProxy(arena) ||
-          !usedDimensions.contains(arena)) {
+          !usedDimensions.contains(arena) || refiled.contains(arena)) {
         continue;
       }
       const auto dimCell = real.at(arena);

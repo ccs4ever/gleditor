@@ -1134,9 +1134,16 @@ role") was `ArenaManifold::promote` respooling a typed scalar's text and droppin
 a labelled scalar now keeps its text and gets its value in a second pass. Capture of the four handle
 opcodes stays refused by name (a closure image has no shape image). No format change.
 
+Card "promote dimensions" built (2026-12-04, section 21 of `vortex-export-relocation.md`, branch
+`promotedims`): `ArenaManifold::promote` already filed each dimension a written link runs along onto
+the destination's `d.dims` rank, and now re-finds one that is already on the rank by name instead of
+minting a second cell for it. The four shape and path opcodes and `ApplyLens` run after a promoted
+reload as they ran where they were built; their pins in `opcode_roundtrip_test.cpp` and
+`handle_export_run_test.cpp` are equalities. No format change.
+
 Card tablefix built (2026-12-04, section 22 of `vortex-export-relocation.md`, branch `tablefix`):
-`Linked`'s two dimension operands relocate (the table's `dimensionOperand` became a bounded list), so
-its two round-trip pins are equalities. `CellOfInt` and `EpochOfCell` carry their real refusal in
+`Linked`'s two dimension operands relocate (the table's `dimensionOperand` became a bounded list),
+so its two round-trip pins are equalities. `CellOfInt` and `EpochOfCell` carry their real refusal in
 the table (`exportRefusal` plus `computedOperand`: refused for a constant operand only, a computed
 one exports), and the hand-written text is gone. vagent `validate` accepts `CellOfInt` over a
 computed operand, so a dynamic `run` body validates; a constant stays refused. No format change.

@@ -36,6 +36,7 @@
 #include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace {
 
@@ -280,9 +281,7 @@ class HandleExportRunTest : public testing::TestWithParam<OpcodeKind> {};
 // A shape made by a query carries the release epoch of the session that made
 // it; the reloaded handle is a cell of the base, which is fresh by definition
 // (ArenaManifold::freshness, section 18 of the design note), so nothing
-// refuses it as released. Promote still carries no d.vql.* dimension onto the
-// new core's rank, so each opcode finds no shape or path dimensions after a
-// promoted reload (section 17, pinned below).
+// refuses it as released.
 TEST_P(HandleExportRunTest, AnExportedProgramRunsAsBuiltAfterReload) {
   const auto kind = GetParam();
   for (const auto form : forms) {
@@ -319,15 +318,18 @@ TEST_P(HandleExportRunTest, AReleasedAndReusedHandleStillRefusesByName) {
               HasSubstr("released and its number reused"));
 }
 
-TEST_P(HandleExportRunTest, APromotedProgramIsRefusedByNameAfterReload) {
+// Promote files the dimensions the program carries onto the store's d.dims
+// rank, so a fresh core over the reloaded store finds the shape and path
+// dimensions by name and the promoted program runs as it did where it was built
+// (section 21 of the design note).
+TEST_P(HandleExportRunTest, APromotedProgramRunsAsBuiltAfterReload) {
   const auto kind = GetParam();
   for (const auto form : forms) {
     if (kind == OpcodeKind::ShapeProject && form == Form::PathStep) continue;
     SCOPED_TRACE(label(kind, form));
     const auto live = runLive(kind, form);
     ASSERT_EQ(live.front(), "ok");
-    EXPECT_THAT(runPromoted(kind, form).front(),
-                HasSubstr("was ever made here"));
+    EXPECT_EQ(runPromoted(kind, form), live);
   }
 }
 
@@ -374,6 +376,40 @@ TEST_P(HandleExportRunTest, AHandleTheProgramComputesRefusesExportByName) {
           testing::AllOf(HasSubstr("cannot export " +
                                    std::string{opcodeInfo(kind).identifier}),
                          HasSubstr("its handle is computed"))));
+}
+
+// A dimension is a cell on the d.dims rank, named once. Two programs promoted
+// into one store (each built over the store as it was before the other, as two
+// sessions would) both carry the shape dimensions; the second finds them on the
+// rank by name, as genesis does, and files nothing again.
+TEST(PromotedDimensionsTest, PromotingTwiceIntoOneStoreFilesEachDimensionOnce) {
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  xanadu::Store store(scroll);
+  const auto genesis = store.sliceGenesis({});
+  const auto base    = store.rebuildManifold(genesis);
+  auto version       = genesis;
+  for (int session = 0; session < 2; ++session) {
+    VortexHost host(&base);
+    auto &ctx           = host.primaryContext();
+    const auto built    = build(Env{ctx.arena, ctx.core, ctx.vm},
+                                OpcodeKind::ApplyShape, Form::Nested);
+    const auto promoted = host.promoteAndAttachToStore(
+        built.op, zigzag::noCell, "d.spin", DimVector::POS, store, version);
+    ASSERT_TRUE(promoted.has_value());
+    version = promoted->version;
+  }
+  const auto manifold = store.rebuildManifold(version);
+  ASSERT_TRUE(store.homeCell() && store.dimsDimension());
+  std::multiset<std::string> names;
+  for (const auto cell :
+       zigzag::rank(manifold, *store.homeCell(), *store.dimsDimension()))
+    names.insert(manifold.textOf(cell, store));
+  EXPECT_GT(names.count(std::string{xanadu::vql::viewEpochDimension}), 0U)
+      << "the shape's dimensions are on the rank";
+  for (const auto &name : names)
+    EXPECT_EQ(names.count(name), 1U) << name << " is on the rank twice";
 }
 
 INSTANTIATE_TEST_SUITE_P(TheFourHandleOpcodes, HandleExportRunTest,
