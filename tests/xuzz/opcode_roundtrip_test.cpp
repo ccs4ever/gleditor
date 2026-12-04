@@ -39,6 +39,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
@@ -411,6 +412,64 @@ std::string joined(const std::vector<std::string> &lines) {
 // ---------------------------------------------------------------------------
 // The recipes. Each is the smallest program that uses its opcode as the
 // compilers emit it and leaves something to compare.
+
+/// A closure that answers its applied stream, held by the session as a
+/// settled query leaves one (assembled outside any program area, with its
+/// witness box); with a lens record linked on it when @p lens is set, and a
+/// held put callback behind the record when @p withPut is.
+CellRef heldEcho(Asm &a, const bool lens, const bool withPut) {
+  const auto echo = [&]() {
+    const auto applied = a.env.arena.makeCell("applied");
+    const auto ret     = a.env.vm.mintOpcode(OpcodeKind::ReturnFrame);
+    const auto frame   = a.env.vm.makeFrameDescriptor(
+        FrameDescriptorSpec{.entry         = ret,
+                              .locals        = {applied},
+                              .argumentPorts = {{applied, FramePortKind::Stream}},
+                              .resultPorts = {{applied, FramePortKind::Stream}}});
+    a.env.core.bindInput(ret, frame.value());
+    const auto descriptor =
+        a.env.vm.makeClosureDescriptor(ClosureDescriptorSpec{
+            .frameDescriptor = frame.value(),
+            .maxFormalCount  = 1,
+            .frameInputs     = {{ClosureInputSource::Applied, 0}}});
+    const auto value = a.env.vm.makeClosureValue(descriptor.value(), {});
+    const auto held  = holdClosure(a.env.vm, value.value());
+    EXPECT_TRUE(held) << (held ? "" : held.error().message);
+    return held.value();
+  };
+  const auto get = echo();
+  if (!lens) return get;
+  const auto dimension = a.env.core.findOrMintDimension(heldLensDimensionName);
+  const auto record    = a.env.arena.makeCell();
+  zigzag::expectWritten(
+      a.env.arena.link(get, dimension, DimVector::POS, record));
+  if (withPut)
+    zigzag::expectWritten(
+        a.env.arena.link(record, dimension, DimVector::POS, echo()));
+  return get;
+}
+
+/// ApplyLens over a held lens and a subject, its answer halted on.
+void lensProgram(Asm &a, const bool withPut) {
+  const auto lens = heldEcho(a, true, withPut);
+  a.halt({a.step(OpcodeKind::ApplyLens, {lens, a.text("subject")})});
+}
+
+/// ApplyClosure over a held closure: the answer is what it was applied to.
+void heldClosureProgram(Asm &a) {
+  const auto closure = heldEcho(a, false, false);
+  const auto apply   = a.op(OpcodeKind::ApplyClosure);
+  a.in(apply, closure);
+  a.in(apply, a.num(static_cast<std::int64_t>(ClosureCallMode::Explicit)));
+  a.in(apply, a.text("context"));
+  a.in(apply, a.num(1));
+  a.in(apply, a.text(""));
+  a.in(apply, a.text("subject"));
+  const auto answer = a.blank();
+  a.out(apply, answer);
+  a.place(apply);
+  a.halt({answer});
+}
 
 void unary(Asm &a, const OpcodeKind kind, const CellRef operand) {
   const auto result = a.step(kind, {operand});
@@ -1052,16 +1111,8 @@ std::vector<Recipe> recipes() {
   for (const auto kind : {OpcodeKind::ApplyPath, OpcodeKind::ShapeHolds,
                           OpcodeKind::ApplyShape, OpcodeKind::ShapeProject})
     add({kind, [=](Asm &a) { handled(a, kind); }});
-  add({OpcodeKind::ApplyLens,
-       [](Asm &a) {
-         const auto opcode = a.op(OpcodeKind::ApplyLens);
-         a.in(opcode, a.text("subject"));
-         a.in(opcode, a.text("lens"));
-         a.out(opcode, a.blank());
-         a.place(opcode);
-         a.halt();
-       },
-       "is not a lens"});
+  add({OpcodeKind::ApplyLens, [](Asm &a) { lensProgram(a, false); },
+       std::nullopt, Norm::Opaque});
 
   // The run pair: a callee head whose entry is a Return and whose descriptor
   // says it produced 42.
@@ -1271,9 +1322,8 @@ const std::vector<Gap> &gaps() {
       "operand is a constant Int64 cell number that export cannot relocate";
   constexpr std::string_view staleDimension =
       "refused: ProjectTopology edge operand does not name a dimension";
-  constexpr std::string_view unknownRole =
-      "refused: closure descriptor contains an unknown record role";
   constexpr std::string_view noShape = "was ever made here";
+  constexpr std::string_view noLens  = "it carries no lens record";
   static const std::vector<Gap> pinned{
       // Export refuses these by name, though their table rows say exportable:
       // the one operand is a number naming a cell, which no road relocates.
@@ -1293,15 +1343,14 @@ const std::vector<Gap> &gaps() {
       {OpcodeKind::ProjectTopology, Road::Export, staleDimension},
       {OpcodeKind::ProjectTopology, Road::Promote, staleDimension},
       // Promote does not carry what export does (section 17, gap 2): the
-      // d.dims rank the four handle opcodes find their dimensions on, and
-      // the closure descriptor's records.
+      // d.dims rank the four handle opcodes find their dimensions on.
       {OpcodeKind::ApplyPath, Road::Promote, noShape},
       {OpcodeKind::ShapeHolds, Road::Promote, noShape},
       {OpcodeKind::ApplyShape, Road::Promote, noShape},
       {OpcodeKind::ShapeProject, Road::Promote, noShape},
-      {OpcodeKind::CreateClosure, Road::Promote, unknownRole},
-      {OpcodeKind::ApplyClosure, Road::Promote, unknownRole},
-      {OpcodeKind::CheckClosureCall, Road::Promote, unknownRole},
+      // The same gap for a lens: d.vortex.lens is named on the d.dims rank,
+      // which promote does not rebuild, so lensOf() finds no record.
+      {OpcodeKind::ApplyLens, Road::Promote, noLens},
   };
   return pinned;
 }
@@ -1394,17 +1443,40 @@ TEST(OpcodeRoundTripTest, EachExportableRowPromotesReloadsAndRunsTheSame) {
   }
 }
 
+// No row refuses export any more (C5 lifted the last, ApplyLens); the loop is
+// what a future refusing row is held to, so it needs no row to exist.
 TEST(OpcodeRoundTripTest, ARowWithAnExportRefusalIsRefusedByExactlyThatText) {
-  std::size_t refused = 0;
   for (const auto &recipe : recipes()) {
     const auto &row = opcodeInfo(recipe.kind);
     if (row.exportable()) continue;
-    ++refused;
     SCOPED_TRACE(name(recipe.kind));
     EXPECT_THAT(joined(exported(recipe)), HasSubstr(*row.exportRefusal));
     EXPECT_EQ(promoted(recipe), std::vector<std::string>{"promote refused"});
   }
-  EXPECT_GT(refused, 0U) << "the table has no refused row left to pin";
+}
+
+// C5: a held closure, and a lens made of two, travel with the program that
+// holds them and run as they ran where they were built.
+TEST(OpcodeRoundTripTest, AHeldClosureAndALensExportAndPromoteAndRunTheSame) {
+  const std::vector<Recipe> held{
+      {OpcodeKind::ApplyClosure, heldClosureProgram, std::nullopt,
+       Norm::Opaque},
+      {OpcodeKind::ApplyLens, [](Asm &a) { lensProgram(a, false); },
+       std::nullopt, Norm::Opaque},
+      {OpcodeKind::ApplyLens, [](Asm &a) { lensProgram(a, true); },
+       std::nullopt, Norm::Opaque},
+  };
+  for (const auto &recipe : held) {
+    SCOPED_TRACE(name(recipe.kind));
+    const auto before = live(recipe);
+    ASSERT_EQ(before.front(), "ok") << joined(before);
+    EXPECT_THAT(joined(before), HasSubstr("out subject"));
+    EXPECT_EQ(exported(recipe), before) << joined(exported(recipe));
+    // A lens is found through d.vortex.lens, a dimension promote does not put
+    // back on the d.dims rank (pinned in gaps()); a held closure is not.
+    if (recipe.kind == OpcodeKind::ApplyLens) continue;
+    EXPECT_EQ(promoted(recipe), before) << joined(promoted(recipe));
+  }
 }
 
 // A `run` whose callee is a Code value is the reference CellOfInt makes from a

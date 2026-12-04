@@ -314,19 +314,32 @@ TEST(HeldClosureTest, CallingItCostsTheCyclesCallingTheSourceDoes) {
   EXPECT_EQ(liveCycles, heldCycles);
 }
 
-TEST(HeldClosureTest, ExportRefusesASessionThatHoldsOne) {
+TEST(HeldClosureTest, ExportWritesASessionThatHoldsOneAndRefusesAStaleOne) {
   Harness h;
-  ASSERT_TRUE(holdClosure(h.vm, h.closureOver(h.arena.makeCell("v"))));
+  const auto held = holdClosure(h.vm, h.closureOver(h.arena.makeCell("v")));
+  ASSERT_TRUE(held);
   const auto halt = h.op(OpcodeKind::Halt);
   const std::vector<CellRef> program{halt};
+  {
+    auto scroll = std::make_shared<xanadu::UserPermascroll>();
+    xanadu::Store store(scroll);
+    EXPECT_NO_THROW((void)exportProgram(h.core, h.vm, program, store));
+  }
+  // The same number after its witness no longer holds: the cell it names is
+  // not the one that was held, so export refuses it by name and writes nothing.
+  const auto dimension = heldClosureDimension(h.core);
+  ASSERT_TRUE(dimension);
+  const auto box = h.arena.linked(*held, *dimension, DimVector::POS);
+  ASSERT_TRUE(box);
+  ASSERT_TRUE(h.arena.setValueBits(*box, xanadu::ValueKind::Int64, 999));
   auto scroll = std::make_shared<xanadu::UserPermascroll>();
   xanadu::Store store(scroll);
   const auto before = store.latest();
   try {
     (void)exportProgram(h.core, h.vm, program, store);
-    FAIL() << "export accepted a held closure";
+    FAIL() << "export accepted a stale held closure";
   } catch (const std::runtime_error &error) {
-    EXPECT_NE(std::string{error.what()}.find("held closure"),
+    EXPECT_NE(std::string{error.what()}.find("stale held closure"),
               std::string::npos);
   }
   EXPECT_EQ(store.latest(), before);

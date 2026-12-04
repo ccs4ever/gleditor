@@ -230,9 +230,6 @@ inline constexpr std::string_view kCaptureShapeProject =
 inline constexpr std::string_view kCaptureApplyShape =
     "cannot capture ApplyShape in a held closure: a shape handle is a cell of "
     "this session's arena and a closure image has no form for it";
-inline constexpr std::string_view kExportApplyLens =
-    "cannot export ApplyLens: a held lens is a cell of this session's arena "
-    "and has no exported form";
 
 inline constexpr std::string_view kRawFrameOrClosure =
     "stdlib raw calls do not support frame or closure opcodes";
@@ -1173,7 +1170,6 @@ describe(const OpcodeKind kind) noexcept {
                       .out            = exactly(1),
                       .family         = Family::Closure,
                       .meshRefusal    = kMeshApplyLens,
-                      .exportRefusal  = kExportApplyLens,
                       .rawCallRefusal = kRawFrameOrClosure};
   case OpcodeKind::JumpIndirect: // 105
     return OpcodeInfo{.kind          = OpcodeKind::JumpIndirect,

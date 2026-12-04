@@ -990,10 +990,10 @@ at export, and at promote, by the text the row carries.
 
 **Coverage.** 108 rows, 108 programs. 107 rows are exportable and 1 refuses.
 
-| road                         | equal to the live run | pinned (found not equal) |
-| ---------------------------- | --------------------- | ------------------------ |
-| `exportProgram`              | 101                   | 6                        |
-| `promoteAndAttachToStore`    | 94                    | 13                       |
+| road                          | equal to the live run | pinned (found not equal) |
+| ----------------------------- | --------------------- | ------------------------ |
+| `exportProgram`               | 101                   | 6                        |
+| `promoteAndAttachToStore`     | 94                    | 13                       |
 | refused by the row's own text | 1 (`ApplyLens`)       | none                     |
 
 Seven rows run live as a refusal and not as a success, so their equality is the equality of the
@@ -1014,25 +1014,75 @@ instead of equality; a fix turns it into a failure that says to remove it.
    truth for these two: the refusal depends on the operand and is not a row field.
 1. **A number naming a cell, exported unrelocated, answers differently and says nothing**, found by
    running (not by reading):
-   - `Find` and `FieldSet` take the term's cell number as an Int64 operand. Live they find the member
-     (`seen`, `true`); after either road's reload they answer `false`.
-   - `Linked` takes its dimension (operand 1, and the filter dimension at 4) as an Int64. It is not in
-     the table's `dimensionOperand`, so it is not relocated: the reloaded traversal yields an empty
-     rank where the live one yields the member.
+   - `Find` and `FieldSet` take the term's cell number as an Int64 operand. Live they find the
+     member (`seen`, `true`); after either road's reload they answer `false`.
+   - `Linked` takes its dimension (operand 1, and the filter dimension at 4) as an Int64. It is not
+     in the table's `dimensionOperand`, so it is not relocated: the reloaded traversal yields an
+     empty rank where the live one yields the member.
    - `ProjectTopology`'s edge dimensions are Int64 operands in the same way, and the reloaded run is
      refused ("edge operand does not name a dimension"), loudly but at run time and not at export.
 1. **Promote does not carry what export does** (section 17's gap 2, now measured): the four handle
    opcodes find no shape or path after a promoted reload, and the closure trio (`CreateClosure`,
-   `CheckClosureCall`, `ApplyClosure`) is refused at run with "closure descriptor contains an unknown
-   record role", so the closure descriptor's records do not survive promotion. This one is new.
+   `CheckClosureCall`, `ApplyClosure`) is refused at run with "closure descriptor contains an
+   unknown record role", so the closure descriptor's records do not survive promotion. This one is
+   new.
 
 **Pinned expected refusals that are not defects.** A `RunCall` whose head is chosen at run time is
 refused at export and at promote by name (section 15), tested separately. Capture of any handle
 opcode in a held closure, and `ApplyLens`, stay refused until C5.
 
-**What the first run of the test taught about observing.** The live arena makes a scalar without
-its spooled text, so `textOf` differs from a loaded store's for the same cell, and an opcode kind is
+**What the first run of the test taught about observing.** The live arena makes a scalar without its
+spooled text, so `textOf` differs from a loaded store's for the same cell, and an opcode kind is
 decodable from any Int64, so a program's instructions are told from its data only by the table's
 `controlTarget`, not by decoding.
 
 No production code changed.
+
+## 20. Built: C5, held closures export (2026-12-04, branch `c5held`)
+
+- **What was lifted.** `ApplyLens` loses its `exportRefusal` (`kExportApplyLens` is deleted), so no
+  row of the table refuses export any more. The arena-wide scan in `collectProgramRelocations` that
+  threw for any cell linked on `d.vortex.held` is replaced by the one check that was ever true of
+  it: a held closure that is **stale** (`heldClosureStaleReason`, which asks the arena's
+  `freshness()`) is refused by name, "export refuses a stale held closure". Section 13.4 said the
+  provenance reason did not hold, and it did not: a held closure is an ordinary closure value (its
+  descriptor, frame and body are claimed runtime objects, which export already walks and relocates)
+  plus a witness box and, for a lens, a record on `d.vortex.lens` whose put root is a second held
+  closure. All of it is cells of the arena, so export writes it with the rest.
+- **No re-mint.** C3's ruling made it unnecessary: the box records an epoch, and a loaded arena's
+  cells are base cells, which are fresh by definition whatever the box says. Nothing is written at
+  export and nothing is refreshed on load. The box and the two dimensions travel as data.
+- **The closure promote fix.** Section 19 found that a promoted reload refused `CreateClosure`,
+  `CheckClosureCall` and `ApplyClosure` with "closure descriptor contains an unknown record role".
+  The mechanism is in `ArenaManifold::promote`, not in closures: a descriptor, value or bindings
+  record is a cell whose **text is its role** (`count.min-formals`) and whose **value is its
+  payload**, and promote minted every `Int64`, `Double` and `Bool` cell with `makeScalarCell`, which
+  spools the value's own rendering and so replaces the role with `1`. The reader then found no role.
+  Export copies the operations, so it never lost it. A scalar whose text is not its own rendering
+  (and whose content is one span) is now minted as text and given its value in a second pass
+  (`setValue`, one fold of the store for all such cells). A plain scalar, which has no text in the
+  arena, takes the old path. This is not text inference: the value is set from the arena's bits, as
+  before.
+- **What stays refused, by name.** Capture of `ApplyPath`, `ShapeHolds`, `ApplyShape` and
+  `ShapeProject` in a held closure's body (`captureRefusal`): a closure image copies only the cells
+  its body reaches and has no image of a shape, which is a card of its own (13.4), so those four
+  rows were not lifted for capture. A closure captured by a held closure stays refused. Out of scope
+  and still pinned in section 19's test: `Find` and `FieldSet`, `Linked`, `ProjectTopology`,
+  `CellOfInt` and `EpochOfCell`, and the four shape opcodes after a promoted reload (the `d.dims`
+  rank).
+- **Found, and pinned, not built: a lens after a promoted reload.** `lensOf` finds `d.vortex.lens`
+  by name on the `d.dims` rank, which `promote` does not rebuild (the gap of section 17, gap 2, for
+  the four shape opcodes). A promoted held closure runs, because `ApplyClosure` only asks the held
+  dimension for a staleness check and a missing one reads as "not held"; a promoted lens refuses "it
+  carries no lens record". Teaching promote to put the dimensions it carries on the rank is one
+  change in `promote` that closes this and the four shape opcodes together, and it is a core change
+  outside C5, so it awaits approval.
+- **Tests.** `opcode_roundtrip_test.cpp`: the `ApplyLens` row runs a real held lens and equals the
+  live run on the export road; a new test does the same for `ApplyClosure` over a held closure and
+  for a lens with a put callback, and checks the held closure on the promote road too. The three
+  closure pins are deleted: the trio is an equality on the promote road. `ApplyLens` on the promote
+  road is a new pin, with the shape opcodes'. The "refused row" test no longer needs a refused row
+  to exist. `held_closure_test.cpp`: export writes a held closure and refuses a stale one by name.
+  `vql_apply_lens_test.cpp`: the row is exportable.
+- **No format version changes.** A promoted store now holds record cells with their role text, which
+  the readers always expected; no layout moved.
