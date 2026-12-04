@@ -1133,3 +1133,10 @@ cells are base cells and fresh by definition, so nothing is re-minted), and `App
 role") was `ArenaManifold::promote` respooling a typed scalar's text and dropping the record's role;
 a labelled scalar now keeps its text and gets its value in a second pass. Capture of the four handle
 opcodes stays refused by name (a closure image has no shape image). No format change.
+
+Card tablefix built (2026-12-04, section 22 of `vortex-export-relocation.md`, branch `tablefix`):
+`Linked`'s two dimension operands relocate (the table's `dimensionOperand` became a bounded list), so
+its two round-trip pins are equalities. `CellOfInt` and `EpochOfCell` carry their real refusal in
+the table (`exportRefusal` plus `computedOperand`: refused for a constant operand only, a computed
+one exports), and the hand-written text is gone. vagent `validate` accepts `CellOfInt` over a
+computed operand, so a dynamic `run` body validates; a constant stays refused. No format change.

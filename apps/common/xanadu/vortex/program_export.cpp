@@ -258,7 +258,8 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       if (!acceptsOperands(*kind, inputs.size(), core.outputsOf(opcode).size()))
         throw std::runtime_error("invalid " + std::string{row.identifier} +
                                  " operand layout");
-      const auto entryDimension = arena.asInt64(inputs[*row.dimensionOperand]);
+      const auto entryDimension =
+          arena.asInt64(inputs[row.dimensionOperands.front()]);
       std::optional<CellRef> callee;
       if (entryDimension && *entryDimension >= 0 &&
           arena.contains(static_cast<DimRef>(*entryDimension)))
@@ -284,9 +285,9 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     // The table's exportRefusal rows: the opcodes whose operands are still not
     // exportable. Raised after the walk, so what a lifted row would also need
     // (above) is refused by its own name first.
-    if (const auto &refusal = opcodeInfo(*kind).exportRefusal;
-        refusal && !pendingRefusal)
-      pendingRefusal = refusal;
+    if (const auto &row = opcodeInfo(*kind);
+        !row.exportable() && !pendingRefusal)
+      pendingRefusal = row.exportRefusal;
     for (const auto side : {DimVector::POS, DimVector::NEG}) {
       auto slot = arena.linked(opcode, core.dims().grab, side);
       std::set<CellRef> seen;
@@ -315,18 +316,26 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
             "frame or guard opcode has no descriptor operand");
       addFrameReferences(vm, inputs.front(), referenceOperands, instructions);
     }
-    if (const auto slot = opcodeInfo(*kind).dimensionOperand) {
+    {
+      const auto &row   = opcodeInfo(*kind);
       const auto inputs = core.inputsOf(opcode);
-      if (inputs.size() <= *slot)
-        throw std::runtime_error("structural opcode has no dimension operand");
-      const auto value = arena.asInt64(inputs[*slot]);
-      if (!value || *value < 0 ||
-          static_cast<std::uint64_t>(*value) >
-              std::numeric_limits<DimRef>::max() ||
-          !arena.contains(static_cast<DimRef>(*value)))
-        throw std::runtime_error(
-            "structural dimension operand is not relocatable");
-      dimensionOperands.emplace(inputs[*slot], static_cast<DimRef>(*value));
+      for (const auto slot : row.dimensionOperands) {
+        // An optional operand the instruction does not carry has nothing to
+        // relocate; a required one it lacks is a malformed program.
+        if (inputs.size() <= slot) {
+          if (slot >= row.in.fixed) continue;
+          throw std::runtime_error(
+              "structural opcode has no dimension operand");
+        }
+        const auto value = arena.asInt64(inputs[slot]);
+        if (!value || *value < 0 ||
+            static_cast<std::uint64_t>(*value) >
+                std::numeric_limits<DimRef>::max() ||
+            !arena.contains(static_cast<DimRef>(*value)))
+          throw std::runtime_error(
+              "structural dimension operand is not relocatable");
+        dimensionOperands.emplace(inputs[slot], static_cast<DimRef>(*value));
+      }
     }
     // A cell number is data, not a reference operand, so export cannot
     // relocate it: a constant naming a cell here would name a different cell
@@ -342,7 +351,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
             "cell-number conversion needs one input and one output");
       if (*kind == OpcodeKind::CellOfInt || *kind == OpcodeKind::EpochOfCell)
         numberOperands.emplace_back(core.inputsOf(opcode).front(),
-                                    opcodeInfo(*kind).identifier);
+                                    *opcodeInfo(*kind).exportRefusal);
     }
     // The probe carries the mask's operands and differs only by its one
     // output, so both name dimensions that must follow the program across.
@@ -373,12 +382,9 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     std::set<CellRef> computed;
     for (const auto opcode : visitedInstructions)
       for (const auto output : core.outputsOf(opcode)) computed.insert(output);
-    for (const auto &[operand, name] : numberOperands)
+    for (const auto &[operand, refusal] : numberOperands)
       if (!computed.contains(operand))
-        throw std::runtime_error(
-            std::string{name} +
-            " operand is a constant Int64 cell number that export cannot "
-            "relocate");
+        throw std::runtime_error(std::string{refusal});
     for (const auto &[operand, name] : handleOperands)
       if (computed.contains(operand))
         throw std::runtime_error(

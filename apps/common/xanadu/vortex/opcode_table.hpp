@@ -34,6 +34,7 @@
 #include <string_view>
 
 #include <gleditor/cpp26.hpp>
+#include <gleditor/cpp26_inplace_vector.hpp>
 
 #include "common/xanadu/vortex/opcode_kind.hpp"
 
@@ -152,12 +153,23 @@ struct OpcodeInfo {
   /// VM reads through its cell-reference channel. Export follows it to the
   /// callee's entry instruction so the body relocates with the caller.
   std::optional<std::uint8_t> headOperand;
-  /// The operand that holds a dimension: a cell whose Int64 is the dimension's
-  /// number, relocated by what it names rather than by its bits. A dimension is
-  /// identified by name across a save or a genesis, so this is not a cell
-  /// reference the way a control target or a head is.
-  std::optional<std::uint8_t> dimensionOperand;
-  /// Set exactly when export refuses the opcode; the text is the refusal.
+  /// The operands that hold a dimension: each a cell whose Int64 is the
+  /// dimension's number, relocated by what it names rather than by its bits. A
+  /// dimension is identified by name across a save or a genesis, so this is not
+  /// a cell reference the way a control target or a head is. A slot at or past
+  /// `in.fixed` is an optional operand (Linked's filter dimension) and is
+  /// skipped when the instruction does not carry it; a slot inside it is
+  /// required.
+  gleditor::cpp26::inplace_vector<std::uint8_t, 2> dimensionOperands;
+  /// The operand that must be computed by an instruction of the same program,
+  /// never a constant: a constant Int64 there is a cell number, which names a
+  /// different cell (or none) once loaded and would let a vagent graph read any
+  /// cell by number. The number made where it runs is sound. Export refuses the
+  /// constant with `exportRefusal`, and vagent's validate refuses it too.
+  std::optional<std::uint8_t> computedOperand;
+  /// The refusal text export gives for the opcode. Unset exactly when export
+  /// never refuses the row; with `computedOperand` set it is the refusal for a
+  /// constant there only, and the row is otherwise exportable.
   std::optional<std::string_view> exportRefusal;
   /// Set exactly when capturing a held closure refuses the opcode in its body
   /// (held_closure.cpp). Separate from exportRefusal: export moves the whole
@@ -167,8 +179,11 @@ struct OpcodeInfo {
   /// Set exactly when a raw stdlib call refuses the opcode.
   std::optional<std::string_view> rawCallRefusal;
 
+  /// False only when export refuses every use of the row. A row refused only
+  /// for a constant `computedOperand` is exportable in the form its computed
+  /// operand takes, so it is not the same as `!exportRefusal`.
   [[nodiscard]] constexpr bool exportable() const noexcept {
-    return !exportRefusal.has_value();
+    return !exportRefusal.has_value() || computedOperand.has_value();
   }
 };
 
@@ -195,6 +210,12 @@ inline constexpr std::string_view kMeshIntOfCell =
 inline constexpr std::string_view kMeshEpochOfCell =
     "Vortex mesh does not support EpochOfCell: a release epoch depends on how "
     "the evaluating arena was built and released";
+inline constexpr std::string_view kExportCellOfInt =
+    "CellOfInt operand is a constant Int64 cell number that export cannot "
+    "relocate";
+inline constexpr std::string_view kExportEpochOfCell =
+    "EpochOfCell operand is a constant Int64 cell number that export cannot "
+    "relocate";
 inline constexpr std::string_view kMeshApplyPath =
     "Vortex mesh does not support ApplyPath: a path handle is a cell of the "
     "evaluating session's arena and has no sealed form";
@@ -399,7 +420,7 @@ describe(const OpcodeKind kind) noexcept {
                       .impure             = true,
                       .vagentValidates    = true,
                       .sourceMutatingFrom = 4,
-                      .dimensionOperand   = 1};
+                      .dimensionOperands  = {1}};
   case OpcodeKind::Break: // 17
     return OpcodeInfo{.kind               = OpcodeKind::Break,
                       .identifier         = "Break",
@@ -410,7 +431,7 @@ describe(const OpcodeKind kind) noexcept {
                       .impure             = true,
                       .vagentValidates    = true,
                       .sourceMutatingFrom = 3,
-                      .dimensionOperand   = 1};
+                      .dimensionOperands  = {1}};
   case OpcodeKind::New: // 18
     return OpcodeInfo{.kind               = OpcodeKind::New,
                       .identifier         = "New",
@@ -421,7 +442,7 @@ describe(const OpcodeKind kind) noexcept {
                       .impure             = true,
                       .vagentValidates    = true,
                       .sourceMutatingFrom = 3,
-                      .dimensionOperand   = 1};
+                      .dimensionOperands  = {1}};
   case OpcodeKind::Value: // 19
     return OpcodeInfo{.kind               = OpcodeKind::Value,
                       .identifier         = "Value",
@@ -722,13 +743,13 @@ describe(const OpcodeKind kind) noexcept {
                       .out        = exactly(1),
                       .stream     = true};
   case OpcodeKind::RankBegin: // 55
-    return OpcodeInfo{.kind             = OpcodeKind::RankBegin,
-                      .identifier       = "RankBegin",
-                      .name             = "RANK_BEGIN",
-                      .in               = exactly(3),
-                      .out              = exactly(1),
-                      .stream           = true,
-                      .dimensionOperand = 1};
+    return OpcodeInfo{.kind              = OpcodeKind::RankBegin,
+                      .identifier        = "RankBegin",
+                      .name              = "RANK_BEGIN",
+                      .in                = exactly(3),
+                      .out               = exactly(1),
+                      .stream            = true,
+                      .dimensionOperands = {1}};
   case OpcodeKind::IteratorNext: // 56
     return OpcodeInfo{.kind       = OpcodeKind::IteratorNext,
                       .identifier = "IteratorNext",
@@ -765,14 +786,14 @@ describe(const OpcodeKind kind) noexcept {
                       .out        = exactly(0),
                       .family     = Family::Resume};
   case OpcodeKind::ProbeLink: // 61
-    return OpcodeInfo{.kind             = OpcodeKind::ProbeLink,
-                      .identifier       = "ProbeLink",
-                      .name             = "PROBE_LINK",
-                      .in               = exactly(3),
-                      .out              = exactly(1),
-                      .family           = Family::Probe,
-                      .meshRunnable     = true,
-                      .dimensionOperand = 1};
+    return OpcodeInfo{.kind              = OpcodeKind::ProbeLink,
+                      .identifier        = "ProbeLink",
+                      .name              = "PROBE_LINK",
+                      .in                = exactly(3),
+                      .out               = exactly(1),
+                      .family            = Family::Probe,
+                      .meshRunnable      = true,
+                      .dimensionOperands = {1}};
   case OpcodeKind::InvokeFrame: // 62
     return OpcodeInfo{.kind           = OpcodeKind::InvokeFrame,
                       .identifier     = "InvokeFrame",
@@ -943,13 +964,14 @@ describe(const OpcodeKind kind) noexcept {
                       .out        = exactly(1),
                       .family     = Family::VqlScalar};
   case OpcodeKind::Linked: // 81
-    return OpcodeInfo{.kind            = OpcodeKind::Linked,
-                      .identifier      = "Linked",
-                      .name            = "LINKED",
-                      .in              = exactly(4),
-                      .out             = exactly(1),
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind              = OpcodeKind::Linked,
+                      .identifier        = "Linked",
+                      .name              = "LINKED",
+                      .in                = exactly(4),
+                      .out               = exactly(1),
+                      .meshRunnable      = true,
+                      .vagentValidates   = true,
+                      .dimensionOperands = {1, 4}};
   case OpcodeKind::Find: // 82
     return OpcodeInfo{.kind            = OpcodeKind::Find,
                       .identifier      = "Find",
@@ -976,8 +998,8 @@ describe(const OpcodeKind kind) noexcept {
                       .vagentValidates = true,
                       .controlTarget =
                           ControlTarget{.operand = 2, .transfers = true},
-                      .headOperand      = 0,
-                      .dimensionOperand = 1};
+                      .headOperand       = 0,
+                      .dimensionOperands = {1}};
   case OpcodeKind::RunResume: // 85
     return OpcodeInfo{.kind            = OpcodeKind::RunResume,
                       .identifier      = "RunResume",
@@ -1078,14 +1100,17 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRefusal     = kMeshMaskProbe,
                       .rawCallRefusal  = kRawLinkProbe};
   case OpcodeKind::CellOfInt: // 97
-    return OpcodeInfo{.kind           = OpcodeKind::CellOfInt,
-                      .identifier     = "CellOfInt",
-                      .name           = "CELL_OF_INT",
-                      .in             = exactly(1),
-                      .out            = exactly(1),
-                      .readsHostState = true,
-                      .meshRefusal    = kMeshCellOfInt,
-                      .rawCallRefusal = kRawCellNumber};
+    return OpcodeInfo{.kind            = OpcodeKind::CellOfInt,
+                      .identifier      = "CellOfInt",
+                      .name            = "CELL_OF_INT",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .vagentValidates = true,
+                      .readsHostState  = true,
+                      .meshRefusal     = kMeshCellOfInt,
+                      .computedOperand = 0,
+                      .exportRefusal   = kExportCellOfInt,
+                      .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::IntOfCell: // 98
     return OpcodeInfo{.kind           = OpcodeKind::IntOfCell,
                       .identifier     = "IntOfCell",
@@ -1096,14 +1121,16 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRefusal    = kMeshIntOfCell,
                       .rawCallRefusal = kRawCellNumber};
   case OpcodeKind::EpochOfCell: // 99
-    return OpcodeInfo{.kind           = OpcodeKind::EpochOfCell,
-                      .identifier     = "EpochOfCell",
-                      .name           = "EPOCH_OF_CELL",
-                      .in             = exactly(1),
-                      .out            = exactly(1),
-                      .readsHostState = true,
-                      .meshRefusal    = kMeshEpochOfCell,
-                      .rawCallRefusal = kRawCellNumber};
+    return OpcodeInfo{.kind            = OpcodeKind::EpochOfCell,
+                      .identifier      = "EpochOfCell",
+                      .name            = "EPOCH_OF_CELL",
+                      .in              = exactly(1),
+                      .out             = exactly(1),
+                      .readsHostState  = true,
+                      .meshRefusal     = kMeshEpochOfCell,
+                      .computedOperand = 0,
+                      .exportRefusal   = kExportEpochOfCell,
+                      .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ApplyPath: // 100
     return OpcodeInfo{.kind            = OpcodeKind::ApplyPath,
                       .identifier      = "ApplyPath",

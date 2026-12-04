@@ -295,7 +295,7 @@ private:
     const auto kind = vm_.getOpcodeKind(cell);
     if (!kind) refuse(std::format("cell {} is not an instruction", cell));
     const auto &info = opcodeInfo(*kind);
-    if (info.exportRefusal)
+    if (!info.exportable())
       refuse(std::format("instruction cell {} ({}): {}", cell, info.identifier,
                          *info.exportRefusal));
     if (info.captureRefusal)
