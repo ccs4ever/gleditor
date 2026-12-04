@@ -196,23 +196,32 @@ TEST(HeldClosureTest, EachRefusedCaptureRefusesByName) {
       << "control: a plain cell holds";
 }
 
-TEST(HeldClosureTest, AnInstructionWithAnExportRefusalRefusesByName) {
-  Harness h;
-  // ApplyPath keeps its refusal (an A-class handle row); Jump no longer has
-  // one, see the control-target tests below.
-  const auto jump = h.op(OpcodeKind::ApplyPath);
-  const auto frame =
-      h.vm.makeFrameDescriptor(FrameDescriptorSpec{.entry = jump});
-  ASSERT_TRUE(frame);
-  const auto descriptor = h.vm.makeClosureDescriptor(
-      ClosureDescriptorSpec{.frameDescriptor = *frame});
-  ASSERT_TRUE(descriptor);
-  const auto value = h.vm.makeClosureValue(*descriptor, {});
-  ASSERT_TRUE(value);
-  const auto held = holdClosure(h.vm, *value);
-  ASSERT_FALSE(held);
-  EXPECT_NE(held.error().message.find("(ApplyPath)"), std::string::npos)
-      << held.error().message;
+TEST(HeldClosureTest, AnInstructionWithACaptureRefusalRefusesByName) {
+  // The four shape and path rows are exportable (C2) but a closure image has
+  // no form for a handle, so capture refuses each by its own reason (C5's
+  // ground); Jump has no refusal at all, see the control-target tests below.
+  for (const auto kind : {OpcodeKind::ApplyPath, OpcodeKind::ShapeHolds,
+                          OpcodeKind::ApplyShape, OpcodeKind::ShapeProject}) {
+    Harness h;
+    const auto name = std::string{opcodeInfo(kind).identifier};
+    SCOPED_TRACE(name);
+    const auto handleOp = h.op(kind);
+    const auto frame =
+        h.vm.makeFrameDescriptor(FrameDescriptorSpec{.entry = handleOp});
+    ASSERT_TRUE(frame);
+    const auto descriptor = h.vm.makeClosureDescriptor(
+        ClosureDescriptorSpec{.frameDescriptor = *frame});
+    ASSERT_TRUE(descriptor);
+    const auto value = h.vm.makeClosureValue(*descriptor, {});
+    ASSERT_TRUE(value);
+    const auto held = holdClosure(h.vm, *value);
+    ASSERT_FALSE(held);
+    EXPECT_NE(held.error().message.find("(" + name + ")"), std::string::npos)
+        << held.error().message;
+    EXPECT_NE(held.error().message.find("cannot capture " + name),
+              std::string::npos)
+        << held.error().message;
+  }
 }
 
 TEST(HeldClosureTest, ControlFlowIsCapturedWithItsTargetRelocated) {

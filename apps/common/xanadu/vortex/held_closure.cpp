@@ -298,6 +298,9 @@ private:
     if (info.exportRefusal)
       refuse(std::format("instruction cell {} ({}): {}", cell, info.identifier,
                          *info.exportRefusal));
+    if (info.captureRefusal)
+      refuse(std::format("instruction cell {} ({}): {}", cell, info.identifier,
+                         *info.captureRefusal));
     if (vm_.isMemoized(cell))
       refuse(std::format("instruction cell {} ({}) is memoized by cell "
                          "number",

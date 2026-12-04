@@ -1,0 +1,364 @@
+/**
+ * @file handle_export_run_test.cpp
+ * @brief The four shape and path opcodes are exportable (card C2 of
+ *        design/projects/vortex-export-relocation.md, section 17): a program
+ *        that applies a handle runs identically after it is exported (or
+ *        promoted), saved and reloaded.
+ *
+ * Each case builds the same world twice: once run where it was built, and once
+ * persisted by one of the two roads (exportProgram, and the zigzag palette's
+ * promoteAndAttachToStore), saved, loaded into a fresh arena and run from the
+ * entry instruction. What each run left behind is compared as text. The
+ * refusals that stay are pinned by name: a handle the program computes, and
+ * the capture of a handle in a held closure (the latter in
+ * held_closure_test.cpp).
+ */
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <set>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/vortex_host.hpp"
+#include "common/xanadu/vql/parser.hpp"
+#include "common/xanadu/vql/path_cells.hpp"
+#include "common/xanadu/vql/vql_engine.hpp"
+
+namespace {
+
+using namespace zigzag::vortex;
+using testing::HasSubstr;
+using zigzag::ArenaManifold;
+using zigzag::CellRef;
+using zigzag::DimVector;
+namespace fs = std::filesystem;
+
+struct TempDir {
+  fs::path path =
+      fs::temp_directory_path() /
+      ("handle_export_run_" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  TempDir() { fs::create_directories(path); }
+  ~TempDir() {
+    std::error_code ignored;
+    fs::remove_all(path, ignored);
+  }
+};
+
+/// The pieces of a session a program is built in or run in.
+struct Env {
+  ArenaManifold &arena;
+  VortexCore &core;
+  VortexVM &vm;
+};
+
+/// What a handle's shape is made of: a plain rule, a shape composed of another
+/// (a d.vql.nested reference), and a rule whose target is a path (path steps,
+/// each with a d.vql.dim reference).
+enum class Form { Plain, Nested, PathStep };
+
+/// ShapeProject takes masks only (assignments belong to ApplyShape), so its
+/// shapes keep the same structure without a target.
+std::string shapeScript(const OpcodeKind kind, const Form form) {
+  const bool masks = kind == OpcodeKind::ShapeProject;
+  switch (form) {
+  case Form::Plain:
+    return masks ? "let $s := { +d.tag, +d.ref } return $s"
+                 : "let $s := { +d.tag, +d.mark: \"x\" } return $s";
+  case Form::Nested:
+    return masks ? "let $a := { +d.tag } let $b := { $a, +d.ref } return $b"
+                 : "let $a := { +d.tag } let $b := { $a, +d.mark: \"x\" } "
+                   "return $b";
+  case Form::PathStep:
+    return "let $s := { +d.tag, +d.mark: /+d.ref/+d.ref } return $s";
+  }
+  return {};
+}
+
+struct Built {
+  CellRef op{};
+  CellRef subject{};
+  CellRef out{};
+};
+
+CellRef attach(const Env &env, const CellRef owner, const char *dimension,
+               const char *text) {
+  const auto cell = env.arena.makeCell(text);
+  zigzag::expectWritten(env.arena.link(
+      owner, env.core.findOrMintDimension(dimension), DimVector::POS, cell));
+  return cell;
+}
+
+/// One subject with a tag and a chain of two refs, so a path over d.ref reaches
+/// exactly one cell and the shapes above all apply.
+CellRef makeSubject(const Env &env) {
+  const auto subject = env.arena.makeCell("subject");
+  attach(env, subject, "d.tag", "red");
+  const auto first = attach(env, subject, "d.ref", "r1");
+  attach(env, first, "d.ref", "r2");
+  return subject;
+}
+
+/// The program of one opcode over @p form: operands exactly as the VQL
+/// compiler emits them, the handle as the handle cell itself.
+Built build(const Env &env, const OpcodeKind kind, const Form form) {
+  xanadu::vql::VQLEngine engine{env.core};
+  for (const char *name : {"d.tag", "d.ref", "d.mark"})
+    (void)engine.resolveDimension(name);
+
+  CellRef handle{};
+  if (kind == OpcodeKind::ApplyPath) {
+    xanadu::vql::Parser parser(form == Form::PathStep ? "/+d.ref/+d.ref"
+                                                      : "/+d.ref");
+    const auto steps = xanadu::vql::classifyFunctorPath(
+        std::get<xanadu::vql::PathExpression>(parser.parseQuery().expr));
+    EXPECT_TRUE(steps.has_value());
+    const auto path = xanadu::vql::mintPath(
+        env.core, xanadu::vql::ensurePathDimensions(env.core), *steps, 8);
+    EXPECT_TRUE(path.has_value());
+    handle = path.value_or(zigzag::noCell);
+  } else {
+    const auto made = engine.tryExecute(shapeScript(kind, form));
+    EXPECT_TRUE(made.has_value());
+    handle = made && made->size() == 1 ? made->front() : zigzag::noCell;
+  }
+  Built built;
+  built.subject = makeSubject(env);
+  built.op      = env.vm.mintOpcode(kind);
+  built.out     = env.arena.makeCell();
+  env.core.bindInput(built.op, built.subject);
+  env.core.bindInput(built.op, handle);
+  const std::vector<std::int64_t> limits =
+      kind == OpcodeKind::ApplyPath ? std::vector<std::int64_t>{8}
+                                    : std::vector<std::int64_t>{16, 4, 8};
+  for (const auto limit : limits)
+    env.core.bindInput(built.op, env.arena.makeScalarCell(limit));
+  env.core.bindOutput(built.op, built.out);
+  return built;
+}
+
+/// Every link of what @p start reaches, as text.
+std::vector<std::string> describe(const ArenaManifold &arena,
+                                  const std::vector<CellRef> &start) {
+  std::set<CellRef> seen(start.begin(), start.end());
+  std::vector<CellRef> frontier = start;
+  std::vector<std::string> lines;
+  for (std::size_t visit = 0; visit < frontier.size(); ++visit) {
+    const CellRef cell = frontier[visit];
+    for (const auto &link : arena.dimensionsOf(cell))
+      for (const auto direction : {DimVector::POS, DimVector::NEG}) {
+        const auto neighbour = link.neighbor(direction);
+        if (!neighbour) continue;
+        lines.push_back(arena.textOf(cell) + " " + arena.textOf(link.dim) +
+                        (direction == DimVector::POS ? " + " : " - ") +
+                        arena.textOf(*neighbour));
+        if (seen.insert(*neighbour).second) frontier.push_back(*neighbour);
+      }
+  }
+  std::ranges::sort(lines);
+  return lines;
+}
+
+/// Runs @p op on a machine of its own (a stream opcode takes the one stream
+/// cursor) and reports what is observable: the verdict, the texts of the
+/// result cells, and the links of the subject and of the results.
+std::vector<std::string> runAndObserve(const Env &env, const CellRef op) {
+  const auto inputs  = env.core.inputsOf(op);
+  const auto outputs = env.core.outputsOf(op);
+  EXPECT_FALSE(inputs.empty());
+  EXPECT_EQ(outputs.size(), 1U);
+  VortexVM machine{env.core};
+  const auto result = machine.run(machine.spawnCursor(op, "handle-run"), 10000);
+  std::vector<std::string> seen;
+  seen.push_back(result.success ? "ok" : "refused: " + result.errorMessage);
+  std::vector<CellRef> roots{inputs.front()};
+  for (const auto cell : machine.resultCells(outputs.front())) {
+    seen.push_back("result " + env.arena.textOf(cell));
+    roots.push_back(cell);
+  }
+  for (const auto &line : describe(env.arena, roots)) seen.push_back(line);
+  return seen;
+}
+
+constexpr OpcodeKind kinds[] = {OpcodeKind::ApplyPath, OpcodeKind::ShapeHolds,
+                                OpcodeKind::ApplyShape,
+                                OpcodeKind::ShapeProject};
+constexpr Form forms[]       = {Form::Plain, Form::Nested, Form::PathStep};
+
+std::string label(const OpcodeKind kind, const Form form) {
+  return std::string{opcodeInfo(kind).identifier} + "/" +
+         std::to_string(static_cast<int>(form));
+}
+
+std::vector<std::string> runLive(const OpcodeKind kind, const Form form) {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  const Env env{arena, core, vm};
+  return runAndObserve(env, build(env, kind, form).op);
+}
+
+/// Runs the entry of a saved store in a fresh arena over it.
+std::vector<std::string> runReloaded(xanadu::Store &reloaded,
+                                     const std::optional<CellRef> entry) {
+  const auto manifold =
+      reloaded.rebuildManifold(reloaded.primaryCurrentVersion());
+  ArenaManifold arena(&manifold, reloaded);
+  VortexCore core(arena);
+  VortexVM vm(core);
+  const auto start =
+      entry ? entry
+            : arena.linked(core.home(), core.dims().spin, DimVector::POS);
+  if (!start) return {"no entry"};
+  return runAndObserve(Env{arena, core, vm}, *start);
+}
+
+std::vector<std::string> runExported(const OpcodeKind kind, const Form form) {
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  {
+    ArenaManifold arena;
+    VortexCore core{arena};
+    VortexVM vm{core};
+    const Env env{arena, core, vm};
+    const auto built = build(env, kind, form);
+    zigzag::expectWritten(
+        arena.link(core.home(), core.dims().spin, DimVector::POS, built.op));
+    xanadu::Store store(scroll);
+    static_cast<void>(
+        exportProgram(core, vm, std::vector<CellRef>{built.op}, store));
+    store.save((temporary.path / "program").string());
+  }
+  xanadu::Store reloaded(scroll);
+  reloaded.load((temporary.path / "program").string());
+  return runReloaded(reloaded, std::nullopt);
+}
+
+std::vector<std::string> runPromoted(const OpcodeKind kind, const Form form) {
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  CellRef entry{};
+  {
+    xanadu::Store store(scroll);
+    const auto genesis = store.sliceGenesis({});
+    const auto base    = store.rebuildManifold(genesis);
+    VortexHost host(&base);
+    auto &ctx           = host.primaryContext();
+    const auto built    = build(Env{ctx.arena, ctx.core, ctx.vm}, kind, form);
+    const auto promoted = host.promoteAndAttachToStore(
+        built.op, zigzag::noCell, "d.spin", DimVector::POS, store, genesis);
+    EXPECT_TRUE(promoted.has_value())
+        << (promoted ? "" : "promoteAndAttachToStore refused");
+    if (!promoted) return {"promote refused"};
+    entry = promoted->cells.front();
+    store.save((temporary.path / "program").string());
+  }
+  xanadu::Store reloaded(scroll);
+  reloaded.load((temporary.path / "program").string());
+  return runReloaded(reloaded, entry);
+}
+
+class HandleExportRunTest : public testing::TestWithParam<OpcodeKind> {};
+
+// What is known not to run after a reload, pinned so that closing the gap
+// turns these into equality checks (section 17 of the design note):
+//  - export keeps a shape's epoch witness, which names the release epoch of
+//    the session that made it; a reloaded arena is epoch 0, so the opcode
+//    refuses the handle as released (C3's ground, the witness re-mint);
+//  - promote carries no d.vql.* dimension onto the new core's rank, so each
+//    opcode finds no shape or path dimensions after a reload.
+TEST_P(HandleExportRunTest, AnExportedProgramRunsOrIsRefusedByNameAfterReload) {
+  const auto kind = GetParam();
+  for (const auto form : forms) {
+    if (kind == OpcodeKind::ShapeProject && form == Form::PathStep) continue;
+    SCOPED_TRACE(label(kind, form));
+    const auto live = runLive(kind, form);
+    ASSERT_EQ(live.front(), "ok") << "the program must run where it was built";
+    const auto reloaded = runExported(kind, form);
+    if (kind == OpcodeKind::ApplyPath)
+      EXPECT_EQ(reloaded, live);
+    else
+      EXPECT_THAT(reloaded.front(),
+                  HasSubstr("released and its number reused"));
+  }
+}
+
+TEST_P(HandleExportRunTest, APromotedProgramIsRefusedByNameAfterReload) {
+  const auto kind = GetParam();
+  for (const auto form : forms) {
+    if (kind == OpcodeKind::ShapeProject && form == Form::PathStep) continue;
+    SCOPED_TRACE(label(kind, form));
+    const auto live = runLive(kind, form);
+    ASSERT_EQ(live.front(), "ok");
+    EXPECT_THAT(runPromoted(kind, form).front(),
+                HasSubstr("was ever made here"));
+  }
+}
+
+TEST_P(HandleExportRunTest, AHandleTheProgramComputesRefusesExportByName) {
+  const auto kind = GetParam();
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  const Env env{arena, core, vm};
+  const auto built = build(env, kind, Form::Plain);
+  // The handle operand becomes the output of a CellOfInt over a sum the
+  // program computes, so it names a cell only in the session that ran it.
+  const auto number = arena.makeScalarCell(std::int64_t{3});
+  const auto summed = arena.makeCell();
+  const auto add    = vm.mintOpcode(OpcodeKind::Add);
+  core.bindInput(add, number);
+  core.bindInput(add, number);
+  core.bindOutput(add, summed);
+  const auto toCell = vm.mintOpcode(OpcodeKind::CellOfInt);
+  const auto fresh  = arena.makeCell();
+  core.bindInput(toCell, summed);
+  core.bindOutput(toCell, fresh);
+  const auto inputs = core.inputsOf(built.op);
+  ASSERT_GE(inputs.size(), 2U);
+  const auto op = vm.mintOpcode(kind);
+  core.bindInput(op, inputs[0]);
+  core.bindInput(op, fresh);
+  for (std::size_t at = 2; at < inputs.size(); ++at)
+    core.bindInput(op, inputs[at]);
+  core.bindOutput(op, arena.makeCell());
+  zigzag::expectWritten(arena.link(add, core.dims().spin, false, toCell));
+  zigzag::expectWritten(arena.link(toCell, core.dims().spin, false, op));
+
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  xanadu::Store store(scroll);
+  EXPECT_THAT(
+      [&] {
+        static_cast<void>(
+            exportProgram(core, vm, std::vector<CellRef>{add}, store));
+      },
+      testing::ThrowsMessage<std::runtime_error>(
+          testing::AllOf(HasSubstr("cannot export " +
+                                   std::string{opcodeInfo(kind).identifier}),
+                         HasSubstr("its handle is computed"))));
+}
+
+INSTANTIATE_TEST_SUITE_P(TheFourHandleOpcodes, HandleExportRunTest,
+                         testing::ValuesIn(kinds),
+                         [](const testing::TestParamInfo<OpcodeKind> &info) {
+                           return std::string{
+                               opcodeInfo(info.param).identifier};
+                         });
+
+} // namespace

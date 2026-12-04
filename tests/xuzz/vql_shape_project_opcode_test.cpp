@@ -696,7 +696,7 @@ TEST(VQLShapeProjectTablesTest, MeshRefusesItAsImpureNamingTheOpcode) {
   EXPECT_THAT(sealed.error(), HasSubstr("ShapeProject"));
 }
 
-TEST(VQLShapeProjectTablesTest, ExportRefusesAProgramProjectingAShapeByName) {
+TEST(VQLShapeProjectTablesTest, ExportDoesNotRefuseAProgramProjectingAShape) {
   namespace fs    = std::filesystem;
   const auto base = fs::temp_directory_path() / "shapeproject-export-XXXXXX";
   std::string pattern = base.string();
@@ -724,7 +724,9 @@ TEST(VQLShapeProjectTablesTest, ExportRefusesAProgramProjectingAShapeByName) {
   }
   std::error_code ignored;
   fs::remove_all(dir, ignored);
-  EXPECT_THAT(message, HasSubstr("cannot export ShapeProject"));
+  // C2 lifted the table row: the handle travels with the arena. What still
+  // refuses by name is a computed handle (handle_export_run_test.cpp).
+  EXPECT_EQ(message, "");
 }
 
 TEST(VQLShapeProjectTablesTest, VagentHoldsItsArityRowAndIsNotImpure) {

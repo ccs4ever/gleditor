@@ -74,8 +74,10 @@ TEST(HandleRefsTableTest, ExactlyTheFourShapeAndPathOpcodesNameAHandleOperand) {
                          OpcodeKind::ApplyShape, OpcodeKind::ShapeProject));
   for (const auto kind : named) {
     EXPECT_EQ(handleOperandOf(kind), std::uint8_t{1});
-    EXPECT_FALSE(opcodeInfo(kind).exportable())
-        << "C2 lifts these rows; until then they refuse";
+    EXPECT_TRUE(opcodeInfo(kind).exportable())
+        << "C2 lifted these rows: export carries the handle with its arena";
+    EXPECT_TRUE(opcodeInfo(kind).captureRefusal)
+        << "a held closure still has no image of a shape";
   }
 }
 
@@ -206,8 +208,8 @@ TEST_F(HandleOpcodeTest, ANumberHoldingARealHandlesCellNumberIsNotAHandle) {
 
 TEST_F(HandleOpcodeTest, ExportRefusesAHandleOnlyARunWouldResolveByName) {
   // A handle computed by the program names a cell only in the session that ran
-  // it. It is refused by its own name, ahead of the table row that C2 lifts,
-  // so lifting the row exposes no path that silently writes a number.
+  // it. It is refused by its own name, so lifting the row exposes no path that
+  // silently writes a number.
   const auto number = arena.makeScalarCell(std::int64_t{3});
   const auto summed = arena.makeCell();
   const auto add    = vm.mintOpcode(OpcodeKind::Add);

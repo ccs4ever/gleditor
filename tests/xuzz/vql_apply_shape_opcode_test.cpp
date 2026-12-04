@@ -792,7 +792,7 @@ TEST(VQLApplyShapeTablesTest, MeshRefusesItAsImpureNamingTheOpcode) {
   EXPECT_THAT(sealed.error(), HasSubstr("ApplyShape"));
 }
 
-TEST(VQLApplyShapeTablesTest, ExportRefusesAProgramApplyingAShapeByName) {
+TEST(VQLApplyShapeTablesTest, ExportDoesNotRefuseAProgramApplyingAShape) {
   namespace fs        = std::filesystem;
   const auto base     = fs::temp_directory_path() / "applyshape-export-XXXXXX";
   std::string pattern = base.string();
@@ -820,7 +820,9 @@ TEST(VQLApplyShapeTablesTest, ExportRefusesAProgramApplyingAShapeByName) {
   }
   std::error_code ignored;
   fs::remove_all(dir, ignored);
-  EXPECT_THAT(message, HasSubstr("cannot export ApplyShape"));
+  // C2 lifted the table row: the handle travels with the arena. What still
+  // refuses by name is a computed handle (handle_export_run_test.cpp).
+  EXPECT_EQ(message, "");
 }
 
 TEST(VQLApplyShapeTablesTest, VagentHoldsItsArityRowAndCountsItImpure) {

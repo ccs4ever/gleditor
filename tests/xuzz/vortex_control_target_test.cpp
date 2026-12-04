@@ -320,11 +320,13 @@ TEST(VortexControlTargetTest, TheTableNamesTheNineTargetsAndNothingElse) {
   EXPECT_EQ(transferTargetOperand(OpcodeKind::Call), std::uint8_t{0});
 }
 
-TEST(VortexControlTargetTest, TheHandleOpcodesKeepTheirExportRefusals) {
+TEST(VortexControlTargetTest, TheHandleOpcodesAreExportableButNotCapturable) {
   using namespace zigzag::vortex;
   for (const auto kind : {OpcodeKind::ApplyPath, OpcodeKind::ShapeHolds,
-                          OpcodeKind::ShapeProject, OpcodeKind::ApplyShape})
-    EXPECT_TRUE(opcodeInfo(kind).exportRefusal) << opcodeInfo(kind).identifier;
+                          OpcodeKind::ShapeProject, OpcodeKind::ApplyShape}) {
+    EXPECT_FALSE(opcodeInfo(kind).exportRefusal) << opcodeInfo(kind).identifier;
+    EXPECT_TRUE(opcodeInfo(kind).captureRefusal) << opcodeInfo(kind).identifier;
+  }
 }
 
 TEST(VortexControlTargetTest, VplReadsTheSameTableForAnUnplacedTarget) {

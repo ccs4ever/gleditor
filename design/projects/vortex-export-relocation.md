@@ -806,7 +806,7 @@ and operand counts and every operand pointed at nothing.
   retire it, and the map is the single place to change. A computed `CellOfInt` and similar operands
   are still refused by name.
 - **Not touched.** No opcode, no format version, no A-class refusal, no `ArenaManifold` link
-  semantics. ||||||| 93cc2f50
+  semantics.
 
 ## 15. Built: the run pair takes cells (2026-12-03, branch `runcallref`)
 
@@ -862,7 +862,7 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
 - **Format.** No on-disk shape changed: the operands are ordinary cells and `SetValue` kinds.
   `opsSegmentFormatVersion` stays 3, and no fixture is regenerated.
 - **Still Int64.** The Code value itself (a head number in a VAgent local) and the entry dimension.
-  Making Code values references is VAgent's value model and is for the owner. ||||||| 551e9568
+  Making Code values references is VAgent's value model and is for the owner.
 
 ## 16. Built: C1 and C6, handles and boxes as reference cells (2026-12-03, branch `handlerefs`)
 
@@ -893,3 +893,45 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
   cell reference or reads one back into a reference slot. It would need one: `MakeReference` (cell
   reference in, reference cell out) with `VqlBoxScalar`'s or `CellOfInt`'s reading of it extended,
   which is a new opcode and so is not built here. The A-class `exportRefusal` rows stay (C2).
+
+## 17. Built: C2, the four handle rows export (2026-12-03, branch `c2lift`)
+
+- **Lifted.** `ApplyPath`, `ShapeHolds`, `ApplyShape` and `ShapeProject` no longer carry an
+  `exportRefusal`. What made them unexportable was the handle: a number naming a cell and boxes
+  naming cells by number. C1 made the handle the cell itself and C6 made the boxes reference cells,
+  and export writes the whole arena and relocates every reference through the one map, so the shape
+  or path travels with the program. `exportProgram` and `promoteAndAttachToStore` both take the four
+  rows.
+- **Split, not deleted.** The refusal text did double duty: `fillOp` in `held_closure.cpp` read the
+  same field to refuse a held closure whose body applies a handle. A closure image copies only the
+  cells its body reaches and has no image of a shape (C5's ground), so that refusal stays. It is a
+  new table field, `OpcodeInfo::captureRefusal`, with its own text per row (`kCaptureApplyPath` and
+  its three siblings, each beginning "cannot capture"), read only by capture. `exportRefusal` is now
+  set for `ApplyLens` alone among these rows.
+- **Still refused, by name.** A handle the program computes (a `CellOfInt` output standing as the
+  handle) is refused by `collectProgramRelocations` as "its handle is computed by the program": it
+  names a cell only in the session that ran it. Capture of any of the four stays refused.
+  `ApplyLens` stays refused (C5).
+- **Tests.** `handle_export_run_test.cpp`, for each opcode over a plain, a nested and a path-step
+  shape (`ShapeProject` takes masks, so it has no path-step case). `ApplyPath` is exported, saved,
+  loaded and run, and its results and the subject's links equal the run where it was built; the
+  shape opcodes are refused by name when run (gap 1 below), and the four are refused by name after
+  `promoteAndAttachToStore` (gap 2). The computed handle is refused by name for each opcode.
+  `held_closure_test.cpp` pins the capture refusal for all four; the table tests now say exportable
+  and not capturable.
+- **What does not yet run after a reload, found by those tests (not built, needs approval).** Both
+  are pinned as refusals by name, so closing either turns an assertion into an equality.
+  1. **Export of a shape: the epoch witness (C3's ground).** A shape made by a query carries the
+     release epoch of the session that made it (the query's own mark and release moves it off 0),
+     export copies it, and a reloaded arena is epoch 0, so the opcode refuses the handle as
+     "released and its number reused". Export now succeeds and the reloaded program refuses when
+     run, by name. This is the witness re-mint of §13.8 C3; it was not built here. Paths made
+     directly (`mintPath` with no release before it) carry 0 and run.
+  1. **Promote does not carry the `d.vql.*` dimensions onto the core's rank.** The opcodes find
+     their dimensions with `VortexCore::findDimension` (a walk of the `d.dims` rank, which promote
+     does not rebuild), so a promoted program reloaded into a fresh core refuses all four as "no
+     shape (or path) was ever made here". `promoteAndAttachToStore` itself succeeds and the handle
+     cells and boxes relocate (C6's test reads them), so the persisted data is whole; the loader
+     side does not find the names. Export writes the whole arena, `d.dims` rank included, and does
+     not have this gap.
+- **No format version changes.**
