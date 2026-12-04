@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <system_error>
@@ -33,6 +34,7 @@
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/path_cells.hpp"
+#include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
 namespace {
@@ -274,27 +276,47 @@ std::vector<std::string> runPromoted(const OpcodeKind kind, const Form form) {
 
 class HandleExportRunTest : public testing::TestWithParam<OpcodeKind> {};
 
-// What is known not to run after a reload, pinned so that closing the gap
-// turns these into equality checks (section 17 of the design note):
-//  - export keeps a shape's epoch witness, which names the release epoch of
-//    the session that made it; a reloaded arena is epoch 0, so the opcode
-//    refuses the handle as released (C3's ground, the witness re-mint);
-//  - promote carries no d.vql.* dimension onto the new core's rank, so each
-//    opcode finds no shape or path dimensions after a reload.
-TEST_P(HandleExportRunTest, AnExportedProgramRunsOrIsRefusedByNameAfterReload) {
+// An exported program runs after a reload exactly as it ran where it was built.
+// A shape made by a query carries the release epoch of the session that made
+// it; the reloaded handle is a cell of the base, which is fresh by definition
+// (ArenaManifold::freshness, section 18 of the design note), so nothing
+// refuses it as released. Promote still carries no d.vql.* dimension onto the
+// new core's rank, so each opcode finds no shape or path dimensions after a
+// promoted reload (section 17, pinned below).
+TEST_P(HandleExportRunTest, AnExportedProgramRunsAsBuiltAfterReload) {
   const auto kind = GetParam();
   for (const auto form : forms) {
     if (kind == OpcodeKind::ShapeProject && form == Form::PathStep) continue;
     SCOPED_TRACE(label(kind, form));
     const auto live = runLive(kind, form);
     ASSERT_EQ(live.front(), "ok") << "the program must run where it was built";
-    const auto reloaded = runExported(kind, form);
-    if (kind == OpcodeKind::ApplyPath)
-      EXPECT_EQ(reloaded, live);
-    else
-      EXPECT_THAT(reloaded.front(),
-                  HasSubstr("released and its number reused"));
+    EXPECT_EQ(runExported(kind, form), live);
   }
+}
+
+// The base is fresh by definition, a cell this arena made is not: a handle
+// whose witness names another epoch than its cell's own (its number was
+// released and reused) still refuses by name where it stands in an arena that
+// made it. The same forged witness on a reloaded cell would be fresh, which is
+// the point of the rule, so only the live half is asserted here; the reloaded
+// half is the equality above.
+TEST_P(HandleExportRunTest, AReleasedAndReusedHandleStillRefusesByName) {
+  const auto kind = GetParam();
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  const Env env{arena, core, vm};
+  const auto built  = build(env, kind, Form::Plain);
+  const auto inputs = core.inputsOf(built.op);
+  ASSERT_GE(inputs.size(), 2U);
+  const auto dimension = core.findDimension(xanadu::vql::viewEpochDimension);
+  ASSERT_TRUE(dimension);
+  const auto witness = arena.linked(inputs[1], *dimension, DimVector::POS);
+  ASSERT_TRUE(witness) << "a handle this arena made carries a witness";
+  EXPECT_EQ(runAndObserve(env, built.op).front(), "ok");
+  ASSERT_TRUE(arena.setValueBits(*witness, xanadu::ValueKind::Int64, 12345));
+  EXPECT_THAT(runAndObserve(env, built.op).front(),
+              HasSubstr("released and its number reused"));
 }
 
 TEST_P(HandleExportRunTest, APromotedProgramIsRefusedByNameAfterReload) {

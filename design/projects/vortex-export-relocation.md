@@ -935,3 +935,42 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
      side does not find the names. Export writes the whole arena, `d.dims` rank included, and does
      not have this gap.
 - **No format version changes.**
+
+## 18. Built: C3, the freshness witness lives in the arena (2026-12-03, branch `c2lift`)
+
+- **The ruling.** Options 0 and 1 together. There is no load hook: a cell of the saved store (the
+  base) is fresh by definition, because `release()` cannot truncate it and its number is never
+  reused. The witness is lifted out of the four places that each compared an epoch by hand into one
+  arena facility, so there is no second mechanism.
+- **The facility** (`ArenaManifold`, next to `epochOfCell`): `mintWitness(named)` makes the scalar
+  box a holder links beside the number it keeps; `refreshWitness(box, named)` takes it again for a
+  cell a release re-minted (it chains); `witnessHolds(cell, recorded)` is the comparison for a
+  holder that keeps the epoch in a table; `freshness(named, box)` is the one reader, answering
+  `Fresh`, `NoCell`, `Unrecorded`, `NotANumber` or `Released`. A base cell answers `Fresh` whatever
+  was recorded, with or without a box. A cell this arena made is `Fresh` only while its epoch is the
+  recorded one, and one with no witness is refused (W2 stands for arena cells).
+- **The header/code disagreement.** The header said a base cell answers epoch 0; the code answered
+  the arena's `floor`, which is nonzero after an assignment. `epochOfCell` now answers 0 for any
+  non-ephemeral cell, as documented, and `floor` applies only to arena cells born before the first
+  release run.
+- **Migrated, and deleted.** Shape (`staleShapeReason`, `recordShapeWitness`,
+  `refreshShapeWitnesses`), path (`stalePathReason`, `mintPath`, `refreshPathWitnesses`), dynamic
+  view handle (`staleHandleReason`, `recordViewWitnesses`, `refreshViewWitnesses`), held closure
+  (`heldClosureIsCurrent`, assembly) and the VQL engine's session tables (`shapeEpochs_`,
+  `heldEpochs_`, the host roots of reclaim) all call the arena. The hand-written epoch comparisons
+  and the per-site "record `epochOfCell` into a scalar" code are gone. The `d.vql.epoch` and
+  `d.vortex.held` boxes remain as data (a program is cells and travels through export), but nothing
+  but the arena reads them.
+- **Not moved: the in-graph view check.** `compile_view_steps.cpp` compares `EpochOfCell` with the
+  recorded box inside a Vortex routine for a dynamic view handle. Moving that onto the arena rule
+  needs an opcode that answers freshness, a new opcode, which this ruling does not cover. A reloaded
+  dynamic view handle therefore still refuses there; the four opcodes of C2 do not use it.
+- **Tests.** `handle_export_run_test.cpp`: each of the four opcodes over a plain, a nested and (not
+  for `ShapeProject`) a path-step shape, exported, saved, reloaded and run, equal to the run where
+  it was built (the pinned refusal is now an equality). The same file proves the stale refusal still
+  fires for a handle whose number was released and reused, in the arena that made it.
+  `arena_release_epoch_test.cpp`: a base cell is epoch 0 and fresh whatever was recorded, an arena
+  cell is fresh only while its epoch holds, and a genuinely released and reused number answers
+  `Released`. The existing stale tests of shapes, paths and held closures pass through the new
+  reader unchanged. The promote refusals of section 17 (gap 2) are untouched.
+- **No format version changes.**

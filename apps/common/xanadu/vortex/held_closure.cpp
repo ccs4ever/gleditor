@@ -485,10 +485,11 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
   }
   const auto value = vm.makeClosureValue(cellOf[image.descriptor], actuals);
   if (!value) return std::unexpected(HeldClosureRefusal{value.error().message});
-  const auto epoch  = arena.epochOfCell(*value);
-  const CellRef box = arena.makeScalarCell(
-      static_cast<std::int64_t>(epoch.value_or(arena.releaseEpoch())));
-  expectWritten(arena.link(*value, heldDimension, DimVector::POS, box));
+  const auto box = arena.mintWitness(*value);
+  if (!box)
+    return std::unexpected(
+        HeldClosureRefusal{"the closure value is no cell of this arena"});
+  expectWritten(arena.link(*value, heldDimension, DimVector::POS, *box));
   return *value;
 }
 
@@ -574,8 +575,8 @@ heldClosureEpoch(const ArenaManifold &arena, const DimRef heldDimension,
 
 bool heldClosureIsCurrent(const ArenaManifold &arena,
                           const DimRef heldDimension, const CellRef cell) {
-  const auto recorded = heldClosureEpoch(arena, heldDimension, cell);
-  return recorded && arena.epochOfCell(cell) == recorded;
+  const auto box = arena.linked(cell, heldDimension, DimVector::POS);
+  return box && arena.freshness(cell, box) == ArenaManifold::Freshness::Fresh;
 }
 
 std::optional<std::string> heldClosureStaleReason(const VortexCore &core,

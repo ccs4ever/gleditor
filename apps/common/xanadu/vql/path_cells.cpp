@@ -170,10 +170,8 @@ mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
 
   const CellRef path = arena.makeCell();
   zigzag::expectWritten(arena.link(path, dims.marker, DimVector::POS, path));
-  if (const auto born = arena.epochOfCell(path))
-    zigzag::expectWritten(
-        arena.link(path, dims.epoch, false,
-                   arena.makeScalarCell(static_cast<std::int64_t>(*born))));
+  if (const auto box = arena.mintWitness(path))
+    zigzag::expectWritten(arena.link(path, dims.epoch, false, *box));
   CellRef previous = path;
   for (const PathStepSpec &spec : steps) {
     const CellRef step = arena.makeCell(spec.dimension);
@@ -209,26 +207,27 @@ void refreshPathWitnesses(zigzag::ArenaManifold &arena,
                           const std::span<const CellRef> handles) {
   for (const CellRef handle : handles) {
     if (!isPathCell(arena, dims, handle)) continue;
-    const auto witness = arena.linked(handle, dims.epoch, DimVector::POS);
-    const auto born    = arena.epochOfCell(handle);
-    if (!witness || !born) continue;
-    zigzag::expectWritten(
-        arena.setValueBits(*witness, xanadu::ValueKind::Int64, *born));
+    if (const auto witness = arena.linked(handle, dims.epoch, DimVector::POS))
+      arena.refreshWitness(*witness, handle);
   }
 }
 
 std::optional<std::string> stalePathReason(const zigzag::ArenaManifold &arena,
                                            const PathDimensions &dims,
                                            const CellRef path) {
-  const auto witness  = arena.linked(path, dims.epoch, DimVector::POS);
-  const auto now      = arena.epochOfCell(path);
-  const auto recorded = witness ? arena.asInt64(*witness) : std::nullopt;
-  if (!recorded || !now)
-    return "VQL a path handle's epoch witness is missing or not a number: it "
-           "was not made by a query of this session";
-  if (static_cast<std::int64_t>(*now) != *recorded)
+  const auto witness = arena.linked(path, dims.epoch, DimVector::POS);
+  switch (arena.freshness(path, witness)) {
+  case zigzag::ArenaManifold::Freshness::Fresh:
+    break;
+  case zigzag::ArenaManifold::Freshness::Released:
     return "VQL a path handle was released and its number reused: it no "
            "longer names the cell it was made with";
+  case zigzag::ArenaManifold::Freshness::NoCell:
+  case zigzag::ArenaManifold::Freshness::Unrecorded:
+  case zigzag::ArenaManifold::Freshness::NotANumber:
+    return "VQL a path handle's epoch witness is missing or not a number: it "
+           "was not made by a query of this session";
+  }
   return std::nullopt;
 }
 

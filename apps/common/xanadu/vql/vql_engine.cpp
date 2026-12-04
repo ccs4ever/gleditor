@@ -156,8 +156,7 @@ std::vector<zigzag::CellRef> VQLEngine::pruneStaleShapes() {
   for (auto &[name, cells] : env_)
     for (auto &cell : cells) {
       const auto held = heldEpochs_.find(std::pair{name, cell});
-      if (held == heldEpochs_.end() ||
-          arena().epochOfCell(cell) == held->second)
+      if (held == heldEpochs_.end() || arena().witnessHolds(cell, held->second))
         continue;
       GLEDITOR_LOG_DEBUG("vql.execution", "variable {} held handle {}: {}",
                          name, cell, staleHandleReason);
@@ -172,7 +171,7 @@ std::vector<zigzag::CellRef> VQLEngine::pruneStaleShapes() {
   const auto stale = [&](const zigzag::CellRef cell) {
     const auto recorded = shapeEpochs_.find(cell);
     return recorded != shapeEpochs_.end() &&
-           arena().epochOfCell(cell) != recorded->second;
+           !arena().witnessHolds(cell, recorded->second);
   };
   for (auto it = compiledShapes_.begin(); it != compiledShapes_.end();) {
     if (stale(it->first)) {
@@ -191,8 +190,7 @@ std::vector<zigzag::CellRef> VQLEngine::pruneStaleShapes() {
 void VQLEngine::publishShapes(ShapeTable shapes,
                               const std::span<const zigzag::CellRef> results) {
   std::erase_if(shapes, [&](const auto &entry) {
-    const auto born = arena().epochOfCell(entry.first);
-    if (!born) {
+    if (!arena().epochOfCell(entry.first)) {
       // Nothing to record an epoch from, and a later cell minted at this number
       // would otherwise inherit the entry unchecked.
       GLEDITOR_LOG_DEBUG("vql.execution", "dropped handle {}: {}", entry.first,
@@ -200,7 +198,8 @@ void VQLEngine::publishShapes(ShapeTable shapes,
       return true;
     }
     const auto recorded = shapeEpochs_.find(entry.first);
-    if (recorded == shapeEpochs_.end() || *born == recorded->second)
+    if (recorded == shapeEpochs_.end() ||
+        arena().witnessHolds(entry.first, recorded->second))
       return false;
     GLEDITOR_LOG_DEBUG("vql.execution", "dropped handle {}: {}", entry.first,
                        staleHandleReason);

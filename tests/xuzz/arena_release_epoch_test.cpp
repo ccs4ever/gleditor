@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <memory>
+#include <optional>
 
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
@@ -205,6 +207,76 @@ TEST(ArenaReleaseEpochTest, ABaseCellAndItsShadowShareTheFloorEpoch) {
   ASSERT_TRUE(arena.release(m));
   EXPECT_GT(arena.releaseEpoch(), floor);
   EXPECT_EQ(arena.epochOfCell(home), std::optional<std::uint64_t>{floor});
+}
+
+// The freshness witness (design/projects/vortex-export-relocation.md, section
+// 18): one reader for every holder of a cell number.
+struct BaseWorld {
+  std::shared_ptr<xanadu::UserPermascroll> scroll =
+      std::make_shared<xanadu::UserPermascroll>();
+  xanadu::Store store{scroll};
+  zigzag::Manifold base;
+  zigzag::CellRef home{};
+  BaseWorld() {
+    static_cast<void>(store.sliceGenesis(xanadu::MicroversionId{}));
+    home = store.homeCell().value();
+    base = store.rebuildManifold(store.latest());
+  }
+};
+
+TEST(ArenaFreshnessTest, ABaseCellAnswersEpochZeroEvenInAnAssignedArena) {
+  BaseWorld world;
+  ArenaManifold arena{&world.base};
+  arena = ArenaManifold{&world.base};
+  ASSERT_GT(arena.releaseEpoch(), 0u);
+  EXPECT_EQ(arena.epochOfCell(world.home), std::optional<std::uint64_t>{0});
+}
+
+TEST(ArenaFreshnessTest, ABaseCellIsFreshWhateverWasRecorded) {
+  BaseWorld world;
+  ArenaManifold arena{&world.base};
+  const auto stale = arena.makeScalarCell(std::int64_t{99});
+  EXPECT_EQ(arena.freshness(world.home, stale),
+            ArenaManifold::Freshness::Fresh);
+  EXPECT_EQ(arena.freshness(world.home, std::nullopt),
+            ArenaManifold::Freshness::Fresh);
+  EXPECT_TRUE(arena.witnessHolds(world.home, 99));
+}
+
+TEST(ArenaFreshnessTest, AnArenaCellIsFreshWhileItsEpochIsTheRecordedOne) {
+  ArenaManifold arena;
+  const auto cell = arena.makeCell("cell");
+  const auto box  = arena.mintWitness(cell);
+  ASSERT_TRUE(box);
+  EXPECT_EQ(arena.freshness(cell, box), ArenaManifold::Freshness::Fresh);
+  EXPECT_EQ(arena.freshness(cell, std::nullopt),
+            ArenaManifold::Freshness::Unrecorded);
+  EXPECT_EQ(arena.freshness(cell, arena.makeCell("text")),
+            ArenaManifold::Freshness::NotANumber);
+  EXPECT_EQ(arena.mintWitness(ArenaManifold::refOf(500)), std::nullopt);
+}
+
+TEST(ArenaFreshnessTest, AReleasedAndReusedNumberIsRefusedAnArenaCellStale) {
+  ArenaManifold arena;
+  arena.makeCell("below");
+  // The box sits below the mark so that it outlives the release; it records
+  // the epoch the cell above the mark is born in.
+  const auto box  = arena.makeScalarCell(std::int64_t{0});
+  const auto m    = arena.mark();
+  const auto gone = arena.makeCell("gone");
+  const auto born = *arena.epochOfCell(gone);
+  ASSERT_EQ(born, 0u);
+  ASSERT_TRUE(arena.release(m));
+  EXPECT_EQ(arena.freshness(gone, box), ArenaManifold::Freshness::NoCell);
+  const auto reused = arena.makeCell("reused");
+  ASSERT_EQ(reused, gone);
+  EXPECT_EQ(arena.freshness(reused, box), ArenaManifold::Freshness::Released);
+  EXPECT_FALSE(arena.witnessHolds(reused, born));
+  // Taken again for the cell now there, it holds, and refresh does the same.
+  EXPECT_EQ(arena.freshness(reused, arena.mintWitness(reused)),
+            ArenaManifold::Freshness::Fresh);
+  EXPECT_EQ(arena.refreshWitness(box, reused), &arena);
+  EXPECT_EQ(arena.freshness(reused, box), ArenaManifold::Freshness::Fresh);
 }
 
 } // namespace

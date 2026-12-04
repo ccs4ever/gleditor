@@ -1106,3 +1106,12 @@ each opcode over a plain, a nested and a path-step shape, reload and run. They f
 pinned as refusals by name and not built: an exported shape's epoch witness is stale in a reloaded
 arena (C3), and a promoted program's `d.vql.*` dimensions are not on the reloaded core's rank. C3
 and C5 untouched.
+
+Card C3 built (2026-12-03, section 18 of `vortex-export-relocation.md`, branch `c2lift`): options 0
+and 1 of the owner's ruling. A base cell is fresh by definition and the witness is one arena
+facility (`mintWitness`, `refreshWitness`, `witnessHolds`, `freshness`) read by shapes, paths,
+dynamic view handles, held closures and the VQL session tables; the per-site epoch comparisons are
+deleted, and `epochOfCell` now answers 0 for a base cell as its header said. The four C2 shape and
+path round trips are equalities, and a stale handle still refuses by name. Not built: the in-graph
+dynamic-view comparison (needs an opcode) and C2's promote gap. No format change. C4 and C5
+untouched.
