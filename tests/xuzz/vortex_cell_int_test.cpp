@@ -603,10 +603,12 @@ TEST(VortexCellIntTest, ExportRefusesAMalformedConversionShape) {
       << message;
 }
 
-// The ceilings are raised (the ordinal decodes as an op cell) but the arity
-// table has no row: a kind absent from it is refused by ordinal, because a
-// constant number would let a vagent graph read any cell by number.
-TEST(VortexCellIntTest, VagentRefusesBothByOrdinalAndStops) {
+// The ceilings are raised (the ordinal decodes as an op cell). IntOfCell has no
+// row in the arity table and is refused by ordinal. CellOfInt has one, with a
+// `computedOperand`: validate refuses it over a constant, because a constant
+// number would let a vagent graph read any cell by number.
+TEST(VortexCellIntTest,
+     VagentRefusesIntOfCellByOrdinalAndCellOfIntOverAConstant) {
   Harness h;
   const auto root  = h.arena.makeCell();
   const auto agent = h.arena.makeCell();
@@ -615,25 +617,96 @@ TEST(VortexCellIntTest, VagentRefusesBothByOrdinalAndStops) {
   xanadu::vagent::MetaRuntime meta(h.core, h.vm, *binds);
   EXPECT_EQ(h.arena.asInt64(binds->validate.linkedCeiling),
             static_cast<std::int64_t>(zigzag::vortex::lastOpcode));
-  for (const auto kind : {OpcodeKind::CellOfInt, OpcodeKind::IntOfCell}) {
-    const auto op = h.vm.mintOpcode(kind);
-    h.core.bindInput(op, h.arena.makeScalarCell(std::int64_t{1}));
-    h.core.bindOutput(op, h.arena.makeCell());
-    const auto report = meta.validate(op, {.runReachable = false});
-    EXPECT_FALSE(report.ok);
-    EXPECT_NE(report.detail.find("absent from the arity table"),
-              std::string::npos)
-        << report.detail;
-    EXPECT_NE(report.detail.find(std::to_string(static_cast<int>(kind))),
-              std::string::npos)
-        << report.detail;
-  }
+  const auto op = h.vm.mintOpcode(OpcodeKind::IntOfCell);
+  h.core.bindInput(op, h.arena.makeScalarCell(std::int64_t{1}));
+  h.core.bindOutput(op, h.arena.makeCell());
+  const auto absent = meta.validate(op, {.runReachable = false});
+  EXPECT_FALSE(absent.ok);
+  EXPECT_NE(absent.detail.find("absent from the arity table"),
+            std::string::npos)
+      << absent.detail;
+  EXPECT_NE(absent.detail.find(
+                std::to_string(static_cast<int>(OpcodeKind::IntOfCell))),
+            std::string::npos)
+      << absent.detail;
+
+  const auto constant = h.vm.mintOpcode(OpcodeKind::CellOfInt);
+  h.core.bindInput(constant, h.arena.makeScalarCell(std::int64_t{1}));
+  h.core.bindOutput(constant, h.arena.makeCell());
+  const auto refused = meta.validate(constant, {.runReachable = false});
+  EXPECT_FALSE(refused.ok);
+  EXPECT_NE(refused.detail.find("CellOfInt operand is a constant"),
+            std::string::npos)
+      << refused.detail;
+
   const auto beyond = h.arena.makeScalarCell(
       static_cast<std::int64_t>(zigzag::vortex::opcodeCount));
   const auto unknown = meta.validate(beyond, {.runReachable = false});
   EXPECT_FALSE(unknown.ok);
   EXPECT_NE(unknown.detail.find("not an op cell"), std::string::npos)
       << unknown.detail;
+}
+
+// The graph the compiler lowers `run(c, [..])` to when `c` is a Code value
+// (emitRunDynamic): an op computes the number, CellOfInt makes the head from
+// it, RunCall and RunResume run it. The head is chosen at run time, and the
+// fragment validates.
+TEST(VortexCellIntTest, VagentAcceptsADynamicRunBodyAndRefusesItsConstantTwin) {
+  const auto build = [](Harness &h, const bool computedHead) {
+    const auto spin = [&](const CellRef from, const CellRef to) {
+      ASSERT_TRUE(h.arena.link(from, h.core.dims().spin, DimVector::POS, to));
+    };
+    const auto fail   = h.vm.mintOpcode(OpcodeKind::Return);
+    const auto box    = h.arena.makeCell();
+    const auto head   = h.arena.makeCell();
+    const auto result = h.arena.makeCell();
+    const auto resume = h.vm.mintOpcode(OpcodeKind::RunResume);
+    const auto call   = h.vm.mintOpcode(OpcodeKind::RunCall);
+    const auto toHead = h.vm.mintOpcode(OpcodeKind::CellOfInt);
+    const auto done   = h.vm.mintOpcode(OpcodeKind::Return);
+    h.core.bindInput(resume, head);
+    h.core.bindInput(resume, fail);
+    h.core.bindOutput(resume, result);
+    spin(resume, done);
+    h.core.bindInput(call, head);
+    h.core.bindInput(call, h.core.findOrMintDimension("d.entry"));
+    h.core.bindInput(call, fail);
+    h.core.bindInput(call, h.arena.makeCell());
+    spin(call, resume);
+    if (computedHead) {
+      const auto compute = h.vm.mintOpcode(OpcodeKind::Add);
+      h.core.bindInput(compute, h.arena.makeScalarCell(std::int64_t{1}));
+      h.core.bindInput(compute, h.arena.makeScalarCell(std::int64_t{2}));
+      h.core.bindOutput(compute, box);
+      h.core.bindInput(toHead, box);
+      spin(compute, toHead);
+      h.core.bindOutput(toHead, head);
+      spin(toHead, call);
+      return compute;
+    }
+    h.core.bindInput(toHead, h.arena.makeScalarCell(std::int64_t{7}));
+    h.core.bindOutput(toHead, head);
+    spin(toHead, call);
+    return toHead;
+  };
+  for (const bool computedHead : {true, false}) {
+    SCOPED_TRACE(computedHead ? "computed" : "constant");
+    Harness h;
+    auto binds = xanadu::vagent::mintMetaBindSet(
+        h.arena, h.core, h.arena.makeCell(), h.arena.makeCell());
+    ASSERT_TRUE(binds.has_value());
+    xanadu::vagent::MetaRuntime meta(h.core, h.vm, *binds);
+    const auto entry  = build(h, computedHead);
+    const auto report = meta.validate(entry);
+    if (computedHead) {
+      EXPECT_TRUE(report.ok) << report.detail;
+    } else {
+      EXPECT_FALSE(report.ok);
+      EXPECT_NE(report.detail.find("CellOfInt operand is a constant"),
+                std::string::npos)
+          << report.detail;
+    }
+  }
 }
 
 // Both `value_or` fallbacks (isOpCell and validate) apply when the ceiling

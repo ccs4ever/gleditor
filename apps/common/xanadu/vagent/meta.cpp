@@ -101,8 +101,11 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   // all read off the VM's opcode table (vortex/opcode_table.hpp) so a new
   // opcode is described once. A kind whose row is not `vagentValidates` stays
   // absent and validation refuses it by ordinal: the host-state and closure
-  // operations, and CellOfInt/IntOfCell/EpochOfCell, whose constant operand
-  // would forge a reference to any cell. ApplyPath, ShapeHolds, ApplyShape and
+  // operations, and IntOfCell/EpochOfCell. CellOfInt is in the table, but its
+  // row names its `computedOperand`, and validate refuses the instruction whose
+  // operand is a constant: a constant number would forge a reference to any
+  // cell, while a number computed in the fragment (a run whose head is chosen
+  // at run time) cannot. ApplyPath, ShapeHolds, ApplyShape and
   // ShapeProject take a handle cell, which each refuses at run time unless it
   // carries the shape or path marker and its epoch witness holds, so a cell
   // that is no handle reaches a refusal and not a foreign cell (P4 approved
@@ -511,6 +514,10 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
   std::deque<CellRef> frontier{root};
   std::size_t visited = 0;
   const auto bound    = arena.traversalBound();
+  // The operands a row says must be computed, checked once every visited op's
+  // outputs are known.
+  std::set<CellRef> computed;
+  std::vector<std::pair<CellRef, std::int64_t>> mustBeComputed;
   while (!frontier.empty()) {
     const auto op = frontier.front();
     frontier.pop_front();
@@ -543,6 +550,12 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
       return {false, std::format("validate: op kind {} wing arity differs "
                                  "from the table",
                                  *ordinal)};
+    for (const auto output : outCells) computed.insert(output);
+    if (const auto at =
+            zigzag::vortex::opcodeInfo(static_cast<OpcodeKind>(*ordinal))
+                .computedOperand;
+        at && *at < inCells.size())
+      mustBeComputed.emplace_back(inCells[*at], *ordinal);
     if (options.runReachable &&
         static_cast<OpcodeKind>(*ordinal) == OpcodeKind::New &&
         !outCells.empty())
@@ -583,6 +596,15 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
       if (const auto fail = enqueue(inCells[target->operand])) return *fail;
     }
   }
+  for (const auto &[operand, ordinal] : mustBeComputed)
+    if (!computed.contains(operand))
+      return {false,
+              std::format(
+                  "validate: {} operand is a constant, which would "
+                  "name a cell by number; only a number computed in "
+                  "the fragment is accepted",
+                  zigzag::vortex::opcodeInfo(static_cast<OpcodeKind>(ordinal))
+                      .identifier)};
   return {true, {}};
 }
 

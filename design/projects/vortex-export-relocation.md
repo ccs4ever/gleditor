@@ -1086,3 +1086,38 @@ No production code changed.
   `vql_apply_lens_test.cpp`: the row is exportable.
 - **No format version changes.** A promoted store now holds record cells with their role text, which
   the readers always expected; no layout moved.
+
+## 22. Built: tablefix, Linked's dimensions and the two cell-number rows (2026-12-04, branch `tablefix`)
+
+Three small changes the owner approved on 2026-12-04, all following from the findings of section 19.
+(Section 21 is taken by another branch; renumber on merge if the next free number differs.)
+
+- **Linked relocates its dimensions.** `dimensionOperand` named one operand, so the field became
+  `dimensionOperands`, a bounded list of at most two. `Linked` names `{1, 4}`: the dimension it
+  walks and the filter dimension. The filter is optional (the instruction carries six operands only
+  when it filters), which the table already says: a slot at or past `in.fixed` is skipped when
+  absent, and a slot inside it is required. `collectProgramRelocations` reads the list, so export
+  and promote both relocate them. Live found one member, the reload none and no error: both pins on
+  the round-trip test became equalities.
+- **`CellOfInt` and `EpochOfCell` say what export does.** Their rows said exportable and export
+  refused by name. Finding: the refusal is for a *constant* Int64 operand only. A number computed by
+  an instruction of the same program exports and runs the same after a reload (the number is made
+  where it runs). A bare `exportRefusal` would have refused the whole row, which is false, so the
+  row now has two fields: `exportRefusal`, the exact text, and `computedOperand`, the operand that
+  must be computed. `exportable()` is false only for a refusal with no `computedOperand`. The
+  hand-written refusal text in `program_export.cpp` is gone; the walk reads the row's text. A held
+  closure still refuses on `exportable()`, so a body holding a `CellOfInt` is captured as before.
+- **vagent `validate` accepts a computed `CellOfInt`.** The meta verb refused the opcode by ordinal,
+  so a fragment body with `run(c, ..)` over a Code value (which lowers to a `CellOfInt`) could never
+  validate. The row is now `vagentValidates` and `computedOperand` makes validate refuse an
+  instruction whose operand is not an output of an op in the fragment. A constant stays refused, by
+  name, because a constant number would let a vagent graph read any cell by number. `IntOfCell` and
+  `EpochOfCell` stay out of the arity table.
+- **Tests.** `opcode_roundtrip_test.cpp`: the `CellOfInt`/`EpochOfCell` pins are gone; the two rows
+  are held to their row's exact text on both roads, and a new test exports and runs the same
+  conversion over a computed number. `vortex_cell_int_test.cpp`: the constant stays refused; a
+  dynamic `run` body validates and its constant twin does not.
+- **Left pinned, out of scope.** `Find`, `FieldSet` and `ProjectTopology` (operand-slot stage 2).
+  `Linked`'s table row says exactly four operands while the compiler emits six with a filter; the
+  VM and export accept both, and the row was not changed here.
+- **No format change.**
