@@ -1320,8 +1320,6 @@ std::vector<Recipe> recipes() {
 const std::vector<Gap> &gaps() {
   constexpr std::string_view staleDimension =
       "refused: ProjectTopology edge operand does not name a dimension";
-  constexpr std::string_view noShape = "was ever made here";
-  constexpr std::string_view noLens  = "it carries no lens record";
   static const std::vector<Gap> pinned{
       // These export without a word and answer differently after the reload:
       // the number they read (a term's cell) is exported as it was, and names
@@ -1332,15 +1330,6 @@ const std::vector<Gap> &gaps() {
       {OpcodeKind::FieldSet, Road::Promote, "FieldSet\n  out false\nHalt"},
       {OpcodeKind::ProjectTopology, Road::Export, staleDimension},
       {OpcodeKind::ProjectTopology, Road::Promote, staleDimension},
-      // Promote does not carry what export does (section 17, gap 2): the
-      // d.dims rank the four handle opcodes find their dimensions on.
-      {OpcodeKind::ApplyPath, Road::Promote, noShape},
-      {OpcodeKind::ShapeHolds, Road::Promote, noShape},
-      {OpcodeKind::ApplyShape, Road::Promote, noShape},
-      {OpcodeKind::ShapeProject, Road::Promote, noShape},
-      // The same gap for a lens: d.vortex.lens is named on the d.dims rank,
-      // which promote does not rebuild, so lensOf() finds no record.
-      {OpcodeKind::ApplyLens, Road::Promote, noLens},
   };
   return pinned;
 }

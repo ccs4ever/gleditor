@@ -1087,6 +1087,38 @@ No production code changed.
 - **No format version changes.** A promoted store now holds record cells with their role text, which
   the readers always expected; no layout moved.
 
+## 21. Built: promote carries the dimensions (2026-12-04, branch `promotedims`)
+
+- **The gap.** Sections 17 and 20 found that a promoted program reloaded into a fresh core refused
+  `ApplyPath`, `ShapeHolds`, `ApplyShape` and `ShapeProject` ("no shape/path was ever made here")
+  and `ApplyLens` ("it carries no lens record"). The opcodes find their dimensions by name on the
+  `d.dims` rank (`VortexCore::findDimension`, `lensOf`), and the rank of a promoted store did not
+  have them.
+- **Why the existing filing was not enough.** `ArenaManifold::promote` already filed, at the
+  destination's rank tail, each minted dimension that a written link runs along. A dimension the
+  opcodes look up by name but that no link of the answer runs along (the path's `d.vql.clamp`, a
+  shape's epoch dimension in a plain program) was never minted. The set of dimensions an opcode
+  finds at run time is not a property of the cells' links, so the walk cannot know it.
+- **The layer.** Two layers each know half. `promote` knows what a rank is for the destination (it
+  files, and now re-finds by name), and the host knows which dimensions the session minted: its
+  arena's own `d.dims` rank, which is the same rank export writes whole. So the host reads its
+  arena's rank and hands the ephemeral dimensions to `promote` as a new budget field,
+  `PromotionBudget::carriedDimensions`; `promote` mints each as a cell of the answer, files it on
+  the destination's rank, and does not copy the arena's own `d.dims` chain edges (the destination's
+  tail is where it goes). A dimension is a cell on a rank, not a side table; nothing new is stored.
+- **No duplicate.** Before minting, `promote` looks each carried or link-used ephemeral dimension up
+  by text on the destination's rank as of `parent` and, when found, maps the arena's cell to that
+  cell, mints nothing and files nothing, as genesis re-finds a base dimension. Two sessions built
+  over the store before either promoted therefore leave one cell per name on the rank. Such a
+  dimension does not appear in `Promoted::cells`, which lists only what was minted. The cost is one
+  fold of the store at `parent`, taken only when a dimension is carried.
+- **Tests.** `opcode_roundtrip_test.cpp`: the five pins on the promote road are deleted and each row
+  is an equality with the live run. `handle_export_run_test.cpp`: the promoted reload of the four
+  opcodes over every form equals the live run (it asserted the refusal before), and a new test
+  promotes one program twice into one store and requires every name on the rank once.
+- **Still pinned elsewhere.** whatever section 22 leaves pinned in the round-trip test is unchanged.
+  No format version changes.
+
 ## 22. Built: tablefix, Linked's dimensions and the two cell-number rows (2026-12-04, branch `tablefix`)
 
 Three small changes the owner approved on 2026-12-04, all following from the findings of section 19.
@@ -1118,6 +1150,6 @@ Three small changes the owner approved on 2026-12-04, all following from the fin
   conversion over a computed number. `vortex_cell_int_test.cpp`: the constant stays refused; a
   dynamic `run` body validates and its constant twin does not.
 - **Left pinned, out of scope.** `Find`, `FieldSet` and `ProjectTopology` (operand-slot stage 2).
-  `Linked`'s table row says exactly four operands while the compiler emits six with a filter; the
-  VM and export accept both, and the row was not changed here.
+  `Linked`'s table row says exactly four operands while the compiler emits six with a filter; the VM
+  and export accept both, and the row was not changed here.
 - **No format change.**
