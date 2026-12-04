@@ -61,11 +61,8 @@ ShapeDimensions ensureShapeDimensions(zigzag::vortex::VortexCore &core) {
 
 void recordShapeWitness(zigzag::ArenaManifold &arena,
                         const ShapeDimensions &dims, const CellRef shape) {
-  const auto born = arena.epochOfCell(shape);
-  if (!born) return;
-  zigzag::expectWritten(
-      arena.link(shape, dims.epoch, false,
-                 arena.makeScalarCell(static_cast<std::int64_t>(*born))));
+  if (const auto box = arena.mintWitness(shape))
+    zigzag::expectWritten(arena.link(shape, dims.epoch, false, *box));
 }
 
 std::optional<NestedShape> nestedShapeOf(const zigzag::ArenaManifold &arena,
@@ -167,11 +164,8 @@ refreshShapeWitnesses(zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
         maxDepth, false);
     if (const auto refused = walkRefusal(ended, maxDepth)) return refused;
     for (const CellRef shape : shapes) {
-      const auto witness = arena.linked(shape, dims.epoch, DimVector::POS);
-      const auto born    = arena.epochOfCell(shape);
-      if (!witness || !born) continue;
-      zigzag::expectWritten(
-          arena.setValueBits(*witness, xanadu::ValueKind::Int64, *born));
+      if (const auto witness = arena.linked(shape, dims.epoch, DimVector::POS))
+        arena.refreshWitness(*witness, shape);
     }
   }
   return std::nullopt;
@@ -256,27 +250,28 @@ std::optional<std::string> staleShapeReason(const zigzag::ArenaManifold &arena,
       arena, dims, shape,
       [&](const CellRef level) {
         const auto witness = arena.linked(level, dims.epoch, DimVector::POS);
-        // Absent means refuse, at every level: a witness-less inner shape
-        // under a valid outer one, or a handle copied without the rank, says
-        // nothing about which cell its number named when it was made (W2).
-        if (!witness) {
+        const std::string what = level == shape
+                                     ? "VQL a shape handle"
+                                     : "VQL a shape nested in a handle";
+        // Absent means refuse, at every level, for a cell this arena made: a
+        // witness-less inner shape under a valid outer one, or a handle copied
+        // without the rank, says nothing about which cell its number named
+        // when it was made (W2). A base cell is fresh without one.
+        switch (arena.freshness(level, witness)) {
+        case zigzag::ArenaManifold::Freshness::Fresh:
+          return false;
+        case zigzag::ArenaManifold::Freshness::Unrecorded:
           reason = shapeWitnessMissingReason(level == shape);
           return true;
-        }
-        const auto recorded = arena.asInt64(*witness);
-        const auto now      = arena.epochOfCell(level);
-        if (!recorded || !now) {
+        case zigzag::ArenaManifold::Freshness::NoCell:
+        case zigzag::ArenaManifold::Freshness::NotANumber:
           reason =
               "VQL a shape handle's epoch witness is not a number: it was not "
               "made by a query of this session";
           return true;
-        }
-        if (static_cast<std::int64_t>(*now) != *recorded) {
-          reason =
-              std::string{level == shape ? "VQL a shape handle"
-                                         : "VQL a shape nested in a handle"} +
-              " was released and its number reused: it no longer names the "
-              "cell it was made with";
+        case zigzag::ArenaManifold::Freshness::Released:
+          reason = what + " was released and its number reused: it no longer "
+                          "names the cell it was made with";
           return true;
         }
         return false;

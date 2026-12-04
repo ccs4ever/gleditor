@@ -159,6 +159,11 @@ struct OpcodeInfo {
   std::optional<std::uint8_t> dimensionOperand;
   /// Set exactly when export refuses the opcode; the text is the refusal.
   std::optional<std::string_view> exportRefusal;
+  /// Set exactly when capturing a held closure refuses the opcode in its body
+  /// (held_closure.cpp). Separate from exportRefusal: export moves the whole
+  /// arena, so a handle's cells travel with it, while a held closure's image
+  /// copies only the cells the body reaches and has no image of a shape.
+  std::optional<std::string_view> captureRefusal;
   /// Set exactly when a raw stdlib call refuses the opcode.
   std::optional<std::string_view> rawCallRefusal;
 
@@ -209,21 +214,22 @@ inline constexpr std::string_view kMeshProjectTopology =
     "Vortex mesh does not support ProjectTopology: it mints cells on every "
     "run";
 
-// A run-time path or shape handle is a cell number of the session's arena; its
-// cell has no sealed form until lenses (V6) give a descriptor a home, so no
-// program that applies one is exported.
-inline constexpr std::string_view kExportApplyPath =
-    "cannot export ApplyPath: a run-time path handle is a cell of this "
-    "session's arena and has no exported form";
-inline constexpr std::string_view kExportShapeHolds =
-    "cannot export ShapeHolds: a shape handle is a cell of this session's "
-    "arena and has no exported form";
-inline constexpr std::string_view kExportShapeProject =
-    "cannot export ShapeProject: a shape handle is a cell of this session's "
-    "arena and has no exported form";
-inline constexpr std::string_view kExportApplyShape =
-    "cannot export ApplyShape: a shape handle is a cell of this session's "
-    "arena and has no exported form";
+// A shape or path handle is a cell of the session's arena. Export writes that
+// arena whole, so the handle travels with the cells it names and the four rows
+// are exportable; a held closure's image copies only the cells its body
+// reaches and has no image of a shape (C5), so capture refuses by name.
+inline constexpr std::string_view kCaptureApplyPath =
+    "cannot capture ApplyPath in a held closure: a path handle is a cell of "
+    "this session's arena and a closure image has no form for it";
+inline constexpr std::string_view kCaptureShapeHolds =
+    "cannot capture ShapeHolds in a held closure: a shape handle is a cell of "
+    "this session's arena and a closure image has no form for it";
+inline constexpr std::string_view kCaptureShapeProject =
+    "cannot capture ShapeProject in a held closure: a shape handle is a cell "
+    "of this session's arena and a closure image has no form for it";
+inline constexpr std::string_view kCaptureApplyShape =
+    "cannot capture ApplyShape in a held closure: a shape handle is a cell of "
+    "this session's arena and a closure image has no form for it";
 inline constexpr std::string_view kExportApplyLens =
     "cannot export ApplyLens: a held lens is a cell of this session's arena "
     "and has no exported form";
@@ -1112,7 +1118,7 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState  = true,
                       .meshRefusal     = kMeshApplyPath,
                       .handleOperand   = 1,
-                      .exportRefusal   = kExportApplyPath,
+                      .captureRefusal  = kCaptureApplyPath,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ShapeHolds: // 101
     return OpcodeInfo{.kind            = OpcodeKind::ShapeHolds,
@@ -1124,7 +1130,7 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState  = true,
                       .meshRefusal     = kMeshShapeHolds,
                       .handleOperand   = 1,
-                      .exportRefusal   = kExportShapeHolds,
+                      .captureRefusal  = kCaptureShapeHolds,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ApplyShape: // 102
     return OpcodeInfo{.kind               = OpcodeKind::ApplyShape,
@@ -1139,7 +1145,7 @@ describe(const OpcodeKind kind) noexcept {
                       .sourceMutatingFrom = 0,
                       .meshRefusal        = kMeshApplyShape,
                       .handleOperand      = 1,
-                      .exportRefusal      = kExportApplyShape,
+                      .captureRefusal     = kCaptureApplyShape,
                       .rawCallRefusal     = kRawCellNumber};
   case OpcodeKind::ShapeProject: // 103
     return OpcodeInfo{.kind            = OpcodeKind::ShapeProject,
@@ -1152,7 +1158,7 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState  = true,
                       .meshRefusal     = kMeshShapeProject,
                       .handleOperand   = 1,
-                      .exportRefusal   = kExportShapeProject,
+                      .captureRefusal  = kCaptureShapeProject,
                       .rawCallRefusal  = kRawCellNumber};
   case OpcodeKind::ApplyLens: // 104
     // Closure family: it applies a held closure, so the VM runs it where it

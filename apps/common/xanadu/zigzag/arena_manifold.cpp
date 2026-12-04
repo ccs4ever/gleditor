@@ -2482,13 +2482,46 @@ bool ArenaManifold::wroteOlderCellSince(
 std::optional<ArenaManifold::ReleaseEpoch>
 ArenaManifold::epochOfCell(const CellRef ref) const {
   if (!contains(ref)) return std::nullopt;
-  // denseOf() also answers for a shadowed base cell, which is not born here.
-  const auto dense = isEphemeral(ref) ? denseOf(ref) : std::nullopt;
+  // A base cell, and a shadow of one (the same cell), was not born here.
+  if (!isEphemeral(ref)) return ReleaseEpoch{0};
+  const auto dense = denseOf(ref);
   if (!dense) return epochs_.floor;
   const auto after =
       std::ranges::upper_bound(epochs_.runs, *dense, {}, &EpochRun::firstDense);
   return after == epochs_.runs.begin() ? epochs_.floor
                                        : std::prev(after)->epoch;
+}
+
+bool ArenaManifold::witnessHolds(const CellRef ref,
+                                 const ReleaseEpoch recorded) const {
+  const auto now = epochOfCell(ref);
+  return now && (!isEphemeral(ref) || *now == recorded);
+}
+
+std::optional<CellRef> ArenaManifold::mintWitness(const CellRef named) {
+  const auto born = epochOfCell(named);
+  if (!born) return std::nullopt;
+  return makeScalarCell(static_cast<std::int64_t>(*born));
+}
+
+ArenaManifold *ArenaManifold::refreshWitness(const CellRef box,
+                                             const CellRef named) {
+  if (const auto born = epochOfCell(named))
+    expectWritten(setValueBits(box, xanadu::ValueKind::Int64, *born));
+  return this;
+}
+
+ArenaManifold::Freshness
+ArenaManifold::freshness(const CellRef named,
+                         const std::optional<CellRef> box) const {
+  if (!contains(named)) return Freshness::NoCell;
+  if (!isEphemeral(named)) return Freshness::Fresh;
+  if (!box) return Freshness::Unrecorded;
+  const auto recorded = asInt64(*box);
+  if (!recorded) return Freshness::NotANumber;
+  return witnessHolds(named, static_cast<ReleaseEpoch>(*recorded))
+             ? Freshness::Fresh
+             : Freshness::Released;
 }
 
 Mark ArenaManifold::mark() {

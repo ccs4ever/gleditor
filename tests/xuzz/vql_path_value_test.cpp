@@ -523,9 +523,9 @@ TEST(VQLPathValueOpcodeTest, MeshRefusesItAsImpureNamingTheOpcode) {
   EXPECT_THAT(sealed.error(), HasSubstr("ApplyPath"));
 }
 
-// Exporting is the other road out of a session; it refuses by name too, since
-// the handle number would name another cell in whatever arena imports it.
-TEST(VQLPathValueOpcodeTest, ExportRefusesAProgramApplyingAPathByName) {
+// Exporting is the other road out of a session; since C2 it carries the path
+// handle, a cell, with the rest of the arena.
+TEST(VQLPathValueOpcodeTest, ExportDoesNotRefuseAProgramApplyingAPath) {
   namespace fs        = std::filesystem;
   const auto base     = fs::temp_directory_path() / "rp2-export-XXXXXX";
   std::string pattern = base.string();
@@ -553,7 +553,9 @@ TEST(VQLPathValueOpcodeTest, ExportRefusesAProgramApplyingAPathByName) {
   }
   std::error_code ignored;
   fs::remove_all(dir, ignored);
-  EXPECT_THAT(message, HasSubstr("cannot export ApplyPath"));
+  // C2 lifted the table row: the handle travels with the arena. What still
+  // refuses by name is a computed handle (handle_export_run_test.cpp).
+  EXPECT_EQ(message, "");
 }
 
 // P4: vagent knows the opcode's subjects, handle, ceiling and one output, so

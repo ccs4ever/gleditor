@@ -644,7 +644,7 @@ TEST(VQLShapeHoldsOpcodeTest, MeshRefusesItAsImpureNamingTheOpcode) {
   EXPECT_THAT(sealed.error(), HasSubstr("ShapeHolds"));
 }
 
-TEST(VQLShapeHoldsOpcodeTest, ExportRefusesAProgramTestingAShapeByName) {
+TEST(VQLShapeHoldsOpcodeTest, ExportDoesNotRefuseAProgramTestingAShape) {
   namespace fs        = std::filesystem;
   const auto base     = fs::temp_directory_path() / "p1-export-XXXXXX";
   std::string pattern = base.string();
@@ -672,7 +672,9 @@ TEST(VQLShapeHoldsOpcodeTest, ExportRefusesAProgramTestingAShapeByName) {
   }
   std::error_code ignored;
   fs::remove_all(dir, ignored);
-  EXPECT_THAT(message, HasSubstr("cannot export ShapeHolds"));
+  // C2 lifted the table row: the handle travels with the arena. What still
+  // refuses by name is a computed handle (handle_export_run_test.cpp).
+  EXPECT_EQ(message, "");
 }
 
 // -- the cycle charge (card H)

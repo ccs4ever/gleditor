@@ -975,6 +975,52 @@ public:
    */
   [[nodiscard]] std::optional<ReleaseEpoch> epochOfCell(CellRef ref) const;
 
+  /**
+   * @name The freshness witness (design/projects/vortex-export-relocation.md
+   *       section 18)
+   *
+   * The one facility by which a holder of a cell number (a shape or path
+   * handle, a dynamic view handle, a held closure, a query variable) tells
+   * that the number still names the cell it was taken for. The holder keeps a
+   * scalar box beside the number, minted by mintWitness(); freshness() is the
+   * only reader. A cell of the base (a stored cell, which includes every cell
+   * of a reloaded program) is fresh by definition: release() cannot
+   * truncate it, so its number is never reused, and there is no load step
+   * that would have to re-mint what the saved session recorded. A cell this
+   * arena minted is fresh exactly while its epoch is the recorded one.
+   * @{
+   */
+
+  /// What freshness() found.
+  enum class Freshness : std::uint8_t {
+    Fresh,      ///< the number still names the cell it was taken for
+    NoCell,     ///< no cell holds the number: it was released
+    Unrecorded, ///< an arena cell with no witness: nothing says which cell it
+                ///< was
+    NotANumber, ///< the witness box does not hold an Int64
+    Released,   ///< the number was released and a later cell took it
+  };
+
+  /// Whether @p recorded, taken from epochOfCell(@p ref) earlier, still
+  /// names @p ref: a base cell always, an arena cell while its epoch is the
+  /// recorded one. For a holder that keeps the epoch in a table of its own.
+  [[nodiscard]] bool witnessHolds(CellRef ref, ReleaseEpoch recorded) const;
+
+  /// A new scalar box recording the epoch @p named was minted in, for the
+  /// holder to link; nullopt when no cell holds the number.
+  [[nodiscard]] std::optional<CellRef> mintWitness(CellRef named);
+
+  /// Records @p named's epoch afresh in the existing witness @p box: for a
+  /// cell a program's release re-minted in a later epoch than its box
+  /// recorded. Does nothing when no cell holds the number. Chains.
+  ArenaManifold *refreshWitness(CellRef box, CellRef named);
+
+  /// Whether the number @p named still names the cell its witness @p box was
+  /// taken for; @p box is nullopt when the holder carries none.
+  [[nodiscard]] Freshness freshness(CellRef named,
+                                    std::optional<CellRef> box) const;
+  /// @}
+
   /// How many choice points are outstanding. Nonzero forbids compaction.
   [[nodiscard]] std::uint32_t outstandingMarks() const noexcept {
     return outstandingMarks_;

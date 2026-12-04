@@ -84,7 +84,7 @@ std::string_view VQLEngine::toString(const HostRootRefused::Reason reason) {
 }
 
 bool VQLEngine::hostRootHolds(const HostRoot &root) const {
-  return !root.died && arena().epochOfCell(root.cell) == root.epoch;
+  return !root.died && arena().witnessHolds(root.cell, root.epoch);
 }
 
 std::expected<VQLEngine::HostRootId, VQLEngine::HostRootRefused>

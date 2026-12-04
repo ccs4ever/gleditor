@@ -806,7 +806,7 @@ and operand counts and every operand pointed at nothing.
   retire it, and the map is the single place to change. A computed `CellOfInt` and similar operands
   are still refused by name.
 - **Not touched.** No opcode, no format version, no A-class refusal, no `ArenaManifold` link
-  semantics. ||||||| 93cc2f50
+  semantics.
 
 ## 15. Built: the run pair takes cells (2026-12-03, branch `runcallref`)
 
@@ -862,7 +862,7 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
 - **Format.** No on-disk shape changed: the operands are ordinary cells and `SetValue` kinds.
   `opsSegmentFormatVersion` stays 3, and no fixture is regenerated.
 - **Still Int64.** The Code value itself (a head number in a VAgent local) and the entry dimension.
-  Making Code values references is VAgent's value model and is for the owner. ||||||| 551e9568
+  Making Code values references is VAgent's value model and is for the owner.
 
 ## 16. Built: C1 and C6, handles and boxes as reference cells (2026-12-03, branch `handlerefs`)
 
@@ -893,3 +893,84 @@ The owner approved converting VAgent's `RunCall` and `RunResume` from Int64 cell
   cell reference or reads one back into a reference slot. It would need one: `MakeReference` (cell
   reference in, reference cell out) with `VqlBoxScalar`'s or `CellOfInt`'s reading of it extended,
   which is a new opcode and so is not built here. The A-class `exportRefusal` rows stay (C2).
+
+## 17. Built: C2, the four handle rows export (2026-12-03, branch `c2lift`)
+
+- **Lifted.** `ApplyPath`, `ShapeHolds`, `ApplyShape` and `ShapeProject` no longer carry an
+  `exportRefusal`. What made them unexportable was the handle: a number naming a cell and boxes
+  naming cells by number. C1 made the handle the cell itself and C6 made the boxes reference cells,
+  and export writes the whole arena and relocates every reference through the one map, so the shape
+  or path travels with the program. `exportProgram` and `promoteAndAttachToStore` both take the four
+  rows.
+- **Split, not deleted.** The refusal text did double duty: `fillOp` in `held_closure.cpp` read the
+  same field to refuse a held closure whose body applies a handle. A closure image copies only the
+  cells its body reaches and has no image of a shape (C5's ground), so that refusal stays. It is a
+  new table field, `OpcodeInfo::captureRefusal`, with its own text per row (`kCaptureApplyPath` and
+  its three siblings, each beginning "cannot capture"), read only by capture. `exportRefusal` is now
+  set for `ApplyLens` alone among these rows.
+- **Still refused, by name.** A handle the program computes (a `CellOfInt` output standing as the
+  handle) is refused by `collectProgramRelocations` as "its handle is computed by the program": it
+  names a cell only in the session that ran it. Capture of any of the four stays refused.
+  `ApplyLens` stays refused (C5).
+- **Tests.** `handle_export_run_test.cpp`, for each opcode over a plain, a nested and a path-step
+  shape (`ShapeProject` takes masks, so it has no path-step case). `ApplyPath` is exported, saved,
+  loaded and run, and its results and the subject's links equal the run where it was built; the
+  shape opcodes are refused by name when run (gap 1 below), and the four are refused by name after
+  `promoteAndAttachToStore` (gap 2). The computed handle is refused by name for each opcode.
+  `held_closure_test.cpp` pins the capture refusal for all four; the table tests now say exportable
+  and not capturable.
+- **What does not yet run after a reload, found by those tests (not built, needs approval).** Both
+  are pinned as refusals by name, so closing either turns an assertion into an equality.
+  1. **Export of a shape: the epoch witness (C3's ground).** A shape made by a query carries the
+     release epoch of the session that made it (the query's own mark and release moves it off 0),
+     export copies it, and a reloaded arena is epoch 0, so the opcode refuses the handle as
+     "released and its number reused". Export now succeeds and the reloaded program refuses when
+     run, by name. This is the witness re-mint of §13.8 C3; it was not built here. Paths made
+     directly (`mintPath` with no release before it) carry 0 and run.
+  1. **Promote does not carry the `d.vql.*` dimensions onto the core's rank.** The opcodes find
+     their dimensions with `VortexCore::findDimension` (a walk of the `d.dims` rank, which promote
+     does not rebuild), so a promoted program reloaded into a fresh core refuses all four as "no
+     shape (or path) was ever made here". `promoteAndAttachToStore` itself succeeds and the handle
+     cells and boxes relocate (C6's test reads them), so the persisted data is whole; the loader
+     side does not find the names. Export writes the whole arena, `d.dims` rank included, and does
+     not have this gap.
+- **No format version changes.**
+
+## 18. Built: C3, the freshness witness lives in the arena (2026-12-03, branch `c2lift`)
+
+- **The ruling.** Options 0 and 1 together. There is no load hook: a cell of the saved store (the
+  base) is fresh by definition, because `release()` cannot truncate it and its number is never
+  reused. The witness is lifted out of the four places that each compared an epoch by hand into one
+  arena facility, so there is no second mechanism.
+- **The facility** (`ArenaManifold`, next to `epochOfCell`): `mintWitness(named)` makes the scalar
+  box a holder links beside the number it keeps; `refreshWitness(box, named)` takes it again for a
+  cell a release re-minted (it chains); `witnessHolds(cell, recorded)` is the comparison for a
+  holder that keeps the epoch in a table; `freshness(named, box)` is the one reader, answering
+  `Fresh`, `NoCell`, `Unrecorded`, `NotANumber` or `Released`. A base cell answers `Fresh` whatever
+  was recorded, with or without a box. A cell this arena made is `Fresh` only while its epoch is the
+  recorded one, and one with no witness is refused (W2 stands for arena cells).
+- **The header/code disagreement.** The header said a base cell answers epoch 0; the code answered
+  the arena's `floor`, which is nonzero after an assignment. `epochOfCell` now answers 0 for any
+  non-ephemeral cell, as documented, and `floor` applies only to arena cells born before the first
+  release run.
+- **Migrated, and deleted.** Shape (`staleShapeReason`, `recordShapeWitness`,
+  `refreshShapeWitnesses`), path (`stalePathReason`, `mintPath`, `refreshPathWitnesses`), dynamic
+  view handle (`staleHandleReason`, `recordViewWitnesses`, `refreshViewWitnesses`), held closure
+  (`heldClosureIsCurrent`, assembly) and the VQL engine's session tables (`shapeEpochs_`,
+  `heldEpochs_`, the host roots of reclaim) all call the arena. The hand-written epoch comparisons
+  and the per-site "record `epochOfCell` into a scalar" code are gone. The `d.vql.epoch` and
+  `d.vortex.held` boxes remain as data (a program is cells and travels through export), but nothing
+  but the arena reads them.
+- **Not moved: the in-graph view check.** `compile_view_steps.cpp` compares `EpochOfCell` with the
+  recorded box inside a Vortex routine for a dynamic view handle. Moving that onto the arena rule
+  needs an opcode that answers freshness, a new opcode, which this ruling does not cover. A reloaded
+  dynamic view handle therefore still refuses there; the four opcodes of C2 do not use it.
+- **Tests.** `handle_export_run_test.cpp`: each of the four opcodes over a plain, a nested and (not
+  for `ShapeProject`) a path-step shape, exported, saved, reloaded and run, equal to the run where
+  it was built (the pinned refusal is now an equality). The same file proves the stale refusal still
+  fires for a handle whose number was released and reused, in the arena that made it.
+  `arena_release_epoch_test.cpp`: a base cell is epoch 0 and fresh whatever was recorded, an arena
+  cell is fresh only while its epoch holds, and a genuinely released and reused number answers
+  `Released`. The existing stale tests of shapes, paths and held closures pass through the new
+  reader unchanged. The promote refusals of section 17 (gap 2) are untouched.
+- **No format version changes.**
