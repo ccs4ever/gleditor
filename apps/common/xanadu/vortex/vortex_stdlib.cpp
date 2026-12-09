@@ -3742,7 +3742,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   std::unordered_map<CellRef, CellRef> cellMapping;
   std::vector<std::pair<CellRef, CellRef>> handles;
   for (const CellRef srcRef : order) {
-    const auto &slot = *srcManifold.slot(srcRef);
+    const auto slot = *srcManifold.slot(srcRef);
     std::string text = srcManifold.textOf(srcRef, srcStore);
     CellRef dstRef   = core_.arena().makeCell(text);
     if (static_cast<xanadu::ValueKind>(slot.valueKind) ==
