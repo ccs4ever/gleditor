@@ -3704,9 +3704,16 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   // the store holds -- and is mapped instead.
   std::vector<CellRef> order;
   std::unordered_set<CellRef> reached;
+  // contains() also answers for a later operation on a cell, since a chain
+  // index resolves to its cell; a reference to such an operation names a link
+  // or a value, not the cell, so only a cell's own birth operation counts.
+  const auto isCell = [&](const CellRef srcRef) {
+    const auto slot = srcManifold.slot(srcRef);
+    return slot && slot->birthOp == srcRef;
+  };
   const auto reach = [&](const CellRef srcRef) {
-    if (srcRef != noCell && srcManifold.contains(srcRef) &&
-        !isSourceHome(srcRef) && reached.insert(srcRef).second)
+    if (srcRef != noCell && isCell(srcRef) && !isSourceHome(srcRef) &&
+        reached.insert(srcRef).second)
       order.push_back(srcRef);
   };
   for (const auto &slot : srcManifold.cells()) {
@@ -3742,7 +3749,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   std::unordered_map<CellRef, CellRef> cellMapping;
   std::vector<std::pair<CellRef, CellRef>> handles;
   for (const CellRef srcRef : order) {
-    const auto slot = *srcManifold.slot(srcRef);
+    const auto slot  = *srcManifold.slot(srcRef);
     std::string text = srcManifold.textOf(srcRef, srcStore);
     CellRef dstRef   = core_.arena().makeCell(text);
     if (static_cast<xanadu::ValueKind>(slot.valueKind) ==
