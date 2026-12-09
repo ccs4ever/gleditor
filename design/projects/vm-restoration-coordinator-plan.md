@@ -1185,6 +1185,14 @@ steps it owns, by value (the route (a) ruling), and gives the copy a witness of 
 refuses a stale source by the arena's `freshness()`. The four `captureRefusal` rows are lifted and
 no row sets the field now. Nested closures stay refused. No format change.
 
+Card viewdims built (2026-12-08, section 25 of `vortex-export-relocation.md`, branch `viewdims`): a
+dimension operand computed by an instruction of the same program is accepted by the shared
+relocation map (a constant is still relocated by name), so a dimension step through a dynamic view
+exports and promotes; `emitViewStep` compares a computed rule's view by `SameCell` against a
+reference to the program's own view cell instead of a constant cell number. No format change.
+
+
+
 Card N1 built (2026-12-08, `vortex-nested-closures.md` section 14, branch `n1nested`): a held
 closure may hold closures. `HeldClosureNode` is the sixth `HeldNode` alternative, memoised by source
 cell with the other kinds, assembled inner first with a witness box of its own; the lens put is a

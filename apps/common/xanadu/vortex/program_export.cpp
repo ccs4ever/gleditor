@@ -199,6 +199,11 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   std::vector<std::pair<CellRef, std::string_view>> numberOperands;
   std::vector<std::pair<CellRef, std::string_view>> handleOperands;
   std::optional<std::string_view> pendingRefusal;
+  struct DimensionCandidate {
+    CellRef operand;
+    std::string_view opcode;
+  };
+  std::vector<DimensionCandidate> dimensionCandidates;
   for (std::size_t index = 0; index < instructions.size(); ++index) {
     const auto opcode = instructions[index];
     arena.consumeWork();
@@ -327,15 +332,10 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
           throw std::runtime_error(
               "structural opcode has no dimension operand");
         }
-        const auto value = arena.asInt64(inputs[slot]);
-        if (!value || *value < 0 ||
-            static_cast<std::uint64_t>(*value) >
-                std::numeric_limits<DimRef>::max() ||
-            !arena.contains(static_cast<DimRef>(*value)))
-          throw std::runtime_error("structural dimension operand of " +
-                                   std::string{row.identifier} +
-                                   " is not relocatable");
-        dimensionOperands.emplace(inputs[slot], static_cast<DimRef>(*value));
+        // Whether the operand is constant or computed is known only once every
+        // output of the program is (the opcode table's `dimensionOperands`),
+        // so the check waits for the end of the walk.
+        dimensionCandidates.push_back({inputs[slot], row.identifier});
       }
     }
     // A cell number is data, not a reference operand, so export cannot
@@ -379,7 +379,8 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       }
     }
   }
-  if (!numberOperands.empty() || !handleOperands.empty()) {
+  if (!numberOperands.empty() || !handleOperands.empty() ||
+      !dimensionCandidates.empty()) {
     std::set<CellRef> computed;
     for (const auto opcode : visitedInstructions)
       for (const auto output : core.outputsOf(opcode)) computed.insert(output);
@@ -392,6 +393,20 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
             "cannot export " + std::string{name} +
             ": its handle is computed by the program, so it names a cell only "
             "in the session that ran it");
+    // A dimension operand an instruction of the program computes is that
+    // instruction's output, already in the program, so there is nothing to
+    // relocate; one that is constant names its dimension by name.
+    for (const auto &[operand, name] : dimensionCandidates) {
+      if (computed.contains(operand)) continue;
+      const auto value = arena.asInt64(operand);
+      if (!value || *value < 0 ||
+          static_cast<std::uint64_t>(*value) >
+              std::numeric_limits<DimRef>::max() ||
+          !arena.contains(static_cast<DimRef>(*value)))
+        throw std::runtime_error("structural dimension operand of " +
+                                 std::string{name} + " is not relocatable");
+      dimensionOperands.emplace(operand, static_cast<DimRef>(*value));
+    }
   }
   if (pendingRefusal) throw std::runtime_error(std::string{*pendingRefusal});
   refuseUntrustedShapes(core);
