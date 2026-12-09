@@ -1240,6 +1240,15 @@ MetaRuntime::intentionField(CellRef intention, std::string_view field) const {
   return arena().asInt64(*value);
 }
 
+std::optional<CellRef> MetaRuntime::intentionRef(CellRef intention,
+                                                 std::string_view field) const {
+  const auto record = varsRecord(intention, field, /*mint=*/false);
+  if (!record) return std::nullopt;
+  const auto value = arena().linked(*record, core_.dims().values, Posward);
+  if (!value) return std::nullopt;
+  return arena().handleTarget(*value);
+}
+
 void MetaRuntime::setIntentionField(CellRef intention, std::string_view field,
                                     std::int64_t value) {
   auto &arena    = core_.arena();
@@ -1315,7 +1324,8 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
   // §3.5 form of that survival: a session-minted owner is an ephemeral
   // position that must restate at its twin, and a stable image cell
   // reads through the mark untouched.
-  field("owner", refCell(arena, core_, owner));
+  if (const auto ownerRef = optionalRefCell(arena, owner))
+    field("owner", *ownerRef);
   // goal/plan are shared program-image cells: an edge here is the
   // single inbound +d.values slot a second adoption of the same goal
   // (a maintain monitor's restorer, say) would evict. Scalar refs
