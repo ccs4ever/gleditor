@@ -1417,7 +1417,6 @@ the live run (the run-time cases check `ApplyLens` was emitted). A base-cell tes
 shadow and that no operation is minted. Identity tests cover N2 (shared image, both lambdas write
 through one lens) and N3 (`d.vortex.uses`). Refusals: no put (static and run-time) and a stale lens.
 
-
 ## 28. Built: operand slots are reference cells (2026-12-09, branch `slotrefs`)
 
 Stage 2 of `vortex-operand-references.md` (section 12). The wing loop in `program_export.cpp` only
@@ -1434,24 +1433,24 @@ FieldSet), which closes their round-trip pins. The restore-bindings operand slot
 `ZigzagVisualizerTest.CommandOmnibarViewAndLibraryCommands` fails at `:export-lib std:ui <path>`.
 `VortexHost::exportLibrary` promotes the module into a fresh `xanadu::Store` (0 operations), and
 `promote` refuses at the check that a handle's persistent target exists in the destination
-(`arena_manifold.cpp`, `store.getCompactOp(*target)`). Instrumented, the refused slot is an ephemeral
-handle whose target is cell 2, text `home`, a persistent cell held by the visualizer's own engine
-store: the host is built over `&engine_->manifold()`, so the arena's base manifold is the user's
-slice and `home` is that slice's root cell, not a cell the library minted. Before the flip such a
-slot was an Int64 number promote never checked, so the exported module carried a number naming a
-cell of another store. By the owner's ruling this is a cell of another store, not the library's own,
-so option A (copy the stored target) does not apply.
+(`arena_manifold.cpp`, `store.getCompactOp(*target)`). Instrumented, the refused slot is an
+ephemeral handle whose target is cell 2, text `home`, a persistent cell held by the visualizer's own
+engine store: the host is built over `&engine_->manifold()`, so the arena's base manifold is the
+user's slice and `home` is that slice's root cell, not a cell the library minted. Before the flip
+such a slot was an Int64 number promote never checked, so the exported module carried a number
+naming a cell of another store. By the owner's ruling this is a cell of another store, not the
+library's own, so option A (copy the stored target) does not apply.
 
 **Ruling and what was built (owner, 2026-12-09).** A reference to the source arena's `home` is
 mapped onto the destination store's own `home`, the way dimensions are re-found by name; no other
 stored cell is mapped. In `promote` (which `exportModuleToStore`, `exportStandardLibraryToStore` and
 `promoteAndAttachToStore` all call) a persistent handle target equal to the source's home, when the
-source's store is not the destination, is not required to exist in the destination: the destination's
-`homeCell()` stands for it, and a `home` cell is minted first when the destination has none. Any
-other stored target missing from the destination is still refused. On import
+source's store is not the destination, is not required to exist in the destination: the
+destination's `homeCell()` stands for it, and a `home` cell is minted first when the destination has
+none. Any other stored target missing from the destination is still refused. On import
 (`importModuleFromStore`) the exporting store's home (the manifold's first cell, text `home`) is not
-copied and none of its links are written: references to it are re-aimed at the importer's home,
-and every reference to a cell of the module is re-aimed at the importer's counterpart. A reference
+copied and none of its links are written: references to it are re-aimed at the importer's home, and
+every reference to a cell of the module is re-aimed at the importer's counterpart. A reference
 naming an operation that is not a cell of the module keeps its number, as before.
 
 Price: one comparison per persistent handle target in promote's walk, one extra `home` cell in a
@@ -1473,24 +1472,35 @@ the tail of the store. It is the exporting store's bookkeeping about its own ver
 cell (nothing to carry), not a well-known core cell (nothing to map it to), and foreign by nature. A
 refusal alone would have made every saved library unimportable, since every saved store holds one.
 
-**Ruling (owner, 2026-12-09, option 1) and what was built.** `importModuleFromStore` imports only
-what the module reaches. The roots are the cells named `std:<module>` (no `/`), the same test that
-files a module on the importer's `d.stdlib` rank; the walk follows every link, dimension cell and
-reference target from them and never goes through the exporting store's `home`, which links to
-everything the store holds and is mapped to the importer's `home` as in 28.1. Edition records and
-any metadata not yet invented stay behind by construction instead of by a skip list. Before the
-first cell is minted, every reference among the reached cells is checked: its target must be a
-reached cell or the exporting `home`. Otherwise the import returns
+**Ruling (owner, 2026-12-09, option 1) and what was built.** The ruling was that an import carries
+what the module reaches, from the module's own roots, so that bookkeeping stays behind by
+construction. The roots cannot be found cleanly. A module is named `std:<module>`, but a library
+file is read without the author's permascroll (a store holds no primedia, and `importLibrary(path)`
+loads into a default `Store`), so every cell's text is empty on that path and no cell can be
+recognised by name; the existing `home` test, which compared the text to `home`, was already blind
+there. Per the owner's fallback, the boundary is an explicit skip list found **by shape**, never by
+name: the exporting store's `home` (`Manifold::home()`, mapped to the importer's as in 28.1), and
+the edition records, a cell hung off home whose only other link is to an `OpHandle` that names no
+cell (exactly what `designateEdition` writes: the rank cell, the handle, and the `d.editions` and
+`d.edition-of` dimension cells go with it). A module cell has more than two links, so a stray
+reference inside a module is not mistaken for bookkeeping.
+
+Every other cell is imported, and before the first one is minted every reference among them is
+checked: its target must be an imported cell (its own birth operation, not a later operation of a
+cell, which `contains()` also answers for) or the exporting `home`. Otherwise the import returns
 `std::unexpected(LibraryImportRefusal)`, reason `UnmappedReference`, naming the holder and the
-operation, and the importer's arena is untouched. A store with no `std:` module cell is refused as
-`NoModule`; before, it imported every cell it held. `importModuleFromStore` now returns
+operation, and the importer's arena is untouched. A store with nothing left after the skip list is
+refused as `NoModule`. `importModuleFromStore` now returns
 `std::expected<CellRef, LibraryImportRefusal>`, and `VortexHost::importLibrary` logs the message
 under `vortex.library`.
 
-**Price.** One reachability walk over the module's cells plus one pass over its references, both
-linear in the module and made before any write. A library whose cells are not reachable from a
-`std:` root no longer imports; none of ours is. The format is unchanged. Pinned by
-`VortexHostTest.SovereignLibraryPackaging` (the saved library holds an edition, the import has no
-edition dimension and every reference resolves to a cell),
+**Price.** One walk over home's ranks and one pass over the imported cells' references, both made
+before any write. The shape test is a heuristic for a kind of record, so a new kind of store
+bookkeeping off home needs its own entry and, until it has one, is refused by name rather than
+imported with a raw number. Left open: a library file imported without its author's permascroll
+loses every name, so `std:` modules are not registered on the importer's `d.stdlib` rank on that
+path (they were not before either); carrying the permascroll with a library is its own card. The
+format is unchanged. Pinned by `VortexHostTest.SovereignLibraryPackaging` (the saved library holds
+an edition handle that names no cell; after import every reference resolves to an arena cell),
 `VortexStdLibTest.AReferenceToHomeResolvesToTheImportersHome` (home still maps) and
 `VortexStdLibTest.AReferenceOutsideTheModuleIsRefusedByName`.

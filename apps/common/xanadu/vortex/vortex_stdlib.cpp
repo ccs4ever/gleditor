@@ -3691,54 +3691,66 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   // named it names this core's home, which already has its own ranks, so
   // nothing is minted for it and none of its links are copied.
   const auto isSourceHome = [&](const CellRef srcRef) {
-    return srcManifold.home() == srcRef &&
-           srcManifold.textOf(srcRef, srcStore) == "home";
+    return srcManifold.home() == srcRef;
   };
 
-  // What the library carries is what its modules reach, not what the store
-  // holds: a saved store also keeps its own bookkeeping (the "current" edition
-  // record, whose handle names a version of that store), and that describes the
-  // exporting store, not the module. Walking from the module roots leaves such
-  // cells behind by construction, so a kind of metadata nobody has written yet
-  // needs no skip list. Home is never walked through -- it links to everything
-  // the store holds -- and is mapped instead.
-  std::vector<CellRef> order;
-  std::unordered_set<CellRef> reached;
   // contains() also answers for a later operation on a cell, since a chain
   // index resolves to its cell; a reference to such an operation names a link
-  // or a value, not the cell, so only a cell's own birth operation counts.
+  // or a value, not the cell, so only a cell's own birth operation is a cell.
   const auto isCell = [&](const CellRef srcRef) {
     const auto slot = srcManifold.slot(srcRef);
     return slot && slot->birthOp == srcRef;
   };
-  const auto reach = [&](const CellRef srcRef) {
-    if (srcRef != noCell && isCell(srcRef) && !isSourceHome(srcRef) &&
-        reached.insert(srcRef).second)
-      order.push_back(srcRef);
+  const auto namesNoCell = [&](const CellRef holder) {
+    const auto target = srcManifold.handleTarget(holder);
+    return target && !isSourceHome(*target) && !isCell(*target);
   };
+
+  // A saved store keeps its own bookkeeping beside the library: the "current"
+  // edition, a cell on the d.editions rank whose d.edition-of partner is a
+  // handle naming a version of that store. That describes the exporting store,
+  // not the module, so it stays behind. It is found by its shape -- a cell off
+  // home whose partner is a handle that names no cell -- and not by name,
+  // because a library file read without the author's permascroll has no
+  // names to read. The shape is also what keeps a stray reference inside a
+  // module refused below instead of silently dropped: only a cell hung
+  // directly from home qualifies.
+  std::unordered_set<CellRef> bookkeeping;
+  if (const auto home = srcManifold.home()) {
+    for (const auto &rank : srcManifold.dimensionsOf(*home)) {
+      for (const CellRef record :
+           zigzag::rankAfter(srcManifold, *home, rank.dim)) {
+        const auto edges = srcManifold.dimensionsOf(record);
+        // Exactly its place on the rank and its partner: a module cell has
+        // more, and a stray reference in one must stay a refusal.
+        if (edges.size() != 2) continue;
+        for (const auto &edge : edges) {
+          for (const CellRef partner : {edge.pos, edge.neg}) {
+            if (partner == noCell || !namesNoCell(partner)) continue;
+            bookkeeping.insert({record, partner, rank.dim, edge.dim});
+          }
+        }
+      }
+    }
+  }
+
+  std::vector<CellRef> order;
   for (const auto &slot : srcManifold.cells()) {
-    // A module's name is "std:<module>"; a member's carries a '/'.
-    const auto text = srcManifold.textOf(slot.birthOp, srcStore);
-    if (text.starts_with("std:") && !text.contains('/')) reach(slot.birthOp);
+    const CellRef srcRef = slot.birthOp;
+    if (srcRef != noCell && !isSourceHome(srcRef) &&
+        !bookkeeping.contains(srcRef))
+      order.push_back(srcRef);
   }
   if (order.empty()) {
     return refuse(LibraryImportRefusal::Reason::NoModule,
-                  "library import: the store holds no std: module cell");
+                  "library import: the store holds no cells of a module");
   }
-  for (std::size_t i = 0; i < order.size(); ++i) {
-    const CellRef current = order[i];
-    for (const auto &link : srcManifold.dimensionsOf(current)) {
-      reach(link.dim);
-      reach(link.pos);
-      reach(link.neg);
-    }
-    if (const auto target = srcManifold.handleTarget(current)) reach(*target);
-  }
+  const std::unordered_set<CellRef> carried(order.begin(), order.end());
   // Every reference is checked before the first cell is minted, so a refusal
   // leaves the importer's arena exactly as it was.
   for (const CellRef current : order) {
     const auto target = srcManifold.handleTarget(current);
-    if (!target || isSourceHome(*target) || reached.contains(*target)) continue;
+    if (!target || isSourceHome(*target) || carried.contains(*target)) continue;
     return refuse(LibraryImportRefusal::Reason::UnmappedReference,
                   "library import: reference cell " + std::to_string(current) +
                       " names operation " + std::to_string(*target) +
@@ -3819,7 +3831,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
       }
     }
   }
-  return *firstModuleCell;
+  return firstModuleCell.value_or(cellMapping.at(order.front()));
 }
 
 CellRef VortexStdLib::bridgeDocText(const xanadu::Store &store) {

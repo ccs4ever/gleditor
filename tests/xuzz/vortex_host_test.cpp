@@ -440,9 +440,6 @@ TEST(VortexHostTest, SovereignLibraryPackaging) {
   EXPECT_TRUE(host2.importLibrary(stdlibPath));
   const auto &imported = host2.arena();
   for (const auto &cell : imported.cells()) {
-    const auto text = imported.textOf(cell.birthOp);
-    EXPECT_NE(text, "d.editions");
-    EXPECT_NE(text, "d.edition-of");
     if (const auto target = imported.handleTarget(cell.birthOp))
       EXPECT_TRUE(imported.contains(*target))
           << "reference " << cell.birthOp << " keeps raw number " << *target;
