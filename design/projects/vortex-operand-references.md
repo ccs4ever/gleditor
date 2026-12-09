@@ -843,3 +843,51 @@ spread; compile cell growth 74 to 73).
 - The 4a sentinel: `refCell` fields encode no cell as 0; absence should be a structural absence and
   readers should return `std::optional` (about 38 sites in `executor.cpp`, `meta.cpp`,
   `adapter.cpp`).
+
+## 16. Stage 4, card 4c: the `refCell` sentinel (2026-12-09, branch `stage4c`)
+
+### 16.1 What changed
+
+A reference field that names no cell is no field. 4a wrote the number 0 for it, and every reader had
+to know that 0 meant "none". `refCell` now refuses a referent the arena does not contain (a
+`std::logic_error` naming the cause, so a caller that believed the referent existed is told), and
+`optionalRefCell` answers `std::optional` for the callers whose referent may be missing. The one
+such field is an intention's `owner`: `adoptIntention` writes no `+d.values` link when the owner is
+absent, and a new `MetaRuntime::intentionRef` reads a reference field (`owner`, `goal`, `plan`) as
+the cell it names or `nullopt`. The executor's `withOwner`, `goalNameOf` and `faultIntention` read
+through it instead of testing the number 0. No format or VM change; the Vagent and Vortex suites are
+green (1,198 tests), and the full gate is in the progress log.
+
+### 16.2 Not done, with the reason found in the code
+
+Steps 2 to 4 of the card are one change, not three, and it is not a card-sized one.
+
+- `Find` and `FieldSet` read `inputs[0]` as a number (`toInt`) and test `arena.contains`. Their
+  subject is nearly always a `Resolve` output. For the subject to be a reference read through
+  `resolveCell`, as 4b did for dimension operands, `Resolve` must publish a reference. A dimension
+  has `DimByName`, an opcode that only ever yields a cell; `Resolve` yields any value, so it cannot
+  join `publishesReference` (`writeCellReferences` would write `noCell` for a string).
+- Making `Resolve` carry references means `Bind` writes the bound cell as an `OpHandle` when its
+  operand is a published reference, and `Resolve` publishes the target in `cellReferences_` when
+  the value cell is a handle, per execution. Both are shared with VQL, VPL and vicon.
+- The host side must then bind reference arguments as reference cells. Today `executor.cpp` passes
+  `std::vector<CellValue>` (`withOwner` pushes the owner as an `Int64`, `$owner` is
+  `intentionField(..).value_or(0)`), and `outcome.result` returns a handle as an `Int64` that
+  `refTypedResult` re-reads. `CellValue` has no reference alternative, so the run API needs a
+  reference-carrying result and argument form first. That is a VM API change and wants its own
+  approval and design.
+- Until `Resolve` and `Bind` carry references, the inputs of the dependent deletions are live:
+  `compiler.cpp`'s `reference()` and `namedRef` convention cells (VM-read integers) and
+  `storeVarRef`'s var-slot holder mark, which feed P16's re-kind and restore, genesis (e)'s
+  `OpHandle` arm, `restateRefSlots`, `harvestRelocationTargets`, the dense mark walk,
+  `writeReferent`'s `Int64` spelling and `VortexCore::wingOwner`. No instrumented count was taken,
+  since nothing that feeds them changed.
+
+### 16.3 Remainder for a card that owns the value model
+
+Design the reference-carrying run API (argument and result), then convert in this order: `Bind`
+and `Resolve` publish references; `Find` and `FieldSet` read the subject through `resolveCell` and
+drop `cellNumberOperand` with its relocation row; the host binds `$owner`, handles and `cells"..."`
+ref-boxes as reference cells; `reference()`, `namedRef` and the var-slot holder become references;
+then the deletions of 15.5, each proved dead by an instrumented count. That card changes the ops
+format only if the table loses `cellNumberOperand` from a serialised form, which it does not today.

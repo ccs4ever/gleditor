@@ -446,6 +446,11 @@ public:
   /// `waiting`, `blocked_until`, `id` — absent field is `std::nullopt`.
   [[nodiscard]] std::optional<std::int64_t>
   intentionField(CellRef intention, std::string_view field) const;
+
+  /// A reference field (owner, goal, plan) read as the cell it names; nullopt
+  /// when the intention carries none, which is how an absent owner reads.
+  [[nodiscard]] std::optional<CellRef>
+  intentionRef(CellRef intention, std::string_view field) const;
   /// Mint-and-repoint the integer field — the serial idiom, never an
   /// in-place scalar write.
   void setIntentionField(CellRef intention, std::string_view field,

@@ -593,8 +593,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // member head runs, never blanket into intentionArgs.
   const auto withOwner = [&](std::vector<CellValue> args,
                              CellRef i) -> std::vector<CellValue> {
-    if (const auto owner = meta.intentionField(i, "owner");
-        owner && *owner != 0)
+    if (const auto owner = meta.intentionRef(i, "owner"))
       args.push_back(CellValue{static_cast<std::int64_t>(*owner)});
     return args;
   };
@@ -733,9 +732,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       };
 
   const auto goalNameOf = [&](CellRef i) {
-    const auto goal = meta.intentionField(i, "goal").value_or(0);
-    return goal == 0 ? std::string{}
-                     : std::string{arena.textOf(static_cast<CellRef>(goal))};
+    const auto goal = meta.intentionRef(i, "goal");
+    return goal ? std::string{arena.textOf(*goal)} : std::string{};
   };
 
   // The fault arm of §3.5's ladder: count the fault and park for the
@@ -745,13 +743,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // (await/delegation deadline) would otherwise park forever. Every
   // fault is the running plan's failure, so PlanFailed raises here.
   const auto faultIntention = [&](CellRef i, std::string_view cause) {
-    const auto planCell = meta.intentionField(i, "plan").value_or(0);
+    const auto planCell = meta.intentionRef(i, "plan");
     raise("PlanFailed",
           {{"intention", refCell(arena, core, i)},
-           {"plan",
-            arena.makeCell(planCell == 0
-                               ? std::string_view{}
-                               : arena.textOf(static_cast<CellRef>(planCell)))},
+           {"plan", arena.makeCell(planCell ? arena.textOf(*planCell)
+                                            : std::string_view{})},
            {"cause", arena.makeCell(cause)}});
     const auto faults = meta.intentionField(i, "faults").value_or(0);
     meta.setIntentionField(i, "faults", faults + 1);

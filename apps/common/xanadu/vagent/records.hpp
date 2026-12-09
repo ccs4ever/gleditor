@@ -15,6 +15,7 @@
 #include <charconv>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -60,16 +61,25 @@ referentOf(const zigzag::ArenaManifold &arena, CellRef cell) noexcept {
   return zigzag::vortex::cellNumber(arena, cell);
 }
 
+/// The reference cell for @p ref, or nullopt when the arena holds no such cell.
+/// Absence is the lack of a field, never a number standing in for one: a
+/// caller whose referent may be missing (an intention with no owner) writes
+/// no `+d.values` link at all, and the readers see an absent field.
+[[nodiscard]] inline std::optional<CellRef>
+optionalRefCell(zigzag::ArenaManifold &arena, CellRef ref) {
+  return arena.makeReference(ref);
+}
+
 /// Mint the reference cell for @p ref: a record field, a member ref or a term
 /// ref. Promote follows it when the caller vouches `referenceHandles(arena)`,
-/// so it takes no relocation marker and no inventory record. A field that
-/// names no cell (an absent owner, say) is the number 0 the records' readers
-/// already treat as "none"; flags and integer values keep `makeScalarCell`.
+/// so it takes no relocation marker and no inventory record. For a referent
+/// that must exist; a missing one is a bug in the caller and refused by name
+/// rather than written as a number a reader would take for a cell.
 [[nodiscard]] inline CellRef refCell(zigzag::ArenaManifold &arena,
                                      zigzag::vortex::VortexCore &,
                                      CellRef ref) {
-  if (const auto handle = arena.makeReference(ref)) return *handle;
-  return arena.makeScalarCell(std::int64_t{0});
+  if (const auto handle = optionalRefCell(arena, ref)) return *handle;
+  throw std::logic_error("refCell: the referent is not a cell of the arena");
 }
 
 /// Parse a record field as int64. `std::stoll` throws on a malformed
