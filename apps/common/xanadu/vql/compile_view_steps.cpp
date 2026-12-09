@@ -117,12 +117,6 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     currentOp_.reset();
     return entry;
   };
-  const auto numberOf = [&](const CellRef cell, const CellRef target) {
-    const auto convert = emitOp(OpcodeKind::IntOfCell, "#VIEW_NUMBER");
-    emitInput(convert, cell);
-    emitOutput(convert, target);
-    return target;
-  };
   const auto box = [&](const CellRef scalar, const CellRef target) {
     const auto make = emitOp(OpcodeKind::VqlBoxScalar, "#VIEW_BOX");
     emitInput(make, scalar);
@@ -158,7 +152,6 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
   routines.resolveHandle = slot();
   routines.resolveSource = slot();
   routines.resolveView   = slot();
-  routines.resolveNumber = slot();
   {
     // Link answers the reference cell a box is, and CellOfReference reads the
     // cell it names (or the absent reference when it was released).
@@ -207,8 +200,6 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
           "VQL a dynamic view handle names a view that is no longer a cell: "
           "the cell it was made with was released",
           "view");
-    // Only a view known to be a cell has a number to give.
-    numberOf(routines.resolveView, routines.resolveNumber);
     routines.resolveEntry = finish();
   }
 
@@ -406,9 +397,9 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
   }
 
   // The computed rules of the views this compile can see: their expressions
-  // are compiled here, once per view, and picked by the view's number.
+  // are compiled here, once per view, and picked by the view cell itself.
   struct Candidate {
-    std::int64_t view{};
+    CellRef view{};
     const VirtualDimensionDefRule *rule{};
   };
   std::vector<Candidate> candidates;
@@ -428,11 +419,10 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
         if (rule.dimName == dimension->dimName &&
             rule.direction == dimension->direction)
           match = &rule;
-      const auto number = static_cast<std::int64_t>(ends->view);
       if (match && std::ranges::none_of(candidates, [&](const auto &seen) {
-            return seen.view == number;
+            return seen.view == ends->view;
           }))
-        candidates.push_back({.view = number, .rule = match});
+        candidates.push_back({.view = ends->view, .rule = match});
     }
   }
 
@@ -472,7 +462,6 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
       // value() and count() leave the view: they answer about the source.
       emitAppendStream(out, compileSelector(step, source, hasContext));
     } else {
-      const CellRef viewNumber = emitRawCopy(routines.resolveNumber);
       // The view as a reference, copied out of the routine's slot like the
       // rest: the handles this step wraps are of this view.
       const CellRef viewRef = emitReferenceCopy(routines.resolveView);
@@ -504,9 +493,12 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
       emitInput(toPlainRule, computedHit);
       emitInput(toPlainRule, notComputed);
       for (const Candidate &candidate : candidates) {
-        const CellRef thisView =
-            emitBinary(OpcodeKind::Eq, viewNumber,
-                       emitConstant(CellValue(candidate.view)), "#VIEW_FOLD");
+        // The view is compared as a cell: the candidate is the program's own
+        // cell, which export and promote relocate, where a number written at
+        // compile time would name another cell once loaded.
+        const CellRef candidateRef = emitReferenceCopy(candidate.view);
+        const CellRef thisView     = emitBinary(OpcodeKind::SameCell, viewRef,
+                                                candidateRef, "#VIEW_FOLD");
         const CellRef next = mintOpcode(OpcodeKind::Nop, "#VIEW_NEXT_VIEW");
         const auto other =
             emitOp(OpcodeKind::BranchFalseCell, "#VIEW_WHICH_VIEW");

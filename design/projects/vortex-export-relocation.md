@@ -1277,3 +1277,36 @@ Lifts the capture half of section 17's split: `ApplyPath`, `ShapeHolds`, `ApplyS
   but no VQL query can exercise settle over one of these bodies until the compiler binds a captured
   handle as a constant operand; that is a compiler change, left for its own card.
 - **No format version changes.** A held closure is ordinary cells and dimensions.
+
+## 25. Built: viewdims, a computed dimension operand and the view compared as a cell (2026-12-08, branch `viewdims`)
+
+Closes the two items section 23 reported: a dimension step through a dynamic view, and the computed
+rule's view comparison.
+
+- **The rule.** `collectProgramRelocations` now treats a dimension operand like the section 22 cell
+  number operand. A dimension operand that an instruction of the same program computes (a view's
+  fold picks the physical dimension with `DimByName` feeding `RankBegin`) is the producer's output,
+  already in the program, so nothing is relocated and export accepts it. A constant keeps its
+  handling: relocated by the dimension it names, and a number that names none is refused by name
+  ("structural dimension operand of X is not relocatable"). The check waits for the end of the walk,
+  when every output is known, as the number rows do. There is one rule and one list: the
+  `dimensionOperands` field of the opcode table, whose comment now says what computed means there;
+  no second table. Promote shares the map, so it follows.
+- **The run-time path after reload.** The view wrap routine runs only on a dimension step, so
+  `ViewHandleProgramTest.AViewWalkedAtRunTimeRunsAsBuiltAfterExportAndPromote` is its first run
+  after a reload: it makes the handles of the reached cells, and the export-reload-run and
+  promote-reload-run results equal the live run.
+- **emitViewStep compares by cell.** A computed rule's candidate view was matched by
+  `IntOfCell(view)` against a constant number the compiler wrote, which names another cell once
+  loaded. The candidate is now a reference to the program's own view cell (`CopyCellRefs`, which
+  export and promote relocate like any operand) compared with the step's view by `SameCell`. The
+  resolve routine's `IntOfCell` and its `resolveNumber` slot had no other reader and are deleted.
+- **Evidence.** The test `AComputedRuleFindsItsViewAfterAReload` was written first. Before the fix,
+  live run `Alice`; after export and reload, and after promote and reload, `refused: VQL computed
+  dimension 'd.top' of a dynamic view handle this session cannot resolve is not compiled to Vortex`
+  (the stale number matched no candidate). After the fix all three agree on `Alice`.
+- **Tests.** `view_handle_refs_test.cpp`: the walk and the computed rule are each run live,
+  exported, reloaded and promoted, reloaded; a constant dimension operand naming no dimension is
+  still refused. The former refusal pin is replaced by the equality. No format change, no fixture
+  regeneration.
+
