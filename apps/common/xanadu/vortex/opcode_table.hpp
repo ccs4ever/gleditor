@@ -160,6 +160,12 @@ struct OpcodeInfo {
   /// `in.fixed` is an optional operand (Linked's filter dimension) and is
   /// skipped when the instruction does not carry it; a slot inside it is
   /// required.
+  /// An operand that an instruction of the same program computes is not
+  /// relocated at all, and export accepts it: it is that instruction's output,
+  /// already in the program, and a view's fold picks the physical dimension
+  /// this way at run time (DimByName feeding RankBegin). Only a constant
+  /// operand is read for the dimension it names, so a number that names none is
+  /// refused as not relocatable.
   gleditor::cpp26::inplace_vector<std::uint8_t, 2> dimensionOperands;
   /// The operand that must be computed by an instruction of the same program,
   /// never a constant: a constant Int64 there is a cell number, which names a

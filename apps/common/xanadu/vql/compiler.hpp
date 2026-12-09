@@ -622,7 +622,7 @@ private:
   /// arguments and reads its answers in. Built once per compile.
   struct ViewRoutines {
     zigzag::CellRef resolveEntry{}, resolveHandle{}, resolveSource{},
-        resolveView{}, resolveNumber{};
+        resolveView{};
     zigzag::CellRef wrapEntry{}, wrapSource{}, wrapView{}, wrapHandle{};
     zigzag::CellRef foldEntry{}, foldView{}, foldName{}, foldDirection{},
         foldMint{}, foldAllowed{}, foldPhysical{}, foldComputed{};
