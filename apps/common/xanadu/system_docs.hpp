@@ -274,6 +274,8 @@ inline constexpr std::string_view kVqlShapeMaxDepth = "vql.shape.max_depth";
 inline constexpr std::string_view kVqlPathMaxSteps  = "vql.path.max_steps";
 inline constexpr std::string_view kVqlReclaimTriggerCells =
     "vql.reclaim.trigger_cells";
+inline constexpr std::string_view kVqlHeldClosureMaxNodes =
+    "vql.held_closure.max_nodes";
 
 // Vagent actor-executor policy (design/vagent-actor-executor.md §4.1/§4.2)
 inline constexpr std::string_view kVagentReadyPerMessage =

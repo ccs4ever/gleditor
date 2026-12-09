@@ -653,6 +653,27 @@ public:
                    std::span<const std::vector<CellRef>> resolvedActuals);
   [[nodiscard]] std::expected<ClosureValue, ClosureDescriptorError>
   closureValue(CellRef root) const;
+  /// What the current program has spent of the closure-creation caps
+  /// (LogicalClosureLimits::maxValuesCreated and
+  /// maxEnvironmentCellsCreated). The caps bound one program, not a VM:
+  /// beginProgram() starts a program's count at nothing, so a host that keeps
+  /// one VM across programs never accumulates, and the engine's own bookkeeping
+  /// after a program (assembleClosure with WorkCharge::Uncharged: settle and
+  /// reclaim) spends no program's budget.
+  struct ClosureSpend {
+    std::size_t values{};
+    std::size_t environmentCells{};
+  };
+  [[nodiscard]] ClosureSpend closureSpend() const noexcept {
+    return {.values           = closureValuesCreated_,
+            .environmentCells = closureEnvironmentCellsCreated_};
+  }
+  VortexVM *restoreClosureSpend(const ClosureSpend spend) noexcept {
+    closureValuesCreated_           = spend.values;
+    closureEnvironmentCellsCreated_ = spend.environmentCells;
+    return this;
+  }
+  VortexVM *beginProgram() noexcept { return restoreClosureSpend({}); }
   /// The cells a closure value names by integer reference: its descriptor, the
   /// descriptor's frame and presence cells, and every captured cell, each once,
   /// in record order. The value's own root and record cells are not listed.

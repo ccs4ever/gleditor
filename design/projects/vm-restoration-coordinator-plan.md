@@ -1167,10 +1167,9 @@ On the "28 unaccounted tests" of the last gate (5446 passed of 5485 with 11 fail
 not count as run). All 28 skip for the environment: 12 swarm and mutable-name tests ("no peer to
 talk to; run tools/swarm-netns-test.sh"), 9 `PgBackendTest` (`GLEDITOR_PG_TEST_CONNINFO` unset), 4
 `PublicationOutboxNetworkTest` and 1 `MeshCheckpointNetworkTest` ("run make test/swarm" or
-"test/publication-swarm"), 1 `SqliteBackendTest.ColumnProvenanceWhenAvailable` (sqlite built
-without column metadata) and 1 `VortexClosureProfileTest` (set `GLEDITOR_CLOSURE_PROFILE=1`). A
-tree where `xudu-dump` is not built skips 10 more `XuduDumpTest`s; the gate had it built.
-
+"test/publication-swarm"), 1 `SqliteBackendTest.ColumnProvenanceWhenAvailable` (sqlite built without
+column metadata) and 1 `VortexClosureProfileTest` (set `GLEDITOR_CLOSURE_PROFILE=1`). A tree where
+`xudu-dump` is not built skips 10 more `XuduDumpTest`s; the gate had it built.
 
 Card view-handle built (2026-12-04, section 23 of `vortex-export-relocation.md`, branch `viewrefs`):
 dynamic view handles' source and view boxes are `OpHandle` reference cells made by the new
@@ -1192,3 +1191,16 @@ relocation map (a constant is still relocated by name), so a dimension step thro
 exports and promotes; `emitViewStep` compares a computed rule's view by `SameCell` against a
 reference to the program's own view cell instead of a constant cell number. No format change.
 
+
+
+Card N1 built (2026-12-08, `vortex-nested-closures.md` section 14, branch `n1nested`): a held
+closure may hold closures. `HeldClosureNode` is the sixth `HeldNode` alternative, memoised by source
+cell with the other kinds, assembled inner first with a witness box of its own; the lens put is a
+node of the same image, so the node limit is one total; a cycle is refused by name at capture by an
+iterative three-colour pass; capture, assembly and destruction are iterative and a chain of 1,000
+nested closures runs on a 128 KiB stack. The limit is the new setting `vql.held_closure.max_nodes`
+(`ShapeLimits::heldClosureNodes`). A5 (owner, 2026-12-08, option 3 of section 13.7) scopes the
+closure-creation cap to the program: `QueryExecutor::execute` begins a program, and settle and
+reclaim assemblies spend nothing. N0's pins on reading B and on the reclaim decline are flipped; the
+currying pin is kept. No opcode, dimension or format change, no fixture regenerated. N2 and N3 stay
+separate, unapproved cards.

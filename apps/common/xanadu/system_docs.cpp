@@ -867,6 +867,18 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
                           vql::defaultReclaimTriggerCells)}}}},
+        {.name    = std::string(settings::kVqlHeldClosureMaxNodes),
+         .notes   = "Role: the most cells one held closure may be copied into, "
+                    "counting every closure nested in it and a lens's put "
+                    "callback (unit: cells; a plain closure is 17 to 59). A "
+                    "closure that would need more is refused naming the cell "
+                    "where the limit was hit and the query keeps its program. "
+                    "It bounds memory and the capture walk, not how deep "
+                    "closures nest. A value of zero or less is ignored and the "
+                    "default is used",
+         .schemas = {{.expectedTypes = {"integer"},
+                      .defaultValues = {static_cast<std::int64_t>(
+                          vql::defaultHeldClosureNodes)}}}},
         {.name    = std::string(settings::kVagentReadyPerMessage),
          .notes   = "Consecutive mailbox services before one local wake is "
                     "forced; bounds P4 wake starvation (actor-executor §4.1)",
