@@ -155,8 +155,9 @@ struct FragmentContext {
 //   regenerates both chains.
 //
 //   +d.refs records
-//     +d.ref     → the marked source cell (slot, ref cell or recipe
-//                  member cell — never +d.values, which evicts links)
+//     +d.ref     → the marked source cell (a name-record's slot, ref cell
+//                  or recipe member cell — never +d.values, which evicts
+//                  links; a nameless operand slot has no record)
 //     +d.name    → name cell — NAME-record (label/call/run/dim);
 //                  absent → REF-record
 //     +d.grab    → role cell ("call" | "run") — name-records only

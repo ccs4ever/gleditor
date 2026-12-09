@@ -446,9 +446,6 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
     // copy slots arrive Int64).
     switch (arena.valueKindOf(*marked)) {
     case xanadu::ValueKind::OpHandle:
-      // An operand slot is a reference from birth and already names its
-      // operand's twin; only a re-kinded donor cell goes back to a position.
-      if (meta.core().wingOwner(*marked)) break;
       if (const auto target = arena.handleTarget(*marked)) {
         writeInt(arena, *marked, static_cast<std::int64_t>(*target));
         ++refs;

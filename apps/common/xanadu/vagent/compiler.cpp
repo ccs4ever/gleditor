@@ -1029,10 +1029,10 @@ private:
     if (body_) body_->literals.push_back({cell, value});
   }
   void recRef(CellRef cell, EmissionRef::Referent referent, std::int64_t target,
-              std::string dimName = {}) {
+              std::string dimName = {}, bool slot = false) {
     if (body_)
       body_->refs.push_back(
-          {cell, std::nullopt, {}, referent, target, std::move(dimName)});
+          {cell, std::nullopt, {}, referent, target, std::move(dimName), slot});
   }
   void recRefNamed(CellRef cell, std::string name, std::string role,
                    std::int64_t target) {
@@ -1061,13 +1061,15 @@ private:
   CellRef bindIn(CellRef op, CellRef operand) {
     const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     wing(op, slot, false);
-    recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
+    recRef(slot, classify(operand), static_cast<std::int64_t>(operand), {},
+           true);
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
     const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     wing(op, slot, true);
-    recRef(slot, classify(operand), static_cast<std::int64_t>(operand));
+    recRef(slot, classify(operand), static_cast<std::int64_t>(operand), {},
+           true);
     return slot;
   }
   // §5.3's capture slot: an int64(binding) slot appended to the

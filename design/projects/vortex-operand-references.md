@@ -648,3 +648,70 @@ Approved by the owner on 2026-12-08. Three changes, one format bump.
 - **What stage 3 can delete.** For wing slots only: P16's re-kind and restore (guarded by
   `wingOwner` now), `restateRefSlots` and the harvest of slot referents, the slot half of the marker
   inventory, and `writeReferent`/`wingOwner` guards. The marked Int64 positions stay until stage 4.
+
+## 13. Stage 3: VAgent's slot compensation, deleted (2026-12-09, branch `slotstage3`)
+
+Approved by the owner on 2026-12-09. Wing slots only; the marked `Int64` positions stay for stage 4.
+
+### 13.1 What the instrumented run showed
+
+A temporary `stderr` line at each site, all of `xuzz_test` (5,486 tests plus the child programs'
+output captured), counted what each piece of compensation was handed:
+
+| site                                                    | slot cells seen | what it did to them                            |
+| ------------------------------------------------------- | --------------: | ---------------------------------------------- |
+| `restateRefSlots`' `restate`                            |           2,652 | nothing: `cellNumber` of an `OpHandle` is nullopt |
+| the marked-slot harvest (`harvestRelocationTargets`)    |             298 | nothing, same reason                           |
+| P16 `restoreMarked`'s `wingOwner` guard                 |               0 | never reached: no test puts a capture head through P16 |
+| genesis (e) ordinary arm's `wingOwner` guard            |               0 | never reached, same                            |
+
+The first two are dead by argument as well: a slot is an `OpHandle` since stage 2, and both read it
+through `cellNumber`, which reads `Int64` only. The last two are dead in the tests only because no
+test sends a *capture* slot through them; by argument they were live, because every wing slot had a
+`+d.refs` record and a `d.mesh.relocation` marker, so `markedCells()` listed it, and an `OpHandle` in
+that list is exactly what the restore and (e)'s `OpHandle` arm turn back into an `Int64`. The guards
+were the only thing between a live wing and numbers no op can read.
+
+### 13.2 The deletion is at the source: a slot is never marked
+
+Promote follows an operand slot by what it names (`referenceHandles` vouches every slot at every
+lineage promote), so the marker and the inventory record that stood in for that were redundant.
+Emission no longer writes them, and the three guards go with the cells they guarded.
+
+- `fragment.cpp`: no `+d.refs` record and no marker for a nameless wing slot (`EmissionRef::slot`,
+  set by `bindIn`/`bindOut`) or a `cap$N` capture slot. A name-record slot (`bindInNamed`) keeps its
+  record: the name is how genesis (e) re-aims the call target, a different job from relocation.
+- `meta.cpp` (reify): the copy's `+d.refs` regeneration loses the capture-slot records and markers.
+  The ref-capture recipe members and `writeReferent` are untouched: that is how the copy's slot gets
+  its value, not compensation.
+- `p16.cpp`: the `wingOwner` guard in `restoreMarked` and the `core_` field it needed.
+- `genesis.cpp`: the `wingOwner` guard in (e)'s ordinary arm.
+- `lineage.cpp`: `restate` no longer follows `+d.refFor` to a slot (the member is restated; the slot is
+  a reference), the `refFor` condition in the regenesis harvest filter (a marked cell is never a
+  refFor target now), and `restateRefSlots`'s doc, which described a slot population it no longer has.
+
+Pinned by `VagentFragmentTest.OperandSlotsTakeNoRefsRecordAndNoRelocationMarker` (a refs record
+that marks a wing slot, or a marker on one, in the source or in a reified copy; it fails on the
+previous `fragment.cpp`).
+
+### 13.3 What stays, and why
+
+- `writeReferent`'s two spellings and `VortexCore::wingOwner`. Genesis' name arm and reify's
+  ref-capture arm write either a slot (`OpHandle`) or an `Int64` dimension constant (`dimRef`,
+  `namedRef` cells are not on any wing), and the arm cannot tell them apart without asking the wing.
+  They go with the dimension-operand card (stage 4). `wingOwner` is also what the release-closure
+  test reads.
+- `restateRefSlots`, `harvestRelocationTargets`, `markedRelocationSlots`, and the dense
+  `d.mesh.relocation` walk: they now serve only the marked `Int64` cells (recipe members, dimension
+  and name-record constants, `refCell` fields).
+- P16's re-kind and restore, genesis (e)'s `OpHandle` arm: the same marked cells.
+- `referenceHandles(arena)` in both lineage promotes: that is the vouching that lets promote follow
+  a slot with no marker.
+
+### 13.4 Left for stage 4
+
+`refCell`/`makeCellNumber` fields and their `d.mesh.relocation` mark; recipe members (position
+`Int64`) and the refs records over them; `dimRef`/`namedRef` constants and their name-records;
+`restateRefSlots`, the harvests, P16 and (e)'s `OpHandle` arm with them; `writeReferent`'s `Int64`
+spelling; the mesh publish fallback; descriptor records, dimension operands, `cellNumberOperand`,
+`groupDimensionOperand`, term operands, cursor program counters.
