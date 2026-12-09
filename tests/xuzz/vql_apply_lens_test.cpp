@@ -707,15 +707,26 @@ TEST(ApplyLensVqlTest, TheRefusalsThatStayStillRefuseByName) {
   EXPECT_THAT(s.refusal(R"(weave { $item/$plain%"y" })"),
               testing::Not(testing::IsEmpty()));
   EXPECT_EQ(s.text("$item/value()"), "x");
-  // A lens that captures a closure is a nested closure: refused by name when
-  // it is held, and the program is kept instead.
+}
+
+// N1: a lens whose get captures a closure used to be refused as a nested
+// closure and keep its program. It is held now, and applied after the program
+// is gone.
+TEST(ApplyLensVqlTest, ALensWhoseGetCapturesAClosureIsHeldAndApplied) {
+  Session s;
+  s.settleTheLensDimension();
+  const auto itemMade = s.run(R"(let $k := "before"; return $k)");
+  ASSERT_TRUE(itemMade);
+  s.engine.setVariable("item", itemMade->front());
   const auto nested = s.run(R"(
-    let $f := \($y) $y
+    let $f := \($y) $y/value()
     let $l := lens(get: \(.) $f(.))
     return $l)");
   ASSERT_TRUE(nested) << nested.error().message;
-  ASSERT_TRUE(s.retained);
-  EXPECT_THAT(*s.retained, testing::HasSubstr("nested closure"));
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
+  s.engine.setVariable("l", nested->front());
+  EXPECT_TRUE(s.isHeld(nested->front()));
+  EXPECT_EQ(s.text("$item/$l"), "before");
 }
 
 } // namespace

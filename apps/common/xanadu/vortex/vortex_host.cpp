@@ -123,6 +123,8 @@ VortexHostConfig VortexHostConfig::fromStore(const xanadu::Store &store) {
   positive(xanadu::settings::kVqlPathMaxSteps, cfg.shapeLimits.maxPathSteps);
   positive(xanadu::settings::kVqlReclaimTriggerCells,
            cfg.shapeLimits.reclaimTriggerCells);
+  positive(xanadu::settings::kVqlHeldClosureMaxNodes,
+           cfg.shapeLimits.heldClosureNodes);
 
   return cfg;
 }

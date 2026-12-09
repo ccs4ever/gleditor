@@ -17,6 +17,8 @@
 
 #include <cstddef>
 
+#include "common/xanadu/vortex/held_closure_limits.hpp"
+
 namespace xanadu::vql {
 
 /// Largest expanded shape, in rules. Chosen as the size the compiled
@@ -43,11 +45,19 @@ inline constexpr std::size_t defaultPathMaxSteps = 64;
 /// setting), and one collects after every query.
 inline constexpr std::size_t defaultReclaimTriggerCells = 16384;
 
+/// Most nodes one held closure's image may hold, nested closures and a lens's
+/// put included (vortex/held_closure_limits.hpp holds the default and the
+/// reasoning). Capture and assembly are iterative, so this is a bound on
+/// memory and on the unmetered walk, not on how deep closures nest.
+inline constexpr std::size_t defaultHeldClosureNodes =
+    zigzag::vortex::defaultHeldClosureNodeLimit;
+
 struct ShapeLimits {
   std::size_t maxRules{defaultShapeMaxRules};
   std::size_t maxDepth{defaultShapeMaxDepth};
   std::size_t maxPathSteps{defaultPathMaxSteps};
   std::size_t reclaimTriggerCells{defaultReclaimTriggerCells};
+  std::size_t heldClosureNodes{defaultHeldClosureNodes};
   bool operator==(const ShapeLimits &) const = default;
 };
 

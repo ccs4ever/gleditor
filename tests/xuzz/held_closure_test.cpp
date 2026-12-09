@@ -185,8 +185,17 @@ TEST(HeldClosureTest, EachRefusedCaptureRefusesByName) {
                                  " is linked on dimension"),
             std::string::npos);
 
+  // N1: a closure value is no longer refused, it is copied as a node; the
+  // other runtime object, a bindings record, still is.
   const auto inner = h.closureOver(h.arena.makeCell("inner"));
-  EXPECT_NE(refusal(inner).find("is a runtime object"), std::string::npos);
+  EXPECT_EQ(refusal(inner), "") << "a captured closure is held, as a node";
+  RuntimeBindingSnapshot snapshot;
+  snapshot.cellReferences.emplace(h.arena.makeCell("slot"),
+                                  h.arena.makeCell("target"));
+  const auto record = h.vm.makeBindingsDescriptor(snapshot);
+  ASSERT_TRUE(record);
+  EXPECT_NE(refusal(record.value()).find("is a bindings record"),
+            std::string::npos);
 
   const auto handle = h.arena.makeCell("handle");
   ASSERT_TRUE(h.arena.setValueBits(handle, xanadu::ValueKind::ExternRef, 3));
@@ -562,15 +571,18 @@ TEST(HeldClosureVqlTest, SeveralClosuresSharingACaptureAreHeldTogether) {
   EXPECT_EQ(intAt(s, doubled->front()), 23);
 }
 
-TEST(HeldClosureVqlTest, ANestedClosureIsRefusedByNameAndTheProgramIsKept) {
+TEST(HeldClosureVqlTest, ANestedClosureIsHeldAndTheProgramIsReleased) {
   Session s;
+  const auto before = s.arena.cellCount();
   const auto made =
       s.run(R"(let $f := \($x) $x + 1; let $g := \($y) $f($y); return $g)");
   ASSERT_TRUE(made) << made.error().message;
-  ASSERT_TRUE(s.retained);
-  EXPECT_NE(s.retained->find("nested closure"), std::string::npos)
-      << *s.retained;
-  // The program is kept, so the closure still runs, exactly as before.
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
+  ASSERT_EQ(made->size(), 1U);
+  EXPECT_TRUE(isHeld(s, made->front()));
+  // Nothing of the program is left: the closure's own cells, its inner
+  // closure's, and no more (the kept program was hundreds of cells).
+  EXPECT_LT(s.arena.cellCount() - before, 400U);
   s.engine.setVariable("g", made->front());
   const auto applied = s.run("return $g(4)");
   ASSERT_TRUE(applied) << applied.error().message;
@@ -786,106 +798,181 @@ TEST(HeldClosureVqlTest, PinCurryingABodyThatCreatesAClosureIsHeld) {
   EXPECT_EQ(intAt(s, finished->front()), 15);
 }
 
-TEST(HeldClosureVqlTest, PinCapturingAClosureThatHoldsAClosureIsRefusedByName) {
+// N1 flipped N0's two pins about reading B: a closure that holds a closure is
+// held, and a bound one no longer stops the collection.
+TEST(HeldClosureVqlTest, CapturingAClosureThatHoldsAClosureIsHeldAndEqual) {
   Session s;
-  // Reading B: the program is kept, the refusal names the nested closure.
-  const auto b =
+  // The source closure, run live in the same program, is the reference for
+  // both the value and the cycles.
+  const auto live = runTimed(
+      s, R"(let $f := \($x) $x + 1; let $g := \($y) $f($y); return $g(4))");
+  ASSERT_TRUE(live.result) << live.result.error().message;
+  const auto want = intAt(s, live.result->front());
+  const auto made =
       s.run(R"(let $f := \($x) $x + 1; let $g := \($y) $f($y); return $g)");
-  ASSERT_TRUE(b) << b.error().message;
-  ASSERT_TRUE(s.retained);
-  EXPECT_NE(s.retained->find("nested closure"), std::string::npos)
-      << *s.retained;
-  EXPECT_FALSE(isHeld(s, b->front()));
-  // The direct capture of that value is refused with the same words.
-  zigzag::vortex::VortexVM vm{s.core};
-  const auto image = zigzag::vortex::captureClosure(vm, b->front());
-  ASSERT_FALSE(image);
-  EXPECT_NE(image.error().message.find("nested closure"), std::string::npos)
-      << image.error().message;
+  ASSERT_TRUE(made) << made.error().message;
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
+  EXPECT_TRUE(isHeld(s, made->front()));
+  s.engine.setVariable("g", made->front());
+  const auto held = runTimed(s, "return $g(4)");
+  ASSERT_TRUE(held.result) << held.result.error().message;
+  EXPECT_EQ(intAt(s, held.result->front()), want);
+  EXPECT_EQ(want, 5);
+  // Calling the held outer costs the outer's cycles plus one application of
+  // the source of the inner (the live program also compiled and bound them).
+  const auto again = runTimed(s, "return $g(4)");
+  ASSERT_TRUE(again.result);
+  EXPECT_EQ(again.cycles, held.cycles);
 }
 
-TEST(HeldClosureVqlTest, PinANestedResultMakesReclaimDeclineAndPinsEverything) {
+TEST(HeldClosureVqlTest, ComposeOfTwoClosuresIsHeldAndCalledAfterTheProgram) {
+  Session s;
+  const auto made = s.run(
+      R"(let $inc := \($x) $x + 1; let $compose := \($f, $g) \($x) $f($g($x)); return $compose($inc, $inc))");
+  ASSERT_TRUE(made) << made.error().message;
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
+  EXPECT_TRUE(isHeld(s, made->front()));
+  s.engine.setVariable("h", made->front());
+  const auto applied = s.run("return $h(10)");
+  ASSERT_TRUE(applied) << applied.error().message;
+  EXPECT_EQ(intAt(s, applied->front()), 12);
+}
+
+TEST(HeldClosureVqlTest, ABoundNestedClosureSurvivesReclaimWithTheSameCycles) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  const auto made =
+      s.run(R"(let $f := \($x) $x + 1; let $g := \($y) $f($y); return $g)");
+  ASSERT_TRUE(made) << made.error().message;
+  ASSERT_FALSE(s.retained) << s.retained.value_or("");
+  const auto root = made->front();
+  s.engine.setVariable("g", root);
+  const auto beforeRun = runTimed(s, "return $g(5)");
+  ASSERT_TRUE(beforeRun.result) << beforeRun.result.error().message;
+  EXPECT_EQ(intAt(s, beforeRun.result->front()), 6);
+  const auto cellsBefore = s.arena.cellCount();
+  std::vector<CellRef> results;
+  const auto done = s.engine.reclaim(results);
+  ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
+  EXPECT_LT(done->cellsAfter, cellsBefore);
+  const auto &bound = s.engine.variables().at("g");
+  ASSERT_EQ(bound.size(), 1U);
+  EXPECT_NE(bound.front(), root);
+  EXPECT_TRUE(isHeld(s, bound.front()));
+  const auto afterRun = runTimed(s, "return $g(5)");
+  ASSERT_TRUE(afterRun.result) << afterRun.result.error().message;
+  EXPECT_EQ(intAt(s, afterRun.result->front()), 6);
+  EXPECT_EQ(afterRun.cycles, beforeRun.cycles);
+  // A second collection moves it again: the first left nothing pinned.
+  makeGarbage(s, 20);
+  ASSERT_TRUE(s.engine.reclaim(results));
+  const auto third = runTimed(s, "return $g(5)");
+  ASSERT_TRUE(third.result) << third.result.error().message;
+  EXPECT_EQ(intAt(s, third.result->front()), 6);
+  EXPECT_EQ(third.cycles, beforeRun.cycles);
+}
+
+TEST(HeldClosureVqlTest, ANestedResultNoLongerPinsTheCollection) {
   Session s;
   settleTheDimension(s);
   makeGarbage(s, 20);
   const auto made =
       s.run(R"(let $f := \($x) $x + 1; let $g := \($y) $f($y); return $g)");
   ASSERT_TRUE(made) << made.error().message;
-  ASSERT_TRUE(s.retained);
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
   s.engine.setVariable("g", made->front());
-  // Straight after the query: the retained program's cells keep their numbers
-  // and the collection declines by name, pinning everything below. The design
-  // note read this as Unmovable; the build answers LinkedFromOlderCell (the
-  // session's older cells link into the kept program), and N1 turns either
-  // into a collection that moves the closure.
   const auto floorBefore = s.engine.reclaimFloor();
   std::vector<CellRef> results;
-  const auto declined = s.engine.reclaim(results);
-  ASSERT_FALSE(declined);
-  EXPECT_EQ(declined.error().reason,
-            VQLEngine::ReclaimDeclined::Reason::LinkedFromOlderCell)
-      << VQLEngine::toString(declined.error().reason);
-  const auto pinned = static_cast<std::uint32_t>(s.arena.cellCount());
-  EXPECT_GT(s.engine.reclaimFloor(), floorBefore);
-  EXPECT_EQ(s.engine.reclaimFloor(), pinned);
-  // Garbage made later is collected, but the cells below the pin, the 20
-  // queries' garbage among them, are no longer this session's to collect.
-  makeGarbage(s, 20);
   const auto done = s.engine.reclaim(results);
-  ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
-  EXPECT_GE(done->cellsAfter, pinned);
-  // The closure is still callable: the program it names was kept.
+  ASSERT_TRUE(done) << "N0 pinned LinkedFromOlderCell here: "
+                    << VQLEngine::toString(done.error().reason);
+  EXPECT_LT(done->cellsAfter, done->cellsBefore);
+  EXPECT_GE(s.engine.reclaimFloor(), floorBefore);
   const auto applied = s.run("return $g(4)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(intAt(s, applied->front()), 5);
 }
 
-/// N0 question 4: closureValuesCreated_ is a counter of the VM and nothing
-/// resets it but a failed CreateClosure's rollback. A cap of @p cap lets the
-/// test reach it in a few queries; the default 65,536 is the same code.
-TEST(HeldClosureVqlTest, PinTheClosureValueCapIsPerVmNotPerQueryOrProgram) {
+/// The held closure @p outer captured as a value: the first captured cell that
+/// carries a witness of its own.
+std::optional<CellRef> innerOf(Session &s, const CellRef outer) {
+  zigzag::vortex::VortexVM vm{s.core};
+  const auto parsed    = vm.closureValue(outer);
+  const auto dimension = zigzag::vortex::heldClosureDimension(s.core);
+  if (!parsed || !dimension) return std::nullopt;
+  for (const auto &stream : parsed->captures)
+    for (const auto cell : stream)
+      if (zigzag::vortex::heldClosureEpoch(s.arena, *dimension, cell))
+        return cell;
+  return std::nullopt;
+}
+
+TEST(HeldClosureVqlTest, ANestedClosureHasItsOwnWitnessAndAStaleInnerRefuses) {
+  Session s;
+  const auto made =
+      s.run(R"(let $f := \($x) $x + 1; let $g := \($y) $f($y); return $g)");
+  ASSERT_TRUE(made) << made.error().message;
+  const auto outer = made->front();
+  s.engine.setVariable("g", outer);
+  const auto inner = innerOf(s, outer);
+  ASSERT_TRUE(inner) << "the captured closure is a held closure of its own";
+  EXPECT_NE(*inner, outer);
+  const auto dimension = zigzag::vortex::heldClosureDimension(s.core);
+  ASSERT_TRUE(dimension);
+  // What a foreign collection leaves behind: the number is not the cell that
+  // was held, and its box still records the old epoch.
+  const auto box = s.arena.linked(*inner, *dimension, zigzag::DimVector::POS);
+  ASSERT_TRUE(box);
+  ASSERT_TRUE(
+      s.arena.setValueBits(*box, xanadu::ValueKind::Int64, std::uint64_t{999}));
+  // The outer's own box is still fresh, so applying it gets as far as its
+  // body, which applies the inner and is refused there by name.
+  EXPECT_FALSE(zigzag::vortex::heldClosureStaleReason(s.core, outer));
+  const auto applied = s.run("return $g(1)");
+  ASSERT_FALSE(applied);
+  EXPECT_NE(applied.error().message.find("stale"), std::string::npos)
+      << applied.error().message;
+  // And a capture of the outer refuses the stale inner, naming it.
+  zigzag::vortex::VortexVM vm{s.core};
+  const auto image = zigzag::vortex::captureClosure(vm, outer);
+  ASSERT_FALSE(image);
+  EXPECT_NE(image.error().message.find("stale"), std::string::npos)
+      << image.error().message;
+  EXPECT_NE(image.error().message.find(std::to_string(*inner)),
+            std::string::npos)
+      << image.error().message;
+}
+
+/// N0 question 4, flipped by A5 (owner ruling 2026-12-08, option 3 of
+/// design/projects/vortex-nested-closures.md 13.7): the closure-creation cap
+/// bounds one program, not a VM. A cap of 64 lets the test reach it in a few
+/// queries; the default 65,536 is the same code.
+TEST(HeldClosureVqlTest, TheClosureValueCapIsPerProgramNotPerVm) {
   constexpr std::size_t cap = 64;
   const auto limited        = [&](zigzag::vortex::VortexVM &vm) {
     auto limits             = vm.closureLimits();
     limits.maxValuesCreated = cap;
     vm.setClosureLimits(limits);
   };
-  // One VM that outlives its queries (what a host that kept one would do):
-  // every query spends from the same budget, and it is not given back.
+  // One VM that outlives its programs (what a host that kept one would do):
+  // each query is a program of its own, so the count starts again and the
+  // VM never accumulates, however many closure results it settles.
   Session shared;
   zigzag::vortex::VortexVM vm{shared.core};
   limited(vm);
-  std::size_t succeeded = 0;
-  std::string refusal;
-  for (std::size_t i = 0; i < cap; ++i) {
+  for (std::size_t i = 0; i < cap * 4; ++i) {
     QueryExecutor executor(shared.engine, vm);
     const auto made = executor.execute(R"(let $f := \($x) $x; return $f)");
-    if (!made) {
-      refusal = made.error().message;
-      break;
-    }
-    ++succeeded;
-  }
-  EXPECT_NE(refusal.find("closure value creation limit exceeded"),
-            std::string::npos)
-      << refusal;
-  // CreateClosure and the settle's assembleClosure each spend one.
-  EXPECT_EQ(succeeded, cap / 2);
-  // The cap is the VM's: a new VM over the same arena starts again.
-  zigzag::vortex::VortexVM fresh{shared.core};
-  limited(fresh);
-  QueryExecutor again(shared.engine, fresh);
-  EXPECT_TRUE(again.execute(R"(let $f := \($x) $x; return $f)"));
-  // The engine's own paths build one VM per query and per reclaim, so a
-  // session of any length is never near the cap.
-  Session perQuery;
-  for (std::size_t i = 0; i < cap * 2; ++i) {
-    zigzag::vortex::VortexVM each{perQuery.core};
-    limited(each);
-    QueryExecutor executor(perQuery.engine, each);
-    const auto made = executor.execute(R"(let $f := \($x) $x; return $f)");
     ASSERT_TRUE(made) << i << ": " << made.error().message;
+    EXPECT_FALSE(executor.programRetainedBecause());
+    // The program's one CreateClosure is all it spent; the settle's assembly
+    // spent nothing.
+    EXPECT_EQ(vm.closureSpend().values, 1U);
   }
+  // A program that creates more than the cap is still refused by name; the
+  // VM-level case (one program, many CreateClosure) is in
+  // nested_closure_test.cpp.
 }
 
 } // namespace

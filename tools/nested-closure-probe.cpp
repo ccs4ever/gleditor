@@ -1,7 +1,8 @@
 /**
  * @file nested-closure-probe.cpp
- * @brief Card N0 of design/projects/vortex-nested-closures.md: what a held
- * closure costs today, measured before anything nested is built.
+ * @brief Cards N0 and N1 of design/projects/vortex-nested-closures.md: what a
+ * held closure costs, measured before the nested change (N0) and again with
+ * it (N1, which adds the nested-chain, real left-fold and cap sections).
  *
  * Three figures, none of which needs the nested change:
  *  - c, the cells one held closure occupies (image nodes, captured cells, and
@@ -58,6 +59,14 @@ constexpr std::size_t depthSearchCeiling = 256;
 constexpr std::size_t foldLengths[] = {10, 20, 40, 60};
 /// Nanoseconds per microsecond, for the printed unit.
 constexpr double nsPerUs = 1000.0;
+/// Depths of the real nested chain; no compiler depth budget applies, since
+/// each level is its own `let`.
+constexpr std::array<std::size_t, 8> nestedDepths{1, 2, 4, 8, 16, 32, 64, 128};
+/// Steps of the real left fold; each step is a compile, run and settle.
+constexpr std::array<std::size_t, 4> realFoldLengths{10, 20, 40, 80};
+/// Queries the cap section runs on one VM; past the default cap's 32,713
+/// query refusal point of the per-VM counter.
+constexpr std::size_t valueCapQueries = 40'000;
 
 struct Session {
   zigzag::ArenaManifold arena;
@@ -289,8 +298,8 @@ void lensPut(const std::size_t repeats) {
     vortex::VortexVM vm{s.core};
     if (const auto image = vortex::captureClosure(vm, *get);
         image && image->lens)
-      std::cout << "put image nodes: " << image->lens->put->nodes.size()
-                << ", get image nodes: " << image->nodes.size() << '\n';
+      std::cout << "one image: " << image->nodes.size()
+                << " nodes, the put callback a closure node of it\n";
   }
 }
 
@@ -323,33 +332,97 @@ void foldSimulation() {
   }
 }
 
-} // namespace
+/// Real nested closures (N1): `$c_i := \($x) $c_{i-1}($x)`, depth levels of a
+/// closure that captures a closure, held in one image.
+void nestedChain(const std::size_t repeats) {
+  std::cout << "\n## real nested chain: capture and assemble against depth\n";
+  header();
+  Session s;
+  std::optional<Measured> first, last;
+  std::size_t lastDepth = 0;
+  for (const auto depth : nestedDepths) {
+    std::string query = R"(let $c0 := \($x) $x + 1; )";
+    for (std::size_t i = 1; i <= depth; ++i)
+      query += "let $c" + std::to_string(i) + " := \\($x) $c" +
+               std::to_string(i - 1) + "($x); ";
+    query += "return $c" + std::to_string(depth);
+    const auto root = s.run(query);
+    if (!root) continue;
+    const auto m = measure(s, *root, repeats);
+    if (!m) continue;
+    row("nested depth " + std::to_string(depth), *m);
+    if (!first) first = m;
+    last      = m;
+    lastDepth = depth;
+  }
+  if (first && last && lastDepth > nestedDepths.front())
+    std::cout << "nodes per nesting level (slope): "
+              << (static_cast<double>(last->nodes) -
+                  static_cast<double>(first->nodes)) /
+                     static_cast<double>(lastDepth - nestedDepths.front())
+              << '\n';
+}
 
-/// Open question 4: queries a VM that outlives them can run before a fresh
-/// closure is refused, at the default cap. The engine's own paths build a VM
-/// per query and per reclaim, so for them the answer is "never".
+/// The real left fold: each step is a query whose result captures the previous
+/// held result, so settle copies the whole chain again every step. Sums the
+/// nodes each settle copied (the image of what it returned).
+void realFold() {
+  std::cout << "\n## real left fold: settle copies the whole chain each step\n";
+  std::cout << "n\tnodes_copied\tfinal_image_nodes\tseconds\n";
+  for (const auto n : realFoldLengths) {
+    Session s;
+    auto current = s.run(R"(let $f := \($x) $x + 1; return $f)");
+    if (!current) return;
+    std::size_t total = 0;
+    const auto t0     = Clock::now();
+    bool failed       = false;
+    for (std::size_t i = 1; i <= n; ++i) {
+      s.engine.setVariable("prev", *current);
+      current = s.run(R"(let $g := \($x) $prev($x); return $g)");
+      if (!current) {
+        failed = true;
+        break;
+      }
+      vortex::VortexVM vm{s.core};
+      if (const auto image = vortex::captureClosure(vm, *current))
+        total += image->nodes.size();
+    }
+    if (failed) return;
+    vortex::VortexVM vm{s.core};
+    const auto image = vortex::captureClosure(vm, *current);
+    std::cout << n << '\t' << total << '\t' << (image ? image->nodes.size() : 0)
+              << '\t'
+              << std::chrono::duration<double>(Clock::now() - t0).count()
+              << '\n';
+  }
+}
+
+/// A5: the closure-creation cap bounds a program, so one VM across many
+/// programs is never refused (before, it was refused at query 32,713).
 void valueCap() {
-  std::cout << "\n## closureValuesCreated_ cap (default "
-            << vortex::LogicalClosureLimits{}.maxValuesCreated << ")\n";
+  std::cout << "\n## closure-creation cap (default "
+            << vortex::LogicalClosureLimits{}.maxValuesCreated
+            << "), per program\n";
   Session s;
   vortex::VortexVM vm{s.core};
   const auto t0     = Clock::now();
   std::size_t count = 0;
   std::string refusal;
-  for (;;) {
+  for (; count < valueCapQueries; ++count) {
     xanadu::vql::QueryExecutor executor(s.engine, vm);
     const auto made = executor.execute(R"(let $f := \($x) $x; return $f)");
     if (!made) {
       refusal = made.error().message;
       break;
     }
-    ++count;
   }
-  std::cout << "one VM across queries: refused at query " << count + 1 << " ("
-            << refusal << "), after "
-            << std::chrono::duration<double>(Clock::now() - t0).count()
+  std::cout << "one VM across " << count << " queries: "
+            << (refusal.empty() ? "never refused" : "refused: " + refusal)
+            << ", " << std::chrono::duration<double>(Clock::now() - t0).count()
             << " s\n";
 }
+
+} // namespace
 
 int main(const int argc, char **argv) {
   std::size_t repeats = defaultRepeats;
@@ -381,7 +454,9 @@ int main(const int argc, char **argv) {
     cellsPerClosure(repeats);
     depthSweep(repeats);
     lensPut(repeats);
+    nestedChain(repeats);
     if (foldToo) foldSimulation();
+    if (foldToo) realFold();
     if (foldToo) valueCap();
   } catch (const std::exception &error) {
     std::cerr << "probe failed: " << error.what() << '\n';
