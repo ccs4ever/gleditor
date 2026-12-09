@@ -392,7 +392,8 @@ pathTargetMatches(zigzag::vortex::VortexCore &core,
     return refuse(PathRefusalKind::Unreadable,
                   "VQL a path target's value cannot be compared: a foreign, "
                   "structural or unreadable cell");
-  return zigzag::vortex::equalByValue(*left, *right);
+  return zigzag::vortex::equalByValue(zigzag::vortex::cellValueOf(*left),
+                                      zigzag::vortex::cellValueOf(*right));
 }
 
 } // namespace xanadu::vql

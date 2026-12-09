@@ -184,6 +184,9 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
               return value;
             else if constexpr (std::same_as<Value, bool>)
               return value ? "true" : "false";
+            else if constexpr (std::same_as<Value,
+                                            zigzag::vortex::CellReference>)
+              return "#" + std::to_string(value.cell);
             else
               return std::to_string(value);
           },

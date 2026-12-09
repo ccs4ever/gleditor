@@ -1274,15 +1274,7 @@ private:
     return op;
   }
   CellRef literal(const CellValue &value) {
-    return std::visit(
-        [&](const auto &item) -> CellRef {
-          if constexpr (std::is_same_v<std::decay_t<decltype(item)>,
-                                       std::string>)
-            return own(core_.arena().makeCell(item));
-          else
-            return own(core_.arena().makeScalarCell(item));
-        },
-        value);
+    return own(zigzag::vortex::makeValueCell(core_.arena(), value));
   }
   // `literal` without the recipe literal record — for cells whose
   // content is an int64 reference (slots, ref cells) or recipe-internal
@@ -2232,15 +2224,7 @@ Compiler::drainStatics(FragmentContext &context) {
   std::vector<std::optional<CellValue>> folded(pending.size());
   std::vector<bool> draining(pending.size(), false);
   const auto manifest = [&](const CellValue &value) {
-    return std::visit(
-        [&](const auto &item) -> CellRef {
-          if constexpr (std::is_same_v<std::decay_t<decltype(item)>,
-                                       std::string>)
-            return core_.arena().makeCell(item);
-          else
-            return core_.arena().makeScalarCell(item);
-        },
-        value);
+    return zigzag::vortex::makeValueCell(core_.arena(), value);
   };
   const auto drain = [&](this auto &&self, std::size_t i) -> void {
     if (folded[i] || draining[i]) return;

@@ -620,15 +620,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         return;
       }
     }
-    const auto value = std::visit(
-        [&](const auto &v) -> CellRef {
-          using V = std::decay_t<decltype(v)>;
-          if constexpr (std::is_same_v<V, std::string>)
-            return arena.makeCell(v);
-          else
-            return arena.makeScalarCell(v);
-        },
-        val);
+    const auto value = zigzag::vortex::makeValueCell(arena, val);
     zigzag::expectWritten(
         arena.link(rec, core.dims().values, DimVector::POS, value));
   };
@@ -2123,15 +2115,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 ? refCell(arena, core,
                           static_cast<CellRef>(
                               std::get<std::int64_t>(*outcome.result)))
-                : std::visit(
-                      [&](const auto &x) -> CellRef {
-                        using T = std::decay_t<decltype(x)>;
-                        if constexpr (std::is_same_v<T, std::string>)
-                          return arena.makeCell(x);
-                        else
-                          return arena.makeScalarCell(x);
-                      },
-                      *outcome.result);
+                : zigzag::vortex::makeValueCell(arena, *outcome.result);
         stageOutbox("answer", value, senderName, {}, noCell, requestId, pred);
         continue;
       }
@@ -3305,6 +3289,9 @@ void VagentExecutor::injectPercept(
           using T = std::decay_t<decltype(v)>;
           if constexpr (std::is_same_v<T, std::string>) {
             return arena.makeCell(v);
+          } else if constexpr (std::is_same_v<T,
+                                              zigzag::vortex::CellReference>) {
+            return zigzag::vortex::makeReferenceCell(arena, v);
           } else if constexpr (std::is_same_v<T, bool>) {
             const auto cell =
                 arena.makeCell(v ? std::string{"true"} : std::string{"false"});

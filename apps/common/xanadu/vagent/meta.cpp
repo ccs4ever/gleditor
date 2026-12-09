@@ -744,15 +744,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   for (std::size_t i = 0; i < args.size(); ++i) {
     const auto paramName = labelOf(params[i]).value_or(std::format("arg{}", i));
     const auto variable  = arena.makeCell(paramName);
-    const auto value     = std::visit(
-        [&](const auto &v) -> CellRef {
-          using T = std::decay_t<decltype(v)>;
-          if constexpr (std::is_same_v<T, std::string>)
-            return arena.makeCell(v);
-          else
-            return arena.makeScalarCell(v);
-        },
-        args[i]);
+    const auto value     = zigzag::vortex::makeValueCell(arena, args[i]);
     zigzag::expectWritten(arena.link(variable, dims.values, Posward, value));
     if (const auto head = arena.linked(cur, dims.vars, Posward))
       zigzag::expectWritten(arena.link(variable, dims.vars, Posward, *head));
@@ -1361,15 +1353,7 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
                        core_.dims().step, Posward, cell));
         continue;
       }
-      const auto cell = std::visit(
-          [&](const auto &v) -> CellRef {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, std::string>)
-              return arena.makeCell(v);
-            else
-              return arena.makeScalarCell(v);
-          },
-          arg);
+      const auto cell = zigzag::vortex::makeValueCell(arena, arg);
       zigzag::expectWritten(
           arena.link(zigzag::rankTail(arena, chain, core_.dims().step),
                      core_.dims().step, Posward, cell));

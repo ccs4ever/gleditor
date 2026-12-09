@@ -569,7 +569,10 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
   // (e): all four name-records, the anchors, the lone OpHandle.
   EXPECT_GE(outcome->nameRecordsRebound, 4U);
   EXPECT_GE(outcome->dimRecordsRebound, 7U);
-  EXPECT_EQ(outcome->refRecordsRebound, 1U);
+  // The donor's handle and its installed copy: a copy of a reference is a
+  // reference now (the value model carries it), where it used to arrive as
+  // empty text.
+  EXPECT_EQ(outcome->refRecordsRebound, 2U);
 
   const auto &dims = gc.context->core.dims();
   const auto entry = dimAt(f, "d.entry");

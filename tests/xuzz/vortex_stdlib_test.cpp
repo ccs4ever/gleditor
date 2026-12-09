@@ -60,6 +60,9 @@ TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
             using T = std::decay_t<decltype(scalar)>;
             if constexpr (std::is_same_v<T, std::string>) {
               return h.arena.makeCell(scalar);
+            } else if constexpr (std::is_same_v<
+                                     T, zigzag::vortex::CellReference>) {
+              return *h.core.makeReference(scalar.cell);
             } else {
               return h.arena.makeScalarCell(scalar);
             }

@@ -173,6 +173,8 @@ double toDouble(const CellValue &val) {
   if (std::holds_alternative<std::int64_t>(val))
     return static_cast<double>(std::get<std::int64_t>(val));
   if (std::holds_alternative<bool>(val)) return std::get<bool>(val) ? 1.0 : 0.0;
+  if (const auto *reference = std::get_if<CellReference>(&val))
+    return static_cast<double>(reference->cell);
   try {
     return std::stod(std::get<std::string>(val));
   } catch (...) {
@@ -186,6 +188,10 @@ std::int64_t toInt(const CellValue &val) {
   if (std::holds_alternative<double>(val))
     return static_cast<std::int64_t>(std::get<double>(val));
   if (std::holds_alternative<bool>(val)) return std::get<bool>(val) ? 1 : 0;
+  // The number a reference's cell has, for the opcodes whose contract is to
+  // read it (CellOfInt/IntOfCell, Compare); no other path asks.
+  if (const auto *reference = std::get_if<CellReference>(&val))
+    return static_cast<std::int64_t>(reference->cell);
   try {
     return std::stoll(std::get<std::string>(val));
   } catch (...) {
@@ -196,6 +202,7 @@ std::int64_t toInt(const CellValue &val) {
 std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
   if (const auto *integer = std::get_if<std::int64_t>(&value)) return *integer;
   if (const auto *boolean = std::get_if<bool>(&value)) return *boolean ? 1 : 0;
+  if (std::holds_alternative<CellReference>(value)) return std::nullopt;
   if (const auto *number = std::get_if<double>(&value)) {
     // The upper Int64 endpoint rounds to 2^63 as a Double. Check that
     // exclusive bound before converting, rather than overflowing the cast.

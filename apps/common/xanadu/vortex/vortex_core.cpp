@@ -241,6 +241,15 @@ VortexCore::writeValue(CellRef cell, const std::int64_t offset,
     zigzag::expectWritten(arena_.setValueBits(
         master, xanadu::ValueKind::Bool, std::get<bool>(replacement) ? 1 : 0));
     zigzag::expectWritten(arena_.setContent(master, {}));
+  } else if (const auto *const reference =
+                 std::get_if<CellReference>(&replacement)) {
+    // A reference to a cell the arena does not hold is no reference: the write
+    // is refused rather than stored as a number that names nothing.
+    if (!arena_.contains(reference->cell)) return std::nullopt;
+    zigzag::expectWritten(
+        arena_.setValueBits(master, xanadu::ValueKind::OpHandle,
+                            static_cast<std::uint64_t>(reference->cell)));
+    zigzag::expectWritten(arena_.setContent(master, {}));
   } else {
     const auto &replStr      = std::get<std::string>(replacement);
     std::string current      = arena_.textOf(master);
@@ -337,6 +346,9 @@ std::optional<CellValue> VortexCore::render(CellRef cell) const {
   } else if (kind == xanadu::ValueKind::Bool) {
     auto b = arena_.asBool(master);
     if (b) return *b;
+  } else if (kind == xanadu::ValueKind::OpHandle) {
+    if (const auto target = arena_.handleTarget(master))
+      return CellReference{*target};
   }
   return arena_.textOf(master);
 }
@@ -359,6 +371,8 @@ bool VortexCore::evaluateTruthiness(const CellValue &val) {
   if (std::holds_alternative<std::int64_t>(val)) {
     return std::get<std::int64_t>(val) != 0;
   }
+  // A reference names a cell that exists, the way a non-empty value does.
+  if (std::holds_alternative<CellReference>(val)) return true;
   return xanadu::evaluateStringTruthiness(std::get<std::string>(val));
 }
 
