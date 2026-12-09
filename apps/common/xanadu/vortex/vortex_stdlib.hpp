@@ -23,6 +23,7 @@
 #define COMMON_XANADU_VORTEX_STDLIB_HPP
 
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <span>
@@ -69,6 +70,21 @@ struct GridResult {
   std::optional<CellRef> head;
   std::size_t rows{};
   std::size_t cols{};
+};
+
+/// Why a library could not be imported. Typed rather than a bare false so the
+/// caller can say which reference was the trouble; holder and target are cell
+/// or operation numbers of the exporting store, for the message only.
+struct LibraryImportRefusal {
+  enum class Reason : std::uint8_t {
+    NoModule,         ///< The store holds no std: module cell.
+    UnmappedReference ///< A reference names something the import does not
+                      ///< carry.
+  };
+  Reason reason{Reason::NoModule};
+  std::string message;
+  std::optional<CellRef> holder;
+  std::optional<CellRef> target;
 };
 
 class VortexStdLib {
@@ -497,7 +513,10 @@ public:
   bool exportModuleToStore(std::string_view modulePath,
                            xanadu::Store &destStore) const;
   bool exportStandardLibraryToStore(xanadu::Store &destStore) const;
-  std::optional<CellRef> importModuleFromStore(const xanadu::Store &srcStore);
+  /// Imports the modules of @p srcStore and what they reach. Refused, by
+  /// name, when a reference names something that is not part of that set.
+  [[nodiscard]] std::expected<CellRef, LibraryImportRefusal>
+  importModuleFromStore(const xanadu::Store &srcStore);
 
 private:
   /// The texts of the cells on @p from's rank along @p dim, after @p from.

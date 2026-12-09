@@ -436,7 +436,9 @@ TEST(VortexStdLibTest, EmptyCollectionsAndInvalidReferencesStayDistinct) {
   EXPECT_EQ(h.stdlib.zzDuplicate(noCell), std::nullopt);
   EXPECT_EQ(h.stdlib.zzCloneToChain(singleton, noCell), std::nullopt);
   EXPECT_EQ(h.stdlib.hopHead(noCell, dim), std::nullopt);
-  EXPECT_EQ(h.stdlib.importModuleFromStore(xanadu::Store{}), std::nullopt);
+  const auto empty = h.stdlib.importModuleFromStore(xanadu::Store{});
+  ASSERT_FALSE(empty);
+  EXPECT_EQ(empty.error().reason, LibraryImportRefusal::Reason::NoModule);
 
   EXPECT_EQ(h.vm.assembleSequence(std::span<const OpcodeKind>{}), std::nullopt);
 }
@@ -788,6 +790,37 @@ TEST(VortexStdLibTest, AReferenceToHomeResolvesToTheImportersHome) {
   EXPECT_FALSE(zigzag::promote(
       elsewhere, {}, source, lonelyModule,
       zigzag::PromotionBudget{.maxOps = 1000, .relocatedHandles = slots}));
+}
+
+// A reference in a library that names an operation which is not a cell of the
+// module -- here the store's own last SetLink -- has no counterpart to aim at,
+// so the import refuses it by name and mints nothing, rather than keeping the
+// number it was written with.
+TEST(VortexStdLibTest, AReferenceOutsideTheModuleIsRefusedByName) {
+  xanadu::Store library;
+  auto version       = library.sliceGenesis({});
+  version            = library.makeCell(version, std::string_view{"std:stray"});
+  const auto module  = library.cellRefOf(version).value();
+  const auto minted  = library.makeDimension(version, "d.stray");
+  version            = library.setLink(minted.version, module, minted.dim,
+                                       zigzag::DimVector::POS, module);
+  const auto strayOp = static_cast<std::uint32_t>(library.opCount() - 1);
+  version            = library.makeOpHandle(version, strayOp);
+  const auto handle  = library.cellRefOf(version).value();
+  version = library.setLink(version, module, minted.dim, zigzag::DimVector::NEG,
+                            handle);
+  library.repointCurrentVersion(version);
+
+  TestHarness importer;
+  const auto before  = importer.arena.cellCount();
+  const auto refused = importer.stdlib.importModuleFromStore(library);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().reason,
+            LibraryImportRefusal::Reason::UnmappedReference);
+  EXPECT_EQ(refused.error().target, std::optional<CellRef>{strayOp});
+  EXPECT_THAT(refused.error().message,
+              testing::HasSubstr(std::to_string(strayOp)));
+  EXPECT_EQ(importer.arena.cellCount(), before) << "a refusal mints nothing";
 }
 
 TEST(VortexStdLibTest, XuzzModuleRegistrationAndActions) {

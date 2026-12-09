@@ -2,6 +2,7 @@
  * @file vortex_host_test.cpp
  * @brief Unit tests for VortexHost runtime integration and stdlib modules.
  */
+#include <algorithm>
 #include <filesystem>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -419,8 +420,30 @@ TEST(VortexHostTest, SovereignLibraryPackaging) {
   EXPECT_TRUE(host.exportLibrary("std:ui", uiPath));
   EXPECT_TRUE(fs::exists(uiPath));
 
+  // Saving seals the store's own "current" edition, a handle naming a version
+  // of that store. The library is a module and what it reaches, so the
+  // importer must not carry that record, and no reference may keep a number it
+  // was written with.
+  xanadu::Store saved;
+  saved.load(stdlibPath);
+  const auto savedFold   = saved.rebuildManifold(saved.primaryCurrentVersion());
+  const auto namesNoCell = [&](const zigzag::CellSlot &cell) {
+    const auto named = savedFold.slot(static_cast<CellRef>(cell.valueBits));
+    return xanadu::ValueKind::OpHandle ==
+               static_cast<xanadu::ValueKind>(cell.valueKind) &&
+           !(named && named->birthOp == cell.valueBits);
+  };
+  ASSERT_TRUE(std::ranges::any_of(savedFold.cells(), namesNoCell))
+      << "the saved library must hold the edition record this test is about";
+
   VortexHost host2;
   EXPECT_TRUE(host2.importLibrary(stdlibPath));
+  const auto &imported = host2.arena();
+  for (const auto &cell : imported.cells()) {
+    if (const auto target = imported.handleTarget(cell.birthOp))
+      EXPECT_TRUE(imported.contains(*target))
+          << "reference " << cell.birthOp << " keeps raw number " << *target;
+  }
 
   fs::remove_all(tmpDir);
 }

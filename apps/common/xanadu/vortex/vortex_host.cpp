@@ -581,7 +581,10 @@ bool VortexHost::importLibrary(const std::string &sourcePath) {
 }
 
 bool VortexHost::importLibrary(const xanadu::Store &store) {
-  return primary_.stdlib.importModuleFromStore(store).has_value();
+  const auto imported = primary_.stdlib.importModuleFromStore(store);
+  if (!imported)
+    GLEDITOR_LOG_DEBUG("vortex.library", "{}", imported.error().message);
+  return imported.has_value();
 }
 
 bool VortexHost::hasCustomAction(std::string_view actionName) const {
