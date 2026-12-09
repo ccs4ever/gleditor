@@ -299,6 +299,7 @@ CompilationResult VQLCompiler::compileOnce(const QueryExpression &query,
   frameDefinitions_.clear();
   reusableFrameDefinitions_.clear();
   frameFreeCaptureNames_.clear();
+  frameStaticHandles_.clear();
   readOnlyDefinitions_.clear();
   frameFunctorFormalIndices_.clear();
   frameFunctorApplicationScopes_.clear();

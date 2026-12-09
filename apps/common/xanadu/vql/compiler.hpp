@@ -903,6 +903,15 @@ private:
   std::unordered_map<std::string, DefDeclaration> definitions_;
   std::unordered_map<std::string, std::vector<std::string>>
       frameFreeCaptureNames_;
+  /// A closure lambda's shape, path and lens variables, bound in its body as
+  /// the handle cell itself (not captured as a stream), by frame name.
+  std::unordered_map<std::string,
+                     std::vector<std::pair<std::string, zigzag::CellRef>>>
+      frameStaticHandles_;
+  /// Whether @p name, as the body being compiled sees it, is the handle
+  /// @p cell its enclosing lambda was bound to (and not a name rebound since).
+  [[nodiscard]] bool boundAsLambdaHandle(const std::string &name,
+                                         zigzag::CellRef cell) const;
   std::unordered_set<std::string> readOnlyDefinitions_;
   std::unordered_map<std::string, std::vector<std::string>>
       frameRequiredDefaultCaptureBindings_;
