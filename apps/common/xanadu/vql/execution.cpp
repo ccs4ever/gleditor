@@ -115,6 +115,9 @@ public:
     // exist, and assembled again after the release (V6 item 2). The roots
     // leave the set CopyOut re-mints, which would refuse them, and come back
     // through `replacements` so every holder is rewritten the same way.
+    // A closure an earlier query held, below this program's mark, stays where
+    // it is through the release: a closure captured from it names it (N3, a
+    // reference in the image) instead of copying it, so it stays one closure.
     // All the roots go into one image through one memo (joint capture, N2),
     // so a closure a result or binding shares with another (a bound $f and
     // the $g that captured it) is one held closure after the release, as it
@@ -137,7 +140,7 @@ public:
         // fuel it spent would be taken from whoever reads the results next.
         auto joint = zigzag::vortex::captureClosures(
             vm_, closures, heldClosureNodes_,
-            zigzag::vortex::WorkCharge::Uncharged);
+            zigzag::vortex::WorkCharge::Uncharged, mark_.cellCount);
         for (const auto &outcome : joint.perRoot) {
           if (outcome) continue;
           retain();

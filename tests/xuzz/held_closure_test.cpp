@@ -492,8 +492,8 @@ TEST(HeldClosureVqlTest, AQueryResultThatIsAClosureIsHeldNotRetained) {
       s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
   ASSERT_TRUE(again);
   EXPECT_FALSE(s.retained);
-  EXPECT_EQ(s.arena.cellCount() - second, added - 1U)
-      << "the dimension d.vortex.held is named once";
+  EXPECT_EQ(s.arena.cellCount() - second, added - 2U)
+      << "the dimensions d.vortex.held and d.vortex.uses are named once";
 }
 
 TEST(HeldClosureVqlTest, NoCellOfTheProgramIsLeftBehindByTheClosureResult) {
@@ -1085,6 +1085,69 @@ TEST(HeldClosureVqlTest, ABoundLeftFoldIsHeldInLinearCells) {
   // would be about sixteen.
   EXPECT_LT(at40, at10 * 6.0)
       << at10 << " cells at 10 steps, " << at40 << " at 40";
+}
+
+// N3. The same ruling across queries: $f was held by an earlier query, and
+// the $g that a later query makes captures that held closure itself, not a
+// copy of it.
+TEST(HeldClosureVqlTest, AcrossQueriesACapturedHeldClosureIsTheSameClosure) {
+  Session s;
+  const auto first =
+      s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(first) << first.error().message;
+  ASSERT_FALSE(s.retained) << s.retained.value_or("");
+  const auto held   = s.engine.variables().at("f").front();
+  const auto second = s.run(R"(let $g := \($y) $f($y) + 1; return $g)");
+  ASSERT_TRUE(second) << second.error().message;
+  ASSERT_FALSE(s.retained) << s.retained.value_or("");
+  EXPECT_EQ(s.engine.variables().at("f").front(), held);
+  expectOneClosure(s, "after the second query");
+  const auto applied = s.run("return $g(5)");
+  ASSERT_TRUE(applied) << applied.error().message;
+  EXPECT_EQ(intAt(s, applied->front()), 16);
+}
+
+TEST(HeldClosureVqlTest, ReclaimTwiceKeepsAcrossQueryIdentity) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  ASSERT_TRUE(s.run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)"));
+  ASSERT_TRUE(s.run(R"(let $g := \($y) $f($y) + 1; return $g)"));
+  ASSERT_FALSE(s.retained) << s.retained.value_or("");
+  std::vector<CellRef> results;
+  for (int round = 0; round < 2; ++round) {
+    makeGarbage(s, 20);
+    const auto done = s.engine.reclaim(results);
+    ASSERT_TRUE(done) << round << ": " << static_cast<int>(done.error().reason);
+    expectOneClosure(s, round == 0 ? "after the first reclaim"
+                                   : "after the second reclaim");
+    const auto applied = s.run("return $g(5)");
+    ASSERT_TRUE(applied) << applied.error().message;
+    EXPECT_EQ(intAt(s, applied->front()), 16);
+  }
+}
+
+// The fold kept step by step: each step is its own query whose result
+// captures the previous held result. What a step leaves behind must not grow
+// with the chain.
+TEST(HeldClosureVqlTest, AStepByStepFoldIsHeldInLinearCells) {
+  Session s;
+  ASSERT_TRUE(s.run(R"(let $c0 := \($x) $x + 1; return $c0)"));
+  std::vector<double> added;
+  for (int i = 1; i <= 40; ++i) {
+    const auto before = s.arena.cellCount();
+    const auto made   = s.run(
+        std::format("let $c{} := \\($x) $c{}($x); return $c{}", i, i - 1, i));
+    ASSERT_TRUE(made) << made.error().message;
+    ASSERT_FALSE(s.retained) << s.retained.value_or("");
+    added.push_back(static_cast<double>(s.arena.cellCount() - before));
+  }
+  EXPECT_LE(added.back(), added.front() * 1.5)
+      << "step 1 left " << added.front() << " cells, step 40 left "
+      << added.back();
+  const auto applied = s.run("return $c40(1)");
+  ASSERT_TRUE(applied) << applied.error().message;
+  EXPECT_EQ(intAt(s, applied->front()), 2);
 }
 
 } // namespace

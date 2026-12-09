@@ -1191,8 +1191,6 @@ relocation map (a constant is still relocated by name), so a dimension step thro
 exports and promotes; `emitViewStep` compares a computed rule's view by `SameCell` against a
 reference to the program's own view cell instead of a constant cell number. No format change.
 
-
-
 Card N1 built (2026-12-08, `vortex-nested-closures.md` section 14, branch `n1nested`): a held
 closure may hold closures. `HeldClosureNode` is the sixth `HeldNode` alternative, memoised by source
 cell with the other kinds, assembled inner first with a witness box of its own; the lens put is a
@@ -1212,8 +1210,6 @@ the body as the handle's own cell instead of capturing it as a stream, so `Apply
 and settle, export and promote carry it. A shape literal in the body stays a static expansion. No
 core change and no format change.
 
-
-
 Card N2 built (2026-12-08, `vortex-nested-closures.md` section 15, branch `n2joint`, owner approval
 A2): settle and reclaim capture all their roots into one image through the one memo
 (`captureClosures`, `assembleClosures`), so a bound `$f` and the `$g` that captured it stay one
@@ -1229,3 +1225,15 @@ Card slotrefs built (2026-12-09, section 12 of `vortex-operand-references.md` an
 `ProjectTopology` relocate through the table and their C4 pins are equalities. Ops format 5, fixtures
 regenerated, operand fetch about 13 % faster. Stage 3 (P16 and `restateRefSlots` for slots) and stage
 4 (other integer references) remain.
+||||||| a90fddb3
+
+
+Card N3 built (2026-12-09, `vortex-nested-closures.md` section 16, branch `n3uses`, owner approval
+A3): a closure captured from one an earlier query already held, below the program's mark (settle) or
+the reclaim floor, is named in the image (`HeldExternalClosure`) instead of copied, so it stays the
+same closure across queries and across reclaim. The new dimension `d.vortex.uses` files, from the
+holder's root, a reference cell naming the held closure and a box with the epoch it was taken in;
+`heldClosureStaleReason` checks the rank where the holder is applied, exported or captured, and
+refuses a released reference by name. A step-by-step fold leaves 172 cells per step, where it left
+1,783 at 10 steps and 13,683 at 80. Export and promote needed no change; the dimension is named with
+`d.vortex.held`; no opcode or format change, no fixture regenerated.
