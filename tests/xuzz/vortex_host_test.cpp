@@ -419,8 +419,27 @@ TEST(VortexHostTest, SovereignLibraryPackaging) {
   EXPECT_TRUE(host.exportLibrary("std:ui", uiPath));
   EXPECT_TRUE(fs::exists(uiPath));
 
+  // Saving seals the store's own "current" edition, a handle naming a version
+  // of that store. The library is a module and what it reaches, so the
+  // importer must not carry that record, and no reference may keep a number it
+  // was written with.
+  xanadu::Store saved;
+  saved.load(stdlibPath);
+  const auto savedFold = saved.rebuildManifold(saved.primaryCurrentVersion());
+  ASSERT_FALSE(savedFold.editions().empty())
+      << "the saved library must hold the edition record this test is about";
+
   VortexHost host2;
   EXPECT_TRUE(host2.importLibrary(stdlibPath));
+  const auto &imported = host2.arena();
+  for (const auto &cell : imported.cells()) {
+    const auto text = imported.textOf(cell.birthOp);
+    EXPECT_NE(text, "d.editions");
+    EXPECT_NE(text, "d.edition-of");
+    if (const auto target = imported.handleTarget(cell.birthOp))
+      EXPECT_TRUE(imported.contains(*target))
+          << "reference " << cell.birthOp << " keeps raw number " << *target;
+  }
 
   fs::remove_all(tmpDir);
 }

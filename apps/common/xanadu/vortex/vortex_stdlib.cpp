@@ -14,6 +14,7 @@
 #include <ranges>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_set>
 
 #include <gleditor/logging.hpp>
 
@@ -3668,13 +3669,22 @@ bool VortexStdLib::exportStandardLibraryToStore(
   return true;
 }
 
-std::optional<CellRef>
+std::expected<CellRef, LibraryImportRefusal>
 VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
-  auto ver         = srcStore.allVersions().empty() ? xanadu::MicroversionId{}
-                                                    : srcStore.primaryCurrentVersion();
-  auto srcManifold = srcStore.rebuildManifold(ver);
+  auto ver          = srcStore.allVersions().empty() ? xanadu::MicroversionId{}
+                                                     : srcStore.primaryCurrentVersion();
+  auto srcManifold  = srcStore.rebuildManifold(ver);
+  const auto refuse = [](const LibraryImportRefusal::Reason reason,
+                         std::string message, const CellRef holder = noCell,
+                         const CellRef target = noCell) {
+    return std::unexpected(LibraryImportRefusal{.reason  = reason,
+                                                .message = std::move(message),
+                                                .holder  = holder,
+                                                .target  = target});
+  };
   if (srcManifold.cellCount() == 0) {
-    return std::nullopt;
+    return refuse(LibraryImportRefusal::Reason::NoModule,
+                  "library import: the store holds no cells");
   }
 
   // The exporting store's home stands for the importer's: a reference that
@@ -3684,17 +3694,55 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
     return srcManifold.home() == srcRef &&
            srcManifold.textOf(srcRef, srcStore) == "home";
   };
+
+  // What the library carries is what its modules reach, not what the store
+  // holds: a saved store also keeps its own bookkeeping (the "current" edition
+  // record, whose handle names a version of that store), and that describes the
+  // exporting store, not the module. Walking from the module roots leaves such
+  // cells behind by construction, so a kind of metadata nobody has written yet
+  // needs no skip list. Home is never walked through -- it links to everything
+  // the store holds -- and is mapped instead.
+  std::vector<CellRef> order;
+  std::unordered_set<CellRef> reached;
+  const auto reach = [&](const CellRef srcRef) {
+    if (srcRef != noCell && srcManifold.contains(srcRef) &&
+        !isSourceHome(srcRef) && reached.insert(srcRef).second)
+      order.push_back(srcRef);
+  };
+  for (const auto &slot : srcManifold.cells()) {
+    // A module's name is "std:<module>"; a member's carries a '/'.
+    const auto text = srcManifold.textOf(slot.birthOp, srcStore);
+    if (text.starts_with("std:") && !text.contains('/')) reach(slot.birthOp);
+  }
+  if (order.empty()) {
+    return refuse(LibraryImportRefusal::Reason::NoModule,
+                  "library import: the store holds no std: module cell");
+  }
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    const CellRef current = order[i];
+    for (const auto &link : srcManifold.dimensionsOf(current)) {
+      reach(link.dim);
+      reach(link.pos);
+      reach(link.neg);
+    }
+    if (const auto target = srcManifold.handleTarget(current)) reach(*target);
+  }
+  // Every reference is checked before the first cell is minted, so a refusal
+  // leaves the importer's arena exactly as it was.
+  for (const CellRef current : order) {
+    const auto target = srcManifold.handleTarget(current);
+    if (!target || isSourceHome(*target) || reached.contains(*target)) continue;
+    return refuse(LibraryImportRefusal::Reason::UnmappedReference,
+                  "library import: reference cell " + std::to_string(current) +
+                      " names operation " + std::to_string(*target) +
+                      ", which is not a cell of the module",
+                  current, *target);
+  }
+
   std::unordered_map<CellRef, CellRef> cellMapping;
   std::vector<std::pair<CellRef, CellRef>> handles;
-  for (const auto &slot : srcManifold.cells()) {
-    CellRef srcRef = slot.birthOp;
-    if (srcRef == noCell) {
-      continue;
-    }
-    if (isSourceHome(srcRef)) {
-      cellMapping[srcRef] = core_.home();
-      continue;
-    }
+  for (const CellRef srcRef : order) {
+    const auto &slot = *srcManifold.slot(srcRef);
     std::string text = srcManifold.textOf(srcRef, srcStore);
     CellRef dstRef   = core_.arena().makeCell(text);
     if (static_cast<xanadu::ValueKind>(slot.valueKind) ==
@@ -3710,47 +3758,40 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
     cellMapping[srcRef] = dstRef;
   }
   for (const auto &[holder, srcTarget] : handles) {
-    // A reference to an operation that is not a cell of the module (a link's
-    // or a value's operation) has no counterpart here to aim at; it keeps the
-    // number it was written with, as every reference did before cells were
-    // re-aimed on import.
-    const auto named = cellMapping.find(srcTarget);
-    zigzag::expectWritten(core_.arena().setValueBits(
-        holder, xanadu::ValueKind::OpHandle,
-        static_cast<std::uint64_t>(
-            named == cellMapping.end() ? srcTarget : named->second)));
+    const CellRef aimed =
+        isSourceHome(srcTarget) ? core_.home() : cellMapping.at(srcTarget);
+    zigzag::expectWritten(
+        core_.arena().setValueBits(holder, xanadu::ValueKind::OpHandle,
+                                   static_cast<std::uint64_t>(aimed)));
   }
 
-  for (const auto &slot : srcManifold.cells()) {
-    CellRef srcRef = slot.birthOp;
-    if (!cellMapping.contains(srcRef)) {
-      continue;
-    }
-    CellRef dstRef = cellMapping[srcRef];
-    if (isSourceHome(srcRef)) {
-      continue;
-    }
+  const auto mapped = [&](const CellRef srcRef) -> std::optional<CellRef> {
+    if (srcRef == noCell) return std::nullopt;
+    if (isSourceHome(srcRef)) return core_.home();
+    const auto found = cellMapping.find(srcRef);
+    return found == cellMapping.end() ? std::nullopt
+                                      : std::optional{found->second};
+  };
+  for (const CellRef srcRef : order) {
+    const CellRef dstRef = cellMapping.at(srcRef);
     for (const auto &link : srcManifold.dimensionsOf(srcRef)) {
-      if (!cellMapping.contains(link.dim)) {
-        continue;
-      }
-      DimRef dstDim = cellMapping[link.dim];
-      if (link.pos != noCell && cellMapping.contains(link.pos) &&
-          !isSourceHome(link.pos)) {
-        zigzag::expectWritten(core_.arena().link(dstRef, dstDim, DimVector::POS,
-                                                 cellMapping[link.pos]));
-      }
-      if (link.neg != noCell && cellMapping.contains(link.neg) &&
-          !isSourceHome(link.neg)) {
-        zigzag::expectWritten(core_.arena().link(dstRef, dstDim, DimVector::NEG,
-                                                 cellMapping[link.neg]));
-      }
+      const auto dstDim = mapped(link.dim);
+      if (!dstDim) continue;
+      // A link to home would rewire the importer's own home, so only links
+      // between module cells are written.
+      if (const auto pos = mapped(link.pos); pos && !isSourceHome(link.pos))
+        zigzag::expectWritten(
+            core_.arena().link(dstRef, *dstDim, DimVector::POS, *pos));
+      if (const auto neg = mapped(link.neg); neg && !isSourceHome(link.neg))
+        zigzag::expectWritten(
+            core_.arena().link(dstRef, *dstDim, DimVector::NEG, *neg));
     }
   }
 
   std::optional<CellRef> firstModuleCell;
-  for (const auto &[srcRef, dstRef] : cellMapping) {
-    std::string text = core_.arena().textOf(dstRef);
+  for (const CellRef srcRef : order) {
+    const CellRef dstRef = cellMapping.at(srcRef);
+    std::string text     = core_.arena().textOf(dstRef);
     if (text.starts_with("std:") && !text.contains('/')) {
       if (!firstModuleCell) {
         firstModuleCell = dstRef;
@@ -3771,13 +3812,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
       }
     }
   }
-  if (firstModuleCell) {
-    return firstModuleCell;
-  }
-  if (cellMapping.empty()) {
-    return std::nullopt;
-  }
-  return cellMapping.begin()->second;
+  return *firstModuleCell;
 }
 
 CellRef VortexStdLib::bridgeDocText(const xanadu::Store &store) {
