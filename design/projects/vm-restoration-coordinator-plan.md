@@ -1212,3 +1212,12 @@ the body as the handle's own cell instead of capturing it as a stream, so `Apply
 and settle, export and promote carry it. A shape literal in the body stays a static expansion. No
 core change and no format change.
 
+
+
+Card N2 built (2026-12-08, `vortex-nested-closures.md` section 15, branch `n2joint`, owner approval
+A2): settle and reclaim capture all their roots into one image through the one memo
+(`captureClosures`, `assembleClosures`), so a bound `$f` and the `$g` that captured it stay one
+closure across a hold and across reclaim, and the left fold with every intermediate bound is linear
+(170 cells per step; 2.2 million cells at 160 steps became 27,284). A root is a node of the image;
+each root is refused or held on its own; the node limit is per root, counting only the nodes it
+adds. No opcode, dimension or format change, no fixture regenerated. N3 stays a separate card.

@@ -163,11 +163,10 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   // out of the roots so its old cells are garbage, and assembled again once
   // the collection is done. A closure whose image cannot be read stays a root
   // and the collection declines on it by name (Unmovable), as it did before.
-  struct HeldToMove {
-    zigzag::CellRef root;
-    zigzag::vortex::HeldClosureImage image;
-  };
-  std::vector<HeldToMove> heldMoves;
+  // One image for every held root (joint capture, N2): a closure two roots
+  // share moves as one, so it is still one closure afterwards.
+  std::vector<zigzag::CellRef> heldMoves;
+  zigzag::vortex::HeldClosureImage heldImage;
   std::optional<zigzag::vortex::VortexVM> ownVm;
   const auto vm = [&]() -> zigzag::vortex::VortexVM & {
     if (vm_) return *vm_;
@@ -179,19 +178,24 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
     // would only be a second closure.
     const auto movableFrom = std::max(reclaimFloor_, arena().identityFloor());
     std::unordered_set<zigzag::CellRef> offered;
+    std::vector<zigzag::CellRef> offeredRoots;
     for (const auto root : roots) {
       const auto dense = arena().denseOf(root);
       if (!dense || *dense < movableFrom || !offered.insert(root).second ||
           !zigzag::vortex::heldClosureEpoch(arena(), *heldDim, root))
         continue;
-      if (auto image = zigzag::vortex::captureClosure(
-              vm(), root, shapeLimits_.heldClosureNodes,
-              zigzag::vortex::WorkCharge::Uncharged))
-        heldMoves.push_back({root, std::move(*image)});
+      offeredRoots.push_back(root);
+    }
+    if (!offeredRoots.empty()) {
+      auto joint = zigzag::vortex::captureClosures(
+          vm(), offeredRoots, shapeLimits_.heldClosureNodes,
+          zigzag::vortex::WorkCharge::Uncharged);
+      for (std::size_t at = 0; at < offeredRoots.size(); ++at)
+        if (joint.perRoot[at]) heldMoves.push_back(offeredRoots[at]);
+      heldImage = std::move(joint.image);
     }
     std::erase_if(roots, [&](const zigzag::CellRef root) {
-      return std::ranges::any_of(
-          heldMoves, [&](const auto &held) { return held.root == root; });
+      return std::ranges::find(heldMoves, root) != heldMoves.end();
     });
   }
 
@@ -255,16 +259,15 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   std::unordered_map<zigzag::CellRef, zigzag::CellRef> heldMoved;
   if (!heldMoves.empty()) {
     vm().pruneAssemblyState();
-    for (const auto &held : heldMoves) {
-      const auto made = zigzag::vortex::assembleClosure(
-          vm(), held.image, zigzag::vortex::WorkCharge::Uncharged);
-      if (!made)
-        throw std::runtime_error(
-            std::format("a held closure could not be assembled again after "
-                        "the collection: {}",
-                        made.error().message));
-      heldMoved.emplace(held.root, *made);
-    }
+    const auto made = zigzag::vortex::assembleClosures(
+        vm(), heldImage, zigzag::vortex::WorkCharge::Uncharged);
+    if (!made)
+      throw std::runtime_error(
+          std::format("a held closure could not be assembled again after "
+                      "the collection: {}",
+                      made.error().message));
+    for (std::size_t at = 0; at < heldMoves.size(); ++at)
+      heldMoved.emplace(heldMoves[at], (*made)[at]);
   }
   const auto to = [&moved, &heldMoved](const zigzag::CellRef cell) {
     if (const auto held = heldMoved.find(cell); held != heldMoved.end())

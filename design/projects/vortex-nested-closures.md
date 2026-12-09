@@ -18,6 +18,11 @@ closure-creation cap. Section 14 holds the design as built, the setting, the fli
 and the before and after numbers; section 13.7 records A5. Where sections 5.3 and 8 describe N1 as a
 plan, section 14 governs.
 
+**Update, card N2 (2026-12-08).** N2 is built on the owner's approval A2: settle and reclaim capture
+all their roots into one image through one memo. Section 15 holds the design as built, the node
+limit's decision, the tests and the numbers. Where sections 5.3, 6.2 and 8 describe N2 as a plan,
+section 15 governs.
+
 Read with [`vql-shape-dispatch-design.md`](vql-shape-dispatch-design.md) §11.12 to §11.14 (the held
 closure, its settle and reclaim, `ApplyLens`),
 [`vortex-export-relocation.md`](vortex-export-relocation.md) §13, §16, §18, §20 and §23 (handles,
@@ -901,8 +906,110 @@ vprolog) may call `beginProgram()` at their own boundary; none was changed.
 
 ### 14.7 Not done here
 
-N2 (joint capture across roots) and N3 (a reference to an already-held inner closure) are separate
-cards, each needing its own approval: until then `$f` and the `$g` that captures it are two closures
-after a hold, observable only through a captured cell the body writes. Section 10's questions 1, 2,
-3, 4 and 5 are answered by the rulings above: copy within one image with N2 and N3 to follow, the
-limit a setting, settle uncharged, the counter a program's, and self-reference refused by name.
+N2 (joint capture across roots) was built the same day (section 15). N3 (a reference to an
+already-held inner closure) is a separate card needing its own approval: until then a closure held
+by an earlier query and captured by a later one is copied. Section 10's questions 1, 2, 3, 4 and 5
+are answered by the rulings above: copy within one image with N2 and N3 to follow, the limit a
+setting, settle uncharged, the counter a program's, and self-reference refused by name.
+
+## 15. N2 built: joint capture across roots
+
+Built 2026-12-08 on branch `n2joint` from `feature/vql-completion` at `93b4a209`, on the owner's
+approval A2. The ruling it implements: a captured inner closure stays the same closure. No opcode,
+dimension or format changed (no fixture regenerated).
+
+### 15.1 The design as built
+
+- **One capture, many roots.** `captureClosures(vm, roots, nodeLimit, charge)` walks every root
+  through the one `memo_` of N1, so a closure two roots share, or one root captures from another, is
+  one node, and `assembleClosures(vm, image)` gives every root the same cell for it. The single root
+  functions `captureClosure` and `assembleClosure` are thin callers of these (a one-root image), so
+  there is one capture path and one reader (`readClosure`).
+- **A root is a node.** `HeldClosureImage` lost its `descriptor`, `captures` and `lens` fields; it
+  is `nodes`, `roots` (the closure node of each accepted root) and `closureOrder`. This is what lets
+  the `$g` that captured `$f` find `$f`'s node when `$f` is itself a root, and it makes the forged
+  self-capture through a root an ordinary cycle among nodes. The price is one node per root in the
+  count (`\($x) $x` is 18 nodes where it was 17); the root was always assembled, the image just did
+  not count it.
+- **Roots refuse one by one.** `captureClosures` returns the image plus, per root, its position in
+  `image.roots` or the refusal (`JointCapture::perRoot`, `std::expected`). A refused root is rolled
+  back alone: the nodes it was first to discover, their memo entries, colours and place in the order
+  leave with it, so the others stay held. Reclaim needs this (a root that cannot be read stays a
+  root and the collection declines on it by name, as before); settle keeps its rule that any refusal
+  retains the program, now by reading `perRoot`.
+- **The cycle pass is incremental.** `orderNewClosures` extends the inner-first order after each
+  root's walk, over the new closure nodes only: nodes of earlier roots are already black and cannot
+  name a later node. Still iterative, still refusing "closure N captures itself through closure M".
+- **Callers.** `ProgramArea::settle` collects every live closure root and captures them once;
+  `VQLEngine::reclaim` offers every held root once and drops from the roots those that were
+  captured. Both assemble once with `WorkCharge::Uncharged` and map each root to its cell by its
+  position (the `replacements` and `heldMoved` maps are unchanged). Settle and reclaim still spend
+  nothing of the program's closure cap and no query fuel.
+- **Below the floor.** Unchanged and not N2's: a root below the identity floor is not offered, so a
+  movable root that captures it still copies it. That is N3's case (a reference to a closure that is
+  not in this image); the memo is the hook, since a node could later be "the held cell at this
+  number" instead of a copy.
+
+### 15.2 The node limit
+
+`vql.held_closure.max_nodes` applies **to each root, counting the nodes that root adds beyond what
+earlier roots of the same capture already hold**, not to the whole joint image. Reasons:
+
+- The limit exists to bound one closure's walk and one atomic assembly (section 6.5). A closure that
+  N1 held alone is never refused by being captured beside others, because a root's added nodes are
+  at most its own image: joint capture refuses nothing N1 accepted. A per-capture total would turn a
+  query that binds many modest closures into one retained program once their sum passed 65,536 nodes
+  (about 2,300 plain closures), a regression with no change to any closure.
+- A root that does exceed it is refused by name ("closure image exceeds its limit of N cells") and
+  rolled back; the other roots are held.
+- Memory is bounded by roots times the limit, the same bound the per-root N1 images had in total;
+  sharing only lowers it.
+- The setting is still read live into `ShapeLimits::heldClosureNodes` by settle and reclaim; no new
+  setting. Test: `JointCaptureTest.TheNodeLimitIsEachRootsOwnAndCountsOnlyWhatItAdds`.
+
+### 15.3 The tests
+
+Failing before the change (run on the N1 tree, recorded in the progress log): the VQL cases below,
+each of which showed `$g`'s inner closure was a different cell from `$f`.
+
+- `HeldClosureVqlTest.JointSettleKeepsABoundClosureAndItsCapturerOneClosure`: `$f` and a `$g`
+  capturing `$f`, both bound and held in one settle. `$g`'s captured closure is `$f`'s own cell, and
+  a write through the cell `$f` captured is read through `$g`. Before: `$g`'s inner is another cell
+  (and the write is not seen).
+- `JointReclaimKeepsThemOneClosureTwice`: the same after two reclaims (the closures moved, and still
+  apply to the same answer). Before: not one closure after either.
+- `ABoundLeftFoldIsHeldInLinearCells`: the real left fold with every intermediate bound leaves 4
+  times the cells for 4 times the steps, not 14 times (10,264 cells at 10 steps and 142,804 at 40
+  before).
+- VM level (`JointCaptureTest` in `nested_closure_test.cpp`): a root and its capturer are one
+  closure; a diamond across two roots is one held inner and smaller than the sum of the two alone;
+  every link of a 40-chain as a root costs the longest image, not the sum; a refused root leaves the
+  others held; the node limit is each root's; a cycle through a root is refused by name for that
+  root alone.
+- Kept and passing: export and promote round trips, the 1,000-chain on a 128 KiB stack, the lens,
+  reclaim and settle cases of N1, the A5 spend cases.
+
+### 15.4 Numbers
+
+`nested-closure-probe --repeats 31` (new section "bound left fold": one query binding every
+intermediate, `return $cn`, compile, run and settle included). Before is the N1 tree, run at
+one-minute load 37; after is this tree at load about 10 (the machine was never idle, so times carry
+that noise, cells do not):
+
+| n (intermediates bound) | cells left before | cells left after | seconds before | seconds after |
+| ----------------------: | ----------------: | ---------------: | -------------: | ------------: |
+|                      10 |            10,264 |            1,784 |          0.019 |         0.003 |
+|                      20 |            37,444 |            3,484 |          0.104 |         0.006 |
+|                      40 |           142,804 |            6,884 |          0.430 |         0.013 |
+|                      80 |           557,524 |           13,684 |          1.961 |         0.030 |
+|                     160 |         2,202,964 |           27,284 |          8.731 |         0.080 |
+
+After is exactly 170 cells per step (linear); before is quadratic. The rows that do not nest keep
+their cells; their node counts rose by one for the root (identity 17 to 18, increment 28 to 29). The
+step-by-step fold of 13.5 (each step its own query capturing the previous query's held result) is
+unchanged by N2, since that closure was held by an earlier query: it is N3's case.
+
+### 15.5 Not done here
+
+N3 and the `d.vortex.uses` dimension. No hook was added beyond the memo, which already keys a node
+by source cell.
