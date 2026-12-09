@@ -438,29 +438,6 @@ VortexCore::wingSlots(const CellRef opcode,
                       std::optional<DimRef>{dims_.step});
 }
 
-std::optional<CellRef> VortexCore::wingOwner(const CellRef slot) const {
-  // A wing's rank runs +d.step from its first slot, so the head is found by
-  // walking back; the bound is the arena's size, which a ring cannot exceed.
-  CellRef first = slot;
-  for (std::size_t walked = 0; walked <= arena_.cellCount(); ++walked) {
-    const auto before = arena_.linked(first, dims_.step, DimVector::NEG);
-    if (!before) break;
-    first = *before;
-  }
-  for (const auto side : {DimVector::POS, DimVector::NEG}) {
-    // An input wing hangs +d.grab off the opcode, so its first slot sees the
-    // opcode on -d.grab; an output wing is the mirror.
-    const auto opcode =
-        arena_.linked(first, dims_.grab,
-                      side == DimVector::POS ? DimVector::NEG : DimVector::POS);
-    if (!opcode) continue;
-    const auto slots = wingSlots(*opcode, side);
-    const auto head  = slots.begin();
-    if (head != slots.end() && *head == first) return opcode;
-  }
-  return std::nullopt;
-}
-
 std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
                                         const DimVector side) const {
   const auto operand = [this, opcode](const CellRef slot) {

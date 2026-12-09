@@ -539,7 +539,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     std::vector<CellValue> out;
     if (refs) refs->clear();
     if (term == noCell) return out;
-    const auto reloc = arena.dimensionNamed("d.mesh.relocation");
     for (const CellRef arg : zigzag::rankAfter(arena, term, core.dims().step)) {
       if (const auto target = arena.handleTarget(arg)) {
         // A reference cell passes as its referent's number — the stored
@@ -550,10 +549,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
       if (const auto n = arena.asInt64(arg)) {
         out.emplace_back(*n);
-        if (refs)
-          refs->push_back(reloc && arena.linked(arg, *reloc, DimVector::POS)
-                              ? static_cast<CellRef>(*n)
-                              : noCell);
+        if (refs) refs->push_back(noCell);
         continue;
       }
       if (const auto d = arena.asDouble(arg)) {
@@ -609,14 +605,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const auto mark = arena.linked(*holder, core.dims().name, DimVector::POS);
       if (mark && arena.textOf(*mark) == "var.slot") {
         core.writeValue(*holder, 0, std::nullopt, val);
-        // A slot that once held a cell ref keeps the relocation mark
-        // until cleared — a stale manifest would harvest the plain
-        // integer as a position and corrupt it at the next fold. No
-        // dim means no mark can exist — dimensionNamed, not mint.
-        if (const auto reloc = arena.dimensionNamed("d.mesh.relocation"))
-          if (const auto stale = arena.linked(*holder, *reloc, DimVector::POS))
-            zigzag::expectWritten(
-                arena.unlink(*holder, *reloc, DimVector::POS));
         return;
       }
     }
@@ -2413,19 +2401,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               // not a handle — a structured answer stays a ref for
               // `r.field`/#FIND. An `as g` binding always takes the
               // ref: its value is the term to Find on. The store goes
-              // through the classified helpers — a marked leaf (a
-              // ref-typed answer) stays a ref, and a var.slot keeps
+              // through the classified helpers — a reference answer
+              // stays a reference, and a var.slot keeps
               // its holder.
               bool stored = false;
               if (!corr.empty() && bound != noCell) {
-                const auto reloc = arena.dimensionNamed("d.mesh.relocation");
-                const auto n     = arena.asInt64(bound);
+                const auto n = arena.asInt64(bound);
                 if (const auto target = arena.handleTarget(bound)) {
                   storeVarRef(*dst, *target);
-                  stored = true;
-                } else if (reloc &&
-                           arena.linked(bound, *reloc, DimVector::POS) && n) {
-                  storeVarRef(*dst, static_cast<CellRef>(*n));
                   stored = true;
                 } else if (n) {
                   storeVar(*dst, CellValue{*n});

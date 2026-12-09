@@ -172,13 +172,15 @@ inline void writeInt(zigzag::ArenaManifold &arena, CellRef cell,
       cell, xanadu::ValueKind::Int64, std::bit_cast<std::uint64_t>(value)));
 }
 
-/// Writes the position a marked ref cell stands for in the spelling the cell
-/// already has: a cell on an operand wing is a reference cell (OpHandle) that
-/// names @p target, and every other marked cell stays an Int64 position.
-inline void writeReferent(zigzag::ArenaManifold &arena,
-                          const zigzag::vortex::VortexCore &core, CellRef cell,
-                          CellRef target) {
-  if (core.wingOwner(cell))
+/// Writes the cell a marked ref cell stands for in the spelling @p like has:
+/// a reference cell (OpHandle) names @p target, and an Int64 stays an Int64
+/// position — the reified copy's recipe members, which a later card
+/// converts. @p like is the cell's counterpart that is already written (the
+/// source slot of a reified twin, the cell itself on a rebind), because a
+/// slot minted but not yet written has no kind to read.
+inline void writeReferent(zigzag::ArenaManifold &arena, CellRef cell,
+                          CellRef target, CellRef like) {
+  if (arena.valueKindOf(like) == xanadu::ValueKind::OpHandle)
     zigzag::expectWritten(arena.setValueBits(
         cell, xanadu::ValueKind::OpHandle, static_cast<std::uint64_t>(target)));
   else

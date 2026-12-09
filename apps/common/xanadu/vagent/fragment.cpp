@@ -80,24 +80,18 @@ struct RecordEmitter {
   Chain recipe;
   CellRef head{zigzag::noCell};
 
-  // A +d.refs record marking `marked`; `name` present makes it a
-  // NAME-record (+d.name→name cell, +d.grab→role cell), absent a
-  // REF-record whose marked cell also takes the relocation marker.
-  void refsRecord(CellRef marked, const std::optional<std::string> &name,
-                  const std::optional<std::string> &role) {
+  // A NAME-record in +d.refs: +d.name→name, +d.grab→role. A nameless ref is
+  // a reference cell, which promote relocates by what it names, so it takes
+  // no record and no marker.
+  void refsRecord(CellRef marked, const std::string &name,
+                  const std::string &role) {
     const auto record = arena.makeCell();
     zigzag::expectWritten(
         arena.link(record, fdims.ref, DimVector::POS, marked));
-    if (name) {
-      zigzag::expectWritten(
-          arena.link(record, core.name, DimVector::POS, arena.makeCell(*name)));
-      if (role)
-        zigzag::expectWritten(arena.link(record, core.grab, DimVector::POS,
-                                         arena.makeCell(*role)));
-    } else {
-      zigzag::expectWritten(arena.link(marked, fdims.meshRelocation,
-                                       DimVector::POS, arena.makeCell("cell")));
-    }
+    zigzag::expectWritten(
+        arena.link(record, core.name, DimVector::POS, arena.makeCell(name)));
+    zigzag::expectWritten(
+        arena.link(record, core.grab, DimVector::POS, arena.makeCell(role)));
     refs.push(head, fdims.refs, core.step, record);
   }
   void recipeMember(CellRef member) {
@@ -397,10 +391,8 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         zigzag::expectWritten(arena.link(m, dims.name, DimVector::POS,
                                          arena.makeCell(entry.dimName)));
       pushMember(m);
-      if (!entry.slot)
-        records.refsRecord(entry.cell, entry.name,
-                           entry.name ? std::optional<std::string>{entry.role}
-                                      : std::nullopt);
+      if (!entry.slot && entry.name)
+        records.refsRecord(entry.cell, *entry.name, entry.role);
     }
     // cap$N capture slots — the +d.values edge marks the member as a
     // capture (reify re-appends the slot twin onto the binding's

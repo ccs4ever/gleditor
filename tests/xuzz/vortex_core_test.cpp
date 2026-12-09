@@ -866,19 +866,6 @@ TEST(VortexCoreTest, ASharedOperandIsNamedByAsManySlotsAsReadIt) {
   EXPECT_EQ(h.core.inputsOf(second), (std::vector<CellRef>{shared, shared}));
 }
 
-TEST(VortexCoreTest, AWingOwnerIsFoundFromAnySlotOfItsWing) {
-  TestHarness h;
-  const auto op = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
-  const auto x  = h.arena.makeScalarCell(std::int64_t{1});
-  h.core.bindInput(op, x);
-  h.core.bindInput(op, x);
-  h.core.bindOutput(op, x);
-  for (const auto side : {DimVector::POS, DimVector::NEG})
-    for (const CellRef slot : h.core.wingSlots(op, side))
-      EXPECT_EQ(h.core.wingOwner(slot), op);
-  EXPECT_FALSE(h.core.wingOwner(x));
-}
-
 // The fallback that read a slot as the operand itself is gone: a slot that is
 // not a reference cell, or names a cell the arena does not hold, is refused by
 // name, so an Int64 operand whose number happens to name a live cell is never

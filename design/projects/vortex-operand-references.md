@@ -931,3 +931,72 @@ reference is the identity. `Linked`'s ref-boxes (the `cells"..."` ranks) are ref
   and `dimRef` is unchanged. Each is its own conversion, then its own instrumented count.
 - Calling a reference's number: `toInt` and `toDouble` of a `CellReference` return the cell number,
   so generic arithmetic does not fault on one. A later card may refuse it.
+
+## 18. Stage 4, card 4e: the last Int64 handles, and the deletions that follow (2026-12-09, branch `stage4e`)
+
+### 18.1 Converted
+
+- `storeVarRef`'s var-slot arm writes a reference into the holder (`writeValue` of a
+  `CellReference` makes the holder an OpHandle cell) and mints no `d.mesh.relocation` mark. Promote
+  relocates a reference by what it names, so no manifest is needed. The field-initialiser mark in
+  the same file goes with it.
+- `refTypedResult` is deleted. `MetaRuntime::runFragment` converts a handle-typed Int64 result to a
+  `CellReference` at the VM boundary, because the descriptor's declared result type is the only
+  honest channel that says which Int64s are cells (`some(5)` and a ref are the same bits). Every host
+  caller (`capcall`, field init, `else` recovery, `ask` answers) now sees a reference and reads it as
+  one. What is left is the lowering itself: its ops still carry a handle as an Int64 inside the VM,
+  and the boundary conversion stands until the compiler emits `MakeReference` for a handle-typed
+  result.
+- `dimRef`: nothing left. Dimension operands became cells in 4b; only a stale comment named it.
+- `toInt` and `toDouble` of a `CellReference` throw a private `ReferenceIsNotANumber`, which
+  `executeOpcodeBody` turns into the ordinary typed `Precondition` fault ("a reference names a cell
+  and is not a number"). `resolveCell` reads a reference operand as the cell it names. Instrumented
+  first: across 5537 xuzz and 267 zigzag tests, no caller reached the old escape hatch.
+
+### 18.2 Deleted, each proven dead
+
+Instrumented counts across the xuzz suite (benchmarks, evidence and subscription excluded) before
+the deletion, then a green suite after it.
+
+| deleted                                                                   | evidence                                                                                          |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `harvestRelocationTargets` and the seed-time call                         | 0 targets in every test; marks exist only after a reify, which follows the seed                    |
+| the regenesis state-side marked-ref harvest, `markedRelocationSlots`      | its only inputs were var-slot holders and payload cells; both are reference cells now             |
+| `restateRefSlots`'s dense mark walk                                       | the chain walk reaches every remaining mark (each reify recipe member joins `+d.refs`); suite green |
+| the mark minted by fragment emission (`refsRecord`'s nameless branch)     | 3 hits, all `reference()` cells, which are reference cells and now take `slot = true`             |
+| `storeVar`'s stale-mark clear, `argValuesOf`'s and the ask-reply marked reads, the adapter's marked-Int64 refusal | 0 hits                                                          |
+| `VortexCore::wingOwner`                                                   | its one product caller was `writeReferent`; the spelling now follows the written counterpart's kind |
+
+`writeReferent` takes the kind of an already-written counterpart (the source slot of a reified twin,
+the cell itself on a rebind), because a slot that is minted and not yet written has no kind. The
+Int64 spelling stays (below).
+
+### 18.3 Kept, with the evidence
+
+All of these have one remaining input: the **recipe members of a reified copy**, which the card
+list puts out of scope (they stay marked Int64 positions so genesis can re-mint their referents
+without installing the clause twice).
+
+- **P16's re-kind and restore.** 52 re-kinds and 50 restores across 7 tests, every marked cell a
+  reify recipe member or its ref-record; `VagentP16Test.LearnCheckpointResumeLearnCheckpointResume`
+  and `VagentPlasticityTest.LearnedWeightScheduleSurvivesCheckpointResume` exercise them.
+- **Genesis (e)'s OpHandle arm: relocation compensation, not an identity re-aim.** It undoes P16's
+  re-kind: promote relocates the re-kinded recipe member as a handle, and the arm writes its target
+  back as the Int64 the recipe members are. 94 hits (the P16 and plasticity tests, plus two genesis
+  ones). Removing it (an experiment, reverted) fails `VagentP16Test.LearnCheckpoint...` and
+  `VagentGenesisTest.FullCeremonyReplaysMutations`, which assert that a rebound slot is an Int64 again.
+  It goes with P16 when the recipe members become reference cells.
+- **`restateRefSlots`'s chain walk.** 89 writes across four genesis tests, all reify recipe members.
+- **`writeReferent`'s Int64 spelling.** 25 hits: the ref-capture slots and dimension members of a
+  reified copy.
+- **The reify-minted marks** (`d.mesh.relocation` on recipe members and on a copy of a ref-record):
+  206 and 1908 mints. The mesh evaluator's own marks (`mesh_evaluator.cpp`) belong to the VQL wire
+  and are read by `mesh_value`/`mesh_result`; they were not touched.
+
+### 18.4 What is left of stage 4
+
+A reified copy's recipe members (learned-clause replay) as reference cells, which then lets P16, the
+genesis OpHandle arm, `restateRefSlots`, `writeReferent`'s Int64 spelling and the reify marks go
+together; the compiler emitting `MakeReference` so `runFragment`'s boundary conversion can go; the
+decls.cpp descriptor head positions; the `+d.owner`/`+d.holder` scope arms; cursor PCs; closure
+records; the library import path.

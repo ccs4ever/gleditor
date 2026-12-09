@@ -1546,13 +1546,13 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     if (const auto nameCell = arena.linked(m, dims.name, Posward)) {
       const auto dim = resolveDimension(arena.textOf(*nameCell));
       if (!dim) return std::unexpected(dim.error());
-      writeReferent(arena, core_, newSlot, *dim);
+      writeReferent(arena, newSlot, *dim, *slot);
     } else {
       const auto referent = posOf(*slot);
       if (!referent)
         return std::unexpected("reify: ref-capture slot has no int64 referent");
-      writeReferent(arena, core_, newSlot,
-                    mapped(static_cast<CellRef>(*referent)));
+      writeReferent(arena, newSlot, mapped(static_cast<CellRef>(*referent)),
+                    *slot);
     }
     // `cap$N` arm: a `+d.values` edge marks a capture member — the
     // slot's int64 names the binding whose `d.clone` rank takes this
