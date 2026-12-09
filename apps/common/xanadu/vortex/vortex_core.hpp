@@ -150,14 +150,12 @@ resolve_range(std::size_t size, std::int64_t offset,
 [[nodiscard]] std::vector<CellRef> referenceHandles(const ArenaManifold &arena);
 
 /// What an Int64 cell that carries a cell number as data names. Not a wing
-/// slot: the references of VAgent's records and boxes that are still numbers
-/// (stage 4 of design/projects/vortex-operand-references.md converts them).
+/// slot or a record field, which are reference cells: only the convention
+/// cells the VM reads as numbers remain (stage 4 of
+/// design/projects/vortex-operand-references.md converts them). No writer: the
+/// numbers are minted by the compiler's emitter and the var-slot stores.
 [[nodiscard]] std::optional<CellRef> cellNumber(const ArenaManifold &arena,
                                                 CellRef cell) noexcept;
-
-/// A new Int64 cell holding @p target's number, the writer paired with
-/// cellNumber().
-[[nodiscard]] CellRef makeCellNumber(ArenaManifold &arena, CellRef target);
 
 /**
  * @class VortexCore

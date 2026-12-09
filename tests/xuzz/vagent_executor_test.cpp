@@ -334,9 +334,9 @@ TEST(VagentExecutorTest, EmitMintsAnOutboxRecord) {
   EXPECT_EQ(arena.textOf(fieldOf("kind")), "emit");
   // The payload rides a scalar ref — program-image term cells take
   // one inbound edge per dim, so records never edge-link them.
-  const auto payloadRef = arena.asInt64(fieldOf("payload"));
+  const auto payloadRef = referentOf(arena, fieldOf("payload"));
   ASSERT_TRUE(payloadRef.has_value());
-  EXPECT_EQ(arena.textOf(static_cast<CellRef>(*payloadRef)), "Tock");
+  EXPECT_EQ(arena.textOf(*payloadRef), "Tock");
   // §3.7's idempotence triple: sender-name hash + turn + position.
   const auto expected =
       std::format("{}:{}:{}", std::hash<std::string>{}("A"), 1, 0);
@@ -366,9 +366,9 @@ TEST(VagentExecutorTest, EmitMarshalsRecordFieldsOntoThePayload) {
   const auto payloadScalar =
       arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(payloadScalar.has_value());
-  const auto payloadRef = arena.asInt64(*payloadScalar);
+  const auto payloadRef = referentOf(arena, *payloadScalar);
   ASSERT_TRUE(payloadRef.has_value());
-  const auto payload = static_cast<CellRef>(*payloadRef);
+  const auto payload = *payloadRef;
   EXPECT_EQ(arena.textOf(payload), "Seen");
   const auto fields =
       zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
@@ -1194,7 +1194,7 @@ TEST(VagentExecutorTest, AwaitAsBindsTheFiredPerceptAgentSide) {
   const auto gVal =
       arena.linked(*gRec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(gVal.has_value());
-  EXPECT_EQ(arena.asInt64(*gVal).value_or(-1), static_cast<std::int64_t>(seen));
+  EXPECT_EQ(referentOf(arena, *gVal), std::optional{seen});
   EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell,
                                 h.ctx.core.findOrMintDimension("d.intention"))
                   .empty());
@@ -2222,8 +2222,7 @@ TEST(VagentExecutorTest, SpawnSeedsParentLineageAndKinAcceptDelegation) {
   const auto pv =
       arena.linked(*parent, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(pv.has_value());
-  EXPECT_EQ(arena.asInt64(*pv).value_or(0),
-            static_cast<std::int64_t>(image->agentCell));
+  EXPECT_EQ(referentOf(arena, *pv), std::optional{image->agentCell});
 
   // Sequence 2 is the spawned member: its turn adopts Deliver —
   // the child runs the shared plan and finishes, which readies the
@@ -2784,7 +2783,7 @@ TEST(VagentBeliefTest, BelieveBelievesForgetReviseRoundTrip) {
   const auto peerCell =
       arena.linked(*peerSlot, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(peerCell.has_value());
-  EXPECT_EQ(arena.asInt64(*peerCell), std::optional{std::int64_t(peer)});
+  EXPECT_EQ(referentOf(arena, *peerCell), std::optional{peer});
   const auto turnSlot = varsRecord(arena, h.ctx.core, *source, "turn", false);
   ASSERT_TRUE(turnSlot.has_value());
   const auto turnCell =
@@ -2834,7 +2833,7 @@ TEST(VagentBeliefTest, PeerProvenanceSurvivesSiblingClauses) {
     const auto value =
         arena.linked(*slot, h.ctx.core.dims().values, DimVector::POS);
     ASSERT_TRUE(value.has_value());
-    EXPECT_EQ(arena.asInt64(*value), std::optional{std::int64_t(peer)});
+    EXPECT_EQ(referentOf(arena, *value), std::optional{peer});
   }
 }
 
@@ -3845,8 +3844,7 @@ TEST(VagentExecutorTest, MovedRebindsStalePeerRefsAndRaisesMoved) {
   const auto after =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(after);
-  EXPECT_EQ(arena.asInt64(*after).value_or(-1),
-            static_cast<std::int64_t>(moved));
+  EXPECT_EQ(referentOf(arena, *after), std::optional{moved});
   ASSERT_TRUE(exec(h.execution(), h.ctx));
   const auto outbox =
       VagentExecutor::drainOutbox(arena, core, image->agentCell);

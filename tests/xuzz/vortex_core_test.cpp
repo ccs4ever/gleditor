@@ -817,8 +817,9 @@ TEST(VortexCoreTest, ASlotIsAReferenceCellAndNothingElseIsASlot) {
   EXPECT_FALSE(slotTarget(h.arena, h.arena.makeScalarCell(true)));
   EXPECT_FALSE(slotTarget(
       h.arena, h.arena.makeScalarCell(static_cast<std::int64_t>(operand))));
-  // The cell-number pair is the Int64 spelling the other references still use.
-  const auto number = makeCellNumber(h.arena, operand);
+  // cellNumber reads the Int64 spelling the VM-read convention cells still use.
+  const auto number =
+      h.arena.makeScalarCell(static_cast<std::int64_t>(operand));
   EXPECT_EQ(cellNumber(h.arena, number), operand);
   EXPECT_FALSE(cellNumber(h.arena, slot));
   EXPECT_FALSE(cellNumber(h.arena, h.arena.makeScalarCell(std::int64_t{-1})));

@@ -119,15 +119,14 @@ restateScopeArms(Store &lineage, xanadu::MicroversionId version,
   return version;
 }
 
-/// The emitter's recipe marks the Int64 cells that carry a position (recipe
-/// members, dimension and name-record constants, `refCell` fields): each takes
-/// `+d.ref` from a `+d.refs` record and `+d.mesh.relocation`. That Int64 is an
-/// arena position authored at emission — verbatim through promote, stale on
-/// the fold — and genesis (e) rebinds only by name on the `+d.code` heads it
-/// sweeps. Clause spines and unregistered heads have no (e) arm at all, so the
+/// The emitter marks the Int64 cells that still carry a position (the VM-read
+/// convention cells of `reference`, and var slots): each takes `+d.ref` from a
+/// `+d.refs` record or `+d.mesh.relocation`. That Int64 is an arena position
+/// authored at emission — verbatim through promote, stale on the fold — so the
 /// publish restates every marked cell at the twin of the position it names;
-/// name-records' labels still outrank the value when (e) does run. Operand
-/// slots are reference cells and are not marked: promote relocates them.
+/// name-records' labels still outrank the value when genesis (e) does run.
+/// Reference cells (operand slots, recipe members, record fields) are not
+/// marked: promote relocates them by what they name.
 [[nodiscard]] xanadu::MicroversionId
 restateRefSlots(Store &lineage, xanadu::MicroversionId version,
                 ArenaManifold &arena, const zigzag::Promoted &promoted) {
@@ -145,12 +144,11 @@ restateRefSlots(Store &lineage, xanadu::MicroversionId version,
       if (arena.textOf(dim) == name) return dim;
     return zigzag::DimRef{zigzag::noCell};
   };
-  const auto refsDim   = dimOf("d.refs");
-  const auto recipeDim = dimOf("d.recipe");
-  const auto refDim    = dimOf("d.ref");
-  const auto stepDim   = dimOf("d.step");
-  if (refsDim == zigzag::noCell || recipeDim == zigzag::noCell ||
-      refDim == zigzag::noCell || stepDim == zigzag::noCell)
+  const auto refsDim = dimOf("d.refs");
+  const auto refDim  = dimOf("d.ref");
+  const auto stepDim = dimOf("d.step");
+  if (refsDim == zigzag::noCell || refDim == zigzag::noCell ||
+      stepDim == zigzag::noCell)
     return version;
   const auto restate = [&](zigzag::CellRef slot) {
     const auto named = zigzag::vortex::cellNumber(arena, slot);
@@ -170,15 +168,10 @@ restateRefSlots(Store &lineage, xanadu::MicroversionId version,
       if (const auto slot =
               arena.linked(*record, refDim, zigzag::DimVector::POS))
         restate(*slot);
-    for (auto member = arena.linked(head, recipeDim, zigzag::DimVector::POS);
-         member;
-         member = arena.linked(*member, stepDim, zigzag::DimVector::POS))
-      restate(*member);
   }
   // The dense half of the relocation contract: a `d.mesh.relocation`
-  // mark on a slot cell is itself the manifest — vars-record member
-  // refs, record fields and staged-outbox refs ride `refCell` with no
-  // recipe chain to find them by. The rewrite is idempotent beside the
+  // mark on a cell is itself the manifest — a var slot's holder carries no
+  // recipe chain to find it by. The rewrite is idempotent beside the
   // chain arm's (a slot either walk reaches names the same twin).
   if (const auto relocDim = dimOf("d.mesh.relocation");
       relocDim != zigzag::noCell)

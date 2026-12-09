@@ -325,13 +325,13 @@ TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {
   ASSERT_NE(rec1, noCell) << "the d.vars record did not fold";
   const auto held = a1.linked(rec1, values1, Posward);
   ASSERT_TRUE(held.has_value());
-  const auto named = a1.asInt64(*held);
+  const auto named = referentOf(a1, *held);
   ASSERT_TRUE(named.has_value());
 
   // The slot restated: the Int64 names the member's persistent twin on
   // this fold, not the old ephemeral position (ephemeralBit set and
   // unreachable on a fresh context).
-  const auto restated = static_cast<CellRef>(*named);
+  const auto restated = *named;
   EXPECT_FALSE(zigzag::isEphemeral(restated))
       << "the member ref kept its ephemeral position across the fold";
   ASSERT_TRUE(a1.contains(restated));
@@ -340,7 +340,8 @@ TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {
   // same manifest.
   const auto reloc = a1.dimensionNamed("d.mesh.relocation");
   ASSERT_TRUE(reloc.has_value());
-  EXPECT_TRUE(a1.linked(*held, *reloc, Posward).has_value());
+  EXPECT_TRUE(a1.handleTarget(*held).has_value() ||
+              a1.linked(*held, *reloc, Posward).has_value());
 }
 
 TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
@@ -383,9 +384,9 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   ASSERT_NE(rec1, noCell) << "the var record did not fold";
   const auto held = a1.linked(rec1, values1, Posward);
   ASSERT_TRUE(held.has_value());
-  const auto named = a1.asInt64(*held);
+  const auto named = referentOf(a1, *held);
   ASSERT_TRUE(named.has_value());
-  const auto restated = static_cast<CellRef>(*named);
+  const auto restated = *named;
   EXPECT_TRUE(a1.contains(restated))
       << "the var.slot's position names a live cell on the new arena";
   if (a1.contains(restated)) EXPECT_EQ(a1.textOf(restated), "child-member");
@@ -670,7 +671,6 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
 
   auto &a0          = ctx.arena;
   const auto iDim   = ctx.core.findOrMintDimension("d.intention");
-  const auto reloc  = ctx.core.findOrMintDimension("d.mesh.relocation");
   const auto parked = zigzag::rankAfter(a0, image->agentCell, iDim) |
                       std::ranges::to<std::vector>();
   ASSERT_EQ(parked.size(), 2u) << "monitor plus delegated restorer";
@@ -680,7 +680,7 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
   CellRef restorer = noCell, monitor = noCell;
   for (const auto i : parked) {
     const auto delegator = fieldValue(a0, ctx.core, i, "delegator");
-    if (delegator != noCell && a0.asInt64(delegator).value_or(0) != 0) {
+    if (delegator != noCell && referentOf(a0, delegator).value_or(0) != 0) {
       restorer = i;
     } else {
       monitor = i;
@@ -695,8 +695,8 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
     for (const std::string_view key : {"goal", "plan"}) {
       const auto value = fieldValue(a0, ctx.core, i, key);
       ASSERT_NE(value, noCell) << key;
-      EXPECT_TRUE(a0.linked(value, reloc, Posward).has_value())
-          << "intention field " << key << " is not relocation-marked";
+      EXPECT_TRUE(a0.handleTarget(value).has_value())
+          << "intention field " << key << " is not a reference cell";
     }
   }
 
@@ -712,7 +712,7 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
   CellRef restorer1 = noCell, monitor1 = noCell;
   for (const auto i : twins) {
     const auto delegator = fieldValue(a1, c1->context->core, i, "delegator");
-    if (delegator != noCell && a1.asInt64(delegator).value_or(0) != 0) {
+    if (delegator != noCell && referentOf(a1, delegator).value_or(0) != 0) {
       restorer1 = i;
     } else {
       monitor1 = i;
@@ -726,26 +726,26 @@ TEST(VagentLineageTest, DelegatedRestorerRefsSurviveRegenesis) {
   const auto delegator1 =
       fieldValue(a1, c1->context->core, restorer1, "delegator");
   ASSERT_NE(delegator1, noCell);
-  const auto named = a1.asInt64(delegator1);
+  const auto named = referentOf(a1, delegator1);
   ASSERT_TRUE(named.has_value());
-  EXPECT_EQ(static_cast<CellRef>(*named), monitor1);
+  EXPECT_EQ(*named, monitor1);
 
   // Both intentions' goal field restates to the Keep symbol's twin —
   // the folded position names a live cell whose content is the name.
   for (const auto i : {monitor1, restorer1}) {
     const auto goal = fieldValue(a1, c1->context->core, i, "goal");
     ASSERT_NE(goal, noCell);
-    const auto pos = a1.asInt64(goal);
+    const auto pos = referentOf(a1, goal);
     ASSERT_TRUE(pos.has_value());
-    const auto referent = static_cast<CellRef>(*pos);
+    const auto referent = *pos;
     ASSERT_TRUE(a1.contains(referent))
         << "the folded goal position names a dead cell";
     EXPECT_EQ(a1.textOf(referent), "Keep");
     const auto plan = fieldValue(a1, c1->context->core, i, "plan");
     ASSERT_NE(plan, noCell);
-    const auto planPos = a1.asInt64(plan);
+    const auto planPos = referentOf(a1, plan);
     ASSERT_TRUE(planPos.has_value());
-    EXPECT_TRUE(a1.contains(static_cast<CellRef>(*planPos)))
+    EXPECT_TRUE(a1.contains(*planPos))
         << "the folded plan position names a dead cell";
   }
 }
@@ -863,13 +863,14 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
-  const auto referent = static_cast<CellRef>(*pos);
+  const auto referent = *pos;
   ASSERT_TRUE(a0.contains(referent))
       << "the produced Ping term position names a live cell";
   EXPECT_EQ(a0.textOf(referent), "Ping");
-  EXPECT_TRUE(a0.linked(*value, reloc, Posward).has_value())
+  EXPECT_TRUE(a0.handleTarget(*value).has_value() ||
+              a0.linked(*value, reloc, Posward).has_value())
       << "a ref-typed capcall result must ride the manifest";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
@@ -882,9 +883,9 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
   const auto value1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(value1.has_value());
-  const auto restated = a1.asInt64(*value1);
+  const auto restated = referentOf(a1, *value1);
   ASSERT_TRUE(restated.has_value());
-  const auto twin = static_cast<CellRef>(*restated);
+  const auto twin = *restated;
   ASSERT_TRUE(a1.contains(twin))
       << "the folded r names a dead position — the mark was not restated";
 }
@@ -935,17 +936,18 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value())
       << "a code\"…\" result emits its namedRef head position, not ''";
-  const auto referent = static_cast<CellRef>(*pos);
+  const auto referent = *pos;
   ASSERT_TRUE(a0.contains(referent))
       << "the produced code literal head position names a live cell";
   EXPECT_TRUE(
       a0.linked(referent, ctx.core.findOrMintDimension("d.entry"), Posward)
           .has_value())
       << "the referent is the literal's emitted head";
-  EXPECT_TRUE(a0.linked(*value, reloc, Posward).has_value())
+  EXPECT_TRUE(a0.handleTarget(*value).has_value() ||
+              a0.linked(*value, reloc, Posward).has_value())
       << "a ref-typed capcall result must ride the manifest";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
@@ -958,9 +960,9 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
   const auto value1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(value1.has_value());
-  const auto restated = a1.asInt64(*value1);
+  const auto restated = referentOf(a1, *value1);
   ASSERT_TRUE(restated.has_value());
-  const auto twin = static_cast<CellRef>(*restated);
+  const auto twin = *restated;
   ASSERT_TRUE(a1.contains(twin))
       << "the folded r names a dead position — the mark was not restated";
 }
@@ -1017,7 +1019,7 @@ TEST(VagentLineageTest, RunSeesEnclosingLetLocals) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value())
       << "a run() result must surface as the bound scalar, not ''";
   EXPECT_EQ(*pos, 9)
@@ -1079,7 +1081,7 @@ TEST(VagentLineageTest, RunSeesOwnerFieldCaptures) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value())
       << "a run() result must surface as the bound scalar, not ''";
   EXPECT_EQ(*pos, 8)
@@ -1120,7 +1122,7 @@ TEST(VagentLineageTest, AgentVarCaptureKeepsTheVarEdge) {
   ASSERT_TRUE(value.has_value())
       << "a cap$0 → v capture must not evict the var record's "
          "+d.values edge";
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 7);
 }
@@ -1171,7 +1173,7 @@ TEST(VagentLineageTest, MemberDefCallFromPlanAndHandler) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   // 9 — not 8 — proves both calls ran: the handler's bump() first
   // (v 7→8), then the plan's bump() saw the updated state (8→9).
@@ -1209,7 +1211,7 @@ TEST(VagentLineageTest, StaticVarSeedEvalsAfterMemberWalk) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 42) << "var seed must fold later(21)*2 at drain";
 }
@@ -1250,7 +1252,7 @@ TEST(VagentLineageTest, StaticOperandSeesClosedLetsAndCalls) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 110) << "closed let and member call must each fold at drain";
 }
@@ -1289,7 +1291,7 @@ TEST(VagentLineageTest, StaticEvalChainsStaticLets) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 7) << "chained static lets must drain in emission order";
 }
@@ -1340,7 +1342,7 @@ TEST(VagentLineageTest, MemberDefCallBindsPositionalArgs) {
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
-  const auto pos = a0.asInt64(*value);
+  const auto pos = referentOf(a0, *value);
   ASSERT_TRUE(pos.has_value());
   EXPECT_EQ(*pos, 42) << "add(v, 41) binds n=1, m=41 by descriptor name";
 

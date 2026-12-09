@@ -887,6 +887,8 @@ bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
 
 CellValue MetaRuntime::factValue(CellRef cell) const {
   auto &arena = core_.arena();
+  if (const auto target = arena.handleTarget(cell))
+    return CellValue{static_cast<std::int64_t>(*target)};
   if (const auto n = arena.asInt64(cell)) return CellValue{*n};
   if (const auto d = arena.asDouble(cell)) return CellValue{*d};
   if (const auto b = arena.asBool(cell)) return CellValue{*b};
@@ -1042,9 +1044,9 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
     const auto rec = varsRecord(inst, "behavior", /*mint=*/false);
     if (!rec) continue;
     const auto v   = arena.linked(*rec, core_.dims().values, Posward);
-    const auto ref = v ? arena.asInt64(*v) : std::nullopt;
+    const auto ref = v ? referentOf(arena, *v) : std::nullopt;
     if (!ref) continue;
-    collect(static_cast<CellRef>(*ref), inst);
+    collect(*ref, inst);
   }
   if (tables.empty()) return;
 
@@ -1104,8 +1106,7 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
       CellRef pattern = noCell;
       if (const auto rec = varsRecord(clause, "pattern", /*mint=*/false))
         if (const auto v = arena.linked(*rec, core_.dims().values, Posward))
-          if (const auto ref = arena.asInt64(*v))
-            pattern = static_cast<CellRef>(*ref);
+          if (const auto ref = referentOf(arena, *v)) pattern = *ref;
       if (pattern == noCell) continue;
       std::map<std::string, CellValue, std::less<>> env;
       if (!unifyCollect(pattern, *factHead, env)) continue;
@@ -1180,9 +1181,9 @@ MetaRuntime::selectClause(CellRef host,
       const auto rec = varsRecord(inst, "behavior", /*mint=*/false);
       if (!rec) continue;
       const auto ref  = arena.linked(*rec, core_.dims().values, Posward);
-      const auto desc = ref ? arena.asInt64(*ref) : std::nullopt;
+      const auto desc = ref ? referentOf(arena, *ref) : std::nullopt;
       if (!desc) continue;
-      const auto table = varsRecord(static_cast<CellRef>(*desc), "plans",
+      const auto table = varsRecord(*desc, "plans",
                                     /*mint=*/false);
       if (!table) continue;
       const auto term = arena.linked(*table, core_.dims().values, Posward);
@@ -1232,6 +1233,10 @@ MetaRuntime::intentionField(CellRef intention, std::string_view field) const {
   if (!record) return std::nullopt;
   const auto value = arena().linked(*record, core_.dims().values, Posward);
   if (!value) return std::nullopt;
+  // The reference fields (owner, goal, plan) are reference cells; the rest
+  // are numbers. One reader answers both so callers keep the int64 contract.
+  if (const auto target = arena().handleTarget(*value))
+    return static_cast<std::int64_t>(*target);
   return arena().asInt64(*value);
 }
 
@@ -1603,7 +1608,10 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
   }
 
   // `+d.recipe` regeneration — a self-describing copy, same taxonomy,
-  // positions rewritten through the fresh map. Each member also joins
+  // positions rewritten through the fresh map. The copy's members stay
+  // marked numbers, not reference cells: its referents are replay products
+  // genesis re-mints from the patch record, and a reference cell would make
+  // promote carry them too, installing the clause twice. Each member joins
   // the copy's `+d.refs` inventory with a relocation marker.
   std::optional<CellRef> recipeTail;
   for (std::size_t i = 0; i < members.size(); ++i) {
@@ -2677,7 +2685,9 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
     // Every member value is a covered position — persistent or ephemeral
     // alike (an image-resident fragment's members name image-side cells) —
     // except the link-tuple direction flag, the lone member storing ±1.
-    if (const auto pos = arena.asInt64(member))
+    if (const auto target = arena.handleTarget(member))
+      internal.insert(*target);
+    else if (const auto pos = arena.asInt64(member))
       if (*pos != 1 && *pos != -1) internal.insert(static_cast<CellRef>(*pos));
   }
 

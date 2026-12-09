@@ -405,10 +405,6 @@ std::optional<CellRef> cellNumber(const ArenaManifold &arena,
   return static_cast<CellRef>(*number);
 }
 
-CellRef makeCellNumber(ArenaManifold &arena, const CellRef target) {
-  return arena.makeScalarCell(static_cast<std::int64_t>(target));
-}
-
 std::vector<CellRef> referenceHandles(const ArenaManifold &arena) {
   std::vector<CellRef> handles;
   for (const auto &cell : arena.cells())
