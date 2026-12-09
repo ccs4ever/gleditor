@@ -830,3 +830,16 @@ spread; compile cell growth 74 to 73).
 - The 4a sentinel (`refCell` fields encoding no cell as 0, about 38 reader sites) is not changed.
 - Out of scope as briefed: reified recipe members, descriptor head positions, the
   `+d.owner`/`+d.holder` arms, term operands, cursor program counters, closure records.
+
+### 15.5 Remainder for a stage 4c card
+
+- The VAgent handle value model: `Resolve` and `Bind` carry `OpHandle` references instead of
+  `Int64` cell numbers, so `$owner`, term and agent handles and `cells"..."` ref-boxes are cells.
+- `Find` and `FieldSet`'s `cellNumberOperand`, and the `reference()`, `namedRef` and `dimRef`
+  convention cells with the var-slot holder `Int64` mark.
+- The deletions those inputs block: P16's re-kind and restore, genesis (e)'s `OpHandle` arm,
+  `restateRefSlots`, `harvestRelocationTargets` and the dense mark walk, `writeReferent`'s `Int64`
+  spelling and `VortexCore::wingOwner`, each with a green suite and reverted instrumented counts.
+- The 4a sentinel: `refCell` fields encode no cell as 0; absence should be a structural absence and
+  readers should return `std::optional` (about 38 sites in `executor.cpp`, `meta.cpp`,
+  `adapter.cpp`).
