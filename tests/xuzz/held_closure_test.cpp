@@ -773,7 +773,7 @@ TEST(HeldClosureVqlTest, PinCurryingABodyThatCreatesAClosureIsHeld) {
   s.engine.setVariable("f", made->front());
   // The program that built it is gone; applying the outer makes the inner at
   // run time and the second application finishes the sum.
-  const auto applied = s.run("return $f(1)(2)");
+  const auto applied = s.run("let $h := $f(1); return $h(2)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(intAt(s, applied->front()), 3);
   // The partial application is itself a closure result: settled as any other.
@@ -804,7 +804,7 @@ TEST(HeldClosureVqlTest, PinCapturingAClosureThatHoldsAClosureIsRefusedByName) {
       << image.error().message;
 }
 
-TEST(HeldClosureVqlTest, PinANestedResultMakesReclaimUnmovableAndPinsEverything) {
+TEST(HeldClosureVqlTest, PinANestedResultMakesReclaimDeclineAndPinsEverything) {
   Session s;
   settleTheDimension(s);
   makeGarbage(s, 20);
@@ -813,24 +813,28 @@ TEST(HeldClosureVqlTest, PinANestedResultMakesReclaimUnmovableAndPinsEverything)
   ASSERT_TRUE(made) << made.error().message;
   ASSERT_TRUE(s.retained);
   s.engine.setVariable("g", made->front());
-  makeGarbage(s, 20);
+  // Straight after the query: the retained program's cells keep their numbers
+  // and the collection declines by name, pinning everything below. The design
+  // note read this as Unmovable; the build answers LinkedFromOlderCell (the
+  // session's older cells link into the kept program), and N1 turns either
+  // into a collection that moves the closure.
   const auto floorBefore = s.engine.reclaimFloor();
   std::vector<CellRef> results;
   const auto declined = s.engine.reclaim(results);
   ASSERT_FALSE(declined);
   EXPECT_EQ(declined.error().reason,
-            VQLEngine::ReclaimDeclined::Reason::Unmovable)
+            VQLEngine::ReclaimDeclined::Reason::LinkedFromOlderCell)
       << VQLEngine::toString(declined.error().reason);
-  // pinEverything: the floor moved to the top, so the garbage below it is no
-  // longer this session's to collect, even once the closure is unbound.
-  const auto floorAfter = s.engine.reclaimFloor();
-  EXPECT_GT(floorAfter, floorBefore);
-  s.engine.setVariable("g", std::vector<CellRef>{});
-  const auto cellsBefore = s.arena.cellCount();
-  const auto done        = s.engine.reclaim(results);
-  if (done) EXPECT_EQ(done->cellsAfter, cellsBefore);
-  // And the closure is still callable while it was bound: the program is kept.
-  s.engine.setVariable("g", made->front());
+  const auto pinned = static_cast<std::uint32_t>(s.arena.cellCount());
+  EXPECT_GT(s.engine.reclaimFloor(), floorBefore);
+  EXPECT_EQ(s.engine.reclaimFloor(), pinned);
+  // Garbage made later is collected, but the cells below the pin, the 20
+  // queries' garbage among them, are no longer this session's to collect.
+  makeGarbage(s, 20);
+  const auto done = s.engine.reclaim(results);
+  ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
+  EXPECT_GE(done->cellsAfter, pinned);
+  // The closure is still callable: the program it names was kept.
   const auto applied = s.run("return $g(4)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(intAt(s, applied->front()), 5);
@@ -841,7 +845,7 @@ TEST(HeldClosureVqlTest, PinANestedResultMakesReclaimUnmovableAndPinsEverything)
 /// test reach it in a few queries; the default 65,536 is the same code.
 TEST(HeldClosureVqlTest, PinTheClosureValueCapIsPerVmNotPerQueryOrProgram) {
   constexpr std::size_t cap = 64;
-  const auto limited = [&](zigzag::vortex::VortexVM &vm) {
+  const auto limited        = [&](zigzag::vortex::VortexVM &vm) {
     auto limits             = vm.closureLimits();
     limits.maxValuesCreated = cap;
     vm.setClosureLimits(limits);

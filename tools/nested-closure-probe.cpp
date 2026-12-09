@@ -50,9 +50,12 @@ constexpr std::size_t defaultRepeats = 31;
 /// Repeats for each step of the fold simulation, which holds n closures.
 constexpr std::size_t foldRepeats = 5;
 /// Nesting depths of the capture/assemble sweep.
-constexpr std::size_t depths[] = {1, 2, 4, 8, 16, 32, 64, 128};
-/// Fold lengths of the simulation.
-constexpr std::size_t foldLengths[] = {10, 25, 50, 100, 200};
+constexpr std::size_t depths[] = {1, 2, 4, 8, 16, 32};
+/// Where the search for the deepest currying chain the compiler accepts stops.
+constexpr std::size_t depthSearchCeiling = 256;
+/// Fold lengths of the simulation; the compiler's AST depth budget stops a
+/// currying chain near 62, so the simulation cannot go past that.
+constexpr std::size_t foldLengths[] = {10, 20, 40, 60};
 /// Nanoseconds per microsecond, for the printed unit.
 constexpr double nsPerUs = 1000.0;
 
@@ -67,7 +70,9 @@ struct Session {
     xanadu::vql::QueryExecutor executor(engine, vm);
     const auto result = executor.execute(query);
     if (!result || result->size() != 1U) {
-      std::cerr << "query failed: " << query << '\n';
+      std::cerr << "query failed (" << query.substr(0, 40) << "...): "
+                << (result ? "no single result" : result.error().message)
+                << '\n';
       return std::nullopt;
     }
     if (const auto retained = executor.programRetainedBecause())
@@ -91,6 +96,7 @@ double medianNs(std::vector<double> &samples) {
 
 struct Measured {
   std::size_t nodes{};
+  std::size_t graph{};
   std::size_t captured{};
   std::size_t cellsAdded{};
   double captureNs{};
@@ -127,8 +133,12 @@ std::optional<Measured> measure(Session &s, const CellRef root,
       return std::nullopt;
     }
     if (i == 0) {
-      out.nodes      = image->nodes.size();
-      out.captured   = capturedCells(*image);
+      out.nodes    = image->nodes.size();
+      out.captured = capturedCells(*image);
+      out.graph    = static_cast<std::size_t>(
+          std::ranges::count_if(image->nodes, [](const vortex::HeldNode &node) {
+            return std::holds_alternative<vortex::HeldGraphNode>(node);
+          }));
       out.cellsAdded = s.arena.cellCount() - before;
       continue; // the first pass warms caches and names d.vortex.held
     }
@@ -143,13 +153,52 @@ std::optional<Measured> measure(Session &s, const CellRef root,
 }
 
 void row(const std::string_view label, const Measured &m) {
-  std::cout << label << '\t' << m.nodes << '\t' << m.captured << '\t'
-            << m.cellsAdded << '\t' << m.captureNs / nsPerUs << '\t'
+  std::cout << label << '\t' << m.nodes << '\t' << m.graph << '\t' << m.captured
+            << '\t' << m.cellsAdded << '\t' << m.captureNs / nsPerUs << '\t'
             << m.assembleNs / nsPerUs << '\n';
 }
 
 void header() {
-  std::cout << "case\tnodes\tcaptured\tcells_added\tcapture_us\tassemble_us\n";
+  std::cout << "case\tnodes\tgraph_nodes\tcaptured\tcells_added\tcapture_"
+               "us\tassemble_us\n";
+}
+
+/// A closure whose body applies a shape: the case shapecapture's HeldGraphNode
+/// serves. Built by hand because VQL has no spelling that lowers to it.
+std::optional<CellRef> shapeClosure(Session &s) {
+  const auto shape =
+      s.engine.tryExecute(R"(let $s := { +d.tag, +d.mark: "x" } return $s)");
+  if (!shape || shape->size() != 1U) return std::nullopt;
+  vortex::VortexVM vm{s.core};
+  const auto local  = s.arena.makeCell("applied subject");
+  const auto answer = s.arena.makeCell("answer");
+  const auto body   = vm.mintOpcode(vortex::OpcodeKind::ApplyShape);
+  s.core.bindInput(body, local);
+  s.core.bindInput(body, shape->front());
+  for (const std::int64_t limit : {16, 4, 8})
+    s.core.bindInput(body, s.arena.makeScalarCell(limit));
+  s.core.bindOutput(body, answer);
+  const auto ret = vm.mintOpcode(vortex::OpcodeKind::ReturnFrame);
+  if (!s.arena.link(body, s.core.dims().spin, zigzag::DimVector::POS, ret))
+    return std::nullopt;
+  const auto frame = vm.makeFrameDescriptor(vortex::FrameDescriptorSpec{
+      .entry         = body,
+      .locals        = {local, answer},
+      .argumentPorts = {{local, vortex::FramePortKind::Stream}},
+      .resultPorts   = {{answer, vortex::FramePortKind::Stream}}});
+  if (!frame) return std::nullopt;
+  s.core.bindInput(ret, *frame);
+  const auto descriptor =
+      vm.makeClosureDescriptor(vortex::ClosureDescriptorSpec{
+          .frameDescriptor = *frame,
+          .maxFormalCount  = 1,
+          .frameInputs     = {{vortex::ClosureInputSource::Applied, 0}}});
+  if (!descriptor) return std::nullopt;
+  const auto value = vm.makeClosureValue(*descriptor, {});
+  if (!value) return std::nullopt;
+  const auto held = vortex::holdClosure(vm, *value);
+  if (!held) return std::nullopt;
+  return *held;
 }
 
 void cellsPerClosure(const std::size_t repeats) {
@@ -163,11 +212,15 @@ void cellsPerClosure(const std::size_t repeats) {
        R"(let $k := 10; let $f := \($x) $x + $k; return $f)"},
       {"two formals \\($a, $b) $a + $b",
        R"(let $f := \($a, $b) $a + $b; return $f)"},
-      {"arith      \\($x) ($x * 3 + 1) / 2",
-       R"(let $f := \($x) ($x * 3 + 1) / 2; return $f)"},
+      {"triple     \\($x) $x + 1 + 2",
+       R"(let $f := \($x) $x + 1 + 2; return $f)"},
       {"curry 2    \\($a) \\($b) $a + $b",
        R"(let $f := \($a) \($b) $a + $b; return $f)"},
   };
+  if (const auto shaped = shapeClosure(s)) {
+    if (const auto m = measure(s, *shaped, repeats))
+      row("shape      \\($x) ApplyShape {+d.tag, +d.mark: \"x\"}", *m);
+  }
   for (const auto &[label, query] : cases) {
     const auto root = s.run(std::string{query});
     if (!root) continue;
@@ -191,16 +244,27 @@ void depthSweep(const std::size_t repeats) {
     last      = m;
     lastDepth = depth;
   }
+  // The compiler's own AST depth budget refuses a deep chain before capture
+  // can: find where, since that is the nesting a user can reach today.
+  std::size_t deepest = lastDepth;
+  for (auto d = lastDepth + 1; d <= depthSearchCeiling; ++d) {
+    vortex::VortexVM vm{s.core};
+    xanadu::vql::QueryExecutor executor(s.engine, vm);
+    if (!executor.execute(curryingChain(d))) break;
+    deepest = d;
+  }
+  std::cout << "deepest currying chain the compiler accepts: " << deepest
+            << '\n';
   if (first && last && lastDepth > 1) {
-    const double perLevel = (static_cast<double>(last->nodes) -
-                             static_cast<double>(first->nodes)) /
-                            static_cast<double>(lastDepth - 1);
+    const double perLevel =
+        (static_cast<double>(last->nodes) - static_cast<double>(first->nodes)) /
+        static_cast<double>(lastDepth - 1);
     std::cout << "nodes per nesting level (slope): " << perLevel << '\n';
     if (perLevel > 0)
       std::cout << "depth at which one image reaches the node limit ("
-                << vortex::defaultHeldClosureNodeLimit
-                << "): " << static_cast<double>(vortex::
-                                 defaultHeldClosureNodeLimit) / perLevel
+                << vortex::defaultHeldClosureNodeLimit << "): "
+                << static_cast<double>(vortex::defaultHeldClosureNodeLimit) /
+                       perLevel
                 << '\n';
   }
 }
@@ -212,8 +276,9 @@ void lensPut(const std::size_t repeats) {
   const auto get = s.run(R"(let $f := \($x) $x; return $f)");
   const auto put = s.run(R"(let $f := \($x) $x + 1; return $f)");
   if (!get || !put) return;
-  const auto dimension = s.core.findOrMintDimension(vortex::heldLensDimensionName);
-  const auto record    = s.arena.makeCell();
+  const auto dimension =
+      s.core.findOrMintDimension(vortex::heldLensDimensionName);
+  const auto record = s.arena.makeCell();
   if (!s.arena.link(*get, dimension, zigzag::DimVector::POS, record) ||
       !s.arena.link(record, dimension, zigzag::DimVector::POS, *put)) {
     std::cerr << "lens link refused\n";
@@ -234,8 +299,10 @@ void lensPut(const std::size_t repeats) {
 void foldSimulation() {
   std::cout << "\n## left-fold copy cost: sum over i = 1..n of the depth-i "
                "image\n";
-  std::cout << "n\tnodes_copied\tc_n(n+1)/2\tcapture+assemble_ms\n";
+  std::cout
+      << "n\tnodes_copied\tpredicted n*b+c*n(n-1)/2\tcapture+assemble_ms\n";
   Session s;
+  std::size_t base     = 0;
   std::size_t perLevel = 0;
   for (const auto n : foldLengths) {
     std::size_t total = 0;
@@ -247,15 +314,42 @@ void foldSimulation() {
       if (!m) return;
       total += m->nodes;
       ns += m->captureNs + m->assembleNs;
-      if (i == 1) perLevel = m->nodes;
+      if (i == 1) base = m->nodes;
+      if (i == 2) perLevel = m->nodes - base;
     }
     std::cout << n << '\t' << total << '\t'
-              << perLevel * n * (n + 1) / 2 << " (c=" << perLevel << ")\t"
-              << ns / 1e6 << '\n';
+              << base * n + perLevel * n * (n - 1) / 2 << " (c=" << perLevel
+              << ")\t" << ns / 1e6 << '\n';
   }
 }
 
 } // namespace
+
+/// Open question 4: queries a VM that outlives them can run before a fresh
+/// closure is refused, at the default cap. The engine's own paths build a VM
+/// per query and per reclaim, so for them the answer is "never".
+void valueCap() {
+  std::cout << "\n## closureValuesCreated_ cap (default "
+            << vortex::LogicalClosureLimits{}.maxValuesCreated << ")\n";
+  Session s;
+  vortex::VortexVM vm{s.core};
+  const auto t0     = Clock::now();
+  std::size_t count = 0;
+  std::string refusal;
+  for (;;) {
+    xanadu::vql::QueryExecutor executor(s.engine, vm);
+    const auto made = executor.execute(R"(let $f := \($x) $x; return $f)");
+    if (!made) {
+      refusal = made.error().message;
+      break;
+    }
+    ++count;
+  }
+  std::cout << "one VM across queries: refused at query " << count + 1 << " ("
+            << refusal << "), after "
+            << std::chrono::duration<double>(Clock::now() - t0).count()
+            << " s\n";
+}
 
 int main(const int argc, char **argv) {
   std::size_t repeats = defaultRepeats;
@@ -263,7 +357,8 @@ int main(const int argc, char **argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg{argv[i]};
     if (arg == "--repeats" && i + 1 < argc) {
-      std::from_chars(argv[i + 1], argv[i + 1] + std::string_view{argv[i + 1]}.size(),
+      std::from_chars(argv[i + 1],
+                      argv[i + 1] + std::string_view{argv[i + 1]}.size(),
                       repeats);
       ++i;
     } else if (arg == "--no-fold") {
@@ -287,6 +382,7 @@ int main(const int argc, char **argv) {
     depthSweep(repeats);
     lensPut(repeats);
     if (foldToo) foldSimulation();
+    if (foldToo) valueCap();
   } catch (const std::exception &error) {
     std::cerr << "probe failed: " << error.what() << '\n';
     return 1;
