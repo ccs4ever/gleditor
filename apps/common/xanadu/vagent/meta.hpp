@@ -55,6 +55,7 @@ using zigzag::DimVector;
 using zigzag::Negward;
 using zigzag::noCell;
 using zigzag::Posward;
+using zigzag::vortex::CellReference;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
 using zigzag::vortex::VortexCore;

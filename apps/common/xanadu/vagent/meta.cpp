@@ -880,7 +880,7 @@ bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
 CellValue MetaRuntime::factValue(CellRef cell) const {
   auto &arena = core_.arena();
   if (const auto target = arena.handleTarget(cell))
-    return CellValue{static_cast<std::int64_t>(*target)};
+    return CellValue{CellReference{*target}};
   if (const auto n = arena.asInt64(cell)) return CellValue{*n};
   if (const auto d = arena.asDouble(cell)) return CellValue{*d};
   if (const auto b = arena.asBool(cell)) return CellValue{*b};
@@ -1205,7 +1205,7 @@ MetaRuntime::selectClause(CellRef host,
     // produced value itself never discriminates.
     auto callArgs = args;
     if (candidate.owner != noCell)
-      callArgs.push_back(CellValue{static_cast<std::int64_t>(candidate.owner)});
+      callArgs.push_back(CellValue{CellReference{candidate.owner}});
     const auto outcome = runFragment(*guard, callArgs, std::nullopt, whereFuel);
     if (outcome.refusal != MetaRunOutcome::Refusal::None) continue;
     if (outcome.produced)

@@ -169,13 +169,6 @@ struct OpcodeInfo {
   /// Each is a dimension operand exactly as `dimensionOperands` describes, the
   /// number of groups being the instruction's own.
   std::optional<std::uint8_t> groupDimensionOperand;
-  /// The operand that holds a cell's number as an Int64 and reads that cell
-  /// (Find's and FieldSet's term). Export relocates it by what it names, as a
-  /// dimension operand is, so the reload reads the same term; one that an
-  /// instruction of the program computes is that instruction's output and is
-  /// left alone. A constant that names no cell is refused, because it would
-  /// name some other cell once loaded.
-  std::optional<std::uint8_t> cellNumberOperand;
   /// The operand that must be computed by an instruction of the same program,
   /// never a constant: a constant Int64 there is a cell number, which names a
   /// different cell (or none) once loaded and would let a vagent graph read any
@@ -983,23 +976,21 @@ describe(const OpcodeKind kind) noexcept {
                       .vagentValidates   = true,
                       .dimensionOperands = {1, 4}};
   case OpcodeKind::Find: // 82
-    return OpcodeInfo{.kind              = OpcodeKind::Find,
-                      .identifier        = "Find",
-                      .name              = "FIND",
-                      .in                = exactly(2),
-                      .out               = exactly(1),
-                      .meshRunnable      = true,
-                      .vagentValidates   = true,
-                      .cellNumberOperand = 0};
+    return OpcodeInfo{.kind            = OpcodeKind::Find,
+                      .identifier      = "Find",
+                      .name            = "FIND",
+                      .in              = exactly(2),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
   case OpcodeKind::FieldSet: // 83
-    return OpcodeInfo{.kind              = OpcodeKind::FieldSet,
-                      .identifier        = "FieldSet",
-                      .name              = "FIELD_SET",
-                      .in                = exactly(3),
-                      .out               = exactly(1),
-                      .meshRunnable      = true,
-                      .vagentValidates   = true,
-                      .cellNumberOperand = 0};
+    return OpcodeInfo{.kind            = OpcodeKind::FieldSet,
+                      .identifier      = "FieldSet",
+                      .name            = "FIELD_SET",
+                      .in              = exactly(3),
+                      .out             = exactly(1),
+                      .meshRunnable    = true,
+                      .vagentValidates = true};
   case OpcodeKind::RunCall: // 84
     return OpcodeInfo{.kind            = OpcodeKind::RunCall,
                       .identifier      = "RunCall",

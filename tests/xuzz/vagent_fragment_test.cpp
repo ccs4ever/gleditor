@@ -221,8 +221,8 @@ agent MetaUser {
   EXPECT_EQ(statement->resultType, (Type{"Code", {Type{"Int", {}}}}));
   h.run(*statement);
   EXPECT_TRUE(h.produced(*statement));
-  // The produced value is a ref-box whose int64 names a live head.
-  const auto referent = h.arena.asInt64(statement->result);
+  // The produced value is a reference cell naming a live head.
+  const auto referent = h.arena.handleTarget(statement->result);
   ASSERT_TRUE(referent);
   const auto fdims   = mintFragmentDims(h.core);
   const CellRef head = static_cast<CellRef>(*referent);
@@ -252,7 +252,7 @@ agent MetaUser {
   h.run(*statement);
   EXPECT_TRUE(h.produced(*statement));
 
-  const auto referent = h.arena.asInt64(statement->result);
+  const auto referent = h.arena.handleTarget(statement->result);
   ASSERT_TRUE(referent);
   const CellRef head = static_cast<CellRef>(*referent);
   ASSERT_TRUE(h.arena.contains(head));
@@ -322,7 +322,7 @@ agent MetaUser {
   ASSERT_TRUE(statement) << formatDiagnostic(statement.error());
   h.run(*statement);
   EXPECT_TRUE(h.produced(*statement));
-  const auto referent = h.arena.asInt64(statement->result);
+  const auto referent = h.arena.handleTarget(statement->result);
   ASSERT_TRUE(referent);
   const CellRef head = static_cast<CellRef>(*referent);
   const auto label   = h.arena.linked(head, h.core.dims().name, Posward);

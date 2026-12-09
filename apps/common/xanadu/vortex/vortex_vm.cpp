@@ -5,6 +5,7 @@
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <expected>
@@ -745,10 +746,19 @@ void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
     clearTypedRegister(slot);
     std::optional<CellRef> target;
     if (i < values.size()) {
-      if (const auto *const raw = std::get_if<std::int64_t>(&values[i]);
-          raw != nullptr && *raw >= 0 &&
-          static_cast<std::uint64_t>(*raw) <=
-              std::numeric_limits<CellRef>::max()) {
+      if (const auto *const reference =
+              std::get_if<CellReference>(&values[i])) {
+        if (core_.arena().contains(reference->cell)) target = reference->cell;
+      } else if (!std::holds_alternative<std::int64_t>(values[i])) {
+        // Not a cell, so not a reference to publish: a text, number or
+        // boolean is written as itself, never as the absent-cell number.
+        cellReferences_.erase(slot);
+        core_.writeValue(slot, 0, std::nullopt, values[i]);
+        continue;
+      } else if (const auto *const raw = std::get_if<std::int64_t>(&values[i]);
+                 raw != nullptr && *raw >= 0 &&
+                 static_cast<std::uint64_t>(*raw) <=
+                     std::numeric_limits<CellRef>::max()) {
         const auto candidate = static_cast<CellRef>(*raw);
         if (core_.arena().contains(candidate)) target = candidate;
       }
@@ -756,10 +766,44 @@ void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
     cellReferences_[slot] = target;
     // Keep the reference visible in the output slot for the VM's normal
     // snapshot and postcondition paths; cellReferences_ preserves its handle
-    // identity when a later structural opcode consumes the slot.
+    // identity when a later structural opcode consumes the slot. A reference
+    // value is written as the reference cell it is, so a later reader takes it
+    // for a reference and not for the content of the cell it names.
+    const bool isReference = target && i < values.size() &&
+                             std::holds_alternative<CellReference>(values[i]);
     core_.writeValue(slot, 0, std::nullopt,
-                     static_cast<std::int64_t>(target.value_or(noCell)));
+                     isReference ? CellValue{CellReference{*target}}
+                                 : CellValue{static_cast<std::int64_t>(
+                                       target.value_or(noCell))});
   }
+}
+
+std::optional<CellRef> VortexVM::writeOutput(const CellRef slot,
+                                             const CellValue &value,
+                                             WriteFault *fault) {
+  clearTypedRegister(slot);
+  if (std::holds_alternative<CellReference>(value)) {
+    const auto slots = std::array{slot};
+    writeCellReferences(slots, {value});
+    if (fault != nullptr) *fault = WriteFault::None;
+    return slot;
+  }
+  cellReferences_.erase(slot);
+  return core_.writeValue(slot, 0, std::nullopt, value, fault);
+}
+
+std::optional<CellRef>
+VortexVM::referenceOperand(const std::vector<CellRef> &operands,
+                           const std::size_t index) const {
+  if (index >= operands.size()) return std::nullopt;
+  const CellRef operand = operands[index];
+  if (const auto published = cellReferences_.find(operand);
+      published != cellReferences_.end())
+    return published->second && core_.arena().contains(*published->second)
+               ? published->second
+               : std::nullopt;
+  const auto named = core_.referenceTarget(operand);
+  return named && core_.arena().contains(*named) ? named : std::nullopt;
 }
 
 std::optional<CellRef>
@@ -814,6 +858,11 @@ CellValue VortexVM::inputValue(const CellRef input) const {
   if (iteratorSlots_.contains(input))
     throw std::invalid_argument("an iterator register is not a scalar input");
   if (const auto resume = resumeValueForInput(input)) return *resume;
+  // A reference cell is the value it is: read through it, an operand would be
+  // the content of the cell it names.
+  if (core_.referenceTarget(input)) {
+    if (const auto held = core_.render(input)) return *held;
+  }
   if (const auto reference = cellReferences_.find(input);
       reference != cellReferences_.end()) {
     if (reference->second && core_.arena().contains(*reference->second)) {
@@ -942,7 +991,10 @@ ExecutionResult VortexVM::executeCellOfInt(const CellRef opcode,
 
     // A reference-carrying slot reads through to the cell it names, as
     // Value's output does, so an unwrapped box feeds this directly.
-    const auto operand       = inputValue(inputs.front());
+    auto operand = inputValue(inputs.front());
+    // A reference already names its cell; the conversion is the identity on it.
+    if (const auto *const named = std::get_if<CellReference>(&operand))
+      operand = static_cast<std::int64_t>(named->cell);
     const auto *const number = std::get_if<std::int64_t>(&operand);
     if (number == nullptr) return fail("CellOfInt operand must be an Int64");
     if (*number < 0) return fail("CellOfInt operand is negative");
@@ -2451,10 +2503,8 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
           kind != OpcodeKind::Linked) {
         for (std::size_t i = 0; i < std::min(outCells.size(), outVals.size());
              ++i) {
-          cellReferences_.erase(outCells[i]);
           WriteFault fault = WriteFault::None;
-          std::ignore      = core_.writeValue(outCells[i], 0, std::nullopt,
-                                              outVals[i], &fault);
+          std::ignore      = writeOutput(outCells[i], outVals[i], &fault);
           if (fault == WriteFault::OpcodeKind) {
             return kindImmutabilityFault(*pipeOp);
           }
@@ -3734,15 +3784,15 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     // A missing member or unbound subject yields false so a guard's
     // `a.missing > n` fails the clause instead of faulting the turn.
     if (inputs.size() >= 2) {
-      const auto referenced    = static_cast<CellRef>(toInt(inputs[0]));
+      const auto referenced    = referenceOperand(inputsOf(opcode), 0);
       const std::string wanted = std::holds_alternative<std::string>(inputs[1])
                                      ? std::get<std::string>(inputs[1])
                                      : std::string{};
       CellValue found{false};
-      if (core_.arena().contains(referenced)) {
+      if (referenced) {
         const auto &dims = core_.dims();
         for (const CellRef member :
-             zigzag::rankAfter(core_.arena(), referenced, dims.step)) {
+             zigzag::rankAfter(core_.arena(), *referenced, dims.step)) {
           core_.arena().consumeWork();
           const auto label =
               core_.arena().linked(member, dims.name, DimVector::POS);
@@ -3763,15 +3813,15 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     // member or unbound subject yields false so the write's caller can
     // fail the clause honestly rather than silently dropping state.
     if (inputs.size() >= 3) {
-      const auto referenced    = static_cast<CellRef>(toInt(inputs[0]));
+      const auto referenced    = referenceOperand(inputsOf(opcode), 0);
       const std::string wanted = std::holds_alternative<std::string>(inputs[1])
                                      ? std::get<std::string>(inputs[1])
                                      : std::string{};
       bool wrote               = false;
-      if (core_.arena().contains(referenced)) {
+      if (referenced) {
         const auto &dims = core_.dims();
         for (const CellRef member :
-             zigzag::rankAfter(core_.arena(), referenced, dims.step)) {
+             zigzag::rankAfter(core_.arena(), *referenced, dims.step)) {
           core_.arena().consumeWork();
           const auto label =
               core_.arena().linked(member, dims.name, DimVector::POS);
@@ -4262,7 +4312,7 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
         zigzag::expectWritten(
             core_.arena().link(*cursor, core_.dims().vars, false, varCell));
       }
-      outputs.emplace_back(valCell);
+      outputs.emplace_back(CellReference{valCell});
     }
     break;
   }
@@ -5333,11 +5383,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         } else {
           for (std::size_t i = 0;
                i < std::min(outCells.size(), newOutputs.size()); ++i) {
-            clearTypedRegister(outCells[i]);
-            cellReferences_.erase(outCells[i]);
             WriteFault fault = WriteFault::None;
-            std::ignore      = core_.writeValue(outCells[i], 0, std::nullopt,
-                                                newOutputs[i], &fault);
+            std::ignore      = writeOutput(outCells[i], newOutputs[i], &fault);
             if (fault == WriteFault::OpcodeKind) {
               return kindImmutabilityFault(*op);
             }
@@ -5443,11 +5490,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                kind != OpcodeKind::Linked) {
       for (std::size_t i = 0; i < std::min(outCells.size(), newOutputs.size());
            ++i) {
-        clearTypedRegister(outCells[i]);
-        cellReferences_.erase(outCells[i]);
         WriteFault fault = WriteFault::None;
-        std::ignore      = core_.writeValue(outCells[i], 0, std::nullopt,
-                                            newOutputs[i], &fault);
+        std::ignore      = writeOutput(outCells[i], newOutputs[i], &fault);
         if (fault == WriteFault::OpcodeKind) {
           return kindImmutabilityFault(*op);
         }

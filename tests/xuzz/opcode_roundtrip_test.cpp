@@ -118,6 +118,11 @@ struct Asm {
   CellRef num(const std::int64_t value) {
     return env.arena.makeScalarCell(value);
   }
+  // A reference cell naming @p target: the term operand of Find and FieldSet,
+  // which travels as the reference does.
+  CellRef ref(const CellRef target) {
+    return env.core.makeReference(target).value();
+  }
   CellRef real(const double value) { return env.arena.makeScalarCell(value); }
   CellRef flag(const bool value) { return env.arena.makeScalarCell(value); }
   CellRef text(const char *value) { return env.arena.makeCell(value); }
@@ -1190,15 +1195,12 @@ std::vector<Recipe> recipes() {
   };
   add({OpcodeKind::Find, [=](Asm &a) {
          const auto term = termOf(a);
-         a.halt(
-             {a.step(OpcodeKind::Find, {a.num(static_cast<std::int64_t>(term)),
-                                        a.text("field")})});
+         a.halt({a.step(OpcodeKind::Find, {a.ref(term), a.text("field")})});
        }});
   add({OpcodeKind::FieldSet, [=](Asm &a) {
          const auto term = termOf(a);
          a.halt({a.step(OpcodeKind::FieldSet,
-                        {a.num(static_cast<std::int64_t>(term)),
-                         a.text("field"), a.text("written")})});
+                        {a.ref(term), a.text("field"), a.text("written")})});
        }});
   add({OpcodeKind::Linked,
        [](Asm &a) {
@@ -1354,9 +1356,10 @@ std::vector<Recipe> recipes() {
 const std::vector<Gap> &gaps() {
   // Find, FieldSet and ProjectTopology were pinned here: the term a number
   // named and the dimensions of an edge were exported as they were and named
-  // nothing, or another cell, once loaded. The opcode table now describes them
-  // (cellNumberOperand, groupDimensionOperand), so the one relocation map moves
-  // them and their round trips are equalities like every other row's.
+  // nothing, or another cell, once loaded. A term is now a reference cell,
+  // which the one relocation map moves by what it names, and the dimensions of
+  // an edge are described by the opcode table (groupDimensionOperand), so their
+  // round trips are equalities like every other row's.
   static const std::vector<Gap> pinned{};
   return pinned;
 }
