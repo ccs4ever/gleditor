@@ -499,6 +499,64 @@ agent MetaUser {
          "+d.clone tail";
 }
 
+// An operand slot is a reference cell that promote relocates by what it names,
+// so no refs record or relocation marker stands for one: the marked inventory
+// holds only the Int64 cells that still carry a position, and the P16 re-kind
+// and restore need no guard to leave a live wing alone.
+TEST(VagentFragmentTest, OperandSlotsTakeNoRefsRecordAndNoRelocationMarker) {
+  FragmentHarness h;
+  auto artifacts = h.pipeline(R"(
+import std:meta
+agent MetaUser {
+  var count: Int := 5
+  def probe(): Int { run(code"count + 1") }
+}
+)");
+  ASSERT_TRUE(artifacts) << describe(artifacts.error());
+  const auto *body = FragmentHarness::firstMethodBody(artifacts->program);
+  ASSERT_NE(body, nullptr);
+  const auto *capture = h.capture(*artifacts, "count");
+  ASSERT_NE(capture, nullptr);
+  const CellRef countCell = h.arena.makeScalarCell(std::int64_t{5});
+  const CompilerBindings bindings{
+      {capture->alias, {countCell, Type{"Int", {}}, /*stateSide=*/true}}};
+  auto context = h.contextOf(*artifacts, bindings);
+  auto statement =
+      h.compiler.compileStatement(*body, bindings, ResultUse::Value, &context);
+  ASSERT_TRUE(statement) << formatDiagnostic(statement.error());
+  ASSERT_EQ(context.emitted.size(), 1U);
+
+  const auto fdims   = mintFragmentDims(h.core);
+  const CellRef head = context.emitted.begin()->second.head;
+  const auto binds   = mintMetaBindSet(
+      h.arena, h.core, h.arena.makeCell("program"), h.arena.makeCell("agent"));
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime runtime{h.core, h.vm, *binds};
+  const auto copy = runtime.reify(head);
+  ASSERT_TRUE(copy) << copy.error();
+
+  std::size_t records = 0;
+  for (const auto source : {head, *copy})
+    for (const auto record : h.chain(source, fdims.refs)) {
+      const auto marked = h.arena.linked(record, fdims.ref, Posward);
+      ASSERT_TRUE(marked.has_value());
+      ++records;
+      EXPECT_FALSE(h.core.wingOwner(*marked).has_value())
+          << "a refs record marks an operand slot";
+    }
+  EXPECT_GT(records, 0U) << "the member cells keep their records";
+
+  std::size_t slots = 0;
+  for (std::size_t cell = 0; cell < h.arena.cellCount(); ++cell) {
+    const auto ref = static_cast<CellRef>(zigzag::ephemeralBit | cell);
+    if (!h.arena.holdsOwn(ref) || !h.core.wingOwner(ref)) continue;
+    ++slots;
+    EXPECT_FALSE(h.arena.linked(ref, fdims.meshRelocation, Posward).has_value())
+        << "an operand slot carries the relocation marker";
+  }
+  EXPECT_GT(slots, 0U);
+}
+
 // ---- refusals --------------------------------------------------------------
 
 TEST(VagentFragmentTest, SpliceOnlyFragmentsRefuseEmission) {

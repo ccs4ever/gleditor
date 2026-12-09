@@ -397,9 +397,10 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         zigzag::expectWritten(arena.link(m, dims.name, DimVector::POS,
                                          arena.makeCell(entry.dimName)));
       pushMember(m);
-      records.refsRecord(entry.cell, entry.name,
-                         entry.name ? std::optional<std::string>{entry.role}
-                                    : std::nullopt);
+      if (!entry.slot)
+        records.refsRecord(entry.cell, entry.name,
+                           entry.name ? std::optional<std::string>{entry.role}
+                                      : std::nullopt);
     }
     // cap$N capture slots — the +d.values edge marks the member as a
     // capture (reify re-appends the slot twin onto the binding's
@@ -414,7 +415,6 @@ compileFragment(const Expr &literal, const FragmentContext &context,
       zigzag::expectWritten(
           arena.link(m, dims.values, DimVector::POS, entry.slot));
       pushMember(m);
-      records.refsRecord(entry.slot, std::nullopt, std::nullopt);
     }
 
     // ---- Recipe-member refs records ---------------------------------------

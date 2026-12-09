@@ -1506,7 +1506,6 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
   // Ref-capture records: `+d.refFor → the source slot`. Internal
   // referents rebind through the fresh map; external verbatim; a
   // `+d.name`-bearing member re-resolves a dimension *name*.
-  std::vector<CellRef> captureSlots;
   for (std::size_t i = 0; i < members.size(); ++i) {
     if (kinds[i] != Kind::RefCapture) continue;
     const auto m    = members[i];
@@ -1544,7 +1543,6 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
           arena.link(zigzag::rankTail(arena, binding, *cloneDim), *cloneDim,
                      Posward, newSlot));
     }
-    captureSlots.push_back(newSlot);
   }
 
   // `+d.refs` regeneration on the copy — the same chain shape the memo
@@ -1601,13 +1599,6 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
       zigzag::expectWritten(arena.link(markedCopy, binds_.dims.meshRelocation,
                                        Posward, arena.makeCell("cell")));
     }
-    appendRef(copy);
-  }
-  for (const auto slot : captureSlots) {
-    const auto copy = arena.makeCell();
-    zigzag::expectWritten(arena.link(copy, binds_.dims.ref, Posward, slot));
-    zigzag::expectWritten(arena.link(slot, binds_.dims.meshRelocation, Posward,
-                                     arena.makeCell("cell")));
     appendRef(copy);
   }
 
