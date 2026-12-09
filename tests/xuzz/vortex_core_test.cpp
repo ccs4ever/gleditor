@@ -683,6 +683,31 @@ TEST(VortexCoreTest, SignedArithmeticOverflowRejectsWithoutWritingAnyOutput) {
   }
 }
 
+TEST(VortexCoreTest, ArithmeticOnAReferenceRefusesByNameAndWritesNothing) {
+  // A reference names a cell; reading its number as an operand is the
+  // integer-for-cell confusion the value model exists to end.
+  const std::vector<std::pair<OpcodeKind, std::size_t>> kinds{
+      {OpcodeKind::Add, 2}, {OpcodeKind::Sub, 2}, {OpcodeKind::Mul, 2},
+      {OpcodeKind::Div, 2}, {OpcodeKind::Mod, 2}, {OpcodeKind::Neg, 1},
+      {OpcodeKind::Abs, 1}, {OpcodeKind::Min, 2}, {OpcodeKind::Max, 2},
+      {OpcodeKind::Lt, 2},  {OpcodeKind::Gte, 2}};
+  for (const auto &[kind, arity] : kinds) {
+    SCOPED_TRACE(static_cast<int>(kind));
+    TestHarness h;
+    const auto target = h.arena.makeCell("target");
+    std::vector<CellValue> inputs(arity, CellValue{std::int64_t{1}});
+    inputs[0]      = CellValue{zigzag::vortex::CellReference{target}};
+    auto execution = executeNumeric(h, kind, inputs);
+    EXPECT_FALSE(execution.result.success);
+    EXPECT_EQ(execution.result.contractViolation,
+              ContractViolationKind::Precondition);
+    EXPECT_THAT(execution.result.errorMessage,
+                ::testing::HasSubstr("not a number"));
+    for (const auto output : execution.outputs)
+      EXPECT_EQ(h.core.render(output), CellValue{std::int64_t{123}});
+  }
+}
+
 TEST(VortexCoreTest, SignedArithmeticSafeEdgesAndUnaryDoubleRemainValid) {
   constexpr auto min = std::numeric_limits<std::int64_t>::min();
   constexpr auto max = std::numeric_limits<std::int64_t>::max();
