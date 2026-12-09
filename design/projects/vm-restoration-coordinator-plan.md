@@ -1225,7 +1225,6 @@ Card slotrefs built (2026-12-09, section 12 of `vortex-operand-references.md` an
 `ProjectTopology` relocate through the table and their C4 pins are equalities. Ops format 5, fixtures
 regenerated, operand fetch about 13 % faster. Stage 3 (P16 and `restateRefSlots` for slots) and stage
 4 (other integer references) remain.
-||||||| a90fddb3
 
 
 Card N3 built (2026-12-09, `vortex-nested-closures.md` section 16, branch `n3uses`, owner approval
