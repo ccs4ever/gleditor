@@ -72,7 +72,7 @@ optionalRefCell(zigzag::ArenaManifold &arena, CellRef ref) {
 
 /// Mint the reference cell for @p ref: a record field, a member ref or a term
 /// ref. Promote follows it when the caller vouches `referenceHandles(arena)`,
-/// so it takes no relocation marker and no inventory record. For a referent
+/// so it needs no marker or inventory record. For a referent
 /// that must exist; a missing one is a bug in the caller and refused by name
 /// rather than written as a number a reader would take for a cell.
 [[nodiscard]] inline CellRef refCell(zigzag::ArenaManifold &arena,
@@ -172,19 +172,13 @@ inline void writeInt(zigzag::ArenaManifold &arena, CellRef cell,
       cell, xanadu::ValueKind::Int64, std::bit_cast<std::uint64_t>(value)));
 }
 
-/// Writes the cell a marked ref cell stands for in the spelling @p like has:
-/// a reference cell (OpHandle) names @p target, and an Int64 stays an Int64
-/// position — the reified copy's recipe members, which a later card
-/// converts. @p like is the cell's counterpart that is already written (the
-/// source slot of a reified twin, the cell itself on a rebind), because a
-/// slot minted but not yet written has no kind to read.
+/// Points the reference cell @p cell at @p target. A slot whose referent is
+/// rebound after a replay (a dimension, a registered head) stays a reference
+/// cell: promote follows it by what it names, so it needs no number spelling.
 inline void writeReferent(zigzag::ArenaManifold &arena, CellRef cell,
-                          CellRef target, CellRef like) {
-  if (arena.valueKindOf(like) == xanadu::ValueKind::OpHandle)
-    zigzag::expectWritten(arena.setValueBits(
-        cell, xanadu::ValueKind::OpHandle, static_cast<std::uint64_t>(target)));
-  else
-    writeInt(arena, cell, static_cast<std::int64_t>(target));
+                          CellRef target) {
+  zigzag::expectWritten(arena.setValueBits(cell, xanadu::ValueKind::OpHandle,
+                                           static_cast<std::uint64_t>(target)));
 }
 
 } // namespace xanadu::vagent

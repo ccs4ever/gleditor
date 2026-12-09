@@ -1,7 +1,7 @@
 #pragma once
 
 // The P16 checkpoint ceremony *interface*: the three-state flag, the
-// re-kind/restore windows, and the no-interleave discipline
+// checkpoint window, and the no-interleave discipline
 // (design/vagent-metaprogramming-implementation.md lines 526-575,
 // design/vagent-metaprogramming.md spec :2163-2179).
 //
@@ -31,21 +31,17 @@ class P16Ceremony {
 public:
   // Flag-time window: called from the Executor callback when a
   // checkpoint message is processed with pending(pid)==1 (sole-queued).
-  // Re-kinds the marked ref slots (Int64 → OpHandle over the marker
-  // inventory phase-3 emission + reify mint). Returns false to veto.
+  // Opens the checkpoint window. Returns false to veto.
   [[nodiscard]] virtual bool onFlagged() = 0;
 
-  // End-of-flagged-turn window: pending(pid)==0 re-check passed —
-  // restore every re-kinded slot (OpHandle → Int64(*handleTarget))
-  // kind-guarded, minus the +d.name-bearing records the dim arm owns
-  // (spec :2394-2396). Returns the publish command — issued
-  // synchronously from the same callback (no-interleave, spec
-  // :2171-2179): no turn of either kind may run between this point and
-  // publishValue.
+  // End-of-flagged-turn window: pending(pid)==0 re-check passed. Returns
+  // the publish command's verdict — issued synchronously from the same callback
+  // (no-interleave, spec :2171-2179): no turn of either kind may run between
+  // this point and publishValue.
   [[nodiscard]] virtual std::expected<void, std::string> onFlaggedTurnEnd() = 0;
 
-  // Kind-guarded restore on every exit path — abort/fault/short-turn.
-  // Idempotent: safe to call when nothing was re-kinded.
+  // Closes the window on every exit path — abort/fault/short-turn.
+  // Idempotent: safe to call when no window is open.
   virtual void restoreAll() = 0;
 
   virtual ~P16Ceremony() = default;

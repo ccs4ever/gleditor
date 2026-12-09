@@ -1,22 +1,16 @@
 // Phase-6 P16 checkpoint-ceremony tests (design/vagent-metaprogramming-
-// implementation.md :526-575; spec :2163-2179's flag windows, :2394-2406's
-// arm split, :2422-2432's donor/copy kind split). `p16.cpp`'s concrete
-// object is driven here the way the mesh's `pumpOne` drives it: flag →
-// re-kind → publish → restore, with `regenesisCycle` standing in for the
-// bound publish command so the promote runs under re-kinded handles.
+// implementation.md :526-575; spec :2163-2179's flag windows). `p16.cpp`'s
+// concrete object is driven here the way the mesh's `pumpOne` drives it: flag
+// -> publish -> drain, with `regenesisCycle` standing in for the bound
+// publish command.
 //
-// Two fixture shapes cover the exit criteria:
-//
-//  - Session-side authoring: registered heads and +d.refs records built
-//    directly on the arena — the kind-guard arms in isolation (ephemeral
-//    vs persistent positions, name-records, the malformed-record veto,
-//    restoreAll's idempotency, installedCopies joining the sweep).
-//
-//  - The acceptance journey: learn_plan → onFlagged → publish inside
-//    onFlaggedTurnEnd (a real promote+rebuild) → runGenesis → learn_where
-//    → the same again — two checkpoint/resume cycles whose recipes carry
-//    *real* promoted positions instead of the stale arena int64s a
-//    checkpoint-free promote leaves behind.
+// The ceremony no longer re-kinds anything: a reified copy's recipe members
+// are reference cells, which promote relocates by what they name, so the
+// checkpoint needs no Int64 -> OpHandle window. What is tested is the flag
+// state machine, and the acceptance journey: learn_plan -> onFlagged ->
+// publish inside onFlaggedTurnEnd (a real promote+rebuild) -> runGenesis ->
+// learn_where -> the same again, with exactly one installed clause after each
+// resume.
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -204,368 +198,53 @@ Session makeSession(Image &f) {
 }
 
 // ---------------------------------------------------------------------------
-// Arena-side record authoring — the same +d.refs shape emission/reify mint
+// The flag state machine in isolation
 // ---------------------------------------------------------------------------
 
-/// A marked cell: Int64 payload plus its own freshly minted
-/// `d.mesh.relocation → "cell"` marker edge.
-CellRef markCell(ArenaManifold &arena, DimRef meshRelocation,
-                 std::int64_t value) {
-  const auto cell = arena.makeScalarCell(value);
-  zigzag::expectWritten(
-      arena.link(cell, meshRelocation, Posward, arena.makeCell("cell")));
-  return cell;
-}
-
-/// Append `rec` to `head`'s +d.refs chain: head `+d.refs → first`, then
-/// `+d.step` — reify/fragment's chain shape.
-void pushRefRecord(ArenaManifold &arena, const MetaBindSet &binds, DimRef step,
-                   CellRef head, std::optional<CellRef> &tail, CellRef rec) {
-  if (!tail)
-    zigzag::expectWritten(arena.link(head, binds.dims.refs, Posward, rec));
-  else
-    zigzag::expectWritten(arena.link(*tail, step, Posward, rec));
-  tail = rec;
-}
-
-/// A ref-record (no `+d.name`) marking `marked`.
-CellRef refRecord(ArenaManifold &arena, const MetaBindSet &binds,
-                  CellRef marked) {
-  const auto rec = arena.makeCell();
-  zigzag::expectWritten(arena.link(rec, binds.dims.ref, Posward, marked));
-  return rec;
-}
-
-/// A name-record (`+d.name`, optional `+d.grab` role) marking `marked` —
-/// never carries a marker itself.
-CellRef nameRecord(ArenaManifold &arena, const MetaBindSet &binds,
-                   VortexCore &core, CellRef marked, std::string_view name,
-                   std::optional<std::string_view> role = std::nullopt) {
-  const auto rec = refRecord(arena, binds, marked);
-  zigzag::expectWritten(
-      arena.link(rec, core.dims().name, Posward, arena.makeCell(name)));
-  if (role)
-    zigzag::expectWritten(
-        arena.link(rec, core.dims().grab, Posward, arena.makeCell(*role)));
-  return rec;
-}
-
-/// Every marked cell the ceremony's sweep enumerates on `head`: ref-
-/// records' `+d.ref` targets, name-records excluded — mirrors the
-/// object's own inventory so a test can diff the two sets by hand.
-std::vector<CellRef> markedOnHead(ArenaManifold &arena,
-                                  const MetaBindSet &binds, VortexCore &core,
-                                  CellRef head) {
-  std::vector<CellRef> out;
-  for (auto rec = arena.linked(head, binds.dims.refs, Posward);
-       rec && arena.contains(*rec);
-       rec = arena.linked(*rec, core.dims().step, Posward)) {
-    const auto marked = arena.linked(*rec, binds.dims.ref, Posward);
-    if (!marked || arena.linked(*rec, core.dims().name, Posward)) continue;
-    out.push_back(*marked);
-  }
-  return out;
-}
-
-/// Register `head` on the agent's `+d.code` rank (append order: each
-/// head's own +d.code edge names the next).
-void registerHead(ArenaManifold &arena, const MetaBindSet &binds, CellRef head,
-                  CellRef &codeTail) {
-  zigzag::expectWritten(arena.link(codeTail, binds.dims.code, Posward, head));
-  codeTail = head;
-}
-
-/// A minimal fragment head arena-side: `+d.entry` only — the sweep's
-/// inventory hangs off `+d.refs`, not the recipe, for the unit arms.
-CellRef arenaHead(ArenaManifold &arena, const MetaBindSet &binds, CellRef op) {
-  const auto head = arena.makeCell();
-  zigzag::expectWritten(arena.link(head, binds.dims.entry, Posward, op));
-  return head;
-}
-
-// ---------------------------------------------------------------------------
-// The kind-guard arms in isolation
-// ---------------------------------------------------------------------------
-
-TEST(VagentP16Test, OnFlaggedRekindsOnlyMarkedEphemeralPositions) {
-  Image f;
-  buildImage(f);
-  auto s   = makeSession(f);
-  auto &ar = s.arena();
-  auto &co = s.core();
-
-  const auto head = arenaHead(ar, s.binds, f.opA);
-  auto codeTail   = s.agentCell;
-  registerHead(ar, s.binds, head, codeTail);
-
-  // Four marked cells, one per arm:
-  //   eph  — Int64 naming an ephemeral arena cell → re-kinds.
-  //   pers — Int64 naming a persistent fold cell → stays Int64.
-  //   dir  — Int64(-1), a tuple's sign field → stays Int64.
-  //   name — the name-record's slot → the sweep never sees it.
-  const auto referent = ar.makeCell("referent");
-  const auto eph      = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(referent));
-  const auto pers     = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(f.programRoot));
-  const auto dir      = markCell(ar, s.binds.dims.meshRelocation, -1);
-  const auto nameSlot = ar.makeScalarCell(
-      static_cast<std::int64_t>(referent)); // unmarked, by design
-
-  std::optional<CellRef> tail;
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, eph));
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, pers));
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, dir));
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                nameRecord(ar, s.binds, co, nameSlot, "reify:src:x:0",
-                           std::string_view{"run"}));
-
-  int calls = 0;
-  auto c    = makeP16Ceremony(ar, co, s.binds,
-                              [&](void) -> std::expected<void, std::string> {
-                             ++calls;
-                             return {};
-                           });
+TEST(VagentP16Test, TurnEndPublishesInsideTheOpenWindow) {
+  int published = 0;
+  auto c        = makeP16Ceremony([&]() -> std::expected<void, std::string> {
+    ++published;
+    return {};
+  });
   ASSERT_TRUE(c->onFlagged());
-
-  EXPECT_EQ(ar.valueKindOf(eph), xanadu::ValueKind::OpHandle);
-  EXPECT_EQ(ar.handleTarget(eph).value_or(noCell), referent)
-      << "the handle names the position the Int64 spelled";
-  EXPECT_EQ(ar.valueKindOf(pers), xanadu::ValueKind::Int64)
-      << "a persistent referent already spells its durable name";
-  EXPECT_EQ(ar.valueKindOf(dir), xanadu::ValueKind::Int64)
-      << "a ±1 sign field is data, not a position";
-  EXPECT_EQ(ar.valueKindOf(nameSlot), xanadu::ValueKind::Int64)
-      << "the name-record's slot is the name arm's, never re-kinded";
-  EXPECT_EQ(calls, 0);
-
-  ASSERT_TRUE(c->onFlaggedTurnEnd().has_value());
-  EXPECT_EQ(calls, 1);
-  EXPECT_EQ(ar.valueKindOf(eph), xanadu::ValueKind::Int64);
-  EXPECT_EQ(ar.asInt64(eph).value_or(0), static_cast<std::int64_t>(referent))
-      << "restore re-spells the original position";
+  EXPECT_TRUE(c->onFlaggedTurnEnd().has_value());
+  EXPECT_EQ(published, 1);
 }
 
-TEST(VagentP16Test, TurnEndPublishesWhileMarkedCellsStandOpHandle) {
-  Image f;
-  buildImage(f);
-  auto s   = makeSession(f);
-  auto &ar = s.arena();
-  auto &co = s.core();
-
-  const auto head = arenaHead(ar, s.binds, f.opA);
-  auto codeTail   = s.agentCell;
-  registerHead(ar, s.binds, head, codeTail);
-
-  const auto referent = ar.makeCell();
-  const auto marked   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(referent));
-  std::optional<CellRef> tail;
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, marked));
-
-  // The publish command's whole point: it runs *inside* the window —
-  // observe the re-kinded kind at call time, not the restored one.
-  xanadu::ValueKind kindAtPublish = xanadu::ValueKind::Int64;
-  auto c                          = makeP16Ceremony(ar, co, s.binds,
-                                                    [&](void) -> std::expected<void, std::string> {
-                             kindAtPublish = ar.valueKindOf(marked);
-                             return {};
-                           });
+TEST(VagentP16Test, SecondWindowOnTopOfAnOpenOneVetoes) {
+  auto c =
+      makeP16Ceremony([]() -> std::expected<void, std::string> { return {}; });
   ASSERT_TRUE(c->onFlagged());
-  ASSERT_TRUE(c->onFlaggedTurnEnd().has_value());
-  EXPECT_EQ(kindAtPublish, xanadu::ValueKind::OpHandle)
-      << "the publish ran before the restore, under re-kinded handles";
-  EXPECT_EQ(ar.valueKindOf(marked), xanadu::ValueKind::Int64);
+  EXPECT_FALSE(c->onFlagged())
+      << "a window never drained must not stack a second";
+  c->restoreAll();
+  EXPECT_TRUE(c->onFlagged()) << "restoreAll closes the window";
 }
 
-TEST(VagentP16Test, PublishRefusalRestoresAndReArms) {
-  Image f;
-  buildImage(f);
-  auto s   = makeSession(f);
-  auto &ar = s.arena();
-  auto &co = s.core();
-
-  const auto head = arenaHead(ar, s.binds, f.opA);
-  auto codeTail   = s.agentCell;
-  registerHead(ar, s.binds, head, codeTail);
-
-  const auto referent = ar.makeCell();
-  const auto marked   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(referent));
-  std::optional<CellRef> tail;
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, marked));
-
-  int attempts = 0;
-  auto c       = makeP16Ceremony(ar, co, s.binds,
-                                 [&](void) -> std::expected<void, std::string> {
-                             ++attempts;
-                             if (attempts == 1)
-                               return std::unexpected("transient publish "
-                                                                  "refusal");
-                             return {};
-                           });
+TEST(VagentP16Test, PublishRefusalClosesTheWindowAndReArms) {
+  bool refuse = true;
+  auto c      = makeP16Ceremony([&]() -> std::expected<void, std::string> {
+    if (refuse) return std::unexpected("refused");
+    return {};
+  });
   ASSERT_TRUE(c->onFlagged());
   const auto first = c->onFlaggedTurnEnd();
   ASSERT_FALSE(first.has_value());
-  EXPECT_EQ(ar.valueKindOf(marked), xanadu::ValueKind::Int64)
-      << "a publish refusal still restores the live arena";
-
-  // The mesh leaves the flag Raised: the next sole-queued turn runs the
-  // whole window again.
-  ASSERT_TRUE(c->onFlagged());
+  EXPECT_EQ(first.error(), "refused");
+  refuse = false;
+  ASSERT_TRUE(c->onFlagged()) << "the flag re-arms after a refusal";
   EXPECT_TRUE(c->onFlaggedTurnEnd().has_value());
-  EXPECT_EQ(attempts, 2);
-  EXPECT_EQ(ar.asInt64(marked).value_or(0),
-            static_cast<std::int64_t>(referent));
 }
 
-TEST(VagentP16Test, RestoreAllIsIdempotentAcrossEveryExit) {
-  Image f;
-  buildImage(f);
-  auto s   = makeSession(f);
-  auto &ar = s.arena();
-  auto &co = s.core();
-
-  const auto head = arenaHead(ar, s.binds, f.opA);
-  auto codeTail   = s.agentCell;
-  registerHead(ar, s.binds, head, codeTail);
-
-  const auto referent = ar.makeCell();
-  const auto marked   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(referent));
-  std::optional<CellRef> tail;
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, marked));
-
-  auto c = makeP16Ceremony(
-      ar, co, s.binds,
-      [&](void) -> std::expected<void, std::string> { return {}; });
-  // No window open: the drain is a no-op.
-  c->restoreAll();
-  EXPECT_EQ(ar.valueKindOf(marked), xanadu::ValueKind::Int64);
-
-  // An aborted window: re-kind, then drain twice — the second call
-  // proves the kind guard.
-  ASSERT_TRUE(c->onFlagged());
-  ASSERT_EQ(ar.valueKindOf(marked), xanadu::ValueKind::OpHandle);
-  c->restoreAll();
-  EXPECT_EQ(ar.asInt64(marked).value_or(0),
-            static_cast<std::int64_t>(referent));
-  c->restoreAll();
-  EXPECT_EQ(ar.asInt64(marked).value_or(0),
-            static_cast<std::int64_t>(referent));
-
-  // The window is reusable afterwards: flag → publish → restore.
-  ASSERT_TRUE(c->onFlagged());
-  EXPECT_TRUE(c->onFlaggedTurnEnd().has_value());
-  EXPECT_EQ(ar.valueKindOf(marked), xanadu::ValueKind::Int64);
-}
-
-TEST(VagentP16Test, MissingRefCellVetoesTheFlag) {
-  Image f;
-  buildImage(f);
-  auto s   = makeSession(f);
-  auto &ar = s.arena();
-  auto &co = s.core();
-
-  const auto head = arenaHead(ar, s.binds, f.opA);
-  auto codeTail   = s.agentCell;
-  registerHead(ar, s.binds, head, codeTail);
-
-  const auto referent = ar.makeCell();
-  const auto marked   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(referent));
-  std::optional<CellRef> tail;
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, marked));
-  // A record with no +d.ref — the inventory is broken, so the flag
-  // vetoes rather than checkpoint a silently-short inventory.
-  const auto broken = ar.makeCell();
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail, broken);
-
-  auto c = makeP16Ceremony(
-      ar, co, s.binds,
-      [&](void) -> std::expected<void, std::string> { return {}; });
-  EXPECT_FALSE(c->onFlagged());
-  EXPECT_EQ(ar.valueKindOf(marked), xanadu::ValueKind::Int64)
-      << "the veto happens before any cell changes kind";
-}
-
-TEST(VagentP16Test, InstalledCopiesJoinTheSweep) {
-  Image f;
-  buildImage(f);
-  auto s   = makeSession(f);
-  auto &ar = s.arena();
-  auto &co = s.core();
-
-  // One head on the +d.code rank, one only reachable through the
-  // installed-copy list — replay-installed copies hang off program-side
-  // anchors a head-only sweep never reaches.
-  const auto head = arenaHead(ar, s.binds, f.opA);
-  auto codeTail   = s.agentCell;
-  registerHead(ar, s.binds, head, codeTail);
-  const auto copy = arenaHead(ar, s.binds, f.opB);
-
-  const auto ref0     = ar.makeCell();
-  const auto onHead   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(ref0));
-  const auto ref1     = ar.makeCell();
-  const auto onCopy   = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(ref1));
-  const auto ref2     = ar.makeCell();
-  const auto unlisted = markCell(ar, s.binds.dims.meshRelocation,
-                                 static_cast<std::int64_t>(ref2));
-
-  std::optional<CellRef> tail;
-  pushRefRecord(ar, s.binds, co.dims().step, head, tail,
-                refRecord(ar, s.binds, onHead));
-  tail.reset();
-  pushRefRecord(ar, s.binds, co.dims().step, copy, tail,
-                refRecord(ar, s.binds, onCopy));
-  // A third head's record stays outside the inventory entirely — no
-  // +d.code registration, not in installedCopies.
-  const auto stray = arenaHead(ar, s.binds, f.opA);
-  tail.reset();
-  pushRefRecord(ar, s.binds, co.dims().step, stray, tail,
-                refRecord(ar, s.binds, unlisted));
-
-  auto c = makeP16Ceremony(
-      ar, co, s.binds,
-      [&](void) -> std::expected<void, std::string> { return {}; }, {copy});
-  ASSERT_TRUE(c->onFlagged());
-  EXPECT_EQ(ar.valueKindOf(onHead), xanadu::ValueKind::OpHandle);
-  EXPECT_EQ(ar.valueKindOf(onCopy), xanadu::ValueKind::OpHandle)
-      << "the installed copy's inventory is the sweep's second half";
-  EXPECT_EQ(ar.valueKindOf(unlisted), xanadu::ValueKind::Int64);
-}
-
-TEST(VagentP16Test, ReifyRegeneratesOneMarkerPerRefCell) {
-  Image f;
-  buildImage(f);
-  auto s   = makeSession(f);
-  auto &ar = s.arena();
-  auto &co = s.core();
-  MetaRuntime meta(co, s.ctx->vm, s.binds);
-
-  const auto copy = meta.reify(f.progHeadA);
-  ASSERT_TRUE(copy.has_value()) << (copy ? "" : copy.error());
-
-  // Every +d.refs record's marked cell carries exactly the marker edge
-  // (`d.mesh.relocation` is single-valued, so presence is the count);
-  // name-records carry none by definition of the arm split.
-  std::size_t refs = 0;
-  for (const auto marked : markedOnHead(ar, s.binds, co, *copy)) {
-    const auto marker = ar.linked(marked, s.binds.dims.meshRelocation, Posward);
-    ASSERT_TRUE(marker.has_value()) << "a ref cell missed its marker";
-    EXPECT_EQ(ar.textOf(*marker), "cell");
-    ++refs;
-  }
-  EXPECT_GT(refs, 0U) << "the copy's own recipe members join +d.refs";
+TEST(VagentP16Test, TurnEndWithNoWindowRefuses) {
+  int published = 0;
+  auto c        = makeP16Ceremony([&]() -> std::expected<void, std::string> {
+    ++published;
+    return {};
+  });
+  EXPECT_FALSE(c->onFlaggedTurnEnd().has_value());
+  EXPECT_EQ(published, 0);
 }
 
 /// The clauses a host symbol carries whose `+d.name` starts `patch:` —
@@ -610,39 +289,19 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
   const auto clause = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
 
-  // The session-minted registered heads carry marked cells whose int64s
-  // are *ephemeral* positions — the re-kind is what makes them real.
-  auto heads0 = zigzag::rankAfter(a0, s0.agentCell, s0.binds.dims.code);
-  ASSERT_FALSE(heads0.empty()) << "learn_plan registered no heads";
-  bool sawEphemeral = false;
-  for (const auto head : heads0)
-    for (const auto marked : markedOnHead(a0, s0.binds, co0, head))
-      if (const auto v = a0.asInt64(marked);
-          v && zigzag::isEphemeral(static_cast<CellRef>(*v)))
-        sawEphemeral = true;
-  ASSERT_TRUE(sawEphemeral)
-      << "fixture drift: no ephemeral positions to checkpoint";
-
   // Cycle 1's publish command IS the re-genesis: promote under the
   // re-kinded handles, file, rebuild, fresh context — bound the way the
   // adapter binds publishValue.
   std::optional<RegenesisResult> cycle;
-  auto c1 = makeP16Ceremony(
-      a0, co0, s0.binds, [&](void) -> std::expected<void, std::string> {
-        auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent);
-        if (!c) return std::unexpected(c.error());
-        cycle = std::move(*c);
-        return {};
-      });
-  ASSERT_TRUE(c1->onFlagged()) << "the flag-time re-kind refused";
+  auto c1 = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
+    auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    cycle = std::move(*c);
+    return {};
+  });
+  ASSERT_TRUE(c1->onFlagged()) << "the flag-time window refused";
   ASSERT_TRUE(c1->onFlaggedTurnEnd().has_value());
   ASSERT_TRUE(cycle.has_value()) << "no publish command ran";
-
-  // The live session restored: every marked cell reads Int64 again.
-  for (const auto head : heads0)
-    for (const auto marked : markedOnHead(a0, s0.binds, co0, head))
-      EXPECT_EQ(a0.valueKindOf(marked), xanadu::ValueKind::Int64)
-          << "a marked cell stayed re-kinded past the window";
 
   // -- Resume: genesis over the checkpoint's fold ----------------------
   const GenesisRoots roots{
@@ -658,35 +317,46 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
   ASSERT_TRUE(out1.has_value()) << (out1 ? "" : out1.error());
   EXPECT_EQ(out1->patchesReplayed, 1U);
   EXPECT_EQ(out1->patchesDropped, 0U);
-  EXPECT_GT(out1->refRecordsRebound, 0U)
-      << "no OpHandle writeback ran — the checkpoint's handles never "
-         "reached the fold";
-
-  // The resumed heads' marked cells all rehydrated to *persistent*
-  // positions — the discriminator against the stale-int64 flow.
-  for (const auto head :
-       zigzag::rankAfter(a1, cycle->agentCell, out1->binds.dims.code))
-    for (const auto marked :
-         markedOnHead(a1, out1->binds, cycle->context->core, head)) {
-      const auto v = a1.asInt64(marked);
-      ASSERT_TRUE(v.has_value()) << "a marked cell is not Int64-kind";
-      // Verbatim sign fields (±1) are non-positions and fine; an
-      // arena-local position would have resumed with its ephemeral
-      // bit still set — the re-kind's whole point is that none do.
-      EXPECT_FALSE(zigzag::isEphemeral(static_cast<CellRef>(*v)))
-          << "a re-kinded position resumed as a stale ephemeral";
-    }
 
   // The replayed clause resolves to the recorded op kind — the isomorph
   // is real: its recipe replayed positions, not delegation fall-through.
   const auto &dims1   = cycle->context->core.dims();
   const auto clauses1 = patchClauses(a1, f.hostSym, dims1.clause, dims1.name);
-  ASSERT_EQ(clauses1.size(), 1U) << "the patch clause never installed";
+  ASSERT_EQ(clauses1.size(), 1U)
+      << "the learned clause must install exactly once across a resume";
   const auto clauseOnRank = clauses1.front();
   const auto grabCopy     = a1.linked(clauseOnRank, dims1.grab, Posward);
   ASSERT_TRUE(grabCopy.has_value());
   EXPECT_EQ(resolveOpInt(a1, *grabCopy, dimAt(f, "d.entry")).value_or(-1),
             static_cast<std::int64_t>(OpcodeKind::Nop));
+
+  // The copy's recipe members are reference cells; the only numbers are a
+  // tuple's direction and a dimension anchor, and nothing is marked.
+  std::size_t referenceMembers = 0;
+  for (auto member = a1.linked(*grabCopy, out1->binds.dims.recipe, Posward);
+       member && a1.contains(*member);
+       member = a1.linked(*member, dims1.step, Posward)) {
+    if (a1.valueKindOf(*member) == xanadu::ValueKind::OpHandle) {
+      ++referenceMembers;
+      continue;
+    }
+    const auto number = a1.asInt64(*member);
+    ASSERT_TRUE(number.has_value());
+    EXPECT_TRUE(*number == 1 || *number == -1 ||
+                a1.linked(*member, dims1.name, Posward))
+        << "a recipe member is a bare position, not a reference";
+  }
+  EXPECT_GT(referenceMembers, 0U);
+
+  // A fold that already carries the learned clause (a second genesis over the
+  // same arena stands for a reference that carried it) is recognised: the same
+  // clause cell stays, no second install appears.
+  const auto again = runGenesis(f.store, f.store, a1, cycle->context->core,
+                                cycle->context->vm, roots);
+  ASSERT_TRUE(again.has_value()) << (again ? "" : again.error());
+  const auto after = patchClauses(a1, f.hostSym, dims1.clause, dims1.name);
+  ASSERT_EQ(after.size(), 1U) << "a carried clause was installed a second time";
+  EXPECT_EQ(after.front(), clauseOnRank) << "the clause lost its identity";
 
   // -- Session 2 on the resumed context: learn_where, checkpoint again -
   auto binds1 = mintMetaBindSet(a1, cycle->context->core, f.programRoot,
@@ -701,18 +371,13 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
   const auto replaced = meta1.learnWhere(clauseOnRank, f.progHeadB);
   ASSERT_TRUE(replaced.has_value()) << (replaced ? "" : replaced.error());
 
-  // The second ceremony's inventory is the resumed session's: +d.code
-  // heads plus genesis's own install set.
   std::optional<RegenesisResult> cycle2;
-  auto c2 = makeP16Ceremony(
-      a1, cycle->context->core, *binds1,
-      [&](void) -> std::expected<void, std::string> {
-        auto c = regenesisCycle(f.store, a1, cycle->agentCell, f.imageExtent);
-        if (!c) return std::unexpected(c.error());
-        cycle2 = std::move(*c);
-        return {};
-      },
-      out1->installedCopies);
+  auto c2 = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
+    auto c = regenesisCycle(f.store, a1, cycle->agentCell, f.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    cycle2 = std::move(*c);
+    return {};
+  });
   ASSERT_TRUE(c2->onFlagged());
   ASSERT_TRUE(c2->onFlaggedTurnEnd().has_value());
   ASSERT_TRUE(cycle2.has_value());
@@ -731,7 +396,6 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
   EXPECT_EQ(out2->patchesReplayed, 2U)
       << "both patch records must replay across the second checkpoint";
   EXPECT_EQ(out2->patchesDropped, 0U);
-  EXPECT_GT(out2->refRecordsRebound, 0U);
 
   // patch:N's clause re-installed and patch:M's learn_where re-pointed
   // the *same* clause's +d.grab — the where-copy resolves to frag-b's

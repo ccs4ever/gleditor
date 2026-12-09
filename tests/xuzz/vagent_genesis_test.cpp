@@ -145,9 +145,8 @@ struct DurableProgram {
   CellRef deadPatch{noCell};
   // (e) witness slots.
   CellRef runSlot{noCell}, callSlot{noCell}, callInstalledSlot{noCell},
-      plainSlot{noCell}, handleSlot{noCell}, intSlot{noCell};
+      plainSlot{noCell};
   CellRef anchorMember{noCell}, customAnchorMember{noCell};
-  std::int64_t intSlotValue   = 0;
   std::int64_t authoredSerial = 0;
   std::uint32_t imageExtent   = 0;
 };
@@ -368,11 +367,6 @@ void buildDurableProgram(DurableProgram &f) {
                         std::string_view{"call"}));
   pushRef(mintRefRecord(f, a, f.plainSlot, std::string_view{"reify:src:body:1"},
                         std::nullopt));
-  f.handleSlot = a.opHandle(static_cast<std::uint32_t>(f.progBodyOp), f.at);
-  pushRef(mintRefRecord(f, a, f.handleSlot, std::nullopt, std::nullopt));
-  f.intSlotValue = 4242;
-  f.intSlot      = a.scalar(f.intSlotValue, f.at);
-  pushRef(mintRefRecord(f, a, f.intSlot, std::nullopt, std::nullopt));
 
   // ---- the durable counter and the patch EDL -------------------------
   f.authoredSerial = 9;
@@ -566,13 +560,9 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
   EXPECT_EQ(outcome->patchesReplayed, 4U);
   EXPECT_EQ(outcome->patchesDropped, 1U);
   EXPECT_EQ(outcome->installedCopies.size(), 6U);
-  // (e): all four name-records, the anchors, the lone OpHandle.
+  // (e): all four name-records and the anchors.
   EXPECT_GE(outcome->nameRecordsRebound, 4U);
   EXPECT_GE(outcome->dimRecordsRebound, 7U);
-  // The donor's handle and its installed copy: a copy of a reference is a
-  // reference now (the value model carries it), where it used to arrive as
-  // empty text.
-  EXPECT_EQ(outcome->refRecordsRebound, 2U);
 
   const auto &dims = gc.context->core.dims();
   const auto entry = dimAt(f, "d.entry");
@@ -664,34 +654,30 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
   EXPECT_TRUE(tombstone) << "no fault:patch:4 d.vars record was minted";
 
   // ---- (e): the name-records ----------------------------------------
-  EXPECT_EQ(ar.asInt64(f.runSlot).value_or(-1),
-            static_cast<std::int64_t>(f.progTestHead))
-      << "run-role record must bind Int64(head)";
-  EXPECT_EQ(ar.asInt64(f.callSlot).value_or(-1),
-            static_cast<std::int64_t>(f.progMethodOp))
-      << "call-role record must bind Int64(entryOp)";
+  // A name-record's slot is a reference cell: genesis rebinds it by writing the
+  // cell it names, and the identity is the cell, not a number spelling it.
+  const auto referent = [&](CellRef slot) {
+    EXPECT_EQ(ar.valueKindOf(slot), xanadu::ValueKind::OpHandle)
+        << "a rebound slot must be a reference cell";
+    return ar.handleTarget(slot).value_or(noCell);
+  };
+  EXPECT_EQ(referent(f.runSlot), f.progTestHead)
+      << "run-role record must reference the head";
+  EXPECT_EQ(referent(f.callSlot), f.progMethodOp)
+      << "call-role record must reference the entry op";
   // The replay-installed method's entry op — resolvable only because
   // (e) runs after (d): the symbol was minted by the replay itself.
   // The rebind lands on the installed copy's graph root — the twin op
   // of reify:src:skill:3's recorded kind, never the registration's
   // own cell.
-  const auto reboundCall = ar.asInt64(f.callInstalledSlot).value_or(-1);
-  ASSERT_TRUE(ar.contains(static_cast<CellRef>(reboundCall)))
+  const auto reboundCall = referent(f.callInstalledSlot);
+  ASSERT_TRUE(ar.contains(reboundCall))
       << "the call slot bound a cell outside the arena";
-  EXPECT_EQ(ar.asInt64(static_cast<CellRef>(reboundCall)).value_or(-1),
+  EXPECT_EQ(ar.asInt64(reboundCall).value_or(-1),
             static_cast<std::int64_t>(OpcodeKind::Halt))
       << "the installed method's entry twin carries the recorded kind";
-  EXPECT_EQ(ar.asInt64(f.plainSlot).value_or(-1),
-            static_cast<std::int64_t>(f.regHead["reify:src:body:1"]))
-      << "a role-less name-record binds Int64(head) verbatim";
-
-  // ---- (e): the ref-records ------------------------------------------
-  EXPECT_EQ(ar.asInt64(f.handleSlot).value_or(-1),
-            static_cast<std::int64_t>(f.progBodyOp))
-      << "OpHandle slots restore as Int64(*handleTarget)";
-  EXPECT_EQ(ar.asInt64(f.intSlot).value_or(-1), f.intSlotValue)
-      << "an emission-fixed Int64 slot stays verbatim — P16's re-kind "
-         "is phase 6";
+  EXPECT_EQ(referent(f.plainSlot), f.regHead["reify:src:body:1"])
+      << "a role-less name-record references the head";
 
   // ---- (e): the dim-field recipe members -----------------------------
   EXPECT_EQ(ar.asInt64(f.anchorMember).value_or(-1),

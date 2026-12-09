@@ -1052,23 +1052,6 @@ Session makeSession(Image &f) {
   return s;
 }
 
-/// Every marked cell the ceremony's sweep enumerates on `head` — the
-/// p16 test's inventory walk, verbatim.
-std::vector<CellRef> markedOnHead(ArenaManifold &arena,
-                                  const MetaBindSet &binds,
-                                  zigzag::vortex::VortexCore &core,
-                                  CellRef head) {
-  std::vector<CellRef> out;
-  for (auto rec = arena.linked(head, binds.dims.refs, Posward);
-       rec && arena.contains(*rec);
-       rec = arena.linked(*rec, core.dims().step, Posward)) {
-    const auto marked = arena.linked(*rec, binds.dims.ref, Posward);
-    if (!marked || arena.linked(*rec, core.dims().name, Posward)) continue;
-    out.push_back(*marked);
-  }
-  return out;
-}
-
 TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   Image f;
   buildImage(f);
@@ -1097,36 +1080,18 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   ASSERT_TRUE(junction.has_value());
   ASSERT_TRUE(meta0.setWeight(*junction, 0.62).has_value());
 
-  // The session's registered heads carry ephemeral positions — prove
-  // this checkpoint exercises the real re-kind, not an empty sweep.
-  auto heads0       = zigzag::rankAfter(a0, s0.agentCell, s0.binds.dims.code);
-  bool sawEphemeral = false;
-  for (const auto head : heads0)
-    for (const auto marked : markedOnHead(a0, s0.binds, co0, head))
-      if (const auto v = a0.asInt64(marked);
-          v && zigzag::isEphemeral(static_cast<CellRef>(*v)))
-        sawEphemeral = true;
-  ASSERT_TRUE(sawEphemeral)
-      << "fixture drift: no ephemeral positions to checkpoint";
-
   // The P16 ceremony with regenesisCycle bound as publish — the p16
-  // test's driver: flag → re-kind → publish inside the window →
-  // restore.
+  // test's driver: flag → publish inside the window.
   std::optional<RegenesisResult> cycle;
-  auto c1 = makeP16Ceremony(
-      a0, co0, s0.binds, [&](void) -> std::expected<void, std::string> {
-        auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent);
-        if (!c) return std::unexpected(c.error());
-        cycle = std::move(*c);
-        return {};
-      });
-  ASSERT_TRUE(c1->onFlagged()) << "the flag-time re-kind refused";
+  auto c1 = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
+    auto c = regenesisCycle(f.store, a0, s0.agentCell, f.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    cycle = std::move(*c);
+    return {};
+  });
+  ASSERT_TRUE(c1->onFlagged()) << "the flag-time window refused";
   ASSERT_TRUE(c1->onFlaggedTurnEnd().has_value());
   ASSERT_TRUE(cycle.has_value()) << "no publish command ran";
-  for (const auto head : heads0)
-    for (const auto marked : markedOnHead(a0, s0.binds, co0, head))
-      EXPECT_EQ(a0.valueKindOf(marked), xanadu::ValueKind::Int64)
-          << "a marked cell stayed re-kinded past the window";
 
   // -- Resume: genesis over the checkpoint's fold ---------------------
   const GenesisRoots roots{
@@ -1186,15 +1151,12 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   ASSERT_TRUE(meta1.setWeight(*clause2, 0.3).has_value());
 
   std::optional<RegenesisResult> cycle2;
-  auto c2 = makeP16Ceremony(
-      a1, cycle->context->core, out1->binds,
-      [&](void) -> std::expected<void, std::string> {
-        auto c = regenesisCycle(f.store, a1, cycle->agentCell, f.imageExtent);
-        if (!c) return std::unexpected(c.error());
-        cycle2 = std::move(*c);
-        return {};
-      },
-      out1->installedCopies);
+  auto c2 = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
+    auto c = regenesisCycle(f.store, a1, cycle->agentCell, f.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    cycle2 = std::move(*c);
+    return {};
+  });
   ASSERT_TRUE(c2->onFlagged());
   ASSERT_TRUE(c2->onFlaggedTurnEnd().has_value());
   ASSERT_TRUE(cycle2.has_value());

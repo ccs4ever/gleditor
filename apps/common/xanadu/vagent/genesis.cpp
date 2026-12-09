@@ -270,6 +270,17 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     if (heads.size() < 2)
       return std::unexpected(std::format(
           "patch {}: {} record names fewer than two heads", label, verb));
+    // A fold that already carries this record's clause is the same install,
+    // not a second: promote follows a reference by what it names, so any
+    // state-side reference into the copy's cells carries the clause with it.
+    // The clause keeps its identity; its heads still join (e)'s sweep.
+    for (const auto carried : meta.clausesOf(*host))
+      if (meta.labelOf(carried).value_or("") == label) {
+        for (const auto dim : {dims.grab, dims.spin})
+          if (const auto head = arena.linked(carried, dim, Posward))
+            installed.push_back(*head);
+        return {};
+      }
     // learn_plan's verbatim alias re-match: the folded rank's declared
     // clause carrying the alias unlinks again on regeneration — the
     // durable replacement the record describes.
@@ -378,7 +389,7 @@ rebindDimRecords(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
     if (!dim) return std::unexpected(dim.error());
     if (const auto slot =
             arena.linked(member, meta.binds().dims.refFor, Posward)) {
-      writeReferent(arena, *slot, *dim, *slot);
+      writeReferent(arena, *slot, *dim);
       dimHandled.insert(*slot);
     } else {
       writeInt(arena, member, static_cast<std::int64_t>(*dim));
@@ -389,9 +400,8 @@ rebindDimRecords(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
   return count;
 }
 
-/// One head's `+d.refs` records: name-records rebind by role, ordinary
-/// ref-records stay kind-guarded.
-[[nodiscard]] std::expected<std::pair<std::size_t, std::size_t>, std::string>
+/// One head's `+d.refs` records: name-records rebind by role.
+[[nodiscard]] std::expected<std::size_t, std::string>
 rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
            const std::set<CellRef> &dimHandled,
            std::vector<std::string> &faults) {
@@ -399,7 +409,6 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
   const auto refsDim = meta.binds().dims.refs;
   const auto refDim  = meta.binds().dims.ref;
   std::size_t names  = 0;
-  std::size_t refs   = 0;
   for (const auto record : stepChain(arena, head, refsDim, dims.step)) {
     const auto marked = arena.linked(record, refDim, Posward);
     if (!marked || !arena.contains(*marked))
@@ -426,11 +435,11 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
         if (!endpoint) endpoint = meta.codeNamed(label);
       } else {
         // run-role and ordinary name-records rebind through the
-        // image/d.code label walk — Int64(head) verbatim.
+        // image/d.code label walk — a reference to the head.
         endpoint = meta.codeNamed(label);
       }
       if (endpoint) {
-        writeReferent(arena, *marked, *endpoint, *marked);
+        writeReferent(arena, *marked, *endpoint);
         ++names;
       } else {
         faults.emplace_back(std::format(
@@ -440,27 +449,12 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
       }
       continue;
     }
-    // The ordinary ref-record arm — kind-guarded: OpHandle-kind donor
-    // slots take Int64(*handleTarget); emission-fixed Int64 slots stay
-    // verbatim (the checkpoint re-kind is P16's, and palette-minted
-    // copy slots arrive Int64).
-    switch (arena.valueKindOf(*marked)) {
-    case xanadu::ValueKind::OpHandle:
-      if (const auto target = arena.handleTarget(*marked)) {
-        writeInt(arena, *marked, static_cast<std::int64_t>(*target));
-        ++refs;
-      }
-      break;
-    case xanadu::ValueKind::Int64:
-      break;
-    default:
-      faults.emplace_back(
-          "genesis (e): ref-record slot carries a non-position kind — "
-          "left verbatim");
-      break;
-    }
+    // A nameless record would be a marked position, which nothing mints any
+    // more: every cell a recipe member or slot names is a reference cell.
+    faults.emplace_back("genesis (e): +d.refs record carries no +d.name — "
+                        "nothing to rebind");
   }
-  return std::pair{names, refs};
+  return names;
 }
 
 } // namespace
@@ -603,8 +597,7 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
     out.dimRecordsRebound += *dimsDone;
     const auto refs = rebindRefs(meta, arena, head, dimHandled, out.faults);
     if (!refs) return std::unexpected(refs.error());
-    out.nameRecordsRebound += refs->first;
-    out.refRecordsRebound += refs->second;
+    out.nameRecordsRebound += *refs;
   }
 
   return out;

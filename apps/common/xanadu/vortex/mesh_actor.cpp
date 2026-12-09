@@ -602,9 +602,8 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
     // the flag-time "pending==1" test the adapter sampled before arming.
     const bool soleQueued = actor->mailbox.empty();
     if (actor->p16Flag == P16Flag::Checkpoint) {
-      // A restore pending from an aborted flagged window drains at the
-      // head of the next turn; the ceremony's kind guard makes it
-      // idempotent when nothing stayed re-kinded.
+      // A window left open by an aborted flagged turn drains at the head of
+      // the next turn; closing it is idempotent.
       if (actor->p16) actor->p16->restoreAll();
       actor->p16Flag = P16Flag::Clear;
     }
@@ -629,13 +628,13 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
     // be interleaved by another turn of either kind.
     if (result && soleQueued && actor->p16 != nullptr &&
         actor->p16Flag == P16Flag::Raised) {
-      bool rekinded = false;
+      bool windowOpen = false;
       try {
-        rekinded = actor->p16->onFlagged();
+        windowOpen = actor->p16->onFlagged();
       } catch (const std::exception &) {
-        rekinded = false;
+        windowOpen = false;
       }
-      if (rekinded) {
+      if (windowOpen) {
         actor->p16Flag = P16Flag::Checkpoint;
         if (actor->mailbox.empty()) {
           // The pending(pid)==0 re-check passed; a self-send inside the
@@ -649,8 +648,8 @@ MeshActorRuntime::pumpOne(std::chrono::system_clock::time_point wallNow) {
           if (published) {
             actor->p16Flag = P16Flag::Clear;
           } else {
-            // Publish refused or failed: restore what the re-kind touched
-            // and keep the flag armed for the next attempt.
+            // Publish refused or failed: close the window and keep the flag
+            // armed for the next attempt.
             actor->p16->restoreAll();
             actor->p16Flag = P16Flag::Raised;
           }

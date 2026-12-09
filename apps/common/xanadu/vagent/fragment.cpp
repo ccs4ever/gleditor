@@ -112,12 +112,11 @@ struct RecordEmitter {
 
 FragmentDims mintFragmentDims(VortexCore &core) {
   FragmentDims dims;
-  dims.entry          = core.findOrMintDimension("d.entry");
-  dims.refs           = core.findOrMintDimension("d.refs");
-  dims.ref            = core.findOrMintDimension("d.ref");
-  dims.recipe         = core.findOrMintDimension("d.recipe");
-  dims.refFor         = core.findOrMintDimension("d.refFor");
-  dims.meshRelocation = core.findOrMintDimension("d.mesh.relocation");
+  dims.entry  = core.findOrMintDimension("d.entry");
+  dims.refs   = core.findOrMintDimension("d.refs");
+  dims.ref    = core.findOrMintDimension("d.ref");
+  dims.recipe = core.findOrMintDimension("d.recipe");
+  dims.refFor = core.findOrMintDimension("d.refFor");
   return dims;
 }
 

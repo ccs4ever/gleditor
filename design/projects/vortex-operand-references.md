@@ -1000,3 +1000,79 @@ genesis OpHandle arm, `restateRefSlots`, `writeReferent`'s Int64 spelling and th
 together; the compiler emitting `MakeReference` so `runFragment`'s boundary conversion can go; the
 decls.cpp descriptor head positions; the `+d.owner`/`+d.holder` scope arms; cursor PCs; closure
 records; the library import path.
+
+## 19. Stage 4, card 4f: a reified copy's recipe members are references (2026-12-09, branch `stage4f`)
+
+### 19.1 The root cause of 4a's double install
+
+Written before any code changed. 4a made a copy's recipe members reference cells and saw
+`VagentP16Test.LearnCheckpointResumeLearnCheckpointResume` and
+`VagentPlasticityTest.LearnedWeightScheduleSurvivesCheckpointResume` end with two learned clauses.
+The mechanism, reproduced and confirmed here:
+
+- `runGenesis`'s (d) replay of a `learn_plan`/`learn_handler` record **always mints a clause**, and
+  never asks whether the received fold already carries one. It was correct only because nothing the
+  checkpoint promoted could reach the installed copy: the clause sits on the host's `d.clause` rank, a
+  program-side shadow that `regenesisCycle` deliberately does not seed ("seeding them would promote
+  the installed copy the replay then re-mints"), and a number-valued recipe member is opaque to
+  promote's walk.
+- A reference cell is not opaque: promote follows it by what it names. Any state-side cell that
+  reaches a cell of the installed copy therefore carries the copy, and through the copy's back edges
+  the clause. The fold then holds the first install and the replay installs a second.
+- The invariant "the replay's output is never in the fold" was implicit, and a reference breaks it
+  silently. The fix is to state it where it is needed: the replay recognises a carried clause.
+
+Confirmation: with the guard removed, a second `runGenesis` over the resumed arena (a fold that carries
+the clause) yields 2 clauses; with it, 1 and the same clause cell. The same experiment on the 4e tree
+with only the `Data` members of a reified copy made references (marks, refs records and P16 all still
+present) did **not** reproduce the double install on the current base, and neither did adding a refs
+record or a marker per member to this tree: in the shipped fixtures nothing state-side reaches the
+copy. So 4a's failure came from a reachability that the later cards (4c to 4e) removed by other means,
+and the guard is what makes the property hold rather than happen to hold.
+
+### 19.2 What changed
+
+- `reify`'s copy: recipe members naming a cell are `makeSlot` references to the mapped cell; a tuple's
+  direction and a dimension anchor stay numbers (the anchor is never read, its dimension re-resolves
+  by name). The copy mints no `d.mesh.relocation` mark and no refs record per member; only
+  name-records are copied, and a nameless `+d.refs` record is refused by name in `reify` and reported
+  as a fault in genesis (e). A ref-capture slot of the copy is a reference to the rebound cell.
+- `replayPatch` recognises a clause the fold already carries (same `patch:<n>` label on the host's
+  rank), keeps its identity, and adds its heads to (e)'s sweep.
+
+### 19.3 Deleted
+
+| deleted | evidence |
+| --- | --- |
+| P16's re-kind and restore (`onFlagged`'s `Int64 -> OpHandle` pass, `restoreMarked`, the marked-cell inventory); `makeP16Ceremony` now takes the publish command only | its only input was the reify recipe members; the flag state machine and publish stay |
+| genesis (e)'s `OpHandle` arm and the whole ordinary ref-record arm; `refRecordsRebound` | nothing mints a nameless record; instrumented hits: see 19.5 |
+| `restateRefSlots` and its three calls | its inputs were the same marked members |
+| `writeReferent`'s `Int64` spelling and its `like` parameter | every slot is a reference cell |
+| the reify-minted marks, `FragmentDims::meshRelocation`, `MetaDimensions::meshRelocation`, the vocabulary entry | nothing in VAgent writes or reads `d.mesh.relocation`; the mesh evaluator's own wire marks are untouched |
+
+### 19.4 Changed assertions
+
+- `VagentP16Test.LearnCheckpointResumeLearnCheckpointResume`: the "marked cells read Int64 again" and
+  "resumed positions are persistent Int64" checks are replaced by: exactly one `patch:` clause after
+  each resume, the same clause cell after a second genesis, and every recipe member of the resumed
+  copy is a reference cell (the only numbers are a direction and a named anchor). The re-kind arm
+  tests (`OnFlaggedRekinds...`, `TurnEndPublishes...OpHandle`, `PublishRefusalRestoresAndReArms`,
+  `RestoreAllIsIdempotent`, `MissingRefCellVetoes`, `InstalledCopiesJoin`,
+  `ReifyRegeneratesOneMarker`) are replaced by four flag-state-machine tests.
+- `VagentPlasticityTest.LearnedWeightScheduleSurvivesCheckpointResume`: the ephemeral-position and
+  "restored to Int64" checks are dropped with the ceremony arguments.
+- `VagentGenesisTest.FullCeremonyReplaysMutations`: `asInt64(slot) == head` becomes `handleTarget(slot)
+  == head` (and the same for the call, installed-call and role-less slots) with the kind asserted
+  `OpHandle`; the `handleSlot`/`intSlot` ref-record fixtures and `refRecordsRebound` go.
+- `VagentFragmentTest` (reified copy): recipe members of the source and the copy are references and
+  no refs record is nameless; the marker checks go. `VagentMetaTest.ReifyReplaysRecipeAndMintsLabels`
+  loses its nameless ref-record and marker check; `ReifyRefCaptureRebindsAndAppendsCloneRank` reads
+  the copy slot as a reference. `VagentLineageTest` drops the marker alternatives.
+
+### 19.5 Instrumented evidence
+
+A temporary `stderr` line at the genesis (e) nameless-record arm and at `reify`'s nameless refusal ran
+through all of `xuzz_test` (5535 passed; the 11 failures are the unchanged baseline): 0 hits at either.
+Before the change the same inputs had 52 re-kinds, 50 restores, 94 OpHandle-arm hits, 89 chain-walk
+writes, 25 Int64-spelled `writeReferent`s and 206/1908 reify marks (section 18.3); the deleted paths
+had no producer left. Instrumentation reverted.

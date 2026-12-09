@@ -336,12 +336,9 @@ TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {
       << "the member ref kept its ephemeral position across the fold";
   ASSERT_TRUE(a1.contains(restated));
   EXPECT_EQ(a1.textOf(restated), "child-member");
-  // The mark rode the slot's twin too — the next cycle can harvest the
-  // same manifest.
-  const auto reloc = a1.dimensionNamed("d.mesh.relocation");
-  ASSERT_TRUE(reloc.has_value());
-  EXPECT_TRUE(a1.handleTarget(*held).has_value() ||
-              a1.linked(*held, *reloc, Posward).has_value());
+  // The holder is still a reference cell: the next cycle relocates it by what
+  // it names.
+  EXPECT_TRUE(a1.handleTarget(*held).has_value());
 }
 
 TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
@@ -776,9 +773,8 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   VagentExecutor exec;
   ASSERT_TRUE(exec(tickOn(ctx), ctx));
 
-  auto &a0         = ctx.arena;
-  const auto reloc = ctx.core.findOrMintDimension("d.mesh.relocation");
-  const auto rec   = varsRecord(a0, ctx.core, image->agentCell, "task", false);
+  auto &a0       = ctx.arena;
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "task", false);
   ASSERT_TRUE(rec.has_value());
   const auto slot = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(slot.has_value());
@@ -793,8 +789,6 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   EXPECT_EQ(*held, parked.front());
   EXPECT_TRUE(a0.handleTarget(*slot).has_value())
       << "storeVarRef left the var.slot holder as a number";
-  EXPECT_FALSE(a0.linked(*slot, reloc, Posward).has_value())
-      << "a reference cell needs no relocation mark";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
@@ -857,9 +851,8 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
   wake2.message.reset();
   ASSERT_TRUE(exec(wake2, ctx)); // emit Done
 
-  auto &a0         = ctx.arena;
-  const auto reloc = ctx.core.findOrMintDimension("d.mesh.relocation");
-  const auto rec   = varsRecord(a0, ctx.core, image->agentCell, "r", false);
+  auto &a0       = ctx.arena;
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "r", false);
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
@@ -869,8 +862,7 @@ TEST(VagentLineageTest, CapcallRefResultRestatesThroughRegenesis) {
   ASSERT_TRUE(a0.contains(referent))
       << "the produced Ping term position names a live cell";
   EXPECT_EQ(a0.textOf(referent), "Ping");
-  EXPECT_TRUE(a0.handleTarget(*value).has_value() ||
-              a0.linked(*value, reloc, Posward).has_value())
+  EXPECT_TRUE(a0.handleTarget(*value).has_value())
       << "a ref-typed capcall result must ride the manifest";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
@@ -930,9 +922,8 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
   wake2.message.reset();
   ASSERT_TRUE(exec(wake2, ctx)); // emit Done
 
-  auto &a0         = ctx.arena;
-  const auto reloc = ctx.core.findOrMintDimension("d.mesh.relocation");
-  const auto rec   = varsRecord(a0, ctx.core, image->agentCell, "r", false);
+  auto &a0       = ctx.arena;
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "r", false);
   ASSERT_TRUE(rec.has_value());
   const auto value = a0.linked(*rec, ctx.core.dims().values, Posward);
   ASSERT_TRUE(value.has_value());
@@ -946,8 +937,7 @@ TEST(VagentLineageTest, CapcallCodeResultRestatesThroughRegenesis) {
       a0.linked(referent, ctx.core.findOrMintDimension("d.entry"), Posward)
           .has_value())
       << "the referent is the literal's emitted head";
-  EXPECT_TRUE(a0.handleTarget(*value).has_value() ||
-              a0.linked(*value, reloc, Posward).has_value())
+  EXPECT_TRUE(a0.handleTarget(*value).has_value())
       << "a ref-typed capcall result must ride the manifest";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);

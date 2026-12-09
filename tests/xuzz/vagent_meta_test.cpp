@@ -9,6 +9,7 @@
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace {
 using namespace xanadu::vagent;
@@ -694,20 +695,15 @@ TEST(VagentMetaTest, ReifyReplaysRecipeAndMintsLabels) {
   const auto entry = h.vm.mintOpcode(OpcodeKind::Return);
   const auto head  = mintHead(h, entry, "src:demo");
 
-  // +d.refs name-record + ref-record on the source head.
+  // +d.refs name-record on the source head.
   const auto nameRecord = h.arena.makeCell();
   const auto nameCell   = h.arena.makeCell("a");
   zigzag::expectWritten(
       h.arena.link(nameRecord, h.binds().dims.ref, Posward, a));
   zigzag::expectWritten(
       h.arena.link(nameRecord, h.core.dims().name, Posward, nameCell));
-  const auto refRecord = h.arena.makeCell();
-  zigzag::expectWritten(
-      h.arena.link(refRecord, h.binds().dims.ref, Posward, b));
   zigzag::expectWritten(
       h.arena.link(head, h.binds().dims.refs, Posward, nameRecord));
-  zigzag::expectWritten(
-      h.arena.link(nameRecord, h.core.dims().step, Posward, refRecord));
 
   // Recipe: literal a, literal b, the link tuple a +d.reify.test→ b.
   std::vector<CellRef> members;
@@ -736,18 +732,6 @@ TEST(VagentMetaTest, ReifyReplaysRecipeAndMintsLabels) {
   ASSERT_TRUE(twinBLink.has_value()) << "the tuple must replay";
   EXPECT_NE(*twinBLink, b);
 
-  // The re-pointed cells carry fresh d.mesh.relocation markers on
-  // ref-records; name-records carry none.
-  bool sawMarker = false;
-  for (const auto rec : refsOf(h, *copy)) {
-    const auto target = h.arena.linked(rec, h.binds().dims.ref, Posward);
-    const auto name   = h.arena.linked(rec, h.core.dims().name, Posward);
-    if (!name && target &&
-        h.arena.linked(*target, h.binds().dims.meshRelocation, Posward))
-      sawMarker = true;
-  }
-  EXPECT_TRUE(sawMarker);
-
   // The copy's own recipe is self-describing — reify again and the
   // replay yields a third graph (serial ticks the counter).
   const auto again = h.rt().reify(*copy);
@@ -766,7 +750,7 @@ TEST(VagentMetaTest, ReifyRefCaptureRebindsAndAppendsCloneRank) {
   // the binding rides the slot's int64 (external → verbatim, shared
   // never copied).
   const auto binding = h.arena.makeCell();
-  const auto slot = h.arena.makeScalarCell(static_cast<std::int64_t>(binding));
+  const auto slot    = zigzag::vortex::makeSlot(h.arena, binding);
 
   std::vector<CellRef> members;
   members.push_back(Recipe::literal(h, a));
@@ -787,9 +771,9 @@ TEST(VagentMetaTest, ReifyRefCaptureRebindsAndAppendsCloneRank) {
   ASSERT_EQ(clones.size(), 1U);
   const auto newSlot = clones.front();
   EXPECT_NE(newSlot, slot);
-  const auto referent = h.arena.asInt64(newSlot);
+  const auto referent = h.arena.handleTarget(newSlot);
   ASSERT_TRUE(referent.has_value());
-  EXPECT_EQ(static_cast<CellRef>(*referent), binding);
+  EXPECT_EQ(*referent, binding);
 }
 
 TEST(VagentMetaTest, ReifyRefusesDimensionMintUnderMarks) {
