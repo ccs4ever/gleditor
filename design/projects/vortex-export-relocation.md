@@ -1440,5 +1440,22 @@ store: the host is built over `&engine_->manifold()`, so the arena's base manifo
 slice and `home` is that slice's root cell, not a cell the library minted. Before the flip such a
 slot was an Int64 number promote never checked, so the exported module carried a number naming a
 cell of another store. By the owner's ruling this is a cell of another store, not the library's own,
-so option A (copy the stored target) does not apply and option C (a cross-store `ForeignOpHandle`)
-awaits the owner's go-ahead.
+so option A (copy the stored target) does not apply.
+
+**Ruling and what was built (owner, 2026-12-09).** A reference to the source arena's `home` is
+mapped onto the destination store's own `home`, the way dimensions are re-found by name; no other
+stored cell is mapped. In `promote` (which `exportModuleToStore`, `exportStandardLibraryToStore` and
+`promoteAndAttachToStore` all call) a persistent handle target equal to the source's home, when the
+source's store is not the destination, is not required to exist in the destination: the destination's
+`homeCell()` stands for it, and a `home` cell is minted first when the destination has none. Any
+other stored target missing from the destination is still refused. On import
+(`importModuleFromStore`) the exporting store's home (the manifold's first cell, text `home`) is not
+copied and none of its links are written: references to it are re-aimed at the importer's home,
+and every reference to a cell of the module is re-aimed at the importer's counterpart. A reference
+naming an operation that is not a cell of the module keeps its number, as before.
+
+Price: one comparison per persistent handle target in promote's walk, one extra `home` cell in a
+library store that had none, and a loop over the imported references. The format is unchanged.
+Pinned by `VortexStdLibTest.AReferenceToHomeResolvesToTheImportersHome`, where a module over store X
+that names X's home is promoted to a store with no home, imported into store Y whose home is a
+different cell number, and resolves to Y's home; a stored cell other than home is refused.

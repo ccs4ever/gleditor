@@ -3089,6 +3089,16 @@ std::optional<Promoted> promote(xanadu::Store &store,
   // An arena cell has no operation yet. Explicit cell relocations may name
   // its eventual birth. Cycles acquire births before their values are set,
   // so no operation needs a forward reference to an operation not yet minted.
+  // The source's own home is not a cell of a store it is promoted into, yet a
+  // program's operands may name it (a module's root is filed off home). It is
+  // the one core cell treated as the dimensions are: it stands for the
+  // destination's own home, which is minted when the destination has none.
+  // Any other stored cell missing from the destination stays refused below.
+  const auto sourceHome          = from.homeCell();
+  const auto standsForSourceHome = [&](const CellRef target) {
+    return sourceHome && target == *sourceHome && from.store() != &store;
+  };
+  bool needsHome = false;
   std::vector<CellRef> mintOrder;
   std::vector<CellRef> deferred;
   std::vector<CellRef> cyclicHandles;
@@ -3103,7 +3113,9 @@ std::optional<Promoted> promote(xanadu::Store &store,
         deferred.push_back(cell);
         continue;
       }
-      if (!store.getCompactOp(*target)) return std::nullopt;
+      if (!standsForSourceHome(*target) && !store.getCompactOp(*target))
+        return std::nullopt;
+      needsHome = needsHome || standsForSourceHome(*target);
     }
     mintOrder.push_back(cell);
     ready.insert(cell);
@@ -3231,6 +3243,14 @@ std::optional<Promoted> promote(xanadu::Store &store,
   }
   std::vector<std::pair<CellRef, std::uint64_t>> labelled;
   Promoted out{.version = parent, .cells = {}};
+  std::optional<CellRef> destinationHome;
+  if (needsHome) {
+    destinationHome = store.homeCell();
+    if (!destinationHome) {
+      out.version     = store.makeCell(out.version, std::string_view{"home"});
+      destinationHome = store.cellRefOf(out.version).value();
+    }
+  }
   out.cells.reserve(order.size());
 
   for (const CellRef arena : mintOrder) {
@@ -3355,9 +3375,12 @@ std::optional<Promoted> promote(xanadu::Store &store,
         minted = store.makeCell(out.version, spans.front());
     } else if (xanadu::ValueKind::OpHandle == kind) {
       const auto target = *from.handleTarget(arena);
-      minted            = store.makeOpHandle(
-          out.version, isEphemeral(target) ? real.at(target) : target,
-          from.textOf(arena));
+      minted =
+          store.makeOpHandle(out.version,
+                             isEphemeral(target)           ? real.at(target)
+                             : standsForSourceHome(target) ? *destinationHome
+                                                           : target,
+                             from.textOf(arena));
     } else if (xanadu::ValueKind::ForeignOpHandle == kind) {
       const auto target = xanadu::foreignOpTarget(from, arena);
       minted            = store.makeForeignOpHandle(out.version, *target);

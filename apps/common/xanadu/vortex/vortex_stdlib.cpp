@@ -3682,20 +3682,48 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
     return std::nullopt;
   }
 
+  // The exporting store's home stands for the importer's: a reference that
+  // named it names this core's home, which already has its own ranks, so
+  // nothing is minted for it and none of its links are copied.
+  const auto isSourceHome = [&](const CellRef srcRef) {
+    return srcManifold.home() == srcRef &&
+           srcManifold.textOf(srcRef, srcStore) == "home";
+  };
   std::unordered_map<CellRef, CellRef> cellMapping;
+  std::vector<std::pair<CellRef, CellRef>> handles;
   for (const auto &slot : srcManifold.cells()) {
     CellRef srcRef = slot.birthOp;
     if (srcRef == noCell) {
       continue;
     }
+    if (isSourceHome(srcRef)) {
+      cellMapping[srcRef] = core_.home();
+      continue;
+    }
     std::string text = srcManifold.textOf(srcRef, srcStore);
     CellRef dstRef   = core_.arena().makeCell(text);
-    if (slot.valueKind != 0) {
+    if (static_cast<xanadu::ValueKind>(slot.valueKind) ==
+        xanadu::ValueKind::OpHandle) {
+      // A reference holds a cell number of the store it was written in; it is
+      // re-aimed below, once every cell it may name has a counterpart here.
+      handles.emplace_back(dstRef, static_cast<CellRef>(slot.valueBits));
+    } else if (slot.valueKind != 0) {
       zigzag::expectWritten(core_.arena().setValueBits(
           dstRef, static_cast<xanadu::ValueKind>(slot.valueKind),
           slot.valueBits));
     }
     cellMapping[srcRef] = dstRef;
+  }
+  for (const auto &[holder, srcTarget] : handles) {
+    // A reference to an operation that is not a cell of the module (a link's
+    // or a value's operation) has no counterpart here to aim at; it keeps the
+    // number it was written with, as every reference did before cells were
+    // re-aimed on import.
+    const auto named = cellMapping.find(srcTarget);
+    zigzag::expectWritten(core_.arena().setValueBits(
+        holder, xanadu::ValueKind::OpHandle,
+        static_cast<std::uint64_t>(
+            named == cellMapping.end() ? srcTarget : named->second)));
   }
 
   for (const auto &slot : srcManifold.cells()) {
@@ -3704,16 +3732,21 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
       continue;
     }
     CellRef dstRef = cellMapping[srcRef];
+    if (isSourceHome(srcRef)) {
+      continue;
+    }
     for (const auto &link : srcManifold.dimensionsOf(srcRef)) {
       if (!cellMapping.contains(link.dim)) {
         continue;
       }
       DimRef dstDim = cellMapping[link.dim];
-      if (link.pos != noCell && cellMapping.contains(link.pos)) {
+      if (link.pos != noCell && cellMapping.contains(link.pos) &&
+          !isSourceHome(link.pos)) {
         zigzag::expectWritten(core_.arena().link(dstRef, dstDim, DimVector::POS,
                                                  cellMapping[link.pos]));
       }
-      if (link.neg != noCell && cellMapping.contains(link.neg)) {
+      if (link.neg != noCell && cellMapping.contains(link.neg) &&
+          !isSourceHome(link.neg)) {
         zigzag::expectWritten(core_.arena().link(dstRef, dstDim, DimVector::NEG,
                                                  cellMapping[link.neg]));
       }
