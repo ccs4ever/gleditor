@@ -775,7 +775,11 @@ private:
                 value(expr, scope, childDepth);
               });
     }
-    refuse("creation expressions are not reusable frame bodies");
+    // A lambda is a closure value, applied where it is held; a write in it
+    // lands in the applier's arena (design/projects/vortex-export-relocation.md
+    // section 27). A def frame is a reusable program shape and still refuses.
+    if (!inValueLambdaBody_)
+      refuse("creation expressions are not reusable frame bodies");
   }
 
   void storeAnchor(const StoreAnchor &anchor, const Scope &scope,
@@ -1519,7 +1523,8 @@ private:
 
   void effectClause(const EffectClause &clause, Scope &scope,
                     const std::size_t depth) {
-    refuse("effect clauses are not reusable frame bodies");
+    if (!inValueLambdaBody_)
+      refuse("effect clauses are not reusable frame bodies");
     sequence(clause.items, depth,
              [&](const EffectItem &item, const std::size_t childDepth) {
                std::visit(

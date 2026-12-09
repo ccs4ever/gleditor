@@ -390,7 +390,10 @@ struct Spec {
   const char *write;
   const char *after;
   /// Whether the callbacks are in the closure syntax, so the opcode path can
-  /// make the lens. A put that creates cells with % is not.
+  /// make the lens. (A put that creates cells with % was not, until a write
+  /// was allowed in a lambda body: design/projects/vortex-export-relocation.md
+  /// section 27. Nothing in the corpus is outside the syntax now, and the
+  /// refusal below stays for whatever is.)
   bool closureForm = true;
 };
 
@@ -402,7 +405,7 @@ constexpr Spec corpus[] = {
     {"put that writes two cells",
      R"(lens(get: \(.) ./value(),
              put: \(cell, val) $cell/value($val)/+d.note%"touched"))",
-     "$item/$l", R"(weave { $item/$l%"new" })", "$item/+d.note/value()", false},
+     "$item/$l", R"(weave { $item/$l%"new" })", "$item/+d.note/value()"},
     {"last of several replacements",
      R"(lens(get: \(.) ./value(), put: \(cell, val) $cell/value($val)))",
      "$item/$l", R"(weave { $item/$l%"1"%"2" })", "$item/value()"},
