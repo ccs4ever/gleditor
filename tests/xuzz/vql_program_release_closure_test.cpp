@@ -118,12 +118,16 @@ TEST(VqlProgramReleaseClosureTest, AnOlderClosureReturnedAgainStaysCallable) {
   EXPECT_EQ(s.intOf(applied->front()), std::optional<std::int64_t>{6});
 }
 
-TEST(VqlProgramReleaseClosureTest, ANewClosureCapturingAnOlderOneIsRetained) {
+// N1 flipped this from "retained": a closure capturing an older held closure
+// is held, the older one copied into its image (identity across images is N2's
+// and N3's).
+TEST(VqlProgramReleaseClosureTest,
+     ANewClosureCapturingAnOlderOneIsHeldAsACopy) {
   Session s;
   ASSERT_TRUE(s.run(R"(let $f := \($x) $x; return $f)"));
   const auto outer = s.run(R"(let $h := \($y) $f($y); return $h)");
   ASSERT_TRUE(outer) << outer.error().message;
-  ASSERT_TRUE(s.retained);
+  EXPECT_FALSE(s.retained) << s.retained.value_or("");
   const auto applied = s.run("return $h(12)");
   ASSERT_TRUE(applied) << applied.error().message;
   EXPECT_EQ(s.intOf(applied->front()), std::optional<std::int64_t>{12});

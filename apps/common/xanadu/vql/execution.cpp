@@ -49,8 +49,10 @@ public:
 
   /// @p retained is told why whenever the program is kept, by any path.
   ProgramArea(zigzag::vortex::VortexVM &vm,
-              std::optional<std::string> &retained)
-      : vm_(vm), retainedSink_(retained), mark_(vm.core().arena().mark()),
+              std::optional<std::string> &retained,
+              const std::size_t heldClosureNodes)
+      : vm_(vm), retainedSink_(retained), heldClosureNodes_(heldClosureNodes),
+        mark_(vm.core().arena().mark()),
         dimensionsBefore_(vm.core().arena().dimensions().size()),
         coreDimensionsBefore_(coreDimensionCount()) {}
 
@@ -132,7 +134,7 @@ public:
         // Uncharged: this is the engine's bookkeeping after the run, and the
         // fuel it spent would be taken from whoever reads the results next.
         auto image = zigzag::vortex::captureClosure(
-            vm_, cell, zigzag::vortex::defaultHeldClosureNodeLimit,
+            vm_, cell, heldClosureNodes_,
             zigzag::vortex::WorkCharge::Uncharged);
         if (!image) {
           retain();
@@ -268,6 +270,7 @@ private:
 
   zigzag::vortex::VortexVM &vm_;
   std::optional<std::string> &retainedSink_;
+  std::size_t heldClosureNodes_;
   zigzag::Mark mark_;
   std::optional<zigzag::Mark> runMark_;
   std::size_t dimensionsBefore_;
@@ -469,7 +472,10 @@ QueryExecutor::executeVortex(const QueryExpression &query,
       return std::vector<zigzag::CellRef>{};
     }
     programRetained_.reset();
-    ProgramArea area(vm_, programRetained_);
+    // The closure-creation caps bound one program, and this is one.
+    vm_.beginProgram();
+    ProgramArea area(vm_, programRetained_,
+                     compilation.limits.shape.heldClosureNodes);
     const auto result = compiler.compile(query, compilation);
     disassembly_      = result.disassembly;
     if (!result.success) {

@@ -185,7 +185,7 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
           !zigzag::vortex::heldClosureEpoch(arena(), *heldDim, root))
         continue;
       if (auto image = zigzag::vortex::captureClosure(
-              vm(), root, zigzag::vortex::defaultHeldClosureNodeLimit,
+              vm(), root, shapeLimits_.heldClosureNodes,
               zigzag::vortex::WorkCharge::Uncharged))
         heldMoves.push_back({root, std::move(*image)});
     }

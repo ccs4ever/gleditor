@@ -8,9 +8,15 @@ otherwise; line numbers are at that commit. Where a claim rests on the concurren
 branch (tip `60d73f56`, local only when this was written) it says so.
 
 **Update, card N0 (2026-12-04).** N0 ran: the pins are in `tests/xuzz/held_closure_test.cpp`
-(`HeldClosureVqlTest.Pin*`), the probe is `tools/nested-closure-probe.cpp` (`make nested-closure-probe`),
-and section 13 holds the measured numbers on `feature/vql-completion` at `6f5049f4` (shapecapture
-merged). Where section 13 contradicts a "by reading" claim above, section 13 governs.
+(`HeldClosureVqlTest.Pin*`), the probe is `tools/nested-closure-probe.cpp`
+(`make nested-closure-probe`), and section 13 holds the measured numbers on `feature/vql-completion`
+at `6f5049f4` (shapecapture merged). Where section 13 contradicts a "by reading" claim above,
+section 13 governs.
+
+**Update, card N1 (2026-12-08).** N1 is built (option O2) together with the owner's A5 ruling on the
+closure-creation cap. Section 14 holds the design as built, the setting, the flipped pins, the tests
+and the before and after numbers; section 13.7 records A5. Where sections 5.3 and 8 describe N1 as a
+plan, section 14 governs.
 
 Read with [`vql-shape-dispatch-design.md`](vql-shape-dispatch-design.md) §11.12 to §11.14 (the held
 closure, its settle and reclaim, `ApplyLens`),
@@ -32,8 +38,9 @@ left).
   are closures (section 3).
 - **What it costs today.** A result or binding that holds a nested closure keeps the **whole
   program** (`vql/execution.cpp:136-143`), and while it lives `reclaim` declines the whole arena by
-  name (section 13: the build answers `LinkedFromOlderCell`, not `Unmovable`, for a kept program; `vql/reclaim.cpp:233-250`) and pins everything. The refusal is a leak plus a
-  stop on collection, not only a missing feature.
+  name (section 13: the build answers `LinkedFromOlderCell`, not `Unmovable`, for a kept program;
+  `vql/reclaim.cpp:233-250`) and pins everything. The refusal is a leak plus a stop on collection,
+  not only a missing feature.
 - **What consumers need.** Only VQL needs it, and only the two readings of section 4 that are not
   already supported: **a lambda that applies another closure it names** (`\($y) $f($y)`) and
   **composition** (a closure over two closures). A body that creates a closure (currying) is
@@ -121,8 +128,8 @@ sets `captureRefusal` or `exportRefusal`. Nothing in export refuses it either
   `:827`) and the only decrement is the rollback of a failed `CreateClosure` (`:1229`); a search for
   an assignment finds none. Every `assembleClosure` calls `makeClosureValue`, so settle and reclaim
   spend from it. Whether the engine's VM is long lived or built per run decides if this is a
-  cumulative ceiling a session meets; **settled in section 13**: per VM, never reached by the engine's own paths. Nested assembly multiplies
-  the spend by the number of inner closures.
+  cumulative ceiling a session meets; **settled in section 13**: per VM, never reached by the
+  engine's own paths. Nested assembly multiplies the spend by the number of inner closures.
 
 ## 3. What "nested" means here
 
@@ -260,9 +267,10 @@ export and promote, cycles, depth, hot-path cost, format. "By reading" throughou
   already renumbers and relocates it (`vortex-export-relocation.md` §16 and §22).
 - *Why it is attractive.* It is the only option whose cost does not grow with chain length: a left
   fold of `n` compositions copies `c * n * (n + 1) / 2` nodes by value (`c` cells per closure,
-  measured in section 13: 17 to 59 nodes, 57 to 173 cells), and `n` references by reference. With the node limit at 65,536 and, for example,
-  `c = 40` nodes (section 13 measures 17 to 59), a chain deeper than about 1,600 is refused in O2, and 1,600 compositions is where a user
-  who folds a list of functions finds the limit.
+  measured in section 13: 17 to 59 nodes, 57 to 173 cells), and `n` references by reference. With
+  the node limit at 65,536 and, for example, `c = 40` nodes (section 13 measures 17 to 59), a chain
+  deeper than about 1,600 is refused in O2, and 1,600 compositions is where a user who folds a list
+  of functions finds the limit.
 - *Why it is not first.* (a) It needs a new dimension and so approval. (b) Reclaim moves a held root
   by image; an outer that names an inner by number is stale the moment the inner moves, so reclaim
   must capture the **set** of roots jointly with sharing, or the reference is rewritten after the
@@ -408,10 +416,10 @@ claim "no change needed" is by reading, and a round trip is how this repository 
   nested case).
 - Capture and assembly: O(nodes), no allocation beyond the image (governance rule 3 concerns render
   loops; this is bookkeeping after a run and the existing code allocates the same way).
-- **Priced, then measured in section 13:** O2's amplification. One cheap `CreateClosure` over an inner closure
-  makes a later hold cost O(inner image). Left folds are quadratic (section 5.4). N0 measures cells
-  per closure and the time of a depth sweep, with the probe discipline of governance rule 3
-  (`tools/`, not hand timing).
+- **Priced, then measured in section 13:** O2's amplification. One cheap `CreateClosure` over an
+  inner closure makes a later hold cost O(inner image). Left folds are quadratic (section 5.4). N0
+  measures cells per closure and the time of a depth sweep, with the probe discipline of governance
+  rule 3 (`tools/`, not hand timing).
 
 ### 6.7 The owner's S2 ruling, applied
 
@@ -594,19 +602,19 @@ write the records through the VM unchanged and N1's graph needs no edit. Approva
 ## 13. N0 results: pins, the closure-value cap, and the measured numbers
 
 Measured 2026-12-04 on `feature/vql-completion` at `6f5049f4` (shapecapture merged) with
-`nested-closure-probe`, clang++ `-O3`, 31 timed repeats per figure and the median reported (the
-fold rows use five), three full runs, the three agreeing within about 10 percent. Machine load at
-the start of the runs: one-minute average 1.3 to 1.8 (the five- and fifteen-minute averages were
-still decaying from about 13 to 21 after earlier builds). Capture and assembly each ran over a fresh
-VM, outside any program area. The raw output is not committed; rerun the tool.
+`nested-closure-probe`, clang++ `-O3`, 31 timed repeats per figure and the median reported (the fold
+rows use five), three full runs, the three agreeing within about 10 percent. Machine load at the
+start of the runs: one-minute average 1.3 to 1.8 (the five- and fifteen-minute averages were still
+decaying from about 13 to 21 after earlier builds). Capture and assembly each ran over a fresh VM,
+outside any program area. The raw output is not committed; rerun the tool.
 
 ### 13.1 The pins
 
 All in `HeldClosureVqlTest`, each asserting today's behaviour so a later card flips it on purpose:
 
-- `PinCurryingABodyThatCreatesAClosureIsHeld`: reading A is held. `\($a) \($b) $a + $b` settles
-  held with nothing retained, `let $h := $f(1); return $h(2)` answers 3 after the program is gone,
-  and the partial application `$f(10)` is itself settled held and finishes with 5 to 15.
+- `PinCurryingABodyThatCreatesAClosureIsHeld`: reading A is held. `\($a) \($b) $a + $b` settles held
+  with nothing retained, `let $h := $f(1); return $h(2)` answers 3 after the program is gone, and
+  the partial application `$f(10)` is itself settled held and finishes with 5 to 15.
 - `PinCapturingAClosureThatHoldsAClosureIsRefusedByName`: reading B keeps the program and the
   retained reason and `captureClosure` both say "nested closure".
 - `PinANestedResultMakesReclaimDeclineAndPinsEverything`: **correction to sections 1 and 12.** The
@@ -619,9 +627,9 @@ All in `HeldClosureVqlTest`, each asserting today's behaviour so a later card fl
 
 ### 13.2 Open question 4: `closureValuesCreated_`
 
-It is a counter of the **VM**, not of the query, the program or the session. Nothing resets it but
-a failed `CreateClosure`'s rollback. Every caller in the tree builds a VM per query
-(`QueryExecutor` over `VortexVM vm(...)` in `vquery`, `VQLEngine::tryExecute`, `evaluatePath`), and
+It is a counter of the **VM**, not of the query, the program or the session. Nothing resets it but a
+failed `CreateClosure`'s rollback. Every caller in the tree builds a VM per query (`QueryExecutor`
+over `VortexVM vm(...)` in `vquery`, `VQLEngine::tryExecute`, `evaluatePath`), and
 `VQLEngine::reclaim` borrows the running query's VM or makes a short-lived one of its own. So the
 engine's own paths never accumulate: a hundred queries each on a fresh VM never meet the cap
 (pinned, with the cap lowered to 64 for speed). A host that keeps one VM across queries spends two
@@ -640,16 +648,16 @@ a few values are spent elsewhere in a long session, which was not chased.
 `assembleClosure` adds to the arena (nodes, their links' endpoints, the descriptor, the root, the
 witness box).
 
-| closure                               | nodes | graph nodes | captures | cells added | capture (us) | assemble (us) |
-| ------------------------------------- | ----: | ----------: | -------: | ----------: | -----------: | ------------: |
-| `\($x) $x`                            |    17 |           0 |        0 |          57 |           42 |            22 |
-| `\($x) $x + 1`                        |    28 |           0 |        0 |          83 |           44 |            25 |
-| `\($x) $x + $k`                       |    38 |           0 |        1 |         110 |           52 |            32 |
-| `\($a, $b) $a + $b`                   |    37 |           0 |        0 |         108 |           52 |            32 |
-| `\($x) $x + 1 + 2`                    |    39 |           0 |        0 |         109 |           50 |            32 |
-| `\($a) \($b) $a + $b` (currying)      |    59 |           0 |        0 |         173 |           71 |            45 |
-| body applies a shape                  |    23 |          14 |        0 |          50 |           38 |            50 |
-| lens get + put (put image 28 nodes)   |    17 |           0 |        0 |         141 |           82 |            44 |
+| closure                             | nodes | graph nodes | captures | cells added | capture (us) | assemble (us) |
+| ----------------------------------- | ----: | ----------: | -------: | ----------: | -----------: | ------------: |
+| `\($x) $x`                          |    17 |           0 |        0 |          57 |           42 |            22 |
+| `\($x) $x + 1`                      |    28 |           0 |        0 |          83 |           44 |            25 |
+| `\($x) $x + $k`                     |    38 |           0 |        1 |         110 |           52 |            32 |
+| `\($a, $b) $a + $b`                 |    37 |           0 |        0 |         108 |           52 |            32 |
+| `\($x) $x + 1 + 2`                  |    39 |           0 |        0 |         109 |           50 |            32 |
+| `\($a) \($b) $a + $b` (currying)    |    59 |           0 |        0 |         173 |           71 |            45 |
+| body applies a shape                |    23 |          14 |        0 |          50 |           38 |            50 |
+| lens get + put (put image 28 nodes) |    17 |           0 |        0 |         141 |           82 |            44 |
 
 So `c` is **17 to 59 nodes and 57 to 173 cells, 28 nodes and 83 cells for the plainest useful
 closure**, not the 40 the note guessed in the middle of that range. About 3 cells per node, and
@@ -679,18 +687,18 @@ reading A):
 |    16 |   362 |       1,107 |          369 |           255 |
 |    32 |   730 |       2,227 |          735 |           528 |
 
-Linear: **23 nodes and 70 cells per level**, both times proportional to nodes. The lens put is
-the other legal two-image shape and is one level deep by construction. **The compiler refuses a
-chain deeper than 62** (`frame eligibility AST depth budget exhausted`), so syntax cannot reach the
-node limit: 62 levels is about 1,450 nodes, 2 percent of 65,536. The node limit is reached only by
+Linear: **23 nodes and 70 cells per level**, both times proportional to nodes. The lens put is the
+other legal two-image shape and is one level deep by construction. **The compiler refuses a chain
+deeper than 62** (`frame eligibility AST depth budget exhausted`), so syntax cannot reach the node
+limit: 62 levels is about 1,450 nodes, 2 percent of 65,536. The node limit is reached only by
 run-time composition (a fold), which does not exist yet; at 23 nodes per level a single image
 reaches it at about 2,850 levels and at 28 nodes per composition at about 2,340 compositions.
 
 ### 13.5 The left fold
 
-Without the nested change a fold cannot be written, so the probe simulates its copy: for
-`i = 1..n` it holds the closure that nests `i` levels, as settle would if each composition were a
-query. Nodes copied match the predicted `b*n + c*n(n-1)/2` exactly (b = 17, c = 23):
+Without the nested change a fold cannot be written, so the probe simulates its copy: for `i = 1..n`
+it holds the closure that nests `i` levels, as settle would if each composition were a query. Nodes
+copied match the predicted `b*n + c*n(n-1)/2` exactly (b = 17, c = 23):
 
 | n (compositions) | nodes copied | capture + assemble (ms) |
 | ---------------: | -----------: | ----------------------: |
@@ -707,8 +715,8 @@ Extrapolated with the plain closure's c = 28 nodes: a fold of 100 held step by s
 ### 13.6 Which of N2 and N3 the numbers justify
 
 The owner's rulings after N0 was written: a captured inner closure stays the same closure unless the
-numbers show N2 is blocked, and the lifetime of `closureValuesCreated_` is the owner's to decide from
-section 13.2. Read against the numbers:
+numbers show N2 is blocked, and the lifetime of `closureValuesCreated_` is the owner's to decide
+from section 13.2. Read against the numbers:
 
 - **Nothing blocks N2.** Joint capture of a set of roots is one walk of the union of their images:
   linear in nodes, about 1.7 us per node, the same walk settle and reclaim do now, with the
@@ -719,19 +727,22 @@ section 13.2. Read against the numbers:
 - **N3 is what keeps identity at the first capture.** O2 copies an inner that was held by an earlier
   query, which is two closures from that moment; only a reference to the held root (N3, with N2's
   joint capture so reclaim moves both together) keeps one. The numbers do not decide N3 on cost,
-  because the copy is cheap and the node limit is far; they decide it on the owner's identity
-  ruling alone. Its only cost argument is that it avoids the quadratic re-hold of a fold kept step
-  by step (about 0.24 s for a fold of 100, 24 s for 1,000, 1.7 us per node), which an ordinary
-  composition does not reach.
+  because the copy is cheap and the node limit is far; they decide it on the owner's identity ruling
+  alone. Its only cost argument is that it avoids the quadratic re-hold of a fold kept step by step
+  (about 0.24 s for a fold of 100, 24 s for 1,000, 1.7 us per node), which an ordinary composition
+  does not reach.
 - **Without the identity ruling** the numbers would justify neither: the node limit needs about
   2,340 compositions in one closure, and the quadratic cost is paid only by a user who keeps every
   intermediate of a long fold bound. That is the case this section was asked to settle: N2 and N3
   are not justified by cost, and are justified by identity.
-- **N1 stands**, with the node-limit refusal naming the cell. For Q3 (charging) the number is
-  1.7 us per node held, about 48 ms for a 1,000-deep nest, uncharged today and bounded by the
-  65,536-node limit at about 110 ms.
+- **N1 stands**, with the node-limit refusal naming the cell. For Q3 (charging) the number is 1.7 us
+  per node held, about 48 ms for a 1,000-deep nest, uncharged today and bounded by the 65,536-node
+  limit at about 110 ms.
 
 ### 13.7 For the owner's decision on the counter
+
+**Decided and built (2026-12-08, A5, option 3):** the counter and its cap are the program's, not the
+VM's. See section 14.6. The paragraph below is the question as it stood.
 
 What the numbers establish about `closureValuesCreated_` (13.2), without choosing: it is a field of
 `VortexVM`; every shipped caller makes a VM per query and `reclaim` makes or borrows one, so it is
@@ -740,3 +751,158 @@ closure results; the only reset is a failed `CreateClosure`'s rollback. Choices 
 open: keep it per VM and document it; reset it where a program area is released; or scope it to a
 program (the cap's own purpose, bounding one program's closure creation). Nested assembly spends one
 value per inner closure, so under a shared VM it would cut the 32,713 by the nesting depth.
+
+## 14. N1 built: the closure node, with A5
+
+Built 2026-12-08 on branch `n1nested` from `feature/vql-completion` at `30e2cd78`, on the owner's
+approvals A1, A1b and A5 (option 3 of 13.7), with the rulings that a captured closure keeps its
+identity within one image, that cycles are refused by name, that settle's capture and assembly are
+not charged to the query, and that no depth ceiling exists. No opcode, dimension or format changed:
+`CompactOpNode`, `ops.nodes` and `store.tables` are as they were, so no fixture was regenerated.
+
+### 14.1 The design as built
+
+`vortex/held_closure.{hpp,cpp}`, as section 5.3 specified, with these particulars.
+
+- **`HeldClosureNode`** is the sixth alternative of `HeldNode`, after `HeldGraphNode` (`roleOf`'s
+  `static_assert` is in step). It holds `descriptor`, `captures` (node indices per stream) and an
+  optional `lens`. The plan's `witnessed` flag was dropped: every closure node is assembled with a
+  box, so a flag would only ever be true.
+- **One memo, both kinds.** `discover(cell, Role::Closure)` keys the one `memo_` by source cell, so
+  a cell used as a closure and as anything else is refused by the existing role check, and a closure
+  captured twice, or by two others, is one node. `capture()` and `operandRole()` route a closure
+  value to `closureNode()`; a bindings record is still refused by name ("is a bindings record or
+  another runtime object").
+- **One reader of a closure's records.** `readClosure()` serves the image's root and every nested
+  node: the stale check (`heldClosureStaleReason`, so an inner stale number refuses by the same
+  words), the descriptor, each captured stream and the lens put. The root stays the image's own
+  fields (`descriptor`, `captures`, `lens`) and is not a node.
+- **The lens put is a node.** `HeldLensPart::put` is `std::optional<std::size_t>`, a closure node of
+  the same image. The `shared_ptr` image, the second `Capturer` and the per-callback limit are gone;
+  the node limit is one total.
+- **Cycles.** After the walk, `orderClosures()` runs an iterative white, grey, black pass over the
+  closure nodes (captured closures and the lens put are the edges), starting from the root's
+  children and then every closure node by index, so a closure only an instruction's operand names is
+  covered. A grey node met again is refused: "closure N captures itself through closure M". It runs
+  only when the image has a closure node, so the common image pays nothing, and it runs at capture,
+  so settle keeps its program. A forged cycle through the image's own root shows as a cycle among
+  nodes (the root is copied once as a node and met again).
+- **Inner first.** The pass's post-order is `HeldClosureImage::closureOrder`. `assembleOne` makes
+  data, graph, instruction and frame cells, then descriptors, then each closure node in that order
+  through `closureOver()` (the one writer of a closure value, its witness box and a lens record),
+  then the instruction wiring that may name a closure operand, then the root through the same
+  `closureOver()`. Assembly refuses a malformed order by name.
+- **Stack safety.** There is no recursion anywhere: `drain()` is an index loop, `orderClosures()`
+  keeps its own stack in a vector, assembly is loops over the node vector, and the image holds
+  vectors only, so its destructor is flat. No depth ceiling was added.
+- **Cost on the non-nested path.** None added to `ApplyClosure` or `CheckClosureCall`. Capture of a
+  closure with no nested closure adds one empty-map test.
+
+### 14.2 The setting (A1b)
+
+`vql.held_closure.max_nodes`, integer, unit cells, default 65,536 (`defaultHeldClosureNodeLimit`,
+now in `vortex/held_closure_limits.hpp` so settings and VQL limits name the one constant). It is a
+`defaultSettingSpecs()` row in `system_docs.cpp` whose notes give role, unit, default and the
+refusal, and a name in `settings::kVqlHeldClosureMaxNodes`. `VortexHostConfig::fromStore` reads it
+live into `ShapeLimits::heldClosureNodes`, like `vql.reclaim.trigger_cells` (a value of zero or less
+is ignored); `ProgramArea::settle` takes it from the query's limits and `VQLEngine::reclaim` from
+the session's, so the header constant survives only as the fallback. A store written before the row
+existed has no such setting and reads the default; `systemStoreIndex` needed no change because no
+format changed.
+
+### 14.3 The pins flipped, deliberately
+
+- `PinCapturingAClosureThatHoldsAClosureIsRefusedByName` became
+  `CapturingAClosureThatHoldsAClosureIsHeldAndEqual`: reading B settles held with nothing retained,
+  returns the value the live program returns, and a second call costs the same cycles as the first.
+- `PinANestedResultMakesReclaimDeclineAndPinsEverything` became
+  `ANestedResultNoLongerPinsTheCollection`: the collection succeeds straight after the query and the
+  floor does not jump to the top.
+- `ANestedClosureIsRefusedByNameAndTheProgramIsKept` became `ANestedClosureIsHeldAndTheProgram`
+  `IsReleased`; the lens test that expected "nested closure" now holds the lens and applies it; the
+  "is a runtime object" refusal in `EachRefusedCaptureRefusesByName` now holds a captured closure
+  and refuses a bindings record by name.
+- `PinCurryingABodyThatCreatesAClosureIsHeld` is kept as it was.
+- `PinTheClosureValueCapIsPerVmNotPerQueryOrProgram` became `TheClosureValueCapIsPerProgramNotPerVm`
+  (14.6).
+
+### 14.4 The tests
+
+In `tests/xuzz/nested_closure_test.cpp` (VM level, so chains can pass the compiler's currying budget
+of 62) and `held_closure_test.cpp` and `vql_apply_lens_test.cpp` (VQL):
+
+- held and equal in value and cycles; compose (`$compose($inc, $inc)`) called after the program;
+- a shared inner is one node (a diamond has three closure nodes, not four, and both copies of the
+  sides name one copy of the inner);
+- a chain of 1,000 nested closures captured, assembled and destroyed on a thread with a 128 KiB
+  stack, every level with its own witness, the result applying equal to the source;
+- a forged cycle (an environment record rewritten to name its own root, directly and through another
+  closure) is refused by name and leaves the arena untouched;
+- a stale inner (its box made to record another epoch, standing for a foreign reclaim) refuses by
+  name when applied from the outer's body, while the outer's own box is fresh, and when captured;
+- lens: a lens whose get captures a closure is held and applied after its program; a captured lens
+  keeps its record and put, each with a witness; the lens put counts toward one node limit;
+- reclaim: a bound nested closure survives two collections renumbered with the same result and the
+  same cycles;
+- export, save, load and run, and promote, save, load and run, of a program applying a nested held
+  closure, both equal to the live run;
+- a closure constant as an instruction operand is held; a bindings record operand is refused;
+- the node limit as one total, and the setting seeded, read live from a store, honoured by settle
+  (retained by name at a limit of 40) and ignored at zero.
+
+### 14.5 Numbers, before and after
+
+Before is section 13 (N0, `6f5049f4`, load one-minute 1.3 to 1.8). After is
+`nested-closure-probe --repeats 31` on this branch, clang++ `-O3`, medians of 31, one-minute load
+5.3 falling to 4.5 while it ran (other builds were in progress, so absolute times carry that noise,
+about 10 percent run to run). Rows that do not nest are unchanged in nodes and cells and equal in
+time within the noise:
+
+| row                                        | nodes before | nodes after | capture us before | capture us after | assemble us before | assemble us after |
+| ------------------------------------------ | -----------: | ----------: | ----------------: | ---------------: | -----------------: | ----------------: |
+| `\($x) $x`                                 |           17 |          17 |                42 |               41 |                 22 |                23 |
+| `\($x) $x + 1`                             |           28 |          28 |                44 |               48 |                 25 |                28 |
+| currying depth 32                          |          730 |         730 |               735 |              730 |                528 |               511 |
+| lens get plus put (put was a second image) |        17+28 |          46 |                82 |               66 |                 44 |                42 |
+
+What N1 adds, with no before because it was refused:
+
+| case                           | nodes | cells added | capture | assemble |
+| ------------------------------ | ----: | ----------: | ------: | -------: |
+| real nested chain, depth 1     |    92 |         253 |  102 us |    70 us |
+| depth 8                        |   540 |       1,443 |  497 us |   345 us |
+| depth 32                       | 2,076 |       5,523 | 1.86 ms |  1.42 ms |
+| depth 128                      | 8,220 |      21,843 | 8.00 ms |  5.94 ms |
+| 1,000 nested (VM-level, tests) |     - |           - |       - |        - |
+
+A real nest is 64 nodes and 170 cells per level (the closure applying the previous one, with its
+descriptor, frame and body), linear in depth, at the same 1.7 to 1.9 us per node; one image reaches
+the 65,536-node limit at about 1,020 such levels. The real left fold (each step a query whose result
+captures the previous held result, compile and settle included) copies the whole chain at every
+step: 10 steps 3,800 nodes, 20 steps 14,000, 40 steps 53,600, 80 steps 209,600 nodes in 0.97 s. The
+quadratic of section 13.5 is therefore real for the composition users can now write; it is N2's and
+N3's case, and the owner's identity ruling is what justifies them, as 13.6 said.
+
+### 14.6 A5: the closure-creation cap is a program's
+
+Owner ruling 2026-12-08, option 3 of 13.7. `VortexVM::ClosureSpend` (values and environment cells),
+`closureSpend()`, `restoreClosureSpend()` and `beginProgram()` (both chain).
+`QueryExecutor::execute` begins a program, so a host that keeps one VM across queries never
+accumulates: the probe ran 40,000 queries on one VM, never refused (before: refused at query
+32,713). `assembleClosure` with `WorkCharge::Uncharged`, which is what settle and reclaim ask for,
+puts the count aside and restores it, so engine bookkeeping, nested assembly included, spends no
+program's budget and is not refused by a program that spent its whole cap. A direct, charged
+assembly spends as a caller's own work. One program creating more than the cap is still refused by
+name ("closure value creation limit exceeded"). Tests: `TheClosureValueCapIsPerProgramNotPerVm` (a
+VM across 256 programs, each spending exactly one),
+`OneProgramIsRefusedByNameAtTheCapAndANewOneIsNot`, `SettleAndReclaimAssembliesSpendNothing` and
+`AReclaimOnTheRunningVmSpendsNothing`. Other hosts that run several programs on one VM (vpl,
+vprolog) may call `beginProgram()` at their own boundary; none was changed.
+
+### 14.7 Not done here
+
+N2 (joint capture across roots) and N3 (a reference to an already-held inner closure) are separate
+cards, each needing its own approval: until then `$f` and the `$g` that captures it are two closures
+after a hold, observable only through a captured cell the body writes. Section 10's questions 1, 2,
+3, 4 and 5 are answered by the rulings above: copy within one image with N2 and N3 to follow, the
+limit a setting, settle uncharged, the counter a program's, and self-reference refused by name.

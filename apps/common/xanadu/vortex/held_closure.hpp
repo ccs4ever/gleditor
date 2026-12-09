@@ -54,7 +54,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -62,6 +61,7 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/held_closure_limits.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
 namespace zigzag::vortex {
@@ -77,12 +77,6 @@ inline constexpr std::string_view heldLensDimensionName = "d.vortex.lens";
 /// the replacement as a third writes through put.
 inline constexpr std::size_t applyLensGetInputs = 2;
 inline constexpr std::size_t applyLensPutInputs = 3;
-
-/// Most nodes (cells that are not captures) one image may hold. A closure body
-/// is a few dozen cells; the bound is there so a pathological graph refuses by
-/// name instead of walking the arena, and is a ceiling on one closure, not on
-/// how many a session holds.
-inline constexpr std::size_t defaultHeldClosureNodeLimit = 65'536;
 
 /// Whether capturing or assembling charges the arena's work fuel. A direct
 /// caller pays, one unit per node. Settle and reclaim are the engine's own
@@ -176,19 +170,31 @@ struct HeldGraphNode {
   bool witnessed{false};
 };
 
-using HeldNode = std::variant<HeldDataNode, HeldOpNode, HeldFrameNode,
-                              HeldDescriptorNode, HeldGraphNode>;
-
-struct HeldClosureImage;
-
 /// A lens is its get callback (the closure itself) plus a record cell the
 /// callback's root links to; the record links on to the put callback's root
-/// when there is one. The image carries both callbacks, each a closure image
-/// of its own, so a lens moves and settles through the same capture and
-/// assembly a closure does and neither settle nor reclaim knows it is there.
+/// when there is one. The put callback is a closure node of the same image
+/// (so it shares the image's one node limit and its memo), and a lens moves
+/// and settles through the same capture and assembly a closure does.
 struct HeldLensPart {
-  std::shared_ptr<const HeldClosureImage> put;
+  /// The closure node of the put callback.
+  std::optional<std::size_t> put;
 };
+
+/// A closure value nested in the image, copied by value: its own descriptor
+/// and captures by node index, and the lens record when it is a lens's get.
+/// Memoised by source cell like every node, so a closure two others capture is
+/// one node, and assembled inner-first (HeldClosureImage::closureOrder) with a
+/// witness box of its own, because ApplyClosure checks only the handle it
+/// applies and a nested closure is applied from a body.
+struct HeldClosureNode {
+  std::size_t descriptor{};
+  std::vector<std::vector<std::size_t>> captures;
+  std::optional<HeldLensPart> lens;
+};
+
+using HeldNode =
+    std::variant<HeldDataNode, HeldOpNode, HeldFrameNode, HeldDescriptorNode,
+                 HeldGraphNode, HeldClosureNode>;
 
 /// An owned, by-value copy of one closure value: no cell number of any arena.
 struct HeldClosureImage {
@@ -198,6 +204,10 @@ struct HeldClosureImage {
   std::vector<std::vector<std::size_t>> captures;
   /// Set when the closure is the get callback of a lens.
   std::optional<HeldLensPart> lens;
+  /// The indices of the closure nodes, inner first: every closure a node
+  /// captures, or puts, comes before it. Computed iteratively at capture (the
+  /// same pass refuses a cycle), so assembly follows it with no recursion.
+  std::vector<std::size_t> closureOrder;
 };
 
 /**
@@ -211,9 +221,11 @@ struct HeldClosureImage {
  *  - a captured or operand cell that has any link (a live cell of a store or
  *    a slice: its position is not a value), other than a pipeline head on an
  *    operand;
- *  - a captured cell that is a runtime object (a closure value, a bindings
- *    record: it names cells by number);
- *  - an operand that is a closure value or bindings record;
+ *  - a captured cell or operand that is a bindings record (it names cells
+ *    by number). A closure value is not refused: it is copied as a closure
+ *    node with its own captures, so a closure may hold closures to any depth;
+ *    a closure that captures itself, directly or through others, is refused
+ *    by name;
  *  - a cell that is a proxy, a quote occurrence, quotes store bytes, or holds
  *    a handle (OpHandle, ExternRef, ForeignOpHandle, or any kind that is not
  *    None, Bool, Int64, Double or Timestamp);
@@ -230,7 +242,7 @@ struct HeldClosureImage {
  *    instruction cell: the same copy would keep naming the source. A target
  *    that is the instruction cell is copied with the body and relocated;
  *  - a cell used as an instruction in one place and as data in another;
- *  - an image larger than @p nodeLimit.
+ *  - an image larger than @p nodeLimit, all nested closures counted.
  */
 [[nodiscard]] std::expected<HeldClosureImage, HeldClosureRefusal>
 captureClosure(const VortexVM &vm, CellRef closureValue,
