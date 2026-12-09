@@ -1700,6 +1700,12 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       dynamicStreams_.insert(slot);
     }
   }
+  if (const auto handles = frameStaticHandles_.find(definition.name);
+      handles != frameStaticHandles_.end())
+    for (const auto &[handleName, handleCell] : handles->second) {
+      streamBindings_[handleName] = {handleCell};
+      varBindings_[handleName]    = handleCell;
+    }
   for (const auto slot : parameterSlots) {
     dynamicStreams_.insert(slot);
   }
@@ -2072,17 +2078,6 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   }
   std::unordered_set<std::string> requiredDefaultNames;
   std::unordered_set<std::string> conditionalDefaultNames;
-  // A closure takes its captures as run-time cells; a lens is syntax the
-  // compiler resolves where it is applied, so inside a closure body it would
-  // be an empty cell that fails in the VM.
-  for (const auto &capture : captureNames)
-    if (lensBoundTo(capture))
-      throw QueryRefusal(
-          QueryErrorCategory::Unsupported,
-          "VQL lens value $" + capture +
-              " is not statically known inside a closure: a closure captures "
-              "its variables as run-time cells, and a lens exists only while "
-              "the query is compiled");
   const auto addCapture = [&](const std::string &alias) {
     if (captureNames.contains(alias)) return;
     if (captureNames.size() >= closureLimits.maxCaptureStreams)
@@ -2155,6 +2150,45 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
 
   std::vector<std::string> captures(captureNames.begin(), captureNames.end());
   std::ranges::sort(captures);
+  // A shape, a path or a static lens named in the body is a handle the compiler
+  // knows by its own cell. It is bound in the body as that cell and not
+  // captured as a stream: the opcode that applies it takes the cell as its
+  // handle operand, and a held closure copies the handle by value from there
+  // (design/projects/vortex-export-relocation.md section 26).
+  std::vector<std::pair<std::string, CellRef>> staticHandles;
+  {
+    const std::unordered_set<std::string> free(syntax.freeCaptureNames.begin(),
+                                               syntax.freeCaptureNames.end());
+    std::erase_if(captures, [&](const std::string &capture) {
+      if (!free.contains(capture) || requiredDefaultNames.contains(capture) ||
+          conditionalDefaultNames.contains(capture) ||
+          functorBindings_.contains(capture))
+        return false;
+      const auto held = cellsHeldBy(capture);
+      if (held.size() != 1) return false;
+      switch (handleKindOf(held.front())) {
+      case HandleKind::Shape:
+      case HandleKind::UnrecordedShape:
+      case HandleKind::PathHandle:
+      case HandleKind::Lens:
+        staticHandles.emplace_back(capture, held.front());
+        return true;
+      default:
+        return false;
+      }
+    });
+  }
+  // A lens that is not bound in the body as itself would be an empty cell that
+  // fails in the VM: a closure captures its other variables as run-time cells,
+  // and a static lens exists only while the query is compiled.
+  for (const auto &capture : captures)
+    if (lensBoundTo(capture))
+      throw QueryRefusal(
+          QueryErrorCategory::Unsupported,
+          "VQL lens value $" + capture +
+              " is not statically known inside a closure: a closure captures "
+              "its variables as run-time cells, and a lens exists only while "
+              "the query is compiled");
   std::vector<std::string> requiredDefaults(requiredDefaultNames.begin(),
                                             requiredDefaultNames.end());
   std::ranges::sort(requiredDefaults);
@@ -2262,6 +2296,8 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   }
 
   definition.name = name;
+  if (!staticHandles.empty())
+    frameStaticHandles_.emplace(name, std::move(staticHandles));
   if (!frameFreeCaptureNames_.emplace(name, captures).second)
     throw std::invalid_argument("compiled VQL lambda name is already in use");
   frameRequiredDefaultCaptureBindings_.emplace(name, requiredDefaults);
