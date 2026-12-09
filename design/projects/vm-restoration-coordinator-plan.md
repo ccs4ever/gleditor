@@ -1218,7 +1218,7 @@ closure across a hold and across reclaim, and the left fold with every intermedi
 each root is refused or held on its own; the node limit is per root, counting only the nodes it
 adds. No opcode, dimension or format change, no fixture regenerated. N3 stays a separate card.
 
-Card slotrefs built (2026-12-09, section 12 of `vortex-operand-references.md` and section 27 of
+Card slotrefs built (2026-12-09, section 12 of `vortex-operand-references.md` and section 28 of
 `vortex-export-relocation.md`, branch `slotrefs`; stage 2, approved 2026-12-08): operand slots are
 `OpHandle` reference cells, the `slotIsOperand` fallback is deleted, promote callers vouch
 `referenceHandles(arena)`, export writes two operations per slot, `Find`, `FieldSet` and
@@ -1236,3 +1236,11 @@ holder's root, a reference cell naming the held closure and a box with the epoch
 refuses a released reference by name. A step-by-step fold leaves 172 cells per step, where it left
 1,783 at 10 steps and 13,683 at 80. Export and promote needed no change; the dimension is named with
 `d.vortex.held`; no opcode or format change, no fixture regenerated.
+
+Card lambdaweave built (2026-12-09, section 27 of `vortex-export-relocation.md`, branch
+`lambdaweave`, owner ruling of the same day): a lens write may stand in a VQL lambda body, as a
+`{ weave $x/$l%$v }` block or the bare path `$x/$l%$v`. The only change is in the closure syntax
+scan, which no longer refuses an effect clause or a creation in a value lambda (a `def` frame still
+does). The write goes to the applier's arena and mints no operation; held, exported and promoted
+closures carry it, and a shared captured lens stays one closure. No VM, arena, opcode or format
+change, no fixture regenerated.

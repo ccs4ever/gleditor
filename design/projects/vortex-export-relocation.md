@@ -1302,8 +1302,8 @@ rule's view comparison.
   export and promote relocate like any operand) compared with the step's view by `SameCell`. The
   resolve routine's `IntOfCell` and its `resolveNumber` slot had no other reader and are deleted.
 - **Evidence.** The test `AComputedRuleFindsItsViewAfterAReload` was written first. Before the fix,
-  live run `Alice`; after export and reload, and after promote and reload, `refused: VQL computed
-  dimension 'd.top' of a dynamic view handle this session cannot resolve is not compiled to Vortex`
+  live run `Alice`; after export and reload, and after promote and reload,
+  `refused: VQL computed dimension 'd.top' of a dynamic view handle this session cannot resolve is not compiled to Vortex`
   (the stale number matched no candidate). After the fix all three agree on `Alice`.
 - **Tests.** `view_handle_refs_test.cpp`: the walk and the computed rule are each run live,
   exported, reloaded and promoted, reloaded; a constant dimension operand naming no dimension is
@@ -1320,14 +1320,15 @@ the opcodes").
   inside the frame `$s` was a run-time slot. The slot carries no shape marker, `handleKindOf` said
   `None`, and `shapeOfVariable` refused "not a shape handle and is not statically known". A static
   lens was refused earlier still, by name, because a lens exists only while the query compiles.
-- **The change.** A free name of the lambda whose one outer cell is a shape (recorded or not), a path
-  value or a static lens is no longer a capture stream. `frameStaticHandles_` records the pair
+- **The change.** A free name of the lambda whose one outer cell is a shape (recorded or not), a
+  path value or a static lens is no longer a capture stream. `frameStaticHandles_` records the pair
   (name, handle cell) by frame name, and `compileFrameDefinition` binds the name in the body to the
-  handle cell itself, as a top-level `let` binding is bound. Every existing consumer then sees what it
-  sees outside a lambda: `emitApplyPath`, `emitShapeHolds`, `compileApplyShapeOpcode` and
-  `compileShapeProjectOpcode` take the handle's own cell as the operand (`OpcodeInfo::handleOperand`),
-  a reference cell and never a number, and export, promote, reclaim and the held-closure image read
-  it as they read any handle operand since C2, C6 and section 24. Nothing in the VM changed.
+  handle cell itself, as a top-level `let` binding is bound. Every existing consumer then sees what
+  it sees outside a lambda: `emitApplyPath`, `emitShapeHolds`, `compileApplyShapeOpcode` and
+  `compileShapeProjectOpcode` take the handle's own cell as the operand
+  (`OpcodeInfo::handleOperand`), a reference cell and never a number, and export, promote, reclaim
+  and the held-closure image read it as they read any handle operand since C2, C6 and section 24.
+  Nothing in the VM changed.
 - **The opcode, not the table.** A plain recorded shape outside a lambda is expanded from the table
   and emits no opcode (`runTimeApplyShapeHandle`, `runTimeShapeHandle`). Inside a lambda the owner's
   point is that the opcode is reached, so a handle bound by the lambda (`boundAsLambdaHandle`, which
@@ -1342,30 +1343,82 @@ the opcodes").
   literal keeps the static expansion.
 - **A lens variable.** The static lens table entry is bound in the body the same way, and
   `compileLensApplication` expands its callbacks where the lambda applies it, so the closure holds
-  nothing for it and the "not statically known inside a closure" refusal is kept only for a lens name
-  that is not bound this way (a contract default). A write through the lens (`weave`) cannot stand in
-  a lambda body, which is a value expression; that is the closure syntax's limit and not this card's.
-  The VM-level capture of a run-time lens (section 14 of `vortex-nested-closures.md`) is unchanged
-  and still tested there.
-- **Genuinely computed handles** (`CellOfInt`) are not touched and stay refused by name at export.
-  A name bound to several cells, to a view, or to a handle used as a contract default is not bound
+  nothing for it and the "not statically known inside a closure" refusal is kept only for a lens
+  name that is not bound this way (a contract default). A write through the lens (`weave`) cannot
+  stand in a lambda body, which is a value expression; that is the closure syntax's limit and not
+  this card's. The VM-level capture of a run-time lens (section 14 of `vortex-nested-closures.md`)
+  is unchanged and still tested there.
+- **Genuinely computed handles** (`CellOfInt`) are not touched and stay refused by name at export. A
+  name bound to several cells, to a view, or to a handle used as a contract default is not bound
   statically and takes the old road.
 - **Tests.** `tests/xuzz/vql_capture_test.cpp`, written in VQL source. The corpus is `apply_shape`,
-  `project`, a shape predicate (`$x/+d.ref[$s]`) and a path value applied as `$x/$h`, over a plain, a
-  nested and (not `project`) a path-step shape, plus a lens read. Each case is applied live, held by
-  settle and applied after the program is released (the closure is checked held and the program not
-  retained), and compiled, exported (and the program's opcodes checked to contain the opcode),
+  `project`, a shape predicate (`$x/+d.ref[$s]`) and a path value applied as `$x/$h`, over a plain,
+  a nested and (not `project`) a path-step shape, plus a lens read. Each case is applied live, held
+  by settle and applied after the program is released (the closure is checked held and the program
+  not retained), and compiled, exported (and the program's opcodes checked to contain the opcode),
   promoted, reloaded and run, equal to the live run. A stale session shape is refused by name where
-  the lambda is compiled; a stale path is refused by name when applied and is never copied into a held
-  closure.
+  the lambda is compiled; a stale path is refused by name when applied and is never copied into a
+  held closure.
 - **Found on the way.** Before the opcode route, the static expansion of `project` in a lambda
   exported to a program that failed to run ("ProjectTopology edge operand does not name a
-  dimension"); the opcode route does not meet it. Whether the static expansion fails the same way outside a lambda was
-  not examined; it is not part of this card.
+  dimension"); the opcode route does not meet it. Whether the static expansion fails the same way
+  outside a lambda was not examined; it is not part of this card.
 - **No format change, no fixture regeneration.**
 
+## 27. Built: a lens write (`weave`) stands in a VQL lambda body (2026-12-09, branch `lambdaweave`)
 
-## 27. Built: operand slots are reference cells (2026-12-09, branch `slotrefs`)
+The owner ruled on 2026-12-09 that lens writes must be supported inside VQL lambda bodies. Section
+26 had left it as "the closure syntax's limit". It was a limit of the syntax analyzer only.
+
+**Design, answered in the order the card asked.**
+
+1. **Syntax.** Nothing new is spelled. A lambda already takes a block body, and a `weave` statement
+   is already a statement of a block, so `\($x, $v) { weave $x/$l%$v }` is the form; its value is
+   what the last statement leaves, and the weave leaves the written cells (the source cell for each
+   replacement, as `compileLensApplication` returns them). Because a weave is only a path evaluated
+   for effect, the value-expression body `\($x, $v) $x/$l%$v` is the same write and means the same.
+   A new keyword or a weave-as-expression would add a second spelling of one operation, which the
+   owner's single-source rule refuses. The cause of the old refusal: `frame_eligibility.cpp` marked
+   an effect clause and a `%` creation as "not reusable frame bodies" for every scan, and a lambda
+   is scanned with that code and then refused as "outside the supported closure syntax". The two
+   refusals are kept for a `def` frame, which is a reusable program shape; they are lifted when the
+   scan is of a value lambda (`inValueLambdaBody_`). That is the whole production change.
+1. **Which arena.** The applier's. The body's opcodes run in the VM of the program that applies the
+   closure (`applyClosureValue`), against that program's `ArenaManifold`. A cell of a store is a
+   base cell there, and a write shadows its slot in the arena (copy on write), so the store is
+   unchanged and no operation is minted. Only `promote()` writes operations. Confirmed by a test
+   over a store-backed arena: `Store::opCount()` is the same after the write, and a rebuilt manifold
+   of the store shows the cell without the value. A write to a cell older than the applying program
+   keeps that program and pins the arena below it, as a write to a session cell always did; that is
+   the existing rule, not a new one.
+1. **Settle, reclaim, export, promote.** A static lens is expanded in the body, so the held image is
+   the put's own opcodes and its mutation-group brackets, which capture copies like any body. A
+   run-time lens is a held closure with a lens record, which the lambda captures as a closure node
+   (N1) with the put as a node of the same image; the lambda applies it with `ApplyLens`, whose
+   write path was already built (section 20). Export and promote carry both (tests below), so no
+   change.
+1. **Identity (N2, N3).** The lens a lambda captures is the same closure as the one another lambda
+   or a variable holds: two lambdas over one run-time lens in one query share one image node (N2),
+   and a lambda made after an earlier query held the lens names it through `d.vortex.uses` (N3). A
+   write through either is read back through the other and through `$l` itself.
+1. **Stays refused, by name.** A lens with no `put:` ("has no put: callback, so it cannot be written
+   through", at compile time for a static lens, at apply time for a run-time one); a stale held lens
+   (`heldClosureStaleReason`, "stale"); and, unchanged, effect clauses and creations in a `def`
+   frame. A weave whose target is a base or store cell is **not** refused: R8 forbids writing the
+   store, not writing through the arena, which is exactly the shadow above.
+
+**No VM, arena, opcode or promote change was needed**, so there is no STOP item. No format change,
+no fixture regenerated.
+
+**Tests.** `tests/xuzz/vql_lambdaweave_test.cpp`, written in VQL source: static and run-time lenses,
+block and path spellings, and a put that grows the subject, each applied live, held by settle and
+applied after the program is released, and compiled, exported, promoted, reloaded and run, equal to
+the live run (the run-time cases check `ApplyLens` was emitted). A base-cell test checks the arena
+shadow and that no operation is minted. Identity tests cover N2 (shared image, both lambdas write
+through one lens) and N3 (`d.vortex.uses`). Refusals: no put (static and run-time) and a stale lens.
+
+
+## 28. Built: operand slots are reference cells (2026-12-09, branch `slotrefs`)
 
 Stage 2 of `vortex-operand-references.md` (section 12). The wing loop in `program_export.cpp` only
 validates now: a slot that is not a reference cell is refused by name, and the slot is relocated by

@@ -1617,6 +1617,11 @@ let $display_price := $item/$currency_lens
 weave $item/$currency_lens%19.99
 ```
 
+A lens write may also stand in a lambda body, as a block (`\($x, $v) { weave $x/$lens%$v }`) or as
+the bare path (`\($x, $v) $x/$lens%$v`); the value is the written cell. As built, the write lands in
+the arena of the program that applies the closure, so a held closure applied after its own program
+is released writes there and never into a store (`vortex-export-relocation.md` §27).
+
 - **`get` transform**: Projects the underlying cell representation into a virtual format.
 - **`put` transform**: Translates a write or creation step applied to the lens view into canonical
   operations on the source cell (in this case, updating the integer cents representation).
