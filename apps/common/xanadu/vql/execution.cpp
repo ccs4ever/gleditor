@@ -115,36 +115,37 @@ public:
     // exist, and assembled again after the release (V6 item 2). The roots
     // leave the set CopyOut re-mints, which would refuse them, and come back
     // through `replacements` so every holder is rewritten the same way.
-    struct ClosureToHold {
-      zigzag::CellRef root;
-      zigzag::vortex::HeldClosureImage image;
-    };
-    std::vector<ClosureToHold> closures;
+    // All the roots go into one image through one memo (joint capture, N2),
+    // so a closure a result or binding shares with another (a bound $f and
+    // the $g that captured it) is one held closure after the release, as it
+    // was before.
+    std::vector<zigzag::CellRef> closures;
+    zigzag::vortex::HeldClosureImage closureImage;
     {
       const auto &arena = vm_.core().arena();
       const auto claim  = vm_.core().dims().runtimeObjectClaim;
       for (const auto cell : live) {
         if (!arena.contains(cell) || olderThanProgram(cell) ||
-            std::ranges::any_of(
-                closures,
-                [&](const auto &held) { return held.root == cell; }) ||
+            std::ranges::find(closures, cell) != closures.end() ||
             zigzag::runtimeObjectOf(arena, cell, claim) != cell ||
             !vm_.closureReferences(cell))
           continue;
+        closures.push_back(cell);
+      }
+      if (!closures.empty()) {
         // Uncharged: this is the engine's bookkeeping after the run, and the
         // fuel it spent would be taken from whoever reads the results next.
-        auto image = zigzag::vortex::captureClosure(
-            vm_, cell, heldClosureNodes_,
+        auto joint = zigzag::vortex::captureClosures(
+            vm_, closures, heldClosureNodes_,
             zigzag::vortex::WorkCharge::Uncharged);
-        if (!image) {
+        for (const auto &outcome : joint.perRoot) {
+          if (outcome) continue;
           retain();
           return RetainedProgram{
               std::format("a closure the program minted cannot be held: {}",
-                          image.error().message)};
+                          outcome.error().message)};
         }
-        closures.push_back({cell, std::move(*image)});
-      }
-      if (!closures.empty()) {
+        closureImage = std::move(joint.image);
         // assembleClosure refuses under a mark, and refusing after the release
         // would lose the closure: the mark of an enclosing program is asked
         // for now, while the whole program can still be kept.
@@ -157,8 +158,7 @@ public:
               "area is outstanding"};
         }
         std::erase_if(live, [&](const zigzag::CellRef cell) {
-          return std::ranges::any_of(
-              closures, [&](const auto &held) { return held.root == cell; });
+          return std::ranges::find(closures, cell) != closures.end();
         });
       }
     }
@@ -198,16 +198,17 @@ public:
     }
     release();
     auto replacements = captured->materialize(vm_.core().arena());
-    for (const auto &held : closures) {
-      const auto made = zigzag::vortex::assembleClosure(
-          vm_, held.image, zigzag::vortex::WorkCharge::Uncharged);
+    if (!closures.empty()) {
+      const auto made = zigzag::vortex::assembleClosures(
+          vm_, closureImage, zigzag::vortex::WorkCharge::Uncharged);
       // Not a retained program: the cells it would be kept in are released.
       if (!made)
         throw std::runtime_error(
             std::format("a closure result could not be held after its program "
                         "was released: {}",
                         made.error().message));
-      replacements.emplace(held.root, *made);
+      for (std::size_t at = 0; at < closures.size(); ++at)
+        replacements.emplace(closures[at], (*made)[at]);
     }
     replaced = replacements;
     zigzag::applyCopyOut(replacements, cells);

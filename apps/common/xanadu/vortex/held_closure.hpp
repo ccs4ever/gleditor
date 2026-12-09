@@ -55,6 +55,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -196,19 +197,41 @@ using HeldNode =
     std::variant<HeldDataNode, HeldOpNode, HeldFrameNode, HeldDescriptorNode,
                  HeldGraphNode, HeldClosureNode>;
 
-/// An owned, by-value copy of one closure value: no cell number of any arena.
+/// An owned, by-value copy of one or more closure values: no cell number of
+/// any arena. The roots are closure nodes like any other, so a closure one
+/// root captures from another is that other's node, and the image assembles it
+/// once (joint capture, N2).
 struct HeldClosureImage {
   std::vector<HeldNode> nodes;
-  std::size_t descriptor{};
-  /// One list of data-node indices per captured stream, in stream order.
-  std::vector<std::vector<std::size_t>> captures;
-  /// Set when the closure is the get callback of a lens.
-  std::optional<HeldLensPart> lens;
+  /// The closure node of each root, in the order the roots were accepted.
+  std::vector<std::size_t> roots;
   /// The indices of the closure nodes, inner first: every closure a node
   /// captures, or puts, comes before it. Computed iteratively at capture (the
   /// same pass refuses a cycle), so assembly follows it with no recursion.
   std::vector<std::size_t> closureOrder;
 };
+
+/// What captureClosures() read: one image, and for each root asked for either
+/// its position in image.roots or the refusal that kept it out. A refused root
+/// leaves nothing in the image, so the others stay held.
+struct JointCapture {
+  HeldClosureImage image;
+  std::vector<std::expected<std::size_t, HeldClosureRefusal>> perRoot;
+};
+
+/**
+ * @brief Read every root of @p roots into one image through one memo, so a
+ * closure that several roots share (or that one root captures from another)
+ * becomes one held closure, and one assembly gives every root the same cell
+ * for it. Everything captureClosure() refuses is refused here, per root. The
+ * node limit applies to each root separately and counts the nodes that root
+ * adds beyond what earlier roots already hold, so joining roots refuses
+ * nothing a root alone would have been held with.
+ */
+[[nodiscard]] JointCapture
+captureClosures(const VortexVM &vm, std::span<const CellRef> roots,
+                std::size_t nodeLimit = defaultHeldClosureNodeLimit,
+                WorkCharge charge     = WorkCharge::Charged);
 
 /**
  * @brief Read @p closureValue into an image. Read-only: legal inside a program
@@ -260,6 +283,12 @@ captureClosure(const VortexVM &vm, CellRef closureValue,
 [[nodiscard]] std::expected<CellRef, HeldClosureRefusal>
 assembleClosure(VortexVM &vm, const HeldClosureImage &image,
                 WorkCharge charge = WorkCharge::Charged);
+
+/// assembleClosure() for an image of any number of roots: the closure value of
+/// each, in image.roots order, over the one copy of whatever they share.
+[[nodiscard]] std::expected<std::vector<CellRef>, HeldClosureRefusal>
+assembleClosures(VortexVM &vm, const HeldClosureImage &image,
+                 WorkCharge charge = WorkCharge::Charged);
 
 /// captureClosure() then assembleClosure(), for a source that is still there
 /// and a point where no mark is outstanding.
