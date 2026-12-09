@@ -467,8 +467,8 @@ TEST_F(VQLDynamicViewRuntimeTest, TheStepProgramGrowsByABoundedAmountPerStep) {
   // with the witness itself checked to be two Int64s), so it costs nothing per
   // site: it is in the program once, and a one-step program is pinned at 183
   // ops (163 when the check only compared a witness that was present).
-  constexpr std::size_t opsPerStep    = 58;
-  constexpr std::size_t opsOneStepRun = 171;
+  constexpr std::size_t opsPerStep    = 57;
+  constexpr std::size_t opsOneStepRun = 169;
   const auto one                      = opsFor(1);
   EXPECT_EQ(one, opsOneStepRun);
   std::size_t previous = one;
