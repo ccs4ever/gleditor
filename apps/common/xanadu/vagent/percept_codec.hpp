@@ -154,6 +154,11 @@ parsePercept(std::string_view text) {
             out += '"';
           } else if constexpr (std::is_same_v<T, bool>) {
             out += v ? "true" : "false";
+          } else if constexpr (std::is_same_v<T,
+                                              zigzag::vortex::CellReference>) {
+            // A percept is journalled text: a reference is a session-local
+            // identity that would name another cell on replay.
+            out += "<cell>";
           } else {
             out += std::format("{}", v);
           }

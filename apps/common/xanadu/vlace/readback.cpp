@@ -72,10 +72,13 @@ std::optional<Lowered<ValuePtr>> readbackScalar(Compiler &compiler,
           auto v = makeValue(Value::Kind::Bool, cell);
           v->b   = held;
           return v;
-        } else {
+        } else if constexpr (std::is_same_v<T, std::string>) {
           auto v = makeValue(Value::Kind::Str, cell);
           v->s   = held;
           return v;
+        } else {
+          // A cell naming another cell is structure, which L3 owns.
+          return notLowered("a reference value");
         }
       },
       *content);

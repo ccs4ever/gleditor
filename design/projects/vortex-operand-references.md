@@ -891,3 +891,43 @@ drop `cellNumberOperand` with its relocation row; the host binds `$owner`, handl
 ref-boxes as reference cells; `reference()`, `namedRef` and the var-slot holder become references;
 then the deletions of 15.5, each proved dead by an instrumented count. That card changes the ops
 format only if the table loses `cellNumberOperand` from a serialised form, which it does not today.
+
+## 17. Stage 4, card 4d: the value model carries references (2026-12-09, branch `stage4d`)
+
+### 17.1 What changed
+
+`CellValue` has a fifth alternative, `CellReference`, so a cell crosses the host and VM boundary as
+a reference and never as an Int64 that happens to be its number. `VortexCore::render` reads an
+OpHandle cell as a `CellReference`, `writeValue` writes one (refusing a cell the arena does not
+hold), and `makeValueCell`/`makeReferenceCell` replace eight per-site visit-and-mint blocks. The run
+API needed nothing else: `runFragment`'s arguments and `outcome.result` are `CellValue`, so they
+carry references. Every visitor gained a case: VQL comparison (a reference is an identity, equal
+only to the same cell, refused by the ordering comparisons), the host's renderer, percept encoding
+(a session-local identity is not journalled), vicon's printer, vlace readback (structure is L3's),
+the mesh wire (a program names a cell with `VortexReference`).
+
+`Resolve` and `Bind` publish per value. `writeOutput` publishes a `CellReference` output (the slot
+names the cell and holds a reference cell) and writes anything else as itself, so `Resolve` needs no
+table flag; `writeCellReferences` writes a non-cell value as itself rather than the absent-cell
+number. A reference cell is read as the reference, not as the content of the cell it names
+(`inputValue`), which is what lets `Value` copy one. `Find` and `FieldSet` read their subject with
+`referenceOperand`; `cellNumberOperand` and the relocation map's integer rewrite for it are deleted,
+because a term operand is now a reference cell, which the generic reference relocation already moves.
+`gaps()` stays empty and the round-trip pins stay equalities. No ops format change: a reference cell
+was already an OpHandle, so no version bump and no fixture regeneration.
+
+The host binds `$owner`, frames, payloads, fact values and stored args as references, and the
+compiler's `reference()`, `namedRef` and Record literals are reference cells. `CellOfInt` on a
+reference is the identity. `Linked`'s ref-boxes (the `cells"..."` ranks) are reference cells.
+
+### 17.2 Not done, with the reason
+
+- Step 5's deletions are not proven dead. The genesis (e) OpHandle arm is live (a copy of a handle
+  is now a handle, and the arm counted two where it counted one). P16's re-kind, `restateRefSlots`,
+  `harvestRelocationTargets` and the dense walk, `writeReferent`'s Int64 spelling and
+  `VortexCore::wingOwner` still have inputs: `storeVarRef`'s var-slot holder still writes an Int64
+  with a relocation mark, `refTypedResult` still reads an Int64 result by its descriptor's type
+  (a VAgent program's own handle outputs reach `outcome.result` as numbers when an extern returns one),
+  and `dimRef` is unchanged. Each is its own conversion, then its own instrumented count.
+- Calling a reference's number: `toInt` and `toDouble` of a `CellReference` return the cell number,
+  so generic arithmetic does not fault on one. A later card may refuse it.

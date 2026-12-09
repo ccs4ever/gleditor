@@ -16,8 +16,10 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -27,7 +29,47 @@
 
 namespace zigzag::vortex {
 
-using CellValue = std::variant<std::string, double, std::int64_t, bool>;
+/// A cell as a value. It crosses the host/VM boundary and sits in a bound
+/// variable as a reference cell (an OpHandle), never as the Int64 that
+/// happens to be its number: a number can be mistaken for data and survives
+/// promotion and export unrelocated, a reference cannot and does not.
+struct CellReference {
+  CellRef cell{};
+  friend bool operator==(const CellReference &,
+                         const CellReference &) = default;
+};
+
+using CellValue =
+    std::variant<std::string, double, std::int64_t, bool, CellReference>;
+
+/// A fresh reference cell naming @p reference's cell. A reference to a cell
+/// the arena does not hold is a caller's error, told by name, not a number
+/// stored in its place.
+inline CellRef makeReferenceCell(ArenaManifold &arena,
+                                 const CellReference &reference) {
+  const auto made = arena.makeReference(reference.cell);
+  if (!made)
+    throw std::invalid_argument("a reference names cell " +
+                                std::to_string(reference.cell) +
+                                ", which the arena does not hold");
+  return *made;
+}
+
+/// A fresh cell holding @p value: text as content, a number or boolean as a
+/// scalar cell, a reference as a reference cell.
+inline CellRef makeValueCell(ArenaManifold &arena, const CellValue &value) {
+  return std::visit(
+      [&arena](const auto &held) -> CellRef {
+        using T = std::decay_t<decltype(held)>;
+        if constexpr (std::is_same_v<T, std::string>)
+          return arena.makeCell(held);
+        else if constexpr (std::is_same_v<T, CellReference>)
+          return makeReferenceCell(arena, held);
+        else
+          return arena.makeScalarCell(held);
+      },
+      value);
+}
 
 /**
  * @brief System dimension coordinates minted deterministically off home.

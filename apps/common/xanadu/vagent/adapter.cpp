@@ -181,6 +181,9 @@ std::string VagentAdapter::stageSend(
             using T = std::decay_t<decltype(v)>;
             if constexpr (std::is_same_v<T, std::string>) {
               return arena.makeCell(v);
+            } else if constexpr (std::is_same_v<
+                                     T, zigzag::vortex::CellReference>) {
+              return zigzag::vortex::makeReferenceCell(arena, v);
             } else {
               const auto c = arena.makeCell(std::format("{}", v));
               if constexpr (std::is_same_v<T, bool>) {

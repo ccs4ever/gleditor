@@ -972,6 +972,19 @@ private:
   void writeCellReferences(std::span<const CellRef> outputSlots,
                            const std::vector<CellValue> &values,
                            bool preserveTypedRegisters = false);
+  /// Write one output the way its value says: a reference is published (the
+  /// slot names the cell and holds a reference cell), anything else is a plain
+  /// value and drops any reference the slot carried. Decided per value, not
+  /// per opcode, so an opcode that yields a cell only sometimes (Resolve) needs
+  /// no table flag.
+  std::optional<CellRef> writeOutput(CellRef slot, const CellValue &value,
+                                     WriteFault *fault);
+  /// The cell operand @p index of an instruction names as a reference: the
+  /// target a producer published for it, or the one a reference cell holds.
+  /// nullopt for an operand that is any other value.
+  [[nodiscard]] std::optional<CellRef>
+  referenceOperand(const std::vector<CellRef> &operands,
+                   std::size_t index) const;
   [[nodiscard]] CellValue inputValue(CellRef input) const;
   /// The instruction @p kind's control-target operand names: the operand
   /// itself, or the instruction a JumpIndirect's reference cell names. Nothing

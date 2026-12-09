@@ -39,7 +39,7 @@ comparisonOperand(VortexCore &core, const CellReferenceMap &references,
   }
   auto scalar = zigzag::readQueryScalar(core.arena(), cell, core.dims().clone,
                                         core.dims().runtimeObjectClaim.value());
-  if (scalar) return std::move(*scalar);
+  if (scalar) return cellValueOf(std::move(*scalar));
   switch (scalar.error()) {
   case zigzag::QueryScalarReadError::Missing:
     return std::nullopt;
@@ -75,6 +75,11 @@ ComparisonValue classify(CellValue value) {
         using T = std::remove_cvref_t<decltype(held)>;
         if constexpr (std::same_as<T, std::string>) {
           return classifyText(std::move(held));
+        } else if constexpr (std::same_as<T, CellReference>) {
+          // Same refusal readComparisonScalar gives a handle cell: a reference
+          // is an identity, ordered by no scalar comparison.
+          throw std::invalid_argument(
+              "VQL comparison does not support structural handles");
         } else {
           return std::forward<decltype(held)>(held);
         }
@@ -179,6 +184,11 @@ bool compareSameOrTextFallback(const ComparisonValue &left,
 } // namespace
 
 bool equalByValue(const CellValue &left, const CellValue &right) {
+  // References are identities: equal when they name one cell, never equal to a
+  // scalar.
+  if (std::holds_alternative<CellReference>(left) ||
+      std::holds_alternative<CellReference>(right))
+    return left == right;
   if (std::holds_alternative<std::string>(left) &&
       std::holds_alternative<std::string>(right))
     return std::get<std::string>(left) == std::get<std::string>(right);

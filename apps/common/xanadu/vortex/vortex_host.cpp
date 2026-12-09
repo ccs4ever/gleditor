@@ -803,6 +803,8 @@ std::vector<std::vector<std::string>> VortexHost::executeVQLBatchParallel(
               return held;
             } else if constexpr (std::is_same_v<T, bool>) {
               return held ? "true" : "false";
+            } else if constexpr (std::is_same_v<T, CellReference>) {
+              return "#" + std::to_string(held.cell);
             } else {
               return std::to_string(held);
             }

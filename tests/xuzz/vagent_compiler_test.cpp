@@ -634,14 +634,14 @@ TEST(VAgentCompilerTest,
 
 struct CellsHarness : ScalarHarness {
   // A [Cell] result is a head cell whose +d.grab/+d.step rank holds
-  // ref-boxes: scalar cells whose int content names each member.
+  // ref-boxes: reference cells naming each member.
   std::vector<CellRef> members(CellRef head) {
     std::vector<CellRef> result;
     for (auto box = arena.linked(head, core.dims().grab, false); box;
          box      = arena.linked(*box, core.dims().step, false)) {
       const auto value = core.render(*box).value();
-      EXPECT_TRUE(std::holds_alternative<std::int64_t>(value));
-      result.push_back(static_cast<CellRef>(std::get<std::int64_t>(value)));
+      EXPECT_TRUE(std::holds_alternative<zigzag::vortex::CellReference>(value));
+      result.push_back(std::get<zigzag::vortex::CellReference>(value).cell);
     }
     return result;
   }
@@ -672,7 +672,7 @@ TEST(VAgentCompilerTest, CellsLiteralAnchorResolvesAPlainCellId) {
 TEST(VAgentCompilerTest, CellsVariableAnchorReadsThroughTheBindingBox) {
   CellsHarness h;
   const auto member = h.arena.makeCell("payload");
-  const auto box    = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const auto box    = h.arena.makeReference(member).value();
   const CompilerBindings bindings{{"target", {box, Type{"Cell", {}}}}};
   auto statement = h.compile(R"(cells"$target")", bindings);
   ASSERT_TRUE(statement);

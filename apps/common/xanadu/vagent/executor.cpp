@@ -544,7 +544,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto target = arena.handleTarget(arg)) {
         // A reference cell passes as its referent's number — the stored
         // args chain re-describes its refs this way.
-        out.emplace_back(static_cast<std::int64_t>(*target));
+        out.emplace_back(CellReference{*target});
         if (refs) refs->push_back(*target);
         continue;
       }
@@ -594,7 +594,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   const auto withOwner = [&](std::vector<CellValue> args,
                              CellRef i) -> std::vector<CellValue> {
     if (const auto owner = meta.intentionRef(i, "owner"))
-      args.push_back(CellValue{static_cast<std::int64_t>(*owner)});
+      args.push_back(CellValue{CellReference{*owner}});
     return args;
   };
 
@@ -620,15 +620,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         return;
       }
     }
-    const auto value = std::visit(
-        [&](const auto &v) -> CellRef {
-          using V = std::decay_t<decltype(v)>;
-          if constexpr (std::is_same_v<V, std::string>)
-            return arena.makeCell(v);
-          else
-            return arena.makeScalarCell(v);
-        },
-        val);
+    const auto value = zigzag::vortex::makeValueCell(arena, val);
     zigzag::expectWritten(
         arena.link(rec, core.dims().values, DimVector::POS, value));
   };
@@ -1357,7 +1349,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // `on install { speed := … }` writes the frame's own field.
       const auto runLifecycle = [&](CellRef clause, std::vector<CellValue> args,
                                     CellRef owner) {
-        args.push_back(CellValue{static_cast<std::int64_t>(owner)});
+        args.push_back(CellValue{CellReference{owner}});
         if (!zigzag::rankAfter(arena, clause, core.dims().step).empty()) {
           (void)runSpine(clause, args);
           return;
@@ -1435,7 +1427,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           // §5.8: the method head's trailing `$owner` binds the frame —
           // `speed` inside `Walker.goto` resolves on it, not the agent.
           auto callArgs = argValuesOf(payload);
-          callArgs.push_back(CellValue{static_cast<std::int64_t>(frame)});
+          callArgs.push_back(CellValue{CellReference{frame}});
           const auto outcome =
               meta.runFragment(*head, callArgs, exec.cursor, maxCycles);
           if (outcome.refusal != MetaRunOutcome::Refusal::None ||
@@ -1468,7 +1460,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // an earlier one), so the args gain the owner ref.
       const auto seedFields = [&](CellRef owner, CellRef descriptor,
                                   std::vector<CellValue> args) {
-        args.push_back(CellValue{static_cast<std::int64_t>(owner)});
+        args.push_back(CellValue{CellReference{owner}});
         if (const auto rec =
                 varsRecord(arena, core, descriptor, "fields", false))
           if (const auto list =
@@ -1654,7 +1646,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (!pname) break;
         if (arena.textOf(*pname) == "$owner") {
           if (owner == noCell) return args;
-          args.push_back(CellValue{static_cast<std::int64_t>(owner)});
+          args.push_back(CellValue{CellReference{owner}});
           continue;
         }
         CellRef field{noCell};
@@ -1674,7 +1666,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // occurrence/`as` binding — the whole term, not a field.
         const auto ptype = arena.linked(*p, core.dims().values, DimVector::POS);
         if (ptype && arena.textOf(*ptype) == "Cell") {
-          args.push_back(CellValue{static_cast<std::int64_t>(payload)});
+          args.push_back(CellValue{CellReference{payload}});
           continue;
         }
         return args;
@@ -1857,7 +1849,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (const auto v =
                 arena.linked(*rec, core.dims().values, DimVector::POS))
           if (const auto r = referentOf(arena, *v))
-            args.push_back(CellValue{static_cast<std::int64_t>(*r)});
+            args.push_back(CellValue{CellReference{*r}});
       if (const auto guard =
               arena.linked(beliefClause, core.dims().grab, DimVector::POS)) {
         auto outcome = meta.runFragment(*guard, args, exec.cursor, maxCycles);
@@ -2123,15 +2115,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 ? refCell(arena, core,
                           static_cast<CellRef>(
                               std::get<std::int64_t>(*outcome.result)))
-                : std::visit(
-                      [&](const auto &x) -> CellRef {
-                        using T = std::decay_t<decltype(x)>;
-                        if constexpr (std::is_same_v<T, std::string>)
-                          return arena.makeCell(x);
-                        else
-                          return arena.makeScalarCell(x);
-                      },
-                      *outcome.result);
+                : zigzag::vortex::makeValueCell(arena, *outcome.result);
         stageOutbox("answer", value, senderName, {}, noCell, requestId, pred);
         continue;
       }
@@ -2378,7 +2362,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (awaitGuard == noCell) return true;
           auto gArgs = intentionArgs(intention);
           if (awaitHasBinding)
-            gArgs.push_back(CellValue{static_cast<std::int64_t>(delivered)});
+            gArgs.push_back(CellValue{CellReference{delivered}});
           const auto go =
               meta.runFragment(awaitGuard, gArgs, exec.cursor, maxCycles);
           condFault(intention, go);
@@ -3305,6 +3289,9 @@ void VagentExecutor::injectPercept(
           using T = std::decay_t<decltype(v)>;
           if constexpr (std::is_same_v<T, std::string>) {
             return arena.makeCell(v);
+          } else if constexpr (std::is_same_v<T,
+                                              zigzag::vortex::CellReference>) {
+            return zigzag::vortex::makeReferenceCell(arena, v);
           } else if constexpr (std::is_same_v<T, bool>) {
             const auto cell =
                 arena.makeCell(v ? std::string{"true"} : std::string{"false"});

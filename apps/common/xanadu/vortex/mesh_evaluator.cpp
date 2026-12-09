@@ -319,6 +319,10 @@ Wire programWire(const VortexProgram &program) {
             else if constexpr (std::same_as<Type, bool>)
               return Wire::list(
                   {Wire::string("bool"), Wire::integer(literal ? 1 : 0)});
+            else if constexpr (std::same_as<Type, CellReference>)
+              throw std::invalid_argument(
+                  "a mesh program names a cell with VortexReference, not a "
+                  "reference value");
             else
               return Wire::list({Wire::string("int"), Wire::integer(literal)});
           },
@@ -451,15 +455,7 @@ VortexProgram decodeProgram(std::string_view bytes, SyntaxLimits limits) {
 }
 
 CellRef scalar(ArenaManifold &arena, const CellValue &value) {
-  return std::visit(
-      [&](const auto &v) {
-        if constexpr (std::same_as<std::remove_cvref_t<decltype(v)>,
-                                   std::string>)
-          return arena.makeCell(v);
-        else
-          return arena.makeScalarCell(v);
-      },
-      value);
+  return makeValueCell(arena, value);
 }
 
 struct ResultBuilder {
@@ -537,6 +533,8 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
             } catch (...) {
               return 0;
             }
+          } else if constexpr (std::same_as<Type, CellReference>) {
+            return static_cast<std::int64_t>(v.cell);
           } else
             return static_cast<std::int64_t>(v);
         },

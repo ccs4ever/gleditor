@@ -84,6 +84,8 @@ std::string Driver::render(zigzag::CellRef cell) const {
           return v;
         } else if constexpr (std::is_same_v<T, bool>) {
           return v ? "true" : "false";
+        } else if constexpr (std::is_same_v<T, zigzag::vortex::CellReference>) {
+          return "#" + std::to_string(v.cell);
         } else {
           return std::to_string(v);
         }

@@ -744,15 +744,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
   for (std::size_t i = 0; i < args.size(); ++i) {
     const auto paramName = labelOf(params[i]).value_or(std::format("arg{}", i));
     const auto variable  = arena.makeCell(paramName);
-    const auto value     = std::visit(
-        [&](const auto &v) -> CellRef {
-          using T = std::decay_t<decltype(v)>;
-          if constexpr (std::is_same_v<T, std::string>)
-            return arena.makeCell(v);
-          else
-            return arena.makeScalarCell(v);
-        },
-        args[i]);
+    const auto value     = zigzag::vortex::makeValueCell(arena, args[i]);
     zigzag::expectWritten(arena.link(variable, dims.values, Posward, value));
     if (const auto head = arena.linked(cur, dims.vars, Posward))
       zigzag::expectWritten(arena.link(variable, dims.vars, Posward, *head));
@@ -888,7 +880,7 @@ bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
 CellValue MetaRuntime::factValue(CellRef cell) const {
   auto &arena = core_.arena();
   if (const auto target = arena.handleTarget(cell))
-    return CellValue{static_cast<std::int64_t>(*target)};
+    return CellValue{CellReference{*target}};
   if (const auto n = arena.asInt64(cell)) return CellValue{*n};
   if (const auto d = arena.asDouble(cell)) return CellValue{*d};
   if (const auto b = arena.asBool(cell)) return CellValue{*b};
@@ -1213,7 +1205,7 @@ MetaRuntime::selectClause(CellRef host,
     // produced value itself never discriminates.
     auto callArgs = args;
     if (candidate.owner != noCell)
-      callArgs.push_back(CellValue{static_cast<std::int64_t>(candidate.owner)});
+      callArgs.push_back(CellValue{CellReference{candidate.owner}});
     const auto outcome = runFragment(*guard, callArgs, std::nullopt, whereFuel);
     if (outcome.refusal != MetaRunOutcome::Refusal::None) continue;
     if (outcome.produced)
@@ -1361,15 +1353,7 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
                        core_.dims().step, Posward, cell));
         continue;
       }
-      const auto cell = std::visit(
-          [&](const auto &v) -> CellRef {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, std::string>)
-              return arena.makeCell(v);
-            else
-              return arena.makeScalarCell(v);
-          },
-          arg);
+      const auto cell = zigzag::vortex::makeValueCell(arena, arg);
       zigzag::expectWritten(
           arena.link(zigzag::rankTail(arena, chain, core_.dims().step),
                      core_.dims().step, Posward, cell));

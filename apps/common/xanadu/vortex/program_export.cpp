@@ -203,7 +203,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     std::string_view opcode;
   };
   std::vector<DimensionCandidate> dimensionCandidates;
-  std::vector<DimensionCandidate> cellNumberCandidates;
   for (std::size_t index = 0; index < instructions.size(); ++index) {
     const auto opcode = instructions[index];
     arena.consumeWork();
@@ -351,9 +350,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
         for (std::size_t at = row.in.fixed + *row.groupDimensionOperand;
              at < inputs.size(); at += row.in.stride)
           dimensionCandidates.push_back({inputs[at], row.identifier});
-      if (row.cellNumberOperand && *row.cellNumberOperand < inputs.size())
-        cellNumberCandidates.push_back(
-            {inputs[*row.cellNumberOperand], row.identifier});
     }
     // A cell number is data, not a reference operand, so export cannot
     // relocate it: a constant naming a cell here would name a different cell
@@ -390,7 +386,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     }
   }
   if (!numberOperands.empty() || !handleOperands.empty() ||
-      !dimensionCandidates.empty() || !cellNumberCandidates.empty()) {
+      !dimensionCandidates.empty()) {
     std::set<CellRef> computed;
     for (const auto opcode : visitedInstructions)
       for (const auto output : core.outputsOf(opcode)) computed.insert(output);
@@ -413,22 +409,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
         throw std::runtime_error("structural dimension operand of " +
                                  std::string{name} + " is not a dimension");
       dimensionOperands.insert(operand);
-    }
-    // A cell number the table says an opcode reads as a cell (a term) follows
-    // the cell it names, as a dimension operand does, so the reloaded program
-    // reads the same cell. A computed one is already an output of the program.
-    for (const auto &[operand, name] : cellNumberCandidates) {
-      if (computed.contains(operand)) continue;
-      const auto value = arena.asInt64(operand);
-      if (!value || *value < 0 ||
-          static_cast<std::uint64_t>(*value) >
-              std::numeric_limits<CellRef>::max() ||
-          !arena.contains(static_cast<CellRef>(*value)))
-        throw std::runtime_error(
-            "cannot export " + std::string{name} +
-            ": its cell-number operand names no cell of the program, so it "
-            "would name another once loaded");
-      referenceOperands.emplace(operand, static_cast<CellRef>(*value));
     }
   }
   if (pendingRefusal) throw std::runtime_error(std::string{*pendingRefusal});

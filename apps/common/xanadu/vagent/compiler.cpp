@@ -1149,8 +1149,8 @@ private:
     return cell;
   }
   CellRef reference(CellRef target) {
-    const auto cell =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(target)));
+    const auto cell = own(zigzag::vortex::makeReferenceCell(
+        core_.arena(), zigzag::vortex::CellReference{target}));
     recRef(cell, classify(target), static_cast<std::int64_t>(target));
     return cell;
   }
@@ -1159,8 +1159,8 @@ private:
   // name-record's +d.grab label: "run" (head-valued) or "call"
   // (entryOp-valued writeback).
   CellRef namedRef(CellRef target, std::string name, std::string role) {
-    const auto cell =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(target)));
+    const auto cell = own(zigzag::vortex::makeReferenceCell(
+        core_.arena(), zigzag::vortex::CellReference{target}));
     recRefNamed(cell, std::move(name), std::move(role),
                 static_cast<std::int64_t>(target));
     return cell;
@@ -1274,15 +1274,7 @@ private:
     return op;
   }
   CellRef literal(const CellValue &value) {
-    return std::visit(
-        [&](const auto &item) -> CellRef {
-          if constexpr (std::is_same_v<std::decay_t<decltype(item)>,
-                                       std::string>)
-            return own(core_.arena().makeCell(item));
-          else
-            return own(core_.arena().makeScalarCell(item));
-        },
-        value);
+    return own(zigzag::vortex::makeValueCell(core_.arena(), value));
   }
   // `literal` without the recipe literal record — for cells whose
   // content is an int64 reference (slots, ref cells) or recipe-internal
@@ -1511,9 +1503,7 @@ private:
       // The value is the ref to the term cell preflight marshaled —
       // one image-side cell the whole run shares, like a string
       // literal; writes through it are not a construct yet.
-      return copy(output,
-                  literalCell(CellValue{
-                      static_cast<std::int64_t>(recordCells_.at(&expression))}),
+      return copy(output, reference(recordCells_.at(&expression)),
                   continuation);
     case ExprKind::Cells:
       return emitCells(expression, output, continuation);
@@ -2232,15 +2222,7 @@ Compiler::drainStatics(FragmentContext &context) {
   std::vector<std::optional<CellValue>> folded(pending.size());
   std::vector<bool> draining(pending.size(), false);
   const auto manifest = [&](const CellValue &value) {
-    return std::visit(
-        [&](const auto &item) -> CellRef {
-          if constexpr (std::is_same_v<std::decay_t<decltype(item)>,
-                                       std::string>)
-            return core_.arena().makeCell(item);
-          else
-            return core_.arena().makeScalarCell(item);
-        },
-        value);
+    return zigzag::vortex::makeValueCell(core_.arena(), value);
   };
   const auto drain = [&](this auto &&self, std::size_t i) -> void {
     if (folded[i] || draining[i]) return;

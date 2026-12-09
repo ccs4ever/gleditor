@@ -45,6 +45,8 @@ std::vector<std::string> render(Harness &harness,
             return held;
           else if constexpr (std::same_as<T, bool>)
             return held ? "true" : "false";
+          else if constexpr (std::same_as<T, zigzag::vortex::CellReference>)
+            return "#" + std::to_string(held.cell);
           else
             return std::to_string(held);
         },

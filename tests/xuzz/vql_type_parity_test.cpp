@@ -66,6 +66,8 @@ Result evaluate(std::string_view query, bool compiled) {
             return value;
           else if constexpr (std::same_as<T, bool>)
             return value ? "true" : "false";
+          else if constexpr (std::same_as<T, zigzag::vortex::CellReference>)
+            return "#" + std::to_string(value.cell);
           else
             return std::to_string(value);
         },
