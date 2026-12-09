@@ -453,8 +453,8 @@ TEST(TransportAndOrParallelTest,
     std::ignore = arena.link(bind0, core.dims().spin, DimVector::POS, halt0);
     const CellRef k0 = arena.makeCell("ans");
     const CellRef v0 = arena.makeCell("primary_0");
-    std::ignore      = arena.link(bind0, core.dims().grab, DimVector::POS, k0);
-    std::ignore      = arena.link(k0, core.dims().step, DimVector::POS, v0);
+    core.bindInput(bind0, k0);
+    core.bindInput(bind0, v0);
 
     // Alt branch: Bind("ans", "alt_1") -> Halt
     const CellRef bind1 = vm.mintOpcode(OpcodeKind::Bind, "bind1");
@@ -462,8 +462,8 @@ TEST(TransportAndOrParallelTest,
     std::ignore = arena.link(bind1, core.dims().spin, DimVector::POS, halt1);
     const CellRef k1 = arena.makeCell("ans");
     const CellRef v1 = arena.makeCell("alt_1");
-    std::ignore      = arena.link(bind1, core.dims().grab, DimVector::POS, k1);
-    std::ignore      = arena.link(k1, core.dims().step, DimVector::POS, v1);
+    core.bindInput(bind1, k1);
+    core.bindInput(bind1, v1);
 
     // Entry: Choice(bind1) -> bind0
     const CellRef choiceOp = vm.mintOpcode(OpcodeKind::Choice, "choice_root");
@@ -628,12 +628,8 @@ TEST(TransportAndOrParallelTest,
   const CellRef derefOp = parentVm.mintOpcode(OpcodeKind::Deref, "deref_x");
   const CellRef haltOp  = parentVm.mintOpcode(OpcodeKind::Halt, "halt_alt2");
   const CellRef outCell = parentArena.makeCell("unassigned");
-  const CellRef inVarCell =
-      parentArena.makeScalarCell(static_cast<std::int64_t>(logicVarX));
-  std::ignore = parentArena.link(derefOp, parentCore.dims().grab,
-                                 DimVector::POS, inVarCell);
-  std::ignore = parentArena.link(outCell, parentCore.dims().grab,
-                                 DimVector::POS, derefOp);
+  parentCore.bindInput(derefOp, logicVarX);
+  parentCore.bindOutput(derefOp, outCell);
   std::ignore =
       parentArena.link(derefOp, parentCore.dims().spin, DimVector::POS, haltOp);
 

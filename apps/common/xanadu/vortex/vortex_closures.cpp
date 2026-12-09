@@ -125,14 +125,11 @@ closureWing(const VortexCore &core, const CellRef opcode, const DimVector side,
     if (operands.size() >= portLimit || !visited.insert(*current).second)
       return std::unexpected(closureError(
           "closure operand wing exceeds its port limit or cycles"));
-    const auto target = arena.asInt64(*current);
-    if (!target || *target < 0 ||
-        static_cast<std::uint64_t>(*target) >
-            std::numeric_limits<CellRef>::max() ||
-        !arena.contains(static_cast<CellRef>(*target)))
+    const auto target = slotTarget(arena, *current);
+    if (!target || !arena.contains(*target))
       return std::unexpected(
-          closureError("closure operand wing requires cell-reference records"));
-    operands.push_back(static_cast<CellRef>(*target));
+          closureError("closure operand wing requires reference-cell slots"));
+    operands.push_back(*target);
     auto next = boundedMetadataLink(arena, *current, core.dims().step,
                                     DimVector::POS, relationLimit);
     if (!next) return std::unexpected(next.error());

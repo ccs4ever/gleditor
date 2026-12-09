@@ -719,15 +719,15 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
   const auto relocation = arena.makeCell("d.mesh.relocation");
   for (const auto &[cell, originalTarget] : references) {
     (void)originalTarget;
-    const auto target = arena.asInt64(cell);
-    if (!target || *target < 0 ||
-        static_cast<std::uint64_t>(*target) >
-            std::numeric_limits<CellRef>::max() ||
-        !arena.contains(static_cast<CellRef>(*target)))
+    // An operand slot is already a reference cell and only needs the mark; a
+    // reference the artifact carried as a number is re-kinded here.
+    const auto target = arena.handleTarget(cell).or_else(
+        [&] { return cellNumber(arena, cell); });
+    if (!target || !arena.contains(*target))
       throw std::runtime_error(
           "Vortex artifact reference operand lost its target");
     expectWritten(arena.setValueBits(cell, xanadu::ValueKind::OpHandle,
-                                     static_cast<CellRef>(*target)));
+                                     static_cast<std::uint64_t>(*target)));
     builder.link(cell, relocation, arena.makeCell("cell"));
   }
 }

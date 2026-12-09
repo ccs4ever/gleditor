@@ -13,20 +13,23 @@ namespace zigzag::vortex {
 
 /// What a program's operand wings and reference cells name, found by walking
 /// its instructions once and scanning the arena for reference cells. Both
-/// persistence roads read this one map: a wing slot is an Int64 naming an arena
-/// cell, a reference holder is an OpHandle naming an instruction, and neither
-/// survives a move to a store unless it is rewritten by what it names. Throws
+/// persistence roads read this one map: a wing slot is a reference cell (an
+/// OpHandle) naming its operand, as is every other reference holder, and an
+/// Int64 that names a cell (a descriptor record, a dimension or term operand)
+/// survives a move to a store only if it is rewritten by what it names. Throws
 /// std::runtime_error, by name, for what no road can carry (a computed value
 /// standing as a control target, an Int64 cell number export cannot relocate,
 /// the table's exportRefusal rows).
 struct ProgramRelocations {
   /// Every instruction the walk reached, in cell order.
   std::vector<CellRef> instructions;
-  /// A slot that names a cell by number (a wing slot, a descriptor record,
-  /// a dimension operand) and the cell it names.
+  /// An Int64 cell that names a cell by number (a descriptor record, a
+  /// dimension operand, a term operand) and the cell it names. A wing slot is
+  /// not here: it is a reference cell, and is in `referenceHolders`.
   std::map<CellRef, CellRef> references;
-  /// Every reference cell (OpHandle) of the arena and the cell it names: a
-  /// JumpIndirect's holder, a shape rule's dimension, a shared handle.
+  /// Every reference cell (OpHandle) of the arena and the cell it names: an
+  /// operand slot, a JumpIndirect's holder, a shape rule's dimension, a shared
+  /// handle. Promote is vouched for all of them.
   std::map<CellRef, CellRef> referenceHolders;
   /// The holders among `referenceHolders` that name a dimension.
   std::map<CellRef, DimRef> dimensionHolders;

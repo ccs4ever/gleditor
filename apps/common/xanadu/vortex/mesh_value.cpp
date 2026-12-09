@@ -17,6 +17,7 @@
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace zigzag::vortex::mesh {
 namespace {
@@ -251,8 +252,12 @@ static std::expected<ValueSeed, std::string> publishValueImpl(
         !identity) {
       return std::unexpected(identity.error());
     }
+    // A value that carries operand slots (a program's) names its operands by
+    // reference cells, which promote follows only when told they relocate.
+    const auto handles = referenceHandles(arena);
     const auto promoted =
-        promote(store, parent, arena, root, {limits.operations});
+        promote(store, parent, arena, root,
+                {.maxOps = limits.operations, .relocatedHandles = handles});
     if (!promoted || promoted->cells.empty())
       return std::unexpected("mesh value: promotion refused");
     store.sealMetadata();
@@ -621,8 +626,10 @@ mergeValues(xanadu::Store &destination, const xanadu::MicroversionId &parent,
   }
   std::vector<MergedValue> out;
   for (std::size_t i = 0; i < imports.size(); ++i) {
-    auto promoted = promote(destination, parent, *imports[i].arena,
-                            imports[i].root, {limits.operations});
+    const auto handles = referenceHandles(*imports[i].arena);
+    auto promoted =
+        promote(destination, parent, *imports[i].arena, imports[i].root,
+                {.maxOps = limits.operations, .relocatedHandles = handles});
     if (!promoted)
       return std::unexpected("mesh value: result promotion refused");
     out.push_back({unique[i]->contentHash, std::move(*promoted)});

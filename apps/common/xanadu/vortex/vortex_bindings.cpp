@@ -210,15 +210,14 @@ ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
   const auto operand = uniqueLink(arena, opcode, core_.dims().grab,
                                   limits.maxMetadataRelations, valid);
   if (!valid || !operand || !arena.contains(*operand) ||
-      arena.valueKindOf(*operand) != xanadu::ValueKind::Int64)
-    return fail("RestoreBindings requires one literal descriptor operand");
+      arena.valueKindOf(*operand) != xanadu::ValueKind::OpHandle)
+    return fail("RestoreBindings requires one descriptor operand slot");
   const auto extra = uniqueLink(arena, *operand, core_.dims().step,
                                 limits.maxMetadataRelations, valid);
-  const auto raw   = arena.asInt64(*operand);
-  if (!valid || extra || !raw || *raw < 0 ||
-      static_cast<std::uint64_t>(*raw) > std::numeric_limits<CellRef>::max())
+  const auto named = slotTarget(arena, *operand);
+  if (!valid || extra || !named || !arena.contains(*named))
     return fail("RestoreBindings requires exactly one descriptor operand");
-  const auto root       = static_cast<CellRef>(*raw);
+  const auto root       = *named;
   const auto descriptor = bindingsDescriptor(root);
   if (!descriptor) return fail(descriptor.error().message);
   // A descriptor is code metadata. Its literal identity must never be resolved

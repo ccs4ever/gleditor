@@ -121,21 +121,43 @@ resolve_range(std::size_t size, std::int64_t offset,
 }
 
 /**
- * The cell a wing slot (or any cell that carries a cell number the way a slot
- * does) names, read from its Int64. This is the one decode of a slot: every
- * reader goes through it, so a change to how a slot is stored is a change here.
+ * The operand a wing slot names. A slot is a reference cell (an OpHandle) whose
+ * target is the operand, so a shared operand is named by as many slots as read
+ * it and export and promote follow the slot to it like any other reference.
+ * This is the one decode of a slot: every reader goes through it.
  *
- * It answers "what number does this cell hold", not "is that a live cell":
- * a negative value, a value wider than a CellRef, or a cell that is not an
- * Int64 is nullopt, and a caller that needs the target to exist adds
+ * Anything that is not a reference cell, including an Int64 holding a number,
+ * is nullopt, and the caller refuses it by name. It says what the cell names,
+ * not whether that cell is live; a caller that needs the target to exist adds
  * `arena.contains(*target)`.
  */
 [[nodiscard]] std::optional<CellRef> slotTarget(const ArenaManifold &arena,
                                                 CellRef slot) noexcept;
 
-/// A new slot cell naming @p target: the one writer of a slot's value, so the
-/// reader above and this stay a pair.
+/// A new slot cell naming @p target: the one writer of a slot, so the reader
+/// above and this stay a pair. Throws std::invalid_argument when the arena
+/// holds no such cell, because a slot that names nothing is a program that
+/// cannot run or be persisted.
 [[nodiscard]] CellRef makeSlot(ArenaManifold &arena, CellRef target);
+
+/// Every reference cell (OpHandle) the arena holds that names a cell of the
+/// arena: the operand slots of its programs and every other handle a layer made
+/// without a marker. A handle naming something outside the arena (an operation
+/// of a store) is not one of them. A caller that
+/// promotes a program passes these as PromotionBudget::relocatedHandles, the
+/// promote-side twin of export's rule that a reference cell is relocated by
+/// what it names, so the two roads agree on what a reference is.
+[[nodiscard]] std::vector<CellRef> referenceHandles(const ArenaManifold &arena);
+
+/// What an Int64 cell that carries a cell number as data names. Not a wing
+/// slot: the references of VAgent's records and boxes that are still numbers
+/// (stage 4 of design/projects/vortex-operand-references.md converts them).
+[[nodiscard]] std::optional<CellRef> cellNumber(const ArenaManifold &arena,
+                                                CellRef cell) noexcept;
+
+/// A new Int64 cell holding @p target's number, the writer paired with
+/// cellNumber().
+[[nodiscard]] CellRef makeCellNumber(ArenaManifold &arena, CellRef target);
 
 /**
  * @class VortexCore
@@ -306,6 +328,12 @@ public:
   /// through slotTarget(); inputsOf()/outputsOf() resolve them to operands.
   [[nodiscard]] zigzag::RankView<ArenaManifold>
   wingSlots(CellRef opcode, DimVector side) const noexcept;
+  /// The opcode whose wing @p slot hangs on, by structure alone (the cell's
+  /// value is not read, so a slot not yet written still answers): how a caller
+  /// tells a wing slot from any other marked cell, which the kind cannot.
+  /// A descriptor's record chain hangs on +d.grab the same way, so a caller
+  /// asks only about cells that are slots or marked refs.
+  [[nodiscard]] std::optional<CellRef> wingOwner(CellRef slot) const;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
   void bindInput(CellRef opcode, CellRef operand);
@@ -360,10 +388,6 @@ private:
   /// The operands on @p opcode's input (POS) or output (NEG) wing.
   [[nodiscard]] std::vector<CellRef> wingOf(CellRef opcode,
                                             DimVector side) const;
-  /// What a slot cell resolves to when slotTarget() does not name a cell the
-  /// arena holds: the slot is itself the operand, read through its clone
-  /// master. See the definition for every case that reaches it.
-  [[nodiscard]] CellRef slotIsOperand(CellRef slot) const;
   /// The conditions on @p opcode's pre (NEG) or post (POS) contract rank.
   [[nodiscard]] std::vector<CellRef> contractOf(CellRef opcode,
                                                 DimVector side) const;

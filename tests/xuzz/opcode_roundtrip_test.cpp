@@ -37,6 +37,7 @@
 #include <system_error>
 #include <vector>
 
+#include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
@@ -44,6 +45,7 @@
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/parser.hpp"
 #include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/view_cells.hpp"
@@ -95,6 +97,10 @@ enum class Norm {
   /// Opaque, and a traversal's answer (the rank under each output head) is
   /// listed with its members read as the cells they name.
   Traversal,
+  /// Outputs compare exactly and nothing else does: a compiled VQL program
+  /// leaves a cursor and session bindings that a live run cannot snapshot and a
+  /// reload does not hold, which has nothing to do with what it computed.
+  Outputs,
 };
 
 /// A program under construction: the instructions minted (for export's list),
@@ -285,6 +291,7 @@ observe(const Env &env, const CellRef entry, const Norm norm,
             env.arena.linked(opcode, env.core.dims().spin, DimVector::POS))
       if (visited.insert(*next).second) queue.push_back(*next);
   }
+  if (norm == Norm::Outputs) return seen;
   // A live choice point or frame refuses a snapshot; that is then the answer.
   RuntimeBindingSnapshot bindings;
   try {
@@ -1338,19 +1345,12 @@ std::vector<Recipe> recipes() {
 // Pinned gaps: round trips found not to come back equal.
 
 const std::vector<Gap> &gaps() {
-  constexpr std::string_view staleDimension =
-      "refused: ProjectTopology edge operand does not name a dimension";
-  static const std::vector<Gap> pinned{
-      // These export without a word and answer differently after the reload:
-      // the number they read (a term's cell) is exported as it was, and names
-      // nothing, or another cell, in the arena that loaded it.
-      {OpcodeKind::Find, Road::Export, "Find\n  out false\nHalt"},
-      {OpcodeKind::Find, Road::Promote, "Find\n  out false\nHalt"},
-      {OpcodeKind::FieldSet, Road::Export, "FieldSet\n  out false\nHalt"},
-      {OpcodeKind::FieldSet, Road::Promote, "FieldSet\n  out false\nHalt"},
-      {OpcodeKind::ProjectTopology, Road::Export, staleDimension},
-      {OpcodeKind::ProjectTopology, Road::Promote, staleDimension},
-  };
+  // Find, FieldSet and ProjectTopology were pinned here: the term a number
+  // named and the dimensions of an edge were exported as they were and named
+  // nothing, or another cell, once loaded. The opcode table now describes them
+  // (cellNumberOperand, groupDimensionOperand), so the one relocation map moves
+  // them and their round trips are equalities like every other row's.
+  static const std::vector<Gap> pinned{};
   return pinned;
 }
 
@@ -1516,6 +1516,44 @@ TEST(OpcodeRoundTripTest, ARunCallWhoseHeadIsChosenAtRunTimeIsRefusedByName) {
   EXPECT_THAT(joined(exported(dynamic)),
               HasSubstr("its head is chosen at run time"));
   EXPECT_EQ(promoted(dynamic), std::vector<std::string>{"promote refused"});
+}
+
+// ProjectTopology was exported with its edge dimensions as plain numbers, so a
+// reload refused it with "edge operand does not name a dimension". A `project`
+// written in VQL (outside a lambda, where the static lowering emits the opcode
+// itself) takes the same two roads and must come back the same: the answer is
+// the copy of the subject, whose structure is what is compared.
+TEST(OpcodeRoundTripTest, AVqlProjectCopyExportsAndPromotesAndRunsTheSame) {
+  for (const std::string_view source : {
+           "let $shape := { +d.tag, +d.ref }; let $a := %\"subject\"; "
+           "$a/d.tag%\"red\"; $a/d.ref%\"r1\"; $a/d.mark%\"m\"; "
+           "return project($a, $shape)",
+           "let $shape := { *, !d.tag }; let $a := %\"subject\"; "
+           "$a/d.tag%\"red\"; $a/d.ref%\"r1\"; return project($a, $shape)",
+       }) {
+    SCOPED_TRACE(std::string{source});
+    const Recipe recipe{
+        OpcodeKind::ProjectTopology,
+        [source](Asm &a) {
+          xanadu::MultiStoreCoordinator coordinator{a.env.core};
+          xanadu::vql::VQLCompiler compiler(coordinator, a.env.vm);
+          const auto compiled = compiler.compile(std::string{source});
+          if (!compiled.success || !compiled.entryOpcode)
+            throw std::runtime_error("compile: " + compiled.errorMessage);
+          a.entry = *compiled.entryOpcode;
+          a.ops   = compiled.generatedOpcodes;
+        },
+        std::nullopt, Norm::Outputs};
+    const auto before = live(recipe);
+    ASSERT_EQ(before.front(), "ok") << joined(before);
+    EXPECT_THAT(joined(before), HasSubstr("ProjectTopology"));
+    EXPECT_EQ(exported(recipe), before) << "live:\n"
+                                        << joined(before) << "reloaded:\n"
+                                        << joined(exported(recipe));
+    EXPECT_EQ(promoted(recipe), before) << "live:\n"
+                                        << joined(before) << "reloaded:\n"
+                                        << joined(promoted(recipe));
+  }
 }
 
 // Every pin names a row that exists and was found, so a pin cannot outlive its

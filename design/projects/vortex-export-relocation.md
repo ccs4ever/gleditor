@@ -1416,3 +1416,46 @@ applied after the program is released, and compiled, exported, promoted, reloade
 the live run (the run-time cases check `ApplyLens` was emitted). A base-cell test checks the arena
 shadow and that no operation is minted. Identity tests cover N2 (shared image, both lambdas write
 through one lens) and N3 (`d.vortex.uses`). Refusals: no put (static and run-time) and a stale lens.
+
+
+## 28. Built: operand slots are reference cells (2026-12-09, branch `slotrefs`)
+
+Stage 2 of `vortex-operand-references.md` (section 12). The wing loop in `program_export.cpp` only
+validates now: a slot that is not a reference cell is refused by name, and the slot is relocated by
+the generic rule that relocates every `OpHandle` cell by what it names, so
+`ProgramRelocations.references` holds only Int64 numbers that name cells (descriptor records,
+dimension operands, term operands, cursor PCs). A slot costs two operations, not three. The table
+gained `groupDimensionOperand` (ProjectTopology's edge dimensions) and `cellNumberOperand` (Find,
+FieldSet), which closes their round-trip pins. The restore-bindings operand slot is written as
+`OpHandle`. Ops format 5; fixtures regenerated.
+
+### 28.1 The `:export-lib` refusal: what the slot targets are (2026-12-09)
+
+`ZigzagVisualizerTest.CommandOmnibarViewAndLibraryCommands` fails at `:export-lib std:ui <path>`.
+`VortexHost::exportLibrary` promotes the module into a fresh `xanadu::Store` (0 operations), and
+`promote` refuses at the check that a handle's persistent target exists in the destination
+(`arena_manifold.cpp`, `store.getCompactOp(*target)`). Instrumented, the refused slot is an ephemeral
+handle whose target is cell 2, text `home`, a persistent cell held by the visualizer's own engine
+store: the host is built over `&engine_->manifold()`, so the arena's base manifold is the user's
+slice and `home` is that slice's root cell, not a cell the library minted. Before the flip such a
+slot was an Int64 number promote never checked, so the exported module carried a number naming a
+cell of another store. By the owner's ruling this is a cell of another store, not the library's own,
+so option A (copy the stored target) does not apply.
+
+**Ruling and what was built (owner, 2026-12-09).** A reference to the source arena's `home` is
+mapped onto the destination store's own `home`, the way dimensions are re-found by name; no other
+stored cell is mapped. In `promote` (which `exportModuleToStore`, `exportStandardLibraryToStore` and
+`promoteAndAttachToStore` all call) a persistent handle target equal to the source's home, when the
+source's store is not the destination, is not required to exist in the destination: the destination's
+`homeCell()` stands for it, and a `home` cell is minted first when the destination has none. Any
+other stored target missing from the destination is still refused. On import
+(`importModuleFromStore`) the exporting store's home (the manifold's first cell, text `home`) is not
+copied and none of its links are written: references to it are re-aimed at the importer's home,
+and every reference to a cell of the module is re-aimed at the importer's counterpart. A reference
+naming an operation that is not a cell of the module keeps its number, as before.
+
+Price: one comparison per persistent handle target in promote's walk, one extra `home` cell in a
+library store that had none, and a loop over the imported references. The format is unchanged.
+Pinned by `VortexStdLibTest.AReferenceToHomeResolvesToTheImportersHome`, where a module over store X
+that names X's home is promoted to a store with no home, imported into store Y whose home is a
+different cell number, and resolves to Y's home; a stored cell other than home is refused.

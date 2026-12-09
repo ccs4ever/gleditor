@@ -63,7 +63,15 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// numbers, and reading one as a reference would follow a number that names
 /// whatever cell now sits there (R11: refuse, do not carry a reader for the
 /// old shape).
-inline constexpr std::uint32_t opsSegmentFormatVersion = 4;
+///
+/// Version 5: an operand slot (a cell on an opcode's +d.grab wing) is a
+/// reference cell (OpHandle) naming the operand, not an Int64 holding its cell
+/// number, and the operands that held a term's cell or an edge's dimension by
+/// number are described in the opcode table so export relocates them. The node
+/// layout did not change, but a version 4 segment holds every slot as an Int64
+/// number, and reading one as a reference would find no slot at all (R11:
+/// refuse, do not carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 5;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.

@@ -654,11 +654,12 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
     return std::nullopt;
   }
 
-  // The operand wings name their operands by cell number, which promote()
-  // copies verbatim and whose targets no link reaches. exportProgram's walk
-  // finds what each slot and reference cell names (and refuses, by name, what
-  // no road can carry), so the two persistence roads share one relocation map
-  // instead of each growing its own.
+  // An operand slot is a reference cell naming its operand, which no link
+  // reaches; Int64 numbers that name cells (descriptor records, dimension and
+  // term operands) are copied verbatim by promote(). exportProgram's walk
+  // finds what each reference cell and each such number names (and refuses, by
+  // name, what no road can carry), so the two persistence roads share one
+  // relocation map instead of each growing its own.
   ProgramRelocations relocations;
   try {
     const std::array<CellRef, 1> entry{entryOpcode};
@@ -668,10 +669,11 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
                       refusal.what());
     return std::nullopt;
   }
-  // What a slot names is reached by no link, so promote is handed it as a
-  // root. A reference cell is vouched for instead: promote follows it to what
-  // it names when a link or a slot reaches the holder, so a shape's boxes
-  // travel with the shape and unreachable ones are left behind.
+  // What an Int64 number names is reached by no link, so promote is handed it
+  // as a root. A reference cell, an operand slot among them, is vouched for
+  // instead: promote follows it to what it names when a link reaches the
+  // holder, so a program's operands and a shape's boxes travel with it and
+  // unreachable ones are left behind.
   std::vector<CellRef> reached;
   std::vector<CellRef> holders;
   for (const auto &[slot, target] : relocations.references)

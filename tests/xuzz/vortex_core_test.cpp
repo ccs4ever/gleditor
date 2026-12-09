@@ -7,7 +7,9 @@
 
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -804,39 +806,87 @@ TEST(VortexCoreTest, ASlotIsReadAndWrittenThroughOneAccessorPair) {
   EXPECT_TRUE(h.core.wingSlots(h.arena.makeCell(), DimVector::POS).empty());
 }
 
-TEST(VortexCoreTest, ASlotTargetIsOnlyANumberThatFitsACellRef) {
+TEST(VortexCoreTest, ASlotIsAReferenceCellAndNothingElseIsASlot) {
   TestHarness h;
+  const auto operand = h.arena.makeScalarCell(std::int64_t{5});
+  const auto slot    = makeSlot(h.arena, operand);
+  EXPECT_EQ(h.arena.valueKindOf(slot), xanadu::ValueKind::OpHandle);
+  EXPECT_EQ(slotTarget(h.arena, slot), operand);
+  // A number, a flag and a text name no operand, however they read as numbers.
   EXPECT_FALSE(slotTarget(h.arena, h.arena.makeCell("text")));
   EXPECT_FALSE(slotTarget(h.arena, h.arena.makeScalarCell(true)));
-  EXPECT_FALSE(slotTarget(h.arena, h.arena.makeScalarCell(std::int64_t{-1})));
   EXPECT_FALSE(slotTarget(
+      h.arena, h.arena.makeScalarCell(static_cast<std::int64_t>(operand))));
+  // The cell-number pair is the Int64 spelling the other references still use.
+  const auto number = makeCellNumber(h.arena, operand);
+  EXPECT_EQ(cellNumber(h.arena, number), operand);
+  EXPECT_FALSE(cellNumber(h.arena, slot));
+  EXPECT_FALSE(cellNumber(h.arena, h.arena.makeScalarCell(std::int64_t{-1})));
+  EXPECT_FALSE(cellNumber(
       h.arena,
       h.arena.makeScalarCell(std::numeric_limits<std::int64_t>::max())));
-  // It says what the cell holds, not whether that cell exists.
-  const auto beyond = h.arena.makeScalarCell(std::int64_t{1} << 20);
-  EXPECT_EQ(slotTarget(h.arena, beyond), static_cast<CellRef>(1 << 20));
+  // A slot cannot name a cell the arena does not hold.
+  EXPECT_THROW(std::ignore = makeSlot(h.arena, CellRef{1} << 20),
+               std::invalid_argument);
 }
 
-// wingOf's fallback, pinned so that removing it (a separate approval) is a
-// visible change: a slot that does not name a cell the arena holds is read as
-// the operand itself. The last case is the ambiguity the plan prices: an Int64
-// operand whose number happens to name a live cell is read as a reference.
-TEST(VortexCoreTest, AWingSlotThatNamesNoCellIsReadAsTheOperandItself) {
+TEST(VortexCoreTest, ASharedOperandIsNamedByAsManySlotsAsReadIt) {
   TestHarness h;
-  const auto op     = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
-  const auto text   = h.arena.makeCell("not a number");
-  const auto beyond = h.arena.makeScalarCell(std::int64_t{1} << 20);
-  const auto live =
+  const auto shared = h.arena.makeScalarCell(std::int64_t{7});
+  const auto first  = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  const auto second = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  for (const auto op : {first, second}) {
+    h.core.bindInput(op, shared);
+    h.core.bindInput(op, shared);
+  }
+  EXPECT_EQ(h.core.inputsOf(first), (std::vector<CellRef>{shared, shared}));
+  EXPECT_EQ(h.core.inputsOf(second), (std::vector<CellRef>{shared, shared}));
+}
+
+TEST(VortexCoreTest, AWingOwnerIsFoundFromAnySlotOfItsWing) {
+  TestHarness h;
+  const auto op = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  const auto x  = h.arena.makeScalarCell(std::int64_t{1});
+  h.core.bindInput(op, x);
+  h.core.bindInput(op, x);
+  h.core.bindOutput(op, x);
+  for (const auto side : {DimVector::POS, DimVector::NEG})
+    for (const CellRef slot : h.core.wingSlots(op, side))
+      EXPECT_EQ(h.core.wingOwner(slot), op);
+  EXPECT_FALSE(h.core.wingOwner(x));
+}
+
+// The fallback that read a slot as the operand itself is gone: a slot that is
+// not a reference cell, or names a cell the arena does not hold, is refused by
+// name, so an Int64 operand whose number happens to name a live cell is never
+// misread as a reference.
+TEST(VortexCoreTest, AWingSlotThatIsNotAReferenceIsRefusedByName) {
+  TestHarness h;
+  const auto op   = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  const auto text = h.arena.makeCell("not a number");
+  const auto number =
       h.arena.makeScalarCell(static_cast<std::int64_t>(h.core.home()));
   zigzag::expectWritten(
       h.arena.link(op, h.core.dims().grab, DimVector::POS, text));
+  EXPECT_THAT([&] { return h.core.inputsOf(op); },
+              testing::ThrowsMessage<std::runtime_error>(
+                  testing::HasSubstr("is not a reference cell")));
   zigzag::expectWritten(
-      h.arena.link(text, h.core.dims().step, DimVector::POS, beyond));
-  zigzag::expectWritten(
-      h.arena.link(beyond, h.core.dims().step, DimVector::POS, live));
+      h.arena.link(text, h.core.dims().step, DimVector::POS, number));
+  EXPECT_THROW(std::ignore = h.core.inputsOf(op), std::runtime_error);
 
-  EXPECT_EQ(h.core.inputsOf(op),
-            (std::vector<CellRef>{text, beyond, h.core.home()}));
+  // A reference to a cell the arena has since lost is refused as such.
+  const auto dangling = h.arena.makeCell();
+  const auto slot     = h.arena.makeCell();
+  zigzag::expectWritten(
+      h.arena.setValueBits(slot, xanadu::ValueKind::OpHandle, 1 << 20));
+  const auto second = h.vm.mintOpcode(OpcodeKind::Add, "#ADD");
+  zigzag::expectWritten(
+      h.arena.link(second, h.core.dims().grab, DimVector::POS, slot));
+  EXPECT_THAT([&] { return h.core.inputsOf(second); },
+              testing::ThrowsMessage<std::runtime_error>(
+                  testing::HasSubstr("names a cell the arena does not hold")));
+  std::ignore = dangling;
 }
 
 } // namespace

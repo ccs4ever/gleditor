@@ -720,6 +720,76 @@ TEST(VortexStdLibTest, SovereignStoreLibraryRoundtrip) {
   EXPECT_TRUE(h2.stdlib.importModuleFromStore(store).has_value());
 }
 
+// A module's operand slot may name the home of the store its arena stands over.
+// That cell is not the destination's, so promote files the destination's own
+// home for it (minting one when the destination has none), and an importer
+// reads the reference as its own home; any other stored cell the destination
+// lacks stays refused.
+TEST(VortexStdLibTest, AReferenceToHomeResolvesToTheImportersHome) {
+  xanadu::Store sourceStore;
+  const auto genesis = sourceStore.sliceGenesis({});
+  const auto sourceGenesis =
+      sourceStore.makeCell(genesis, std::string_view{"stored"});
+  const auto storedOther = sourceStore.cellRefOf(sourceGenesis).value();
+  const auto sourceBase  = sourceStore.rebuildManifold(sourceGenesis);
+  ArenaManifold source(&sourceBase, sourceStore);
+  VortexCore sourceCore(source);
+  VortexVM sourceVm(sourceCore);
+  ASSERT_TRUE(source.homeCell());
+  ASSERT_EQ(sourceCore.home(), *source.homeCell());
+
+  const CellRef module = source.makeCell("std:homeref");
+  const CellRef opcode = sourceVm.mintOpcode(OpcodeKind::Link, "#HOMEREF");
+  sourceCore.bindInput(opcode, sourceCore.home());
+  ASSERT_TRUE(source.link(module, sourceCore.dims().step,
+                          zigzag::DimVector::POS, opcode));
+
+  xanadu::Store library;
+  const auto handles  = referenceHandles(source);
+  const auto promoted = zigzag::promote(
+      library, {}, source, module,
+      zigzag::PromotionBudget{.maxOps = 1000, .relocatedHandles = handles});
+  ASSERT_TRUE(promoted);
+  ASSERT_TRUE(library.homeCell()) << "the library files a home of its own";
+
+  xanadu::Store importerStore;
+  // Text typed first moves this store's home to a different cell number.
+  const auto typed           = importerStore.insert({}, 0, "padding");
+  const auto importerGenesis = importerStore.sliceGenesis(typed);
+  const auto importerBase    = importerStore.rebuildManifold(importerGenesis);
+  ArenaManifold importer(&importerBase, importerStore);
+  VortexCore importerCore(importer);
+  VortexVM importerVm(importerCore);
+  VortexStdLib importerLib(importerCore, importerVm);
+  ASSERT_NE(importerCore.home(), sourceCore.home())
+      << "the two stores must not share a home by accident";
+  const auto imported = importerLib.importModuleFromStore(library);
+  ASSERT_TRUE(imported);
+
+  std::vector<CellRef> named;
+  for (const auto &edge : importer.dimensionsOf(*imported))
+    if (edge.pos != noCell) {
+      for (const auto &inner : importer.dimensionsOf(edge.pos))
+        for (const CellRef slot : {inner.pos, inner.neg})
+          if (slot != noCell && importer.handleTarget(slot))
+            named.push_back(*importer.handleTarget(slot));
+    }
+  EXPECT_THAT(named, testing::Contains(importerCore.home()));
+  EXPECT_THAT(named, testing::Not(testing::Contains(sourceCore.home())));
+
+  // Any other stored cell the destination lacks is still refused.
+  const CellRef lonelyModule = source.makeCell("std:lonely");
+  const CellRef lonely       = sourceVm.mintOpcode(OpcodeKind::Link, "#OTHER");
+  sourceCore.bindInput(lonely, storedOther);
+  ASSERT_TRUE(source.link(lonelyModule, sourceCore.dims().step,
+                          zigzag::DimVector::POS, lonely));
+  xanadu::Store elsewhere;
+  const auto slots = referenceHandles(source);
+  EXPECT_FALSE(zigzag::promote(
+      elsewhere, {}, source, lonelyModule,
+      zigzag::PromotionBudget{.maxOps = 1000, .relocatedHandles = slots}));
+}
+
 TEST(VortexStdLibTest, XuzzModuleRegistrationAndActions) {
   TestHarness h;
   EXPECT_TRUE(h.stdlib.has("std:xuzz"));

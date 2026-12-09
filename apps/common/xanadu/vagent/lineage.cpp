@@ -155,7 +155,7 @@ restateRefSlots(Store &lineage, xanadu::MicroversionId version,
       stepDim == zigzag::noCell)
     return version;
   const auto restate = [&](zigzag::CellRef slot) {
-    const auto named = zigzag::vortex::slotTarget(arena, slot);
+    const auto named = zigzag::vortex::cellNumber(arena, slot);
     if (!named) return;
     const auto position = twinOf(*named);
     if (position == zigzag::noCell || position == *named) return;
@@ -234,7 +234,7 @@ markedRelocationSlots(ArenaManifold &arena) {
 harvestRelocationTargets(ArenaManifold &arena) {
   std::vector<zigzag::CellRef> targets;
   for (const auto slot : markedRelocationSlots(arena)) {
-    const auto named = zigzag::vortex::slotTarget(arena, slot);
+    const auto named = zigzag::vortex::cellNumber(arena, slot);
     if (named && zigzag::isEphemeral(*named)) targets.push_back(*named);
   }
   return targets;
@@ -331,8 +331,12 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
               extra.push_back(static_cast<zigzag::CellRef>(*position));
           }
 
-  auto promoted =
-      zigzag::promote(lineage, lineage.latest(), arena, programRoot, {}, extra);
+  // An operand slot is a reference cell that no marker vouches for: promote is
+  // told, so it follows each to its operand instead of refusing the program.
+  const auto slots = zigzag::vortex::referenceHandles(arena);
+  auto promoted    = zigzag::promote(
+      lineage, lineage.latest(), arena, programRoot,
+      zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
   if (!promoted) {
     return std::unexpected(
         "seedProgramImage: promote refused the program image "
@@ -506,7 +510,7 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
     if ((refDim && arena.linked(slot, *refDim, zigzag::DimVector::NEG)) ||
         (refForDim && arena.linked(slot, *refForDim, zigzag::DimVector::NEG)))
       continue;
-    const auto target = zigzag::vortex::slotTarget(arena, slot);
+    const auto target = zigzag::vortex::cellNumber(arena, slot);
     if (target && zigzag::isEphemeral(*target)) durable.push_back(*target);
   }
   // Opt the same state-side shadows into committing edge-clears: the
@@ -517,6 +521,9 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
   budget.commitShadowed = commitPolicy;
+  // The same vouching for every operand slot of the agent's programs.
+  const auto slotHandles  = zigzag::vortex::referenceHandles(arena);
+  budget.relocatedHandles = slotHandles;
   auto promoted = zigzag::promote(lineage, lineage.latest(), arena, agentRoot,
                                   budget, durable);
   if (!promoted) {

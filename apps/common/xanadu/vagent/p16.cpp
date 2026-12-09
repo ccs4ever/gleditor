@@ -60,12 +60,12 @@ using zigzag::Posward;
 
 class EngineP16Ceremony final : public P16Ceremony {
 public:
-  EngineP16Ceremony(zigzag::ArenaManifold &arena, CellRef agentCell,
-                    DimRef code, DimRef refs, DimRef ref, DimRef name,
-                    DimRef step, std::vector<CellRef> installedCopies,
-                    P16Publish publish)
-      : arena_(arena), agentCell_(agentCell), code_(code), refs_(refs),
-        ref_(ref), name_(name), step_(step),
+  EngineP16Ceremony(zigzag::ArenaManifold &arena, VortexCore &core,
+                    CellRef agentCell, DimRef code, DimRef refs, DimRef ref,
+                    DimRef name, DimRef step,
+                    std::vector<CellRef> installedCopies, P16Publish publish)
+      : arena_(arena), core_(core), agentCell_(agentCell), code_(code),
+        refs_(refs), ref_(ref), name_(name), step_(step),
         installedCopies_(std::move(installedCopies)),
         publish_(std::move(publish)) {}
 
@@ -93,7 +93,7 @@ public:
         // guard keeps the pass idempotent.
         continue;
       }
-      const auto named = zigzag::vortex::slotTarget(arena_, cell);
+      const auto named = zigzag::vortex::cellNumber(arena_, cell);
       if (!named) continue;
       const auto target = *named;
       // A content int naming no cell — a link tuple's ±1 direction
@@ -192,6 +192,9 @@ private:
   void restoreMarked() {
     for (const auto cell : markedCells()) {
       if (arena_.valueKindOf(cell) != xanadu::ValueKind::OpHandle) continue;
+      // An operand slot is an OpHandle from birth, not a re-kinded Int64: the
+      // restore would turn a live wing into numbers no op can read.
+      if (core_.wingOwner(cell)) continue;
       // `*target` re-spells the recorded position verbatim: the Int64
       // the re-kind captured zero-extends back intact (positions are
       // non-negative refs, so the widening loses nothing).
@@ -203,6 +206,7 @@ private:
   }
 
   zigzag::ArenaManifold &arena_;
+  VortexCore &core_;
   CellRef agentCell_;
   DimRef code_, refs_, ref_, name_, step_;
   std::vector<CellRef> installedCopies_;
@@ -217,9 +221,9 @@ makeP16Ceremony(zigzag::ArenaManifold &arena, VortexCore &core,
                 const MetaBindSet &binds, P16Publish publish,
                 std::vector<CellRef> installedCopies) {
   return std::make_unique<EngineP16Ceremony>(
-      arena, binds.agentCell, binds.dims.code, binds.dims.refs, binds.dims.ref,
-      core.dims().name, core.dims().step, std::move(installedCopies),
-      std::move(publish));
+      arena, core, binds.agentCell, binds.dims.code, binds.dims.refs,
+      binds.dims.ref, core.dims().name, core.dims().step,
+      std::move(installedCopies), std::move(publish));
 }
 
 } // namespace xanadu::vagent

@@ -49,6 +49,17 @@ inline void unlinkRank(zigzag::ArenaManifold &arena, CellRef cell, DimRef dim) {
   }
 }
 
+/// What a marked ref cell names, whichever way it is spelled: an operand slot
+/// is a reference cell (OpHandle) and every other marked cell (a record's
+/// member ref, a ref-box, a convention cell) is still an Int64 position, as is
+/// a donor cell the P16 ceremony has re-kinded. Stage 4 of
+/// design/projects/vortex-operand-references.md converts the Int64 half.
+[[nodiscard]] inline std::optional<CellRef>
+referentOf(const zigzag::ArenaManifold &arena, CellRef cell) noexcept {
+  if (const auto handle = arena.handleTarget(cell)) return handle;
+  return zigzag::vortex::cellNumber(arena, cell);
+}
+
 /// Mint a scalar cell carrying the position of @p ref with the
 /// `d.mesh.relocation → "cell"` mark — the manifest's "this Int64 is a
 /// live position" signal (fragment.cpp's refsRecord uses the same mark
@@ -61,7 +72,7 @@ inline void unlinkRank(zigzag::ArenaManifold &arena, CellRef cell, DimRef dim) {
 [[nodiscard]] inline CellRef refCell(zigzag::ArenaManifold &arena,
                                      zigzag::vortex::VortexCore &core,
                                      CellRef ref) {
-  const auto cell = zigzag::vortex::makeSlot(arena, ref);
+  const auto cell = zigzag::vortex::makeCellNumber(arena, ref);
   zigzag::expectWritten(
       arena.link(cell, core.findOrMintDimension("d.mesh.relocation"),
                  zigzag::DimVector::POS, arena.makeCell("cell")));
@@ -156,6 +167,19 @@ inline void writeInt(zigzag::ArenaManifold &arena, CellRef cell,
                      std::int64_t value) {
   zigzag::expectWritten(arena.setValueBits(
       cell, xanadu::ValueKind::Int64, std::bit_cast<std::uint64_t>(value)));
+}
+
+/// Writes the position a marked ref cell stands for in the spelling the cell
+/// already has: a cell on an operand wing is a reference cell (OpHandle) that
+/// names @p target, and every other marked cell stays an Int64 position.
+inline void writeReferent(zigzag::ArenaManifold &arena,
+                          const zigzag::vortex::VortexCore &core, CellRef cell,
+                          CellRef target) {
+  if (core.wingOwner(cell))
+    zigzag::expectWritten(arena.setValueBits(
+        cell, xanadu::ValueKind::OpHandle, static_cast<std::uint64_t>(target)));
+  else
+    writeInt(arena, cell, static_cast<std::int64_t>(target));
 }
 
 } // namespace xanadu::vagent

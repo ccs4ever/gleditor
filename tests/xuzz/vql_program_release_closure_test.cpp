@@ -17,6 +17,7 @@
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/arena_topology_copy.hpp"
 
 namespace xanadu::vql {
 namespace {
@@ -287,6 +288,74 @@ TEST(VortexClosureReferencesTest, CopyOutSharesOnlyAnOlderClosureTheVmClears) {
     ASSERT_FALSE(direct);
     EXPECT_EQ(direct.error().reason, zigzag::CopyOutRefusal::RuntimeObject);
   }
+}
+
+// The reclaim copy carries a reference cell with what it names, so a program
+// reachable from a root survives the release with every operand slot still a
+// reference, still naming one copy of a shared operand. The topology copy that
+// ProjectTopology uses refuses a handle-valued cell instead (HandleValue),
+// which is a refusal and not a corruption, and is pinned beside it.
+TEST(VortexProgramCopyOutTest, AProgramReachableFromAResultSurvivesTheRelease) {
+  using zigzag::DimVector;
+  using namespace zigzag::vortex;
+  VmHarness h;
+  const auto floor  = h.arena.mark();
+  const auto root   = h.arena.makeCell("result");
+  const auto first  = h.vm.mintOpcode(OpcodeKind::Add);
+  const auto next   = h.vm.mintOpcode(OpcodeKind::Add);
+  const auto shared = h.arena.makeScalarCell(std::int64_t{7});
+  const auto other  = h.arena.makeScalarCell(std::int64_t{9});
+  h.core.bindInput(first, shared);
+  h.core.bindInput(first, shared);
+  h.core.bindInput(next, shared);
+  h.core.bindOutput(next, other);
+  ASSERT_TRUE(h.arena.link(first, h.core.dims().spin, DimVector::POS, next));
+  ASSERT_TRUE(h.arena.link(root, h.core.dims().step, DimVector::POS, first));
+
+  const std::vector<CellRef> live{root};
+  auto captured = zigzag::CopyOut::capture(h.arena, floor, live,
+                                           h.core.dims().runtimeObjectClaim,
+                                           [](CellRef) { return false; });
+  ASSERT_TRUE(captured) << zigzag::toString(captured.error());
+  ASSERT_TRUE(h.arena.release(floor));
+  const auto replaced = captured->materialize(h.arena);
+
+  const auto rootCopy = replaced.at(root);
+  const auto firstCopy =
+      h.arena.linked(rootCopy, h.core.dims().step, DimVector::POS);
+  ASSERT_TRUE(firstCopy);
+  const auto nextCopy =
+      h.arena.linked(*firstCopy, h.core.dims().spin, DimVector::POS);
+  ASSERT_TRUE(nextCopy);
+  const auto sharedCopy = replaced.at(shared);
+  EXPECT_EQ(h.core.inputsOf(*firstCopy),
+            (std::vector<CellRef>{sharedCopy, sharedCopy}));
+  EXPECT_EQ(h.core.inputsOf(*nextCopy), (std::vector<CellRef>{sharedCopy}));
+  EXPECT_EQ(h.core.outputsOf(*nextCopy),
+            (std::vector<CellRef>{replaced.at(other)}));
+  EXPECT_EQ(h.arena.asInt64(sharedCopy), std::optional<std::int64_t>{7});
+  EXPECT_EQ(h.arena.asInt64(replaced.at(other)),
+            std::optional<std::int64_t>{9});
+  for (const CellRef slot : h.core.wingSlots(*firstCopy, DimVector::POS)) {
+    EXPECT_EQ(h.arena.valueKindOf(slot), xanadu::ValueKind::OpHandle);
+    EXPECT_EQ(h.core.wingOwner(slot), *firstCopy);
+  }
+}
+
+TEST(VortexProgramCopyOutTest, TheTopologyCopyRefusesAProgramSlotByName) {
+  using zigzag::DimVector;
+  using namespace zigzag::vortex;
+  VmHarness h;
+  const auto op      = h.vm.mintOpcode(OpcodeKind::Add);
+  const auto operand = h.arena.makeScalarCell(std::int64_t{3});
+  h.core.bindInput(op, operand);
+  const auto slot = *h.core.wingSlots(op, DimVector::POS).begin();
+  const std::vector<CellRef> subjects{slot};
+  const auto copied =
+      zigzag::copyTopology(h.arena, subjects, zigzag::EdgeSelection{},
+                           h.core.dims().clone, std::nullopt, std::nullopt);
+  ASSERT_FALSE(copied);
+  EXPECT_EQ(copied.error().reason, zigzag::TopologyCopyRefusal::HandleValue);
 }
 
 } // namespace
