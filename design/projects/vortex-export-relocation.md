@@ -1459,3 +1459,38 @@ library store that had none, and a loop over the imported references. The format
 Pinned by `VortexStdLibTest.AReferenceToHomeResolvesToTheImportersHome`, where a module over store X
 that names X's home is promoted to a store with no home, imported into store Y whose home is a
 different cell number, and resolves to Y's home; a stored cell other than home is refused.
+
+### 28.2 An import carries what its modules reach, and refuses what it cannot aim (2026-12-09)
+
+**Finding.** After 28.1 one reference on library import still kept its raw number: in the stdlib
+export, a handle naming op 7942 in a 3944-cell manifold of 7950 operations
+(`VortexHostTest.SovereignLibraryPackaging`: export, save, load, import). Nothing in the standard
+library emits it. Op 7942 is the last `SetLink` of the promotion, the version tip, and the holder is
+the `OpHandle` cell `Store::designateEdition` mints for the store's `current` edition. `Store::save`
+calls it through `sealPendingMetadataAsCells`, so the record exists only after a save: the in-memory
+round trip never saw it. The cell sat next to the `d.editions` and `d.edition-of` dimension cells at
+the tail of the store. It is the exporting store's bookkeeping about its own versions, not a module
+cell (nothing to carry), not a well-known core cell (nothing to map it to), and foreign by nature. A
+refusal alone would have made every saved library unimportable, since every saved store holds one.
+
+**Ruling (owner, 2026-12-09, option 1) and what was built.** `importModuleFromStore` imports only
+what the module reaches. The roots are the cells named `std:<module>` (no `/`), the same test that
+files a module on the importer's `d.stdlib` rank; the walk follows every link, dimension cell and
+reference target from them and never goes through the exporting store's `home`, which links to
+everything the store holds and is mapped to the importer's `home` as in 28.1. Edition records and
+any metadata not yet invented stay behind by construction instead of by a skip list. Before the
+first cell is minted, every reference among the reached cells is checked: its target must be a
+reached cell or the exporting `home`. Otherwise the import returns
+`std::unexpected(LibraryImportRefusal)`, reason `UnmappedReference`, naming the holder and the
+operation, and the importer's arena is untouched. A store with no `std:` module cell is refused as
+`NoModule`; before, it imported every cell it held. `importModuleFromStore` now returns
+`std::expected<CellRef, LibraryImportRefusal>`, and `VortexHost::importLibrary` logs the message
+under `vortex.library`.
+
+**Price.** One reachability walk over the module's cells plus one pass over its references, both
+linear in the module and made before any write. A library whose cells are not reachable from a
+`std:` root no longer imports; none of ours is. The format is unchanged. Pinned by
+`VortexHostTest.SovereignLibraryPackaging` (the saved library holds an edition, the import has no
+edition dimension and every reference resolves to a cell),
+`VortexStdLibTest.AReferenceToHomeResolvesToTheImportersHome` (home still maps) and
+`VortexStdLibTest.AReferenceOutsideTheModuleIsRefusedByName`.
