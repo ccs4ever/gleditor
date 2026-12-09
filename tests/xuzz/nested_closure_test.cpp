@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <pthread.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -544,6 +545,84 @@ TEST(NestedClosureProgramTest, APromotedNestedClosureRunsAsTheLiveOneDoes) {
   EXPECT_EQ(runReloaded(reloaded, entry), live);
 }
 
+// -- N3: a closure that references one an earlier query held ---------------
+
+// Two queries: the second's closure captures the held result of the first,
+// which the arena keeps in place, so the held image references it.
+constexpr const char *firstOfTwo  = R"(let $f := \($x) $x + 1; return $f)";
+constexpr const char *secondOfTwo = R"(let $g := \($y) $f($y); return $g)";
+
+TEST(NestedClosureCrossQueryTest,
+     AnExportedReferenceToAHeldClosureRunsAsTheLiveOneDoes) {
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  std::optional<std::int64_t> live;
+  {
+    ArenaManifold arena;
+    VortexCore core{arena};
+    xanadu::MultiStoreCoordinator coordinator{core};
+    xanadu::vql::VQLEngine engine{coordinator};
+    VortexVM vm{core};
+    xanadu::vql::QueryExecutor executor(engine, vm);
+    const auto first = executor.execute(firstOfTwo);
+    ASSERT_TRUE(first) << first.error().message;
+    ASSERT_FALSE(executor.programRetainedBecause());
+    const auto made = executor.execute(secondOfTwo);
+    ASSERT_TRUE(made) << made.error().message;
+    ASSERT_FALSE(executor.programRetainedBecause());
+    const auto program = applyProgram(arena, core, vm, made->front());
+    zigzag::expectWritten(
+        arena.link(core.home(), core.dims().spin, DimVector::POS, program));
+    VortexVM machine{core};
+    live = answerOf(arena, core, machine, program);
+    ASSERT_EQ(live, std::optional<std::int64_t>{5});
+    xanadu::Store store(scroll);
+    static_cast<void>(
+        exportProgram(core, vm, std::vector<CellRef>{program}, store));
+    store.save((temporary.path / "program").string());
+  }
+  xanadu::Store reloaded(scroll);
+  reloaded.load((temporary.path / "program").string());
+  EXPECT_EQ(runReloaded(reloaded, std::nullopt), live);
+}
+
+TEST(NestedClosureCrossQueryTest,
+     APromotedReferenceToAHeldClosureRunsAsTheLiveOneDoes) {
+  TempDir temporary;
+  auto scroll = std::make_shared<xanadu::UserPermascroll>(
+      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
+  CellRef entry{};
+  std::optional<std::int64_t> live;
+  {
+    xanadu::Store store(scroll);
+    const auto genesis = store.sliceGenesis({});
+    const auto base    = store.rebuildManifold(genesis);
+    VortexHost host(&base);
+    auto &ctx = host.primaryContext();
+    xanadu::vql::QueryExecutor executor(host.vqlEngine(), ctx.vm);
+    const auto first = executor.execute(firstOfTwo);
+    ASSERT_TRUE(first) << first.error().message;
+    ASSERT_FALSE(executor.programRetainedBecause());
+    const auto made = executor.execute(secondOfTwo);
+    ASSERT_TRUE(made) << made.error().message;
+    ASSERT_FALSE(executor.programRetainedBecause());
+    const auto program =
+        applyProgram(ctx.arena, ctx.core, ctx.vm, made->front());
+    VortexVM machine{ctx.core};
+    live = answerOf(ctx.arena, ctx.core, machine, program);
+    ASSERT_EQ(live, std::optional<std::int64_t>{5});
+    const auto promoted = host.promoteAndAttachToStore(
+        program, zigzag::noCell, "d.spin", DimVector::POS, store, genesis);
+    ASSERT_TRUE(promoted.has_value());
+    entry = promoted->cells.front();
+    store.save((temporary.path / "program").string());
+  }
+  xanadu::Store reloaded(scroll);
+  reloaded.load((temporary.path / "program").string());
+  EXPECT_EQ(runReloaded(reloaded, entry), live);
+}
+
 // -- the setting ------------------------------------------------------------
 
 TEST(NestedClosureSettingTest, TheLimitIsASettingSeededWithItsDefault) {
@@ -815,6 +894,156 @@ TEST(JointCaptureTest, ACycleThroughARootIsRefusedByNameForThatRootAlone) {
   const auto held = assembleClosures(h.vm, joint.image);
   ASSERT_TRUE(held) << held.error().message;
   EXPECT_EQ(held->size(), 2U);
+}
+
+// -- N3: a reference to an already-held inner closure -----------------------
+
+std::size_t externals(const HeldClosureImage &image) {
+  return static_cast<std::size_t>(
+      std::ranges::count_if(image.nodes, [](const HeldNode &node) {
+        return std::holds_alternative<HeldExternalClosure>(node);
+      }));
+}
+
+constexpr auto charged = WorkCharge::Charged;
+
+/// The dense count a settle's mark would carry: everything minted so far is
+/// below it, and what the next program mints is above.
+std::uint32_t floorNow(const Harness &h) {
+  return static_cast<std::uint32_t>(h.arena.cellCount());
+}
+
+TEST(HeldReferenceTest,
+     ACapturedHeldClosureIsReferencedAndStaysTheSameClosure) {
+  Harness h;
+  const auto seed = h.arena.makeScalarCell(std::int64_t{7});
+  const auto held = holdClosure(h.vm, h.over({seed}));
+  ASSERT_TRUE(held) << held.error().message;
+  const auto floor  = floorNow(h);
+  const auto outer  = h.over({*held});
+  const auto copied = captureClosure(h.vm, outer);
+  const auto image =
+      captureClosure(h.vm, outer, defaultHeldClosureNodeLimit, charged, floor);
+  ASSERT_TRUE(copied && image) << (image ? "" : image.error().message);
+  EXPECT_EQ(externals(*copied), 0U);
+  EXPECT_EQ(externals(*image), 1U);
+  EXPECT_LT(image->nodes.size(), copied->nodes.size())
+      << "the inner's nodes are not counted again";
+  const auto assembled = assembleClosure(h.vm, *image);
+  ASSERT_TRUE(assembled) << assembled.error().message;
+  EXPECT_EQ(firstCaptureOf(h, *assembled), *held) << "the same closure";
+  const auto cell = firstCaptureOf(h, *held);
+  ASSERT_TRUE(h.arena.setValueBits(cell, h.arena.valueKindOf(cell), 99U));
+  EXPECT_EQ(h.arena.asInt64(firstCaptureOf(h, firstCaptureOf(h, *assembled))),
+            std::int64_t{99})
+      << "a write through the captured cell is seen through both";
+  EXPECT_FALSE(heldClosureStaleReason(h.core, *assembled));
+  EXPECT_EQ(h.call(*assembled, "x"), h.call(outer, "x"));
+}
+
+// A held closure at or above the floor is not referenced: it may move.
+TEST(HeldReferenceTest, AClosureAtOrAboveTheFloorIsCopiedAsBefore) {
+  Harness h;
+  const auto held = holdClosure(h.vm, h.over({h.arena.makeCell("seed")}));
+  ASSERT_TRUE(held);
+  const auto outer = h.over({*held});
+  const auto image = captureClosure(h.vm, outer, defaultHeldClosureNodeLimit,
+                                    charged, std::uint32_t{0});
+  ASSERT_TRUE(image) << image.error().message;
+  EXPECT_EQ(externals(*image), 0U);
+}
+
+// A closure with no witness (made by a program, never held) cannot be told
+// from a reused number, so it is copied even below the floor.
+TEST(HeldReferenceTest, AClosureWithNoWitnessIsCopiedEvenBelowTheFloor) {
+  Harness h;
+  const auto plain = h.over({h.arena.makeCell("seed")});
+  const auto floor = floorNow(h);
+  const auto image = captureClosure(
+      h.vm, h.over({plain}), defaultHeldClosureNodeLimit, charged, floor);
+  ASSERT_TRUE(image) << image.error().message;
+  EXPECT_EQ(externals(*image), 0U);
+}
+
+// The referenced number's epoch no longer holding (its cell released and the
+// number given to another) refuses by name where the closure is applied and
+// where it is exported or captured, never a wrong answer.
+TEST(HeldReferenceTest, AReferenceWhoseEpochNoLongerHoldsRefusesByName) {
+  Harness h;
+  const auto held = holdClosure(h.vm, h.over({h.arena.makeCell("seed")}));
+  ASSERT_TRUE(held);
+  const auto floor = floorNow(h);
+  const auto outer = holdClosure(h.vm, h.over({*held}));
+  ASSERT_TRUE(outer);
+  const auto image = captureClosure(
+      h.vm, h.over({*held}), defaultHeldClosureNodeLimit, charged, floor);
+  ASSERT_TRUE(image);
+  const auto assembled = assembleClosure(h.vm, *image);
+  ASSERT_TRUE(assembled);
+  ASSERT_TRUE(h.call(*assembled, "x")) << "fresh, it applies";
+  const auto uses = h.core.findDimension(heldClosureUsesDimensionName);
+  ASSERT_TRUE(uses);
+  const auto reference = h.arena.linked(*assembled, *uses, DimVector::POS);
+  ASSERT_TRUE(reference);
+  const auto box = h.arena.linked(*reference, *uses, DimVector::POS);
+  ASSERT_TRUE(box);
+  const auto recorded = h.arena.asInt64(*box);
+  ASSERT_TRUE(recorded);
+  // The box is the epoch the number was taken in; another epoch stands for
+  // the number having been released and reused since.
+  ASSERT_TRUE(h.arena.setValueBits(*box, xanadu::ValueKind::Int64,
+                                   static_cast<std::uint64_t>(*recorded + 5)));
+  const auto stale = heldClosureStaleReason(h.core, *assembled);
+  ASSERT_TRUE(stale);
+  EXPECT_THAT(*stale, HasSubstr("stale"));
+  EXPECT_THAT(*stale, HasSubstr("Released"));
+  EXPECT_FALSE(h.call(*assembled, "x")) << "applying it is refused";
+  const auto again = captureClosure(h.vm, *assembled);
+  ASSERT_FALSE(again);
+  EXPECT_THAT(again.error().message, HasSubstr("stale"));
+}
+
+// An image whose referenced number changed epoch between the capture and the
+// assembly is refused by name before any cell is made.
+TEST(HeldReferenceTest, AnImageWhoseReferenceChangedEpochIsNotAssembled) {
+  Harness h;
+  const auto held = holdClosure(h.vm, h.over({h.arena.makeCell("seed")}));
+  ASSERT_TRUE(held);
+  const auto floor = floorNow(h);
+  auto image       = captureClosure(h.vm, h.over({*held}),
+                                    defaultHeldClosureNodeLimit, charged, floor);
+  ASSERT_TRUE(image);
+  for (auto &node : image->nodes)
+    if (auto *external = std::get_if<HeldExternalClosure>(&node))
+      external->epoch += 3;
+  const auto refused = assembleClosure(h.vm, *image);
+  ASSERT_FALSE(refused);
+  EXPECT_THAT(refused.error().message, HasSubstr("another epoch"));
+}
+
+// A step-by-step chain: each step holds a closure over the previous held one.
+// The image of a step is the same size however long the chain is, where a copy
+// grows with it, and the last closure still answers as the first does.
+TEST(HeldReferenceTest, AChainOfHeldStepsIsLinearAndStaysOneChain) {
+  Harness h;
+  auto current = holdClosure(h.vm, h.over({h.arena.makeCell("seed")}));
+  ASSERT_TRUE(current);
+  std::vector<std::size_t> sizes;
+  const auto base = h.call(*current, "x");
+  for (int step = 0; step < 300; ++step) {
+    const auto floor = floorNow(h);
+    const auto outer = h.over({*current});
+    const auto image = captureClosure(h.vm, outer, defaultHeldClosureNodeLimit,
+                                      charged, floor);
+    ASSERT_TRUE(image) << step << ": " << image.error().message;
+    sizes.push_back(image->nodes.size());
+    const auto next = assembleClosure(h.vm, *image);
+    ASSERT_TRUE(next) << step << ": " << next.error().message;
+    current = *next;
+  }
+  EXPECT_EQ(sizes.front(), sizes.back());
+  EXPECT_EQ(h.call(*current, "x"), base);
+  EXPECT_FALSE(heldClosureStaleReason(h.core, *current));
 }
 
 } // namespace

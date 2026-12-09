@@ -45,8 +45,11 @@
  * collect, assemble): a move is a new assembly, so its witness is the new
  * epoch. A held closure whose witness no longer matches is refused by name
  * wherever it is applied (heldClosureStaleReason). A closure captured by a
- * held closure is not carried: capture() refuses it by name. See
- * vql-shape-dispatch-design.md sections 11.12 and 11.13.
+ * held closure is copied into the image as a closure node, except one an
+ * earlier assembly already held and the arena keeps in place, which the image
+ * names (HeldExternalClosure, the d.vortex.uses rank) so it stays the same
+ * closure. See vql-shape-dispatch-design.md sections 11.12 and 11.13 and
+ * vortex-nested-closures.md sections 14 to 16.
  */
 #ifndef COMMON_XANADU_VORTEX_HELD_CLOSURE_HPP
 #define COMMON_XANADU_VORTEX_HELD_CLOSURE_HPP
@@ -69,6 +72,13 @@ namespace zigzag::vortex {
 
 /// The dimension a held closure's root links on, to its epoch box.
 inline constexpr std::string_view heldClosureDimensionName = "d.vortex.held";
+
+/// The dimension a held closure's references to closures an earlier assembly
+/// already held are filed on: from the root, a rank of alternating cells, a
+/// reference cell naming the held closure and then the scalar box holding the
+/// epoch that closure's number was taken in. See HeldExternalClosure.
+inline constexpr std::string_view heldClosureUsesDimensionName =
+    "d.vortex.uses";
 
 /// The dimension a lens's get root links on, to its lens record. See
 /// lensOf().
@@ -193,9 +203,22 @@ struct HeldClosureNode {
   std::optional<HeldLensPart> lens;
 };
 
+/// A closure captured by a closure that an earlier assembly already held, and
+/// that cannot move: the image names it instead of copying it, so the new
+/// closure captures that very closure (N3). The one node that holds a cell
+/// number; it holds the epoch the number was taken in beside it, and assembly
+/// refuses by name when that epoch no longer holds. It is a leaf of the
+/// closure graph: no walk goes through it, so it adds one node to the count
+/// whatever it holds, and it takes no part in a cycle (it is older than every
+/// closure that names it).
+struct HeldExternalClosure {
+  CellRef cell{};
+  ArenaManifold::ReleaseEpoch epoch{};
+};
+
 using HeldNode =
     std::variant<HeldDataNode, HeldOpNode, HeldFrameNode, HeldDescriptorNode,
-                 HeldGraphNode, HeldClosureNode>;
+                 HeldGraphNode, HeldClosureNode, HeldExternalClosure>;
 
 /// An owned, by-value copy of one or more closure values: no cell number of
 /// any arena. The roots are closure nodes like any other, so a closure one
@@ -227,11 +250,20 @@ struct JointCapture {
  * node limit applies to each root separately and counts the nodes that root
  * adds beyond what earlier roots already hold, so joining roots refuses
  * nothing a root alone would have been held with.
+ *
+ * @p referableBelow is the dense cell count under which a closure the arena
+ * keeps in place may be referenced instead of copied (N3): settle passes its
+ * mark's count and reclaim the floor it does not move cells below. A captured
+ * closure under it that is a held closure with a current witness, or a cell of
+ * the base, becomes a HeldExternalClosure and stays the same closure; nullopt
+ * (the default) copies every captured closure, as N1 and N2 did. A root is
+ * always copied, and so is a closure that is also a root.
  */
 [[nodiscard]] JointCapture
 captureClosures(const VortexVM &vm, std::span<const CellRef> roots,
                 std::size_t nodeLimit = defaultHeldClosureNodeLimit,
-                WorkCharge charge     = WorkCharge::Charged);
+                WorkCharge charge     = WorkCharge::Charged,
+                std::optional<std::uint32_t> referableBelow = std::nullopt);
 
 /**
  * @brief Read @p closureValue into an image. Read-only: legal inside a program
@@ -270,7 +302,8 @@ captureClosures(const VortexVM &vm, std::span<const CellRef> roots,
 [[nodiscard]] std::expected<HeldClosureImage, HeldClosureRefusal>
 captureClosure(const VortexVM &vm, CellRef closureValue,
                std::size_t nodeLimit = defaultHeldClosureNodeLimit,
-               WorkCharge charge     = WorkCharge::Charged);
+               WorkCharge charge     = WorkCharge::Charged,
+               std::optional<std::uint32_t> referableBelow = std::nullopt);
 
 /**
  * @brief Mint @p image as session-owned cells and return the closure value.
@@ -332,7 +365,9 @@ heldClosureEpoch(const ArenaManifold &arena, DimRef heldDimension,
 /**
  * @brief Why @p cell, a held closure's root, may not be applied or carried:
  * nullopt for a cell that is not held (an ordinary closure value, which has no
- * witness) and for a held closure that is current.
+ * witness) and for a held closure that is current and whose references to
+ * earlier held closures (d.vortex.uses) all still name the cells they were
+ * taken for.
  *
  * The one reading of the witness every consumer shares: ApplyClosure and
  * CheckClosureCall refuse a stale held closure with this message, and capture

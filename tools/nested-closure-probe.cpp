@@ -374,17 +374,22 @@ void nestedChain(const std::size_t repeats) {
 /// nodes each settle copied (the image of what it returned).
 void realFold() {
   std::cout << "\n## real left fold: settle copies the whole chain each step\n";
-  std::cout << "n\tnodes_copied\tfinal_image_nodes\tseconds\n";
+  std::cout << "n\tnodes_copied\tfinal_image_nodes\tcells_added\tlast_step_"
+               "cells\tseconds\n";
   for (const auto n : realFoldLengths) {
     Session s;
     auto current = s.run(R"(let $f := \($x) $x + 1; return $f)");
     if (!current) return;
-    std::size_t total = 0;
-    const auto t0     = Clock::now();
-    bool failed       = false;
+    std::size_t total      = 0;
+    const auto cellsBefore = s.arena.cellCount();
+    std::size_t lastStep   = 0;
+    const auto t0          = Clock::now();
+    bool failed            = false;
     for (std::size_t i = 1; i <= n; ++i) {
       s.engine.setVariable("prev", *current);
-      current = s.run(R"(let $g := \($x) $prev($x); return $g)");
+      const auto stepBefore = s.arena.cellCount();
+      current               = s.run(R"(let $g := \($x) $prev($x); return $g)");
+      lastStep              = s.arena.cellCount() - stepBefore;
       if (!current) {
         failed = true;
         break;
@@ -397,6 +402,7 @@ void realFold() {
     vortex::VortexVM vm{s.core};
     const auto image = vortex::captureClosure(vm, *current);
     std::cout << n << '\t' << total << '\t' << (image ? image->nodes.size() : 0)
+              << '\t' << s.arena.cellCount() - cellsBefore << '\t' << lastStep
               << '\t'
               << std::chrono::duration<double>(Clock::now() - t0).count()
               << '\n';

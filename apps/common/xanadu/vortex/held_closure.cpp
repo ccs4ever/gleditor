@@ -24,7 +24,15 @@ struct Refused {
   throw Refused{std::move(message)};
 }
 
-enum class Role : std::uint8_t { Data, Op, Frame, Descriptor, Graph, Closure };
+enum class Role : std::uint8_t {
+  Data,
+  Op,
+  Frame,
+  Descriptor,
+  Graph,
+  Closure,
+  External
+};
 
 constexpr Role roleOf(const HeldNode &node) {
   return static_cast<Role>(node.index());
@@ -36,7 +44,9 @@ static_assert(
     std::is_same_v<std::variant_alternative_t<3, HeldNode>,
                    HeldDescriptorNode> &&
     std::is_same_v<std::variant_alternative_t<4, HeldNode>, HeldGraphNode> &&
-    std::is_same_v<std::variant_alternative_t<5, HeldNode>, HeldClosureNode>);
+    std::is_same_v<std::variant_alternative_t<5, HeldNode>, HeldClosureNode> &&
+    std::is_same_v<std::variant_alternative_t<6, HeldNode>,
+                   HeldExternalClosure>);
 
 constexpr std::string_view roleName(const Role role) {
   switch (role) {
@@ -52,6 +62,8 @@ constexpr std::string_view roleName(const Role role) {
     return "a shape or path cell";
   case Role::Closure:
     return "a closure value";
+  case Role::External:
+    return "a reference to a held closure";
   }
   return "unknown";
 }
@@ -102,8 +114,10 @@ private:
 
 class Capturer {
 public:
-  Capturer(const VortexVM &vm, const std::size_t nodeLimit)
+  Capturer(const VortexVM &vm, const std::size_t nodeLimit,
+           const std::optional<std::uint32_t> referableBelow)
       : vm_(vm), arena_(vm.core().arena()), nodeLimit_(nodeLimit),
+        referableBelow_(referableBelow),
         shapeDims_(xanadu::vql::findShapeDimensions(vm.core())),
         pathDims_(xanadu::vql::findPathDimensions(vm.core())) {}
 
@@ -114,6 +128,7 @@ public:
   /// can move.
   JointCapture run(const std::span<const CellRef> roots) {
     JointCapture out;
+    roots_.insert(roots.begin(), roots.end());
     for (const auto root : roots) {
       const Snapshot snapshot{.nodes      = nodes_.size(),
                               .pending    = pending_.size(),
@@ -191,7 +206,37 @@ private:
                          "object, which names cells by number; a held "
                          "closure copies closure values and plain values",
                          what, cell));
+    if (const auto held = referenceTo(cell)) return *held;
     return discover(cell, Role::Closure);
+  }
+
+  /// The node that names @p cell instead of copying it (N3), when it is a
+  /// closure an earlier assembly already held and the arena keeps in place:
+  /// below the number settle's mark or reclaim's floor leaves alone, and
+  /// either a cell of the base (fresh by definition) or a held closure whose
+  /// own witness still holds. A stale one is refused by name, as copying it
+  /// would be. Never a root, which is copied (a root a closure also captures
+  /// is the one node both name), and never a closure with no witness, which
+  /// nothing can tell from a reused number: that one is copied as before.
+  std::optional<std::size_t> referenceTo(const CellRef cell) {
+    if (!referableBelow_ || roots_.contains(cell)) return std::nullopt;
+    if (const auto found = memo_.find(cell); found != memo_.end())
+      return roleOf(nodes_[found->second]) == Role::External
+                 ? std::optional{found->second}
+                 : std::nullopt;
+    // A cell of the base has no dense number of the arena's own: it never
+    // moves, whatever the floor.
+    if (const auto dense = arena_.denseOf(cell);
+        dense && *dense >= *referableBelow_)
+      return std::nullopt;
+    if (const auto stale = heldClosureStaleReason(vm_.core(), cell))
+      refuse(*stale);
+    const auto held = heldClosureDimension(vm_.core());
+    const auto box =
+        held ? arena_.linked(cell, *held, DimVector::POS) : std::nullopt;
+    if (arena_.freshness(cell, box) != ArenaManifold::Freshness::Fresh)
+      return std::nullopt;
+    return discover(cell, Role::External);
   }
 
   /// One closure value's records as a node: the descriptor, each captured
@@ -328,6 +373,12 @@ private:
       closureCells_.emplace(index, cell);
       return index;
     }
+    case Role::External:
+      // Named by the arena's own answer, which a cell it contains always has.
+      return add(
+          HeldExternalClosure{.cell  = cell,
+                              .epoch = arena_.epochOfCell(cell).value_or(0)},
+          cell);
     }
     refuse("unknown node role");
   }
@@ -354,6 +405,8 @@ private:
         break;
       case Role::Closure:
         fillClosure(index, cell);
+        break;
+      case Role::External:
         break;
       }
     }
@@ -648,6 +701,8 @@ private:
   const VortexVM &vm_;
   const ArenaManifold &arena_;
   std::size_t nodeLimit_;
+  std::optional<std::uint32_t> referableBelow_;
+  std::unordered_set<CellRef> roots_;
   std::optional<xanadu::vql::ShapeDimensions> shapeDims_;
   std::optional<xanadu::vql::PathDimensions> pathDims_;
   std::vector<HeldNode> nodes_;
@@ -684,19 +739,20 @@ CellRef makeCopy(ArenaManifold &arena, const HeldCellImage &image) {
 
 } // namespace
 
-JointCapture captureClosures(const VortexVM &vm,
-                             const std::span<const CellRef> roots,
-                             const std::size_t nodeLimit,
-                             const WorkCharge charge) {
+JointCapture
+captureClosures(const VortexVM &vm, const std::span<const CellRef> roots,
+                const std::size_t nodeLimit, const WorkCharge charge,
+                const std::optional<std::uint32_t> referableBelow) {
   const FuelSuspension fuel(vm.core().arena(), charge);
-  return Capturer(vm, nodeLimit).run(roots);
+  return Capturer(vm, nodeLimit, referableBelow).run(roots);
 }
 
 std::expected<HeldClosureImage, HeldClosureRefusal>
 captureClosure(const VortexVM &vm, const CellRef closureValue,
-               const std::size_t nodeLimit, const WorkCharge charge) {
+               const std::size_t nodeLimit, const WorkCharge charge,
+               const std::optional<std::uint32_t> referableBelow) {
   auto joint = captureClosures(vm, std::span<const CellRef>{&closureValue, 1},
-                               nodeLimit, charge);
+                               nodeLimit, charge, referableBelow);
   if (!joint.perRoot.front())
     return std::unexpected(joint.perRoot.front().error());
   return std::move(joint.image);
@@ -757,7 +813,8 @@ void graphDimensionNames(const HeldClosureImage &image,
 std::expected<std::vector<CellRef>, HeldClosureRefusal>
 assembleOne(VortexVM &vm, const HeldClosureImage &image,
             const DimRef heldDimension,
-            const std::optional<DimRef> lensDimension) {
+            const std::optional<DimRef> lensDimension,
+            const std::optional<DimRef> usesDimension) {
   auto &core  = vm.core();
   auto &arena = core.arena();
   std::vector<CellRef> cellOf(image.nodes.size());
@@ -781,6 +838,18 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
       cellOf[at] = *reserved;
     } else if (std::holds_alternative<HeldClosureNode>(image.nodes[at]))
       ++closureNodes;
+    else if (const auto *external =
+                 std::get_if<HeldExternalClosure>(&image.nodes[at])) {
+      // The number was taken at capture. Nothing since may have given it to
+      // another cell: refused by name here, so no closure is ever built over
+      // a number that no longer names the closure it was read from.
+      if (!arena.witnessHolds(external->cell, external->epoch))
+        return std::unexpected(HeldClosureRefusal{std::format(
+            "closure {} was held when this image was read, and the arena now "
+            "reports another epoch for that number",
+            external->cell)});
+      cellOf[at] = external->cell;
+    }
   }
   if (closureNodes != image.closureOrder.size())
     return std::unexpected(HeldClosureRefusal{
@@ -827,9 +896,13 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
           const std::vector<bool> &assembled)
       -> std::expected<CellRef, HeldClosureRefusal> {
     std::vector<std::vector<CellRef>> actuals;
+    std::vector<std::size_t> uses;
     for (const auto &stream : captures) {
       auto &cells = actuals.emplace_back();
       for (const auto index : stream) {
+        if (std::holds_alternative<HeldExternalClosure>(image.nodes[index]) &&
+            std::ranges::find(uses, index) == uses.end())
+          uses.push_back(index);
         arena.consumeWork();
         if (!assembled[index])
           return std::unexpected(HeldClosureRefusal{std::format(
@@ -846,6 +919,28 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
       return std::unexpected(
           HeldClosureRefusal{"the closure value is no cell of this arena"});
     expectWritten(arena.link(*value, heldDimension, DimVector::POS, *box));
+    if (!uses.empty() && !usesDimension)
+      return std::unexpected(HeldClosureRefusal{
+          "the image references a held closure and names no uses dimension"});
+    // The reference cell is the cell form of the number the closure's record
+    // holds, so export and promote carry it with the rest; the box beside it
+    // is that number's witness for this closure, read where it is applied.
+    CellRef last = *value;
+    for (const auto index : uses) {
+      const CellRef reference = arena.makeCell();
+      if (!core.setReference(reference, cellOf[index]))
+        return std::unexpected(HeldClosureRefusal{
+            "a reference to a held closure could not be pointed at it"});
+      const auto witness = arena.mintWitness(cellOf[index]);
+      if (!witness)
+        return std::unexpected(HeldClosureRefusal{
+            "a held closure the image references is no cell of this arena"});
+      expectWritten(
+          arena.link(last, *usesDimension, DimVector::POS, reference));
+      expectWritten(
+          arena.link(reference, *usesDimension, DimVector::POS, *witness));
+      last = *witness;
+    }
     if (lens) {
       // The record is a cell of its own, as the witness box is, so a second
       // link on the root cannot evict a neighbour.
@@ -942,12 +1037,20 @@ assembleClosures(VortexVM &vm, const HeldClosureImage &image,
   const std::optional<DimRef> lensDimension =
       usesLens ? std::optional{core.findOrMintDimension(heldLensDimensionName)}
                : std::nullopt;
+  // Named with d.vortex.held, whether or not this image references a closure:
+  // naming writes the d.dims tail (an older cell), so a collection after it
+  // declines once and pins what is below. Naming it on a later query's first
+  // reference would cost a session a second such pin; named together, the
+  // first hold is the only one.
+  const std::optional<DimRef> usesDimension =
+      core.findOrMintDimension(heldClosureUsesDimensionName);
   std::vector<std::string> graphNames;
   graphDimensionNames(image, graphNames);
   for (const auto &name : graphNames) core.findOrMintDimension(name);
   try {
     zigzag::ArenaSavepoint savepoint(arena);
-    auto roots = assembleOne(vm, image, heldDimension, lensDimension);
+    auto roots =
+        assembleOne(vm, image, heldDimension, lensDimension, usesDimension);
     if (!roots) return std::unexpected(roots.error());
     savepoint.commit();
     return roots;
@@ -1012,6 +1115,41 @@ bool heldClosureIsCurrent(const ArenaManifold &arena,
   return box && arena.freshness(cell, box) == ArenaManifold::Freshness::Fresh;
 }
 
+namespace {
+
+/// The first closure @p cell references (d.vortex.uses) whose number no longer
+/// names the cell it was taken for: the rank's reference cell names it and the
+/// box beside it holds its epoch. The walk is bounded by the arena's cell
+/// count, so a rank forged into a ring ends in a refusal and not a hang.
+std::optional<std::string> staleReference(const VortexCore &core,
+                                          const CellRef cell) {
+  const auto dimension = core.findDimension(heldClosureUsesDimensionName);
+  if (!dimension) return std::nullopt;
+  const auto &arena = core.arena();
+  auto at           = arena.linked(cell, *dimension, DimVector::POS);
+  for (std::size_t seen = 0; at; ++seen) {
+    if (seen > arena.cellCount())
+      return std::format("held closure {} has a ring in its references", cell);
+    const auto box    = arena.linked(*at, *dimension, DimVector::POS);
+    const auto target = arena.handleTarget(*at);
+    if (!box || !target)
+      return std::format(
+          "held closure {} has a reference cell {} that names no closure or "
+          "has no witness",
+          cell, *at);
+    const auto fresh = arena.freshness(*target, box);
+    if (fresh != ArenaManifold::Freshness::Fresh)
+      return std::format(
+          "held closure {} is stale: the closure it captured at cell {} is "
+          "{} (its number was released and may name another cell now)",
+          cell, *target, ArenaManifold::toString(fresh));
+    at = arena.linked(*box, *dimension, DimVector::POS);
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
 std::optional<std::string> heldClosureStaleReason(const VortexCore &core,
                                                   const CellRef cell) {
   const auto dimension = heldClosureDimension(core);
@@ -1019,7 +1157,8 @@ std::optional<std::string> heldClosureStaleReason(const VortexCore &core,
   const auto &arena = core.arena();
   if (!arena.contains(cell) || !arena.linked(cell, *dimension, DimVector::POS))
     return std::nullopt;
-  if (heldClosureIsCurrent(arena, *dimension, cell)) return std::nullopt;
+  if (heldClosureIsCurrent(arena, *dimension, cell))
+    return staleReference(core, cell);
   const auto recorded = heldClosureEpoch(arena, *dimension, cell);
   const auto now      = arena.epochOfCell(cell);
   return std::format(
