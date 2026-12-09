@@ -23,6 +23,12 @@ all their roots into one image through one memo. Section 15 holds the design as 
 limit's decision, the tests and the numbers. Where sections 5.3, 6.2 and 8 describe N2 as a plan,
 section 15 governs.
 
+**Update, card N3 (2026-12-09).** N3 is built on the owner's approval A3: a closure captured from
+one an earlier query already held is referenced, not copied, so it stays the same closure across
+queries, and a fold kept step by step is linear. Section 16 holds the design as built, the points
+this note left open and how each was decided, the tests and the numbers. Where sections 5.4 and 8
+describe N3 as a plan, section 16 governs.
+
 Read with [`vql-shape-dispatch-design.md`](vql-shape-dispatch-design.md) §11.12 to §11.14 (the held
 closure, its settle and reclaim, `ApplyLens`),
 [`vortex-export-relocation.md`](vortex-export-relocation.md) §13, §16, §18, §20 and §23 (handles,
@@ -1011,5 +1017,191 @@ unchanged by N2, since that closure was held by an earlier query: it is N3's cas
 
 ### 15.5 Not done here
 
-N3 and the `d.vortex.uses` dimension. No hook was added beyond the memo, which already keys a node
-by source cell.
+N3 and the `d.vortex.uses` dimension: built, section 16.
+
+## 16. N3 built: a reference to an already-held inner closure
+
+Built 2026-12-09 on branch `n3uses` from `feature/vql-completion` at `a90fddb3`, on the owner's
+approval A3. The ruling it implements: a captured inner closure stays the same closure, across
+queries as well as within a settle or a reclaim. No opcode and no `CompactOpNode` or store format
+changed; the new dimension is named by text, as `d.vortex.held` is (section 16.7).
+
+### 16.1 The design as built
+
+- **A node that names, not copies.** `HeldExternalClosure { cell, epoch }` is the seventh
+  alternative of `HeldNode`. It is the one node that holds a cell number, which section 5.4 priced
+  as the cost of O3, and it holds the epoch that number was taken in beside it
+  (`ArenaManifold::epochOfCell`). It is memoised by source cell with the others (`Role::External`),
+  is a leaf of the closure graph (`closureChildren` lists closure nodes only, so no walk, colouring
+  or ordering goes through it) and needs no fill.
+- **When a captured closure is referenced.** `Capturer::referenceTo`, called from `closureNode()`
+  (so only a captured closure, the one path that already refused a bindings record) answers a
+  reference when all of these hold, and a copy otherwise:
+  1. the capture was given `referableBelow`, the dense cell count under which the arena keeps a cell
+     in place: settle passes its mark's count (`mark_.cellCount`, what its own `olderThanProgram`
+     tests) and reclaim passes `movableFrom`, the floor `arena().reclaim` does not move cells below.
+     The default (nullopt) is N1's and N2's behaviour, so every earlier caller and test is
+     unchanged;
+  1. the cell is below it, or is a cell of the base (`denseOf` is nullopt: it never moves);
+  1. it is not one of this capture's roots (a root is copied, and a closure that is also a root is
+     the one node both name, as in N2);
+  1. it is a held closure whose witness holds, or a base cell
+     (`ArenaManifold::freshness(cell, box) == Fresh`, the one reader). A held closure whose witness
+     does not hold is refused by name, with the words `heldClosureStaleReason` already uses. An
+     arena cell with no witness (a closure a retained program made) is **copied as before**: nothing
+     can tell it from a reused number, which is exactly what section 11 refused.
+- **Assembly.** An external node's cell is its source cell; assembly first checks
+  `witnessHolds(cell, epoch)` and refuses by name ("was held when this image was read, and the arena
+  now reports another epoch") before any cell is made, so an image can never be built over a number
+  that moved between capture and assembly. `closureOver()`, the one writer of a closure value,
+  writes the record naming the held closure through `makeClosureValue` as for any capture (the
+  record is the number itself, which is what makes it the same closure), then files the reference.
+- **The `d.vortex.uses` rank.** From the closure's root, a rank of alternating cells: a reference
+  cell (`OpHandle`, `VortexCore::setReference`) naming the held closure, then the scalar box holding
+  that closure's epoch (`mintWitness`), then the next reference cell. The reference cell is the cell
+  form of the number the record holds, which is what export and promote already relocate (16.4); the
+  box is its witness for this holder, because the holder's own `d.vortex.held` box witnesses the
+  holder's number, not the one it captured. Two alternate cells on one rank were chosen over a box
+  on `d.vortex.held` from the reference cell because export's stale loop reads that dimension on
+  every cell and would take a reference cell for a held root.
+- **The apply-time check.** `heldClosureStaleReason`, which `ApplyClosure`, `CheckClosureCall` and
+  `ApplyLens` already call, walks the rank after its own box checks out and refuses the first
+  reference whose number no longer names the cell it was taken for. The walk is uncharged (it is a
+  read, as the box read is), and bounded by the arena's cell count so a ring forged into the rank
+  ends in a refusal, not a hang. A plain closure, or a held one without references, pays one
+  `findDimension` and no link read (the dimension exists in every arena that ever held a closure, so
+  it is a lookup and a missing link). Because each closure checks only the references it names, a
+  chain of held closures is checked one level per apply, as each is applied from a body by its own
+  handle, never recursively.
+
+### 16.2 What keeps a referenced closure alive, and what happens when it is released
+
+- **Settle.** The release truncates the arena above the program's mark only. A referenced closure is
+  below the mark by the rule above, so nothing the release does can reach it, and the epoch the
+  image recorded is the one it has afterwards.
+- **Reclaim.** `arena().reclaim` keeps every cell below `max(pinned, identityFloor)` in place with
+  its epoch, and a reference is only made to a cell below `movableFrom` (the same value), so it
+  survives and keeps its number. A held closure at or above it moves: it is captured, in the same
+  image, as a node beside its capturers (joint capture, N2), so the references to it become one
+  copied node and the identity within the image is N2's. Nothing below the floor can name a cell
+  above it: a closure is assembled after every closure it captures, so a holder's number is always
+  higher than a referenced closure's. Reclaim therefore needs no change beyond passing the floor,
+  and it never rewrites a record after a move, which is the second enumeration V6 refused.
+- **Released.** A closure is released only by something that collects under the floor, a collection
+  not made through `VQLEngine::reclaim` (the arena's own `reclaim` called directly, or any other
+  truncation). Its number is then either gone (`NoCell`) or reused with a later epoch (`Released`).
+  Either way the holder's check names it: "held closure N is stale: the closure it captured at cell
+  M is Released". It is refused where it is applied, where it is exported (the stale loop of
+  `collectProgramRelocations` calls the same function for every held root) and where it is captured
+  again (`captureClosure` of the holder, through `readClosure`). The refusal is by name and never a
+  wrong answer; the holder is not repaired, since its record names a number that may belong to
+  another closure now.
+
+### 16.3 The node limit
+
+An external node is one node. A closure captured by reference adds one to its holder's count, not
+its own nodes: the inner's cells are not copied, so the limit, which exists to bound a walk and an
+atomic assembly, has nothing to count. A fold of any length therefore never reaches
+`vql.held_closure.max_nodes` by composition through queries (a step's image is a handful of nodes),
+which is the cure for the refusal section 5.4 priced at about 1,600 compositions. The limit is
+unchanged for a closure copied.
+
+### 16.4 Export and promote through the one relocation map
+
+No change to `collectProgramRelocations`, and none to promote:
+
+- the holder's record names the held closure's cell as an `Int64` record, a `(record, target)` pair
+  from `closureValue()`'s `referenceCells`, exactly as when the capture was a plain cell, and the
+  held closure's own cells are in the arena and are exported with it (an export writes the whole
+  arena, held closures included);
+- the rank's reference cell is an arena-wide `OpHandle` cell, relocated by what it names with the
+  shape and path boxes (`referenceHolders`), which promote also maps;
+- the box is an `Int64` epoch, an integer export leaves alone, as it does the `d.vortex.held` box: a
+  loaded arena's cells are base cells, fresh by definition, so the reference stays fresh through a
+  reload with no re-mint, as C5 found for a held closure's own box.
+
+The round trips are tests (16.6): a program applying the second query's closure is exported, saved,
+loaded and run, and promoted, saved, loaded and run, and each equals the live run.
+
+### 16.5 Cycles across queries
+
+An honest cycle is impossible: a reference is only made to a cell below the holder (16.2), and a
+closure is assembled after what it names. A forged one is handled where it can occur:
+
+- **Capture.** An external node is a leaf: nothing is walked through it, so a ring among held
+  closures below the floor is not followed and needs no colouring. The cycle pass of N1 still covers
+  every closure copied, and refuses a copied closure that captures itself by name. A closure that
+  captures itself while above the floor is copied and so is caught as before, not referenced.
+- **Run time.** Two held closures forged to name each other are a program that recurses; it is
+  bounded by the fuel and the call depth like any recursion, not a host-stack question.
+- **The rank.** A ring forged into a closure's `d.vortex.uses` rank is refused by name when the
+  closure is checked.
+
+### 16.6 The tests
+
+Failing before the change, on the N2 tree (progress log):
+`AcrossQueriesACapturedHeldClosureIsTheSameClosure` ($g's inner is another cell than $f, and a write
+through the captured cell is not seen), `ReclaimTwiceKeepsAcrossQueryIdentity` (not one closure
+after the first reclaim, nor the second) and `AStepByStepFoldIsHeldInLinearCells` (a step left 253
+cells, step 40 left 6,883).
+
+- `HeldClosureVqlTest`: identity across two queries and after two reclaims (a write through `$f`'s
+  captured cell is read through `$g`); a step-by-step fold of 40 queries leaves the same cells per
+  step and still answers.
+- `HeldReferenceTest` (VM level, in `nested_closure_test.cpp`): a captured held closure is
+  referenced (the holder's capture is the held cell, the image has one external node and is smaller
+  than the copy, a write through the captured cell is seen through both, the call equals the
+  source's); a closure at or above the floor and one with no witness are copied; a reference whose
+  epoch no longer holds refuses by name when applied, when captured and (the same function) when
+  exported; an image whose reference changed epoch between capture and assembly is refused by name;
+  a chain of 300 held steps has an image of the same size at every step.
+- `NestedClosureCrossQueryTest`: export, save, load, run and promote, save, load, run of a program
+  applying the closure of a second query that captured the first's held result, each equal to the
+  live run.
+- Kept and passing: the N0 pins, the N1 and N2 tests, the 1,000-chain on a 128 KiB stack, the lens
+  cases, reclaim and settle cases and the A5 spend cases. One count moved by design:
+  `AQueryResultThatIsAClosureIsHeldNotRetained` expects two dimensions named once, since
+  `d.vortex.uses` is named with `d.vortex.held` (16.7).
+
+### 16.7 Format, and a dimension named once
+
+No `CompactOpNode` layout, `ops.nodes` or `store.tables` change, no version bump and no fixture
+regeneration: the dimension is a name written as a cell on `d.dims` on first use, as `d.vortex.held`
+is, and no committed fixture holds a held closure. (`slotrefs` bumps `opsSegmentFormatVersion`
+independently; this card takes no number.) `d.vortex.uses` is named in `assembleClosures` together
+with `d.vortex.held` and not on the first reference, because naming writes the `d.dims` tail, an
+older cell: the first collection after a naming declines once and pins what is below, and naming on
+a later query's first reference would cost a session a second such pin in the middle of its cells
+(found when the first version of the reclaim test declined with `LinkedFromOlderCell` on the new
+dimension's cell). The price is one `d.dims` cell per arena that holds any closure.
+
+### 16.8 Numbers
+
+`nested-closure-probe --repeats 31`, clang++ `-O3`. The real left fold section (each step its own
+query whose result captures the previous held result) now also prints the cells each step leaves.
+Before is the N2 tree at one-minute load 27 to 23; after is this tree at load 7 (the machine was
+never idle, so times carry that noise and the cells do not):
+
+| n (steps) | last step cells before | last step cells after | seconds before | seconds after |
+| --------: | ---------------------: | --------------------: | -------------: | ------------: |
+|        10 |                  1,783 |                   172 |          0.014 |         0.008 |
+|        20 |                  3,483 |                   172 |          0.049 |         0.022 |
+|        40 |                  6,883 |                   172 |          0.199 |         0.069 |
+|        80 |                 13,683 |                   172 |          0.904 |         0.237 |
+
+Before, a step copied the whole chain, so what one step left grew by 170 cells per link and a fold
+was quadratic (209,680 nodes copied at 80 steps); after, every step leaves 172 cells (one closure
+and its reference), the whole fold is 172 cells per step, and the time is linear. The bound fold of
+section 15.4 is unchanged (27,285 cells at 160). The `nodes_copied` and `final_image_nodes` columns
+of that probe section are the copy simulation of section 13.5, taken without a floor, and are
+unchanged by design; `cells_added` and `last_step_cells` are the measure of the built behaviour.
+
+### 16.9 Not done here
+
+- An **operand** that is a closure constant (reading C) is still copied: its owner would have to be
+  worked out from the frame and descriptor a body belongs to, and no consumer holds one across
+  queries. A capture, which is what a VQL lambda makes, is referenced.
+- A **lens put** is a node of its get's image and is copied (a put named by a held lens record keeps
+  its own witness); a lens captured by a closure is a closure and is referenced like any.
+- A held closure that is **not below the floor** is copied, so a reference never has to be rewritten
+  by a move. Raising a reference across a move would be the second enumeration V6 refused.

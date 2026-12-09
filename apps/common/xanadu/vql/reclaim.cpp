@@ -186,10 +186,13 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
         continue;
       offeredRoots.push_back(root);
     }
+    // A held closure below movableFrom keeps its number and epoch through the
+    // collection, so a closure that captured it (N3) keeps naming it; one at
+    // or above it moves, and is copied into the image beside its capturers.
     if (!offeredRoots.empty()) {
       auto joint = zigzag::vortex::captureClosures(
           vm(), offeredRoots, shapeLimits_.heldClosureNodes,
-          zigzag::vortex::WorkCharge::Uncharged);
+          zigzag::vortex::WorkCharge::Uncharged, movableFrom);
       for (std::size_t at = 0; at < offeredRoots.size(); ++at)
         if (joint.perRoot[at]) heldMoves.push_back(offeredRoots[at]);
       heldImage = std::move(joint.image);
