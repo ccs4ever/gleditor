@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -191,8 +192,8 @@ TEST(ViewHandleRefsTest,
 constexpr const char *viewQuery = "##{ d.1 <=> d.priority }/value()";
 
 // A dimension step through the view also walks a dimension the fold chose at
-// run time (DimByName feeding RankBegin), which export cannot relocate: found
-// by this card, pinned below and reported (section 23).
+// run time (DimByName feeding RankBegin): a computed dimension operand, which
+// export accepts as the producer's own output (section 25).
 constexpr const char *walkQuery = "##{ d.1 <=> d.priority }/+d.1/value()";
 
 /// The world a view is stepped in: the home cell, a chain of two cells on
@@ -204,6 +205,9 @@ void populate(Machine &m) {
   const auto urgent = m.arena.makeCell("urgent");
   zigzag::expectWritten(m.arena.link(m.core.home(), priority, false, high));
   zigzag::expectWritten(m.arena.link(high, priority, false, urgent));
+  zigzag::expectWritten(
+      m.arena.link(m.core.home(), m.core.findOrMintDimension("d.owner"), false,
+                   m.arena.makeCell("Alice")));
 }
 
 /// Every text a run left in a result port, in order.
@@ -216,12 +220,12 @@ std::vector<std::string> textsAt(const ArenaManifold &arena, VortexVM &vm,
   return texts;
 }
 
-std::vector<std::string> runLive() {
+std::vector<std::string> runLive(const char *query = viewQuery) {
   Machine m;
   populate(m);
   xanadu::vql::MultiStoreCoordinator coordinator{m.core};
   xanadu::vql::VQLCompiler compiler(coordinator, m.vm);
-  const auto compiled = compiler.compile(viewQuery);
+  const auto compiled = compiler.compile(query);
   EXPECT_TRUE(compiled.success) << compiled.errorMessage;
   if (!compiled.success || !compiled.cursor) return {"compile refused"};
   const auto run = m.vm.run(*compiled.cursor, 20000);
@@ -250,10 +254,8 @@ std::vector<std::string> runReloaded(xanadu::Store &reloaded) {
   return textsAt(arena, vm, core.inputsOf(*next));
 }
 
-TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAnExport) {
-  const auto live = runLive();
-  ASSERT_EQ(live.size(), 1U) << live.front();
-  ASSERT_NE(live.front().rfind("refused", 0), 0U) << live.front();
+std::vector<std::string> exportAndRun(const char *query,
+                                       const std::vector<std::string> &live) {
   TempDir temporary;
   auto scroll = std::make_shared<xanadu::UserPermascroll>(
       xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
@@ -262,8 +264,8 @@ TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAnExport) {
     populate(m);
     xanadu::vql::MultiStoreCoordinator coordinator{m.core};
     xanadu::vql::VQLCompiler compiler(coordinator, m.vm);
-    const auto compiled = compiler.compile(viewQuery);
-    ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    const auto compiled = compiler.compile(query);
+    EXPECT_TRUE(compiled.success) << compiled.errorMessage;
     const auto count = [&](const OpcodeKind kind) {
       return std::ranges::count_if(
           compiled.generatedOpcodes,
@@ -278,33 +280,11 @@ TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAnExport) {
   }
   xanadu::Store reloaded(scroll);
   reloaded.load((temporary.path / "program").string());
-  EXPECT_EQ(runReloaded(reloaded), live);
-  EXPECT_FALSE(live.front().empty());
+  (void)live;
+  return runReloaded(reloaded);
 }
 
-TEST(ViewHandleProgramTest, AViewWalkedAtRunTimeIsRefusedAtExportByName) {
-  Machine m;
-  populate(m);
-  xanadu::vql::MultiStoreCoordinator coordinator{m.core};
-  xanadu::vql::VQLCompiler compiler(coordinator, m.vm);
-  const auto compiled = compiler.compile(walkQuery);
-  ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  TempDir temporary;
-  auto scroll = std::make_shared<xanadu::UserPermascroll>(
-      xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
-  xanadu::Store store(scroll);
-  try {
-    compiler.exportToStore(store);
-    FAIL() << "expected a refusal";
-  } catch (const std::runtime_error &error) {
-    EXPECT_THAT(error.what(), HasSubstr("RankBegin"));
-  }
-}
-
-TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAPromote) {
-  const auto live = runLive();
-  ASSERT_EQ(live.size(), 1U) << live.front();
-  ASSERT_NE(live.front().rfind("refused", 0), 0U) << live.front();
+std::vector<std::string> promoteAndRun(const char *query) {
   TempDir temporary;
   auto scroll = std::make_shared<xanadu::UserPermascroll>(
       xanadu::UserPermascroll::Config{.storageDir = temporary.path / "scroll"});
@@ -315,8 +295,6 @@ TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAPromote) {
     const auto base    = store.rebuildManifold(genesis);
     VortexHost host(&base);
     auto &ctx = host.primaryContext();
-    Machine unused;
-    (void)unused;
     const auto priority = ctx.core.findOrMintDimension("d.priority");
     (void)ctx.core.findOrMintDimension("d.1");
     const auto high   = ctx.arena.makeCell("high");
@@ -324,15 +302,18 @@ TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAPromote) {
     zigzag::expectWritten(
         ctx.arena.link(ctx.core.home(), priority, false, high));
     zigzag::expectWritten(ctx.arena.link(high, priority, false, urgent));
+    const auto owner = ctx.core.findOrMintDimension("d.owner");
+    zigzag::expectWritten(ctx.arena.link(ctx.core.home(), owner, false,
+                                         ctx.arena.makeCell("Alice")));
     xanadu::vql::MultiStoreCoordinator coordinator{ctx.core};
     xanadu::vql::VQLCompiler compiler(coordinator, ctx.vm);
-    const auto compiled = compiler.compile(viewQuery);
-    ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-    ASSERT_TRUE(compiled.entryOpcode.has_value());
+    const auto compiled = compiler.compile(query);
+    EXPECT_TRUE(compiled.success) << compiled.errorMessage;
+    if (!compiled.success || !compiled.entryOpcode) return {"compile refused"};
     const auto promoted =
         host.promoteAndAttachToStore(*compiled.entryOpcode, zigzag::noCell,
                                      "d.spin", DimVector::POS, store, genesis);
-    ASSERT_TRUE(promoted.has_value());
+    if (!promoted) return {"promote refused"};
     entry = promoted->cells.front();
     store.save((temporary.path / "program").string());
   }
@@ -344,15 +325,47 @@ TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAPromote) {
   VortexCore core(arena);
   VortexVM vm(core);
   const auto run = vm.run(vm.spawnCursor(entry, "view-promote"), 20000);
-  ASSERT_TRUE(run.success) << run.errorMessage;
+  if (!run.success) return {"refused: " + run.errorMessage};
   auto current = entry;
   auto next    = arena.linked(current, core.dims().spin, DimVector::POS);
   while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
     current = *next;
     next    = arena.linked(current, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  EXPECT_EQ(textsAt(arena, vm, core.inputsOf(*next)), live);
+  if (!next) return {"no halt"};
+  return textsAt(arena, vm, core.inputsOf(*next));
+}
+
+void expectSurvives(const char *query) {
+  const auto live = runLive(query);
+  ASSERT_FALSE(live.empty());
+  ASSERT_NE(live.front().rfind("refused", 0), 0U) << live.front();
+  ASSERT_NE(live.front().rfind("compile refused", 0), 0U);
+  EXPECT_FALSE(live.front().empty());
+  EXPECT_EQ(exportAndRun(query, live), live) << "export";
+  EXPECT_EQ(promoteAndRun(query), live) << "promote";
+}
+
+TEST(ViewHandleProgramTest, AViewSteppedAtRunTimeRunsAsBuiltAfterAnExport) {
+  expectSurvives(viewQuery);
+}
+
+TEST(ViewHandleProgramTest, AViewWalkedAtRunTimeRunsAsBuiltAfterExportAndPromote) {
+  expectSurvives(walkQuery);
+}
+
+TEST(ViewHandleProgramTest, ADimensionOperandThatIsConstantStillNeedsADimension) {
+  // The computed-operand rule does not loosen a constant: a number that names
+  // no dimension is refused by name, as before.
+  Machine m;
+  const auto opcode = m.vm.mintOpcode(OpcodeKind::RankBegin);
+  m.core.bindInput(opcode, m.arena.makeCell("source"));
+  m.core.bindInput(opcode, m.arena.makeScalarCell(std::int64_t{999999}));
+  m.core.bindInput(opcode, m.arena.makeScalarCell(std::int64_t{1}));
+  m.core.bindOutput(opcode, m.arena.makeCell());
+  const std::array<CellRef, 1> entry{opcode};
+  EXPECT_THROW((void)collectProgramRelocations(m.core, m.vm, entry),
+               std::runtime_error);
 }
 
 } // namespace
