@@ -3704,11 +3704,10 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::Linked: {
     // #LINKED subject dim neg [follow] [filterDim filterNeg]: walks the whole
     // rank from the subject and rebuilds, under the bound output head, a
-    // +d.grab/+d.step list of ref-boxes (int content holding each member's
-    // CellRef). With follow, the subject box's int content names the real
-    // subject, which is how a stored traversal result feeds a later step.
-    // With a filter pair, a member must have its own link on filterDim to be
-    // included.
+    // +d.grab/+d.step list of ref-boxes (reference cells, each naming a
+    // member). With follow, the subject box names the real subject, which is
+    // how a stored traversal result feeds a later step. With a filter pair, a
+    // member must have its own link on filterDim to be included.
     std::vector<CellRef> inCells  = core_.inputsOf(opcode);
     std::vector<CellRef> outCells = core_.outputsOf(opcode);
     if (inCells.size() >= 3 || inputs.size() >= 3) {
@@ -3759,8 +3758,8 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
             core_.arena().consumeWork();
             if (filter && !core_.arena().linked(*member, filterDim, filterNeg))
               continue;
-            const CellRef box = core_.arena().makeScalarCell(
-                static_cast<std::int64_t>(*member));
+            const CellRef box =
+                makeReferenceCell(core_.arena(), CellReference{*member});
             zigzag::expectWritten(core_.arena().link(
                 tail, first ? core_.dims().grab : core_.dims().step, false,
                 box));
