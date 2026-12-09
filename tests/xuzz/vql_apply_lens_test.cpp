@@ -681,11 +681,10 @@ TEST(ApplyLensVqlTest, TheRefusalsThatStayStillRefuseByName) {
   Session s;
   s.settleTheLensDimension();
   s.engine.setVariable("item", s.arena.makeCell("x"));
-  // A lens with no captures made at the top is syntax; a closure cannot carry
-  // it, and nothing can carry it out of this engine.
+  // A lens with no captures made at the top is syntax, and a lambda that names
+  // it expands it where it applies it (vqlcapture): no longer a refusal.
   ASSERT_TRUE(s.run(R"(let $e := lens(get: \(.) ./value()) return $e)"));
-  EXPECT_THAT(s.refusal(R"(let $f := \(y) $y/$e return $f($item))"),
-              testing::HasSubstr("lens value $e is not statically"));
+  EXPECT_EQ(s.text(R"(let $f := \(y) $y/$e return $f($item))"), "x");
   // Host lens providers.
   EXPECT_THAT(s.refusal(R"(files("x"))"),
               testing::HasSubstr("host lens provider"));

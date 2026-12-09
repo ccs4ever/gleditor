@@ -250,11 +250,12 @@ TEST_F(VQLLensTest, UseSiteRebindingCannotChangeACallbackBecauseItHasNone) {
             "x");
 }
 
-TEST_F(VQLLensTest, LensEscapingThroughAClosureIsRefusedByName) {
+// A closure that names a static lens expands it where it applies it
+// (vqlcapture); it used to be refused as "not statically known".
+TEST_F(VQLLensTest, ALensNamedByAClosureIsExpandedWhereTheClosureAppliesIt) {
   engine.setVariable("item", arena.makeCell("x"));
   (void)engine.execute(valueLens);
-  EXPECT_THAT(refusalOf(R"(let $f := \(y) $y/$editable return $f($item))"),
-              testing::HasSubstr("lens value $editable is not statically"));
+  EXPECT_EQ(textOf(R"(let $f := \(y) $y/$editable return $f($item))"), "x");
 }
 
 TEST_F(VQLLensTest, LensReturnedFromADefIsAppliedAsARunTimeValue) {
