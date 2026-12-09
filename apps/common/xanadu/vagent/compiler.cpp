@@ -1061,8 +1061,8 @@ private:
   CellRef bindIn(CellRef op, CellRef operand) {
     const auto slot = own(zigzag::vortex::makeSlot(core_.arena(), operand));
     wing(op, slot, false);
-    recRef(slot, classify(operand), static_cast<std::int64_t>(operand), {},
-           true);
+    recRef(slot, classify(operand), static_cast<std::int64_t>(operand),
+           dimNameOf(operand), true);
     return slot;
   }
   CellRef bindOut(CellRef op, CellRef operand) {
@@ -1102,6 +1102,10 @@ private:
     recLink(tail, dims.step, false, slot);
     zigzag::expectWritten(
         core_.arena().link(tail, dims.step, zigzag::DimVector::POS, slot));
+  }
+  std::string dimNameOf(CellRef operand) const {
+    const auto found = dimNames_.find(operand);
+    return found != dimNames_.end() ? found->second : std::string{};
   }
   EmissionRef::Referent classify(CellRef operand) const {
     if (const auto dim = dimNames_.find(operand); dim != dimNames_.end())
@@ -1161,15 +1165,12 @@ private:
                 static_cast<std::int64_t>(target));
     return cell;
   }
-  // An int64(dim) constant — a dim referent: its ref-capture record
-  // carries +d.name→the dim name so genesis re-resolves by name.
-  CellRef dimRef(zigzag::DimRef dim, std::string_view name) {
-    const auto cell =
-        own(core_.arena().makeScalarCell(static_cast<std::int64_t>(dim)));
-    dimNames_[cell] = std::string(name);
-    recRef(cell, EmissionRef::Referent::Dim, static_cast<std::int64_t>(dim),
-           std::string(name));
-    return cell;
+  // A dimension operand is the dimension cell itself, bound like any other
+  // operand; the name registered here rides the slot's ref-capture record so
+  // genesis re-resolves the dimension by name.
+  CellRef dimOperand(zigzag::DimRef dim, std::string_view name) {
+    dimNames_[dim] = std::string(name);
+    return dim;
   }
   void spin(CellRef from, CellRef to) {
     recLink(from, core_.dims().spin, false, to);
@@ -1265,7 +1266,7 @@ private:
                    CellRef continuation) {
     const auto op = mint(OpcodeKind::Linked);
     bindIn(op, subject);
-    bindIn(op, dimRef(dim, dimName));
+    bindIn(op, dimOperand(dim, dimName));
     bindIn(op, cells_->zero);
     bindIn(op, scalar(true));
     bindOut(op, output);
@@ -1707,7 +1708,7 @@ private:
 
     const auto dimConstant = [this](std::string_view name) -> CellRef {
       const auto dim = core_.findOrMintDimension(name);
-      return dimRef(dim, name);
+      return dimOperand(dim, name);
     };
 
     // A cells path subject that is a capture binding reads through a
@@ -1992,7 +1993,8 @@ private:
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindIn(runCall, head);
-    bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall,
+           dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
     bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
@@ -2041,7 +2043,8 @@ private:
 
     const auto runCall = mint(OpcodeKind::RunCall);
     bindIn(runCall, target.sym);
-    bindIn(runCall, dimRef(core_.findOrMintDimension("d.entry"), "d.entry"));
+    bindIn(runCall,
+           dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
     bindIn(runCall, cells_->fail);
     spin(runCall, runResume);
 
@@ -2172,7 +2175,7 @@ private:
   // lower to capture slots (clone-rank members + ref-capture records),
   // never plain ref reads.
   std::unordered_set<CellRef> captureCells_;
-  // int64(dim) cells minted by dimRef — the dim-name channel for the
+  // dimension cells bound by dimOperand — the dim-name channel for the
   // ref-capture record's +d.name edge.
   std::unordered_map<CellRef, std::string> dimNames_;
   // Semantic (rich) result types for `run` and code"…" nodes — the

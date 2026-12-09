@@ -670,7 +670,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
                                        const std::string_view message) {
         const auto read = emitOp(OpcodeKind::Link, "#CLONE_PROBE");
         emitInput(read, cell);
-        emitInputConstant(read, static_cast<std::int64_t>(cloneDim));
+        emitInput(read, cloneDim);
         emitInputConstant(read, static_cast<std::int64_t>(toSign(side)));
         const auto neighbor = core_.arena().makeCell();
         emitOutput(read, neighbor);
@@ -716,7 +716,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
         } else if (op.bareCreate) {
           CellRef newOp = emitOp(OpcodeKind::New, "#CLONE_TAIL_NEW");
           emitInput(newOp, tail);
-          emitInputConstant(newOp, static_cast<std::int64_t>(cloneDim));
+          emitInput(newOp, cloneDim);
           emitInputConstant(newOp, static_cast<std::int64_t>(1));
           opCell = core_.arena().makeCell();
           emitOutput(newOp, *opCell);
@@ -743,7 +743,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
         if (opCell) {
           CellRef linkOp = emitOp(OpcodeKind::Link, "#CLONE_JOIN");
           emitInput(linkOp, tail);
-          emitInputConstant(linkOp, static_cast<std::int64_t>(cloneDim));
+          emitInput(linkOp, cloneDim);
           emitInputConstant(linkOp, static_cast<std::int64_t>(1));
           emitInput(linkOp, *opCell);
           const auto advance = emitOp(OpcodeKind::CopyCellRefs, "#CLONE_TAIL");

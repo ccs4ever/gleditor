@@ -312,7 +312,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
                                  std::int64_t sign) {
     const auto opcode = emitOp(OpcodeKind::Link, "#PATHFN_NEIGHBOUR");
     emitInput(opcode, cell);
-    emitInputConstant(opcode, static_cast<std::int64_t>(dimension));
+    emitInput(opcode, dimension);
     emitInputConstant(opcode, sign);
     const auto output = fresh();
     emitOutput(opcode, output);
@@ -322,7 +322,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
                                   std::int64_t sign, CellRef target) {
     const auto opcode = emitOp(OpcodeKind::Link, "#PATHFN_RELINK");
     emitInput(opcode, cell);
-    emitInputConstant(opcode, static_cast<std::int64_t>(dimension));
+    emitInput(opcode, dimension);
     emitInputConstant(opcode, sign);
     emitInput(opcode, target);
   };
@@ -570,7 +570,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
   const auto identityBeside = [&](CellRef anchor, std::int64_t sign) {
     const auto opcode = emitOp(OpcodeKind::ProbeLink, "#SORT_IDENTITY");
     emitInput(opcode, anchor);
-    emitInputConstant(opcode, static_cast<std::int64_t>(dimension));
+    emitInput(opcode, dimension);
     emitInputConstant(opcode, sign);
     const auto identity = fresh();
     emitOutput(opcode, identity);
@@ -646,7 +646,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
     appendOpcode(noSuccessor);
     const auto cut = emitOp(OpcodeKind::Break, "#SORT_CUT");
     emitInput(cut, previous);
-    emitInputConstant(cut, static_cast<std::int64_t>(dimension));
+    emitInput(cut, dimension);
     emitInputConstant(cut, towardPositive);
     appendOpcode(detached);
     // Insert it before `follower`, then after `walk` unless the walk ran off
@@ -682,7 +682,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
   const auto taken    = arithmetic(OpcodeKind::Add, zero, one);
   const auto walkRank = emitOp(OpcodeKind::RankBegin, "#SORT_RANK");
   emitInput(walkRank, head);
-  emitInputConstant(walkRank, static_cast<std::int64_t>(dimension));
+  emitInput(walkRank, dimension);
   emitInputConstant(walkRank, towardPositive);
   const auto rankIterator = fresh();
   emitOutput(walkRank, rankIterator);

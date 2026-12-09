@@ -193,8 +193,7 @@ TEST(VortexMaskProbeWiringTest, ExportedProbeRelocatesItsDimensionOperand) {
     const CellRef probe = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
     h.core.bindInput(probe, ownerSlot);
     h.core.bindInput(probe, h.arena.makeScalarCell(true));
-    h.core.bindInput(probe,
-                     h.arena.makeScalarCell(static_cast<std::int64_t>(axis)));
+    h.core.bindInput(probe, axis);
     h.core.bindInput(probe, h.arena.makeScalarCell(keepNone));
     h.core.bindOutput(probe, h.arena.makeScalarCell(false));
     zigzag::expectWritten(
@@ -225,7 +224,7 @@ TEST(VortexMaskProbeWiringTest, ExportedProbeRelocatesItsDimensionOperand) {
   ASSERT_EQ(outputs.size(), 1U);
   const auto axis = arena.dimensionNamed("d.probe-axis");
   ASSERT_TRUE(axis);
-  EXPECT_EQ(arena.asInt64(inputs[2]), static_cast<std::int64_t>(*axis));
+  EXPECT_EQ(inputs[2], *axis);
 
   // Keeping nothing on a cell that links d.probe-axis would remove that link;
   // the answer proves the relocated operand names the right dimension.

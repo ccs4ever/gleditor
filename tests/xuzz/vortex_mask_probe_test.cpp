@@ -92,8 +92,7 @@ struct ProbeHarness {
     core.bindInput(opcode, subject);
     core.bindInput(opcode, arena.makeScalarCell(defaultKeep));
     for (const auto &pair : pairs) {
-      core.bindInput(opcode, arena.makeScalarCell(
-                                 static_cast<std::int64_t>(pair.dimension)));
+      core.bindInput(opcode, pair.dimension);
       core.bindInput(opcode, arena.makeScalarCell(pair.bits));
     }
     output = arena.makeScalarCell(false);
@@ -287,8 +286,7 @@ TEST(VortexMaskProbeTest, ProbeAndMaskAgreeAboutWhatWouldBeRemoved) {
     h.core.bindInput(mask, h.owner);
     h.core.bindInput(mask, h.arena.makeScalarCell(item.defaultKeep));
     for (const auto &pair : pairs) {
-      h.core.bindInput(mask, h.arena.makeScalarCell(
-                                 static_cast<std::int64_t>(pair.dimension)));
+      h.core.bindInput(mask, pair.dimension);
       h.core.bindInput(mask, h.arena.makeScalarCell(pair.bits));
     }
     ASSERT_TRUE(h.run(mask).success);
@@ -374,8 +372,7 @@ struct ForeignProbeHarness {
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(defaultKeep));
     for (const auto &pair : pairs) {
-      core.bindInput(opcode, arena.makeScalarCell(
-                                 static_cast<std::int64_t>(pair.dimension)));
+      core.bindInput(opcode, pair.dimension);
       core.bindInput(opcode, arena.makeScalarCell(pair.bits));
     }
     output = arena.makeScalarCell(false);

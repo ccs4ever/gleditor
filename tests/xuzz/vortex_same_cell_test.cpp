@@ -68,7 +68,7 @@ struct Harness {
     const auto link   = vm.mintOpcode(OpcodeKind::Link);
     const auto slot   = arena.makeCell("absent");
     core.bindInput(link, anchor);
-    core.bindInput(link, arena.makeScalarCell(static_cast<std::int64_t>(dim)));
+    core.bindInput(link, dim);
     core.bindInput(link, arena.makeScalarCell(std::int64_t{1}));
     core.bindOutput(link, slot);
     const auto result = vm.step(vm.spawnCursor(link));
@@ -396,8 +396,7 @@ struct RankWalk {
       zigzag::expectWritten(h.arena.link(code[i - 1], h.core.dims().spin,
                                          DimVector::POS, code[i]));
     h.core.bindInput(begin, anchor);
-    h.core.bindInput(begin,
-                     h.arena.makeScalarCell(static_cast<std::int64_t>(dim)));
+    h.core.bindInput(begin, dim);
     h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
     h.core.bindOutput(begin, iterator);
     h.core.bindInput(next, iterator);

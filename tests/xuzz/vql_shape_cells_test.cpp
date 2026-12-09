@@ -742,16 +742,16 @@ TEST(VQLShapeStaticPrograms, AreUnchangedByTheCells) {
     std::uint64_t hash;
   };
   const std::vector<Pin> pins = {
-      {"##{ +d.keep }", 0x46cbf4ae8509fb6cULL},
-      {"##{ +d.keep, !d.drop }", 0x59285a096f2b7f90ULL},
-      {"let $s := { +d.keep } return ##{ $s }", 0xdb83b43c358abab2ULL},
-      {"apply_shape(##, {*, +d.tag: \"x\"})", 0xba457276be09d120ULL},
-      {"##[{ +d.keep }]", 0x5ab3999c493f3d49ULL},
-      {"project(##, { +d.keep, !d.drop })", 0x6e37aa1fde47a69fULL},
-      {"let $s := { +d.keep, !d.drop } return ##[$s]", 0x4d3da1446c8ef7abULL},
-      {"##[{ +d.keep: { +d.tag } }]", 0xc897280d9747c68cULL},
+      {"##{ +d.keep }", 0x47c8ae1f3c1ad3b5ULL},
+      {"##{ +d.keep, !d.drop }", 0x4ca177a93399d642ULL},
+      {"let $s := { +d.keep } return ##{ $s }", 0xb742b5037f478217ULL},
+      {"apply_shape(##, {*, +d.tag: \"x\"})", 0x164f5aae415fc638ULL},
+      {"##[{ +d.keep }]", 0xa36b13f7cd658a06ULL},
+      {"project(##, { +d.keep, !d.drop })", 0x26de6dbd80a8275dULL},
+      {"let $s := { +d.keep, !d.drop } return ##[$s]", 0x34ed7bdac1ca4a0cULL},
+      {"##[{ +d.keep: { +d.tag } }]", 0x4caf1dc5bd179fe5ULL},
       {"let $a := { +d.keep }; let $b := { $a, +d.tag } return ##{ $b }",
-       0x5dbef0d0f47de7cfULL},
+       0x3975adebe193930cULL},
   };
   for (const auto &pin : pins) {
     SCOPED_TRACE(pin.query);

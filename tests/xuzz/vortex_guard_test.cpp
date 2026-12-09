@@ -635,8 +635,7 @@ TEST(VortexGuardTest, GuardOpsRefuseConditionsAndPipelinesBeforeTheirEffects) {
   const CellRef target    = h.arena.makeCell("condition target");
   const CellRef link      = h.op(OpcodeKind::Link);
   h.core.bindInput(link, subject);
-  h.core.bindInput(link, h.arena.makeScalarCell(
-                             static_cast<std::int64_t>(h.core.dims().role)));
+  h.core.bindInput(link, h.core.dims().role);
   h.core.bindInput(link, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindInput(link, target);
   const CellRef push =

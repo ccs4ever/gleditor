@@ -410,7 +410,7 @@ CellRef VQLCompiler::compileShapePredicateImpl(const ShapeLiteral &shape,
                          const CellRef anchor) {
     const auto op = emitOp(OpcodeKind::ProbeLink, "#SHAPE_PROBE");
     emitInput(op, anchor);
-    emitInputConstant(op, static_cast<std::int64_t>(dimension));
+    emitInput(op, dimension);
     emitInputConstant(op, static_cast<std::int64_t>(toSign(direction)));
     const CellRef neighbor = core_.arena().makeCell();
     emitOutput(op, neighbor);
@@ -485,7 +485,7 @@ CellRef VQLCompiler::compileShapePredicateImpl(const ShapeLiteral &shape,
     emitInputConstant(op, defaultKeep);
     if (withPairs)
       for (const auto &[dimension, sides] : masks) {
-        emitInputConstant(op, static_cast<std::int64_t>(dimension));
+        emitInput(op, dimension);
         emitInputConstant(
             op, static_cast<std::int64_t>(
                     (sides[positiveSide].value_or(defaultKeep) ? 1 : 0) |

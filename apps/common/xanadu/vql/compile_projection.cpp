@@ -306,7 +306,7 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
   emitInput(mask, owner);
   emitInputConstant(mask, defaultKeep);
   for (const auto &[dimension, directions] : masks) {
-    emitInputConstant(mask, static_cast<std::int64_t>(dimension));
+    emitInput(mask, dimension);
     const std::int64_t bits = (directions[0].value_or(defaultKeep) ? 1 : 0) |
                               (directions[1].value_or(defaultKeep) ? 2 : 0);
     emitInputConstant(mask, bits);
@@ -335,8 +335,7 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
     }
     const CellRef link = emitOp(OpcodeKind::Link, "#PROJECTION_ASSIGN");
     emitInput(link, owner);
-    emitInputConstant(
-        link, static_cast<std::int64_t>(resolveDimension(rule->dimName)));
+    emitInput(link, resolveDimension(rule->dimName));
     emitInputConstant(link, static_cast<std::int64_t>(toSign(rule->direction)));
     emitInput(link, target);
   }

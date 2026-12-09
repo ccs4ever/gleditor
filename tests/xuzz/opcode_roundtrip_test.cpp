@@ -123,7 +123,7 @@ struct Asm {
   CellRef text(const char *value) { return env.arena.makeCell(value); }
   CellRef blank() { return env.arena.makeCell(); }
   CellRef dimension(const char *name) {
-    return num(static_cast<std::int64_t>(env.core.findOrMintDimension(name)));
+    return env.core.findOrMintDimension(name);
   }
   void in(const CellRef opcode, const CellRef cell) {
     env.core.bindInput(opcode, cell);
@@ -233,6 +233,15 @@ std::vector<std::string> describeLinks(const ArenaManifold &arena,
   return lines;
 }
 
+/// Whether the table makes operand @p at of @p kind a dimension.
+bool namesDimension(const OpcodeKind kind, const std::size_t at) {
+  const auto &row = opcodeInfo(kind);
+  return std::ranges::contains(row.dimensionOperands, at) ||
+         (row.groupDimensionOperand && row.in.stride > 0 &&
+          at >= row.in.fixed &&
+          (at - row.in.fixed) % row.in.stride == *row.groupDimensionOperand);
+}
+
 /// Runs @p entry and reports what is observable: the verdict, then for every
 /// instruction reached (in the order the chain and the control targets reach
 /// them) its name and what each output slot holds, then the links of every
@@ -283,6 +292,10 @@ observe(const Env &env, const CellRef entry, const Norm norm,
         continue;
       } else if (target && target->operand == at && !target->viaReference) {
         if (visited.insert(inputs[at]).second) queue.push_back(inputs[at]);
+      } else if (kind && namesDimension(*kind, at)) {
+        // A dimension is the arena's own cell on its d.dims rank, whose links
+        // are not the program's data and differ by arena.
+        continue;
       } else {
         data.push_back(inputs[at]);
       }
@@ -525,7 +538,7 @@ void runProgram(Asm &a, const bool dynamic) {
     a.place(toHead);
   }
   a.in(call, headOperand);
-  a.in(call, a.num(static_cast<std::int64_t>(entryDim)));
+  a.in(call, entryDim);
   a.in(call, failHalt);
   a.in(call, a.blank());
   a.in(resume, headOperand);
@@ -848,7 +861,7 @@ std::vector<Recipe> recipes() {
     const auto present  = a.blank();
     const auto begin    = a.op(OpcodeKind::RankBegin);
     a.in(begin, anchor);
-    a.in(begin, a.num(static_cast<std::int64_t>(dim)));
+    a.in(begin, dim);
     a.in(begin, a.num(1));
     a.out(begin, iterator);
     a.place(begin);
@@ -1195,8 +1208,7 @@ std::vector<Recipe> recipes() {
          zigzag::expectWritten(
              a.env.arena.link(anchor, dim, DimVector::POS, one));
          a.halt({a.step(OpcodeKind::Linked,
-                        {anchor, a.num(static_cast<std::int64_t>(dim)),
-                         a.num(1), a.flag(false)})});
+                        {anchor, dim, a.num(1), a.flag(false)})});
        },
        std::nullopt, Norm::Traversal});
   add({OpcodeKind::ProbeLink,
@@ -1205,9 +1217,7 @@ std::vector<Recipe> recipes() {
          const auto dim    = a.env.core.findOrMintDimension("d.c4");
          zigzag::expectWritten(a.env.arena.link(anchor, dim, DimVector::POS,
                                                 a.text("neighbour")));
-         a.halt({a.step(
-             OpcodeKind::ProbeLink,
-             {anchor, a.num(static_cast<std::int64_t>(dim)), a.num(1)})});
+         a.halt({a.step(OpcodeKind::ProbeLink, {anchor, dim, a.num(1)})});
        },
        std::nullopt, Norm::CellNumber});
 
@@ -1232,16 +1242,13 @@ std::vector<Recipe> recipes() {
         a.env.arena.link(owner, dim, DimVector::POS, a.text("neighbour")));
     const auto probe = a.op(OpcodeKind::VqlMaskProbe);
     const auto seen  = a.blank();
-    for (const auto operand : {owner, a.flag(false),
-                               a.num(static_cast<std::int64_t>(dim)), a.num(0)})
+    for (const auto operand : {owner, a.flag(false), dim, a.num(0)})
       a.in(probe, operand);
     a.out(probe, seen);
     a.place(probe);
     if (remove) {
       const auto mask = a.op(OpcodeKind::VqlMaskLinks);
-      for (const auto operand :
-           {owner, a.flag(false), a.num(static_cast<std::int64_t>(dim)),
-            a.num(0)})
+      for (const auto operand : {owner, a.flag(false), dim, a.num(0)})
         a.in(mask, operand);
       a.place(mask);
     }
@@ -1260,7 +1267,7 @@ std::vector<Recipe> recipes() {
          a.in(copy, subjects);
          a.in(copy, a.num(0));
          a.in(copy, a.num(1));
-         a.in(copy, a.num(static_cast<std::int64_t>(dim)));
+         a.in(copy, dim);
          a.in(copy, a.num(1));
          const auto copies = a.blank();
          a.out(copy, copies);

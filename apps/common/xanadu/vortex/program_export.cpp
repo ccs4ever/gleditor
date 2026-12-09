@@ -165,9 +165,8 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   using zigzag::DimVector;
   using zigzag::vortex::OpcodeKind;
   const auto &arena = core.arena();
-  // Validate before appending operations. A dimension operand is a reference
-  // encoded as a scalar, whereas ordinary integer payloads must stay integers.
-  std::map<CellRef, DimRef> dimensionOperands;
+  // Validate before appending operations.
+  std::set<DimRef> dimensionOperands;
   std::map<CellRef, CellRef> referenceOperands;
   // Every reference cell (OpHandle) of the arena and the cell it names: a
   // JumpIndirect's holder, a shape rule's dimension, a shared handle. A
@@ -264,13 +263,14 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       if (!acceptsOperands(*kind, inputs.size(), core.outputsOf(opcode).size()))
         throw std::runtime_error("invalid " + std::string{row.identifier} +
                                  " operand layout");
-      const auto entryDimension =
-          arena.asInt64(inputs[row.dimensionOperands.front()]);
+      // The entry dimension is a cell of the operand wing, so a constant one
+      // is read as the cell it is; one an instruction computes has no cell
+      // before the run, so the callee cannot be followed.
+      const auto entryDimension = inputs[row.dimensionOperands.front()];
       std::optional<CellRef> callee;
-      if (entryDimension && *entryDimension >= 0 &&
-          arena.contains(static_cast<DimRef>(*entryDimension)))
+      if (arena.contains(entryDimension))
         callee = calleeEntry(core, vm, inputs[*row.headOperand],
-                             static_cast<DimRef>(*entryDimension));
+                             static_cast<DimRef>(entryDimension));
       if (!callee)
         throw std::runtime_error(
             "cannot export " + std::string{row.identifier} +
@@ -372,7 +372,8 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
                                     *opcodeInfo(*kind).exportRefusal);
     }
     // The probe carries the mask's operands and differs only by its one
-    // output, so both name dimensions that must follow the program across.
+    // output; the dimensions are the table's group dimensions, checked with the
+    // rest, so only the keep bits are read here.
     if (*kind == OpcodeKind::VqlMaskLinks ||
         *kind == OpcodeKind::VqlMaskProbe) {
       const auto inputs = core.inputsOf(opcode);
@@ -382,17 +383,9 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       const auto &shape = opcodeInfo(*kind).in;
       for (std::size_t index = shape.fixed; index < inputs.size();
            index += shape.stride) {
-        const auto value = arena.asInt64(inputs[index]);
-        if (!value || *value < 0 ||
-            static_cast<std::uint64_t>(*value) >=
-                std::numeric_limits<DimRef>::max() ||
-            !arena.contains(static_cast<DimRef>(*value)))
-          throw std::runtime_error(name +
-                                   " dimension operand is not relocatable");
         const auto bits = arena.asInt64(inputs[index + 1]);
         if (!bits || *bits < 0 || *bits > 3)
           throw std::runtime_error("invalid " + name + " keep bits");
-        dimensionOperands.emplace(inputs[index], static_cast<DimRef>(*value));
       }
     }
   }
@@ -411,18 +404,15 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
             ": its handle is computed by the program, so it names a cell only "
             "in the session that ran it");
     // A dimension operand an instruction of the program computes is that
-    // instruction's output, already in the program, so there is nothing to
-    // relocate; one that is constant names its dimension by name.
+    // instruction's output, already in the program; one that is constant is
+    // the dimension cell itself, which travels as the reference to it does and
+    // so must be a dimension.
     for (const auto &[operand, name] : dimensionCandidates) {
       if (computed.contains(operand)) continue;
-      const auto value = arena.asInt64(operand);
-      if (!value || *value < 0 ||
-          static_cast<std::uint64_t>(*value) >
-              std::numeric_limits<DimRef>::max() ||
-          !arena.contains(static_cast<DimRef>(*value)))
+      if (!arena.contains(operand) || arena.textOf(operand).empty())
         throw std::runtime_error("structural dimension operand of " +
-                                 std::string{name} + " is not relocatable");
-      dimensionOperands.emplace(operand, static_cast<DimRef>(*value));
+                                 std::string{name} + " is not a dimension");
+      dimensionOperands.insert(operand);
     }
     // A cell number the table says an opcode reads as a cell (a term) follows
     // the cell it names, as a dimension operand does, so the reloaded program
@@ -460,8 +450,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     if (core.findDimension(arena.textOf(*named)) == named)
       dimensionHolders.emplace(cell.birthOp, static_cast<DimRef>(*named));
   }
-  for (const auto &[operand, axis] : dimensionOperands)
-    referenceOperands.emplace(operand, axis);
   return ProgramRelocations{
       .instructions      = std::vector<CellRef>(visitedInstructions.begin(),
                                                 visitedInstructions.end()),
@@ -528,10 +516,9 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
                           [](const auto &choice) { return choice.scoped; }))
     throw std::runtime_error(
         "export of a live scoped choice requires persisted runtime state");
-  const auto relocations        = collectProgramRelocations(core, vm, opcodes);
-  const auto &dimensionOperands = relocations.dimensionOperands;
-  const auto &referenceHolders  = relocations.referenceHolders;
-  auto referenceOperands        = relocations.references;
+  const auto relocations       = collectProgramRelocations(core, vm, opcodes);
+  const auto &referenceHolders = relocations.referenceHolders;
+  auto referenceOperands       = relocations.references;
   for (const auto cursor : vm.activeCursors())
     if (const auto target = vm.getCursorOpcode(cursor))
       referenceOperands.emplace(cursor, *target);
@@ -557,10 +544,9 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     for (const auto &link : arena.dimensionsOf(cell.birthOp))
       axes.insert(link.dim);
   }
-  for (const auto &[operand, axis] : dimensionOperands) {
-    (void)operand;
-    axes.insert(axis);
-  }
+  // A dimension a constant operand is joins the axes as the cell it is.
+  axes.insert(relocations.dimensionOperands.begin(),
+              relocations.dimensionOperands.end());
   // A dimension that only a reference names (a rule over a dimension nothing
   // is linked on yet) is an axis all the same.
   for (const auto &[holder, axis] : relocations.dimensionHolders) {

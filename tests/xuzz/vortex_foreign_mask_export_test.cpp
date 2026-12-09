@@ -98,8 +98,7 @@ TEST(VortexForeignMaskExportTest,
       const CellRef mask = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
       core.bindInput(mask, ownerSlot);
       core.bindInput(mask, arena.makeScalarCell(true));
-      core.bindInput(mask,
-                     arena.makeScalarCell(static_cast<std::int64_t>(axis)));
+      core.bindInput(mask, axis);
       core.bindInput(mask, arena.makeScalarCell(std::int64_t{0}));
       return mask;
     };
@@ -151,8 +150,7 @@ TEST(VortexForeignMaskExportTest,
 
   const auto axis = arena.dimensionNamed("d.foreign-axis");
   ASSERT_TRUE(axis);
-  ASSERT_EQ(arena.asInt64(firstMaskInputs[2]),
-            static_cast<std::int64_t>(*axis));
+  ASSERT_EQ(firstMaskInputs[2], *axis);
   const auto firstSpace  = attach(arena, first, "first");
   const auto secondSpace = attach(arena, second, "second");
   ASSERT_NE(firstSpace, secondSpace);

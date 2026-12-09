@@ -69,7 +69,7 @@ CellRef VQLCompiler::emitDereference(CellRef candidate) {
       emitExtreme(candidate, core_.dims().clone, DimVector::NEG);
   const auto terminal = emitOp(OpcodeKind::Link, "#MASTER_TERMINAL");
   emitInput(terminal, master);
-  emitInputConstant(terminal, static_cast<std::int64_t>(core_.dims().clone));
+  emitInput(terminal, core_.dims().clone);
   emitInputConstant(terminal, std::int64_t{-1});
   const auto neighbor = core_.arena().makeCell();
   emitOutput(terminal, neighbor);
@@ -87,7 +87,7 @@ CellRef VQLCompiler::emitDereference(CellRef candidate) {
 
 void VQLCompiler::bindDimension(const CellRef op, const DimOperand &dimension) {
   if (dimension.fixed)
-    emitInputConstant(op, static_cast<std::int64_t>(*dimension.fixed));
+    emitInput(op, *dimension.fixed);
   else
     emitInput(op, dimension.slot);
 }
@@ -148,7 +148,7 @@ CellRef VQLCompiler::emitRank(CellRef anchor, DimRef dimension,
   const auto result = emitStreamClear();
   const auto begin  = emitOp(OpcodeKind::RankBegin, "#RANK_BEGIN");
   emitInput(begin, anchor);
-  emitInputConstant(begin, static_cast<std::int64_t>(dimension));
+  emitInput(begin, dimension);
   emitInputConstant(begin, static_cast<std::int64_t>(toSign(direction)));
   const auto iterator = core_.arena().makeCell();
   emitOutput(begin, iterator);

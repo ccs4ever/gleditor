@@ -216,9 +216,17 @@ struct HeldExternalClosure {
   ArenaManifold::ReleaseEpoch epoch{};
 };
 
+/// A dimension an instruction names as an operand. A dimension is shared, never
+/// copied: the copy's operand is the dimension of that name in the arena that
+/// assembles the image, so the image carries the name and no cell number.
+struct HeldDimensionNode {
+  std::string name;
+};
+
 using HeldNode =
     std::variant<HeldDataNode, HeldOpNode, HeldFrameNode, HeldDescriptorNode,
-                 HeldGraphNode, HeldClosureNode, HeldExternalClosure>;
+                 HeldGraphNode, HeldClosureNode, HeldExternalClosure,
+                 HeldDimensionNode>;
 
 /// An owned, by-value copy of one or more closure values: no cell number of
 /// any arena. The roots are closure nodes like any other, so a closure one

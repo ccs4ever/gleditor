@@ -777,6 +777,27 @@ VortexVM::handleCellOf(const OpcodeKind kind,
   return resolveCell(inputs, {}, cellReferences_, *at, core_.arena());
 }
 
+std::optional<DimRef>
+VortexVM::groupDimensionOperand(const OpcodeKind kind,
+                                const std::vector<CellRef> &inCells,
+                                const std::size_t group) const {
+  const auto &row = opcodeInfo(kind);
+  if (!row.groupDimensionOperand || row.in.stride == 0) return std::nullopt;
+  return resolveCell(inCells, {}, cellReferences_,
+                     row.in.fixed + group * row.in.stride +
+                         *row.groupDimensionOperand,
+                     core_.arena());
+}
+
+std::optional<DimRef>
+VortexVM::dimensionOperand(const OpcodeKind kind,
+                           const std::vector<CellRef> &inCells,
+                           const std::size_t nth) const {
+  const auto &places = opcodeInfo(kind).dimensionOperands;
+  if (nth >= places.size()) return std::nullopt;
+  return resolveCell(inCells, {}, cellReferences_, places[nth], core_.arena());
+}
+
 CellValue VortexVM::inputValue(const CellRef input) const {
   if (isGroupsPort(input))
     throw std::invalid_argument(
@@ -834,15 +855,11 @@ ExecutionResult VortexVM::executeProbeLink(const CellRef opcode,
     if (!core_.arena().contains(slots.front()))
       return fail("ProbeLink output slot is missing");
 
-    if (cellReferences_.contains(inputs[1]) ||
-        cellReferences_.contains(inputs[2]))
-      return fail("ProbeLink dimension and direction must be scalar values");
-    const auto dimensionValue = core_.arena().asInt64(inputs[1]);
-    if (!dimensionValue || *dimensionValue < 0 ||
-        static_cast<std::uint64_t>(*dimensionValue) >
-            std::numeric_limits<DimRef>::max() ||
-        !core_.arena().contains(static_cast<DimRef>(*dimensionValue)))
-      return fail("ProbeLink dimension must be a valid 32-bit dimension");
+    if (cellReferences_.contains(inputs[2]))
+      return fail("ProbeLink direction must be a scalar value");
+    const auto dimension = dimensionOperand(OpcodeKind::ProbeLink, inputs);
+    if (!dimension)
+      return fail("ProbeLink dimension operand must be a dimension cell");
     const auto directionValue = core_.arena().asInt64(inputs[2]);
     if (!directionValue || (*directionValue != 1 && *directionValue != -1))
       return fail("ProbeLink direction must be exactly +1 or -1");
@@ -852,7 +869,7 @@ ExecutionResult VortexVM::executeProbeLink(const CellRef opcode,
     core_.arena().consumeWork();
     const auto neighbor =
         anchor ? core_.arena().linkedMinting(
-                     *anchor, static_cast<DimRef>(*dimensionValue),
+                     *anchor, *dimension,
                      *directionValue > 0 ? DimVector::POS : DimVector::NEG)
                : std::nullopt;
     outputs.emplace_back(static_cast<std::int64_t>(neighbor.value_or(noCell)));
@@ -1498,10 +1515,11 @@ ExecutionResult VortexVM::executeRelationNext(const CellRef opcode) {
 }
 
 std::expected<VortexVM::MaskPlan, std::string>
-VortexVM::planMaskRemovals(const std::string_view name,
+VortexVM::planMaskRemovals(const OpcodeKind kind,
                            const std::vector<CellRef> &inputs,
                            const bool alwaysSkipStoreRefIndex) {
-  const auto fail = [name](const std::string_view message) {
+  const std::string_view name = opcodeInfo(kind).identifier;
+  const auto fail             = [name](const std::string_view message) {
     return std::unexpected(std::string{name} + " " + std::string{message});
   };
   try {
@@ -1524,21 +1542,17 @@ VortexVM::planMaskRemovals(const std::string_view name,
     rules.reserve((inputs.size() - 2) / 2);
     for (std::size_t index = 2; index < inputs.size(); index += 2) {
       arena.consumeWork();
-      if (cellReferences_.contains(inputs[index]) ||
-          cellReferences_.contains(inputs[index + 1]))
-        return fail("dimension and mask must be scalar values");
-      const auto rawDimension = arena.asInt64(inputs[index]);
-      if (!rawDimension || *rawDimension < 0 ||
-          static_cast<std::uint64_t>(*rawDimension) >
-              std::numeric_limits<DimRef>::max())
-        return fail("dimension must be a valid 32-bit reference");
-      const auto dimension = static_cast<DimRef>(*rawDimension);
-      if (dimension == noCell || !arena.contains(dimension))
-        return fail("dimension must be a valid local dimension");
+      if (cellReferences_.contains(inputs[index + 1]))
+        return fail("mask must be a scalar value");
+      const auto dimension = groupDimensionOperand(
+          kind, inputs,
+          (index - opcodeInfo(kind).in.fixed) / opcodeInfo(kind).in.stride);
+      if (!dimension) return fail("dimension must be a dimension cell");
       const auto rawBits = arena.asInt64(inputs[index + 1]);
       if (!rawBits || *rawBits < 0 || *rawBits > 3)
         return fail("keep bits must be in the range 0..3");
-      if (!rules.emplace(dimension, static_cast<std::uint8_t>(*rawBits)).second)
+      if (!rules.emplace(*dimension, static_cast<std::uint8_t>(*rawBits))
+               .second)
         return fail("dimensions must be unique");
     }
 
@@ -1687,7 +1701,7 @@ ExecutionResult VortexVM::executeVqlMaskLinks(const CellRef opcode,
         }))
       return fail("VqlMaskLinks does not support parameter pipelines");
 
-    const auto plan = planMaskRemovals("VqlMaskLinks", inputs, false);
+    const auto plan = planMaskRemovals(OpcodeKind::VqlMaskLinks, inputs, false);
     if (!plan) return fail(plan.error());
     if (const auto refusal = removeMaskedLinks("VqlMaskLinks", *plan))
       return fail(*refusal);
@@ -1786,7 +1800,7 @@ ExecutionResult VortexVM::executeVqlMaskProbe(const CellRef opcode,
 
     // The same planner as VqlMaskLinks, so the probe and the mask cannot
     // disagree about which links a mask would remove.
-    const auto plan = planMaskRemovals("VqlMaskProbe", inputs, true);
+    const auto plan = planMaskRemovals(OpcodeKind::VqlMaskProbe, inputs, true);
     if (!plan) return fail(plan.error());
     outputs.emplace_back(!plan->removals.empty());
     return {};
@@ -3187,6 +3201,16 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
              "cell does not name one)",
             opcodeInfo(refused).identifier)};
   };
+  // A dimension operand is the dimension cell (or a reference to one that an
+  // instruction computed), never its number, so an operand that names no cell
+  // is refused by name and not read as dimension 0.
+  const auto noDimension = [opcode, kind] {
+    return ExecutionResult{
+        .success       = false,
+        .failingClause = opcode,
+        .errorMessage  = std::format("{}: its dimension operand is not a cell",
+                                     opcodeInfo(kind).identifier)};
+  };
   constexpr auto minInt = std::numeric_limits<std::int64_t>::min();
   // The stream family is the table's `stream` rows, so a new stream opcode is
   // dispatched here without a case being added.
@@ -3580,7 +3604,9 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inCells.size() >= 3 || inputs.size() >= 3) {
       const auto c =
           resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
-      DimRef d                   = inputs.size() >= 2 ? toInt(inputs[1]) : 0;
+      const auto dimension = dimensionOperand(kind, inCells);
+      if (!dimension) return noDimension();
+      const DimRef d             = *dimension;
       bool neg                   = inputs.size() >= 3 && toInt(inputs[2]) < 0;
       std::optional<CellRef> tgt = std::nullopt;
       if (inCells.size() >= 4 || inputs.size() >= 4) {
@@ -3605,8 +3631,10 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inCells.size() >= 3 || inputs.size() >= 3) {
       const auto c =
           resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
-      DimRef d = inputs.size() >= 2 ? toInt(inputs[1]) : 0;
-      bool neg = inputs.size() >= 3 && toInt(inputs[2]) < 0;
+      const auto dimension = dimensionOperand(kind, inCells);
+      if (!dimension) return noDimension();
+      const DimRef d = *dimension;
+      bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
       if (c) {
         auto res = core_.breakLink(*c, d, neg);
         outputs.emplace_back(res ? *res : noCell);
@@ -3636,10 +3664,15 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                                     ? std::optional<CellRef>(referenced)
                                     : std::nullopt;
       }
-      const DimRef dim       = inputs.size() >= 2 ? toInt(inputs[1]) : 0;
-      const bool neg         = inputs.size() >= 3 && toInt(inputs[2]) < 0;
-      const bool filter      = inputs.size() >= 6;
-      const DimRef filterDim = filter ? toInt(inputs[4]) : 0;
+      const auto dimension = dimensionOperand(kind, inCells);
+      if (!dimension) return noDimension();
+      const DimRef dim     = *dimension;
+      const bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
+      const bool filter    = inputs.size() >= 6;
+      const auto filterOwn = filter ? dimensionOperand(kind, inCells, 1)
+                                    : std::optional<DimRef>{noCell};
+      if (!filterOwn) return noDimension();
+      const DimRef filterDim = *filterOwn;
       const bool filterNeg   = filter && toInt(inputs[5]) < 0;
       if (!outCells.empty()) {
         const CellRef head = outCells.front();
@@ -3769,8 +3802,9 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
         setCursorOpcode(*cursor, failOp);
         jumped = true;
       };
-      const DimRef entryDim =
-          toInt(inputs[opcodeInfo(kind).dimensionOperands.front()]);
+      const auto entryDimension = dimensionOperand(kind, inCells);
+      if (!entryDimension) return noDimension();
+      const DimRef entryDim = *entryDimension;
       const auto argsCell =
           resolveCell(inCells, {}, cellReferences_, 3, core_.arena());
       auto headCell = resolveCell(inCells, {}, cellReferences_,
@@ -3982,8 +4016,10 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     std::vector<CellRef> outCells = outputsOf(opcode);
     if (inCells.size() >= 3 || inputs.size() >= 3) {
       auto c = resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
-      DimRef d = inputs.size() >= 2 ? toInt(inputs[1]) : 0;
-      bool neg = inputs.size() >= 3 && toInt(inputs[2]) < 0;
+      const auto dimension = dimensionOperand(kind, inCells);
+      if (!dimension) return noDimension();
+      const DimRef d = *dimension;
+      bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
       if (c) {
         const bool append = inputs.size() == 4 &&
                             std::holds_alternative<bool>(inputs[3]) &&

@@ -34,9 +34,7 @@ struct Harness {
   }
 
   CellRef probe(CellRef anchor, std::int64_t direction, CellRef output) {
-    return probe(anchor,
-                 arena.makeScalarCell(static_cast<std::int64_t>(dimension)),
-                 arena.makeScalarCell(direction), output);
+    return probe(anchor, dimension, arena.makeScalarCell(direction), output);
   }
 };
 
@@ -71,7 +69,7 @@ TEST(VortexProbeLinkTest, SingleHopPreservesSelfLinksAndFalseValuedNeighbors) {
   EXPECT_FALSE(h.vm.resultCell(output));
 }
 
-TEST(VortexProbeLinkTest, InvalidAxisOrDirectionRefusesBeforeOutputChanges) {
+TEST(VortexProbeLinkTest, InvalidDirectionRefusesBeforeOutputChanges) {
   Harness h;
   const auto anchor   = h.arena.makeCell("anchor");
   const auto neighbor = h.arena.makeCell("neighbor");
@@ -82,18 +80,8 @@ TEST(VortexProbeLinkTest, InvalidAxisOrDirectionRefusesBeforeOutputChanges) {
   ASSERT_TRUE(h.vm.step(h.vm.spawnCursor(valid)).success);
   ASSERT_EQ(h.vm.resultCell(output), neighbor);
   const std::vector<std::pair<CellRef, CellRef>> malformed{
-      {h.arena.makeScalarCell(std::int64_t{-1}),
-       h.arena.makeScalarCell(std::int64_t{1})},
-      {h.arena.makeScalarCell(static_cast<std::int64_t>(
-                                  std::numeric_limits<zigzag::DimRef>::max()) +
-                              1),
-       h.arena.makeScalarCell(std::int64_t{1})},
-      {h.arena.makeScalarCell(static_cast<std::int64_t>(h.dimension)),
-       h.arena.makeScalarCell(std::int64_t{0})},
-      {h.arena.makeScalarCell(static_cast<std::int64_t>(h.dimension)),
-       h.arena.makeScalarCell(1.0)},
-      {h.arena.makeCell("not a dimension"),
-       h.arena.makeScalarCell(std::int64_t{1})}};
+      {h.dimension, h.arena.makeScalarCell(std::int64_t{0})},
+      {h.dimension, h.arena.makeScalarCell(1.0)}};
   for (const auto &[dimension, direction] : malformed) {
     const auto opcode = h.probe(anchor, dimension, direction, output);
     const auto failed = h.vm.step(h.vm.spawnCursor(opcode));
@@ -109,8 +97,7 @@ TEST(VortexProbeLinkTest, MalformedArityRefusesWithoutChangingOutputs) {
     const auto output = h.arena.makeScalarCell(true);
     if (mode != 0) {
       h.core.bindInput(opcode, h.core.home());
-      h.core.bindInput(opcode, h.arena.makeScalarCell(
-                                   static_cast<std::int64_t>(h.dimension)));
+      h.core.bindInput(opcode, h.dimension);
       if (mode != 1)
         h.core.bindInput(opcode, h.arena.makeScalarCell(std::int64_t{1}));
     }
@@ -196,10 +183,10 @@ TEST(VortexProbeLinkTest, SealedMeshArtifactRelocatesTheProbeDimension) {
                         {{"d.probe", 3}}},
                        {zigzag::vortex::CellValue{std::string("neighbor")}, {}},
                        {mesh::VortexDimension{"d.probe"}, {}},
-                       {mesh::VortexReference{4}, {}},
+                       {},
                        {zigzag::vortex::CellValue{std::int64_t{1}}, {}},
                        {}},
-      .instructions = {{0, OpcodeKind::ProbeLink, {2, 5, 6}, {7}, 1},
+      .instructions = {{0, OpcodeKind::ProbeLink, {2, 4, 6}, {7}, 1},
                        {1, OpcodeKind::Halt, {}, {}, {}}},
       .entry        = 0,
       .outputs      = {{7, true}}};

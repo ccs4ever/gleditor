@@ -132,16 +132,14 @@ TEST(VortexVMTest, LinkOutputsCarryCellIdentityIntoFollowingOperations) {
   const CellRef firstRead = h.vm.mintOpcode(OpcodeKind::Link, "#READ_FIRST");
   const CellRef firstOut  = h.arena.makeCell();
   h.core.bindInput(firstRead, first);
-  h.core.bindInput(firstRead, h.arena.makeScalarCell(static_cast<std::int64_t>(
-                                  h.core.dims().step)));
+  h.core.bindInput(firstRead, h.core.dims().step);
   h.core.bindInput(firstRead, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(firstRead, firstOut);
 
   const CellRef secondRead = h.vm.mintOpcode(OpcodeKind::Link, "#READ_SECOND");
   const CellRef secondOut  = h.arena.makeCell();
   h.core.bindInput(secondRead, firstOut);
-  h.core.bindInput(secondRead, h.arena.makeScalarCell(static_cast<std::int64_t>(
-                                   h.core.dims().step)));
+  h.core.bindInput(secondRead, h.core.dims().step);
   h.core.bindInput(secondRead, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(secondRead, secondOut);
 
@@ -195,8 +193,7 @@ TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {
   const CellRef read   = h.vm.mintOpcode(OpcodeKind::Link, "#READ");
   const CellRef output = h.arena.makeCell();
   h.core.bindInput(read, source);
-  h.core.bindInput(read, h.arena.makeScalarCell(
-                             static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(read, h.core.dims().step);
   h.core.bindInput(read, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(read, output);
   const CellRef halt = h.vm.mintOpcode(OpcodeKind::Halt, "#HALT");

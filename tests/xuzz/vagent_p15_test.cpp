@@ -200,8 +200,7 @@ TEST(VagentP15Test, NewValueRuntimeMintingStaysLegal) {
   const CellRef fresh   = h.arena.makeCell();
   const CellRef newOp   = h.vm.mintOpcode(OpcodeKind::New);
   const CellRef valueOp = h.vm.mintOpcode(OpcodeKind::Value);
-  const CellRef stepDim =
-      h.scalar(static_cast<std::int64_t>(h.core.dims().step));
+  const CellRef stepDim = h.core.dims().step;
   h.core.bindInput(newOp, anchor);
   h.core.bindInput(newOp, stepDim);
   h.core.bindInput(newOp, h.scalar(0));

@@ -76,10 +76,7 @@ Operand emitLinkRead(LowerContext &ctx, zigzag::CellRef subject,
                      zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, zigzag::vortex::OpcodeKind::Link, "#vlace_link_read",
-       {subject,
-        ctx.emitConstant(
-               zigzag::vortex::CellValue{static_cast<std::int64_t>(dim)})
-            .cell,
+       {subject, dim,
         ctx.emitConstant(zigzag::vortex::CellValue{std::int64_t{1}}).cell},
        {out.cell});
   return out;

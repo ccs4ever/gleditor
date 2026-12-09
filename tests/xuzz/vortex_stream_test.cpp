@@ -438,8 +438,7 @@ TEST(VortexStreamTest, IteratorNextRejectsOutputAliasingItsState) {
   const CellRef code[]{begin, next, halt};
   bindSequence(h, code);
   h.core.bindInput(begin, anchor);
-  h.core.bindInput(begin, h.arena.makeScalarCell(
-                              static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(begin, h.core.dims().step);
   h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(begin, iterator);
   h.core.bindInput(next, iterator);
@@ -473,8 +472,7 @@ TEST(VortexStreamTest, RankIteratorYieldsForwardNeighborsThenStops) {
   const CellRef code[]{begin, nextOne, nextTwo, nextThree, nextEnd, halt};
   bindSequence(h, code);
   h.core.bindInput(begin, a);
-  h.core.bindInput(begin, h.arena.makeScalarCell(
-                              static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(begin, h.core.dims().step);
   h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(begin, iterator);
   for (const CellRef next : {nextOne, nextTwo, nextThree, nextEnd}) {
@@ -577,8 +575,7 @@ TEST(VortexStreamTest, ChoicePointRestoresIteratorPosition) {
   const CellRef code[]{begin, nextOne, nextTwo, halt};
   bindSequence(h, code);
   h.core.bindInput(begin, a);
-  h.core.bindInput(begin, h.arena.makeScalarCell(
-                              static_cast<std::int64_t>(h.core.dims().step)));
+  h.core.bindInput(begin, h.core.dims().step);
   h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
   h.core.bindOutput(begin, iterator);
   for (const CellRef next : {nextOne, nextTwo}) {

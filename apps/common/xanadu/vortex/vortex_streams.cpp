@@ -391,24 +391,21 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     if (!acceptsOperands(OpcodeKind::RankBegin, inputs.size(), slots.size()))
       return invalidStreamOperation(
           "RankBegin expects anchor, dimension, direction, and one iterator");
-    const auto anchor   = resultCell(inputs[0]);
-    const auto dimValue = inputValue(inputs[1]);
-    const auto dirValue = inputValue(inputs[2]);
-    if (!std::holds_alternative<std::int64_t>(dimValue) ||
-        !std::holds_alternative<std::int64_t>(dirValue))
+    const auto anchor    = resultCell(inputs[0]);
+    const auto dimension = dimensionOperand(OpcodeKind::RankBegin, inputs);
+    const auto dirValue  = inputValue(inputs[2]);
+    if (!dimension)
       return invalidStreamOperation(
-          "RankBegin dimension and direction must be integers");
-    const auto rawDimension = std::get<std::int64_t>(dimValue);
+          "RankBegin dimension must be a dimension cell");
+    if (!std::holds_alternative<std::int64_t>(dirValue))
+      return invalidStreamOperation("RankBegin direction must be an integer");
     const auto rawDirection = std::get<std::int64_t>(dirValue);
-    if (rawDimension < 0 ||
-        static_cast<std::uint64_t>(rawDimension) >
-            std::numeric_limits<DimRef>::max() ||
-        (rawDirection != -1 && rawDirection != 1))
-      return invalidStreamOperation("RankBegin has an invalid dimension");
+    if (rawDirection != -1 && rawDirection != 1)
+      return invalidStreamOperation("RankBegin has an invalid direction");
     RankIteratorState state{
         .current   = anchor,
         .start     = anchor,
-        .dimension = static_cast<DimRef>(rawDimension),
+        .dimension = *dimension,
         .direction = rawDirection < 0 ? DimVector::NEG : DimVector::POS,
         .done      = !anchor,
     };
@@ -801,14 +798,14 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     }
     EdgeSelection selection{.everything = *wildcard != 0};
     for (std::size_t pair = 0; pair < pairs / 2; ++pair) {
-      const auto dim  = integerAt(headerInputs + 2 * pair);
+      const auto dim =
+          groupDimensionOperand(OpcodeKind::ProjectTopology, inputs, pair);
       const auto sign = integerAt(headerInputs + 2 * pair + 1);
-      if (!dim || !sign || *dim <= 0 ||
-          !core_.arena().contains(static_cast<CellRef>(*dim))) {
+      if (!dim || !sign) {
         return invalidStreamOperation(
             "ProjectTopology edge operand does not name a dimension");
       }
-      const DirectedDim edge{static_cast<DimRef>(*dim), fromSign(*sign)};
+      const DirectedDim edge{*dim, fromSign(*sign)};
       (static_cast<std::int64_t>(pair) < *added ? selection.add
                                                 : selection.remove)
           .push_back(edge);

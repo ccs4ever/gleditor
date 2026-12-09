@@ -183,7 +183,7 @@ Built build(G &g, const Naming naming, const Faults faults = {}) {
   if (faults.numberHead)
     headOperand = g.num(static_cast<std::int64_t>(built.head));
   g.core.bindInput(built.call, headOperand);
-  g.core.bindInput(built.call, g.num(static_cast<std::int64_t>(entryDim)));
+  g.core.bindInput(built.call, entryDim);
   g.core.bindInput(built.call, failFor(OpcodeKind::RunCall));
   g.core.bindInput(built.call, argsRank);
   g.core.bindInput(built.resume, headOperand);

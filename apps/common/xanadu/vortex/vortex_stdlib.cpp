@@ -2364,11 +2364,6 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     CellRef subj   = operand();
     CellRef eEntry = operand();
 
-    const CellRef scanDimCell =
-        lit(static_cast<std::int64_t>(core_.dims().scan));
-    const CellRef grabDimCell =
-        lit(static_cast<std::int64_t>(core_.dims().grab));
-
     CellRef entry   = vm_.mintOpcode(OpcodeKind::Choice, "#GOAL_SCAN");
     CellRef push    = vm_.mintOpcode(OpcodeKind::New, "#GOAL_SCAN_PUSH");
     CellRef posSet  = vm_.mintOpcode(OpcodeKind::Value, "#GOAL_SCAN_POS");
@@ -2388,7 +2383,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     // Push the cursor onto home's +d.scan rank (New links the bound output
     // cell posward of its anchor).
     core_.bindInput(push, core_.home());
-    core_.bindInput(push, scanDimCell);
+    core_.bindInput(push, core_.dims().scan);
     core_.bindInput(push, one);
     core_.bindOutput(push, scanCursorCell);
     // &pos := 1 (Icon positions are 1-based).
@@ -2403,7 +2398,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
     core_.bindInput(recSub, negOne);
     core_.bindInput(recSub, subj);
     core_.bindInput(linkSub, scanCursorCell);
-    core_.bindInput(linkSub, grabDimCell);
+    core_.bindInput(linkSub, core_.dims().grab);
     core_.bindInput(linkSub, one);
     core_.bindInput(linkSub, subj);
     core_.bindInput(goE, eEntry);
@@ -4013,6 +4008,7 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
     CellRef maxSteps  = arena.makeCell();
     CellRef from      = arena.makeCell();
     CellRef handleRef = arena.makeCell();
+    CellRef dimRef    = arena.makeCell();
     CellRef iterator  = arena.makeCell();
     CellRef item      = arena.makeCell();
     CellRef found     = arena.makeCell();
@@ -4026,8 +4022,13 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
         vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_HANDLE_CELL_OF_INT");
     core_.bindInput(toHandle, handle);
     core_.bindOutput(toHandle, handleRef);
+    // The caller passes the dimension as a number; the walk reads a cell.
+    CellRef toDim =
+        vm_.mintOpcode(OpcodeKind::CellOfInt, "#SHAPE_DIM_CELL_OF_INT");
+    core_.bindInput(toDim, dim);
+    core_.bindOutput(toDim, dimRef);
     CellRef begin = vm_.mintOpcode(OpcodeKind::RankBegin, "#SHAPE_RANK_BEGIN");
-    for (const CellRef operand : {from, dim, dir})
+    for (const CellRef operand : {from, dimRef, dir})
       core_.bindInput(begin, operand);
     core_.bindOutput(begin, iterator);
     CellRef next = vm_.mintOpcode(OpcodeKind::IteratorNext, "#SHAPE_NEXT");
@@ -4047,8 +4048,8 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
     core_.bindInput(miss, hit);
     core_.bindInput(miss, next);
 
-    const std::array chain{enter, toRef, toHandle, begin, next,
-                           spent, holds, miss,     end};
+    const std::array chain{enter, toRef, toHandle, toDim, begin,
+                           next,  spent, holds,    miss,  end};
     for (const auto [from_, to] : chain | std::views::adjacent<2>)
       zigzag::expectWritten(arena.link(from_, core_.dims().spin, false, to));
 

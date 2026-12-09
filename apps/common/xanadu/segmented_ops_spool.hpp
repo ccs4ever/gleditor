@@ -71,7 +71,14 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// layout did not change, but a version 4 segment holds every slot as an Int64
 /// number, and reading one as a reference would find no slot at all (R11:
 /// refuse, do not carry a reader for the old shape).
-inline constexpr std::uint32_t opsSegmentFormatVersion = 5;
+///
+/// Version 6: a constant dimension operand (a Link's, a RankBegin's, a mask's
+/// or a ProjectTopology edge's) is the dimension cell itself, not an Int64
+/// holding its number. The node layout did not change, but a version 5 segment
+/// holds every such operand as a number the relocation map rewrote, and
+/// reading one as a cell would name whatever cell now sits there (R11: refuse,
+/// do not carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 6;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.
