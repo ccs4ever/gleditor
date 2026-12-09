@@ -924,16 +924,16 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRefusal    = kMeshGuards,
                       .rawCallRefusal = kRawGuards};
   case OpcodeKind::VqlMaskLinks: // 76
-    return OpcodeInfo{.kind               = OpcodeKind::VqlMaskLinks,
-                      .identifier         = "VqlMaskLinks",
-                      .name               = "VQL_MASK_LINKS",
-                      .in                 = pairsAfter(2),
-                      .out                = exactly(0),
-                      .family             = Family::Probe,
-                      .sourceMutatingFrom = 0,
-                      .meshRefusal        = kMeshMaskLinks,
+    return OpcodeInfo{.kind                  = OpcodeKind::VqlMaskLinks,
+                      .identifier            = "VqlMaskLinks",
+                      .name                  = "VQL_MASK_LINKS",
+                      .in                    = pairsAfter(2),
+                      .out                   = exactly(0),
+                      .family                = Family::Probe,
+                      .sourceMutatingFrom    = 0,
+                      .meshRefusal           = kMeshMaskLinks,
                       .groupDimensionOperand = 0,
-                      .rawCallRefusal     = kRawMaskMutation};
+                      .rawCallRefusal        = kRawMaskMutation};
   case OpcodeKind::CreateClosure: // 77
     return OpcodeInfo{.kind           = OpcodeKind::CreateClosure,
                       .identifier     = "CreateClosure",
@@ -1031,10 +1031,10 @@ describe(const OpcodeKind kind) noexcept {
                       .out            = atLeast(3),
                       .readsHostState = true};
   case OpcodeKind::DimByName: // 87
-    return OpcodeInfo{.kind           = OpcodeKind::DimByName,
-                      .identifier     = "DimByName",
-                      .name           = "DIM_BY_NAME",
-                      .in             = exactly(2),
+    return OpcodeInfo{.kind               = OpcodeKind::DimByName,
+                      .identifier         = "DimByName",
+                      .name               = "DIM_BY_NAME",
+                      .in                 = exactly(2),
                       .out                = exactly(1),
                       .readsHostState     = true,
                       .publishesReference = true};
@@ -1104,16 +1104,16 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRefusal           = kMeshProjectTopology,
                       .groupDimensionOperand = 0};
   case OpcodeKind::VqlMaskProbe: // 96
-    return OpcodeInfo{.kind            = OpcodeKind::VqlMaskProbe,
-                      .identifier      = "VqlMaskProbe",
-                      .name            = "VQL_MASK_PROBE",
-                      .in              = pairsAfter(2),
-                      .out             = exactly(1),
-                      .family          = Family::Probe,
-                      .vagentValidates = true,
-                      .meshRefusal     = kMeshMaskProbe,
+    return OpcodeInfo{.kind                  = OpcodeKind::VqlMaskProbe,
+                      .identifier            = "VqlMaskProbe",
+                      .name                  = "VQL_MASK_PROBE",
+                      .in                    = pairsAfter(2),
+                      .out                   = exactly(1),
+                      .family                = Family::Probe,
+                      .vagentValidates       = true,
+                      .meshRefusal           = kMeshMaskProbe,
                       .groupDimensionOperand = 0,
-                      .rawCallRefusal  = kRawLinkProbe};
+                      .rawCallRefusal        = kRawLinkProbe};
   case OpcodeKind::CellOfInt: // 97
     return OpcodeInfo{.kind            = OpcodeKind::CellOfInt,
                       .identifier      = "CellOfInt",

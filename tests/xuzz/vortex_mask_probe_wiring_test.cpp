@@ -193,8 +193,7 @@ TEST(VortexMaskProbeWiringTest, ExportedProbeRelocatesItsDimensionOperand) {
     const CellRef probe = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
     h.core.bindInput(probe, ownerSlot);
     h.core.bindInput(probe, h.arena.makeScalarCell(true));
-    h.core.bindInput(probe,
-                     axis);
+    h.core.bindInput(probe, axis);
     h.core.bindInput(probe, h.arena.makeScalarCell(keepNone));
     h.core.bindOutput(probe, h.arena.makeScalarCell(false));
     zigzag::expectWritten(

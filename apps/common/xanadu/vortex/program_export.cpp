@@ -516,8 +516,8 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
                           [](const auto &choice) { return choice.scoped; }))
     throw std::runtime_error(
         "export of a live scoped choice requires persisted runtime state");
-  const auto relocations        = collectProgramRelocations(core, vm, opcodes);
-  const auto &referenceHolders  = relocations.referenceHolders;
+  const auto relocations       = collectProgramRelocations(core, vm, opcodes);
+  const auto &referenceHolders = relocations.referenceHolders;
   auto referenceOperands       = relocations.references;
   for (const auto cursor : vm.activeCursors())
     if (const auto target = vm.getCursorOpcode(cursor))

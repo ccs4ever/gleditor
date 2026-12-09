@@ -65,9 +65,7 @@ CellRef intConstant(LowerContext &ctx, std::int64_t value) {
 Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_record_link",
-       {subject, dim,
-        intConstant(ctx, linkPosward)},
-       {out.cell});
+       {subject, dim, intConstant(ctx, linkPosward)}, {out.cell});
   return out;
 }
 

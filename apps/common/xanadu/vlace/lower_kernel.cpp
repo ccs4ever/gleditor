@@ -135,17 +135,14 @@ CellRef emitApplyClosure(LowerContext &ctx, const std::string_view label,
 Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_link_read",
-       {subject, dim,
-        intConstant(ctx, linkPosward)},
-       {out.cell});
+       {subject, dim, intConstant(ctx, linkPosward)}, {out.cell});
   return out;
 }
 
 void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
                    CellRef target) {
   emit(ctx, OpcodeKind::Link, "#vlace_link_write",
-       {subject, dim,
-        intConstant(ctx, linkPosward), target});
+       {subject, dim, intConstant(ctx, linkPosward), target});
 }
 
 /// Overwrite the scalar content of the cell @p subject names (the Value opcode

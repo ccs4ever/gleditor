@@ -798,8 +798,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     }
     EdgeSelection selection{.everything = *wildcard != 0};
     for (std::size_t pair = 0; pair < pairs / 2; ++pair) {
-      const auto dim  = groupDimensionOperand(OpcodeKind::ProjectTopology,
-                                              inputs, pair);
+      const auto dim =
+          groupDimensionOperand(OpcodeKind::ProjectTopology, inputs, pair);
       const auto sign = integerAt(headerInputs + 2 * pair + 1);
       if (!dim || !sign) {
         return invalidStreamOperation(

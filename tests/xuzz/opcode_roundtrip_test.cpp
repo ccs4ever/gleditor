@@ -1208,8 +1208,7 @@ std::vector<Recipe> recipes() {
          zigzag::expectWritten(
              a.env.arena.link(anchor, dim, DimVector::POS, one));
          a.halt({a.step(OpcodeKind::Linked,
-                        {anchor, dim,
-                         a.num(1), a.flag(false)})});
+                        {anchor, dim, a.num(1), a.flag(false)})});
        },
        std::nullopt, Norm::Traversal});
   add({OpcodeKind::ProbeLink,
@@ -1218,9 +1217,7 @@ std::vector<Recipe> recipes() {
          const auto dim    = a.env.core.findOrMintDimension("d.c4");
          zigzag::expectWritten(a.env.arena.link(anchor, dim, DimVector::POS,
                                                 a.text("neighbour")));
-         a.halt({a.step(
-             OpcodeKind::ProbeLink,
-             {anchor, dim, a.num(1)})});
+         a.halt({a.step(OpcodeKind::ProbeLink, {anchor, dim, a.num(1)})});
        },
        std::nullopt, Norm::CellNumber});
 
@@ -1245,16 +1242,13 @@ std::vector<Recipe> recipes() {
         a.env.arena.link(owner, dim, DimVector::POS, a.text("neighbour")));
     const auto probe = a.op(OpcodeKind::VqlMaskProbe);
     const auto seen  = a.blank();
-    for (const auto operand : {owner, a.flag(false),
-                               dim, a.num(0)})
+    for (const auto operand : {owner, a.flag(false), dim, a.num(0)})
       a.in(probe, operand);
     a.out(probe, seen);
     a.place(probe);
     if (remove) {
       const auto mask = a.op(OpcodeKind::VqlMaskLinks);
-      for (const auto operand :
-           {owner, a.flag(false), dim,
-            a.num(0)})
+      for (const auto operand : {owner, a.flag(false), dim, a.num(0)})
         a.in(mask, operand);
       a.place(mask);
     }

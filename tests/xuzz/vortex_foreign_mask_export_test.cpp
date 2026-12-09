@@ -98,8 +98,7 @@ TEST(VortexForeignMaskExportTest,
       const CellRef mask = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
       core.bindInput(mask, ownerSlot);
       core.bindInput(mask, arena.makeScalarCell(true));
-      core.bindInput(mask,
-                     axis);
+      core.bindInput(mask, axis);
       core.bindInput(mask, arena.makeScalarCell(std::int64_t{0}));
       return mask;
     };

@@ -396,8 +396,7 @@ struct RankWalk {
       zigzag::expectWritten(h.arena.link(code[i - 1], h.core.dims().spin,
                                          DimVector::POS, code[i]));
     h.core.bindInput(begin, anchor);
-    h.core.bindInput(begin,
-                     dim);
+    h.core.bindInput(begin, dim);
     h.core.bindInput(begin, h.arena.makeScalarCell(std::int64_t{1}));
     h.core.bindOutput(begin, iterator);
     h.core.bindInput(next, iterator);

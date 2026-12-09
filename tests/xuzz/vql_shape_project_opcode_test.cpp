@@ -551,7 +551,7 @@ TEST_F(VQLShapeProjectRunTimeTest,
 
 TEST_F(VQLShapeProjectRunTimeTest,
        ProjectTopologyChargesOneCyclePerCellCopiedToo) {
-  const Set set  = makeSet();
+  const Set set = makeSet();
   struct Row {
     std::vector<zigzag::DimRef> edges;
     std::size_t copied;

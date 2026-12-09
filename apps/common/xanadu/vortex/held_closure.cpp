@@ -497,8 +497,7 @@ private:
     const auto &row = opcodeInfo(kind);
     const bool listed =
         std::ranges::contains(row.dimensionOperands, at) ||
-        (row.groupDimensionOperand && row.in.stride > 0 &&
-         at >= row.in.fixed &&
+        (row.groupDimensionOperand && row.in.stride > 0 && at >= row.in.fixed &&
          (at - row.in.fixed) % row.in.stride == *row.groupDimensionOperand);
     return listed && vm_.core().findDimension(arena_.textOf(operand)) ==
                          std::optional{operand};

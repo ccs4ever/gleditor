@@ -157,17 +157,14 @@ Operand emitBinary(LowerContext &ctx, OpcodeKind kind, CellRef lhs,
 Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_data_link",
-       {subject, dim,
-        intConstant(ctx, linkPosward)},
-       {out.cell});
+       {subject, dim, intConstant(ctx, linkPosward)}, {out.cell});
   return out;
 }
 
 void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
                    CellRef target) {
   emit(ctx, OpcodeKind::Link, "#vlace_data_link_write",
-       {subject, dim,
-        intConstant(ctx, linkPosward), target});
+       {subject, dim, intConstant(ctx, linkPosward), target});
 }
 
 /// A fresh cell holding a copy of the scalar in @p constant (VqlBoxScalar mints

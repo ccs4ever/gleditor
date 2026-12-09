@@ -1519,7 +1519,7 @@ VortexVM::planMaskRemovals(const OpcodeKind kind,
                            const std::vector<CellRef> &inputs,
                            const bool alwaysSkipStoreRefIndex) {
   const std::string_view name = opcodeInfo(kind).identifier;
-  const auto fail = [name](const std::string_view message) {
+  const auto fail             = [name](const std::string_view message) {
     return std::unexpected(std::string{name} + " " + std::string{message});
   };
   try {
@@ -1545,13 +1545,14 @@ VortexVM::planMaskRemovals(const OpcodeKind kind,
       if (cellReferences_.contains(inputs[index + 1]))
         return fail("mask must be a scalar value");
       const auto dimension = groupDimensionOperand(
-          kind, inputs, (index - opcodeInfo(kind).in.fixed) /
-                            opcodeInfo(kind).in.stride);
+          kind, inputs,
+          (index - opcodeInfo(kind).in.fixed) / opcodeInfo(kind).in.stride);
       if (!dimension) return fail("dimension must be a dimension cell");
       const auto rawBits = arena.asInt64(inputs[index + 1]);
       if (!rawBits || *rawBits < 0 || *rawBits > 3)
         return fail("keep bits must be in the range 0..3");
-      if (!rules.emplace(*dimension, static_cast<std::uint8_t>(*rawBits)).second)
+      if (!rules.emplace(*dimension, static_cast<std::uint8_t>(*rawBits))
+               .second)
         return fail("dimensions must be unique");
     }
 
@@ -3207,9 +3208,8 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
     return ExecutionResult{
         .success       = false,
         .failingClause = opcode,
-        .errorMessage  = std::format(
-            "{}: its dimension operand is not a cell",
-            opcodeInfo(kind).identifier)};
+        .errorMessage  = std::format("{}: its dimension operand is not a cell",
+                                     opcodeInfo(kind).identifier)};
   };
   constexpr auto minInt = std::numeric_limits<std::int64_t>::min();
   // The stream family is the table's `stream` rows, so a new stream opcode is
@@ -3666,11 +3666,11 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
       }
       const auto dimension = dimensionOperand(kind, inCells);
       if (!dimension) return noDimension();
-      const DimRef dim       = *dimension;
-      const bool neg         = inputs.size() >= 3 && toInt(inputs[2]) < 0;
-      const bool filter      = inputs.size() >= 6;
-      const auto filterOwn   = filter ? dimensionOperand(kind, inCells, 1)
-                                      : std::optional<DimRef>{noCell};
+      const DimRef dim     = *dimension;
+      const bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
+      const bool filter    = inputs.size() >= 6;
+      const auto filterOwn = filter ? dimensionOperand(kind, inCells, 1)
+                                    : std::optional<DimRef>{noCell};
       if (!filterOwn) return noDimension();
       const DimRef filterDim = *filterOwn;
       const bool filterNeg   = filter && toInt(inputs[5]) < 0;

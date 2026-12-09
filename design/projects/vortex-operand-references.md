@@ -783,3 +783,50 @@ and restore, (e)'s `OpHandle` arm, `restateRefSlots`, the harvests and `writeRef
 the descriptor records' head positions (`decls.cpp`: else, guard, behavior, pattern) and the
 `+d.owner`/`+d.holder` scope arms and image ops enumeration; dimension operands,
 `cellNumberOperand`, `groupDimensionOperand`, term operands, cursor program counters.
+
+## 15. Stage 4, card 4b: dimension operands (2026-12-09, branch `stage4b`)
+
+### 15.1 What changed
+
+A constant dimension operand is the dimension cell itself, bound as the operand, and the VM reads it
+through `resolveCell` (`VortexVM::dimensionOperand`, `groupDimensionOperand`) instead of decoding an
+`Int64`. This covers the table's `dimensionOperands` (Link, Break, New, Linked, RankBegin,
+ProbeLink, RunCall), the mask rows and ProjectTopology's edge pairs (`groupDimensionOperand`). A
+computed dimension comes from `DimByName`, which now `publishesReference`, and is copied with
+`CopyCellRefs` rather than `Add`. The VQL, VPL, VLace and VAgent emitters and the stdlib bind the
+dimension directly (`shape.first` converts its numeric parameter with `CellOfInt`).
+
+Export no longer rewrites an integer for these operands. A constant operand must be a named cell (it
+is refused by name otherwise) and joins the exported axes as the cell it is; references naming
+dimensions already joined through `dimensionHolders`. Held closures gained a `HeldDimensionNode`: a
+dimension is shared, so the image carries its name and assembly finds it again. The table fields
+stay, because the VM now reads them; the export's own `dimensionOperands` map and the mask-dim
+special case are deleted.
+
+### 15.2 Format
+
+`opsSegmentFormatVersion` 5 to 6; a version 5 segment is refused naming both numbers. All 18
+fixtures regenerated with both scripts. `xudu-dump --section=ops` before and after is identical line
+for line on all 18, since a fixture holds no program operands; only the header version differs.
+
+### 15.3 Measurements (A/B against 7276c96c)
+
+`VortexBenchmarkTest.OperandFetchThroughput`, three alternating runs, median ns per inputsOf and
+outputsOf pair: base 86.99, 84.71, 92.89; new 103.92, 82.34, 88.55 (noise; no regression).
+`vql-rank-benchmark` (rank 256): median run 2361 us base, 2451 us new (about 4%, within run-to-run
+spread; compile cell growth 74 to 73).
+
+### 15.4 Not done in this card, with evidence
+
+- `Find` and `FieldSet` subject (`cellNumberOperand`) and VAgent's convention cells (`reference()`,
+  `namedRef`, `dimRef` constants) and the var-slot holder mark: VAgent's value model keeps term,
+  agent and cell handles as `Int64` cell numbers (`Resolve`/`Bind` outputs, `$owner` ints,
+  `cells"..."` ref-boxes). Converting them needs `Resolve`/`Bind` to carry `OpHandle` references: a
+  VM and value-model change that is larger than a card and needs its own approval.
+- Therefore the dependent deletions stay, because their inputs remain: P16's re-kind and restore,
+  genesis (e)'s `OpHandle` arm, `restateRefSlots`, `harvestRelocationTargets` and the dense mark
+  walk, `writeReferent`'s `Int64` spelling and `VortexCore::wingOwner`. No instrumented dead count
+  was taken because the var-slot holder marks and convention cells still feed each.
+- The 4a sentinel (`refCell` fields encoding no cell as 0, about 38 reader sites) is not changed.
+- Out of scope as briefed: reified recipe members, descriptor head positions, the
+  `+d.owner`/`+d.holder` arms, term operands, cursor program counters, closure records.
