@@ -107,24 +107,67 @@ public:
         shapeDims_(xanadu::vql::findShapeDimensions(vm.core())),
         pathDims_(xanadu::vql::findPathDimensions(vm.core())) {}
 
-  HeldClosureImage run(const CellRef root) {
-    // The root is read as every nested closure is, so the one reader of a
-    // closure's records is the one place a stale or malformed one is refused.
-    // It is not a node: the image's own fields are its descriptor, captures
-    // and lens, and nothing a node can name points back at it (a closure that
-    // does is a cycle, refused below by name).
-    auto top = readClosure(root);
-    HeldClosureImage image;
-    image.descriptor = top.descriptor;
-    image.captures   = std::move(top.captures);
-    image.lens       = std::move(top.lens);
-    drain();
-    image.closureOrder = orderClosures(image);
-    image.nodes        = std::move(nodes_);
-    return image;
+  /// Every root through the one memo, so a closure two roots share, or one
+  /// root captures from another, is one node. A root that is refused is rolled
+  /// back by itself: the nodes it alone discovered leave with it and every
+  /// other root keeps its own, which is what lets reclaim move the roots that
+  /// can move.
+  JointCapture run(const std::span<const CellRef> roots) {
+    JointCapture out;
+    for (const auto root : roots) {
+      const Snapshot snapshot{.nodes      = nodes_.size(),
+                              .pending    = pending_.size(),
+                              .order      = order_.size(),
+                              .references = referenceLog_.size()};
+      try {
+        out.image.roots.push_back(captureRoot(root, snapshot));
+        out.perRoot.emplace_back(out.image.roots.size() - 1);
+      } catch (const Refused &refused) {
+        rollback(snapshot);
+        out.perRoot.emplace_back(
+            std::unexpected(HeldClosureRefusal{refused.message}));
+      }
+    }
+    out.image.closureOrder = std::move(order_);
+    out.image.nodes        = std::move(nodes_);
+    return out;
   }
 
 private:
+  struct Snapshot {
+    std::size_t nodes{};
+    std::size_t pending{};
+    std::size_t order{};
+    std::size_t references{};
+  };
+
+  /// One root's walk. Its node limit counts the nodes this root added, not the
+  /// ones an earlier root already holds: a root pays for what it alone brings,
+  /// so joining roots never refuses one that would be held by itself.
+  std::size_t captureRoot(const CellRef root, const Snapshot &snapshot) {
+    rootStart_      = snapshot.nodes;
+    const auto node = discover(root, Role::Closure);
+    drain();
+    orderNewClosures(node, snapshot.nodes);
+    return node;
+  }
+
+  void rollback(const Snapshot &snapshot) {
+    for (auto at = snapshot.pending; at < pending_.size(); ++at)
+      memo_.erase(pending_[at].second);
+    pending_.resize(snapshot.pending);
+    drained_ = snapshot.pending;
+    for (auto at = snapshot.nodes; at < nodes_.size(); ++at)
+      closureCells_.erase(at);
+    nodes_.erase(nodes_.begin() + static_cast<std::ptrdiff_t>(snapshot.nodes),
+                 nodes_.end());
+    colour_.resize(std::min(colour_.size(), snapshot.nodes));
+    order_.resize(snapshot.order);
+    for (auto at = snapshot.references; at < referenceLog_.size(); ++at)
+      referenceCells_.erase(referenceLog_[at]);
+    referenceLog_.resize(snapshot.references);
+  }
+
   /// A captured cell is copied on its own, never shared with an operand: by
   /// value means the closure owns that copy, so two captures of one source are
   /// two cells and rebinding one cannot reach the other.
@@ -195,62 +238,58 @@ private:
     return out;
   }
 
-  /// Inner-first order of the closure nodes, by an iterative three-colour walk
-  /// (a grey node met again is a cycle, so none is walked twice and none
-  /// recurses). Runs only when a closure node exists, so the common image pays
-  /// nothing for it.
-  std::vector<std::size_t> orderClosures(const HeldClosureImage &image) {
-    std::vector<std::size_t> order;
-    if (closureCells_.empty()) return order;
-    enum Colour : std::uint8_t { White, Grey, Black };
-    std::vector<Colour> colour(nodes_.size(), White);
+  /// Extends the inner-first order with the closure nodes @p from onward, by
+  /// an iterative three-colour walk (a grey node met again is a cycle, so none
+  /// is walked twice and none recurses). Nodes before @p from belong to
+  /// earlier roots and are already black, and none of them can name a later
+  /// node, so the walk never leaves the new ones.
+  void orderNewClosures(const std::size_t root, const std::size_t from) {
+    enum : std::uint8_t { White, Grey, Black };
+    colour_.resize(nodes_.size(), White);
     struct Visit {
       std::size_t node;
       std::vector<std::size_t> children;
       std::size_t next{};
     };
     std::vector<Visit> stack;
+    const auto childrenOf = [&](const std::size_t node) {
+      const auto &closure = std::get<HeldClosureNode>(nodes_[node]);
+      return closureChildren(closure.captures, closure.lens, nodes_);
+    };
     const auto visit = [&](const std::size_t start) {
-      if (colour[start] != White) return;
-      colour[start]       = Grey;
-      const auto &closure = std::get<HeldClosureNode>(nodes_[start]);
-      stack.push_back(
-          {start, closureChildren(closure.captures, closure.lens, nodes_)});
+      if (colour_[start] != White) return;
+      colour_[start] = Grey;
+      stack.push_back({start, childrenOf(start)});
       while (!stack.empty()) {
         auto &top = stack.back();
         if (top.next == top.children.size()) {
-          colour[top.node] = Black;
-          order.push_back(top.node);
+          colour_[top.node] = Black;
+          order_.push_back(top.node);
           stack.pop_back();
           continue;
         }
         const auto child = top.children[top.next++];
-        if (colour[child] == Grey) {
+        if (colour_[child] == Grey) {
           const auto named = closureCells_.at(child);
-          const auto from  = closureCells_.at(top.node);
-          refuse(from == named
-                     ? std::format("closure {} captures itself", named)
-                     : std::format("closure {} captures itself through "
-                                   "closure {}",
-                                   named, from));
+          const auto by    = closureCells_.at(top.node);
+          refuse(named == by ? std::format("closure {} captures itself", named)
+                             : std::format("closure {} captures itself through "
+                                           "closure {}",
+                                           named, by));
         }
-        if (colour[child] != White) continue;
-        colour[child]       = Grey;
-        const auto &closure = std::get<HeldClosureNode>(nodes_[child]);
-        auto children = closureChildren(closure.captures, closure.lens, nodes_);
-        stack.push_back({child, std::move(children)});
+        if (colour_[child] != White) continue;
+        colour_[child] = Grey;
+        stack.push_back({child, childrenOf(child)});
       }
     };
-    for (const auto child : closureChildren(image.captures, image.lens, nodes_))
-      visit(child);
+    visit(root);
     // A closure only an instruction's operand names (a closure constant).
-    for (std::size_t index = 0; index < nodes_.size(); ++index)
+    for (std::size_t index = from; index < nodes_.size(); ++index)
       if (closureCells_.contains(index)) visit(index);
-    return order;
   }
 
   std::size_t add(HeldNode node, const std::optional<CellRef> memo) {
-    if (nodes_.size() >= nodeLimit_)
+    if (nodes_.size() - rootStart_ >= nodeLimit_)
       refuse(std::format("closure image exceeds its limit of {} cells",
                          nodeLimit_));
     arena_.consumeWork();
@@ -295,8 +334,8 @@ private:
 
   void drain() {
     // An index loop: filling a node discovers more, which appends.
-    for (std::size_t at = 0; at < pending_.size(); ++at) {
-      const auto [index, cell] = pending_[at];
+    for (; drained_ < pending_.size(); ++drained_) {
+      const auto [index, cell] = pending_[drained_];
       switch (roleOf(nodes_[index])) {
       case Role::Data:
         fillData(index, cell);
@@ -403,7 +442,8 @@ private:
           refuse(std::format("{} operand cell {} is not a reference to an "
                              "instruction",
                              opcodeInfo(kind).identifier, operand));
-        referenceCells_.insert(operand);
+        if (referenceCells_.insert(operand).second)
+          referenceLog_.push_back(operand);
         return Role::Data;
       }
       // A number written at run time would be copied as data and keep naming
@@ -613,6 +653,16 @@ private:
   std::vector<HeldNode> nodes_;
   std::unordered_map<CellRef, std::size_t> memo_;
   std::vector<std::pair<std::size_t, CellRef>> pending_;
+  /// How much of pending_ is filled in; a refused root resets it.
+  std::size_t drained_{};
+  /// Where the root being walked began, for its own node limit.
+  std::size_t rootStart_{};
+  /// Colours and post-order of the closure nodes, across roots.
+  std::vector<std::uint8_t> colour_;
+  std::vector<std::size_t> order_;
+  /// The order reference cells were first seen in, so a refused root can take
+  /// back what it added to referenceCells_.
+  mutable std::vector<CellRef> referenceLog_;
   /// The source cell of each closure node, to name it in a cycle's refusal.
   std::unordered_map<std::size_t, CellRef> closureCells_;
   /// Reference cells found as a JumpIndirect's operand, the only handle-valued
@@ -634,15 +684,22 @@ CellRef makeCopy(ArenaManifold &arena, const HeldCellImage &image) {
 
 } // namespace
 
+JointCapture captureClosures(const VortexVM &vm,
+                             const std::span<const CellRef> roots,
+                             const std::size_t nodeLimit,
+                             const WorkCharge charge) {
+  const FuelSuspension fuel(vm.core().arena(), charge);
+  return Capturer(vm, nodeLimit).run(roots);
+}
+
 std::expected<HeldClosureImage, HeldClosureRefusal>
 captureClosure(const VortexVM &vm, const CellRef closureValue,
                const std::size_t nodeLimit, const WorkCharge charge) {
-  const FuelSuspension fuel(vm.core().arena(), charge);
-  try {
-    return Capturer(vm, nodeLimit).run(closureValue);
-  } catch (const Refused &refused) {
-    return std::unexpected(HeldClosureRefusal{refused.message});
-  }
+  auto joint = captureClosures(vm, std::span<const CellRef>{&closureValue, 1},
+                               nodeLimit, charge);
+  if (!joint.perRoot.front())
+    return std::unexpected(joint.perRoot.front().error());
+  return std::move(joint.image);
 }
 
 namespace {
@@ -697,7 +754,7 @@ void graphDimensionNames(const HeldClosureImage &image,
 /// The cells of one closure image and the closure value over them, with the
 /// witness box. The caller owns the savepoint, the dimension naming and the
 /// pruning on a throw.
-std::expected<CellRef, HeldClosureRefusal>
+std::expected<std::vector<CellRef>, HeldClosureRefusal>
 assembleOne(VortexVM &vm, const HeldClosureImage &image,
             const DimRef heldDimension,
             const std::optional<DimRef> lensDimension) {
@@ -761,8 +818,8 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
     cellOf[at] = *made;
   }
   // The closure value of a node, its witness box and, for a lens's get, the
-  // record that reaches its put. Both the nested closures and the image's own
-  // root go through this one writer.
+  // record that reaches its put. Every closure node, a root or not, goes
+  // through this one writer.
   const auto closureOver =
       [&](const std::size_t descriptor,
           const std::vector<std::vector<std::size_t>> &captures,
@@ -849,14 +906,22 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
             "a reference cell could not be pointed at its copy"});
     }
   }
-  return closureOver(image.descriptor, image.captures, image.lens, assembled);
+  std::vector<CellRef> roots;
+  for (const auto at : image.roots) {
+    if (at >= image.nodes.size() ||
+        !std::holds_alternative<HeldClosureNode>(image.nodes[at]))
+      return std::unexpected(HeldClosureRefusal{
+          "the image's root names a node that is not a closure"});
+    roots.push_back(cellOf[at]);
+  }
+  return roots;
 }
 
 } // namespace
 
-std::expected<CellRef, HeldClosureRefusal>
-assembleClosure(VortexVM &vm, const HeldClosureImage &image,
-                const WorkCharge charge) {
+std::expected<std::vector<CellRef>, HeldClosureRefusal>
+assembleClosures(VortexVM &vm, const HeldClosureImage &image,
+                 const WorkCharge charge) {
   auto &core  = vm.core();
   auto &arena = core.arena();
   const FuelSuspension fuel(arena, charge);
@@ -870,7 +935,6 @@ assembleClosure(VortexVM &vm, const HeldClosureImage &image,
   const DimRef heldDimension =
       core.findOrMintDimension(heldClosureDimensionName);
   const bool usesLens =
-      image.lens.has_value() ||
       std::ranges::any_of(image.nodes, [](const HeldNode &node) {
         const auto *closure = std::get_if<HeldClosureNode>(&node);
         return closure && closure->lens;
@@ -883,14 +947,26 @@ assembleClosure(VortexVM &vm, const HeldClosureImage &image,
   for (const auto &name : graphNames) core.findOrMintDimension(name);
   try {
     zigzag::ArenaSavepoint savepoint(arena);
-    const auto root = assembleOne(vm, image, heldDimension, lensDimension);
-    if (!root) return std::unexpected(root.error());
+    auto roots = assembleOne(vm, image, heldDimension, lensDimension);
+    if (!roots) return std::unexpected(roots.error());
     savepoint.commit();
-    return *root;
+    return roots;
   } catch (const std::exception &) {
     vm.pruneAssemblyState();
     throw;
   }
+}
+
+std::expected<CellRef, HeldClosureRefusal>
+assembleClosure(VortexVM &vm, const HeldClosureImage &image,
+                const WorkCharge charge) {
+  if (image.roots.size() != 1)
+    return std::unexpected(HeldClosureRefusal{std::format(
+        "assembleClosure takes an image of one root, this one has {}",
+        image.roots.size())});
+  auto roots = assembleClosures(vm, image, charge);
+  if (!roots) return std::unexpected(roots.error());
+  return roots->front();
 }
 
 std::expected<CellRef, HeldClosureRefusal>

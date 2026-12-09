@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
@@ -973,6 +974,117 @@ TEST(HeldClosureVqlTest, TheClosureValueCapIsPerProgramNotPerVm) {
   // A program that creates more than the cap is still refused by name; the
   // VM-level case (one program, many CreateClosure) is in
   // nested_closure_test.cpp.
+}
+
+/// The closure a closure captured, found through the VM's own reader.
+std::optional<CellRef> capturedClosureOf(Session &s, const CellRef outer) {
+  zigzag::vortex::VortexVM vm{s.core};
+  const auto parsed = vm.closureValue(outer);
+  if (!parsed) return std::nullopt;
+  for (const auto &stream : parsed->captures)
+    for (const auto cell : stream)
+      if (vm.closureValue(cell)) return cell;
+  return std::nullopt;
+}
+
+/// The first plain cell a closure captured.
+std::optional<CellRef> capturedValueOf(Session &s, const CellRef closure) {
+  zigzag::vortex::VortexVM vm{s.core};
+  const auto parsed = vm.closureValue(closure);
+  if (!parsed) return std::nullopt;
+  for (const auto &stream : parsed->captures)
+    for (const auto cell : stream)
+      if (!vm.closureValue(cell)) return cell;
+  return std::nullopt;
+}
+
+/// N2. The owner's ruling: a captured inner closure stays the same closure.
+/// $g captures $f; both are bound in one program. After the hold the capture
+/// of $g is $f's own cell, so a write through $f's captured cell is read
+/// through $g (the observable the ruling names).
+void expectOneClosure(Session &s, const std::string_view when) {
+  const auto &f = s.engine.variables().at("f");
+  const auto &g = s.engine.variables().at("g");
+  ASSERT_EQ(f.size(), 1U) << when;
+  ASSERT_EQ(g.size(), 1U) << when;
+  const auto inner = capturedClosureOf(s, g.front());
+  ASSERT_TRUE(inner) << when;
+  EXPECT_EQ(*inner, f.front()) << when << ": $g's inner is not $f";
+  const auto cell = capturedValueOf(s, f.front());
+  const auto seen = capturedValueOf(s, *inner);
+  ASSERT_TRUE(cell && seen) << when;
+  ASSERT_EQ(*cell, *seen) << when;
+  const auto before = s.arena.asInt64(*cell);
+  ASSERT_TRUE(before) << when;
+  const auto wrote = *before + 100;
+  ASSERT_TRUE(s.arena.setValueBits(*cell, s.arena.valueKindOf(*cell),
+                                   static_cast<std::uint64_t>(wrote)))
+      << when;
+  EXPECT_EQ(
+      s.arena.asInt64(*capturedValueOf(s, *capturedClosureOf(s, g.front()))),
+      wrote)
+      << when << ": a write through $f is not seen through $g";
+  // Put it back so the closures still answer as they did.
+  static_cast<void>(s.arena.setValueBits(*cell, s.arena.valueKindOf(*cell),
+                                         static_cast<std::uint64_t>(*before)));
+}
+
+TEST(HeldClosureVqlTest,
+     JointSettleKeepsABoundClosureAndItsCapturerOneClosure) {
+  Session s;
+  const auto made = s.run(
+      R"(let $k := 10; let $f := \($x) $x + $k; let $g := \($y) $f($y) + 1; return $g)");
+  ASSERT_TRUE(made) << made.error().message;
+  ASSERT_FALSE(s.retained) << s.retained.value_or("");
+  expectOneClosure(s, "after settle");
+  const auto applied = s.run("return $g(5)");
+  ASSERT_TRUE(applied) << applied.error().message;
+  EXPECT_EQ(intAt(s, applied->front()), 16);
+}
+
+TEST(HeldClosureVqlTest, JointReclaimKeepsThemOneClosureTwice) {
+  Session s;
+  settleTheDimension(s);
+  makeGarbage(s, 40);
+  const auto made = s.run(
+      R"(let $k := 10; let $f := \($x) $x + $k; let $g := \($y) $f($y) + 1; return $g)");
+  ASSERT_TRUE(made) << made.error().message;
+  ASSERT_FALSE(s.retained) << s.retained.value_or("");
+  const auto first = s.engine.variables().at("f").front();
+  std::vector<CellRef> results;
+  for (int round = 0; round < 2; ++round) {
+    makeGarbage(s, 20);
+    ASSERT_TRUE(s.engine.reclaim(results)) << round;
+    expectOneClosure(s, round == 0 ? "after the first reclaim"
+                                   : "after the second reclaim");
+    const auto applied = s.run("return $g(5)");
+    ASSERT_TRUE(applied) << applied.error().message;
+    EXPECT_EQ(intAt(s, applied->front()), 16);
+  }
+  EXPECT_NE(s.engine.variables().at("f").front(), first) << "it moved";
+}
+
+// The left fold with every intermediate bound: the settle's joint image holds
+// the chain once, so what a fold of n leaves behind is linear in n.
+TEST(HeldClosureVqlTest, ABoundLeftFoldIsHeldInLinearCells) {
+  const auto cellsFor = [](const int steps) {
+    Session s;
+    std::string query = R"(let $c0 := \($x) $x + 1; )";
+    for (int i = 1; i <= steps; ++i)
+      query += std::format("let $c{} := \\($x) $c{}($x); ", i, i - 1);
+    query += std::format("return $c{}", steps);
+    const auto before = s.arena.cellCount();
+    const auto made   = s.run(query);
+    EXPECT_TRUE(made) << (made ? "" : made.error().message);
+    EXPECT_FALSE(s.retained) << s.retained.value_or("");
+    return static_cast<double>(s.arena.cellCount() - before);
+  };
+  const auto at10 = cellsFor(10);
+  const auto at40 = cellsFor(40);
+  // Linear: four times the steps is about four times the cells. Quadratic
+  // would be about sixteen.
+  EXPECT_LT(at40, at10 * 6.0)
+      << at10 << " cells at 10 steps, " << at40 << " at 40";
 }
 
 } // namespace

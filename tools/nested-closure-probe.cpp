@@ -64,6 +64,7 @@ constexpr double nsPerUs = 1000.0;
 constexpr std::array<std::size_t, 8> nestedDepths{1, 2, 4, 8, 16, 32, 64, 128};
 /// Steps of the real left fold; each step is a compile, run and settle.
 constexpr std::array<std::size_t, 4> realFoldLengths{10, 20, 40, 80};
+constexpr std::array<std::size_t, 5> boundFoldLengths{10, 20, 40, 80, 160};
 /// Queries the cap section runs on one VM; past the default cap's 32,713
 /// query refusal point of the per-VM counter.
 constexpr std::size_t valueCapQueries = 40'000;
@@ -114,7 +115,10 @@ struct Measured {
 
 std::size_t capturedCells(const vortex::HeldClosureImage &image) {
   std::size_t total = 0;
-  for (const auto &stream : image.captures) total += stream.size();
+  for (const auto root : image.roots)
+    for (const auto &stream :
+         std::get<vortex::HeldClosureNode>(image.nodes[root]).captures)
+      total += stream.size();
   return total;
 }
 
@@ -297,7 +301,9 @@ void lensPut(const std::size_t repeats) {
     row("lens (get alone is the row's nodes)", *m);
     vortex::VortexVM vm{s.core};
     if (const auto image = vortex::captureClosure(vm, *get);
-        image && image->lens)
+        image &&
+        std::get<vortex::HeldClosureNode>(image->nodes[image->roots.front()])
+            .lens)
       std::cout << "one image: " << image->nodes.size()
                 << " nodes, the put callback a closure node of it\n";
   }
@@ -397,6 +403,31 @@ void realFold() {
   }
 }
 
+/// The left fold with every intermediate bound in one program: settle holds
+/// every bound closure and the result. Reports the cells the settle leaves
+/// and the time of the whole query (compile, run and settle). Linear when the
+/// roots are captured jointly (N2), quadratic when each root copies the chain
+/// below it.
+void boundFold() {
+  std::cout << "\n## bound left fold: every intermediate bound, one settle\n";
+  std::cout << "n\tcells_left\tseconds\n";
+  for (const auto n : boundFoldLengths) {
+    Session s;
+    std::string query = R"(let $c0 := \($x) $x + 1; )";
+    for (std::size_t i = 1; i <= n; ++i)
+      query += "let $c" + std::to_string(i) + " := \\($x) $c" +
+               std::to_string(i - 1) + "($x); ";
+    query += "return $c" + std::to_string(n);
+    const auto before = s.arena.cellCount();
+    const auto t0     = Clock::now();
+    if (!s.run(query)) return;
+    const auto seconds =
+        std::chrono::duration<double>(Clock::now() - t0).count();
+    std::cout << n << '\t' << s.arena.cellCount() - before << '\t' << seconds
+              << '\n';
+  }
+}
+
 /// A5: the closure-creation cap bounds a program, so one VM across many
 /// programs is never refused (before, it was refused at query 32,713).
 void valueCap() {
@@ -457,6 +488,7 @@ int main(const int argc, char **argv) {
     nestedChain(repeats);
     if (foldToo) foldSimulation();
     if (foldToo) realFold();
+    if (foldToo) boundFold();
     if (foldToo) valueCap();
   } catch (const std::exception &error) {
     std::cerr << "probe failed: " << error.what() << '\n';

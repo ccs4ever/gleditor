@@ -246,8 +246,10 @@ TEST(ApplyLensHeldTest, ALensIsCapturedAndAssembledWithItsPutCallback) {
   auto program     = h.arena.mark();
   const auto image = captureClosure(h.vm, lens);
   ASSERT_TRUE(image) << image.error().message;
-  ASSERT_TRUE(image->lens);
-  ASSERT_TRUE(image->lens->put);
+  ASSERT_TRUE(
+      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens);
+  ASSERT_TRUE(
+      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens->put);
   ASSERT_TRUE(h.arena.release(program));
   const auto held = assembleClosure(h.vm, *image);
   ASSERT_TRUE(held) << held.error().message;
@@ -270,7 +272,8 @@ TEST(ApplyLensHeldTest, AClosureThatIsNotALensCapturesWithNoLensPart) {
   LensHarness h;
   const auto image = captureClosure(h.vm, h.echoClosure());
   ASSERT_TRUE(image);
-  EXPECT_FALSE(image->lens);
+  EXPECT_FALSE(
+      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens);
 }
 
 } // namespace

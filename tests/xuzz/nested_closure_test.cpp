@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <pthread.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -21,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <system_error>
+#include <unordered_set>
 #include <vector>
 
 #include "common/xanadu/multi_store.hpp"
@@ -122,7 +124,11 @@ std::size_t closureNodes(const HeldClosureImage &image) {
   std::size_t count = 0;
   for (const auto &node : image.nodes)
     if (std::holds_alternative<HeldClosureNode>(node)) ++count;
-  return count;
+  // The roots are nodes since N2; the cases below count the closures a root
+  // captured, as they did when a root was the image's own fields.
+  const std::unordered_set<std::size_t> distinct(image.roots.begin(),
+                                                 image.roots.end());
+  return count - distinct.size();
 }
 
 TEST(NestedClosureTest, ACapturedClosureIsHeldAsANodeWithAWitnessOfItsOwn) {
@@ -132,7 +138,7 @@ TEST(NestedClosureTest, ACapturedClosureIsHeldAsANodeWithAWitnessOfItsOwn) {
   const auto image = captureClosure(h.vm, outer);
   ASSERT_TRUE(image) << image.error().message;
   EXPECT_EQ(closureNodes(*image), 1U);
-  ASSERT_EQ(image->closureOrder.size(), 1U);
+  ASSERT_EQ(image->closureOrder.size(), 2U) << "the root and the inner";
   const auto held = assembleClosure(h.vm, *image);
   ASSERT_TRUE(held) << held.error().message;
   const auto parsed = h.vm.closureValue(*held);
@@ -297,10 +303,14 @@ TEST(NestedClosureTest, ALensPutIsANodeOfTheSameImageAndCountsTowardTheLimit) {
   ASSERT_TRUE(h.arena.link(record, lensDimension, DimVector::POS, put));
   const auto image = captureClosure(h.vm, get);
   ASSERT_TRUE(image) << image.error().message;
-  ASSERT_TRUE(image->lens);
-  ASSERT_TRUE(image->lens->put);
-  EXPECT_TRUE(
-      std::holds_alternative<HeldClosureNode>(image->nodes[*image->lens->put]));
+  ASSERT_TRUE(
+      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens);
+  ASSERT_TRUE(
+      std::get<HeldClosureNode>(image->nodes[image->roots.front()]).lens->put);
+  EXPECT_TRUE(std::holds_alternative<HeldClosureNode>(
+      image
+          ->nodes[*std::get<HeldClosureNode>(image->nodes[image->roots.front()])
+                       .lens->put]));
   const auto total   = image->nodes.size();
   const auto refused = captureClosure(h.vm, get, total - 1);
   ASSERT_FALSE(refused) << "today's limit was per callback; this is one";
@@ -665,6 +675,146 @@ TEST(NestedClosureBudgetTest, AReclaimOnTheRunningVmSpendsNothing) {
   EXPECT_EQ(after.environmentCells, before.environmentCells);
   EXPECT_NE(engine.variables().at("g").front(), made->front())
       << "it moved, so an assembly ran on the borrowed VM";
+}
+
+// -- joint capture (N2) -----------------------------------------------------
+
+CellRef firstCaptureOf(Harness &h, const CellRef closure) {
+  return h.vm.closureValue(closure)->captures.front().front();
+}
+
+// $f and a $g that captured $f, held together: $g's capture is $f's own held
+// cell, so a write through the cell $f captured is read through $g.
+TEST(JointCaptureTest, ARootAndItsCapturerStayOneClosure) {
+  Harness h;
+  const auto seed = h.arena.makeScalarCell(std::int64_t{7});
+  const auto f    = h.over({seed});
+  const auto g    = h.over({f});
+  const std::array<CellRef, 2> roots{f, g};
+  const auto joint = captureClosures(h.vm, roots);
+  ASSERT_EQ(joint.perRoot.size(), 2U);
+  ASSERT_TRUE(joint.perRoot[0]) << joint.perRoot[0].error().message;
+  ASSERT_TRUE(joint.perRoot[1]) << joint.perRoot[1].error().message;
+  EXPECT_EQ(closureNodes(joint.image), 0U) << "g's capture is the root f";
+  const auto held = assembleClosures(h.vm, joint.image);
+  ASSERT_TRUE(held) << held.error().message;
+  ASSERT_EQ(held->size(), 2U);
+  const auto heldF = (*held)[*joint.perRoot[0]];
+  const auto heldG = (*held)[*joint.perRoot[1]];
+  EXPECT_EQ(firstCaptureOf(h, heldG), heldF);
+  const auto cell = firstCaptureOf(h, heldF);
+  ASSERT_TRUE(h.arena.setValueBits(cell, h.arena.valueKindOf(cell), 99U));
+  const auto through = firstCaptureOf(h, firstCaptureOf(h, heldG));
+  EXPECT_EQ(h.arena.asInt64(through), std::int64_t{99});
+  // The one-root capture of g alone is the old behaviour: a copy of f.
+  const auto alone = assembleClosure(h.vm, *captureClosure(h.vm, g));
+  ASSERT_TRUE(alone);
+  EXPECT_NE(firstCaptureOf(h, *alone), heldF);
+}
+
+// Two closures sharing one inner: the inner is one held closure.
+TEST(JointCaptureTest, ADiamondAcrossRootsIsOneHeldInner) {
+  Harness h;
+  const auto inner = h.over({h.arena.makeCell("seed")});
+  const auto left  = h.over({inner});
+  const auto right = h.over({inner});
+  const std::array<CellRef, 2> roots{left, right};
+  const auto joint = captureClosures(h.vm, roots);
+  ASSERT_TRUE(joint.perRoot[0] && joint.perRoot[1]);
+  EXPECT_EQ(closureNodes(joint.image), 1U) << "one inner for both roots";
+  const auto held = assembleClosures(h.vm, joint.image);
+  ASSERT_TRUE(held) << held.error().message;
+  EXPECT_EQ(firstCaptureOf(h, (*held)[0]), firstCaptureOf(h, (*held)[1]));
+  // Alone, each root copies the inner (the sum, not the union).
+  const auto a = captureClosure(h.vm, left);
+  const auto b = captureClosure(h.vm, right);
+  ASSERT_TRUE(a && b);
+  EXPECT_LT(joint.image.nodes.size(), a->nodes.size() + b->nodes.size());
+}
+
+// A chain with every link a root: linear in the chain, not the sum of prefixes.
+TEST(JointCaptureTest, EveryLinkOfAChainAsARootIsCopiedOnce) {
+  Harness h;
+  std::vector<CellRef> chain{h.over({h.arena.makeCell("seed")})};
+  for (std::size_t level = 1; level < 40; ++level)
+    chain.push_back(h.over({chain.back()}));
+  std::size_t sum = 0;
+  for (const auto root : chain) sum += captureClosure(h.vm, root)->nodes.size();
+  const auto joint = captureClosures(h.vm, chain);
+  for (const auto &outcome : joint.perRoot) ASSERT_TRUE(outcome);
+  EXPECT_EQ(joint.image.nodes.size(),
+            captureClosure(h.vm, chain.back())->nodes.size())
+      << "the union of the prefixes is the longest one";
+  EXPECT_LT(joint.image.nodes.size() * 10, sum);
+}
+
+// A refused root leaves the others held, as reclaim needs.
+TEST(JointCaptureTest, ARefusedRootDoesNotTakeTheOthersWithIt) {
+  Harness h;
+  const auto good  = h.over({h.arena.makeCell("a")});
+  const auto other = h.over({good});
+  const auto slice = h.arena.makeCell("positioned");
+  const auto next  = h.arena.makeCell("neighbour");
+  ASSERT_TRUE(h.arena.link(slice, h.core.dims().spin, DimVector::POS, next));
+  const auto bad = h.over({slice});
+  const std::array<CellRef, 3> roots{good, bad, other};
+  const auto joint = captureClosures(h.vm, roots);
+  ASSERT_EQ(joint.perRoot.size(), 3U);
+  EXPECT_TRUE(joint.perRoot[0]);
+  ASSERT_FALSE(joint.perRoot[1]);
+  EXPECT_THAT(joint.perRoot[1].error().message, HasSubstr("linked"));
+  ASSERT_TRUE(joint.perRoot[2]) << joint.perRoot[2].error().message;
+  ASSERT_EQ(joint.image.roots.size(), 2U);
+  const auto held = assembleClosures(h.vm, joint.image);
+  ASSERT_TRUE(held) << held.error().message;
+  EXPECT_EQ(firstCaptureOf(h, (*held)[*joint.perRoot[2]]),
+            (*held)[*joint.perRoot[0]]);
+}
+
+// The node limit is each root's own, counting what it adds: joining roots
+// refuses none that would be held alone, and one root over the limit is
+// refused by name without refusing the rest.
+TEST(JointCaptureTest, TheNodeLimitIsEachRootsOwnAndCountsOnlyWhatItAdds) {
+  Harness h;
+  const auto inner = h.over({h.arena.makeCell("seed")});
+  const auto outer = h.over({inner});
+  const auto alone = captureClosure(h.vm, outer);
+  ASSERT_TRUE(alone);
+  const auto total = alone->nodes.size();
+  const std::array<CellRef, 2> roots{inner, outer};
+  // Inner first: outer then adds only what is beyond the inner.
+  const auto fits = captureClosures(h.vm, roots, total);
+  ASSERT_TRUE(fits.perRoot[0] && fits.perRoot[1]);
+  EXPECT_GT(fits.image.nodes.size(), 0U);
+  const std::array<CellRef, 2> reversed{outer, inner};
+  const auto small = captureClosures(h.vm, reversed, total - 1);
+  ASSERT_FALSE(small.perRoot[0]);
+  EXPECT_THAT(small.perRoot[0].error().message, HasSubstr("exceeds its limit"));
+  EXPECT_TRUE(small.perRoot[1]) << "the other root is held";
+}
+
+// A cycle through a root is refused by name for that root alone, and the
+// roll-back leaves the others' nodes alone.
+TEST(JointCaptureTest, ACycleThroughARootIsRefusedByNameForThatRootAlone) {
+  Harness h;
+  const auto seed   = h.arena.makeCell("seed");
+  const auto solo   = h.over({seed});
+  const auto fine   = h.over({h.arena.makeCell("x")});
+  const auto parsed = h.vm.closureValue(solo);
+  ASSERT_TRUE(parsed);
+  ASSERT_FALSE(parsed->referenceCells.empty());
+  ASSERT_TRUE(h.arena.setValueBits(parsed->referenceCells.back().first,
+                                   xanadu::ValueKind::Int64,
+                                   static_cast<std::uint64_t>(solo)));
+  const std::array<CellRef, 3> roots{fine, solo, fine};
+  const auto joint = captureClosures(h.vm, roots);
+  EXPECT_TRUE(joint.perRoot[0]);
+  ASSERT_FALSE(joint.perRoot[1]);
+  EXPECT_THAT(joint.perRoot[1].error().message, HasSubstr("captures itself"));
+  EXPECT_TRUE(joint.perRoot[2]);
+  const auto held = assembleClosures(h.vm, joint.image);
+  ASSERT_TRUE(held) << held.error().message;
+  EXPECT_EQ(held->size(), 2U);
 }
 
 } // namespace
