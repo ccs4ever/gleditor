@@ -1428,3 +1428,17 @@ dimension operands, term operands, cursor PCs). A slot costs two operations, not
 gained `groupDimensionOperand` (ProjectTopology's edge dimensions) and `cellNumberOperand` (Find,
 FieldSet), which closes their round-trip pins. The restore-bindings operand slot is written as
 `OpHandle`. Ops format 5; fixtures regenerated.
+
+### 28.1 The `:export-lib` refusal: what the slot targets are (2026-12-09)
+
+`ZigzagVisualizerTest.CommandOmnibarViewAndLibraryCommands` fails at `:export-lib std:ui <path>`.
+`VortexHost::exportLibrary` promotes the module into a fresh `xanadu::Store` (0 operations), and
+`promote` refuses at the check that a handle's persistent target exists in the destination
+(`arena_manifold.cpp`, `store.getCompactOp(*target)`). Instrumented, the refused slot is an ephemeral
+handle whose target is cell 2, text `home`, a persistent cell held by the visualizer's own engine
+store: the host is built over `&engine_->manifold()`, so the arena's base manifold is the user's
+slice and `home` is that slice's root cell, not a cell the library minted. Before the flip such a
+slot was an Int64 number promote never checked, so the exported module carried a number naming a
+cell of another store. By the owner's ruling this is a cell of another store, not the library's own,
+so option A (copy the stored target) does not apply and option C (a cross-store `ForeignOpHandle`)
+awaits the owner's go-ahead.
