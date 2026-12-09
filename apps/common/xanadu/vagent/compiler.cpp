@@ -1151,7 +1151,7 @@ private:
   CellRef reference(CellRef target) {
     const auto cell = own(zigzag::vortex::makeReferenceCell(
         core_.arena(), zigzag::vortex::CellReference{target}));
-    recRef(cell, classify(target), static_cast<std::int64_t>(target));
+    recRef(cell, classify(target), static_cast<std::int64_t>(target), {}, true);
     return cell;
   }
   // A head-valued convention cell — the operand slot that stays

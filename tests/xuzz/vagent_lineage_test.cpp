@@ -349,16 +349,15 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   auto &a0 = h.arena();
 
   // The shape storeVarRef's var.slot arm writes for `child := spawn
-  // A()`: a stable holder named "var.slot" whose typed value carries
-  // the member's arena position — writeValue keeps the slot identity
-  // (fragment bindings resolved it) and the relocation mark rides the
-  // holder beside it, the manifest restateRefSlots rewrites at.
+  // A()`: a stable holder named "var.slot" whose value is a reference
+  // to the member — writeValue keeps the slot identity (fragment
+  // bindings resolved it) and promote relocates the reference by what it
+  // names, with no mark or manifest.
   const auto agent   = a0.makeCell("agent");
   const auto member  = a0.makeCell("child-member");
   const auto vars    = a0.dimensionNamed("d.vars").value();
   const auto values  = a0.dimensionNamed("d.values").value();
   const auto nameDim = a0.dimensionNamed("d.name").value();
-  const auto reloc   = a0.dimensionNamed("d.mesh.relocation").value();
   const auto record  = a0.makeCell("child");
   const auto holder  = a0.makeCell();
   zigzag::expectWritten(a0.link(record, values, Posward, holder));
@@ -366,8 +365,7 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
       a0.link(holder, nameDim, Posward, a0.makeCell("var.slot")));
   h.context->core.writeValue(
       holder, 0, std::nullopt,
-      zigzag::vortex::CellValue{static_cast<std::int64_t>(member)});
-  zigzag::expectWritten(a0.link(holder, reloc, Posward, a0.makeCell("cell")));
+      zigzag::vortex::CellValue{zigzag::vortex::CellReference{member}});
   zigzag::expectWritten(
       a0.link(zigzag::rankTail(a0, agent, vars), vars, Posward, record));
 
@@ -384,11 +382,11 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   ASSERT_NE(rec1, noCell) << "the var record did not fold";
   const auto held = a1.linked(rec1, values1, Posward);
   ASSERT_TRUE(held.has_value());
-  const auto named = referentOf(a1, *held);
-  ASSERT_TRUE(named.has_value());
+  const auto named = a1.handleTarget(*held);
+  ASSERT_TRUE(named.has_value()) << "the var.slot stayed a reference";
   const auto restated = *named;
   EXPECT_TRUE(a1.contains(restated))
-      << "the var.slot's position names a live cell on the new arena";
+      << "the var.slot's reference names a live cell on the new arena";
   if (a1.contains(restated)) EXPECT_EQ(a1.textOf(restated), "child-member");
 }
 
@@ -756,7 +754,7 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
 
   // `task := adopt` is the real storeVarRef path: the hoisted result
   // binding writes the child intention's position through the var.slot
-  // holder with the relocation mark — the shape the earlier test mints
+  // holder as a reference cell — the shape the earlier test mints
   // by hand, driven here by an actual turn.
   auto artifacts =
       compileArtifacts("module demo\nevent Tick\nevent Go { x: Int, y: Int }\n"
@@ -790,11 +788,13 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto parked = zigzag::rankAfter(a0, image->agentCell, iDim) |
                       std::ranges::to<std::vector>();
   ASSERT_EQ(parked.size(), 1u);
-  const auto held = zigzag::vortex::cellNumber(a0, *slot);
+  const auto held = a0.handleTarget(*slot);
   ASSERT_TRUE(held.has_value());
   EXPECT_EQ(*held, parked.front());
-  EXPECT_TRUE(a0.linked(*slot, reloc, Posward).has_value())
-      << "storeVarRef left the var.slot holder unmarked";
+  EXPECT_TRUE(a0.handleTarget(*slot).has_value())
+      << "storeVarRef left the var.slot holder as a number";
+  EXPECT_FALSE(a0.linked(*slot, reloc, Posward).has_value())
+      << "a reference cell needs no relocation mark";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
@@ -806,7 +806,7 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto slot1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(slot1.has_value());
-  const auto restated = zigzag::vortex::cellNumber(a1, *slot1);
+  const auto restated = a1.handleTarget(*slot1);
   ASSERT_TRUE(restated.has_value());
   const auto intention1 =
       zigzag::rankAfter(a1, c1->agentCell,

@@ -72,6 +72,15 @@ struct ExecutorHarness {
   }
 };
 
+// A var.slot's holder is a reference cell now, so a bound handle reads back
+// through the reference and not as a number.
+static std::optional<std::int64_t>
+boundHandle(const zigzag::ArenaManifold &arena, CellRef holder) {
+  const auto target = arena.handleTarget(holder);
+  if (!target) return std::nullopt;
+  return static_cast<std::int64_t>(*target);
+}
+
 TEST(VagentExecutorTest, WakeTurnBumpsTurnAndLeavesNoResiduals) {
   ExecutorHarness h;
   VagentExecutor exec;
@@ -1023,7 +1032,7 @@ TEST(VagentExecutorTest, BoundAdoptAndDropTaskRoundTripTheHandle) {
   const auto handle =
       arena.linked(*taskRec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(handle.has_value());
-  EXPECT_EQ(arena.asInt64(*handle).value_or(-1),
+  EXPECT_EQ(boundHandle(arena, *handle).value_or(-1),
             static_cast<std::int64_t>(parked.front()));
 
   // Turn 2 — `drop task` resolves the handle back to the record and
@@ -1071,7 +1080,8 @@ TEST(VagentExecutorTest, SpawnMintsTheChildAndRouteResolvesIt) {
   const auto bound =
       arena.linked(*childRec, h.ctx.core.dims().values, DimVector::POS);
   ASSERT_TRUE(bound.has_value());
-  const auto spawned = static_cast<CellRef>(arena.asInt64(*bound).value_or(-1));
+  const auto spawned =
+      static_cast<CellRef>(boundHandle(arena, *bound).value_or(-1));
   // The bound handle is the spawned member — an A-named cell that
   // isn't the running agent's own cell.
   const auto spawnedName =
@@ -3573,7 +3583,7 @@ TEST(VagentExecutorTest, DownOnChildRaisesChildDownAndFailsItsWaits) {
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto member = arena.asInt64(*childRef);
+  const auto member = boundHandle(arena, *childRef);
   ASSERT_TRUE(member);
   // The adapter's monitored-loss report: §"internal events"' Down
   // rung raises ChildDown and fails intentions waiting on the child —
@@ -3629,7 +3639,7 @@ TEST(VagentExecutorTest, OrderlyStopSuppressesTheTrailingActorDown) {
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto member = arena.asInt64(*childRef);
+  const auto member = boundHandle(arena, *childRef);
   ASSERT_TRUE(member);
   // §4.5: "the parent reports one ChildStopping even when the
   // runtime's ActorDown follows it" — the stop's pre-mark makes the
@@ -3693,8 +3703,8 @@ TEST(VagentExecutorTest, OrderlyStopFailsWaitsParkedOnTheChild) {
   const auto childVar =
       varsRecord(arena, core, image->agentCell, "child", false);
   ASSERT_TRUE(childVar);
-  const auto member = arena.asInt64(
-      *arena.linked(*childVar, core.dims().values, DimVector::POS));
+  const auto member = boundHandle(
+      arena, *arena.linked(*childVar, core.dims().values, DimVector::POS));
   ASSERT_TRUE(member);
   exec.childStopping(arena, core, image->agentCell,
                      static_cast<CellRef>(*member), "terminate");
@@ -3730,8 +3740,8 @@ TEST(VagentExecutorTest, AdapterSideStopCauseRaisesChildStoppingAndFailsWaits) {
   const auto childVar =
       varsRecord(arena, core, image->agentCell, "child", false);
   ASSERT_TRUE(childVar);
-  const auto member = arena.asInt64(
-      *arena.linked(*childVar, core.dims().values, DimVector::POS));
+  const auto member = boundHandle(
+      arena, *arena.linked(*childVar, core.dims().values, DimVector::POS));
   ASSERT_TRUE(member);
   // §4.5's adapter-side half: a lapsed lease is an orderly stop the
   // executor cannot see — the adapter stages the same envelope the
@@ -3794,7 +3804,7 @@ TEST(VagentExecutorTest,
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto member = arena.asInt64(*childRef);
+  const auto member = boundHandle(arena, *childRef);
   ASSERT_TRUE(member);
   // §8.6: the refusal raises SpawnFailed and fails the deliveries
   // staged to the member's name — the staged emit was never
@@ -3829,7 +3839,7 @@ TEST(VagentExecutorTest, MovedRebindsStalePeerRefsAndRaisesMoved) {
   const auto childRef =
       arena.linked(*childVar, core.dims().values, DimVector::POS);
   ASSERT_TRUE(childRef);
-  const auto oldMember = arena.asInt64(*childRef);
+  const auto oldMember = boundHandle(arena, *childRef);
   ASSERT_TRUE(oldMember);
   const auto name = arena.linked(static_cast<CellRef>(*oldMember),
                                  core.dims().name, DimVector::POS);

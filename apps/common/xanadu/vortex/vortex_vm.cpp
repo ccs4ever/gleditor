@@ -169,13 +169,18 @@ bool readsHostState(const OpcodeKind kind) {
   return opcodeInfo(kind).readsHostState;
 }
 
+/// Thrown by toInt/toDouble for a reference: a reference names a cell and is
+/// no number, so arithmetic, comparison and sign reads refuse it. Opcodes that
+/// mean to read a reference take it as one (resolveCell). The VM catches this
+/// at the opcode boundary and reports the ordinary typed Precondition fault.
+struct ReferenceIsNotANumber {};
+
 double toDouble(const CellValue &val) {
   if (std::holds_alternative<double>(val)) return std::get<double>(val);
   if (std::holds_alternative<std::int64_t>(val))
     return static_cast<double>(std::get<std::int64_t>(val));
   if (std::holds_alternative<bool>(val)) return std::get<bool>(val) ? 1.0 : 0.0;
-  if (const auto *reference = std::get_if<CellReference>(&val))
-    return static_cast<double>(reference->cell);
+  if (std::holds_alternative<CellReference>(val)) throw ReferenceIsNotANumber{};
   try {
     return std::stod(std::get<std::string>(val));
   } catch (...) {
@@ -189,10 +194,7 @@ std::int64_t toInt(const CellValue &val) {
   if (std::holds_alternative<double>(val))
     return static_cast<std::int64_t>(std::get<double>(val));
   if (std::holds_alternative<bool>(val)) return std::get<bool>(val) ? 1 : 0;
-  // The number a reference's cell has, for the opcodes whose contract is to
-  // read it (CellOfInt/IntOfCell, Compare); no other path asks.
-  if (const auto *reference = std::get_if<CellReference>(&val))
-    return static_cast<std::int64_t>(reference->cell);
+  if (std::holds_alternative<CellReference>(val)) throw ReferenceIsNotANumber{};
   try {
     return std::stoll(std::get<std::string>(val));
   } catch (...) {
@@ -241,6 +243,10 @@ std::optional<CellRef> resolveCell(
     }
   }
   if (idx < inputs.size()) {
+    if (const auto *reference = std::get_if<CellReference>(&inputs[idx]))
+      return arena.contains(reference->cell)
+                 ? std::optional<CellRef>{reference->cell}
+                 : std::nullopt;
     auto c = static_cast<CellRef>(toInt(inputs[idx]));
     if (arena.contains(c)) {
       return c;
@@ -3217,6 +3223,23 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                             const std::vector<CellValue> &inputs,
                             std::vector<CellValue> &outputs,
                             const std::optional<CellRef> cursor, bool &jumped) {
+  try {
+    return runOpcodeBody(kind, opcode, inputs, outputs, cursor, jumped);
+  } catch (const ReferenceIsNotANumber &) {
+    return {.success           = false,
+            .contractViolation = ContractViolationKind::Precondition,
+            .failingClause     = opcode,
+            .errorMessage =
+                std::format("{}: a reference names a cell and is not a number",
+                            opcodeInfo(kind).identifier)};
+  }
+}
+
+ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
+                                        const std::vector<CellValue> &inputs,
+                                        std::vector<CellValue> &outputs,
+                                        const std::optional<CellRef> cursor,
+                                        bool &jumped) {
   const auto family = opcodeInfo(kind).family;
   if (family == Family::Frame)
     return {.success      = false,

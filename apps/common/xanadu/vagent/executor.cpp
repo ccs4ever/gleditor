@@ -539,7 +539,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     std::vector<CellValue> out;
     if (refs) refs->clear();
     if (term == noCell) return out;
-    const auto reloc = arena.dimensionNamed("d.mesh.relocation");
     for (const CellRef arg : zigzag::rankAfter(arena, term, core.dims().step)) {
       if (const auto target = arena.handleTarget(arg)) {
         // A reference cell passes as its referent's number — the stored
@@ -550,10 +549,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
       if (const auto n = arena.asInt64(arg)) {
         out.emplace_back(*n);
-        if (refs)
-          refs->push_back(reloc && arena.linked(arg, *reloc, DimVector::POS)
-                              ? static_cast<CellRef>(*n)
-                              : noCell);
+        if (refs) refs->push_back(noCell);
         continue;
       }
       if (const auto d = arena.asDouble(arg)) {
@@ -609,14 +605,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const auto mark = arena.linked(*holder, core.dims().name, DimVector::POS);
       if (mark && arena.textOf(*mark) == "var.slot") {
         core.writeValue(*holder, 0, std::nullopt, val);
-        // A slot that once held a cell ref keeps the relocation mark
-        // until cleared — a stale manifest would harvest the plain
-        // integer as a position and corrupt it at the next fold. No
-        // dim means no mark can exist — dimensionNamed, not mint.
-        if (const auto reloc = arena.dimensionNamed("d.mesh.relocation"))
-          if (const auto stale = arena.linked(*holder, *reloc, DimVector::POS))
-            zigzag::expectWritten(
-                arena.unlink(*holder, *reloc, DimVector::POS));
         return;
       }
     }
@@ -626,16 +614,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   };
 
   // The ref-valued storeVar: `child := spawn A()` / `task := adopt G()`
-  // bind a live cell, and the Int64 that carries its position must ride
-  // the relocation manifest — verbatim through promote it dead-reads on
-  // the rebuilt arena. On a var.slot the mark goes on the holder beside
-  // the typed value writeValue writes; a plain record takes a fresh
-  // refCell, the same shape outbox refs mint.
+  // bind a live cell. A var.slot's holder becomes a reference cell naming
+  // it (promote relocates a reference by what it names, so no manifest
+  // mark is needed); a plain record takes a fresh refCell, the shape
+  // outbox refs mint.
   const auto storeVarRef = [&](CellRef rec, CellRef referent) {
     // A bare `none` arrives as position 0 — noCell is never a live
-    // referent, and marking it would harvest the Opt's empty state as
-    // a pointer. Route it through the scalar store, which also clears
-    // any mark a previous ref left on the slot.
+    // referent. Route it through the scalar store, which also settles
+    // the slot as a plain value.
     if (referent == noCell) {
       storeVar(rec, CellValue{std::int64_t{0}});
       return;
@@ -643,41 +629,22 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (const auto holder =
             arena.linked(rec, core.dims().values, DimVector::POS)) {
       const auto mark = arena.linked(*holder, core.dims().name, DimVector::POS);
-      if (mark && arena.textOf(*mark) == "var.slot") {
-        core.writeValue(*holder, 0, std::nullopt,
-                        CellValue{static_cast<std::int64_t>(referent)});
-        const auto reloc = core.findOrMintDimension("d.mesh.relocation");
-        if (!arena.linked(*holder, reloc, DimVector::POS))
-          zigzag::expectWritten(arena.link(*holder, reloc, DimVector::POS,
-                                           arena.makeCell("cell")));
+      if (mark && arena.textOf(*mark) == "var.slot" &&
+          core.writeValue(*holder, 0, std::nullopt,
+                          CellValue{CellReference{referent}}))
         return;
-      }
     }
     zigzag::expectWritten(arena.link(rec, core.dims().values, DimVector::POS,
                                      refCell(arena, core, referent)));
   };
 
-  // A produced Int64 is a position when the fragment's declared result
-  // type carries refs — Cell/Intention/Agent handles, containers and
-  // user terms all mint cells. Opt<X> inherits X's answer (`none` is
-  // the bare 0 storeVarRef routes to the scalar path); the plain
-  // scalars never mint. The CellValue alone cannot say which side an
-  // Int64 sits on — `some(5)` and a ref are the same bits — so the
-  // descriptor's `+d.name` spelling is the only honest channel.
-  const auto refTypedResult = [&](CellRef head, const CellValue &val) {
-    if (!std::holds_alternative<std::int64_t>(val)) return false;
-    const auto type = meta.resultTypeOf(head);
-    if (!type) return false;
-    std::string_view inner{*type};
-    // `<any>` is the lowering's stamp for a thunk whose real type the
-    // checker did not thread through — unclassifiable Int64s take the
-    // scalar path, the same default as a descriptor-less head.
-    if (inner.empty() || inner == "<any>") return false;
-    if (inner.starts_with("Opt<") && inner.ends_with('>'))
-      inner = inner.substr(4, inner.size() - 5);
-    return inner != "Int" && inner != "Float" && inner != "Str" &&
-           inner != "Bool" && inner != "()" && inner != "Duration" &&
-           inner != "Time";
+  // A produced reference: runFragment converts a handle-typed Int64
+  // result at the VM boundary, so a host reads it as what it is.
+  const auto producedReference =
+      [](const CellValue &val) -> std::optional<CellRef> {
+    if (const auto *reference = std::get_if<CellReference>(&val))
+      return reference->cell;
+    return std::nullopt;
   };
 
   // §9.2's lifecycle events: a raise journals the percept — it is
@@ -1438,9 +1405,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (const auto bound = field("result"); bound != noCell)
             if (const auto rec =
                     varsRecord(arena, core, agent, arena.textOf(bound), true)) {
-              if (refTypedResult(*head, *outcome.result))
-                storeVarRef(*rec, static_cast<CellRef>(
-                                      std::get<std::int64_t>(*outcome.result)));
+              if (const auto produced = producedReference(*outcome.result))
+                storeVarRef(*rec, *produced);
               else
                 storeVar(*rec, *outcome.result);
             }
@@ -1489,15 +1455,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               if (outcome.refusal == MetaRunOutcome::Refusal::None &&
                   outcome.produced && outcome.result) {
                 core.writeValue(holder, 0, std::nullopt, *outcome.result);
-                // A ref-valued field carries the same mark a var.slot
-                // does — the fresh holder starts unmarked, so this
-                // only ever adds.
-                if (refTypedResult(*head, *outcome.result)) {
-                  const auto reloc =
-                      core.findOrMintDimension("d.mesh.relocation");
-                  zigzag::expectWritten(arena.link(
-                      holder, reloc, DimVector::POS, arena.makeCell("cell")));
-                }
               }
             }
       };
@@ -2111,11 +2068,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // through #FIND. A ref-typed Int64 answer mints refCell —
         // unmarked it dead-reads through the next fold.
         const auto value =
-            refTypedResult(answerHead, *outcome.result)
-                ? refCell(arena, core,
-                          static_cast<CellRef>(
-                              std::get<std::int64_t>(*outcome.result)))
-                : zigzag::vortex::makeValueCell(arena, *outcome.result);
+            zigzag::vortex::makeValueCell(arena, *outcome.result);
         stageOutbox("answer", value, senderName, {}, noCell, requestId, pred);
         continue;
       }
@@ -2237,9 +2190,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto v = arena.linked(*rec, core.dims().values, DimVector::POS))
         if (const auto dst =
                 varsRecord(arena, core, agent, arena.textOf(*v), true)) {
-          if (refTypedResult(head, *outcome.result))
-            storeVarRef(*dst, static_cast<CellRef>(
-                                  std::get<std::int64_t>(*outcome.result)));
+          if (const auto produced = producedReference(*outcome.result))
+            storeVarRef(*dst, *produced);
           else
             storeVar(*dst, *outcome.result);
         }
@@ -2449,19 +2401,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               // not a handle — a structured answer stays a ref for
               // `r.field`/#FIND. An `as g` binding always takes the
               // ref: its value is the term to Find on. The store goes
-              // through the classified helpers — a marked leaf (a
-              // ref-typed answer) stays a ref, and a var.slot keeps
+              // through the classified helpers — a reference answer
+              // stays a reference, and a var.slot keeps
               // its holder.
               bool stored = false;
               if (!corr.empty() && bound != noCell) {
-                const auto reloc = arena.dimensionNamed("d.mesh.relocation");
-                const auto n     = arena.asInt64(bound);
+                const auto n = arena.asInt64(bound);
                 if (const auto target = arena.handleTarget(bound)) {
                   storeVarRef(*dst, *target);
-                  stored = true;
-                } else if (reloc &&
-                           arena.linked(bound, *reloc, DimVector::POS) && n) {
-                  storeVarRef(*dst, static_cast<CellRef>(*n));
                   stored = true;
                 } else if (n) {
                   storeVar(*dst, CellValue{*n});

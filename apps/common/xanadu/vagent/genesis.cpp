@@ -378,7 +378,7 @@ rebindDimRecords(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
     if (!dim) return std::unexpected(dim.error());
     if (const auto slot =
             arena.linked(member, meta.binds().dims.refFor, Posward)) {
-      writeReferent(arena, meta.core(), *slot, *dim);
+      writeReferent(arena, *slot, *dim, *slot);
       dimHandled.insert(*slot);
     } else {
       writeInt(arena, member, static_cast<std::int64_t>(*dim));
@@ -430,7 +430,7 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
         endpoint = meta.codeNamed(label);
       }
       if (endpoint) {
-        writeReferent(arena, meta.core(), *marked, *endpoint);
+        writeReferent(arena, *marked, *endpoint, *marked);
         ++names;
       } else {
         faults.emplace_back(std::format(

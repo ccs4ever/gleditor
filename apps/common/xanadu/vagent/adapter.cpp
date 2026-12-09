@@ -580,18 +580,15 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       // +d.marshal-marked compound head leaks its own args into the
       // rank as apparent siblings — +d.step is one dimension, so the
       // marshal's mark is the only surviving signal — and a
-      // relocation-marked Int64 is a live arena position that means
+      // reference cell is a live arena position that means
       // nothing off-node. Any of them renders a corrupt percept —
       // refuse the send honestly instead, the same deliveryFailed
       // arm transport faults take.
-      const auto relocation = core.findOrMintDimension("d.mesh.relocation");
-      const auto marshal    = core.findOrMintDimension("d.marshal");
+      const auto marshal = core.findOrMintDimension("d.marshal");
       for (const CellRef child :
            zigzag::rankAfter(arena, entry.payloadCell, core.dims().step)) {
         const auto refMarked = [&] {
-          if (arena.handleTarget(child)) return true;
-          const auto r = arena.linked(child, relocation, DimVector::POS);
-          return r && arena.textOf(*r) == "cell";
+          return arena.handleTarget(child).has_value();
         };
         if (!arena.linked(child, core.dims().name) ||
             arena.linked(child, marshal, DimVector::POS) || refMarked()) {

@@ -119,14 +119,13 @@ restateScopeArms(Store &lineage, xanadu::MicroversionId version,
   return version;
 }
 
-/// The emitter marks the Int64 cells that still carry a position (the VM-read
-/// convention cells of `reference`, and var slots): each takes `+d.ref` from a
-/// `+d.refs` record or `+d.mesh.relocation`. That Int64 is an arena position
-/// authored at emission — verbatim through promote, stale on the fold — so the
-/// publish restates every marked cell at the twin of the position it names;
-/// name-records' labels still outrank the value when genesis (e) does run.
-/// Reference cells (operand slots, recipe members, record fields) are not
-/// marked: promote relocates them by what they name.
+/// The one Int64 cells that still carry an arena position are the recipe
+/// members a reify copy writes (a later card converts them): each takes
+/// `+d.ref` from a `+d.refs` record and the `+d.mesh.relocation` marker. That
+/// Int64 is authored in the session arena — verbatim through promote, stale on
+/// the fold — so the publish restates every such cell at the twin of the
+/// position it names. Reference cells (operand slots, var slots, record fields)
+/// are not marked: promote relocates them by what they name.
 [[nodiscard]] xanadu::MicroversionId
 restateRefSlots(Store &lineage, xanadu::MicroversionId version,
                 ArenaManifold &arena, const zigzag::Promoted &promoted) {
@@ -169,62 +168,7 @@ restateRefSlots(Store &lineage, xanadu::MicroversionId version,
               arena.linked(*record, refDim, zigzag::DimVector::POS))
         restate(*slot);
   }
-  // The dense half of the relocation contract: a `d.mesh.relocation`
-  // mark on a cell is itself the manifest — a var slot's holder carries no
-  // recipe chain to find it by. The rewrite is idempotent beside the
-  // chain arm's (a slot either walk reaches names the same twin).
-  if (const auto relocDim = dimOf("d.mesh.relocation");
-      relocDim != zigzag::noCell)
-    for (std::size_t dense = 0; dense < arena.cellCount(); ++dense) {
-      const auto cell =
-          static_cast<zigzag::CellRef>(zigzag::ephemeralBit | dense);
-      if (!arena.holdsOwn(cell)) continue;
-      if (!arena.linked(cell, relocDim, zigzag::DimVector::POS)) continue;
-      restate(cell);
-    }
   return version;
-}
-
-/// Every slot cell carrying the `+d.mesh.relocation → "cell"` mark —
-/// the dense half of the manifest walk, slot-level so the caller
-/// decides which slots count (a regenesis cycle seeds only
-/// session-minted slots' referents; the recipe's band cells are
-/// replay-minted and must stay out).
-[[nodiscard]] std::vector<zigzag::CellRef>
-markedRelocationSlots(ArenaManifold &arena) {
-  zigzag::DimRef marker = zigzag::noCell;
-  for (const auto dim : arena.dimensions())
-    if (arena.textOf(dim) == "d.mesh.relocation") {
-      marker = dim;
-      break;
-    }
-  std::vector<zigzag::CellRef> slots;
-  if (marker == zigzag::noCell) return slots;
-  for (std::size_t dense = 0; dense < arena.cellCount(); ++dense) {
-    const auto cell =
-        static_cast<zigzag::CellRef>(zigzag::ephemeralBit | dense);
-    if (!arena.holdsOwn(cell)) continue;
-    if (arena.linked(cell, marker, zigzag::DimVector::POS))
-      slots.push_back(cell);
-  }
-  return slots;
-}
-
-/// A non-name ref slot carries `+d.mesh.relocation → "cell"` — the
-/// emission's own "this Int64 is a position" mark (fragment.cpp's
-/// refsRecord). Promote's walk sees edges only, so a referent named
-/// solely by that scalar never reaches the band: harvest every marked
-/// slot's position as a promote root, and restateRefSlots then has a
-/// twin to write back. Name-record slots re-resolve by label at
-/// genesis (e), so only the marked slots need seeding.
-[[nodiscard]] std::vector<zigzag::CellRef>
-harvestRelocationTargets(ArenaManifold &arena) {
-  std::vector<zigzag::CellRef> targets;
-  for (const auto slot : markedRelocationSlots(arena)) {
-    const auto named = zigzag::vortex::cellNumber(arena, slot);
-    if (named && zigzag::isEphemeral(*named)) targets.push_back(*named);
-  }
-  return targets;
 }
 
 } // namespace
@@ -302,8 +246,6 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // the enumeration's restatement below.
   std::vector<zigzag::CellRef> extra;
   if (dimsDim != zigzag::noCell) extra.push_back(dimsDim);
-  for (const auto target : harvestRelocationTargets(arena))
-    extra.push_back(target);
   std::vector<zigzag::CellRef> arenaPositions;
   if (varsDim != zigzag::noCell && valuesDim != zigzag::noCell &&
       stepDim != zigzag::noCell)
@@ -482,20 +424,6 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
     if (!zigzag::isEphemeral(ref) && ref > imageExtent) {
       durable.push_back(ref);
     }
-  }
-  // The marked-ref harvest, convention-filtered: a state-side
-  // `d.mesh.relocation` slot's Int64-carried referent never reaches
-  // promote through the edge walk — a `var child` member or a staged
-  // entry's payload lives only behind that scalar. The recipe's own
-  // marks pair their slots through +d.ref/+d.refFor (fragment.cpp's
-  // refsRecord), and genesis replay re-mints those referents —
-  // seeding one re-installs the clause beside the replayed copy.
-  const auto refDim = arena.dimensionNamed("d.ref");
-  for (const auto slot : markedRelocationSlots(arena)) {
-    if (!zigzag::isEphemeral(slot)) continue;
-    if (refDim && arena.linked(slot, *refDim, zigzag::DimVector::NEG)) continue;
-    const auto target = zigzag::vortex::cellNumber(arena, slot);
-    if (target && zigzag::isEphemeral(*target)) durable.push_back(*target);
   }
   // Opt the same state-side shadows into committing edge-clears: the
   // `d.patch`/`d.code` rank unlinks unlearn/de-registration drop can now be

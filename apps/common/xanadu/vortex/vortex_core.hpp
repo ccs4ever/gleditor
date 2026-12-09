@@ -368,12 +368,6 @@ public:
   /// through slotTarget(); inputsOf()/outputsOf() resolve them to operands.
   [[nodiscard]] zigzag::RankView<ArenaManifold>
   wingSlots(CellRef opcode, DimVector side) const noexcept;
-  /// The opcode whose wing @p slot hangs on, by structure alone (the cell's
-  /// value is not read, so a slot not yet written still answers): how a caller
-  /// tells a wing slot from any other marked cell, which the kind cannot.
-  /// A descriptor's record chain hangs on +d.grab the same way, so a caller
-  /// asks only about cells that are slots or marked refs.
-  [[nodiscard]] std::optional<CellRef> wingOwner(CellRef slot) const;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
   void bindInput(CellRef opcode, CellRef operand);

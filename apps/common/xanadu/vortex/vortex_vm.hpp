@@ -956,6 +956,10 @@ private:
                                     std::vector<CellValue> &outputs,
                                     std::optional<CellRef> cursor,
                                     bool &jumped);
+  ExecutionResult runOpcodeBody(OpcodeKind kind, CellRef opcode,
+                                const std::vector<CellValue> &inputs,
+                                std::vector<CellValue> &outputs,
+                                std::optional<CellRef> cursor, bool &jumped);
   ExecutionResult executeStreamOpcode(OpcodeKind kind, CellRef opcode,
                                       std::vector<CellValue> &outputs,
                                       std::optional<CellRef> cursor);

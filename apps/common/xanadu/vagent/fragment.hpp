@@ -159,9 +159,9 @@ struct FragmentContext {
 //                  or recipe member cell — never +d.values, which evicts
 //                  links; a nameless operand slot has no record)
 //     +d.name    → name cell — NAME-record (label/call/run/dim);
-//                  absent → REF-record
+//                  absent → REF-record (only a reify copy writes one)
 //     +d.grab    → role cell ("call" | "run") — name-records only
-//     marked non-name cells carry +d.mesh.relocation → "cell"
+//     a reify copy's REF-record cells carry +d.mesh.relocation → "cell"
 //
 //   +d.recipe members (int64 positional content, +d.step chained)
 //     literal member      int64 = source cell position (content copy)

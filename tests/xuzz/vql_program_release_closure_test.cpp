@@ -338,7 +338,6 @@ TEST(VortexProgramCopyOutTest, AProgramReachableFromAResultSurvivesTheRelease) {
             std::optional<std::int64_t>{9});
   for (const CellRef slot : h.core.wingSlots(*firstCopy, DimVector::POS)) {
     EXPECT_EQ(h.arena.valueKindOf(slot), xanadu::ValueKind::OpHandle);
-    EXPECT_EQ(h.core.wingOwner(slot), *firstCopy);
   }
 }
 

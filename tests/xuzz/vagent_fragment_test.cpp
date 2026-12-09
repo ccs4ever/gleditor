@@ -543,7 +543,7 @@ agent MetaUser {
   for (const auto record : h.chain(head, fdims.refs)) {
     const auto marked = h.arena.linked(record, fdims.ref, Posward);
     ASSERT_TRUE(marked.has_value());
-    EXPECT_FALSE(h.core.wingOwner(*marked).has_value())
+    EXPECT_NE(h.arena.valueKindOf(*marked), xanadu::ValueKind::OpHandle)
         << "a refs record marks an operand slot";
   }
   for (const auto member : h.chain(head, fdims.recipe)) {
@@ -555,13 +555,15 @@ agent MetaUser {
   for (const auto record : h.chain(*copy, fdims.refs)) {
     const auto marked = h.arena.linked(record, fdims.ref, Posward);
     ASSERT_TRUE(marked.has_value());
-    EXPECT_FALSE(h.core.wingOwner(*marked).has_value());
+    EXPECT_NE(h.arena.valueKindOf(*marked), xanadu::ValueKind::OpHandle);
   }
 
   std::size_t slots = 0;
   for (std::size_t cell = 0; cell < h.arena.cellCount(); ++cell) {
     const auto ref = static_cast<CellRef>(zigzag::ephemeralBit | cell);
-    if (!h.arena.holdsOwn(ref) || !h.core.wingOwner(ref)) continue;
+    if (!h.arena.holdsOwn(ref) ||
+        h.arena.valueKindOf(ref) != xanadu::ValueKind::OpHandle)
+      continue;
     ++slots;
     EXPECT_FALSE(h.arena.linked(ref, fdims.meshRelocation, Posward).has_value())
         << "an operand slot carries the relocation marker";
