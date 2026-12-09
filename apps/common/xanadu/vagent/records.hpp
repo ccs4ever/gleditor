@@ -53,8 +53,8 @@ inline void unlinkRank(zigzag::ArenaManifold &arena, CellRef cell, DimRef dim) {
 /// What a reference cell names. A reference is a cell of its own (an OpHandle),
 /// never an integer, so promote and export relocate it by what it names; an
 /// Int64 is a number and nothing else. The Int64 reading survives only for the
-/// convention cells the VM reads as numbers (compiler.cpp's `reference`,
-/// `namedRef` and `dimRef`), which stage 4's later cards convert.
+/// marked recipe members of a reified copy and the descriptor head positions,
+/// which later cards convert.
 [[nodiscard]] inline std::optional<CellRef>
 referentOf(const zigzag::ArenaManifold &arena, CellRef cell) noexcept {
   if (const auto handle = arena.handleTarget(cell)) return handle;

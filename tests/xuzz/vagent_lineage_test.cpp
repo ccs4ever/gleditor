@@ -756,7 +756,7 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
 
   // `task := adopt` is the real storeVarRef path: the hoisted result
   // binding writes the child intention's position through the var.slot
-  // holder with the relocation mark — the shape the earlier test mints
+  // holder as a reference cell — the shape the earlier test mints
   // by hand, driven here by an actual turn.
   auto artifacts =
       compileArtifacts("module demo\nevent Tick\nevent Go { x: Int, y: Int }\n"
@@ -790,11 +790,13 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto parked = zigzag::rankAfter(a0, image->agentCell, iDim) |
                       std::ranges::to<std::vector>();
   ASSERT_EQ(parked.size(), 1u);
-  const auto held = zigzag::vortex::cellNumber(a0, *slot);
+  const auto held = a0.handleTarget(*slot);
   ASSERT_TRUE(held.has_value());
   EXPECT_EQ(*held, parked.front());
-  EXPECT_TRUE(a0.linked(*slot, reloc, Posward).has_value())
-      << "storeVarRef left the var.slot holder unmarked";
+  EXPECT_TRUE(a0.handleTarget(*slot).has_value())
+      << "storeVarRef left the var.slot holder as a number";
+  EXPECT_FALSE(a0.linked(*slot, reloc, Posward).has_value())
+      << "a reference cell needs no relocation mark";
 
   auto c1 = regenesisCycle(h.lineage, a0, image->agentCell, 0);
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
@@ -806,7 +808,7 @@ TEST(VagentLineageTest, AdoptResultSlotRestatesThroughRegenesis) {
   const auto slot1 =
       a1.linked(*rec1, a1.dimensionNamed("d.values").value(), Posward);
   ASSERT_TRUE(slot1.has_value());
-  const auto restated = zigzag::vortex::cellNumber(a1, *slot1);
+  const auto restated = a1.handleTarget(*slot1);
   ASSERT_TRUE(restated.has_value());
   const auto intention1 =
       zigzag::rankAfter(a1, c1->agentCell,
