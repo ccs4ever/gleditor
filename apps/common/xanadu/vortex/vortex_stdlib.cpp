@@ -3640,7 +3640,10 @@ bool VortexStdLib::exportModuleToStore(std::string_view modulePath,
   auto parent       = destStore.allVersions().empty()
                           ? xanadu::MicroversionId{}
                           : destStore.primaryCurrentVersion();
-  zigzag::PromotionBudget budget{.maxOps = 100000};
+  // The module's opcodes name their operands through slot reference cells,
+  // which promote follows only when told they relocate.
+  const auto slots = referenceHandles(core_.arena());
+  zigzag::PromotionBudget budget{.maxOps = 100000, .relocatedHandles = slots};
   auto promoted =
       zigzag::promote(destStore, parent, core_.arena(), mod, budget);
   if (!promoted) {
@@ -3656,10 +3659,11 @@ bool VortexStdLib::exportStandardLibraryToStore(
       core_.arena()
           .linked(core_.home(), core_.dims().stdlib, DimVector::POS)
           .value_or(core_.home());
-  auto parent = destStore.allVersions().empty()
-                    ? xanadu::MicroversionId{}
-                    : destStore.primaryCurrentVersion();
-  zigzag::PromotionBudget budget{.maxOps = 200000};
+  auto parent      = destStore.allVersions().empty()
+                         ? xanadu::MicroversionId{}
+                         : destStore.primaryCurrentVersion();
+  const auto slots = referenceHandles(core_.arena());
+  zigzag::PromotionBudget budget{.maxOps = 200000, .relocatedHandles = slots};
   auto promoted =
       zigzag::promote(destStore, parent, core_.arena(), stdlibRoot, budget);
   if (!promoted) {

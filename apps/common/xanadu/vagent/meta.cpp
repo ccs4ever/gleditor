@@ -1518,13 +1518,13 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     if (const auto nameCell = arena.linked(m, dims.name, Posward)) {
       const auto dim = resolveDimension(arena.textOf(*nameCell));
       if (!dim) return std::unexpected(dim.error());
-      writeInt(newSlot, static_cast<std::int64_t>(*dim));
+      writeReferent(arena, core_, newSlot, *dim);
     } else {
       const auto referent = posOf(*slot);
       if (!referent)
         return std::unexpected("reify: ref-capture slot has no int64 referent");
-      writeInt(newSlot, static_cast<std::int64_t>(
-                            mapped(static_cast<CellRef>(*referent))));
+      writeReferent(arena, core_, newSlot,
+                    mapped(static_cast<CellRef>(*referent)));
     }
     // `cap$N` arm: a `+d.values` edge marks a capture member — the
     // slot's int64 names the binding whose `d.clone` rank takes this
@@ -2744,7 +2744,11 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
     }
     if (!marked || !arena.contains(*marked))
       return fail("closed: +d.refs record has no +d.ref cell");
-    const auto pos = arena.asInt64(*marked);
+    const auto referent = referentOf(arena, *marked);
+    const auto pos =
+        referent
+            ? std::optional<std::int64_t>{static_cast<std::int64_t>(*referent)}
+            : arena.asInt64(*marked);
     if (pos && internal.contains(static_cast<CellRef>(*pos))) continue;
     // A slot's int64 is the referent; the paired ref-capture record
     // classifies dim and cap$N endpoints.

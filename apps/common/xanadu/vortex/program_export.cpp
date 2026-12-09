@@ -204,6 +204,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     std::string_view opcode;
   };
   std::vector<DimensionCandidate> dimensionCandidates;
+  std::vector<DimensionCandidate> cellNumberCandidates;
   for (std::size_t index = 0; index < instructions.size(); ++index) {
     const auto opcode = instructions[index];
     arena.consumeWork();
@@ -299,12 +300,18 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       for (const CellRef slot : core.wingSlots(opcode, side)) {
         if (!seen.insert(slot).second)
           throw std::runtime_error("cyclic opcode parameter wing");
-        last                = slot;
+        last = slot;
+        // A slot is a reference cell, so the generalised rule below relocates
+        // it by what it names; here it is only checked and its operand's
+        // pipeline followed.
         const auto referent = slotTarget(arena, slot);
-        if (!referent || !arena.contains(*referent))
+        if (!referent)
+          throw std::runtime_error("opcode parameter slot " +
+                                   std::to_string(slot) +
+                                   " is not a reference cell");
+        if (!arena.contains(*referent))
           throw std::runtime_error(
               "opcode parameter slot has no relocatable target");
-        referenceOperands.emplace(slot, *referent);
         if (const auto pipeline = core.getPipelineHead(*referent))
           instructions.push_back(*pipeline);
       }
@@ -337,6 +344,16 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
         // so the check waits for the end of the walk.
         dimensionCandidates.push_back({inputs[slot], row.identifier});
       }
+      // The groups of a variadic tail each carry one dimension (a
+      // ProjectTopology edge), so the table names the place and the count is
+      // the instruction's own.
+      if (row.groupDimensionOperand && row.in.stride > 0)
+        for (std::size_t at = row.in.fixed + *row.groupDimensionOperand;
+             at < inputs.size(); at += row.in.stride)
+          dimensionCandidates.push_back({inputs[at], row.identifier});
+      if (row.cellNumberOperand && *row.cellNumberOperand < inputs.size())
+        cellNumberCandidates.push_back(
+            {inputs[*row.cellNumberOperand], row.identifier});
     }
     // A cell number is data, not a reference operand, so export cannot
     // relocate it: a constant naming a cell here would name a different cell
@@ -380,7 +397,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     }
   }
   if (!numberOperands.empty() || !handleOperands.empty() ||
-      !dimensionCandidates.empty()) {
+      !dimensionCandidates.empty() || !cellNumberCandidates.empty()) {
     std::set<CellRef> computed;
     for (const auto opcode : visitedInstructions)
       for (const auto output : core.outputsOf(opcode)) computed.insert(output);
@@ -406,6 +423,22 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
         throw std::runtime_error("structural dimension operand of " +
                                  std::string{name} + " is not relocatable");
       dimensionOperands.emplace(operand, static_cast<DimRef>(*value));
+    }
+    // A cell number the table says an opcode reads as a cell (a term) follows
+    // the cell it names, as a dimension operand does, so the reloaded program
+    // reads the same cell. A computed one is already an output of the program.
+    for (const auto &[operand, name] : cellNumberCandidates) {
+      if (computed.contains(operand)) continue;
+      const auto value = arena.asInt64(operand);
+      if (!value || *value < 0 ||
+          static_cast<std::uint64_t>(*value) >
+              std::numeric_limits<CellRef>::max() ||
+          !arena.contains(static_cast<CellRef>(*value)))
+        throw std::runtime_error(
+            "cannot export " + std::string{name} +
+            ": its cell-number operand names no cell of the program, so it "
+            "would name another once loaded");
+      referenceOperands.emplace(operand, static_cast<CellRef>(*value));
     }
   }
   if (pendingRefusal) throw std::runtime_error(std::string{*pendingRefusal});
@@ -640,8 +673,9 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
         store.setValue(version, cells.at(source), content,
                        static_cast<xanadu::ValueKind>(slot.valueKind), bits);
   }
-  // Parameter wings and cursor PCs use explicit reference slots. Relocate
-  // them only after every target has a persistent birth, including cycles.
+  // Cursor PCs, descriptor records and dimension operands are still Int64
+  // numbers. Relocate them only after every target has a persistent birth,
+  // including cycles; a wing slot is a reference cell and is written above.
   for (const auto &[source, target] : referenceOperands) {
     const auto content = store.userPermascroll().append(arena.textOf(source));
     version            = store.setValue(version, cells.at(source), content,
@@ -707,8 +741,10 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
         static_cast<std::uint64_t>(OpcodeKind::RestoreBindings));
     version            = store.makeCell(version, emptyText);
     const auto operand = *store.cellRefOf(version);
+    // The restore's one operand slot is a reference to the descriptor, like
+    // every slot of a program.
     version =
-        store.setValue(version, operand, emptyText, xanadu::ValueKind::Int64,
+        store.setValue(version, operand, emptyText, xanadu::ValueKind::OpHandle,
                        static_cast<std::uint64_t>(*persistedBindings));
     version = store.setLink(version, restoreOpcode, grabAxis, DimVector::POS,
                             operand);

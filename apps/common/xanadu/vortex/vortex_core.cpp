@@ -4,6 +4,8 @@
 #include <iostream>
 #include <limits>
 #include <ranges>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 #include <gleditor/logging.hpp>
@@ -382,15 +384,41 @@ VortexCore::baseDimensionNamed(const std::string_view name) const {
 
 std::optional<CellRef> slotTarget(const ArenaManifold &arena,
                                   const CellRef slot) noexcept {
-  const auto number = arena.asInt64(slot);
+  return arena.handleTarget(slot);
+}
+
+CellRef makeSlot(ArenaManifold &arena, const CellRef target) {
+  const auto slot = arena.makeReference(target);
+  if (!slot)
+    throw std::invalid_argument("operand slot names cell " +
+                                std::to_string(target) +
+                                ", which the arena does not hold");
+  return *slot;
+}
+
+std::optional<CellRef> cellNumber(const ArenaManifold &arena,
+                                  const CellRef cell) noexcept {
+  const auto number = arena.asInt64(cell);
   if (!number || *number < 0 ||
       static_cast<std::uint64_t>(*number) > std::numeric_limits<CellRef>::max())
     return std::nullopt;
   return static_cast<CellRef>(*number);
 }
 
-CellRef makeSlot(ArenaManifold &arena, const CellRef target) {
+CellRef makeCellNumber(ArenaManifold &arena, const CellRef target) {
   return arena.makeScalarCell(static_cast<std::int64_t>(target));
+}
+
+std::vector<CellRef> referenceHandles(const ArenaManifold &arena) {
+  std::vector<CellRef> handles;
+  for (const auto &cell : arena.cells())
+    if (static_cast<xanadu::ValueKind>(cell.valueKind) ==
+            xanadu::ValueKind::OpHandle &&
+        arena.handleTarget(cell.birthOp).transform([&](const CellRef named) {
+          return arena.contains(named);
+        }) == std::optional{true})
+      handles.push_back(cell.birthOp);
+  return handles;
 }
 
 zigzag::RankView<ArenaManifold>
@@ -400,25 +428,39 @@ VortexCore::wingSlots(const CellRef opcode,
                       std::optional<DimRef>{dims_.step});
 }
 
-CellRef VortexCore::slotIsOperand(const CellRef slot) const {
-  // The value-guess wingOf has always made, kept visible in one place. A slot
-  // reaches here when its Int64 does not name a cell the arena holds, which is
-  // one of: (1) the slot is not an Int64 at all (a text or typed cell hung
-  // straight on the wing, as a hand-built program may do); (2) it is an Int64
-  // that is negative, wider than a CellRef, or beyond the arena's last cell.
-  // Either way the slot is read as the operand itself, through its clone
-  // master. The value decides, not the kind: an Int64 operand cell whose number
-  // happens to name a live cell is taken as a reference, which is the ambiguity
-  // design/projects/vortex-operand-references.md section 5 prices.
-  GLEDITOR_LOG_TRACE("vortex.slot", "slot {} is read as its own operand", slot);
-  return masterOf(slot);
+std::optional<CellRef> VortexCore::wingOwner(const CellRef slot) const {
+  // A wing's rank runs +d.step from its first slot, so the head is found by
+  // walking back; the bound is the arena's size, which a ring cannot exceed.
+  CellRef first = slot;
+  for (std::size_t walked = 0; walked <= arena_.cellCount(); ++walked) {
+    const auto before = arena_.linked(first, dims_.step, DimVector::NEG);
+    if (!before) break;
+    first = *before;
+  }
+  for (const auto side : {DimVector::POS, DimVector::NEG}) {
+    // An input wing hangs +d.grab off the opcode, so its first slot sees the
+    // opcode on -d.grab; an output wing is the mirror.
+    const auto opcode =
+        arena_.linked(first, dims_.grab,
+                      side == DimVector::POS ? DimVector::NEG : DimVector::POS);
+    if (!opcode) continue;
+    const auto slots = wingSlots(*opcode, side);
+    const auto head  = slots.begin();
+    if (head != slots.end() && *head == first) return opcode;
+  }
+  return std::nullopt;
 }
 
 std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
                                         const DimVector side) const {
-  const auto operand = [this](const CellRef slot) {
+  const auto operand = [this, opcode](const CellRef slot) {
     const auto target = slotTarget(arena_, slot);
-    return target && arena_.contains(*target) ? *target : slotIsOperand(slot);
+    if (!target || !arena_.contains(*target))
+      throw std::runtime_error("operand slot " + std::to_string(slot) +
+                               " of opcode " + std::to_string(opcode) +
+                               (target ? " names a cell the arena does not hold"
+                                       : " is not a reference cell"));
+    return *target;
   };
   return wingSlots(opcode, side) | std::views::transform(operand) |
          std::ranges::to<std::vector>();

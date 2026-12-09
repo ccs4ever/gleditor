@@ -733,6 +733,36 @@ TEST(SegmentedOpsSpoolTest, aVersionThreeSegmentIsRefusedNamingBothVersions) {
   EXPECT_EQ(spool.size(), 0U);
 }
 
+TEST(SegmentedOpsSpoolTest, aVersionFourSegmentIsRefusedNamingBothVersions) {
+  // Version 4 holds every operand slot as an Int64 cell number; this build
+  // reads a slot as a reference cell, so the old file must not load.
+  constexpr std::uint32_t slotNumbersVersion = 4;
+  static_assert(slotNumbersVersion < xanadu::opsSegmentFormatVersion);
+  const auto dir = scratchDir("slotnumbers");
+  std::vector<CompactOpNode> nodes(1);
+
+  xanadu::OpsSegmentHeader old;
+  old.signature     = xanadu::opsSegmentSignature;
+  old.formatVersion = slotNumbersVersion;
+  old.headerBytes   = xanadu::opsSegmentHeaderBytes;
+  old.nodeSize      = sizeof(CompactOpNode);
+  old.firstOpIndex  = 1;
+  old.nodeCount     = nodes.size();
+  writeSegmentFileByHand(dir / "v4.ops", nodes, 1, old);
+
+  SegmentedOpsSpool spool;
+  try {
+    std::ignore = spool.addSealedSegment(dir / "v4.ops");
+    FAIL() << "a version 4 segment must be refused";
+  } catch (const xanadu::OpsSegmentUnreadable &e) {
+    EXPECT_THAT(std::string{e.what()},
+                testing::HasSubstr(std::to_string(slotNumbersVersion)));
+    EXPECT_THAT(std::string{e.what()}, testing::HasSubstr(std::to_string(
+                                           xanadu::opsSegmentFormatVersion)));
+  }
+  EXPECT_EQ(spool.size(), 0U);
+}
+
 TEST(SegmentedOpsSpoolTest, aHeaderThisBuildDoesNotUnderstandIsRefused) {
   const auto dir = scratchDir("unknown");
   std::vector<CompactOpNode> nodes(1);
