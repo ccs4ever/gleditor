@@ -103,11 +103,15 @@ struct RecordEmitter {
   void recipeMember(CellRef member) {
     recipe.push(head, fdims.recipe, core.step, member);
   }
-  // An int64 member cell — the position convention every recipe
-  // member shares.
-  CellRef member(std::int64_t position) {
-    return arena.makeScalarCell(position);
+  // A recipe member naming a cell is a reference cell, so promote relocates it
+  // by what it names and it needs no marker or inventory record.
+  CellRef member(CellRef target) {
+    return zigzag::vortex::makeSlot(arena, target);
   }
+  // A member that is a number, not a reference: a link tuple's direction and a
+  // dimension anchor, whose dimension re-resolves by name and never by this
+  // value (a dimension operand, which a later card converts).
+  CellRef number(std::int64_t value) { return arena.makeScalarCell(value); }
 };
 
 } // namespace
@@ -337,17 +341,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // ---- Recipe members, replay order -------------------------------------
     // Literals and link tuples first — the ref-capture arm's
     // mapped() rebind needs every internal referent already twinned
-    // when its member replays. Every member cell is collected for the
-    // refs sweep below.
-    std::vector<CellRef> memberCells;
+    // when its member replays.
     const auto pushMember = [&](CellRef member) {
       records.recipeMember(member);
-      memberCells.push_back(member);
     };
     for (const auto &entry : body->literals)
-      pushMember(records.member(static_cast<std::int64_t>(entry.cell)));
-    for (const auto cell : apparatusCells)
-      pushMember(records.member(static_cast<std::int64_t>(cell)));
+      pushMember(records.member(entry.cell));
+    for (const auto cell : apparatusCells) pushMember(records.member(cell));
     const auto linkTuple = [&](CellRef from, DimRef dim, bool neg, CellRef to,
                                std::string_view dimName) {
       // Reify resolves tuple dims by name only — a name-less link
@@ -357,13 +357,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         refuse(literal, DiagnosticCode::InvalidDeclaration,
                "fragment emission linked on an unnamed dimension — the "
                "+d.recipe tuple records dims by name");
-      pushMember(records.member(static_cast<std::int64_t>(from)));
-      const auto anchor = records.member(static_cast<std::int64_t>(dim));
+      pushMember(records.member(from));
+      const auto anchor = records.number(static_cast<std::int64_t>(dim));
       zigzag::expectWritten(arena.link(anchor, dims.name, DimVector::POS,
                                        arena.makeCell(dimName)));
       pushMember(anchor);
-      pushMember(records.member(neg ? std::int64_t{-1} : std::int64_t{1}));
-      pushMember(records.member(static_cast<std::int64_t>(to)));
+      pushMember(records.number(neg ? std::int64_t{-1} : std::int64_t{1}));
+      pushMember(records.member(to));
     };
     for (const auto &link : body->links) {
       // An uncovered endpoint is an external/state-side cell — the
@@ -390,7 +390,7 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // joins the refs inventory (name-records carrying +d.name and the
     // callsite role under +d.grab).
     for (const auto &entry : body->refs) {
-      const auto m = records.member(static_cast<std::int64_t>(entry.cell));
+      const auto m = records.member(entry.cell);
       zigzag::expectWritten(
           arena.link(m, fdims.refFor, DimVector::POS, entry.cell));
       if (!entry.dimName.empty())
@@ -409,20 +409,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     // names the binding position, while a live edge onto a state-side
     // holder would evict its only -d.values — the var record's own.
     for (const auto &entry : body->captures) {
-      const auto m = records.member(static_cast<std::int64_t>(entry.slot));
+      const auto m = records.member(entry.slot);
       zigzag::expectWritten(
           arena.link(m, fdims.refFor, DimVector::POS, entry.slot));
       zigzag::expectWritten(
           arena.link(m, dims.values, DimVector::POS, entry.slot));
       pushMember(m);
     }
-
-    // ---- Recipe-member refs records ---------------------------------------
-    // The refs inventory covers +d.recipe field cells beside the
-    // slots — every member cell gets a REF-record, its relocation
-    // marker on the member cell itself.
-    for (const auto memberCell : memberCells)
-      records.refsRecord(memberCell, std::nullopt, std::nullopt);
 
     const FragmentObject object{head, body->entry, body->result,
                                 body->produced};

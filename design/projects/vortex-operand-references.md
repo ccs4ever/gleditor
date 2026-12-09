@@ -715,3 +715,71 @@ previous `fragment.cpp`).
 `restateRefSlots`, the harvests, P16 and (e)'s `OpHandle` arm with them; `writeReferent`'s `Int64`
 spelling; the mesh publish fallback; descriptor records, dimension operands, `cellNumberOperand`,
 `groupDimensionOperand`, term operands, cursor program counters.
+
+## 14. Stage 4, card 4a: VAgent's record and recipe references (2026-12-09, branch `stage4a`)
+
+Approved by the owner on 2026-12-09 as one card of stage 4. Ruling: references are cells, not
+integers.
+
+### 14.1 What changed
+
+- **`refCell` makes a reference cell.** Every record field, member ref, term ref, outbox ref and
+  staged-percept ref `refCell` minted as a marked `Int64` is now an `OpHandle` made by
+  `makeReference`. It takes no `d.mesh.relocation` mark: both lineage promotes already vouch
+  `referenceHandles(arena)`, so promote follows it by what it names. A field naming no cell (an
+  absent owner) stays the number 0, the "none" the readers already test. `makeCellNumber` is
+  deleted: nothing writes the number spelling through it any more.
+- **Readers accept a reference cell.** The `+d.values` reads of those fields in `executor.cpp`,
+  `meta.cpp` and `adapter.cpp` go through `referentOf` (handle first, then the number a var slot's
+  holder still carries); `intentionField`, `factValue` and the marshalled-args walk (`argValuesOf`)
+  read a handle as its referent's number. The kind now says what the mark used to: `argValuesOf`,
+  the `bound` store at an awaited percept and the `unmarshalable` refusal for a payload child test
+  `handleTarget`, not the marker edge.
+- **Recipe members are reference cells.** A member naming a cell (literal, link-tuple endpoint,
+  ref-capture, capture slot) is `makeSlot`; the tuple's direction stays a number and the dimension
+  anchor stays an `Int64` that is never read (its dimension re-resolves by name). The emitter writes
+  no refs records over members. `reify` reads either spelling. **`reify`'s copy keeps marked numbers
+  and refs records**: its referents are replay products that genesis re-mints from the patch record,
+  and a reference cell makes promote carry them as well, which installed a learned clause twice
+  after a checkpoint (`VagentP16Test.LearnCheckpointResumeLearnCheckpointResume`,
+  `VagentPlasticityTest.LearnedWeightScheduleSurvivesCheckpointResume`: 2 clauses where 1 is
+  expected). The copy's members convert with the learned-clause replay, not before.
+- **`Moved`'s rebinding** rewrites a number-carried ref (a var slot's holder) in place, as it should
+  have: unlinking the holder orphaned the cell fragment bindings resolved. A reference cell is
+  replaced.
+- **Mesh publish.** `executeProgram` no longer records operand slots in `references` (they are
+  reference cells already), no longer marks any re-kinded cell, and drops the
+  `handleTarget.or_else(cellNumber)` fallback: only a reference the artifact carried as a number is
+  re-kinded, and publication follows it because every publish vouches its handles.
+
+### 14.2 What was deleted, and what was proved dead
+
+- The recipe-member walk in `restateRefSlots`: deleted; the full suite is green without it.
+- The refs records over the emitter's recipe members: deleted (a reified copy keeps its own).
+- `refCell`'s marker and `makeCellNumber`: deleted.
+- The mesh publish slot marks and the `handleTarget` fallback: deleted; the mesh and opcode
+  round-trip tests are green without them.
+
+### 14.3 What stays, and why (measured)
+
+A temporary `stderr` line at the nameless REF-record emission and at P16's `onFlagged` was run
+through all of `xuzz_test` (reverted afterwards). Nameless REF-records are still emitted 10 times in
+6 tests: `compiler.cpp`'s `reference()` convention cell (a frame-local or member reference, read by
+the VM as a number) takes one, so P16's re-kind and restore, genesis (e)'s `OpHandle` arm,
+`restateRefSlots`'s refs-record arm, `harvestRelocationTargets` and the dense `d.mesh.relocation`
+walk still have real input. The var-slot holder mark written by `storeVarRef` (`executor.cpp`) is
+the other input to the dense walk and to the regenesis harvest. Both are VM-read integers, so
+converting them is a VM semantics change, which belongs to the later cards (dimension and convention
+operands). `namedRef`/`dimRef` constants, `writeReferent` and `wingOwner` are as in section 13.3.
+
+No core change: no VM opcode, arena, promote, opcode table or on-disk format moved, so no version
+bump and no fixture regeneration.
+
+### 14.4 Left for stage 4
+
+A reified copy's recipe members (blocked on the learned-clause replay, section 14.1); `reference()`,
+`namedRef` and `dimRef` convention cells and the var-slot holder `Int64` mark, then P16's re-kind
+and restore, (e)'s `OpHandle` arm, `restateRefSlots`, the harvests and `writeReferent` with them;
+the descriptor records' head positions (`decls.cpp`: else, guard, behavior, pattern) and the
+`+d.owner`/`+d.holder` scope arms and image ops enumeration; dimension operands,
+`cellNumberOperand`, `groupDimensionOperand`, term operands, cursor program counters.

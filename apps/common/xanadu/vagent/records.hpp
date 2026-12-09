@@ -49,34 +49,27 @@ inline void unlinkRank(zigzag::ArenaManifold &arena, CellRef cell, DimRef dim) {
   }
 }
 
-/// What a marked ref cell names, whichever way it is spelled: an operand slot
-/// is a reference cell (OpHandle) and every other marked cell (a record's
-/// member ref, a ref-box, a convention cell) is still an Int64 position, as is
-/// a donor cell the P16 ceremony has re-kinded. Stage 4 of
-/// design/projects/vortex-operand-references.md converts the Int64 half.
+/// What a reference cell names. A reference is a cell of its own (an OpHandle),
+/// never an integer, so promote and export relocate it by what it names; an
+/// Int64 is a number and nothing else. The Int64 reading survives only for the
+/// convention cells the VM reads as numbers (compiler.cpp's `reference`,
+/// `namedRef` and `dimRef`), which stage 4's later cards convert.
 [[nodiscard]] inline std::optional<CellRef>
 referentOf(const zigzag::ArenaManifold &arena, CellRef cell) noexcept {
   if (const auto handle = arena.handleTarget(cell)) return handle;
   return zigzag::vortex::cellNumber(arena, cell);
 }
 
-/// Mint a scalar cell carrying the position of @p ref with the
-/// `d.mesh.relocation → "cell"` mark — the manifest's "this Int64 is a
-/// live position" signal (fragment.cpp's refsRecord uses the same mark
-/// for recipe refs). Promote cannot see an Int64-carried referent, so
-/// the mark is what harvests it as a root and what the publish's
-/// restatement rewrites the slot at the referent's twin — a bare
-/// Int64 position goes verbatim through both and silently stale.
-/// Write member refs, record refs and term refs through this; flags
-/// and integer values keep `makeScalarCell`.
+/// Mint the reference cell for @p ref: a record field, a member ref or a term
+/// ref. Promote follows it when the caller vouches `referenceHandles(arena)`,
+/// so it takes no relocation marker and no inventory record. A field that
+/// names no cell (an absent owner, say) is the number 0 the records' readers
+/// already treat as "none"; flags and integer values keep `makeScalarCell`.
 [[nodiscard]] inline CellRef refCell(zigzag::ArenaManifold &arena,
-                                     zigzag::vortex::VortexCore &core,
+                                     zigzag::vortex::VortexCore &,
                                      CellRef ref) {
-  const auto cell = zigzag::vortex::makeCellNumber(arena, ref);
-  zigzag::expectWritten(
-      arena.link(cell, core.findOrMintDimension("d.mesh.relocation"),
-                 zigzag::DimVector::POS, arena.makeCell("cell")));
-  return cell;
+  if (const auto handle = arena.makeReference(ref)) return *handle;
+  return arena.makeScalarCell(std::int64_t{0});
 }
 
 /// Parse a record field as int64. `std::stoll` throws on a malformed

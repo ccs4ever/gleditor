@@ -239,8 +239,7 @@ TEST(VagentDeclsTest, BeliefMembersMintCreationFactsIntoTheBank) {
   // across clauses sourced from the same agent.
   const auto peerCell = h.arena.linked(*peer, dims.values, Posward);
   ASSERT_TRUE(peerCell.has_value());
-  EXPECT_EQ(h.arena.asInt64(*peerCell),
-            std::optional{static_cast<std::int64_t>(image->agentCell)});
+  EXPECT_EQ(referentOf(h.arena, *peerCell), std::optional{image->agentCell});
   const auto turn = varsRecord(h.arena, h.core, *source, "turn", false);
   ASSERT_TRUE(turn.has_value());
   const auto turnCell = h.arena.linked(*turn, dims.values, Posward);

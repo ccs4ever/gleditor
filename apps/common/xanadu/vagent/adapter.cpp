@@ -110,8 +110,8 @@ memberPidKey(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   if (!rec) return noCell;
   const auto v = arena.linked(*rec, core.dims().values, DimVector::POS);
   if (!v) return noCell;
-  const auto r = arena.asInt64(*v);
-  return r ? static_cast<CellRef>(*r) : noCell;
+  const auto r = referentOf(arena, *v);
+  return r ? *r : noCell;
 }
 
 /// The +d.step/+d.name field envelope a fault payload carries —
@@ -586,6 +586,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       for (const CellRef child :
            zigzag::rankAfter(arena, entry.payloadCell, core.dims().step)) {
         const auto refMarked = [&] {
+          if (arena.handleTarget(child)) return true;
           const auto r = arena.linked(child, relocation, DimVector::POS);
           return r && arena.textOf(*r) == "cell";
         };

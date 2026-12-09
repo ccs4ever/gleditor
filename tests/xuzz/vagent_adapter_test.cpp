@@ -88,9 +88,7 @@ struct AdapterHarness {
     const auto ref =
         ctx.arena.linked(*rec, ctx.core.dims().values, DimVector::POS);
     if (!ref) return std::nullopt;
-    const auto member = ctx.arena.asInt64(*ref);
-    if (!member) return std::nullopt;
-    return static_cast<CellRef>(*member);
+    return referentOf(ctx.arena, *ref);
   }
 };
 
@@ -360,9 +358,9 @@ TEST(VagentAdapterTest, MovedFromParentRenamesParentPidAndRebinds) {
   ASSERT_TRUE(rebound);
   const auto held = arena.linked(*rebound, core.dims().values, DimVector::POS);
   ASSERT_TRUE(held);
-  const auto heldRef = arena.asInt64(*held);
+  const auto heldRef = referentOf(arena, *held);
   ASSERT_TRUE(heldRef);
-  const auto heldMember = static_cast<CellRef>(*heldRef);
+  const auto heldMember = *heldRef;
   EXPECT_NE(heldMember, parent) << "$parent still names the old member";
   const auto heldName =
       arena.linked(heldMember, core.dims().name, DimVector::POS);

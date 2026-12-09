@@ -660,8 +660,6 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
     const auto controlTarget = controlTargetOf(instruction.opcode);
     for (std::size_t at = 0; at < instruction.inputs.size(); ++at) {
       const auto input = instruction.inputs[at];
-      const auto slot =
-          ArenaManifold::refOf(static_cast<std::uint32_t>(arena.cellCount()));
       // A control target is the instruction cell, not the reference cell that
       // names it, so the VM finds the opcode where the wing points.
       const auto *named =
@@ -670,13 +668,9 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
               : nullptr;
       const auto operand = named ? cells[named->cell] : cells[input];
       context.core.bindInput(op, operand);
-      references.emplace_back(slot, operand);
     }
     for (auto output : instruction.outputs) {
-      const auto slot =
-          ArenaManifold::refOf(static_cast<std::uint32_t>(arena.cellCount()));
       context.core.bindOutput(op, cells[output]);
-      references.emplace_back(slot, cells[output]);
     }
   }
   auto cursor = context.vm.spawnCursor(cells[program.entry], "mesh:artifact");
@@ -716,19 +710,17 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
   // Execution uses local numeric operands. Publication uses typed handles so
   // every reference is relocated again by the receiver rather than mistaken
   // for a portable integer literal.
-  const auto relocation = arena.makeCell("d.mesh.relocation");
   for (const auto &[cell, originalTarget] : references) {
     (void)originalTarget;
-    // An operand slot is already a reference cell and only needs the mark; a
-    // reference the artifact carried as a number is re-kinded here.
-    const auto target = arena.handleTarget(cell).or_else(
-        [&] { return cellNumber(arena, cell); });
+    // Only a reference the artifact carried as a number is re-kinded here:
+    // operand slots are reference cells already, and publication follows them
+    // by what they name.
+    const auto target = cellNumber(arena, cell);
     if (!target || !arena.contains(*target))
       throw std::runtime_error(
           "Vortex artifact reference operand lost its target");
     expectWritten(arena.setValueBits(cell, xanadu::ValueKind::OpHandle,
                                      static_cast<std::uint64_t>(*target)));
-    builder.link(cell, relocation, arena.makeCell("cell"));
   }
 }
 

@@ -380,7 +380,6 @@ agent MetaUser {
   // name-record pair — "call" (entry-op operand slot) and "run"
   // (head-valued convention cell), both +d.name'd on the callee label.
   std::set<std::pair<std::string, std::string>> nameRecords;
-  std::size_t refRecords = 0;
   for (const auto record : h.chain(outerHead, fdims.refs)) {
     const auto marked = h.arena.linked(record, fdims.ref, Posward);
     EXPECT_TRUE(marked.has_value());
@@ -391,7 +390,6 @@ agent MetaUser {
         role = h.arena.textOf(*roleCell);
       nameRecords.emplace(h.arena.textOf(*name), role);
     } else {
-      ++refRecords;
       // A REF-record's marked cell carries the relocation marker.
       const auto marker =
           h.arena.linked(*marked, fdims.meshRelocation, Posward);
@@ -401,7 +399,7 @@ agent MetaUser {
   }
   EXPECT_TRUE(nameRecords.contains({"inner", "call"}));
   EXPECT_TRUE(nameRecords.contains({"inner", "run"}));
-  EXPECT_GT(refRecords, 0U);
+  // Only a number-carried convention cell takes a REF-record now.
 
   // +d.recipe: literal members, name-keyed dim anchors and
   // +d.refFor ref-capture members — the taxonomy reify classifies on.
@@ -415,7 +413,10 @@ agent MetaUser {
       dimAnchor = true;
       continue;
     }
-    EXPECT_TRUE(h.arena.asInt64(member).has_value());
+    // A member naming a cell is a reference cell; a tuple's direction is a
+    // number.
+    EXPECT_TRUE(h.arena.handleTarget(member).has_value() ||
+                h.arena.asInt64(member).has_value());
     data = true;
   }
   EXPECT_TRUE(data);
@@ -535,16 +536,27 @@ agent MetaUser {
   const auto copy = runtime.reify(head);
   ASSERT_TRUE(copy) << copy.error();
 
-  std::size_t records = 0;
-  for (const auto source : {head, *copy})
-    for (const auto record : h.chain(source, fdims.refs)) {
-      const auto marked = h.arena.linked(record, fdims.ref, Posward);
-      ASSERT_TRUE(marked.has_value());
-      ++records;
-      EXPECT_FALSE(h.core.wingOwner(*marked).has_value())
-          << "a refs record marks an operand slot";
-    }
-  EXPECT_GT(records, 0U) << "the member cells keep their records";
+  // The emitted head's recipe members are reference cells: no refs record and
+  // no marker stands for one. A reified copy keeps marked numbers (its
+  // referents are genesis replay products), so only the source is held to it.
+  std::size_t members = 0;
+  for (const auto record : h.chain(head, fdims.refs)) {
+    const auto marked = h.arena.linked(record, fdims.ref, Posward);
+    ASSERT_TRUE(marked.has_value());
+    EXPECT_FALSE(h.core.wingOwner(*marked).has_value())
+        << "a refs record marks an operand slot";
+  }
+  for (const auto member : h.chain(head, fdims.recipe)) {
+    ++members;
+    EXPECT_FALSE(h.arena.linked(member, fdims.meshRelocation, Posward))
+        << "a recipe member carries the relocation marker";
+  }
+  EXPECT_GT(members, 0U);
+  for (const auto record : h.chain(*copy, fdims.refs)) {
+    const auto marked = h.arena.linked(record, fdims.ref, Posward);
+    ASSERT_TRUE(marked.has_value());
+    EXPECT_FALSE(h.core.wingOwner(*marked).has_value());
+  }
 
   std::size_t slots = 0;
   for (std::size_t cell = 0; cell < h.arena.cellCount(); ++cell) {
