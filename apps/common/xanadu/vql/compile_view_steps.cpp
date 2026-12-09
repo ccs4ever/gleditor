@@ -30,7 +30,7 @@ CellRef VQLCompiler::emitLinkRead(const CellRef from, const DimRef dimension) {
   const CellRef result = core_.arena().makeCell();
   const auto read      = emitOp(OpcodeKind::Link, "#VIEW_READ");
   emitInput(read, from);
-  emitInputConstant(read, static_cast<std::int64_t>(dimension));
+  emitInput(read, dimension);
   emitInputConstant(read, forward);
   emitOutput(read, result);
   return result;
@@ -221,7 +221,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
          {std::pair{dims.marker, sourceBox}, std::pair{dims.of, viewBox}}) {
       const auto link = emitOp(OpcodeKind::Link, "#VIEW_NAME");
       emitInput(link, routines.wrapHandle);
-      emitInputConstant(link, static_cast<std::int64_t>(dimension));
+      emitInput(link, dimension);
       emitInputConstant(link, forward);
       emitInput(link, target);
     }
@@ -235,7 +235,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
           std::pair{sourceEpochBox, viewEpochBox}}) {
       const auto link = emitOp(OpcodeKind::Link, "#VIEW_WITNESS");
       emitInput(link, from);
-      emitInputConstant(link, static_cast<std::int64_t>(dims.epoch));
+      emitInput(link, dims.epoch);
       emitInputConstant(link, forward);
       emitInput(link, to);
     }
@@ -281,11 +281,16 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     // order, shows or hides the step; a pivot on the step's own dimension also
     // redirects it.
     copyInto(emitLinkRead(routines.foldView, dims.base), routines.foldAllowed);
-    copyInto(stepNumber, routines.foldPhysical);
+    // The physical dimension is a cell, not a number: it is copied by
+    // reference so the walk's RankBegin reads the dimension it names.
+    const auto stepPhysical =
+        emitOp(OpcodeKind::CopyCellRefs, "#VIEW_STEP_PHYSICAL");
+    emitInput(stepPhysical, stepNumber);
+    emitOutput(stepPhysical, routines.foldPhysical);
     copyInto(falseConst, routines.foldComputed);
     const auto rules = emitOp(OpcodeKind::RankBegin, "#VIEW_RULES");
     emitInput(rules, routines.foldView);
-    emitInputConstant(rules, static_cast<std::int64_t>(dims.rule));
+    emitInput(rules, dims.rule);
     emitInputConstant(rules, forward);
     const CellRef iterator = slot();
     emitOutput(rules, iterator);
@@ -478,7 +483,7 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
       // Copied out of the routine's slots: a creation value or a computed rule
       // below may step a view of its own and call the fold again.
       const CellRef allowed     = emitRawCopy(routines.foldAllowed);
-      const CellRef physical    = emitRawCopy(routines.foldPhysical);
+      const CellRef physical    = emitReferenceCopy(routines.foldPhysical);
       const CellRef computedHit = emitRawCopy(routines.foldComputed);
 
       // A hidden step reaches nothing and creates nothing.

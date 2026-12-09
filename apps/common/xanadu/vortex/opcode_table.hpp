@@ -153,25 +153,21 @@ struct OpcodeInfo {
   /// VM reads through its cell-reference channel. Export follows it to the
   /// callee's entry instruction so the body relocates with the caller.
   std::optional<std::uint8_t> headOperand;
-  /// The operands that hold a dimension: each a cell whose Int64 is the
-  /// dimension's number, relocated by what it names rather than by its bits. A
-  /// dimension is identified by name across a save or a genesis, so this is not
-  /// a cell reference the way a control target or a head is. A slot at or past
-  /// `in.fixed` is an optional operand (Linked's filter dimension) and is
-  /// skipped when the instruction does not carry it; a slot inside it is
-  /// required.
-  /// An operand that an instruction of the same program computes is not
-  /// relocated at all, and export accepts it: it is that instruction's output,
-  /// already in the program, and a view's fold picks the physical dimension
-  /// this way at run time (DimByName feeding RankBegin). Only a constant
-  /// operand is read for the dimension it names, so a number that names none is
-  /// refused as not relocatable.
+  /// The operands that name a dimension, each read by the VM as a cell: the
+  /// dimension cell itself bound as the operand, or a reference an instruction
+  /// of the program computed into it (DimByName feeding RankBegin). A dimension
+  /// is never an Int64, so export and promote relocate it as they relocate any
+  /// operand, by what the slot names, and the table says only where the VM
+  /// reads one. A slot at or past `in.fixed` is an optional operand (Linked's
+  /// filter dimension) and is skipped when the instruction does not carry it; a
+  /// slot inside it is required. Export refuses a constant operand that is not
+  /// a dimension.
   gleditor::cpp26::inplace_vector<std::uint8_t, 2> dimensionOperands;
   /// The dimension's place within each group of a variadic tail (past
-  /// `in.fixed`, every `in.stride` operands): ProjectTopology's edges are
-  /// (dimension, sign) groups, so its dimension is place 0. Each is a
-  /// dimension operand exactly as `dimensionOperands` describes, the number
-  /// of groups being the instruction's own.
+  /// `in.fixed`, every `in.stride` operands): ProjectTopology's edges and the
+  /// mask rows' rules are (dimension, ...) groups, so the dimension is place 0.
+  /// Each is a dimension operand exactly as `dimensionOperands` describes, the
+  /// number of groups being the instruction's own.
   std::optional<std::uint8_t> groupDimensionOperand;
   /// The operand that holds a cell's number as an Int64 and reads that cell
   /// (Find's and FieldSet's term). Export relocates it by what it names, as a
@@ -936,6 +932,7 @@ describe(const OpcodeKind kind) noexcept {
                       .family             = Family::Probe,
                       .sourceMutatingFrom = 0,
                       .meshRefusal        = kMeshMaskLinks,
+                      .groupDimensionOperand = 0,
                       .rawCallRefusal     = kRawMaskMutation};
   case OpcodeKind::CreateClosure: // 77
     return OpcodeInfo{.kind           = OpcodeKind::CreateClosure,
@@ -1038,8 +1035,9 @@ describe(const OpcodeKind kind) noexcept {
                       .identifier     = "DimByName",
                       .name           = "DIM_BY_NAME",
                       .in             = exactly(2),
-                      .out            = exactly(1),
-                      .readsHostState = true};
+                      .out                = exactly(1),
+                      .readsHostState     = true,
+                      .publishesReference = true};
   case OpcodeKind::Hypertime: // 88
     return OpcodeInfo{.kind           = OpcodeKind::Hypertime,
                       .identifier     = "Hypertime",
@@ -1114,6 +1112,7 @@ describe(const OpcodeKind kind) noexcept {
                       .family          = Family::Probe,
                       .vagentValidates = true,
                       .meshRefusal     = kMeshMaskProbe,
+                      .groupDimensionOperand = 0,
                       .rawCallRefusal  = kRawLinkProbe};
   case OpcodeKind::CellOfInt: // 97
     return OpcodeInfo{.kind            = OpcodeKind::CellOfInt,

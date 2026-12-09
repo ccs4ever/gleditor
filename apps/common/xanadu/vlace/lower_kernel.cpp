@@ -135,7 +135,7 @@ CellRef emitApplyClosure(LowerContext &ctx, const std::string_view label,
 Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
   const auto out = ctx.newRegister();
   emit(ctx, OpcodeKind::Link, "#vlace_link_read",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
+       {subject, dim,
         intConstant(ctx, linkPosward)},
        {out.cell});
   return out;
@@ -144,7 +144,7 @@ Operand emitLinkRead(LowerContext &ctx, CellRef subject, zigzag::DimRef dim) {
 void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
                    CellRef target) {
   emit(ctx, OpcodeKind::Link, "#vlace_link_write",
-       {subject, intConstant(ctx, static_cast<std::int64_t>(dim)),
+       {subject, dim,
         intConstant(ctx, linkPosward), target});
 }
 

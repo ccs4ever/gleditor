@@ -59,10 +59,6 @@ constexpr std::string_view kRhoEnclosed =
 constexpr std::string_view kRhoDimension =
     "VPL monadic shape of a dimension value is unsupported by the VM";
 
-std::int64_t asValue(DimRef dimension) {
-  return static_cast<std::int64_t>(dimension);
-}
-
 std::int64_t asValue(DimVector direction) {
   return static_cast<std::int64_t>(zigzag::toSign(direction));
 }
@@ -71,7 +67,7 @@ std::int64_t asValue(DimVector direction) {
 CellRef readNext(LowerContext &ctx, CellRef from, DimRef dimension) {
   const auto read = ctx.emitOp(OpcodeKind::Link, "#IOTA_FIRST");
   ctx.emitInput(read, from);
-  ctx.emitInputConstant(read, asValue(dimension));
+  ctx.emitInput(read, dimension);
   ctx.emitInputConstant(read, asValue(DimVector::POS));
   const auto out = ctx.core().arena().makeCell();
   ctx.emitOutput(read, out);

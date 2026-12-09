@@ -114,8 +114,7 @@ struct ForeignMaskHarness {
 
   void pair(const CellRef opcode, const DimRef dimension,
             const std::int64_t bits) {
-    core.bindInput(opcode,
-                   arena.makeScalarCell(static_cast<std::int64_t>(dimension)));
+    core.bindInput(opcode, dimension);
     core.bindInput(opcode, arena.makeScalarCell(bits));
   }
 
@@ -143,9 +142,9 @@ struct MaskHarness {
     return opcode;
   }
 
-  void pair(const CellRef opcode, const std::int64_t dimension,
+  void pair(const CellRef opcode, const DimRef dimension,
             const std::int64_t bits) {
-    core.bindInput(opcode, arena.makeScalarCell(dimension));
+    core.bindInput(opcode, dimension);
     core.bindInput(opcode, arena.makeScalarCell(bits));
   }
 
@@ -169,21 +168,14 @@ TEST(VortexMaskLinksTest, MalformedLateOperandsRefuseBeforeRemovingAnyEdge) {
   }
 }
 
-TEST(VortexMaskLinksTest, DuplicateAndOutOfRangeDimensionsRefuseAtomically) {
-  for (const bool duplicate : {false, true}) {
-    MaskHarness h;
-    const auto opcode = h.mask();
-    h.pair(opcode, h.core.dims().role, 0);
-    h.pair(opcode,
-           duplicate
-               ? static_cast<std::int64_t>(h.core.dims().role)
-               : static_cast<std::int64_t>(std::numeric_limits<DimRef>::max()) +
-                     1,
-           3);
-    const auto result = h.vm.step(h.vm.spawnCursor(opcode));
-    EXPECT_FALSE(result.success);
-    h.expectUnchanged();
-  }
+TEST(VortexMaskLinksTest, DuplicateDimensionsRefuseAtomically) {
+  MaskHarness h;
+  const auto opcode = h.mask();
+  h.pair(opcode, h.core.dims().role, 0);
+  h.pair(opcode, h.core.dims().role, 3);
+  const auto result = h.vm.step(h.vm.spawnCursor(opcode));
+  EXPECT_FALSE(result.success);
+  h.expectUnchanged();
 }
 
 TEST(VortexMaskLinksTest, DeclaredOutputIsRejectedBeforeMutation) {
@@ -290,7 +282,7 @@ TEST(VortexMaskLinksTest,
   const CellRef opcode       = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
   core.bindInput(opcode, owner);
   core.bindInput(opcode, arena.makeScalarCell(true));
-  core.bindInput(opcode, arena.makeScalarCell(static_cast<std::int64_t>(axis)));
+  core.bindInput(opcode, axis);
   core.bindInput(opcode, arena.makeScalarCell(std::int64_t{0}));
   const CellRef cursor     = vm.spawnCursor(opcode);
   const auto cellsBefore   = arena.cellCount();

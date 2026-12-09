@@ -152,7 +152,7 @@ void profileForeignMask(const std::size_t count,
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(true));
     core.bindInput(opcode,
-                   arena.makeScalarCell(static_cast<std::int64_t>(axis)));
+                   axis);
     core.bindInput(opcode, arena.makeScalarCell(std::int64_t{0}));
     cursors.push_back(vm.spawnCursor(opcode));
   }

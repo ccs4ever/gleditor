@@ -838,6 +838,18 @@ private:
   /// cell. nullopt when the operand is absent or names no cell of this arena.
   [[nodiscard]] std::optional<CellRef>
   handleCellOf(OpcodeKind kind, const std::vector<CellRef> &inputs) const;
+  /// The dimension the @p nth dimension operand of @p kind (the table's
+  /// `dimensionOperands`) names: the cell the operand is, or the one an
+  /// instruction computed into it. A dimension is a cell, never a number, so
+  /// nullopt means the operand is absent or names no cell of this arena.
+  [[nodiscard]] std::optional<DimRef>
+  dimensionOperand(OpcodeKind kind, const std::vector<CellRef> &inCells,
+                   std::size_t nth = 0) const;
+  /// The same for the dimension of the @p group'th (dimension, ...) group of a
+  /// variadic tail (the table's `groupDimensionOperand`).
+  [[nodiscard]] std::optional<DimRef>
+  groupDimensionOperand(OpcodeKind kind, const std::vector<CellRef> &inCells,
+                        std::size_t group) const;
   /// What the two shape-handle stream opcodes (ApplyShape, ShapeProject) take
   /// after their subjects: the handle's cell and the three ceilings.
   struct ShapeOperands {
@@ -877,7 +889,7 @@ private:
     std::vector<MaskRemoval> removals;
   };
   [[nodiscard]] std::expected<MaskPlan, std::string>
-  planMaskRemovals(std::string_view name, const std::vector<CellRef> &inputs,
+  planMaskRemovals(OpcodeKind kind, const std::vector<CellRef> &inputs,
                    bool alwaysSkipStoreRefIndex);
   /// The planner proper, over an already resolved owner and rule table, so a
   /// reader that holds its masks as data (ShapeHolds) asks the question the

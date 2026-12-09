@@ -38,10 +38,6 @@ constexpr std::string_view kEncloseNested =
 constexpr std::string_view kDiscloseDimension =
     "VPL disclose of a dimension value is unsupported by the VM";
 
-std::int64_t asValue(DimRef dimension) {
-  return static_cast<std::int64_t>(dimension);
-}
-
 std::int64_t asValue(DimVector direction) {
   return static_cast<std::int64_t>(zigzag::toSign(direction));
 }
@@ -74,7 +70,7 @@ Maybe lowerEncloseMonadic(LowerContext &ctx, const MonadicExpr &expr) {
 
   const auto linkOp = ctx.emitOp(OpcodeKind::Link, "#ENCLOSE_LINK");
   ctx.emitInput(linkOp, box);
-  ctx.emitInputConstant(linkOp, asValue(dimEnclosure));
+  ctx.emitInput(linkOp, dimEnclosure);
   ctx.emitInputConstant(linkOp, asValue(DimVector::POS));
   ctx.emitInput(linkOp, *rCell);
 
@@ -111,7 +107,7 @@ Maybe lowerDiscloseMonadic(LowerContext &ctx, const MonadicExpr &expr) {
       ctx.core().findOrMintDimension(enclosureDimensionName);
   const auto readOp = ctx.emitOp(OpcodeKind::Link, "#DISCLOSE_READ");
   ctx.emitInput(readOp, *rCell);
-  ctx.emitInputConstant(readOp, asValue(dimEnclosure));
+  ctx.emitInput(readOp, dimEnclosure);
   ctx.emitInputConstant(readOp, asValue(DimVector::POS));
   const auto innerCell = ctx.core().arena().makeCell();
   ctx.emitOutput(readOp, innerCell);

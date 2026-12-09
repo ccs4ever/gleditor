@@ -552,9 +552,6 @@ TEST_F(VQLShapeProjectRunTimeTest,
 TEST_F(VQLShapeProjectRunTimeTest,
        ProjectTopologyChargesOneCyclePerCellCopiedToo) {
   const Set set  = makeSet();
-  const auto dim = [&](const zigzag::DimRef d) {
-    return arena.makeScalarCell(static_cast<std::int64_t>(d));
-  };
   struct Row {
     std::vector<zigzag::DimRef> edges;
     std::size_t copied;
@@ -568,7 +565,7 @@ TEST_F(VQLShapeProjectRunTimeTest,
     core.bindInput(
         op, arena.makeScalarCell(static_cast<std::int64_t>(row.edges.size())));
     for (const auto edge : row.edges) {
-      core.bindInput(op, dim(edge));
+      core.bindInput(op, edge);
       core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
     }
     core.bindOutput(op, out);

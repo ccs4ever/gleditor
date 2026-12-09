@@ -778,7 +778,7 @@ VQLCompiler::compileRuntimeLens(const LensPair &pair,
   const auto link = [&](const CellRef from, const CellRef to) {
     const CellRef op = emitOp(OpcodeKind::Link, "#LENS_LINK");
     emitInput(op, from);
-    emitInputConstant(op, static_cast<std::int64_t>(dimension));
+    emitInput(op, dimension);
     emitInputConstant(op, forward);
     emitInput(op, to);
   };

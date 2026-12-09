@@ -80,7 +80,7 @@ VQLCompiler::compileProject(const FunctionInvocation &fn,
   emitInputConstant(op, static_cast<std::int64_t>(add.size()));
   const auto emitEdges = [&](const std::vector<Edge> &edges) {
     for (const auto &[name, direction] : edges) {
-      emitInputConstant(op, static_cast<std::int64_t>(resolveDimension(name)));
+      emitInput(op, resolveDimension(name));
       emitInputConstant(op, static_cast<std::int64_t>(toSign(direction)));
     }
   };
@@ -370,8 +370,7 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
       const auto &[edge, rule] = assignments[index];
       const CellRef link = emitOp(OpcodeKind::Link, "#APPLY_SHAPE_ASSIGN");
       emitInput(link, subjects.front());
-      emitInputConstant(
-          link, static_cast<std::int64_t>(resolveDimension(rule->dimName)));
+      emitInput(link, resolveDimension(rule->dimName));
       emitInputConstant(link, static_cast<std::int64_t>(toSign(edge.second)));
       emitInput(link, targets[index]);
     }
@@ -503,8 +502,7 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
       const auto &[edge, rule] = assignments[index];
       const CellRef link = emitOp(OpcodeKind::Link, "#APPLY_SHAPE_ASSIGN");
       emitInput(link, row[0]);
-      emitInputConstant(
-          link, static_cast<std::int64_t>(resolveDimension(rule->dimName)));
+      emitInput(link, resolveDimension(rule->dimName));
       emitInputConstant(link, static_cast<std::int64_t>(toSign(edge.second)));
       emitInput(link, row[1 + index]);
     }

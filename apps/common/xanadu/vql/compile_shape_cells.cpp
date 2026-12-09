@@ -847,7 +847,7 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
   emitOutput(box, copy);
   const auto write = emitOp(OpcodeKind::Link, "#SHAPE_TARGET_WRITE");
   emitInput(write, rule);
-  emitInputConstant(write, static_cast<std::int64_t>(dims.target));
+  emitInput(write, dims.target);
   emitInputConstant(write, static_cast<std::int64_t>(1));
   emitInput(write, copy);
   const auto jump = emitOp(OpcodeKind::BranchFalseCell, "#SHAPE_TARGET_JUMP");
@@ -868,7 +868,7 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
     // The rule is its own marker, as a handle is its own shape marker.
     const auto mark = emitOp(OpcodeKind::Link, "#SHAPE_TARGET_VOID");
     emitInput(mark, rule);
-    emitInputConstant(mark, static_cast<std::int64_t>(dims.voided));
+    emitInput(mark, dims.voided);
     emitInputConstant(mark, static_cast<std::int64_t>(1));
     emitInput(mark, rule);
   }

@@ -15,12 +15,12 @@ CellRef VQLCompiler::emitExistingTargetClone(const CellRef target) {
       emitExtreme(target, core_.dims().clone, zigzag::DimVector::POS);
   const auto cloneOp = emitOp(OpcodeKind::New, "#CLONE_GENERATOR");
   emitInput(cloneOp, cloneTail);
-  emitInputConstant(cloneOp, static_cast<std::int64_t>(core_.dims().clone));
+  emitInput(cloneOp, core_.dims().clone);
   emitInputConstant(cloneOp, std::int64_t{1});
 
   const auto cloneRead = emitOp(OpcodeKind::Link, "#CLONE_RESULT");
   emitInput(cloneRead, cloneTail);
-  emitInputConstant(cloneRead, static_cast<std::int64_t>(core_.dims().clone));
+  emitInput(cloneRead, core_.dims().clone);
   emitInputConstant(cloneRead, std::int64_t{1});
   const CellRef cloneCell = core_.arena().makeCell();
   emitOutput(cloneRead, cloneCell);
@@ -244,7 +244,7 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
 
           CellRef linkOp = emitOp(OpcodeKind::Link, "#LINK_ATTACH " + dimName);
           emitInput(linkOp, current);
-          emitInputConstant(linkOp, static_cast<std::int64_t>(dim));
+          emitInput(linkOp, dim);
           emitInputConstant(linkOp,
                             static_cast<std::int64_t>(toSign(direction)));
           emitInput(linkOp, cloneCell);

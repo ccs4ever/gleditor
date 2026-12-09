@@ -31,7 +31,8 @@ enum class Role : std::uint8_t {
   Descriptor,
   Graph,
   Closure,
-  External
+  External,
+  Dimension
 };
 
 constexpr Role roleOf(const HeldNode &node) {
@@ -46,7 +47,8 @@ static_assert(
     std::is_same_v<std::variant_alternative_t<4, HeldNode>, HeldGraphNode> &&
     std::is_same_v<std::variant_alternative_t<5, HeldNode>, HeldClosureNode> &&
     std::is_same_v<std::variant_alternative_t<6, HeldNode>,
-                   HeldExternalClosure>);
+                   HeldExternalClosure> &&
+    std::is_same_v<std::variant_alternative_t<7, HeldNode>, HeldDimensionNode>);
 
 constexpr std::string_view roleName(const Role role) {
   switch (role) {
@@ -64,6 +66,8 @@ constexpr std::string_view roleName(const Role role) {
     return "a closure value";
   case Role::External:
     return "a reference to a held closure";
+  case Role::Dimension:
+    return "a dimension";
   }
   return "unknown";
 }
@@ -379,6 +383,8 @@ private:
           HeldExternalClosure{.cell  = cell,
                               .epoch = arena_.epochOfCell(cell).value_or(0)},
           cell);
+    case Role::Dimension:
+      return add(HeldDimensionNode{.name = arena_.textOf(cell)}, cell);
     }
     refuse("unknown node role");
   }
@@ -407,6 +413,7 @@ private:
         fillClosure(index, cell);
         break;
       case Role::External:
+      case Role::Dimension:
         break;
       }
     }
@@ -482,6 +489,21 @@ private:
     nodes_[index] = std::move(node);
   }
 
+  /// Whether @p operand, at place @p at of @p kind, is a dimension the table
+  /// says the opcode reads (a constant one: a computed one is a register).
+  [[nodiscard]] bool isDimensionOperand(const OpcodeKind kind,
+                                        const std::size_t at,
+                                        const CellRef operand) const {
+    const auto &row = opcodeInfo(kind);
+    const bool listed =
+        std::ranges::contains(row.dimensionOperands, at) ||
+        (row.groupDimensionOperand && row.in.stride > 0 &&
+         at >= row.in.fixed &&
+         (at - row.in.fixed) % row.in.stride == *row.groupDimensionOperand);
+    return listed && vm_.core().findDimension(arena_.textOf(operand)) ==
+                         std::optional{operand};
+  }
+
   [[nodiscard]] Role operandRole(const OpcodeKind kind, const std::size_t at,
                                  const CellRef operand) const {
     if (const auto target = controlTargetOf(kind);
@@ -513,6 +535,7 @@ private:
       return Role::Frame;
     if (handleOperandOf(kind) == at && carriesHandleMarker(operand))
       return Role::Graph;
+    if (isDimensionOperand(kind, at, operand)) return Role::Dimension;
     if (isRuntimeObject(operand)) {
       if (vm_.closureDescriptor(operand)) return Role::Descriptor;
       if (vm_.closureValue(operand)) return Role::Closure;
@@ -799,6 +822,8 @@ std::optional<std::string> wireGraph(VortexVM &vm, const HeldGraphNode &node,
 void graphDimensionNames(const HeldClosureImage &image,
                          std::vector<std::string> &names) {
   for (const auto &node : image.nodes) {
+    if (const auto *dimension = std::get_if<HeldDimensionNode>(&node))
+      names.push_back(dimension->name);
     const auto *graph = std::get_if<HeldGraphNode>(&node);
     if (!graph) continue;
     for (const auto &edge : graph->edges) names.push_back(edge.dimension);
@@ -849,6 +874,13 @@ assembleOne(VortexVM &vm, const HeldClosureImage &image,
             "reports another epoch for that number",
             external->cell)});
       cellOf[at] = external->cell;
+    } else if (const auto *dimension =
+                   std::get_if<HeldDimensionNode>(&image.nodes[at])) {
+      const auto found = core.findDimension(dimension->name);
+      if (!found)
+        return std::unexpected(HeldClosureRefusal{std::format(
+            "dimension {} is not named in this arena", dimension->name)});
+      cellOf[at] = *found;
     }
   }
   if (closureNodes != image.closureOrder.size())

@@ -366,7 +366,7 @@ inline zigzag::CellRef hop(LowerContext &ctx, zigzag::CellRef origin,
   emit::countedLoop(ctx, count, [&](zigzag::CellRef) {
     const auto read = ctx.emitOp(OpcodeKind::Link, "#HOP_LINK");
     ctx.emitInput(read, cursor);
-    ctx.emitInputConstant(read, static_cast<std::int64_t>(dimension));
+    ctx.emitInput(read, dimension);
     ctx.emitInputConstant(read,
                           static_cast<std::int64_t>(zigzag::toSign(direction)));
     const auto next = ctx.core().arena().makeCell();
@@ -512,7 +512,7 @@ inline zigzag::CellRef endResult(LowerContext &ctx, const Minting &result) {
   using zigzag::vortex::OpcodeKind;
   const auto read = ctx.emitOp(OpcodeKind::Link, "#RESULT_FIRST");
   ctx.emitInput(read, result.before);
-  ctx.emitInputConstant(read, static_cast<std::int64_t>(result.dimension));
+  ctx.emitInput(read, result.dimension);
   ctx.emitInputConstant(
       read, static_cast<std::int64_t>(zigzag::toSign(zigzag::DimVector::POS)));
   const auto first = ctx.core().arena().makeCell();

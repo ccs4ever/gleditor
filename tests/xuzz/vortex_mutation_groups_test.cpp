@@ -81,8 +81,7 @@ struct Harness {
 
     const CellRef link = op(OpcodeKind::Link);
     core.bindInput(link, subject);
-    core.bindInput(link, arena.makeScalarCell(
-                             static_cast<std::int64_t>(core.dims().role)));
+    core.bindInput(link, core.dims().role);
     core.bindInput(link, arena.makeScalarCell(std::int64_t{1}));
     core.bindInput(link, target);
 

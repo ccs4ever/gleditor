@@ -3,6 +3,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -33,8 +34,9 @@ struct ProgramRelocations {
   std::map<CellRef, CellRef> referenceHolders;
   /// The holders among `referenceHolders` that name a dimension.
   std::map<CellRef, DimRef> dimensionHolders;
-  /// The slots among `references` that name a dimension.
-  std::map<CellRef, DimRef> dimensionOperands;
+  /// The dimension cells constant dimension operands are (the table's
+  /// `dimensionOperands`), which join the exported axes.
+  std::set<DimRef> dimensionOperands;
 };
 
 [[nodiscard]] ProgramRelocations

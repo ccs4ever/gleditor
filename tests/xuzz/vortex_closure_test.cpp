@@ -1536,8 +1536,7 @@ TEST(VortexClosureTest,
 
   const auto pipelineParam = h.arena.makeCell("pipeline trigger");
   const auto owner         = h.arena.makeCell("owner unaffected by pipeline");
-  const auto dimension =
-      h.arena.makeScalarCell(static_cast<std::int64_t>(h.core.dims().step));
+  const auto dimension = h.core.dims().step;
   const auto direction = h.arena.makeScalarCell(std::int64_t{1});
   const auto newCell   = h.op(OpcodeKind::New);
   h.core.bindInput(newCell, owner);

@@ -90,14 +90,14 @@ std::vector<CellRef> VQLCompiler::compilePathMorphismStep(
     if (std::holds_alternative<ScalarLiteral>(target.kind)) {
       const auto create = emitOp(OpcodeKind::New, "#MORPHISM_NEW");
       emitInput(create, carrier);
-      emitInputConstant(create, static_cast<std::int64_t>(linkDimension));
+      emitInput(create, linkDimension);
       emitInputConstant(create,
                         static_cast<std::int64_t>(
                             direction == zigzag::DimVector::POS ? 1 : -1));
 
       const auto read = emitOp(OpcodeKind::Link, "#MORPHISM_RESULT");
       emitInput(read, carrier);
-      emitInputConstant(read, static_cast<std::int64_t>(linkDimension));
+      emitInput(read, linkDimension);
       emitInputConstant(read,
                         static_cast<std::int64_t>(
                             direction == zigzag::DimVector::POS ? 1 : -1));
@@ -111,7 +111,7 @@ std::vector<CellRef> VQLCompiler::compilePathMorphismStep(
     } else {
       const auto link = emitOp(OpcodeKind::Link, "#MORPHISM_LINK");
       emitInput(link, carrier);
-      emitInputConstant(link, static_cast<std::int64_t>(linkDimension));
+      emitInput(link, linkDimension);
       emitInputConstant(link,
                         static_cast<std::int64_t>(
                             direction == zigzag::DimVector::POS ? 1 : -1));

@@ -164,7 +164,7 @@ CellRef lowerOuterProductDyadic(LowerContext &ctx, const DyadicExpr &,
       emit::branchIfFalse(ctx, hasAbove, linkDone, "#OUTER_NO_ABOVE");
       const auto step = ctx.emitOp(OpcodeKind::Link, "#OUTER_ABOVE_STEP");
       ctx.emitInput(step, aboveCursor);
-      ctx.emitInputConstant(step, static_cast<std::int64_t>(dCol));
+      ctx.emitInput(step, dCol);
       ctx.emitInputConstant(
           step, static_cast<std::int64_t>(zigzag::toSign(DimVector::POS)));
       const auto above = arena.makeCell();
@@ -172,7 +172,7 @@ CellRef lowerOuterProductDyadic(LowerContext &ctx, const DyadicExpr &,
       copyRegister(ctx, above, aboveCursor, "#OUTER_ABOVE_ADVANCE");
       const auto join = ctx.emitOp(OpcodeKind::Link, "#OUTER_COLUMN_LINK");
       ctx.emitInput(join, aboveCursor);
-      ctx.emitInputConstant(join, static_cast<std::int64_t>(dRow));
+      ctx.emitInput(join, dRow);
       ctx.emitInputConstant(
           join, static_cast<std::int64_t>(zigzag::toSign(DimVector::POS)));
       ctx.emitInput(join, colCell);
