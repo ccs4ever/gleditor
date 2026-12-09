@@ -959,9 +959,12 @@ neighborhood shapes:
   `let`, and a top-level `return` of the handle itself. Every other read of a variable that holds
   one (a builtin argument, an operand of `+` or a comparison, a path anchor, step or `for` source,
   an `if` condition, a closure) refuses with "a shape value cannot be used as ...". A definition
-  handed a shape is compiled inline rather than as a call frame. A variable that still names a
-  handle whose cell was released refuses as "not statically known" instead of meaning whatever now
-  sits at that number.
+  handed a shape is compiled inline rather than as a call frame. A lambda that names a shape, a path
+  value or a static lens variable of its scope binds it in its body as the handle itself (not a
+  captured stream), so `apply_shape`, `project`, a shape predicate and a path step emit their
+  opcodes in the body and a held closure carries the handle (`vortex-export-relocation.md` §26). A
+  variable that still names a handle whose cell was released refuses as "not statically known"
+  instead of meaning whatever now sits at that number.
 
 #### 4.8.2 Short-Form Shape Matching and Predicate Invariants
 

@@ -1310,3 +1310,57 @@ rule's view comparison.
   still refused. The former refusal pin is replaced by the equality. No format change, no fixture
   regeneration.
 
+## 26. Built: a VQL lambda names a shape, a path or a lens variable (2026-12-08, branch `vqlcapture`)
+
+Closes the gap section 24 reported: the VM could hold a closure whose body applies a shape or a
+path, and no VQL source could write one. The owner approved the fix ("VQL should be fixed to reach
+the opcodes").
+
+- **The cause.** `compileClosureLambda` turned every free name of the body into a capture stream, so
+  inside the frame `$s` was a run-time slot. The slot carries no shape marker, `handleKindOf` said
+  `None`, and `shapeOfVariable` refused "not a shape handle and is not statically known". A static
+  lens was refused earlier still, by name, because a lens exists only while the query compiles.
+- **The change.** A free name of the lambda whose one outer cell is a shape (recorded or not), a path
+  value or a static lens is no longer a capture stream. `frameStaticHandles_` records the pair
+  (name, handle cell) by frame name, and `compileFrameDefinition` binds the name in the body to the
+  handle cell itself, as a top-level `let` binding is bound. Every existing consumer then sees what it
+  sees outside a lambda: `emitApplyPath`, `emitShapeHolds`, `compileApplyShapeOpcode` and
+  `compileShapeProjectOpcode` take the handle's own cell as the operand (`OpcodeInfo::handleOperand`),
+  a reference cell and never a number, and export, promote, reclaim and the held-closure image read
+  it as they read any handle operand since C2, C6 and section 24. Nothing in the VM changed.
+- **The opcode, not the table.** A plain recorded shape outside a lambda is expanded from the table
+  and emits no opcode (`runTimeApplyShapeHandle`, `runTimeShapeHandle`). Inside a lambda the owner's
+  point is that the opcode is reached, so a handle bound by the lambda (`boundAsLambdaHandle`, which
+  also checks the name was not rebound in the body) takes the opcode route even when it is plain.
+  Where the opcode's plan would refuse a shape the table expands (a pivot, a target on `project`),
+  the lambda falls back to the static expansion rather than refuse: the opcode is preferred there,
+  never required. A stale handle is still refused by name at specialise time by either route.
+- **Literal shapes stay static.** A shape literal written in the body has no cell to name: using the
+  same route would mint a handle cell on every run of the closure, plus its witness, to obtain what
+  the expansion already gives for nothing, and the closure would carry a copy of what its own code
+  holds. It is also the case the existing tests pin. Simpler and equal were not both true, so the
+  literal keeps the static expansion.
+- **A lens variable.** The static lens table entry is bound in the body the same way, and
+  `compileLensApplication` expands its callbacks where the lambda applies it, so the closure holds
+  nothing for it and the "not statically known inside a closure" refusal is kept only for a lens name
+  that is not bound this way (a contract default). A write through the lens (`weave`) cannot stand in
+  a lambda body, which is a value expression; that is the closure syntax's limit and not this card's.
+  The VM-level capture of a run-time lens (section 14 of `vortex-nested-closures.md`) is unchanged
+  and still tested there.
+- **Genuinely computed handles** (`CellOfInt`) are not touched and stay refused by name at export.
+  A name bound to several cells, to a view, or to a handle used as a contract default is not bound
+  statically and takes the old road.
+- **Tests.** `tests/xuzz/vql_capture_test.cpp`, written in VQL source. The corpus is `apply_shape`,
+  `project`, a shape predicate (`$x/+d.ref[$s]`) and a path value applied as `$x/$h`, over a plain, a
+  nested and (not `project`) a path-step shape, plus a lens read. Each case is applied live, held by
+  settle and applied after the program is released (the closure is checked held and the program not
+  retained), and compiled, exported (and the program's opcodes checked to contain the opcode),
+  promoted, reloaded and run, equal to the live run. A stale session shape is refused by name where
+  the lambda is compiled; a stale path is refused by name when applied and is never copied into a held
+  closure.
+- **Found on the way.** Before the opcode route, the static expansion of `project` in a lambda
+  exported to a program that failed to run ("ProjectTopology edge operand does not name a
+  dimension"); the opcode route does not meet it. Whether the static expansion fails the same way outside a lambda was
+  not examined; it is not part of this card.
+- **No format change, no fixture regeneration.**
+

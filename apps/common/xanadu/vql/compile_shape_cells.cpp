@@ -566,6 +566,16 @@ void VQLCompiler::linkPathValue(const CellRef rule,
   linkPathTarget(rule, spec, dims, *steps);
 }
 
+bool VQLCompiler::boundAsLambdaHandle(const std::string &name,
+                                      const CellRef cell) const {
+  if (!compilingFrameDefinition_) return false;
+  const auto handles = frameStaticHandles_.find(compilingFrameDefinitionName_);
+  if (handles == frameStaticHandles_.end()) return false;
+  return std::ranges::any_of(handles->second, [&](const auto &entry) {
+    return entry.first == name && entry.second == cell;
+  });
+}
+
 std::vector<CellRef> VQLCompiler::cellsHeldBy(const std::string &name) const {
   if (const auto found = streamBindings_.find(name);
       found != streamBindings_.end())
@@ -604,7 +614,8 @@ VQLCompiler::runTimeShapeHandle(const std::span<const CellRef> held,
     if (!boxes) refuseTarget(boxes.error() + " (shape value '$" + name + "')");
     shares = shares || !boxes->empty();
   }
-  if (paths.empty() && !computed && (!shares || held.size() != 1))
+  if (paths.empty() && !computed && (!shares || held.size() != 1) &&
+      !(held.size() == 1 && boundAsLambdaHandle(name, held.front())))
     return std::nullopt;
   if (held.size() != 1)
     refuseTarget("VQL shape value '$" + name +
@@ -649,6 +660,7 @@ VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression,
   const CellRef handle = held.front();
   const auto dims      = findShapeDimensions(core_);
   if (!dims) return std::nullopt;
+  bool optional = false;
   switch (handleKindOf(handle)) {
   case HandleKind::UnrecordedShape:
     break;
@@ -661,7 +673,9 @@ VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression,
     if (!boxes) refuseTarget(boxes.error() + " (shape value '$" + name + "')");
     // A computed rule was evaluated once where the shape was made and its
     // value is in the cells; the table's expression would be read again here.
-    if (boxes->empty() && !holdsComputedRule(handle)) return std::nullopt;
+    const bool plain = boxes->empty() && !holdsComputedRule(handle);
+    optional         = plain && boundAsLambdaHandle(name, handle);
+    if (plain && !optional) return std::nullopt;
     break;
   }
   default:
@@ -672,16 +686,24 @@ VQLCompiler::runTimeApplyShapeHandle(const ValueExpr &expression,
   // computed or late rule, the clone dimension, and for project any target) is
   // refused here by name.
   const auto pathDims = ensurePathDimensions(core_);
+  // A shape the opcode would refuse but the table expands (a pivot, say) is
+  // still applied statically when the handle only reaches the body as a
+  // lambda's captured variable: the opcode is preferred there, never required.
   if (projects) {
     const auto selection = planShapeProject(core_, *dims, pathDims, handle,
                                             shapeLimits_, [] { return true; });
-    if (!selection)
+    if (!selection) {
+      if (optional) return std::nullopt;
       refuseTarget(selection.error() + " (shape value '$" + name + "')");
+    }
     return handle;
   }
   const auto plan = planShapeApply(core_, *dims, pathDims, handle, shapeLimits_,
                                    [] { return true; });
-  if (!plan) refuseTarget(plan.error() + " (shape value '$" + name + "')");
+  if (!plan) {
+    if (optional) return std::nullopt;
+    refuseTarget(plan.error() + " (shape value '$" + name + "')");
+  }
   return handle;
 }
 

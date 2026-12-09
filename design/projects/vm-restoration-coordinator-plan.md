@@ -1205,6 +1205,15 @@ reclaim assemblies spend nothing. N0's pins on reading B and on the reclaim decl
 currying pin is kept. No opcode, dimension or format change, no fixture regenerated. N2 and N3 stay
 separate, unapproved cards.
 
+Card vqlcapture built (2026-12-08, section 26 of `vortex-export-relocation.md`, branch
+`vqlcapture`): a VQL lambda that names a shape, a path value or a static lens variable binds it in
+the body as the handle's own cell instead of capturing it as a stream, so `ApplyPath`, `ShapeHolds`,
+`ApplyShape` and `ShapeProject` are emitted in the lambda body with the handle as the operand cell,
+and settle, export and promote carry it. A shape literal in the body stays a static expansion. No
+core change and no format change.
+
+
+
 Card N2 built (2026-12-08, `vortex-nested-closures.md` section 15, branch `n2joint`, owner approval
 A2): settle and reclaim capture all their roots into one image through the one memo
 (`captureClosures`, `assembleClosures`), so a bound `$f` and the `$g` that captured it stay one
