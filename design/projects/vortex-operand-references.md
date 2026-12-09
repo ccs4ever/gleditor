@@ -611,3 +611,40 @@ accepted now (`VagentArityTest.LinkedTakesFourOperandsAndAFilterPairAndOneOutput
 `{1, 4}`) and does not call `acceptsOperands` for `Linked`, so export was never refused by the
 count. `OpcodeTablesAgreeTest.LinkedAcceptsTheFilterPairAndNothingBetween` pins the row. Nothing
 else read it: `kCountChecked` does not list `Linked`.
+
+## 12. Stage 2: results (2026-12-09, branch `slotrefs`)
+
+Approved by the owner on 2026-12-08. Three changes, one format bump.
+
+- **The flip.** A wing slot is an `OpHandle` reference cell naming its operand (`makeSlot` calls
+  `ArenaManifold::makeReference`, `slotTarget` is `handleTarget`). `bindInput`, `bindOutput` and
+  VAgent's `bindIn`, `bindOut`, `bindInCapture` and `bindInNamed` keep their signatures. A target the
+  arena does not contain is refused by name. The numbered-Int64 reading survives only as
+  `cellNumber`/`makeCellNumber`, for the references stage 4 converts.
+- **The fallback is gone.** `slotIsOperand` is deleted; `wingOf` throws "operand slot N of opcode M is
+  not a reference cell". The two hand-wired tests in `transport_and_or_parallel_test.cpp` use
+  `bindInput`/`bindOutput`, and `VortexCoreTest.AWingSlotThatNamesNoCellIsReadAsTheOperandItself` is
+  now the refusal test. `VortexCore::wingOwner(slot)` answers structurally which opcode owns a slot.
+- **Promote vouching.** Promote follows an ephemeral handle only when it is vouched
+  (`PromotionBudget::relocatedHandles`) or marked. Callers that carry programs pass
+  `referenceHandles(arena)`; `ArenaManifold::promote` is unchanged. Export vouches every handle
+  through `referenceHolders` already.
+- **Format.** `opsSegmentFormatVersion` 4 to 5, version 4 refused by name naming both numbers. Export
+  writes two operations per slot, not three. `xudu-dump --section=ops` of every fixture is identical
+  before and after; only the header (`format=5`) differs. Fixtures regenerated.
+- **C4 pins closed.** `Find`, `FieldSet` (`cellNumberOperand`) and `ProjectTopology`
+  (`groupDimensionOperand`) are described in the opcode table, so the one relocation map covers them;
+  `gaps()` in `opcode_roundtrip_test.cpp` is empty. A plain VQL `project(...)` outside a lambda
+  exported and promoted fine once the table row existed;
+  `OpcodeRoundTripTest.AVqlProjectCopyExportsAndPromotesAndRunsTheSame` pins it from VQL source.
+- **Reclaim copy.** `CopyOut` carries an `OpHandle` with its target and re-points it, so a program
+  reachable from a result survives the release intact
+  (`VortexProgramCopyOutTest.AProgramReachableFromAResultSurvivesTheRelease`); `copyTopology` refuses
+  a slot by name (`...TheTopologyCopyRefusesAProgramSlotByName`).
+- **Measured** (interleaved A/B against `ee97d2f4`, 9 pairs, medians, load about 9): operand fetch
+  104.1 to 91.0 ns (compiled VQL, -12.6 %) and 162.2 to 141.3 ns (3 in, 1 out, -12.9 %);
+  `vql-rank-benchmark` 2546.7 to 2598.2 us (+2.0 %, noise) and `--functor` 2677.7 to 2532.5 us
+  (-5.4 %). No regression.
+- **What stage 3 can delete.** For wing slots only: P16's re-kind and restore (guarded by
+  `wingOwner` now), `restateRefSlots` and the harvest of slot referents, the slot half of the marker
+  inventory, and `writeReferent`/`wingOwner` guards. The marked Int64 positions stay until stage 4.

@@ -1364,3 +1364,14 @@ the opcodes").
   not examined; it is not part of this card.
 - **No format change, no fixture regeneration.**
 
+
+## 27. Built: operand slots are reference cells (2026-12-09, branch `slotrefs`)
+
+Stage 2 of `vortex-operand-references.md` (section 12). The wing loop in `program_export.cpp` only
+validates now: a slot that is not a reference cell is refused by name, and the slot is relocated by
+the generic rule that relocates every `OpHandle` cell by what it names, so
+`ProgramRelocations.references` holds only Int64 numbers that name cells (descriptor records,
+dimension operands, term operands, cursor PCs). A slot costs two operations, not three. The table
+gained `groupDimensionOperand` (ProjectTopology's edge dimensions) and `cellNumberOperand` (Find,
+FieldSet), which closes their round-trip pins. The restore-bindings operand slot is written as
+`OpHandle`. Ops format 5; fixtures regenerated.

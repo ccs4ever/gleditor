@@ -1221,3 +1221,11 @@ closure across a hold and across reclaim, and the left fold with every intermedi
 (170 cells per step; 2.2 million cells at 160 steps became 27,284). A root is a node of the image;
 each root is refused or held on its own; the node limit is per root, counting only the nodes it
 adds. No opcode, dimension or format change, no fixture regenerated. N3 stays a separate card.
+
+Card slotrefs built (2026-12-09, section 12 of `vortex-operand-references.md` and section 27 of
+`vortex-export-relocation.md`, branch `slotrefs`; stage 2, approved 2026-12-08): operand slots are
+`OpHandle` reference cells, the `slotIsOperand` fallback is deleted, promote callers vouch
+`referenceHandles(arena)`, export writes two operations per slot, `Find`, `FieldSet` and
+`ProjectTopology` relocate through the table and their C4 pins are equalities. Ops format 5, fixtures
+regenerated, operand fetch about 13 % faster. Stage 3 (P16 and `restateRefSlots` for slots) and stage
+4 (other integer references) remain.
