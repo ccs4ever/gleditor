@@ -684,25 +684,24 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
   EXPECT_TRUE(h.core.arena().link(c1, d1, zigzag::DimVector::POS, c2));
 
   // 1. Query cell_value(CellId, Val) for c1
-  CellRef c1Ref  = h.core.arena().makeScalarCell(static_cast<std::int64_t>(c1));
-  CellRef valVar = h.stdlib.makeVar("Val");
+  CellRef c1Ref   = h.core.arena().makeReference(c1).value();
+  CellRef valVar  = h.stdlib.makeVar("Val");
   CellRef goalVal = h.stdlib.makeTerm("cell_value", {c1Ref, valVar});
   auto valSols    = h.stdlib.solveQuery(goalVal);
   ASSERT_FALSE(valSols.empty());
   EXPECT_EQ(valSols[0].formatted["Val"], "100");
 
   // 2. Query cell_link(From, Dim, Dir, To)
-  CellRef fromRef =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(c1));
-  CellRef toVar  = h.stdlib.makeVar("To");
-  CellRef dimVar = h.stdlib.makeVar("Dim");
-  CellRef dirVar = h.stdlib.makeVar("Dir");
+  CellRef fromRef = h.core.arena().makeReference(c1).value();
+  CellRef toVar   = h.stdlib.makeVar("To");
+  CellRef dimVar  = h.stdlib.makeVar("Dim");
+  CellRef dirVar  = h.stdlib.makeVar("Dir");
   CellRef goalLink =
       h.stdlib.makeTerm("cell_link", {fromRef, dimVar, dirVar, toVar});
   auto linkSols = h.stdlib.solveQuery(goalLink);
   ASSERT_FALSE(linkSols.empty());
   EXPECT_EQ(linkSols[0].formatted["Dir"], "pos");
-  EXPECT_EQ(linkSols[0].formatted["To"], std::to_string(c2));
+  EXPECT_EQ(linkSols[0].formatted["To"], "#" + std::to_string(c2));
 
   // 3. Query bridge_edge(U, Dim, V)
   CellRef uVar       = h.stdlib.makeVar("U");
@@ -711,8 +710,8 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
   CellRef goalBridge = h.stdlib.makeTerm("bridge_edge", {uVar, dRef, vVar});
   auto bridgeSols    = h.stdlib.solveQuery(goalBridge);
   ASSERT_FALSE(bridgeSols.empty());
-  EXPECT_EQ(bridgeSols[0].formatted["U"], std::to_string(c1));
-  EXPECT_EQ(bridgeSols[0].formatted["V"], std::to_string(c2));
+  EXPECT_EQ(bridgeSols[0].formatted["U"], "#" + std::to_string(c1));
+  EXPECT_EQ(bridgeSols[0].formatted["V"], "#" + std::to_string(c2));
 
   // 4. Query cell_span(CellId, Span)
   CellRef cellWithSpan = h.core.arena().makeCell(xanadu::PrimediaSpan{
@@ -720,16 +719,17 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
       .start  = 42,
       .length = 10,
   });
-  CellRef cSpanRef =
-      h.core.arena().makeScalarCell(static_cast<std::int64_t>(cellWithSpan));
-  CellRef spVar    = h.stdlib.makeVar("Span");
-  CellRef goalSpan = h.stdlib.makeTerm("cell_span", {cSpanRef, spVar});
-  auto spanSols    = h.stdlib.solveQuery(goalSpan);
+  CellRef cSpanRef     = h.core.arena().makeReference(cellWithSpan).value();
+  CellRef spVar        = h.stdlib.makeVar("Span");
+  CellRef goalSpan     = h.stdlib.makeTerm("cell_span", {cSpanRef, spVar});
+  auto spanSols        = h.stdlib.solveQuery(goalSpan);
   ASSERT_FALSE(spanSols.empty());
   EXPECT_EQ(spanSols[0].formatted["Span"], "[42,10]");
 }
 
-TEST(VortexLogicTest, HypermediaPredicatesRejectCellIdsWiderThanCellRef) {
+// An integer never names a cell, wide or narrow, and a reference to a cell the
+// arena no longer holds names nothing.
+TEST(VortexLogicTest, HypermediaPredicatesRefuseIntegersAndStaleReferences) {
   LogicHarness h;
   const auto c1  = h.core.arena().makeScalarCell(std::int64_t{100});
   const auto c2  = h.core.arena().makeScalarCell(std::int64_t{200});
@@ -738,33 +738,34 @@ TEST(VortexLogicTest, HypermediaPredicatesRejectCellIdsWiderThanCellRef) {
 
   const auto wrappedId =
       (std::uint64_t{1} << 32U) + static_cast<std::uint64_t>(c1);
-  const auto invalidRef =
+  const auto integer =
       h.core.arena().makeScalarCell(static_cast<std::int64_t>(wrappedId));
+  const auto stale = h.core.arena().makeCell();
+  ASSERT_TRUE(h.core.arena().setValueBits(stale, xanadu::ValueKind::OpHandle,
+                                          wrappedId));
 
-  const auto value = h.stdlib.makeVar("Value");
-  EXPECT_TRUE(
-      h.stdlib.solveQuery(h.stdlib.makeTerm("cell_value", {invalidRef, value}))
-          .empty());
-
+  const auto value     = h.stdlib.makeVar("Value");
   const auto dimension = h.stdlib.makeVar("Dimension");
   const auto direction = h.stdlib.makeVar("Direction");
   const auto target    = h.stdlib.makeVar("Target");
-  EXPECT_TRUE(h.stdlib
-                  .solveQuery(h.stdlib.makeTerm(
-                      "cell_link", {invalidRef, dimension, direction, target}))
-                  .empty());
-
-  const auto span = h.stdlib.makeVar("Span");
-  EXPECT_TRUE(
-      h.stdlib.solveQuery(h.stdlib.makeTerm("cell_span", {invalidRef, span}))
-          .empty());
-
-  const auto bridgeDim    = h.core.arena().makeCell("d.test");
-  const auto bridgeTarget = h.stdlib.makeVar("BridgeTarget");
-  EXPECT_TRUE(h.stdlib
-                  .solveQuery(h.stdlib.makeTerm(
-                      "bridge_edge", {invalidRef, bridgeDim, bridgeTarget}))
-                  .empty());
+  const auto span      = h.stdlib.makeVar("Span");
+  const auto bridgeDim = h.core.arena().makeCell("d.test");
+  for (const auto bad : {integer, stale}) {
+    const auto run = [&](const CellRef goal) {
+      return h.stdlib.solveQuery(goal);
+    };
+    const std::array<CellRef, 4> goals{
+        h.stdlib.makeTerm("cell_value", {bad, value}),
+        h.stdlib.makeTerm("cell_link", {bad, dimension, direction, target}),
+        h.stdlib.makeTerm("cell_span", {bad, span}),
+        h.stdlib.makeTerm("bridge_edge", {bad, bridgeDim, target})};
+    for (const auto goal : goals) {
+      if (bad == integer)
+        EXPECT_THROW((void)run(goal), std::exception);
+      else
+        EXPECT_TRUE(run(goal).empty());
+    }
+  }
 }
 
 TEST(VortexLogicTest, HypermediaTransclusionAndXanalinkPredicates) {

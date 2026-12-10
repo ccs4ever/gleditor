@@ -33,6 +33,12 @@ namespace {
 using namespace zigzag;
 using namespace zigzag::vortex;
 
+// A cell answer reads "#N": the cell's number, spelled as a cell.
+std::uint64_t idOf(const std::string &text) {
+  EXPECT_TRUE(text.starts_with('#')) << text;
+  return std::stoull(text.substr(1));
+}
+
 struct RelationHarness {
   ArenaManifold arena;
   VortexCore core{arena};
@@ -66,6 +72,8 @@ struct RelationHarness {
 TEST(LogicRelationErrorsTest, WrongTypeArgumentsRaiseNamedTypeErrors) {
   const std::vector<std::pair<std::string, std::string>> cases{
       {"cell_value(foo, V).", "cell_value/2"},
+      {"cell_value(1, V).", "cell_value/2"},
+      {"cell_link(1, bar, pos, T).", "cell_link/4"},
       {"cell_value(1.5, V).", "cell_value/2"},
       {"cell_value(f(x), V).", "cell_value/2"},
       {"cell_link(foo, D, R, T).", "cell_link/4"},
@@ -108,12 +116,11 @@ TEST(LogicRelationErrorsTest, WrongTypeArgumentsRaiseNamedTypeErrors) {
 // that matches nothing is an ordinary failure: neither is an error.
 TEST(LogicRelationErrorsTest, WellTypedArgumentsAreNotErrors) {
   for (const std::string goal :
-       {"cell_value(C, V).", "cell_value(999999999, V).",
-        "cell_link(C, D, R, T).", "cell_link(1, bar, pos, T).",
-        "cell_span(C, S).", "bridge_edge(U, D).", "bridge_edge(U, d, V).",
-        "vortex_module(nosuch).", "vortex_function(F).",
-        "vortex_instruction(p, 0, L).", "vortex_param(p, w, 1, T).",
-        "setting(nosuch, V).", "transclude(a, b, c).", "xanalink(l, t, r)."}) {
+       {"cell_value(C, V).", "cell_link(C, D, R, T).", "cell_span(C, S).",
+        "bridge_edge(U, D).", "bridge_edge(U, d, V).", "vortex_module(nosuch).",
+        "vortex_function(F).", "vortex_instruction(p, 0, L).",
+        "vortex_param(p, w, 1, T).", "setting(nosuch, V).",
+        "transclude(a, b, c).", "xanalink(l, t, r)."}) {
     RelationHarness h;
     EXPECT_EQ(h.errorOf(goal), "") << goal;
   }
@@ -151,7 +158,7 @@ TEST(LogicRelationScanTest, ScanSeesOnlyUserCellsExistingAtSolveStart) {
   const auto idsOf = [&] {
     std::vector<std::uint64_t> ids;
     for (const auto &sol : h.compiler.solve(compiled, 100000))
-      ids.push_back(std::stoull(sol.formatted.at("C")));
+      ids.push_back(idOf(sol.formatted.at("C")));
     return ids;
   };
   const auto firstRun = idsOf();
@@ -186,17 +193,17 @@ TEST(LogicRelationScanTest, LinkAndSpanScansUseTheSameRange) {
 
   const auto from = h.all("cell_link(F, 'd.test', pos, T).", "F");
   ASSERT_EQ(from.size(), 1U);
-  EXPECT_EQ(from.front(), std::to_string(alpha));
+  EXPECT_EQ(from.front(), "#" + std::to_string(alpha));
   // No engine link (a dimension rank, a clause chain) appears for an unbound
   // dimension either: every answer starts at a cell minted after bootstrap.
   const std::uint64_t floor = ArenaManifold::refOf(static_cast<std::uint32_t>(
       std::max<std::size_t>(h.compiler.stdlib().bootstrapCellCount(), 1)));
   for (const auto &id : h.all("cell_link(F, D, R, T).", "F"))
-    EXPECT_GE(std::stoull(id), floor) << id;
+    EXPECT_GE(idOf(id), floor) << id;
   for (const auto &id : h.all("cell_span(C, S).", "C"))
-    EXPECT_GE(std::stoull(id), floor) << id;
+    EXPECT_GE(idOf(id), floor) << id;
   for (const auto &id : h.all("bridge_edge(U, D, V).", "U"))
-    EXPECT_GE(std::stoull(id), floor) << id;
+    EXPECT_GE(idOf(id), floor) << id;
 }
 
 // Enumerating the settings of a bound store used to rebuild the whole model on

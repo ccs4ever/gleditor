@@ -481,6 +481,13 @@ CellRef emitTermTracked(CompileContext &ctx, FrameScope &scope, Chain &chain,
   if (parts.empty()) {
     // A fresh static copy: binding a variable to a leaf splices it into the
     // leaf's clone rank, and the clause's own cell must stay unbound-clean.
+    // A leaf that names a cell is copied as a reference to that cell; as text
+    // it would be an empty atom that unifies with every other empty atom.
+    if (const auto named = arena.handleTarget(*actual)) {
+      const auto copy = arena.makeReference(*named);
+      if (!copy) throw LogicRefusal("logic term names a cell the arena lost");
+      return *copy;
+    }
     switch (arena.valueKindOf(*actual)) {
     case xanadu::ValueKind::Int64:
       if (const auto v = arena.asInt64(*actual))

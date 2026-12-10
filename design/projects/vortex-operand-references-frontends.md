@@ -196,6 +196,44 @@ provides for exactly this. **Delete.** Nothing is dead: `Bind` is exercised by
   that is a core change, so this card proposes it for owner approval before making it.
 - Done when an answer substitution that names a cell prints as a cell and survives `promote`.
 
+### F3 survey and result (2026-12-10, base `895206f3`)
+
+Survey, cell versus data. `vprolog/` and `apps/vprolog` have no crossing: an `Int64` in the AST is a
+Prolog integer, which is data. The crossings sat in the Prolog runtime under `vortex/`, about 14
+places, all cells reported as numbers: the arena relations `cell_value/2`, `cell_link/4`,
+`cell_span/2` and `bridge_edge/2,3` minted `Int64` scalar cells for cell ids; `cellRefArgument`
+accepted an `Int64` as a cell; the target of `vortex_param/4`; `emitTermTracked` dropped a reference
+leaf to an empty atom; and `renderTerm` had no reference arm.
+
+Unification verdict: no core change. `Vlog::unify()` compares `valueKind` and then `valueBits`, so a
+reference does not unify with `Int64` 42, two references to one cell unify, and a reference does not
+unify with the empty atom. `vlog.cpp` is untouched. The tests prove it, including that the
+distinction survives a clause copy, so the VM `Unify` opcode did not read a reference through to its
+target in the paths exercised.
+
+Converted: `ArgKind::Cell`; `cellRefArgument` accepts only a handle whose target is held (an integer
+is refused); `referenceTo(arena, cell)`, with which every relation above now answers;
+`emitTermTracked` copies reference leaves; `renderTerm` prints `#N` through
+`xanadu::vql::referenceText`.
+
+Tests: `tests/xuzz/vprolog_cell_reference_test.cpp` (7 tests: relations answer references, 42 versus
+`#42` neither unify nor print alike, same-cell references unify, a clause copy keeps the
+distinction, an integer is refused where a cell is wanted, and a reference written to a store
+relocates under `promote`), plus the updated expectations in the logic, lens and SQL-lens tests.
+
+A/B on `VortexLogicTest.HighThroughputResolutionBenchmark`: measured against the F1 build
+(median of six interleaved runs, inferences per second: base 383k, F3 380k, ranges 326k-390k and 366k-384k; parity within noise on a loaded machine).
+
+Findings for the owner:
+
+- (a) vprolog has no reference literal, so a user cannot type `cell_value(42, V)`; a cell can only
+  be reached through a relation. A `#N` literal is a front-end-only change in the lexer, AST, parser
+  and compiler. Not built; it is a UX finding.
+- (b) `result_text` would sit better in `vortex/` than in `vql/`, since Prolog and VPL now print
+  through it.
+- (c) The VM's `Unify`/`resolveCell` still has `static_cast<CellRef>(toInt(...))` near line 250 of
+  `vortex_vm.cpp`. Changing it is a VM core change and needs approval.
+
 ## Card F4: vicon (`apps/common/xanadu/vicon/`)
 
 - About 5 files mention `Int64`. One already uses references.

@@ -797,8 +797,7 @@ TEST(SqlLensTest, VprologEnumeratesSightingsAsLogicFacts) {
   // cell_link(subj,'d.subject','neg',S),
   // cell_link(S,'d.subject','pos',N),
   // cell_value(N,T) -- out to the sighting, back to the row.
-  const auto subj =
-      p.core.arena().makeScalarCell(static_cast<std::int64_t>(row));
+  const auto subj   = p.core.arena().makeReference(row).value();
   const auto dSubj  = p.core.arena().makeCell("d.subject");
   const auto negDir = p.core.arena().makeCell("neg");
   const auto posDir = p.core.arena().makeCell("pos");

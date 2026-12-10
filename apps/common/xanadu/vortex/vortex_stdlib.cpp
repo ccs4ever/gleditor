@@ -21,6 +21,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
+#include "common/xanadu/vql/result_text.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
 
@@ -2887,6 +2888,12 @@ std::optional<std::string> VortexStdLib::renderTerm(CellRef term) const {
     }
     return "_G" + std::to_string(*actual);
   }
+
+  // A term that names a cell prints as the cell, never as the number it
+  // happens to have: the integer 42 and a reference to cell 42 are different
+  // answers.
+  if (const auto named = core_.arena().handleTarget(*actual))
+    return xanadu::vql::referenceText(CellReference{.cell = *named});
 
   const auto kind = core_.arena().valueKindOf(*actual);
   if (kind == xanadu::ValueKind::Int64) {

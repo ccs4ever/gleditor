@@ -86,11 +86,11 @@ std::unique_ptr<ProjectedLogic> project(const std::filesystem::path &dir) {
   return p;
 }
 
-// The root cell as an arena scalar id, ready to bind as a cell_link/cell_value
-// argument (the fact builtins deref an int64 id back to the CellRef).
+// The root cell as a reference, ready to bind as a cell_link/cell_value
+// argument: the fact builtins take a cell as a reference, never an integer.
 CellRef rootIdCell(ProjectedLogic &p) {
   const CellRef root = p.session->roots().front();
-  return p.core.arena().makeScalarCell(static_cast<std::int64_t>(root));
+  return p.core.arena().makeReference(root).value();
 }
 
 } // namespace

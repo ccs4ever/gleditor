@@ -562,7 +562,7 @@ public:
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
     static constexpr std::array<ArgKind, 4> kKinds{
-        ArgKind::Atom, ArgKind::Atom, ArgKind::Integer, ArgKind::Integer};
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Integer, ArgKind::Cell};
     return kKinds;
   }
 
@@ -594,16 +594,14 @@ public:
         if (!slotVal || *slotVal != item.slotIndex) continue;
       }
       if (!isVar3) {
-        const auto targetVal = core_->arena().asInt64(*bound3);
-        if (!targetVal || *targetVal != static_cast<std::int64_t>(item.target))
-          continue;
+        const auto targetVal = cellRefArgument(core_->arena(), *bound3);
+        if (!targetVal || *targetVal != item.target) continue;
       }
 
-      const CellRef pCell   = core_->arena().makeCell(item.path);
-      const CellRef wCell   = core_->arena().makeCell(item.wing);
-      const CellRef idxCell = core_->arena().makeScalarCell(item.slotIndex);
-      const CellRef slotCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(item.target));
+      const CellRef pCell    = core_->arena().makeCell(item.path);
+      const CellRef wCell    = core_->arena().makeCell(item.wing);
+      const CellRef idxCell  = core_->arena().makeScalarCell(item.slotIndex);
+      const CellRef slotCell = referenceTo(core_->arena(), item.target);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
