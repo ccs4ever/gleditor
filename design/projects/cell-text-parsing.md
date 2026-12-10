@@ -53,6 +53,38 @@ string must be split at that one call site by the caller who knows its module, n
 module and scalar ordinal), `vagent_genesis_test` (`PatchRecordStructureReplaysAcrossGenesis`,
 `PatchWithoutVerbOrModuleDropsByName`, and the durable fixture now authors the new shape).
 
+### H4: logic relation providers without text-typed arguments
+
+Core (`apps/common/xanadu/vortex/logic_relations*.cpp`). No change to the VM, `VortexStdLib`, the
+store or any on-disk format. Finding F7.
+
+**What changed**
+
+| was                                                                                                  | now                                                                                                                                                                       |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cell_link/4` direction was the atom `pos`/`neg`, compared by text                                   | an `Int64` sign, the value `DimVector` already is (`1`, `-1`), as the `#ZZ_*` operands carry it; any other bound value is a `RelationError` naming `cell_link/4`            |
+| `cell_span/2` answered the text `"[start,len]"`, matched by text equality                            | `cell_span/3`: the cell, the start and the length as two `Int64` scalar cells, each compared as a number                                                                  |
+| `vortex_instruction/3`, `vortex_contract/3`, `vortex_param/4` took `'module/symbol'`, re-split      | `vortex_instruction/4`, `vortex_contract/4`, `vortex_param/5` take the module and the symbol as two arguments; `symbolEntries` walks `d.stdlib` then `d.vars` by cells    |
+| `vortex_function/3` (and `stdlib_function/3`) answered the joined path                               | removed; `/1` and `/2` already answer module and symbol                                                                                                                   |
+| collectors resolved `m + "/" + s` through `VortexStdLib::resolve` and `symbolsInModule`              | `symbolEntries` reads each symbol's `d.values` entry op directly, so a name holding `/` or `,` is an ordinary name                                                        |
+| contract kind was the text `"precondition"`/`"postcondition"` built at collection                    | a `ContractKind` enum; its atom is spelled once, at the answer, and a bound atom is compared against that spelling                                                        |
+
+**Left as names.** A dimension is still matched by its cell's text (`'d.test'`), and the wing of
+`vortex_param` is still `input`/`output`: a name compared for equality is the audit's own boundary.
+The `cell_link` dimension answer for an unnamed dimension still reads `d.<id>`; nothing parses it
+back. Contract kind as a `d.role` cell was not done: the kind is a closed pair, held as an enum.
+
+**Consequence for queries.** The old spellings are refused loudly: `cell_link(F, D, pos, T)` is a
+type error, and the old arities fall to the wrong-arity refusal that names the arities that exist.
+Design-document examples of `cell_link` were updated to `1`/`-1`.
+
+**Tests.** `logic_relations_errors_test`: `SlashAndCommaInNamesAreNotSeparators` (two exports whose
+joined spelling is the same `a/b/c` stay distinct, a module or symbol holding `,` and `/` answers),
+`TheJoinedPathRelationsAreGone`, `DirectionIsASignAndSpanIsTwoNumbers` (arithmetic on the answers,
+the old atom refused). The existing relation tests (`vortex_logic_test`, `vprolog_compiler_test`,
+`vprolog_e2e_test`, `lens_vprolog_gate_test`, `sql_lens_test`, `vprolog_cell_reference_test`,
+`logic_compile_core_test`) were moved to the new shapes and assert the same answers.
+
 ### H7: vagent pid as cells
 
 Front end only (`apps/common/xanadu/vagent/`). No change to the VM, `ArenaManifold`, the store or

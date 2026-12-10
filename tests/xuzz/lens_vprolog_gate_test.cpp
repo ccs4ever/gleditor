@@ -121,7 +121,7 @@ TEST(LensVprologGate, RootLinksAreEnumerableAsLogicFacts) {
     // Every reported edge is posward in this projection.
     auto dit = s.formatted.find("Dir");
     ASSERT_NE(dit, s.formatted.end());
-    EXPECT_EQ(dit->second, "pos");
+    EXPECT_EQ(dit->second, "1");
   }
   // The containment edge and the role attribute edge are both present.
   EXPECT_NE(std::find(dims.begin(), dims.end(), "d.contains"), dims.end())
@@ -142,7 +142,7 @@ TEST(LensVprologGate, ContainmentChildIsSelectableByBoundDimension) {
 
   CellRef dContains = p->core.arena().makeCell(
       std::string(zigzag::genericDimName(GenericDim::Containment)));
-  CellRef posDir = p->core.arena().makeCell("pos");
+  CellRef posDir = p->core.arena().makeScalarCell(std::int64_t{1});
   CellRef toVar  = p->stdlib.makeVar("To");
 
   // Conjunction: cell_link(root,'d.contains','pos',To), cell_value(To,Text).
@@ -169,7 +169,7 @@ TEST(LensVprologGate, RoleAttributeIsAnswerableAsAFact) {
   auto p   = project(dir);
 
   CellRef dRole       = p->core.arena().makeCell("d.role");
-  CellRef posDir      = p->core.arena().makeCell("pos");
+  CellRef posDir      = p->core.arena().makeScalarCell(std::int64_t{1});
   CellRef roleCellVar = p->stdlib.makeVar("R");
   CellRef roleVar     = p->stdlib.makeVar("Role");
 
@@ -197,7 +197,7 @@ TEST(LensVprologGate, FileChildRoleFactReadsFile) {
   CellRef dContains = p->core.arena().makeCell(
       std::string(zigzag::genericDimName(GenericDim::Containment)));
   CellRef dRole  = p->core.arena().makeCell("d.role");
-  CellRef posDir = p->core.arena().makeCell("pos");
+  CellRef posDir = p->core.arena().makeScalarCell(std::int64_t{1});
 
   CellRef childVar    = p->stdlib.makeVar("Child");
   CellRef roleCellVar = p->stdlib.makeVar("R");
