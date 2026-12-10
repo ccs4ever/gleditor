@@ -378,6 +378,14 @@ enum class OpcodeKind : std::uint8_t {
   // holds false is present. Appended to preserve persisted opcode-kind
   // integers.
   IsAbsent,
+
+  // Slot -> Bool: true iff the operand's value is an Int64 or a Double. The
+  // typed test arithmetic used to be asked by trial (`x + 0` equals `x` only
+  // for a number) when the VM read text as a number; the VM now refuses text,
+  // so a front end that must tell text from a number asks this instead of
+  // faulting. A Bool is not a number here, as in Prolog. Appended to preserve
+  // persisted opcode-kind integers.
+  IsNumber,
 };
 
 } // namespace zigzag::vortex

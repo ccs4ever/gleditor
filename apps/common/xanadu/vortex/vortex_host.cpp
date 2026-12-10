@@ -616,8 +616,10 @@ VortexHost::symbolsInModule(std::string_view modulePath) const {
 std::optional<CellRef>
 VortexHost::cloneSymbolToChain(std::string_view symbolPath,
                                CellRef targetCell) {
-  if (symbolPath.starts_with("#")) {
-    CellRef op = primary_.arena.makeCell(symbolPath);
+  // An opcode of the palette becomes a real opcode cell, which a text cell
+  // spelled like one never was.
+  if (const auto row = opcodeInfoLabelled(symbolPath)) {
+    const CellRef op = primary_.vm.mintOpcode(row->kind, symbolPath);
     if (targetCell != noCell && primary_.arena.contains(targetCell)) {
       primary_.core.setLink(targetCell, primary_.core.dims().step,
                             DimVector::POS, op);

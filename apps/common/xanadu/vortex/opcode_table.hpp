@@ -1253,6 +1253,13 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState = true,
                       .meshRefusal    = kMeshCellReference,
                       .rawCallRefusal = kRawCellReference};
+  case OpcodeKind::IsNumber: // 110
+    return OpcodeInfo{.kind         = OpcodeKind::IsNumber,
+                      .identifier   = "IsNumber",
+                      .name         = "IS_NUMBER",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .meshRunnable = true};
   }
   return std::nullopt;
 }
@@ -1337,6 +1344,15 @@ opcodeInfoNamed(const std::string_view name) noexcept {
   for (const auto &row : opcodeTable)
     if (row.name == name) return row;
   return {};
+}
+
+/// The row an opcode palette entry names. A palette lists opcodes as text, and
+/// the display spelling of a mnemonic is '#' before it; this is the one place
+/// that spelling is read back, so a consumer asks here and parses nothing.
+[[nodiscard]] constexpr gleditor::cpp26::optional<const OpcodeInfo &>
+opcodeInfoLabelled(const std::string_view label) noexcept {
+  if (label.empty() || label.front() != '#') return {};
+  return opcodeInfoNamed(label.substr(1));
 }
 
 [[nodiscard]] constexpr bool acceptsInputs(const OpcodeKind kind,

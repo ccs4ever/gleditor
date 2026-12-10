@@ -49,7 +49,7 @@ TEST(ApplyLensRowTest, TheRowIsOpcode104InTheClosureFamilyAndRefusesTheMesh) {
   EXPECT_EQ(opcodeInfoNamed("APPLY_LENS")->kind, OpcodeKind::ApplyLens);
   // Later opcodes were appended after it, so it is no longer the last opcode.
   EXPECT_EQ(static_cast<int>(OpcodeKind::ApplyLens), 104);
-  EXPECT_EQ(lastOpcode, OpcodeKind::IsAbsent);
+  EXPECT_EQ(lastOpcode, OpcodeKind::IsNumber);
 }
 
 TEST(ApplyLensRowTest, TheMeshRefusesASealedProgramThatAppliesOne) {
