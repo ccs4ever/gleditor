@@ -226,15 +226,22 @@ std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
   return std::nullopt;
 }
 
-/// What Link and DimByName answer when nothing is there: the empty reference,
-/// whose value is the truth value false. A consumer branches on it with the
-/// opcodes it already has (Not, BranchFalseCell) and never compares a number,
-/// so no Int64 (0 included) means "no cell".
-CellValue absentAnswer() { return CellValue{false}; }
-
-/// The opcodes whose false output is absentAnswer(), not data.
+/// The opcodes whose false output is absentAnswer(), not data. Value's false
+/// is both: a cell that holds false reads the same as no cell, and nothing
+/// distinguishes them to a consumer that only tests truth.
 bool answersAbsent(const OpcodeKind kind) {
-  return kind == OpcodeKind::Link || kind == OpcodeKind::DimByName;
+  switch (kind) {
+  case OpcodeKind::Link:
+  case OpcodeKind::DimByName:
+  case OpcodeKind::Break:
+  case OpcodeKind::Value:
+  case OpcodeKind::Deref:
+  case OpcodeKind::ProbeLink:
+  case OpcodeKind::CellOfInt:
+    return true;
+  default:
+    return false;
+  }
 }
 
 std::optional<CellRef> resolveCell(
@@ -953,7 +960,9 @@ ExecutionResult VortexVM::executeProbeLink(const CellRef opcode,
                      *anchor, *dimension,
                      *directionValue > 0 ? DimVector::POS : DimVector::NEG)
                : std::nullopt;
-    outputs.emplace_back(static_cast<std::int64_t>(neighbor.value_or(noCell)));
+    outputs.emplace_back(neighbor
+                             ? CellValue{static_cast<std::int64_t>(*neighbor)}
+                             : absentAnswer());
     return {};
   } catch (const std::exception &error) {
     return fail(error.what());
@@ -1037,8 +1046,7 @@ ExecutionResult VortexVM::executeCellOfInt(const CellRef opcode,
     const auto candidate = static_cast<CellRef>(*number);
     const auto slot      = core_.arena().slot(candidate);
     const bool canonical = slot && slot->birthOp == candidate;
-    outputs.emplace_back(canonical ? *number
-                                   : static_cast<std::int64_t>(noCell));
+    outputs.emplace_back(canonical ? CellValue{*number} : absentAnswer());
     return {};
   } catch (const std::exception &error) {
     return fail(error.what());
@@ -3739,10 +3747,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const DimRef d = *dimension;
       bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
       if (c) {
-        auto res = core_.breakLink(*c, d, neg);
-        outputs.emplace_back(res ? *res : noCell);
+        const auto res = core_.breakLink(*c, d, neg);
+        outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
+                                 : absentAnswer());
       } else {
-        outputs.emplace_back(noCell);
+        outputs.emplace_back(absentAnswer());
       }
     }
     break;
@@ -3761,10 +3770,18 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
       if (subject && inputs.size() >= 4 &&
           VortexCore::evaluateTruthiness(inputs[3])) {
-        const auto referenced = static_cast<CellRef>(toInt(inputs[0]));
-        subject               = core_.arena().contains(referenced)
-                                    ? std::optional<CellRef>(referenced)
-                                    : std::nullopt;
+        // The box a stored traversal answered names the real subject; a
+        // number names nothing, so it is a fault, not a cell.
+        const auto *const box = std::get_if<CellReference>(&inputs[0]);
+        if (box == nullptr)
+          return {.success           = false,
+                  .contractViolation = ContractViolationKind::Precondition,
+                  .failingClause     = opcode,
+                  .errorMessage =
+                      "Linked: the follow operand must be a reference"};
+        subject = core_.arena().contains(box->cell)
+                      ? std::optional<CellRef>(box->cell)
+                      : std::nullopt;
       }
       const auto dimension = dimensionOperand(kind, inCells);
       if (!dimension) return noDimension();
@@ -4185,13 +4202,15 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           if (fault == WriteFault::OpcodeKind) {
             return kindImmutabilityFault();
           }
-          outputs.emplace_back(res ? *res : noCell);
+          outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
+                                   : absentAnswer());
         } else {
           const auto res = core_.readValue(*c, *off, len);
-          outputs.emplace_back(res ? *res : noCell);
+          outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
+                                   : absentAnswer());
         }
       } else {
-        outputs.emplace_back(noCell);
+        outputs.emplace_back(absentAnswer());
       }
     }
     break;
@@ -4585,7 +4604,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                         .vars  = core_.dims().vars};
       outputs.emplace_back(static_cast<std::int64_t>(vlog.deref(*c)));
     } else {
-      outputs.emplace_back(static_cast<std::int64_t>(noCell));
+      outputs.emplace_back(absentAnswer());
     }
     break;
   }

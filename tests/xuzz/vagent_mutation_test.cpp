@@ -703,6 +703,22 @@ TEST(VagentMutationTest, LearnWhereAcceptsAnonymousClauseKeyedByCell) {
   EXPECT_TRUE(patches(h).empty());
 }
 
+TEST(VagentMutationTest, LearnBodyAcceptsAnonymousClauseKeyedByCell) {
+  MutationHarness h(true);
+  const auto demo   = h.mintModule("demo");
+  const auto goal   = h.mintSymbol(demo, "Guard");
+  const auto clause = h.arena.makeCell();
+  zigzag::expectWritten(
+      h.arena.link(zigzag::rankTail(h.arena, goal, h.core.dims().clause),
+                   h.core.dims().clause, Posward, clause));
+  const auto body   = mintFragmentHead(h, OpcodeKind::Return, "b", false);
+  const auto result = h.rt().learnBody(clause, body.head);
+  ASSERT_TRUE(result.has_value()) << result.error();
+  EXPECT_TRUE(h.arena.linked(clause, h.core.dims().spin, Posward).has_value());
+  ASSERT_TRUE(h.rt().unlearn(clause).has_value());
+  EXPECT_FALSE(h.arena.linked(clause, h.core.dims().spin, Posward).has_value());
+}
+
 TEST(VagentMutationTest, LearnBodyRoundTrip) {
   MutationHarness h(true);
   const auto demo   = h.mintModule("demo");

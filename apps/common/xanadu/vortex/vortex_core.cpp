@@ -347,7 +347,9 @@ std::optional<CellValue> VortexCore::render(CellRef cell) const {
     auto b = arena_.asBool(master);
     if (b) return *b;
   } else if (kind == xanadu::ValueKind::OpHandle) {
-    if (const auto target = arena_.handleTarget(master))
+    // The arena is the render's own to extend: a stored reference read through
+    // a loaded store names a proxy that may not exist yet.
+    if (const auto target = arena_.handleTargetMinting(master))
       return CellReference{*target};
   }
   return arena_.textOf(master);
