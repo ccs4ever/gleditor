@@ -295,7 +295,8 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
   auto &a0  = s0.arena();
   auto &co0 = s0.core();
   MetaRuntime meta0(co0, s0.ctx->vm, s0.binds);
-  const auto clause = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  const auto clause =
+      meta0.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
 
   // Cycle 1's publish command IS the re-genesis: promote under the
@@ -441,7 +442,7 @@ TEST(VagentP16Test, ReplayGuardIsTheClauseCellNotItsLabel) {
   auto &co0 = s0.core();
   MetaRuntime meta0(co0, s0.ctx->vm, s0.binds);
   const auto learned =
-      meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+      meta0.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
   ASSERT_TRUE(learned.has_value()) << (learned ? "" : learned.error());
 
   std::optional<RegenesisResult> cycle;
@@ -552,7 +553,8 @@ TEST(VagentP16Test, UnlearnTombstoneIsThePatchCellAcrossGenesis) {
   buildImage(f);
   auto s0 = makeSession(f);
   MetaRuntime meta0(s0.core(), s0.ctx->vm, s0.binds);
-  const auto first = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  const auto first =
+      meta0.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
   ASSERT_TRUE(first.has_value()) << (first ? "" : first.error());
 
   auto r1 = checkpointAndResume(f, s0.arena(), s0.agentCell);
@@ -616,7 +618,8 @@ TEST(VagentP16Test, WherePatchFollowsTheInstallingPatchAcrossGenesis) {
   buildImage(f);
   auto s0 = makeSession(f);
   MetaRuntime meta0(s0.core(), s0.ctx->vm, s0.binds);
-  const auto clause = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  const auto clause =
+      meta0.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
   const auto where = meta0.learnWhere(*clause, f.progHeadA);
   ASSERT_TRUE(where.has_value()) << (where ? "" : where.error());
