@@ -68,17 +68,17 @@ slots as reference cells (`emitInput`/`emitOutput` call `bindInput`/`bindOutput`
 `d.vql.dim`/`d.vql.nested` boxes are OpHandle cells with the reader in `view_cells.cpp` (the old
 `collectBoxes` is gone). Classification, by kind:
 
-| kind                                                                                                                                       | sites                                   | class                                              |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- | -------------------------------------------------- |
-| direction signs, counts, modes, limits, mask bits, clamp indexes (`emitInputConstant(..., int64)` in `compile_*.cpp`, `path_cells.cpp:183`) | about 60 emit sites                     | data                                               |
-| `PinHistorical`'s space ordinal (`compile_history.cpp:306`)                                                                                | 1                                       | data: an arena space id, not a cell                |
-| `LiteralCellId` anchors (`compiler.cpp:830`, `compile_projection.cpp:147,224`)                                                             | 3                                       | the query text's own `#N` notation, an IO boundary |
-| the absent-neighbour probe (`compile_view_steps.cpp:440`, `compile_dynamic_view.cpp:656`)                                                  | 2                                       | VM contract (below)                                |
-| `VqlBoxScalar` boxes (`#BOX_SCALAR`, lens record)                                                                                          | 8                                       | data                                               |
-| host consumers of a result value: `vquery/main.cpp` rows and text output                                                                  | 2                                       | cell: read a reference as text or dropped it       |
-| `vql_engine.cpp` watch topology keys, `noCell` as "no neighbour"                                                                           | 6                                       | cell: a sentinel outside IO                        |
-| `--cells` output `#N`, `ascii_visualizer.cpp` (`#N`, `@N` for an OpHandle target)                                                          | prints a cell number for a person to read | presentation, already handles OpHandle; no change  |
-| `vql-shape-probe`, `vql-rank-benchmark`                                                                                                    | 0 cell crossings                        | data (limits as scalar cells)                      |
+| kind                                                                                                                                        | sites                                     | class                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- | -------------------------------------------------- |
+| direction signs, counts, modes, limits, mask bits, clamp indexes (`emitInputConstant(..., int64)` in `compile_*.cpp`, `path_cells.cpp:183`) | about 60 emit sites                       | data                                               |
+| `PinHistorical`'s space ordinal (`compile_history.cpp:306`)                                                                                 | 1                                         | data: an arena space id, not a cell                |
+| `LiteralCellId` anchors (`compiler.cpp:830`, `compile_projection.cpp:147,224`)                                                              | 3                                         | the query text's own `#N` notation, an IO boundary |
+| the absent-neighbour probe (`compile_view_steps.cpp:440`, `compile_dynamic_view.cpp:656`)                                                   | 2                                         | VM contract (below)                                |
+| `VqlBoxScalar` boxes (`#BOX_SCALAR`, lens record)                                                                                           | 8                                         | data                                               |
+| host consumers of a result value: `vquery/main.cpp` rows and text output                                                                    | 2                                         | cell: read a reference as text or dropped it       |
+| `vql_engine.cpp` watch topology keys, `noCell` as "no neighbour"                                                                            | 6                                         | cell: a sentinel outside IO                        |
+| `--cells` output `#N`, `ascii_visualizer.cpp` (`#N`, `@N` for an OpHandle target)                                                           | prints a cell number for a person to read | presentation, already handles OpHandle; no change  |
+| `vql-shape-probe`, `vql-rank-benchmark`                                                                                                     | 0 cell crossings                          | data (limits as scalar cells)                      |
 
 **Converted.**
 
@@ -104,9 +104,9 @@ needed a change. `ascii_visualizer.cpp` already prints an OpHandle by its target
 unchanged.
 
 **Tests** (`tests/xuzz/vql_cell_reference_test.cpp`): a query result holding a reference renders as
-`CellReference` and not `Int64`; every `CellValue` alternative has a spelling and a reference differs
-from the number equal to it; a reference result promoted to a store (handle vouched, target carried)
-names the promoted cell, by its text, where an integer would keep the arena's number.
+`CellReference` and not `Int64`; every `CellValue` alternative has a spelling and a reference
+differs from the number equal to it; a reference result promoted to a store (handle vouched, target
+carried) names the promoted cell, by its text, where an integer would keep the arena's number.
 
 **Gate.** xuzz 5540 passed, the 11 baseline failures, 28 skipped; zigzag 267 passed, 1 baseline
 failure (MailDraftEnvelope); gleditor 841 passed, 1 baseline failure (ButtonFlow); format-check and
@@ -162,21 +162,20 @@ no core change is needed.
   - `execution.cpp`, `unplacedBranchTarget`'s message.
   - These label a cell for a person reading a listing; nothing reads them back.
 
-Every cell-valued operand VPL emits is a slot bound with `bindInput`/`bindOutput`. Dimension,
-handle and control-target operands (the table's `dimensionOperands`, `handleOperand`,
-`controlTarget`) are bound to cells; none is an `Int64` constant. VPL emits none of
-`Resolve`, `Find`, `FieldSet`, `MakeReference`, `CellOfInt` and no frame or closure opcode; cells
-move between registers through `CopyCellRefs`/`ClearCellRefs`, which the VM keeps in its own
-cell-reference channel (`vortex_streams.cpp`). `Bind` (`compileAssign`) writes a value cell's
-value; the executor's `bindings_` map holds the variable's `VplView`, so no cell identity rides
-through `Bind`'s Int64.
+Every cell-valued operand VPL emits is a slot bound with `bindInput`/`bindOutput`. Dimension, handle
+and control-target operands (the table's `dimensionOperands`, `handleOperand`, `controlTarget`) are
+bound to cells; none is an `Int64` constant. VPL emits none of `Resolve`, `Find`, `FieldSet`,
+`MakeReference`, `CellOfInt` and no frame or closure opcode; cells move between registers through
+`CopyCellRefs`/`ClearCellRefs`, which the VM keeps in its own cell-reference channel
+(`vortex_streams.cpp`). `Bind` (`compileAssign`) writes a value cell's value; the executor's
+`bindings_` map holds the variable's `VplView`, so no cell identity rides through `Bind`'s Int64.
 
 **Convert.** No cell crossed as a number, so there is nothing to convert. The round trip did find a
 defect of the same family on the host side: `VplView::shape` and `collectCells` bounded their walks
 by `arena.cellCount()`, the arena's own slots, which cuts a grid whose cells live in a loaded store
 (the base) short at the arena's own size. They now use `traversalBound()`, which `ArenaManifold`
-provides for exactly this. **Delete.** Nothing is dead: `Bind` is exercised by
-`vpl_compiler_test` and `vpl_graph_emit_test`, and the three diagnostics are live.
+provides for exactly this. **Delete.** Nothing is dead: `Bind` is exercised by `vpl_compiler_test`
+and `vpl_graph_emit_test`, and the three diagnostics are live.
 
 **Prove.** `tests/xuzz/vpl_cell_reference_test.cpp`:
 
@@ -221,8 +220,9 @@ Tests: `tests/xuzz/vprolog_cell_reference_test.cpp` (7 tests: relations answer r
 distinction, an integer is refused where a cell is wanted, and a reference written to a store
 relocates under `promote`), plus the updated expectations in the logic, lens and SQL-lens tests.
 
-A/B on `VortexLogicTest.HighThroughputResolutionBenchmark`: measured against the F1 build
-(median of six interleaved runs, inferences per second: base 383k, F3 380k, ranges 326k-390k and 366k-384k; parity within noise on a loaded machine).
+A/B on `VortexLogicTest.HighThroughputResolutionBenchmark`: measured against the F1 build (median of
+six interleaved runs, inferences per second: base 383k, F3 380k, ranges 326k-390k and 366k-384k;
+parity within noise on a loaded machine).
 
 Findings for the owner:
 
@@ -248,16 +248,16 @@ The vicon front end itself carries no cell as a number: the language has no cell
 (no `#N` literal, no cell builtin), and stage 4 already made every static Jump/Branch/Choice/Call
 operand the opcode cell itself.
 
-| site                                                 | class                  | disposition                                |
-| ---------------------------------------------------- | ---------------------- | ------------------------------------------ |
-| `lexer.cpp:216-232`, `token.hpp:100`, `ast.hpp:30`   | data (integer literal) | stays                                      |
-| `compiler.cpp:167` `mintScalar`, `:886-888` 0/1/-1   | data (offsets, step)   | stays                                      |
-| `compiler.cpp:254-260` literal cells                 | data                   | stays                                      |
-| `compiler.cpp:174` `opref`                           | cell, already a cell   | comment was stale ("stay numbers"); fixed  |
-| `compiler.hpp:45-49,104-115,162-182` `noCell` fields | cell, compile-time     | not crossing; see finding (a)              |
-| `driver.cpp:87` `"#" + to_string(v.cell)`            | cell, a private copy   | now `vql::referenceText`                   |
-| `vortex_stdlib.cpp` `#GOAL_BANG`/`EVERY`/`IF`        | cell, **crossed as**   | converted to `CellReference` in and out    |
-| `vortex_stdlib.cpp` `#GOAL_WHILE`/`UNTIL`            | `Int64`                | operands converted; iteration count is data |
+| site                                                 | class                  | disposition                                                                      |
+| ---------------------------------------------------- | ---------------------- | -------------------------------------------------------------------------------- |
+| `lexer.cpp:216-232`, `token.hpp:100`, `ast.hpp:30`   | data (integer literal) | stays                                                                            |
+| `compiler.cpp:167` `mintScalar`, `:886-888` 0/1/-1   | data (offsets, step)   | stays                                                                            |
+| `compiler.cpp:254-260` literal cells                 | data                   | stays                                                                            |
+| `compiler.cpp:174` `opref`                           | cell, already a cell   | comment was stale ("stay numbers"); fixed                                        |
+| `compiler.hpp:45-49,104-115,162-182` `noCell` fields | cell, compile-time     | not crossing; see finding (a)                                                    |
+| `driver.cpp:87` `"#" + to_string(v.cell)`            | cell, a private copy   | now `vql::referenceText`                                                         |
+| `vortex_stdlib.cpp` `#GOAL_BANG`/`EVERY`/`IF`        | cell, **crossed as**   | converted to `CellReference` in and out                                          |
+| `vortex_stdlib.cpp` `#GOAL_WHILE`/`UNTIL`            | `Int64`                | operands converted; iteration count is data                                      |
 | `apps/vicon/main.cpp`, `apps/viconc/main.cpp`        | cell number printed    | `viconc --dump` prints `entry: cell N`, a diagnostic address, not a value; stays |
 
 The sites that mattered were the five `std:goal` host routines (the synchronous forms of `every`,
@@ -274,9 +274,9 @@ number named that cell, and they answered a list head and `!x` elements as `Int6
 - Tests, `tests/xuzz/vicon_cell_reference_test.cpp` (5): a generator over cells yields references on
   the first answer and on each answer reached by `Fail` into a `Choice` (both `goalResults` and the
   driver's `goalProduce`/`goalResume` loop); `bang` yields references in a list whose head is a
-  reference; an integer equal to a cell number names no cell for `bang` or `every`;
-  `Driver::render` spells a reference as `#N` through `referenceText` and a number as data; a
-  yielded reference relocates through `promote`.
+  reference; an integer equal to a cell number names no cell for `bang` or `every`; `Driver::render`
+  spells a reference as `#N` through `referenceText` and a number as data; a yielded reference
+  relocates through `promote`.
 - Deleted: `refArg` and the integer `optionalRefArg` in `call()`, and the private `"#"` spelling in
   `Driver::render`. No vicon code converted a cell to or from a number, so no other deletion is
   proven.
@@ -296,9 +296,9 @@ Findings for the owner:
   `core_.home()`'s `d.stdlib` rank. When the home is the base store's home, linking the answer there
   shadows it, so `promote`'s walk reaches the stdlib's ephemeral cells, and an ephemeral reference
   that `relocatedHandles` does not vouch for is refused. This is correct core behaviour and a
-  test-harness matter, not a defect: hang the answer on a cell the store made, as the new test
-  does. The refusal returns an empty optional with no reason, which is why F3 could not tell.
-  Giving `promote` a refusal reason would be a core change (not made, needs approval).
+  test-harness matter, not a defect: hang the answer on a cell the store made, as the new test does.
+  The refusal returns an empty optional with no reason, which is why F3 could not tell. Giving
+  `promote` a refusal reason would be a core change (not made, needs approval).
 - (c) F3's note (c) stands: `vortex_stdlib.cpp`'s `#ZZ_`/`#NAV_`/`#ARRAY_` routines still read cell
   operands with `toInt64`; they are outside vicon and are not touched here.
 
@@ -320,8 +320,9 @@ Nothing implicit converts between `Cell` and `Int`; `if`, `==` and the verbs ref
 number is expected and the reverse. No type-system change was needed; it is now tested. The gap was
 below the type system: the runtime payload of a `Cell` term was a number in places.
 
-**Survey.** 40 `Int64`/`int64_t` lines in 15 files of `vlace/`, none in `apps/vlace` or `apps/vlacec`,
-plus the cell-register sites that carry a cell number without naming `Int64`. Classified:
+**Survey.** 40 `Int64`/`int64_t` lines in 15 files of `vlace/`, none in `apps/vlace` or
+`apps/vlacec`, plus the cell-register sites that carry a cell number without naming `Int64`.
+Classified:
 
 - Cell crossing as a number, converted: **10**, in `lower_effects.cpp` and `lower_xanadu.cpp`.
   - The three `Cell` terms the lens verbs build (`lensMount`, `lensNext`, `lensStub`) carried the
@@ -340,42 +341,42 @@ plus the cell-register sites that carry a cell number without naming `Int64`. Cl
   0 in an `Int64` register. That is a sentinel in the VM's output convention, so replacing it needs
   a VM change (an absent reference, as `CellOfReference` has) and owner approval. Proposed, not
   made.
-- Data, kept: every other `Int64` line. Source literals (`ast.hpp`, `token.hpp`, `lexer.cpp`, `compiler.hpp`'s `Value::i`),
-  link directions (`linkPosward`, the `1` direction operand), term headers and arities
-  (`headerOf`, `lower_data.cpp:218`, `:837`, `:846`), thunk status codes (`kernel.hpp`), the closure
-  call mode and argument flag (`lower_kernel.cpp:120`), the epoch counter, the default result `0`,
-  and three counts the effects return: `IO.Promote` (the arena's cell count; it is not a store
-  promote), `lensCommit` (rows applied) and `lensDirty` (dirty count).
-- Cell printed as a number: **0**. A reference now reads back as `Value::Kind::Reference` and
-  `show` spells it with `xanadu::vql::referenceText` (`#N`), not a copy.
+- Data, kept: every other `Int64` line. Source literals (`ast.hpp`, `token.hpp`, `lexer.cpp`,
+  `compiler.hpp`'s `Value::i`), link directions (`linkPosward`, the `1` direction operand), term
+  headers and arities (`headerOf`, `lower_data.cpp:218`, `:837`, `:846`), thunk status codes
+  (`kernel.hpp`), the closure call mode and argument flag (`lower_kernel.cpp:120`), the epoch
+  counter, the default result `0`, and three counts the effects return: `IO.Promote` (the arena's
+  cell count; it is not a store promote), `lensCommit` (rows applied) and `lensDirty` (dirty count).
+- Cell printed as a number: **0**. A reference now reads back as `Value::Kind::Reference` and `show`
+  spells it with `xanadu::vql::referenceText` (`#N`), not a copy.
 
-**Convert.** Every `Cell` and `Dim` term now holds a reference cell. The host mints one
-(`CellValue` holding a `CellReference`) for the three lens results and every `openLens` root; the
-program mints one with `MakeReference` in `makeText`, `makeDim`, `dimensionNamed` and `linked`.
-`unwrapCell` turns the payload back into the cell with `CellOfReference` before `Link`, `VqlString`
-or `DimByName` sees it. The host decoder (`cellOfCellTerm`) forces the payload and accepts only a
-reference; a number never names a cell. `readbackScalar` read a reference as "not lowered"; it now
-answers `Value::Kind::Reference`, for a reference cell and for a register that names one. The
-visible change: a cell or dimension prints as `Cell #N` and `Dim #N` (`referenceText`), where it
-printed the content of the cell it held.
+**Convert.** Every `Cell` and `Dim` term now holds a reference cell. The host mints one (`CellValue`
+holding a `CellReference`) for the three lens results and every `openLens` root; the program mints
+one with `MakeReference` in `makeText`, `makeDim`, `dimensionNamed` and `linked`. `unwrapCell` turns
+the payload back into the cell with `CellOfReference` before `Link`, `VqlString` or `DimByName` sees
+it. The host decoder (`cellOfCellTerm`) forces the payload and accepts only a reference; a number
+never names a cell. `readbackScalar` read a reference as "not lowered"; it now answers
+`Value::Kind::Reference`, for a reference cell and for a register that names one. The visible
+change: a cell or dimension prints as `Cell #N` and `Dim #N` (`referenceText`), where it printed the
+content of the cell it held.
 
 **Delete.** vlace no longer emits `Deref` (its one use was the root deref), and the `Int64` branch
-of `resolveCellArg` and its `cellReferenceOf` pre-step are gone. Nothing else is dead: the
-`Neq 0` absence checks are live until the VM change above.
+of `resolveCellArg` and its `cellReferenceOf` pre-step are gone. Nothing else is dead: the `Neq 0`
+absence checks are live until the VM change above.
 
 **Prove.** `tests/xuzz/vlace_cell_reference_test.cpp`:
 
 - `ArithmeticOnACellIsATypeError`, `ACellIsNotAnIntOrAFloatOrABool`: `cell + 1`, `1 + cell`, a
   lambda over a cell, `cell * n`, `if cell`, `cell == 1`, `cellText 1` all fail in phase `type`.
-- `AProjectedRootReachesTheProgramAsAReference`, `ACellAndADimensionTheProgramMakesAreReferences`:
-  a root, `makeText` and `makeDim` read back as `Cell #N` / `Dim #N`, not a number or its content.
+- `AProjectedRootReachesTheProgramAsAReference`, `ACellAndADimensionTheProgramMakesAreReferences`: a
+  root, `makeText` and `makeDim` read back as `Cell #N` / `Dim #N`, not a number or its content.
 - `ALinkedCellSurvivesTheReferenceItIsHeldAs`: `setLink` then `linked` then `cellText` round trips
   through the references.
 - `ALensVerbResolvesTheReferenceItWasHanded`, `ACellWithNoSessionIsRefusedByName`: the verb finds
   the session through the reference and runs with no `ReferenceIsNotANumber` fault; a cell no
   session owns is refused by name.
-- `AReferenceConstantRelocatesThroughExport`: vlace's reference constant, exported with filler
-  cells ahead so every number moves, loads in a fresh VM and still reaches the named cell.
+- `AReferenceConstantRelocatesThroughExport`: vlace's reference constant, exported with filler cells
+  ahead so every number moves, loads in a fresh VM and still reaches the named cell.
 
 **Measure.** There is no vlace benchmark (`tools/` and `tests/` have none), so no A/B was run.
 
@@ -388,3 +389,39 @@ of `resolveCellArg` and its `cellReferenceOf` pre-step are gone. Nothing else is
 
 The file counts above are greps taken on 2026-12-09 at `30d8a8bc`. Each card's survey replaces them
 with a classified site list.
+
+## Follow-up cards G1–G6 (approved 2026-12-10)
+
+Cards F1–F5 turned up nine follow-ups, and the owner approved all nine on 2026-12-10. This section
+groups them into cards so that two cards running in parallel do not touch the same files. Every card
+keeps the shared rules above, and each one, when it lands, adds its survey and results under its own
+heading below.
+
+- **G1, VM absent answers and the `Unify` cast (items 2, 5).**
+  - `Link` and `DimByName` answer a missing result explicitly instead of `Int64` 0 or `noCell`. Two
+    front ends follow: VQL's view probes (`compile_view_steps.cpp:440`,
+    `compile_dynamic_view.cpp:656`) and vlace's `Neq 0` checks (`lower_xanadu.cpp:292`, `:387`).
+  - `Unify` and `resolveCell` stop casting `toInt` to a `CellRef` (`vortex_vm.cpp` near line 250).
+- **G2, VAgent tombstones (item 1).** The `fault:` and `unlearn:` tombstones, and `unlearn`'s
+  `target`, key a clause by cell instead of by its label. Card 4g2's `d.patch-clause` edge is the
+  precedent. The clause is minted again at each genesis, so the card has to settle which cell is the
+  stable identity.
+- **G3, the stdlib cell routines (item 8).** The `#ZZ_`, `#NAV_` and `#ARRAY_` routines in
+  `vortex_stdlib.cpp` take and answer `CellReference`s, the way F4 converted `std:goal`.
+- **G4, `promote` says why it refused (item 9).** `ArenaManifold::promote` returns `std::expected`
+  with a typed refusal: an unvouched ephemeral reference, a stray scratch byte, and so on. Callers
+  name the reason.
+- **G5, `ResultRow` holds references (item 3).** A result row, and VPL's row source
+  (`<store>#cell=<N>`), carry the cell rather than its `#N` spelling, through `--output-store`.
+- **G6, small front-end work (items 4, 6, 7).**
+  - `result_text` moves from `vql/` to `vortex/`.
+  - vprolog gets a `#N` reference literal (lexer, AST, parser, compiler).
+  - vicon's compiler's `noCell` defaults become `std::optional<CellRef>`.
+
+Order:
+
+1. G1 and G2 run first. They are independent: one is the VM, the other VAgent.
+1. G3 and G4 run next.
+1. G5 runs after G4, so that a row's reference can be promoted with a stated reason.
+1. G6 can fill any free slot, provided it lands before any other card adds a new
+   `vql/result_text.hpp` include.
