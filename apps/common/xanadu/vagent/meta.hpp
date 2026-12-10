@@ -67,7 +67,7 @@ using zigzag::vortex::VortexVM;
 /// +d.values → Int64` record, minted on first draw.
 inline constexpr std::string_view kMetaSerialKey = "meta.serial";
 
-/// The twelve data-minted apparatus dimensions §6.1 binds — data, never
+/// The seventeen data-minted apparatus dimensions §6.1 binds — data, never
 /// `SystemDimensions` fields, minted through the V10 mechanism on the
 /// no-marks path and filed on the persistent `d.dims` rank.
 struct MetaDimensions {
@@ -84,6 +84,18 @@ struct MetaDimensions {
   DimRef refFor{noCell};      ///< d.refFor — ref-capture record → slot
   DimRef patchClause{noCell}; ///< d.patch-clause — patch → reference cell
                               ///< naming the clause it installed
+  DimRef patchSymbol{noCell}; ///< d.patch-symbol — learn_method patch →
+                              ///< reference cell naming the symbol it installed
+  DimRef patchTarget{noCell}; ///< d.patch-target — learn_where/learn_body patch
+                              ///< → reference cell naming the program-original
+                              ///< clause it patched
+  DimRef patchOver{noCell};   ///< d.patch-over — learn_where/learn_body patch →
+                              ///< reference cell naming the patch that
+                              ///< installed the learned clause it patched
+  DimRef patchFault{noCell};  ///< d.patch-fault — agent rank of fault
+                              ///< tombstones, each `+d.ref` → a dropped patch
+  DimRef patchUnlearn{noCell}; ///< d.patch-unlearn — agent rank of unlearn
+                               ///< tombstones, each `+d.ref` → a retired patch
 };
 
 /// `validate`'s adapter-bound constants (§6.1: the enum's integers are
@@ -236,6 +248,17 @@ public:
   /// `clauses_of(cell)`: the cell's `+d.clause` rank — plans of a goal,
   /// handlers of an event type.
   [[nodiscard]] std::vector<CellRef> clausesOf(CellRef cell) const;
+  /// Whether @p patch is the patch @p cell is about: the clause or symbol it
+  /// installed, or the clause a `learn_where`/`learn_body` patch re-attached.
+  /// Matched by cell, never by label text.
+  [[nodiscard]] bool patchConcerns(CellRef patch, CellRef cell) const;
+  /// The live clause a `learn_where`/`learn_body` @p patch targets — through
+  /// its `d.patch-over` patch or its `d.patch-target` cell — or nullopt when
+  /// that clause left its rank or was unlearned.
+  [[nodiscard]] std::optional<CellRef> patchTargetClause(CellRef patch) const;
+  /// Whether @p patch carries a `d.patch-fault` or `d.patch-unlearn`
+  /// tombstone: genesis does not replay it.
+  [[nodiscard]] bool patchRetired(CellRef patch) const;
 
   /// `test_of(clause)` / `body_of(clause)`: wrap the clause's `+d.grab` /
   /// `+d.spin` graph in a session-side head (`+d.entry → the wrapped root
@@ -732,17 +755,25 @@ private:
   [[nodiscard]] std::optional<std::string>
   patchField(CellRef patch, std::string_view key, bool descriptor) const;
   [[nodiscard]] std::vector<std::string> patchHeadNames(CellRef patch) const;
-  /// The registered head a prior patch on @p clauseName left attached on
+  /// The registered head a prior patch on @p clause left attached on
   /// @p attachDim (`d.grab`/`d.spin`), for `learn_where`/`learn_body`'s
-  /// prior-head recording.
+  /// prior-head recording. The patch is matched by cell (`patchConcerns`).
   [[nodiscard]] std::optional<std::string>
-  priorAttachName(std::string_view clauseName, DimRef attachDim) const;
+  priorAttachName(CellRef clause, DimRef attachDim) const;
+  /// Point a `learn_where`/`learn_body` @p patch at @p clause: by the patch
+  /// that installed it when it is a learned clause (re-minted at each
+  /// genesis, so only its patch is stable), else by the program clause's own
+  /// cell (an image cell, stable across geneses of one lineage).
+  void linkPatchTarget(CellRef patch, CellRef clause) const;
   /// Undo one patch: clause arms unlink, replace arms re-point through
   /// a reified prior or detach, then the patch drops and un-named
   /// `d.code` registrations follow.
   [[nodiscard]] MetaMutation undoPatch(CellRef patch);
   /// `name` reserved for apparatus labels (`patch:<n>` is minted, never
-  /// an argument).
+  /// an argument). The prefix is a namespace guard: `patch:<n>` is the
+  /// display `+d.name` of an installed clause, and name lookup
+  /// (`planNamed`, the alias dedupe) still reads it, so a user label cannot
+  /// share it. No identity depends on it.
   [[nodiscard]] static bool reservedName(std::string_view name) noexcept {
     return name.starts_with("patch:");
   }
@@ -762,13 +793,22 @@ private:
   /// Mint or find the `+d.vars` record keyed @p key on @p owner.
   [[nodiscard]] std::optional<CellRef>
   varsRecord(CellRef owner, std::string_view key, bool mint) const;
-  /// Tombstone @p label: mint the `unlearn:<label>` record the genesis
-  /// tombstone arm and the name surfaces consult. Promote never commits a
-  /// removal, so an unlearned patch/clause/symbol physically resurrects on
-  /// the next fold — this record, not the unlink, is the durable retirement.
-  void markUnlearned(std::string_view label) const;
-  /// Whether @p label carries an `unlearn:` tombstone.
-  [[nodiscard]] bool unlearned(std::string_view label) const;
+  /// Tombstone @p patch on the agent's `d.patch-unlearn` rank, which the
+  /// genesis tombstone arm and the name surfaces consult. Promote never
+  /// commits a removal, so an unlearned patch/clause/symbol physically
+  /// resurrects on the next fold — this cell, not the unlink, is the durable
+  /// retirement, and it keys the patch's own cell, which every genesis finds
+  /// again (the clause or symbol it installed is re-minted).
+  void markUnlearned(CellRef patch) const;
+  /// Tombstone @p patch on the agent's `d.patch-fault` rank with @p why.
+  void markFaulted(CellRef patch, std::string_view why) const;
+  /// Whether an unlearned patch installed @p clause / @p symbol.
+  [[nodiscard]] bool clauseRetired(CellRef clause) const;
+  [[nodiscard]] bool symbolRetired(CellRef symbol) const;
+  /// A clause that is on a rank and not retired.
+  [[nodiscard]] bool liveClause(CellRef clause) const;
+  /// The live patch that installed @p clause, newest first.
+  [[nodiscard]] std::optional<CellRef> patchInstalling(CellRef clause) const;
   /// The `test_of`/`body_of` shared wrap+memo walk.
   [[nodiscard]] std::optional<CellRef> wrap(CellRef clause, DimRef attachDim,
                                             std::string_view memoKind);

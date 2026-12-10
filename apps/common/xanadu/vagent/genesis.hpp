@@ -31,10 +31,16 @@
  *    `learn_plan`/`learn_handler`/`learn_where`/`learn_body`/
  *    `learn_method`, minting no patch records and drawing no `patch:<n>`
  *    serials (each install copy's own `reify:<src>:<serial>` still
- *    draws). `patch:<n>` labels are verbatim *re-mints*, never re-links
- *    of the record's label cell. A patch whose target or heads no
- *    longer resolve drops with a `fault:<label>` `d.vars` record —
- *    the tombstone that keeps a resurrected tail-record from re-running.
+ *    draws). `patch:<n>` is display text, re-minted verbatim on the
+ *    clause and never read back as identity: a carried clause is the cell
+ *    the patch's `d.patch-clause` reference names, a `where`/`body`
+ *    patch's target is its `d.patch-over` patch or `d.patch-target`
+ *    clause cell, a method patch's symbol is its `d.patch-symbol`. A patch
+ *    whose target or heads no longer resolve drops with a tombstone on the
+ *    agent's `d.patch-fault` rank (an unlearn lands on `d.patch-unlearn`);
+ *    each tombstone cell's `+d.ref` names the patch cell, the one identity
+ *    that survives the clause and symbol being re-minted, so a resurrected
+ *    tail-record never re-runs.
  *  - `(e)` `+d.refs` rehydration last: name-records rebind by role
  *    (`call` → module `d.vars` → `+d.values` → op-or-head hop → a reference
  *    to the entry op; `run`/other → the image/d.code label walk → a

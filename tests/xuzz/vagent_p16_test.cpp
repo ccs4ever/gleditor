@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -513,6 +514,134 @@ TEST(VagentP16Test, ReplayGuardIsTheClauseCellNotItsLabel) {
   EXPECT_NE(*remade, impostor);
   EXPECT_NE(*remade, *installed);
   EXPECT_EQ(after.back(), *remade);
+}
+
+/// One checkpoint and one resume: promote @p arena through
+/// `regenesisCycle`, then run genesis over the fresh fold. The clause a
+/// learned patch installed is re-minted by this, so only the patch's own
+/// cell is the same before and after.
+struct Resumed {
+  RegenesisResult cycle;
+  GenesisOutcome out;
+};
+
+std::optional<Resumed> checkpointAndResume(Image &f, ArenaManifold &arena,
+                                           CellRef agentCell) {
+  auto cycle = regenesisCycle(f.store, arena, agentCell, f.imageExtent);
+  EXPECT_TRUE(cycle.has_value()) << (cycle ? "" : cycle.error());
+  if (!cycle) return std::nullopt;
+  const GenesisRoots roots{
+      .programRoot = f.programRoot,
+      .agentCell   = cycle->agentCell,
+      .ownModule   = f.sysModule,
+      .imageRecord = f.imageRecord,
+      .imageExtent = f.imageExtent,
+  };
+  auto out = runGenesis(f.store, f.store, cycle->context->arena,
+                        cycle->context->core, cycle->context->vm, roots);
+  EXPECT_TRUE(out.has_value()) << (out ? "" : out.error());
+  if (!out) return std::nullopt;
+  return Resumed{std::move(*cycle), std::move(*out)};
+}
+
+// A tombstone keys the patch's cell: an unlearn after a resume names the
+// re-minted clause, retires the patch that installed it, and survives a
+// second resume however the clause is renamed or a label collides.
+TEST(VagentP16Test, UnlearnTombstoneIsThePatchCellAcrossGenesis) {
+  Image f;
+  buildImage(f);
+  auto s0 = makeSession(f);
+  MetaRuntime meta0(s0.core(), s0.ctx->vm, s0.binds);
+  const auto first = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  ASSERT_TRUE(first.has_value()) << (first ? "" : first.error());
+
+  auto r1 = checkpointAndResume(f, s0.arena(), s0.agentCell);
+  ASSERT_TRUE(r1.has_value());
+  auto &a1         = r1->cycle.context->arena;
+  const auto b     = r1->out.binds;
+  const auto &dims = r1->cycle.context->core.dims();
+  const auto patches =
+      zigzag::rankAfter(a1, r1->cycle.agentCell, b.dims.patch) |
+      std::ranges::to<std::vector>();
+  ASSERT_EQ(patches.size(), 1U);
+  const auto patch    = patches.front();
+  const auto reminted = patchClause(a1, patch, b.dims.patchClause);
+  ASSERT_TRUE(reminted.has_value());
+
+  // Unlearn finds the patch from the clause cell the resume minted.
+  MetaRuntime meta1(r1->cycle.context->core, r1->cycle.context->vm, b);
+  ASSERT_TRUE(meta1.unlearn(*reminted).has_value());
+  EXPECT_TRUE(patchRetired(a1, b.dims.patchUnlearn, b.dims.ref,
+                           r1->cycle.agentCell, patch))
+      << "the tombstone names the patch's cell";
+  EXPECT_FALSE(patchRetired(a1, b.dims.patchFault, b.dims.ref,
+                            r1->cycle.agentCell, patch));
+  EXPECT_TRUE(meta1.clausesOf(f.hostSym).empty())
+      << "the unlearned clause leaves the host's clauses";
+
+  // Resurrect the clause under another name, and add an impostor that
+  // bears the patch's own label: only the clause the retired patch
+  // installed stays dead.
+  zigzag::expectWritten(
+      a1.link(*reminted, dims.name, Posward, a1.makeCell("renamed")));
+  zigzag::expectWritten(a1.link(zigzag::rankTail(a1, f.hostSym, dims.clause),
+                                dims.clause, Posward, *reminted));
+  const auto impostor = a1.makeCell();
+  zigzag::expectWritten(a1.link(impostor, dims.name, Posward,
+                                a1.makeCell(*meta1.labelOf(patch))));
+  zigzag::expectWritten(a1.link(zigzag::rankTail(a1, f.hostSym, dims.clause),
+                                dims.clause, Posward, impostor));
+  const auto live = meta1.clausesOf(f.hostSym);
+  ASSERT_EQ(live.size(), 1U);
+  EXPECT_EQ(live.front(), impostor)
+      << "a label collision must not be retired with the patch";
+
+  // The next resume skips the tombstoned patch: nothing replays.
+  auto r2 = checkpointAndResume(f, a1, r1->cycle.agentCell);
+  ASSERT_TRUE(r2.has_value());
+  EXPECT_EQ(r2->out.patchesReplayed, 0U);
+  EXPECT_EQ(r2->out.patchesDropped, 0U);
+  EXPECT_TRUE(patchRetired(r2->cycle.context->arena,
+                           r2->out.binds.dims.patchUnlearn,
+                           r2->out.binds.dims.ref, r2->cycle.agentCell, patch))
+      << "the tombstone survives a resumed fold, matched by cell";
+}
+
+// learn_where on a learned clause names the clause by its installing patch:
+// after a resume re-mints the clause the where patch replays onto the new
+// cell, unlearn of that cell undoes the latest patch concerning it (the
+// where), and a second unlearn then retires the plan patch.
+TEST(VagentP16Test, WherePatchFollowsTheInstallingPatchAcrossGenesis) {
+  Image f;
+  buildImage(f);
+  auto s0 = makeSession(f);
+  MetaRuntime meta0(s0.core(), s0.ctx->vm, s0.binds);
+  const auto clause = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
+  const auto where = meta0.learnWhere(*clause, f.progHeadA);
+  ASSERT_TRUE(where.has_value()) << (where ? "" : where.error());
+
+  auto r1 = checkpointAndResume(f, s0.arena(), s0.agentCell);
+  ASSERT_TRUE(r1.has_value());
+  EXPECT_EQ(r1->out.patchesReplayed, 2U);
+  EXPECT_EQ(r1->out.patchesDropped, 0U);
+  auto &a1     = r1->cycle.context->arena;
+  const auto b = r1->out.binds;
+  const auto patches =
+      zigzag::rankAfter(a1, r1->cycle.agentCell, b.dims.patch) |
+      std::ranges::to<std::vector>();
+  ASSERT_EQ(patches.size(), 2U);
+  const auto reminted = patchClause(a1, patches[0], b.dims.patchClause);
+  ASSERT_TRUE(reminted.has_value());
+
+  MetaRuntime meta1(r1->cycle.context->core, r1->cycle.context->vm, b);
+  EXPECT_EQ(meta1.patchTargetClause(patches[1]), reminted)
+      << "the where patch reaches the re-minted clause through its patch";
+  ASSERT_TRUE(meta1.unlearn(*reminted).has_value());
+  EXPECT_TRUE(meta1.patchRetired(patches[1]));
+  EXPECT_FALSE(meta1.patchRetired(patches[0]));
+  ASSERT_TRUE(meta1.unlearn(*reminted).has_value());
+  EXPECT_TRUE(meta1.patchRetired(patches[0]));
 }
 
 } // namespace

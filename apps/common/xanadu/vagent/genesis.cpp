@@ -213,18 +213,16 @@ clauseHost(MetaRuntime &meta, zigzag::ArenaManifold &arena,
       "replay host '{}': no such symbol on the resolved module", name));
 }
 
-/// Drop a dead patch: unlink off the `d.patch` rank and record a
-/// `fault:<label>` `d.vars` record on the agent — the tombstone a
-/// resurrected tail-record consults before re-running.
+/// Drop a dead patch: unlink off the `d.patch` rank and tombstone the patch's
+/// own cell on the agent's `d.patch-fault` rank — the tombstone a
+/// resurrected tail-record consults before re-running. The patch cell, not
+/// its label, is the key: it persists across geneses, and the label is
+/// display text.
 void dropPatch(zigzag::ArenaManifold &arena, VortexCore &core,
-               const MetaBindSet &binds, CellRef patch, std::string_view label,
-               std::string_view why) {
+               const MetaBindSet &binds, CellRef patch, std::string_view why) {
   unlinkRank(arena, patch, binds.dims.patch);
-  const std::string key = std::format("fault:{}", label);
-  if (const auto rec =
-          varsRecord(arena, core, binds.agentCell, key, /*mint=*/true))
-    zigzag::expectWritten(
-        arena.link(*rec, core.dims().values, Posward, arena.makeCell(why)));
+  retirePatch(arena, core, binds.dims.patchFault, binds.dims.ref,
+              binds.agentCell, patch, why);
 }
 
 /// One patch record's re-enactment. Install copies land in `installed`
@@ -237,8 +235,6 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
   const auto &dims = meta.core().dims();
   const auto verb =
       patchField(arena, meta.core(), patch, "verb", true).value_or("");
-  const auto target =
-      patchField(arena, meta.core(), patch, "target", true).value_or("");
   const auto parent = patchField(arena, meta.core(), patch, "parent", true);
   const auto heads =
       patchHeadNames(arena, meta.core(), patch, binds.dims.patchHead);
@@ -299,10 +295,10 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     const auto body = reifyNamed(1);
     if (!body) return std::unexpected(body.error());
     const auto clause = arena.makeCell();
-    // The patch:<n> label is a verbatim re-mint — a fresh label cell
-    // written with the record's text, never a re-link of the record's
+    // The patch:<n> display label is a verbatim re-mint — a fresh label
+    // cell written with the record's text, never a re-link of the record's
     // own label cell (its -d.name occupancy would evict and drop the
-    // label at the second genesis).
+    // label at the second genesis). Nothing reads it back as identity.
     zigzag::expectWritten(
         arena.link(clause, dims.name, Posward, arena.makeCell(label)));
     zigzag::expectWritten(arena.link(clause, dims.grab, Posward, *test));
@@ -323,11 +319,10 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
   }
 
   if (verb == "learn_where" || verb == "learn_body") {
-    const auto clause = meta.planNamed(target);
+    const auto clause = meta.patchTargetClause(patch);
     if (!clause)
-      return std::unexpected(
-          std::format("patch {}: the patched clause '{}' no longer resolves",
-                      label, target));
+      return std::unexpected(std::format(
+          "patch {}: the patched clause no longer resolves", label));
     const auto copy = reifyNamed(0);
     if (!copy) return std::unexpected(copy.error());
     // The re-point: no prior head is needed — a program-original
@@ -339,6 +334,11 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
   }
 
   if (verb == "learn_method") {
+    // The target text is the install spelling (module and symbol name), the
+    // content a method graft writes; which symbol the patch installed is the
+    // `d.patch-symbol` reference below.
+    const auto target =
+        patchField(arena, meta.core(), patch, "target", true).value_or("");
     const auto colon = target.find(':');
     if (colon == std::string::npos)
       return std::unexpected(
@@ -364,6 +364,7 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, *module, dims.vars), dims.vars,
                    Posward, symbol));
+    linkReference(arena, meta.core(), binds.dims.patchSymbol, patch, symbol);
     return {};
   }
 
@@ -561,23 +562,15 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
   std::ranges::stable_sort(queue, {},
                            &std::pair<CellRef, std::int64_t>::second);
   for (const auto &[patch, ordinal] : queue) {
-    const auto label = meta.labelOf(patch).value_or("");
     // The tombstone arm: a record already dropped once (its fault
-    // record persists) or retired by a clean unlearn stays out of
-    // replay — a resurrected tail-record never re-runs.
-    if (!label.empty()) {
-      const std::string faultKey   = std::format("fault:{}", label);
-      const std::string unlearnKey = std::format("unlearn:{}", label);
-      if (varsRecord(arena, core, roots.agentCell, faultKey, /*mint=*/false)
-              .has_value() ||
-          varsRecord(arena, core, roots.agentCell, unlearnKey, /*mint=*/false)
-              .has_value())
-        continue;
-    }
+    // tombstone persists) or retired by a clean unlearn stays out of
+    // replay — a resurrected tail-record never re-runs. Matched by the
+    // patch's cell; the label is not consulted.
+    if (meta.patchRetired(patch)) continue;
     if (const auto ok =
             replayPatch(meta, arena, *binds, patch, out.installedCopies);
         !ok) {
-      dropPatch(arena, core, *binds, patch, label, ok.error());
+      dropPatch(arena, core, *binds, patch, ok.error());
       ++out.patchesDropped;
       out.faults.emplace_back(ok.error());
     } else {

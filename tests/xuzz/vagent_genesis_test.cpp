@@ -34,6 +34,7 @@
 #include "common/xanadu/vagent/genesis.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -62,6 +63,8 @@ std::vector<std::string_view> fixedDimNames() {
   for (const auto name : kGenesisDimensionNames) out.push_back(name);
   for (const auto name : kMetaDimensionNames) out.push_back(name);
   for (const auto name : kAgentDimensionNames) out.push_back(name);
+  // The patch-over reference the hand-authored where/body record carries.
+  out.push_back("d.patch-over");
   return out;
 }
 
@@ -117,6 +120,9 @@ struct PatchSpec {
   std::optional<std::string> alias;
   std::optional<std::int64_t> priority;
   std::vector<std::string> heads;
+  /// A where/body record's `d.patch-over`: the patch that installed the
+  /// learned clause it patched, by cell.
+  std::optional<CellRef> over;
 };
 
 // ---------------------------------------------------------------------------
@@ -249,6 +255,8 @@ CellRef mintPatchRecord(DurableProgram &f, Author &a, const PatchSpec &spec,
       a.link(*chainTail, dimAt(f, "d.step"), record, f.at);
     chainTail = record;
   }
+  if (spec.over)
+    a.link(patch, dimAt(f, "d.patch-over"), a.opHandle(*spec.over, f.at), f.at);
   a.link(patchTail, dimAt(f, "d.patch"), patch, f.at);
   patchTail = patch;
   return patch;
@@ -400,6 +408,7 @@ void buildDurableProgram(DurableProgram &f) {
                                               {
                                                   "reify:src:where:2",
                                               },
+                                          .over = f.patches.at(0),
                                       },
                                       patchTail));
   f.patches.push_back(mintPatchRecord(f, a,
@@ -648,10 +657,10 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
        zigzag::rankAfter(ar, f.agentCell, outcome->binds.dims.patch))
     if (p == f.deadPatch) deadOnRank = true;
   EXPECT_FALSE(deadOnRank) << "the refused patch stayed on the d.patch rank";
-  bool tombstone = false;
-  for (const auto rec : zigzag::rankAfter(ar, f.agentCell, dims.vars))
-    if (ar.textOf(rec) == "fault:patch:4") tombstone = true;
-  EXPECT_TRUE(tombstone) << "no fault:patch:4 d.vars record was minted";
+  EXPECT_TRUE(xanadu::vagent::patchRetired(ar, outcome->binds.dims.patchFault,
+                                           outcome->binds.dims.ref, f.agentCell,
+                                           f.deadPatch))
+      << "no d.patch-fault tombstone names the dead patch's cell";
 
   // ---- (e): the name-records ----------------------------------------
   // A name-record's slot is a reference cell: genesis rebinds it by writing the
@@ -799,10 +808,9 @@ TEST(VagentGenesisTest, SecondGenesisReplaysTheWholeEdl) {
          "first's cell";
 
   // The tombstone folded in: the dead patch skips without a new fault.
-  bool tombstone = false;
-  for (const auto rec : zigzag::rankAfter(ar2, f.agentCell, dims.vars))
-    if (ar2.textOf(rec) == "fault:patch:4") tombstone = true;
-  EXPECT_TRUE(tombstone);
+  EXPECT_TRUE(xanadu::vagent::patchRetired(ar2, o2->binds.dims.patchFault,
+                                           o2->binds.dims.ref, f.agentCell,
+                                           f.deadPatch));
 
   // One rank cell per filed name across two folds — no orphan twins.
   for (const auto dim : cycle->fold->dimensions()) {
@@ -1097,10 +1105,10 @@ TEST(VagentGenesisTest, MetaSerialStaysMonotoneAcrossCycles) {
 // A clean unlearn must stay retired across a fold. Under regenesisCycle's
 // commitShadowed (Clears on state-side shadows) the d.patch/d.clause rank
 // unlinks commit durably — the records no longer resurrect — while the
-// `unlearn:<label>` tombstone remains the retired marker: it is still what
-// retires lineages folded before clears existed, and it keeps genesis's
-// replay and the name surface from re-running them. learn_plan → cycle →
-// unlearn → cycle.
+// `d.patch-unlearn` tombstone (a reference to the patch's cell) remains the
+// retired marker: it is still what retires lineages folded before clears
+// existed, and it keeps genesis's replay and the name surface from re-running
+// them. learn_plan → cycle → unlearn → cycle.
 TEST(VagentGenesisTest, UnlearnedPatchStaysOutOfReplay) {
   ProgramImage f;
   buildProgramImage(f);

@@ -1238,3 +1238,64 @@ The `fault:<label>`/`unlearn:<label>` tombstones and `target` fields still use t
 name key. They are the durable identities of an installed attachment across genesis, where the
 clause is re-minted and a cell cannot be the key; moving them to references needs a decision on
 what a tombstone is when the thing it retires is re-minted, and is a separate core change.
+
+## 23. Card G2: tombstones and unlearn targets are keyed by the patch cell (2026-12-10, branch `cardG2`)
+
+### 23.1 The stable identity
+
+§22.4 left `fault:<label>`, `unlearn:<label>` and `unlearn`'s `target` as names, because the clause is
+re-minted at each genesis. Read from the code, three cell classes exist across a genesis:
+
+- **The patch record.** It sits on the agent's `d.patch` rank and is the cell genesis iterates; it
+  holds the `ordinal` scalar and the `d.patch-clause` edge. Replay mints no patch (`runGenesis` (d)),
+  so the same cell is found at every genesis. This is the stable identity.
+- **A learned clause or symbol.** `replayPatch` makes a fresh cell each time the carried one has left
+  its rank. Unstable; refused as a key.
+- **A program-original clause.** It lies in the image band `1..E_ops`, which (a) compares pairwise
+  with the lineage, so it is stable across geneses of one lineage.
+
+Refused alternatives: the clause cell (re-minted); a back-edge from clause to patch (the clause is the
+thing that is re-minted, and the edge would have to be repaired at each replay); keeping the label and
+adding a cell beside it (two keys that can drift).
+
+### 23.2 What changed
+
+- Five dimensions, minted like `d.patch-clause` in `kDimNames`: `d.patch-symbol` (method patch to its
+  installed symbol), `d.patch-target` (where/body patch to a program-original clause),
+  `d.patch-over` (where/body patch to the patch that installed the learned clause it patched),
+  `d.patch-fault` and `d.patch-unlearn` (agent ranks of tombstones).
+- A tombstone is a cell on one of the two agent ranks whose `+d.ref` is a reference cell naming the
+  patch (a fault's `+d.values` holds the reason). The tombstone arm of genesis, `clausesOf` and
+  `symbolNamed` ask whether the patch that installed the clause or symbol is tombstoned, by cell.
+- `unlearn` takes the clause or symbol cell and picks the newest patch that concerns it
+  (`patchConcerns`: installed it, or re-attached it). `undoPatch`, `priorAttachName` and the replay of
+  where/body resolve their clause through `patchTargetClause`, never `planNamed(target)`.
+- Deleted: the `fault:`/`unlearn:` `d.vars` records, `markUnlearned(label)`, the `unlearn` name
+  derivation (label, then the module-and-rank-head spelling of a symbol), and the
+  "learn_where/learn_body refuse a clause with no `+d.name`" refusal, which existed only because the
+  key was a name.
+- Gained by the change: a later `learn_method` of a re-learned name is no longer killed by an older
+  `unlearn:module:name` text record.
+- Format: no layout or version change; the dimensions are data. The descriptor `target` text is kept
+  for display, and for a method patch as the install spelling (module and symbol name), which is
+  content written to the module, not a key that is matched.
+
+### 23.3 The `patch:` prefix guards
+
+`reservedName` and the checker's module-path rule stay. `patch:<n>` is still the display `+d.name` of
+an installed clause, and name lookup (`planNamed`, the alias dedupe) still reads clause labels, so a
+user label that equalled it would be found by those lookups. They are a namespace guard now, and no
+identity depends on them.
+
+### 23.4 Tests
+
+`VagentP16Test.UnlearnTombstoneIsThePatchCellAcrossGenesis` (a tombstone survives a resumed fold; a
+renamed resurrected clause stays dead; an impostor bearing the patch's label is not retired),
+`VagentP16Test.WherePatchFollowsTheInstallingPatchAcrossGenesis` (unlearn after a genesis re-mints the
+clause picks the right patch), and the genesis fixtures now assert the `d.patch-fault` tombstone by
+cell. `LearnWhereRefusesAnonymousClause` became `LearnWhereAcceptsAnonymousClauseKeyedByCell`.
+
+### 23.5 Left
+
+Head names (`d.patch-head` chains) are still durable names resolved through `d.code` at replay. They are
+registrations by label, not tombstones or unlearn targets, and are not in this card.
