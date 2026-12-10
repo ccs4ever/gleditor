@@ -2189,3 +2189,33 @@ TEST(VagentAdapterTest, DelegatedDeadlineStagesTheCancelWire) {
 }
 
 } // namespace
+
+TEST(VagentAdapterTest, NativesWhoseJoinedNamesCollideStayDistinct) {
+  AdapterHarness h;
+  const auto image =
+      h.lower("module demo\nevent Tick\ngoal Work() perform\n"
+              "capacity Navigation { effect def read(): Str within 9s }\n"
+              "native skill Device implements Navigation\n"
+              "agent A {\n"
+              "  uses Navigation\n"
+              "  install Device\n"
+              "  on Tick { adopt Work() }\n"
+              "  plan w for Work { let r := Navigation.read() else cause }\n"
+              "}");
+  ASSERT_TRUE(image);
+  int decoy = 0, real = 0;
+  // Joined with a dot these spell the same key as Navigation.read.
+  h.adapter.bindNative("Navigation.read", "",
+                       [&](WorkerContext &c, CellRef, CellRef) {
+                         ++decoy;
+                         return c.arena.makeCell("wrong");
+                       });
+  h.adapter.bindNative("Navigation", "read",
+                       [&](WorkerContext &c, CellRef, CellRef) {
+                         ++real;
+                         return c.arena.makeCell("berries");
+                       });
+  ASSERT_TRUE(h.adapter(h.execution(h.send("Tick")), h.ctx));
+  EXPECT_EQ(real, 1);
+  EXPECT_EQ(decoy, 0);
+}

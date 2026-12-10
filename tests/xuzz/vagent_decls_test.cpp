@@ -5,6 +5,9 @@
 
 #include "common/xanadu/vagent/decls.hpp"
 
+#include <map>
+#include <string>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -12,6 +15,7 @@
 #include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/step_marks.hpp"
 
 namespace {
 
@@ -392,3 +396,116 @@ TEST(VagentDeclsTest, FrameLocalReferenceEmitsInsideMemberBodies) {
 }
 
 } // namespace
+
+namespace {
+
+// Every symbol of the image's modules, with the clause spine members of each
+// symbol's clauses — what the H9 role marks are asserted on.
+std::vector<CellRef> spineMembers(const DeclHarness &h) {
+  std::vector<CellRef> out;
+  for (const auto module :
+       zigzag::rankAfter(h.arena, h.core.home(), h.core.dims().stdlib))
+    for (const auto sym :
+         zigzag::rankAfter(h.arena, module, h.core.dims().vars))
+      for (const auto clause :
+           zigzag::rankAfter(h.arena, sym, h.core.dims().clause))
+        for (const auto member :
+             zigzag::rankAfter(h.arena, clause, h.core.dims().step))
+          out.push_back(member);
+  return out;
+}
+
+std::optional<CellRef> symbolNamed(const DeclHarness &h,
+                                   std::string_view name) {
+  for (const auto module :
+       zigzag::rankAfter(h.arena, h.core.home(), h.core.dims().stdlib))
+    for (const auto sym :
+         zigzag::rankAfter(h.arena, module, h.core.dims().vars))
+      if (h.arena.textOf(sym) == name) return sym;
+  return std::nullopt;
+}
+
+} // namespace
+
+TEST(VagentDeclsTest, HostStepsMarkTheirVerbAsADimension) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate fact(v: Int)\n"
+                             "agent A { on Tick { tell parent fact(1) } }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  std::vector<HostVerb> verbs;
+  for (const auto member : spineMembers(h))
+    if (const auto verb = marks.verbOf(h.arena, member)) verbs.push_back(*verb);
+  EXPECT_THAT(verbs, ::testing::ElementsAre(HostVerb::Tell));
+  // The verb is a dim, not a text cell: nothing is left on d.verb.
+  for (const auto member : spineMembers(h))
+    EXPECT_FALSE(
+        h.arena.linked(member, h.core.findOrMintDimension("d.verb"), Posward));
+}
+
+TEST(VagentDeclsTest, StepMarkDimsAreInTheAgentFilingSet) {
+  for (const auto name : kHostVerbDimNames)
+    EXPECT_TRUE(std::ranges::find(kAgentDimensionNames, name) !=
+                std::ranges::end(kAgentDimensionNames))
+        << name;
+  for (const auto name :
+       {kVarSlotDimName, kPredicateDimName, kParentPeerDimName})
+    EXPECT_TRUE(std::ranges::find(kAgentDimensionNames, name) !=
+                std::ranges::end(kAgentDimensionNames))
+        << name;
+  EXPECT_EQ(hostVerbName(HostVerb::EffectCall), "effectcall");
+  EXPECT_EQ(hostVerbName(HostVerb::Tell), "tell");
+}
+
+TEST(VagentDeclsTest, DeclaredVarHolderIsMarkedOnItsDim) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nagent A { var n: Int := 5 }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  const auto rec   = varsRecord(h.arena, h.core, image->agentCell, "n", false);
+  ASSERT_TRUE(rec.has_value());
+  const auto holder = h.arena.linked(*rec, h.core.dims().values, Posward);
+  ASSERT_TRUE(holder.has_value());
+  EXPECT_TRUE(StepMarks::has(h.arena, *holder, marks.varSlot));
+  // The mark is no longer a name on the holder.
+  EXPECT_FALSE(h.arena.linked(*holder, h.core.dims().name, Posward));
+}
+
+TEST(VagentDeclsTest, PredicateSymbolIsMarkedOnItsDim) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate fact(v: Int)\nagent A { }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  const auto fact  = symbolNamed(h, "fact");
+  const auto tick  = symbolNamed(h, "Tick");
+  ASSERT_TRUE(fact.has_value());
+  ASSERT_TRUE(tick.has_value());
+  EXPECT_TRUE(StepMarks::has(h.arena, *fact, marks.predicate));
+  EXPECT_FALSE(StepMarks::has(h.arena, *tick, marks.predicate));
+  EXPECT_FALSE(varsRecord(h.arena, h.core, *fact, "symKind", false));
+}
+
+TEST(VagentDeclsTest, ParentPeerIsMarkedAndAnOrdinaryNameIsNot) {
+  DeclHarness h;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate fact(v: Int)\n"
+                             "agent A { on Tick { tell parent fact(1);\n"
+                             "  tell self fact(2) } }");
+  ASSERT_TRUE(image.has_value());
+  const auto marks = StepMarks::resolve(h.core);
+  std::map<std::string, bool> markedByName;
+  for (const auto member : spineMembers(h)) {
+    if (!marks.verbOf(h.arena, member)) continue;
+    const auto rec = varsRecord(h.arena, h.core, member, "peer", false);
+    ASSERT_TRUE(rec.has_value());
+    const auto peer = h.arena.linked(*rec, h.core.dims().values, Posward);
+    ASSERT_TRUE(peer.has_value());
+    markedByName[std::string{h.arena.textOf(*peer)}] =
+        StepMarks::has(h.arena, *peer, marks.parentPeer);
+  }
+  EXPECT_THAT(markedByName,
+              ::testing::ElementsAre(::testing::Pair("parent", true),
+                                     ::testing::Pair("self", false)));
+}

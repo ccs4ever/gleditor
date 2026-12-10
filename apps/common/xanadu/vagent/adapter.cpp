@@ -134,7 +134,7 @@ VagentAdapter::VagentAdapter(VagentExecutor executor)
 
 void VagentAdapter::bindNative(std::string_view capacity,
                                std::string_view method, NativeBody body) {
-  natives_.emplace(std::string{capacity} + "." + std::string{method},
+  natives_.emplace(std::pair{std::string{capacity}, std::string{method}},
                    std::move(body));
 }
 
@@ -556,13 +556,13 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
         varsRecord(arena, core, entry.cell, "dispatched", false))
       return;
     if (!sendSender_) {
-      executor_.deliveryFailed(arena, core, entry, "transport");
+      executor_.deliveryFailed(arena, core, entry, DeliveryCause::Transport);
       return;
     }
     const auto target = parsePid(targetKey);
     const auto source = selfKey ? parsePid(*selfKey) : std::nullopt;
     if (!target || !source) {
-      executor_.deliveryFailed(arena, core, entry, "transport");
+      executor_.deliveryFailed(arena, core, entry, DeliveryCause::Transport);
       return;
     }
     // The wire `value` is the percept's own term syntax — bare name
@@ -592,7 +592,8 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
         };
         if (!arena.linked(child, core.dims().name) ||
             arena.linked(child, marshal, DimVector::POS) || refMarked()) {
-          executor_.deliveryFailed(arena, core, entry, "unmarshalable");
+          executor_.deliveryFailed(arena, core, entry,
+                                   DeliveryCause::Unmarshalable);
           return;
         }
       }
@@ -629,7 +630,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
     message.value     = renderPercept(spec.name, spec.fields);
     const auto sent   = sendSender_(ctx, message);
     if (!sent) {
-      executor_.deliveryFailed(arena, core, entry, "transport");
+      executor_.deliveryFailed(arena, core, entry, DeliveryCause::Transport);
       return;
     }
     if (const auto rec =
@@ -678,7 +679,8 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
 
       zigzag::CellRef result = noCell;
       std::string fault;
-      if (const auto fn = natives_.find(entry.capacity + "." + entry.payload);
+      if (const auto fn =
+              natives_.find(std::pair{entry.capacity, entry.payload});
           fn != natives_.end()) {
         if (auto out = fn->second(ctx, entry.sender, entry.payloadCell))
           result = *out;
@@ -746,7 +748,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       // raises on the sender.
       if (!entry.target.empty() && entry.target != "0" &&
           !memberNamed(ctx, entry.target))
-        executor_.deliveryFailed(arena, core, entry, "unroutable");
+        executor_.deliveryFailed(arena, core, entry, DeliveryCause::Unroutable);
       continue;
     }
     for (const auto &delivery : deliveries) {

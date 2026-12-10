@@ -10,6 +10,7 @@
 #include "../../apps/common/xanadu/vagent/frontend.hpp"
 #include "../../apps/common/xanadu/vagent/meta.hpp"
 #include "../../apps/common/xanadu/vagent/records.hpp"
+#include "../../apps/common/xanadu/vagent/step_marks.hpp"
 
 namespace {
 
@@ -202,10 +203,8 @@ TEST(VagentExecutorTest, HostVerbStatementRunsThroughTheSegmentSpine) {
   const auto spine =
       zigzag::rankAfter(arena, clause, step) | std::ranges::to<std::vector>();
   ASSERT_EQ(spine.size(), 1u);
-  const auto verbDim  = h.ctx.core.findOrMintDimension("d.verb");
-  const auto verbCell = arena.linked(spine[0], verbDim, DimVector::POS);
-  ASSERT_TRUE(verbCell.has_value());
-  EXPECT_EQ(arena.textOf(*verbCell), "believe");
+  const auto marks = StepMarks::resolve(h.ctx.core);
+  EXPECT_EQ(marks.verbOf(arena, spine[0]), std::optional{HostVerb::Believe});
 
   const auto outcome = exec(h.execution("Tick"), h.ctx);
   ASSERT_TRUE(outcome) << static_cast<int>(outcome.error());

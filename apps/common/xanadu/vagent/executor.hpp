@@ -23,6 +23,34 @@
 
 namespace xanadu::vagent {
 
+/// Why a staged delivery could not be made. A closed set the executor and the
+/// adapter pass by value; the spelling a program's `on DeliveryFailed` reads
+/// as `occurrence.cause` is produced once, at the percept boundary.
+enum class DeliveryCause : std::uint8_t {
+  Unknown,
+  Transport,
+  SpawnRefused,
+  Unmarshalable,
+  Unroutable,
+};
+
+[[nodiscard]] constexpr std::string_view
+deliveryCauseName(DeliveryCause cause) noexcept {
+  switch (cause) {
+  case DeliveryCause::Unknown:
+    return "unknown";
+  case DeliveryCause::Transport:
+    return "transport";
+  case DeliveryCause::SpawnRefused:
+    return "spawn_refused";
+  case DeliveryCause::Unmarshalable:
+    return "unmarshalable";
+  case DeliveryCause::Unroutable:
+    return "unroutable";
+  }
+  return "unknown";
+}
+
 /// One §3.7 outbox entry as the drain hands it to host bindings —
 /// `id` is the deterministic idempotence key (sender-name hash + turn
 /// + outbox position), which is what makes duplicate delivery
@@ -164,7 +192,7 @@ public:
   void deliveryFailed(zigzag::ArenaManifold &arena,
                       zigzag::vortex::VortexCore &core,
                       const OutboxEntry &entry,
-                      std::string_view cause = "unknown") const;
+                      DeliveryCause cause = DeliveryCause::Unknown) const;
 
   /// §"internal events"' `Down(child)` rung, adapter-side: a
   /// monitored member's ActorDown raises `ChildDown{child}` on the

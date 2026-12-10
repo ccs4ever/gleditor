@@ -5,6 +5,7 @@
 #include "../zigzag/arena_manifold.hpp"
 #include "meta.hpp"
 #include "records.hpp"
+#include "step_marks.hpp"
 
 namespace xanadu::vagent {
 namespace {
@@ -213,20 +214,21 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // The whole vocabulary the actor language walks resolves here —
   // the M2+ dims come pre-filed so no verb ever mints one under m0.
   ExecutorDims dims;
-  dims.dirs      = core.findOrMintDimension("d.dirs");
-  dims.agents    = core.findOrMintDimension("d.agents");
-  dims.seen      = core.findOrMintDimension("d.seen");
-  dims.belief    = core.findOrMintDimension("d.belief");
-  dims.source    = core.findOrMintDimension("d.source");
-  dims.evidence  = core.findOrMintDimension("d.evidence");
-  dims.pending   = core.findOrMintDimension("d.pending");
-  dims.verb      = core.findOrMintDimension("d.verb");
-  dims.intention = core.findOrMintDimension("d.intention");
-  dims.subgoal   = core.findOrMintDimension("d.subgoal");
-  dims.outbox    = core.findOrMintDimension("d.outbox");
-  dims.skill     = core.findOrMintDimension("d.skill");
-  dims.capacity  = core.findOrMintDimension("d.capacity");
-  dims.behavior  = core.findOrMintDimension("d.behavior");
+  dims.dirs        = core.findOrMintDimension("d.dirs");
+  dims.agents      = core.findOrMintDimension("d.agents");
+  dims.seen        = core.findOrMintDimension("d.seen");
+  dims.belief      = core.findOrMintDimension("d.belief");
+  dims.source      = core.findOrMintDimension("d.source");
+  dims.evidence    = core.findOrMintDimension("d.evidence");
+  dims.pending     = core.findOrMintDimension("d.pending");
+  dims.verb        = core.findOrMintDimension("d.verb");
+  const auto marks = StepMarks::resolve(core);
+  dims.intention   = core.findOrMintDimension("d.intention");
+  dims.subgoal     = core.findOrMintDimension("d.subgoal");
+  dims.outbox      = core.findOrMintDimension("d.outbox");
+  dims.skill       = core.findOrMintDimension("d.skill");
+  dims.capacity    = core.findOrMintDimension("d.capacity");
+  dims.behavior    = core.findOrMintDimension("d.behavior");
 
   MetaBindSet binds;
   const CellRef programRoot = core.home();
@@ -524,7 +526,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // bound vars keep the name route — `for <var>` fanning out to every
   // same-named member is the semantic the MissingTransport test pins.
   const auto resolvePeerMember = [&](CellRef nameCell) -> CellRef {
-    if (nameCell == noCell || arena.textOf(nameCell) != "parent") return noCell;
+    if (nameCell == noCell ||
+        !StepMarks::has(arena, nameCell, marks.parentPeer))
+      return noCell;
     return parentOf(agent);
   };
 
@@ -602,8 +606,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   const auto storeVar = [&](CellRef rec, const CellValue &val) {
     if (const auto holder =
             arena.linked(rec, core.dims().values, DimVector::POS)) {
-      const auto mark = arena.linked(*holder, core.dims().name, DimVector::POS);
-      if (mark && arena.textOf(*mark) == "var.slot") {
+      if (StepMarks::has(arena, *holder, marks.varSlot)) {
         core.writeValue(*holder, 0, std::nullopt, val);
         return;
       }
@@ -628,8 +631,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     }
     if (const auto holder =
             arena.linked(rec, core.dims().values, DimVector::POS)) {
-      const auto mark = arena.linked(*holder, core.dims().name, DimVector::POS);
-      if (mark && arena.textOf(*mark) == "var.slot" &&
+      if (StepMarks::has(arena, *holder, marks.varSlot) &&
           core.writeValue(*holder, 0, std::nullopt,
                           CellValue{CellReference{referent}}))
         return;
@@ -731,9 +733,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // the marshaled args. Peer and turn are implicit — a belief an agent
   // asserts is asserted by that agent on that turn.
   const auto runHostStep = [&](CellRef step, CellRef intention) -> bool {
-    const auto verbCell = arena.linked(step, dims.verb, DimVector::POS);
-    if (!verbCell) return false;
-    const auto verb  = arena.textOf(*verbCell);
+    const auto hostVerb = marks.verbOf(arena, step);
+    if (!hostVerb) return false;
+    const auto verb  = *hostVerb;
     const auto field = [&](std::string_view name) -> CellRef {
       if (const auto rec = varsRecord(arena, core, step, name, false))
         if (const auto value =
@@ -766,11 +768,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                        arena.makeCell(peerName)));
     };
-    if (verb == "consume") {
+    if (verb == HostVerb::Consume) {
       eventConsumed = true;
       return true;
     }
-    if (verb == "adopt") {
+    if (verb == HostVerb::Adopt) {
       const auto goalName = field("goal");
       if (goalName == noCell) return false;
       const auto goal =
@@ -798,7 +800,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           storeVarRef(*rec, *child);
       return true;
     }
-    if (verb == "emit") {
+    if (verb == HostVerb::Emit) {
       const auto payload = field("payload");
       if (payload == noCell) return false;
       // in names the scope, for the recipients; an untargeted emit
@@ -819,18 +821,19 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                   noCell, {}, {}, {}, false, {}, member);
       return true;
     }
-    if (verb == "tell" || verb == "untell") {
+    if (verb == HostVerb::Tell || verb == HostVerb::Untell) {
       // Same staging as emit: the peer name rides target, the fact
       // rides payload — the receiver-side assert is the adapter's
       // delivery work, not the turn's.
       const auto peer    = field("peer");
       const auto payload = field("payload");
       if (peer == noCell || payload == noCell) return false;
-      stageOutbox(verb, payload, resolvePeer(peer), std::string_view{}, noCell,
-                  {}, {}, {}, false, {}, resolvePeerMember(peer));
+      stageOutbox(hostVerbName(verb), payload, resolvePeer(peer),
+                  std::string_view{}, noCell, {}, {}, {}, false, {},
+                  resolvePeerMember(peer));
       return true;
     }
-    if (verb == "stop") {
+    if (verb == HostVerb::Stop) {
       // §4.5's orderly stop runs `on Destroy` before the stop lands:
       // `destroying` parks every later phase but the pending drain,
       // where the Destroy dispatch flips the record to `stopped`.
@@ -915,7 +918,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       markPeerWaits(arena, core, agent, target, "stop");
       return true;
     }
-    if (verb == "drop") {
+    if (verb == HostVerb::Drop) {
       // `drop task`: the handle names the agent vars record an
       // expression-position adopt wrote its result into. The value is
       // the intention's record ref — unlink it off the rank and fault
@@ -945,7 +948,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       unlinkRank(arena, ref, dims.intention);
       return true;
     }
-    if (verb == "spawn") {
+    if (verb == HostVerb::Spawn) {
       // The child's durable half of the society: a directory member
       // with its own $-seeded records. The program image it binds is
       // the adapter's spawn-completion work — the cell and name exist
@@ -996,7 +999,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           storeVarRef(*rec, child);
       return true;
     }
-    if (verb == "ask") {
+    if (verb == HostVerb::Ask) {
       // Question staging + suspension in one step: the request rides
       // the outbox for the adapter, and the intention parks waiting
       // on a journal percept under the question's name — the same
@@ -1048,7 +1051,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       meta.setIntentionField(intention, "ready", 0);
       return true;
     }
-    if (verb == "await") {
+    if (verb == HostVerb::Await) {
       // Suspension needs a record to park — await in an `on` handler's
       // dispatch spine has nothing to suspend, so it refuses there.
       if (intention == noCell) return false;
@@ -1070,15 +1073,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // `await ready(x)` on a predicate is the belief form — it tests
       // what the bank already holds, and a satisfied fact means no
       // suspension at all (the guide's "tests what is already
-      // present"). symKind on the symbol is the only predicate-vs-
-      // event marker the grammar leaves behind.
+      // present"). The d.predicate-symbol mark on the symbol is the only
+      // predicate-vs-event marker the grammar leaves behind.
       bool beliefForm = false;
       if (const auto sym =
               eventSymbolNamed(arena, core, programRoot, arena.textOf(event)))
-        if (const auto rec = varsRecord(arena, core, *sym, "symKind", false))
-          if (const auto v =
-                  arena.linked(*rec, core.dims().values, DimVector::POS))
-            beliefForm = arena.textOf(*v) == "predicate";
+        beliefForm = StepMarks::has(arena, *sym, marks.predicate);
       if (beliefForm && meta.believes(arena.textOf(event), event)) return true;
       if (const auto rec =
               varsRecord(arena, core, intention, "awaitEvent", true))
@@ -1123,7 +1123,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       meta.setIntentionField(intention, "ready", 0);
       return true;
     }
-    if (verb == "achieve") {
+    if (verb == HostVerb::Achieve) {
       // §3.5's synchronous delegation: the parent adopts the child
       // goal and parks — the child rides +d.subgoal, and its retire
       // (or drop) writes the parent's ready flag back. The `by` form
@@ -1199,16 +1199,17 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       meta.setIntentionField(intention, "awaitDeadline", 0);
       return true;
     }
-    if (verb == "believe" || verb == "forget" || verb == "revise") {
+    if (verb == HostVerb::Believe || verb == HostVerb::Forget ||
+        verb == HostVerb::Revise) {
       // The belief family shares the `term` field — gating here, not
       // before the verb ladder, keeps a term-free verb (install,
       // capcall, …) from being refused on a field it never claimed.
       const auto term = field("term");
       if (term == noCell) return false;
       const auto pred = arena.textOf(term);
-      if (verb == "believe")
+      if (verb == HostVerb::Believe)
         return meta.believe(pred, term, agent, turn).has_value();
-      if (verb == "forget") {
+      if (verb == HostVerb::Forget) {
         // forget is infallible — zero matches is a legal no-op.
         (void)meta.forget(pred, term);
         return true;
@@ -1219,7 +1220,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         unlinkRank(arena, clause, core.dims().clause);
       return meta.believe(pred, term, agent, turn).has_value();
     }
-    if (verb == "effectcall") {
+    if (verb == HostVerb::EffectCall) {
       // V6: an effect never runs inside the turn — the staged entry is
       // what the host binding performs after commit. The plan form
       // parks the intention on the request's correlation the way ask
@@ -1285,8 +1286,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       meta.setIntentionField(intention, "ready", 0);
       return true;
     }
-    if (verb == "install" || verb == "uninstall" || verb == "capcall" ||
-        verb == "mount" || verb == "unmount") {
+    if (verb == HostVerb::Install || verb == HostVerb::Uninstall ||
+        verb == HostVerb::CapCall || verb == HostVerb::Mount ||
+        verb == HostVerb::Unmount) {
       // §5.3's frame+instance structure: `install` mints a clone
       // master and one instance per capacity the skill implements —
       // inherited ones count, so the descriptor's +d.capacity rank is
@@ -1356,7 +1358,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           unlinkRank(arena, inst, core.dims().clone);
         }
       };
-      if (verb == "uninstall") {
+      if (verb == HostVerb::Uninstall) {
         const auto name = field("name");
         if (name == noCell) return false;
         for (const CellRef inst : zigzag::rankAfter(arena, agent, dims.skill) |
@@ -1370,7 +1372,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // Removing a skill that isn't installed is an honest no.
         return false;
       }
-      if (verb == "capcall") {
+      if (verb == HostVerb::CapCall) {
         const auto cap     = field("capacity");
         const auto method  = field("method");
         const auto payload = field("payload");
@@ -1458,7 +1460,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               }
             }
       };
-      if (verb == "unmount") {
+      if (verb == HostVerb::Unmount) {
         const auto name = field("name");
         if (name == noCell) return false;
         for (const CellRef inst :
@@ -1473,7 +1475,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
       const auto payload = field("payload");
       if (payload == noCell) return false;
-      if (verb == "mount") {
+      if (verb == HostVerb::Mount) {
         const auto desc = skillRecord(payload);
         if (desc == noCell) return false;
         const auto inst = arena.makeCell(arena.textOf(payload));
@@ -1549,7 +1551,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   runSpine = [&](CellRef clause, const std::vector<CellValue> &args) -> bool {
     for (const CellRef member :
          zigzag::rankAfter(arena, clause, core.dims().step)) {
-      if (arena.linked(member, dims.verb, DimVector::POS).has_value()) {
+      if (marks.verbOf(arena, member)) {
         if (!runHostStep(member, noCell)) return false;
       } else {
         const auto outcome =
@@ -2740,7 +2742,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
     } else if (stepIdx < spine.size()) {
       const auto member = spine[stepIdx];
-      if (arena.linked(member, dims.verb, DimVector::POS).has_value())
+      if (marks.verbOf(arena, member))
         ok = runHostStep(member, intention);
       else {
         const auto outcome = meta.runFragment(
@@ -3050,7 +3052,7 @@ void VagentExecutor::deliver(zigzag::ArenaManifold &arena,
 void VagentExecutor::deliveryFailed(zigzag::ArenaManifold &arena,
                                     zigzag::vortex::VortexCore &core,
                                     const OutboxEntry &entry,
-                                    std::string_view cause) const {
+                                    DeliveryCause cause) const {
   if (entry.sender == noCell) return;
   // The sender-side half of §7.3's honest bound: the request's own id
   // keys the dedupe, so the outbox rank's persistence cannot turn one
@@ -3069,7 +3071,8 @@ void VagentExecutor::deliveryFailed(zigzag::ArenaManifold &arena,
   const auto payload = arena.makeCell("DeliveryFailed");
   perceptField(arena, core, payload, "to", arena.makeCell(entry.target));
   perceptField(arena, core, payload, "kind", arena.makeCell(entry.kind));
-  perceptField(arena, core, payload, "cause", arena.makeCell(cause));
+  perceptField(arena, core, payload, "cause",
+               arena.makeCell(deliveryCauseName(cause)));
   queueAdapterPercept(
       arena, core, entry.sender, "DeliveryFailed", payload,
       static_cast<std::size_t>(setting("vagent.journal_size", 64)));
@@ -3147,7 +3150,7 @@ void VagentExecutor::spawnFailed(zigzag::ArenaManifold &arena,
   if (!refusedName.empty())
     for (const auto &entry : drainOutbox(arena, core, agent))
       if (entry.target == refusedName)
-        deliveryFailed(arena, core, entry, "spawn_refused");
+        deliveryFailed(arena, core, entry, DeliveryCause::SpawnRefused);
   const auto payload = arena.makeCell("SpawnFailed");
   perceptField(arena, core, payload, "child", refCell(arena, core, child));
   queueAdapterPercept(

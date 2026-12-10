@@ -52,3 +52,51 @@ string must be split at that one call site by the caller who knows its module, n
 `LearnMethodKeepsAColonInTheName`, `LearnPlanInstallsClausePatchAndRegistrations` for the verb,
 module and scalar ordinal), `vagent_genesis_test` (`PatchRecordStructureReplaysAcrossGenesis`,
 `PatchWithoutVerbOrModuleDropsByName`, and the durable fixture now authors the new shape).
+
+### H9: vagent executor role marks
+
+Front end only (`apps/common/xanadu/vagent/`). No change to the VM, `ArenaManifold`, the store or the
+ops format. Finding F16. The roles live in `vagent/step_marks.hpp`.
+
+**What changed**
+
+| was | now |
+| --- | --- |
+| a host-step cell carried `+d.verb` with the verb's spelling; `runHostStep` compared `verb == "tell"` and nineteen more | the step leaves along one `d.host-<verb>` dim (`HostVerb`, twenty verbs); `StepMarks::verbOf` answers the enum, and "is this member a host step" is the same lookup |
+| a declared `var`'s holder carried `+d.name "var.slot"`, read by `textOf` in `storeVar` and `storeVarRef` | the holder sits on `d.var-slot` |
+| a predicate symbol carried a `symKind` record whose value was the text `predicate`, read by the `await ready(x)` belief form | the symbol sits on `d.predicate-symbol` |
+| a peer operand was recognised as `parent` by comparing the name cell's text at run time | the compiler marks that peer name cell on `d.parent-peer` once, off the AST; the executor asks the mark |
+| `deliveryFailed` took a free `string_view cause`; five spellings were scattered over the executor and adapter | `DeliveryCause` enum; the spelling a program's `occurrence.cause` reads is produced once, in `deliveryCauseName` |
+| `VagentAdapter` natives keyed by `capacity + "." + method` | keyed by the `(capacity, method)` pair, so `a.b`+`c` and `a`+`b.c` cannot collide |
+
+**Why a dim per role and not a shared constant cell.** A dimension gives a cell one inbound slot, so
+one shared "tell" cell cannot be the target of every tell step's link. The role is the dim the cell
+leaves along, with a fresh empty cell at the far end, as H6 did for the patch verb and
+`d.apparatus`. The spelling of a role lives in one table (`kHostVerbDimNames`) and is filed with the
+agent dims in `kAgentDimensionNames` (a test checks they agree), so a session never mints one under
+a live mark.
+
+**Kept as text, and why**
+
+- The outbox `kind` (`tell`, `ask`, `effect`, ...), `Delivery::kind` and the inbox record's
+  `+d.verb`: the kind is the message performative that crosses the wire as `__kind`
+  (`adapter.cpp`), which is a wire boundary, and `DeliveryFailed.kind` is a `Str` a program reads.
+  `d.verb` now names only that inbox kind; host steps no longer use it.
+- `DeliveryFailed.cause` as a `Str` on the percept payload: it is the value a user's `on` handler
+  compares (`occurrence.cause == "transport"`), so the text is the language surface. Only the C++
+  callers are typed.
+- The `self` and `parent` spellings in `checker.cpp:1539` and `resolve.cpp:162`: reserved words of
+  the source, resolved on the AST.
+- The keyed `+d.vars` record idiom (`"peer"`, `"payload"`, `"awaitEvent"`): lookup by field name.
+
+**Old stores.** There is no image tag string to bump: the shape is the cells. A program image minted
+before H9 has host steps with no verb dim; `verbOf` answers nothing, so the member runs as a
+fragment and fails by the existing refusal rather than as a different verb. Images are regenerated
+from source, and no `tests/samples/vagent` fixtures exist.
+
+**Tests.** `vagent_decls_test` (`HostStepsMarkTheirVerbAsADimension`,
+`StepMarkDimsAreInTheAgentFilingSet`, `DeclaredVarHolderIsMarkedOnItsDim`,
+`PredicateSymbolIsMarkedOnItsDim`, `ParentPeerIsMarkedAndAnOrdinaryNameIsNot`),
+`vagent_executor_test` (a `tell` to `parent`, a declared slot written through, `await ready` on a
+predicate, each by behaviour), `vagent_adapter_test` (natives whose joined keys would collide stay
+distinct), and `vagent_lineage_test` (the var slot survives genesis/relearn on `d.var-slot`).
