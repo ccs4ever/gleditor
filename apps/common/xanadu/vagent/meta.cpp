@@ -19,7 +19,7 @@
 namespace xanadu::vagent {
 namespace {
 
-/// The eleven apparatus dims §6.1's bind set carries, in file order.
+/// The twelve apparatus dims §6.1's bind set carries, in file order.
 constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.code", &MetaDimensions::code},
     {"d.patch", &MetaDimensions::patch},
@@ -32,6 +32,7 @@ constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.ref", &MetaDimensions::ref},
     {"d.recipe", &MetaDimensions::recipe},
     {"d.refFor", &MetaDimensions::refFor},
+    {"d.patch-clause", &MetaDimensions::patchClause},
 };
 
 /// `d.clone` — the binding dim `capture_slot_clone` appends `cap$N` cells
@@ -2194,14 +2195,14 @@ MetaRuntime::priorAttachName(std::string_view clauseName,
 }
 
 std::expected<CellRef, std::string> MetaRuntime::mintPatch(
-    std::string_view label, std::int64_t ordinal, std::string_view verb,
-    std::string_view target, std::optional<std::string_view> parent,
+    std::int64_t ordinal, std::string_view verb, std::string_view target,
+    std::optional<std::string_view> parent,
     std::optional<std::string_view> alias, std::optional<std::int64_t> priority,
     const std::vector<std::string> &headNames) {
   auto &arena      = core_.arena();
   const auto patch = arena.makeCell();
-  zigzag::expectWritten(
-      arena.link(patch, core_.dims().name, Posward, arena.makeCell(label)));
+  zigzag::expectWritten(arena.link(patch, core_.dims().name, Posward,
+                                   arena.makeCell(patchLabel(ordinal))));
   const auto descriptor = arena.makeCell();
   zigzag::expectWritten(
       arena.link(patch, core_.dims().values, Posward, descriptor));
@@ -2277,11 +2278,11 @@ MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
   // record's +d.name are the same patch:<n> label.
   const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto patchLabel = std::format("patch:{}", *serial);
+  const auto label = patchLabel(*serial);
 
   const auto clause = arena.makeCell();
-  zigzag::expectWritten(arena.link(clause, core_.dims().name, Posward,
-                                   arena.makeCell(patchLabel)));
+  zigzag::expectWritten(
+      arena.link(clause, core_.dims().name, Posward, arena.makeCell(label)));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().grab, Posward, testCopies->installed));
   zigzag::expectWritten(
@@ -2290,11 +2291,12 @@ MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
 
-  const auto patch = mintPatch(patchLabel, *serial, "learn_plan", patchLabel,
-                               goal, alias, std::nullopt,
-                               {labelOf(testCopies->registered).value_or(""),
-                                labelOf(bodyCopies->registered).value_or("")});
+  const auto patch =
+      mintPatch(*serial, "learn_plan", label, goal, alias, std::nullopt,
+                {labelOf(testCopies->registered).value_or(""),
+                 labelOf(bodyCopies->registered).value_or("")});
   if (!patch) return std::unexpected(patch.error());
+  linkPatchClause(arena, core_, binds_.dims.patchClause, *patch, clause);
   return clause;
 }
 
@@ -2323,13 +2325,13 @@ MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
   auto &arena       = core_.arena();
   const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto patchLabel = std::format("patch:{}", *serial);
+  const auto label = patchLabel(*serial);
 
   // Additive: learn_handler carries no alias dedupe — a second
   // same-alias clause appends under its own patch:<n>.
   const auto clause = arena.makeCell();
-  zigzag::expectWritten(arena.link(clause, core_.dims().name, Posward,
-                                   arena.makeCell(patchLabel)));
+  zigzag::expectWritten(
+      arena.link(clause, core_.dims().name, Posward, arena.makeCell(label)));
   zigzag::expectWritten(
       arena.link(clause, core_.dims().grab, Posward, guardCopies->installed));
   zigzag::expectWritten(
@@ -2341,11 +2343,12 @@ MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
 
-  const auto patch = mintPatch(patchLabel, *serial, "learn_handler", patchLabel,
-                               event, alias, priority,
-                               {labelOf(guardCopies->registered).value_or(""),
-                                labelOf(bodyCopies->registered).value_or("")});
+  const auto patch =
+      mintPatch(*serial, "learn_handler", label, event, alias, priority,
+                {labelOf(guardCopies->registered).value_or(""),
+                 labelOf(bodyCopies->registered).value_or("")});
   if (!patch) return std::unexpected(patch.error());
+  linkPatchClause(arena, core_, binds_.dims.patchClause, *patch, clause);
   return clause;
 }
 
@@ -2372,9 +2375,8 @@ MetaRuntime::MetaMutation MetaRuntime::learnWhere(CellRef clause,
       arena.link(clause, core_.dims().grab, Posward, copies->installed));
   std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
   if (prior) heads.push_back(*prior);
-  const auto patch =
-      mintPatch(std::format("patch:{}", *serial), *serial, "learn_where", *name,
-                std::nullopt, std::nullopt, std::nullopt, heads);
+  const auto patch = mintPatch(*serial, "learn_where", *name, std::nullopt,
+                               std::nullopt, std::nullopt, heads);
   if (!patch) return std::unexpected(patch.error());
   return {};
 }
@@ -2401,9 +2403,8 @@ MetaRuntime::MetaMutation MetaRuntime::learnBody(CellRef clause, CellRef body) {
       arena.link(clause, core_.dims().spin, Posward, copies->installed));
   std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
   if (prior) heads.push_back(*prior);
-  const auto patch =
-      mintPatch(std::format("patch:{}", *serial), *serial, "learn_body", *name,
-                std::nullopt, std::nullopt, std::nullopt, heads);
+  const auto patch = mintPatch(*serial, "learn_body", *name, std::nullopt,
+                               std::nullopt, std::nullopt, heads);
   if (!patch) return std::unexpected(patch.error());
   return {};
 }
@@ -2444,10 +2445,10 @@ MetaRuntime::learnMethod(std::string_view owner, std::string_view name,
   const auto moduleName = arena.textOf(module);
   const auto serial     = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto patch = mintPatch(
-      std::format("patch:{}", *serial), *serial, "learn_method",
-      std::format("{}:{}", moduleName, qualified), moduleName, std::nullopt,
-      std::nullopt, {labelOf(copies->registered).value_or("")});
+  const auto patch = mintPatch(*serial, "learn_method",
+                               std::format("{}:{}", moduleName, qualified),
+                               moduleName, std::nullopt, std::nullopt,
+                               {labelOf(copies->registered).value_or("")});
   if (!patch) return std::unexpected(patch.error());
   return symbol;
 }

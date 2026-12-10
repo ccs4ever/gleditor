@@ -62,26 +62,28 @@ using zigzag::vortex::VortexCore;
 using zigzag::vortex::VortexVM;
 
 /// The durable monotone serial's `d.vars` record key on the agent cell —
-/// the one counter `reify`'s `<serial>`, `patch:<n>`'s `<n>` and
+/// the one counter `reify`'s `<serial>`, a patch's `ordinal` and
 /// `validate`'s pass serial all draw (§6.1, §6.7, §7.2). A `+d.vars → [key]
 /// +d.values → Int64` record, minted on first draw.
 inline constexpr std::string_view kMetaSerialKey = "meta.serial";
 
-/// The eleven data-minted apparatus dimensions §6.1 binds — data, never
+/// The twelve data-minted apparatus dimensions §6.1 binds — data, never
 /// `SystemDimensions` fields, minted through the V10 mechanism on the
 /// no-marks path and filed on the persistent `d.dims` rank.
 struct MetaDimensions {
-  DimRef code{noCell};      ///< d.code — agent → registered fragment heads
-  DimRef patch{noCell};     ///< d.patch — agent → patch records (learn EDL)
-  DimRef weight{noCell};    ///< d.weight — junction/record scalar edge
-  DimRef synapse{noCell};   ///< d.synapse — agent's junction rank
-  DimRef entry{noCell};     ///< d.entry — head → entry op
-  DimRef patchHead{noCell}; ///< d.patch-head — patch → head-name chain
-  DimRef validate{noCell};  ///< d.validate — validate()'s tag-cell dim
-  DimRef refs{noCell};      ///< d.refs — head's marking inventory rank
-  DimRef ref{noCell};       ///< d.ref — record → the cell it marks
-  DimRef recipe{noCell};    ///< d.recipe — head's replay template rank
-  DimRef refFor{noCell};    ///< d.refFor — ref-capture record → slot
+  DimRef code{noCell};        ///< d.code — agent → registered fragment heads
+  DimRef patch{noCell};       ///< d.patch — agent → patch records (learn EDL)
+  DimRef weight{noCell};      ///< d.weight — junction/record scalar edge
+  DimRef synapse{noCell};     ///< d.synapse — agent's junction rank
+  DimRef entry{noCell};       ///< d.entry — head → entry op
+  DimRef patchHead{noCell};   ///< d.patch-head — patch → head-name chain
+  DimRef validate{noCell};    ///< d.validate — validate()'s tag-cell dim
+  DimRef refs{noCell};        ///< d.refs — head's marking inventory rank
+  DimRef ref{noCell};         ///< d.ref — record → the cell it marks
+  DimRef recipe{noCell};      ///< d.recipe — head's replay template rank
+  DimRef refFor{noCell};      ///< d.refFor — ref-capture record → slot
+  DimRef patchClause{noCell}; ///< d.patch-clause — patch → reference cell
+                              ///< naming the clause it installed
 };
 
 /// `validate`'s adapter-bound constants (§6.1: the enum's integers are
@@ -708,13 +710,19 @@ private:
   /// Unlink @p cell off a same-dim rank with predecessor→successor
   /// repair (the `prune`/`unlearn` unlink idiom).
   void unlinkRank(CellRef cell, DimRef dim) const;
-  /// Append a `+d.name → "patch:<n>"` record on the agent's `d.patch`
-  /// rank: descriptor `{target, verb, parent?}`, `+d.patch-head` chain
-  /// of name records, `d.vars` `{ordinal, alias?, priority?}`. The
-  /// caller draws the serial so a clause-installing patch shares one
-  /// `patch:<n>` label with its clause.
+  /// The display name a serial is minted under: the patch record's and a
+  /// plan/handler clause's `+d.name`. Written once, never parsed — the
+  /// serial's own cell is the patch's `ordinal` field, and a clause is
+  /// recognised by the patch's `d.patch-clause` reference, not by this text.
+  [[nodiscard]] static std::string patchLabel(std::int64_t serial) {
+    return std::format("patch:{}", serial);
+  }
+  /// Append a `+d.name` record on the agent's `d.patch` rank: descriptor
+  /// `{target, verb, parent?}`, `+d.patch-head` chain of name records,
+  /// `d.vars` `{ordinal, alias?, priority?}`. The caller draws the serial
+  /// so a clause-installing patch shares one display name with its clause.
   [[nodiscard]] std::expected<CellRef, std::string>
-  mintPatch(std::string_view label, std::int64_t ordinal, std::string_view verb,
+  mintPatch(std::int64_t ordinal, std::string_view verb,
             std::string_view target, std::optional<std::string_view> parent,
             std::optional<std::string_view> alias,
             std::optional<std::int64_t> priority,

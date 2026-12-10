@@ -273,11 +273,15 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     // A fold that already carries this record's clause is the same install,
     // not a second: promote follows a reference by what it names, so any
     // state-side reference into the copy's cells carries the clause with it.
-    // The clause keeps its identity; its heads still join (e)'s sweep.
-    for (const auto carried : meta.clausesOf(*host))
-      if (meta.labelOf(carried).value_or("") == label) {
+    // The clause is recognised by cell — the patch's own `d.patch-clause`
+    // reference, still a member of the host's rank — never by its `+d.name`
+    // text, which a rename or a colliding alias would fool. The clause keeps
+    // its identity; its heads still join (e)'s sweep.
+    if (const auto carried = patchClause(arena, patch, binds.dims.patchClause))
+      if (std::ranges::contains(zigzag::rankAfter(arena, *host, dims.clause),
+                                *carried)) {
         for (const auto dim : {dims.grab, dims.spin})
-          if (const auto head = arena.linked(carried, dim, Posward))
+          if (const auto head = arena.linked(*carried, dim, Posward))
             installed.push_back(*head);
         return {};
       }
@@ -314,6 +318,7 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, *host, dims.clause), dims.clause,
                    Posward, clause));
+    linkPatchClause(arena, meta.core(), binds.dims.patchClause, patch, clause);
     return {};
   }
 

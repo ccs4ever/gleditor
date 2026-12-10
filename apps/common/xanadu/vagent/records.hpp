@@ -129,6 +129,25 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
   return record;
 }
 
+/// Record that @p patch installed @p clause: a fresh reference cell on
+/// @p dim, minted and repointed (a patch re-installed at a later genesis
+/// names its new clause; the old reference cell is simply abandoned, as a
+/// serial's is). The clause's cell is the identity a replay compares, never
+/// its `+d.name` text.
+inline void linkPatchClause(zigzag::ArenaManifold &arena, VortexCore &core,
+                            DimRef dim, CellRef patch, CellRef clause) {
+  zigzag::expectWritten(
+      arena.link(patch, dim, Posward, refCell(arena, core, clause)));
+}
+
+/// The clause @p patch installed, when it names one.
+[[nodiscard]] inline std::optional<CellRef>
+patchClause(zigzag::ArenaManifold &arena, CellRef patch, DimRef dim) {
+  if (const auto edge = arena.linked(patch, dim, Posward))
+    return arena.handleTarget(*edge);
+  return std::nullopt;
+}
+
 /// A patch record's field text/int: `descriptor` selects the `+d.values`
 /// descriptor's `d.vars` chain (target/verb/parent), false selects the
 /// patch cell's own (ordinal/alias/priority).
