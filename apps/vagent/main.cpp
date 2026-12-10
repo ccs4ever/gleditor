@@ -336,7 +336,7 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
       for (const auto event : zigzag::rankAfter(arena, *member, seen))
         std::cout << path << ": saw " << arena.textOf(event) << '\n';
       // The member's +d.vars is a shared rank — a record belongs to
-      // this agent only while its +d.owner scalar names it. `$` keys
+      // this agent only while its +d.owner reference names it. `$` keys
       // are executor internals ($turn/$stats), not program state.
       const auto of = core.findOrMintDimension("d.owner");
       for (const auto rec :
@@ -344,9 +344,7 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
         const auto key = arena.textOf(rec);
         if (key.empty() || key[0] == '$') continue;
         if (const auto scope = arena.linked(rec, of))
-          if (arena.asInt64(*scope).value_or(-1) !=
-              static_cast<std::int64_t>(*member))
-            continue;
+          if (arena.handleTarget(*scope) != std::optional{*member}) continue;
         const auto value = arena.linked(rec, core.dims().values);
         std::cout << path << ": var " << key << " = ";
         if (!value) {

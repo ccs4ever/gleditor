@@ -237,8 +237,8 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 
 // The program-image record §6.6's programRef bind record carries: a
 // cell whose +d.vars records are "floor" → int64(imageFloor) and
-// "ops" → a +d.step-chained rank of int64 op positions in mint order
-// (the post-fold enumeration genesis' setOpcodeKind pass replays).
+// "ops" → a +d.step-chained rank of reference cells naming the ops in mint
+// order (the post-fold enumeration genesis' setOpcodeKind pass replays).
 // Returns absent when nothing was emitted.
 [[nodiscard]] std::optional<zigzag::CellRef>
 finalizeProgramImage(const Compiler &compiler);

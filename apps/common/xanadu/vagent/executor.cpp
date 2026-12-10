@@ -638,8 +638,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                                      refCell(arena, core, referent)));
   };
 
-  // A produced reference: runFragment converts a handle-typed Int64
-  // result at the VM boundary, so a host reads it as what it is.
+  // A produced reference: every handle the lowering writes is already a
+  // reference cell, so runFragment hands it over unconverted.
   const auto producedReference =
       [](const CellValue &val) -> std::optional<CellRef> {
     if (const auto *reference = std::get_if<CellReference>(&val))
@@ -741,17 +741,17 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           return *value;
       return noCell;
     };
-    // The step's `else` head marshals as a scalar ref; the park
+    // The step's `else` head marshals as a reference cell; the park
     // re-mints it — an edge to the marshaled cell is the same
     // single-inbound-slot hazard awaitEvent's payload dodge covers.
     const auto parkElse = [&] {
       if (const auto e = field("else"); e != noCell)
-        if (const auto n = arena.asInt64(e))
+        if (const auto n = referentOf(arena, e))
           if (const auto rec =
                   varsRecord(arena, core, intention, "awaitElse", true))
             zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                              DimVector::POS,
-                                             arena.makeScalarCell(*n)));
+                                             refCell(arena, core, *n)));
     };
     // The peer a remote park is bound to — `ask`/`achieve for` write
     // it so a Down on that member can mark the wait; a peer-less park
@@ -1106,16 +1106,16 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           zigzag::expectWritten(
               arena.link(*rec, core.dims().values, DimVector::POS,
                          arena.makeCell(arena.textOf(bound))));
-      // The `[guard]` head survives the park as a scalar ref — the
+      // The `[guard]` head survives the park as a reference cell — the
       // wake rung evaluates it per candidate percept before the
       // evidence link commits the match.
       if (const auto guard = field("guard"); guard != noCell)
-        if (const auto g = arena.asInt64(guard))
+        if (const auto g = referentOf(arena, guard))
           if (const auto rec =
                   varsRecord(arena, core, intention, "awaitGuard", true))
             zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                              DimVector::POS,
-                                             arena.makeScalarCell(*g)));
+                                             refCell(arena, core, *g)));
       parkElse();
       awaitPeer({});
       meta.setIntentionField(intention, "awaitDeadline", turn + *turns);

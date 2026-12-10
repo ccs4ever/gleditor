@@ -102,9 +102,9 @@ struct RecordEmitter {
   CellRef member(CellRef target) {
     return zigzag::vortex::makeSlot(arena, target);
   }
-  // A member that is a number, not a reference: a link tuple's direction and a
-  // dimension anchor, whose dimension re-resolves by name and never by this
-  // value (a dimension operand, which a later card converts).
+  // A member that is a number, not a reference: a link tuple's direction. A
+  // tuple's dimension anchor is a reference cell naming the dimension, with its
+  // name beside it; reify still re-resolves the dimension by that name.
   CellRef number(std::int64_t value) { return arena.makeScalarCell(value); }
 };
 
@@ -351,7 +351,7 @@ compileFragment(const Expr &literal, const FragmentContext &context,
                "fragment emission linked on an unnamed dimension — the "
                "+d.recipe tuple records dims by name");
       pushMember(records.member(from));
-      const auto anchor = records.number(static_cast<std::int64_t>(dim));
+      const auto anchor = records.member(dim);
       zigzag::expectWritten(arena.link(anchor, dims.name, DimVector::POS,
                                        arena.makeCell(dimName)));
       pushMember(anchor);
@@ -428,7 +428,8 @@ std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
   const auto opsHead = arena.makeCell();
   CellRef tail       = zigzag::noCell;
   for (const auto op : compiler.programOps()) {
-    const auto cell = arena.makeScalarCell(static_cast<std::int64_t>(op));
+    const auto cell = zigzag::vortex::makeReferenceCell(
+        arena, zigzag::vortex::CellReference{op});
     if (tail == zigzag::noCell)
       zigzag::expectWritten(
           arena.link(opsHead, dims.step, DimVector::POS, cell));

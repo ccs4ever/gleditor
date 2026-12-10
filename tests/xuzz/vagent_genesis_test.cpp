@@ -466,7 +466,7 @@ void buildDurableProgram(DurableProgram &f) {
   };
   CellRef opsTail = opsHead;
   for (const auto op : programOps) {
-    const auto member = a.scalar(static_cast<std::int64_t>(op), f.at);
+    const auto member = a.opHandle(op, f.at);
     a.link(opsTail, dimAt(f, "d.step"), member, f.at);
     opsTail = member;
   }
@@ -901,7 +901,7 @@ void buildProgramImage(ProgramImage &f) {
   a.link(imgVars, dimAt(f, "d.vars"), opsRec, f.at);
   CellRef tail = opsHead;
   for (const auto op : {f.opA, f.opB}) {
-    const auto m = a.scalar(static_cast<std::int64_t>(op), f.at);
+    const auto m = a.opHandle(op, f.at);
     a.link(tail, dimAt(f, "d.step"), m, f.at);
     tail = m;
   }
