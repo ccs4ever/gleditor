@@ -189,28 +189,21 @@ sweepDimensionVocabulary(zigzag::ArenaManifold &arena, VortexCore &core,
 // (d) — the ordinal d.patch replay
 // ---------------------------------------------------------------------------
 
-/// `clauseHost`'s shape: first-`:` split when the qualifier resolves as
-/// a module, else the bare name on the agent's own module's `d.vars`.
+/// The goal/event symbol a patch hung its clause on: @p module's `d.vars`
+/// symbol whose text is @p symbol. The module is the patch's own
+/// `d.target-module` reference, so nothing is split out of a spelling.
 [[nodiscard]] std::expected<CellRef, std::string>
 clauseHost(MetaRuntime &meta, zigzag::ArenaManifold &arena,
-           const MetaBindSet &binds, std::string_view name) {
-  std::optional<CellRef> module;
-  std::string_view symbol = name;
-  if (const auto colon = name.find(':'); colon != std::string_view::npos) {
-    module = meta.moduleNamed(name.substr(0, colon));
-    if (module) symbol = name.substr(colon + 1);
-  }
-  if (!module) {
-    if (binds.ownModule == noCell || !arena.contains(binds.ownModule))
-      return std::unexpected(std::format(
-          "replay host '{}': no own module bound for a bare name", name));
-    module = binds.ownModule;
-  }
+           std::optional<CellRef> module, std::string_view symbol) {
+  if (!module || !arena.contains(*module))
+    return std::unexpected(std::format(
+        "replay host '{}': the patch names no module that still resolves",
+        symbol));
   for (const auto candidate :
        zigzag::rankAfter(arena, *module, meta.core().dims().vars))
     if (arena.textOf(candidate) == symbol) return candidate;
   return std::unexpected(std::format(
-      "replay host '{}': no such symbol on the resolved module", name));
+      "replay host '{}': no such symbol on the resolved module", symbol));
 }
 
 /// Drop a dead patch: unlink off the `d.patch` rank and tombstone the patch's
@@ -233,9 +226,13 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
             const MetaBindSet &binds, CellRef patch,
             std::vector<CellRef> &installed) {
   const auto &dims = meta.core().dims();
-  const auto verb =
-      patchField(arena, meta.core(), patch, "verb", true).value_or("");
-  const auto parent = patchField(arena, meta.core(), patch, "parent", true);
+  const auto verb  = meta.patchVerb(patch);
+  if (!verb)
+    return std::unexpected(
+        std::format("patch {}: record carries no replayable verb",
+                    meta.labelOf(patch).value_or("")));
+  const auto module = meta.patchModule(patch);
+  const auto parent = meta.patchField(patch, "parent", true);
   const auto heads =
       patchHeadNames(arena, meta.core(), patch, binds.dims.patchHead);
   const auto label = meta.labelOf(patch).value_or("");
@@ -257,15 +254,15 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     return *copy;
   };
 
-  if (verb == "learn_plan" || verb == "learn_handler") {
+  if (*verb == PatchVerb::LearnPlan || *verb == PatchVerb::LearnHandler) {
     if (!parent || parent->empty())
-      return std::unexpected(std::format(
-          "patch {}: {} record carries no parent host", label, verb));
-    const auto host = clauseHost(meta, arena, binds, *parent);
+      return std::unexpected(
+          std::format("patch {}: record carries no parent host", label));
+    const auto host = clauseHost(meta, arena, module, *parent);
     if (!host) return std::unexpected(host.error());
     if (heads.size() < 2)
-      return std::unexpected(std::format(
-          "patch {}: {} record names fewer than two heads", label, verb));
+      return std::unexpected(
+          std::format("patch {}: record names fewer than two heads", label));
     // A fold that already carries this record's clause is the same install,
     // not a second: promote follows a reference by what it names, so any
     // state-side reference into the copy's cells carries the clause with it.
@@ -284,9 +281,8 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     // learn_plan's verbatim alias re-match: the folded rank's declared
     // clause carrying the alias unlinks again on regeneration — the
     // durable replacement the record describes.
-    if (verb == "learn_plan")
-      if (const auto alias =
-              patchField(arena, meta.core(), patch, "alias", false))
+    if (*verb == PatchVerb::LearnPlan)
+      if (const auto alias = meta.patchField(patch, "alias", false))
         for (const auto clause : meta.clausesOf(*host))
           if (meta.labelOf(clause).value_or("") == *alias)
             unlinkRank(arena, clause, dims.clause);
@@ -299,18 +295,17 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     // cell written with the record's text, never a re-link of the record's
     // own label cell (its -d.name occupancy would evict and drop the
     // label at the second genesis). Nothing reads it back as identity.
-    zigzag::expectWritten(
-        arena.link(clause, dims.name, Posward, arena.makeCell(label)));
+    const auto labelCell = arena.makeCell(label);
+    zigzag::expectWritten(arena.link(clause, dims.name, Posward, labelCell));
+    meta.markApparatus(labelCell);
     zigzag::expectWritten(arena.link(clause, dims.grab, Posward, *test));
     zigzag::expectWritten(arena.link(clause, dims.spin, Posward, *body));
-    if (verb == "learn_handler")
-      if (const auto priority =
-              patchField(arena, meta.core(), patch, "priority", false))
+    if (*verb == PatchVerb::LearnHandler)
+      if (const auto priority = meta.patchInt(patch, "priority"))
         if (const auto rec = varsRecord(arena, meta.core(), clause, "priority",
                                         /*mint=*/true))
-          if (const auto parsed = toInt64(*priority))
-            zigzag::expectWritten(arena.link(*rec, dims.values, Posward,
-                                             arena.makeScalarCell(*parsed)));
+          zigzag::expectWritten(arena.link(*rec, dims.values, Posward,
+                                           arena.makeScalarCell(*priority)));
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, *host, dims.clause), dims.clause,
                    Posward, clause));
@@ -318,7 +313,7 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     return {};
   }
 
-  if (verb == "learn_where" || verb == "learn_body") {
+  if (*verb == PatchVerb::LearnWhere || *verb == PatchVerb::LearnBody) {
     const auto clause = meta.patchTargetClause(patch);
     if (!clause)
       return std::unexpected(std::format(
@@ -327,28 +322,22 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     if (!copy) return std::unexpected(copy.error());
     // The re-point: no prior head is needed — a program-original
     // attachment was never recorded, and the fold restored it.
-    zigzag::expectWritten(
-        arena.link(*clause, verb == "learn_where" ? dims.grab : dims.spin,
-                   Posward, *copy));
+    zigzag::expectWritten(arena.link(
+        *clause, *verb == PatchVerb::LearnWhere ? dims.grab : dims.spin,
+        Posward, *copy));
     return {};
   }
 
-  if (verb == "learn_method") {
-    // The target text is the install spelling (module and symbol name), the
-    // content a method graft writes; which symbol the patch installed is the
-    // `d.patch-symbol` reference below.
-    const auto target =
-        patchField(arena, meta.core(), patch, "target", true).value_or("");
-    const auto colon = target.find(':');
-    if (colon == std::string::npos)
+  if (*verb == PatchVerb::LearnMethod) {
+    // The target is the symbol's own dotted name; the module it lives on is
+    // the patch's `d.target-module` reference, so no spelling is split.
+    const auto qualified = meta.patchField(patch, "target", true).value_or("");
+    if (qualified.empty())
       return std::unexpected(
-          std::format("patch {}: malformed method target '{}'", label, target));
-    const auto moduleName = target.substr(0, colon);
-    const auto qualified  = target.substr(colon + 1);
-    const auto module     = meta.moduleNamed(moduleName);
-    if (!module)
+          std::format("patch {}: method record carries no target", label));
+    if (!module || !arena.contains(*module))
       return std::unexpected(std::format(
-          "patch {}: module '{}' no longer resolves", label, moduleName));
+          "patch {}: the recorded module no longer resolves", label));
     // graft_method's unlink-first rides the same verb: a folded symbol
     // carrying the qualified spelling leaves the rank before the fresh
     // one appends.
@@ -368,8 +357,8 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     return {};
   }
 
-  return std::unexpected(std::format(
-      "patch {}: record carries no replayable verb '{}'", label, verb));
+  return std::unexpected(
+      std::format("patch {}: record carries no replayable verb", label));
 }
 
 // ---------------------------------------------------------------------------
@@ -427,17 +416,17 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
       const auto role     = roleCell ? arena.textOf(*roleCell) : std::string{};
       std::optional<CellRef> endpoint;
       if (role == "call") {
-        // module:Owner.name → module d.vars → +d.values → the
+        // module reference + Owner.name → module d.vars → +d.values → the
         // op-or-head hop: a rebind that only resolves *after* (d)'s
         // installs, which is why (e) runs last.
-        if (const auto colon = label.find(':'); colon != std::string::npos)
-          if (const auto symbol = meta.symbolNamed(label.substr(0, colon),
-                                                   label.substr(colon + 1)))
+        if (const auto module =
+                referenceOf(arena, record, meta.binds().dims.targetModule))
+          if (const auto symbol = meta.symbolNamed(*module, label))
             if (const auto target = arena.linked(*symbol, dims.values, Posward))
               endpoint = meta.graphRoot(*target);
-        // A call into a registered `code"…"` head carries no module: symbol —
-        // fall back to the same d.code label walk run-role records take
-        // before the arm gives up on the slot.
+        // A call into a registered `code"…"` head carries no module — fall
+        // back to the same d.code label walk run-role records take before
+        // the arm gives up on the slot.
         if (!endpoint) endpoint = meta.codeNamed(label);
       } else {
         // run-role and ordinary name-records rebind through the
@@ -552,10 +541,8 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
     std::int64_t index = 0;
     for (const auto patch :
          zigzag::rankAfter(arena, roots.agentCell, binds->dims.patch)) {
-      std::int64_t ordinal = index;
-      if (const auto field = patchField(arena, core, patch, "ordinal", false))
-        if (const auto parsed = toInt64(*field)) ordinal = *parsed;
-      queue.emplace_back(patch, ordinal);
+      queue.emplace_back(
+          patch, patchInt(arena, core, patch, "ordinal").value_or(index));
       ++index;
     }
   }

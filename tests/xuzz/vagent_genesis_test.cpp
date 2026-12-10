@@ -65,6 +65,12 @@ std::vector<std::string_view> fixedDimNames() {
   for (const auto name : kAgentDimensionNames) out.push_back(name);
   // The patch-over reference the hand-authored where/body record carries.
   out.push_back("d.patch-over");
+  // The structure that replaced text: a patch's module reference and its
+  // verb dims, a call record's module reference, and the apparatus mark.
+  for (const auto name :
+       {"d.target-module", "d.apparatus", "d.learn-plan", "d.learn-handler",
+        "d.learn-where", "d.learn-body", "d.learn-method"})
+    out.push_back(name);
   return out;
 }
 
@@ -114,8 +120,10 @@ void storeField(Author &a, CellRef &varsTail, std::string_view key,
 struct PatchSpec {
   std::string label;
   std::int64_t ordinal;
-  std::string verb;
+  PatchVerb verb;
   std::string target;
+  /// The module the symbol target lives on, as a `d.target-module` reference.
+  std::optional<CellRef> module;
   std::optional<std::string> parent;
   std::optional<std::string> alias;
   std::optional<std::int64_t> priority;
@@ -219,12 +227,23 @@ CellRef mintRegisteredHead(DurableProgram &f, Author &a, std::string_view label,
 /// `+d.name → text`, optional `+d.grab → role`.
 CellRef mintRefRecord(DurableProgram &f, Author &a, CellRef slot,
                       const std::optional<std::string_view> &name,
-                      const std::optional<std::string_view> &role) {
+                      const std::optional<std::string_view> &role,
+                      const std::optional<CellRef> &module = std::nullopt) {
   const auto record = a.cell("", f.at);
+  if (module)
+    a.link(record, dimAt(f, "d.target-module"), a.opHandle(*module, f.at),
+           f.at);
   a.link(record, dimAt(f, "d.ref"), slot, f.at);
   if (name) a.link(record, dimAt(f, "d.name"), a.cell(*name, f.at), f.at);
   if (role) a.link(record, dimAt(f, "d.grab"), a.cell(*role, f.at), f.at);
   return record;
+}
+
+DimRef verbDim(const DurableProgram &f, PatchVerb verb) {
+  constexpr std::array<std::string_view, 5> names = {
+      "d.learn-plan", "d.learn-handler", "d.learn-where", "d.learn-body",
+      "d.learn-method"};
+  return dimAt(f, names.at(static_cast<std::size_t>(verb)));
 }
 
 CellRef mintPatchRecord(DurableProgram &f, Author &a, const PatchSpec &spec,
@@ -235,7 +254,10 @@ CellRef mintPatchRecord(DurableProgram &f, Author &a, const PatchSpec &spec,
   a.link(patch, dimAt(f, "d.values"), descriptor, f.at);
   CellRef varsTail = descriptor;
   storeField(a, varsTail, "target", a.cell(spec.target, f.at), f.at, f.dim);
-  storeField(a, varsTail, "verb", a.cell(spec.verb, f.at), f.at, f.dim);
+  a.link(patch, verbDim(f, spec.verb), a.cell("", f.at), f.at);
+  if (spec.module)
+    a.link(patch, dimAt(f, "d.target-module"), a.opHandle(*spec.module, f.at),
+           f.at);
   if (spec.parent)
     storeField(a, varsTail, "parent", a.cell(*spec.parent, f.at), f.at, f.dim);
   CellRef ownTail = patch;
@@ -368,11 +390,11 @@ void buildDurableProgram(DurableProgram &f) {
   };
   pushRef(mintRefRecord(f, a, f.runSlot, std::string_view{"prog-test"},
                         std::string_view{"run"}));
-  pushRef(mintRefRecord(f, a, f.callSlot, std::string_view{"lib:Owner.op"},
-                        std::string_view{"call"}));
+  pushRef(mintRefRecord(f, a, f.callSlot, std::string_view{"Owner.op"},
+                        std::string_view{"call"}, f.libModule));
   pushRef(mintRefRecord(f, a, f.callInstalledSlot,
-                        std::string_view{"lib:Agent.skill"},
-                        std::string_view{"call"}));
+                        std::string_view{"Agent.skill"},
+                        std::string_view{"call"}, f.libModule));
   pushRef(mintRefRecord(f, a, f.plainSlot, std::string_view{"reify:src:body:1"},
                         std::nullopt));
 
@@ -387,8 +409,9 @@ void buildDurableProgram(DurableProgram &f) {
                                       PatchSpec{
                                           .label   = "patch:0",
                                           .ordinal = 0,
-                                          .verb    = "learn_plan",
+                                          .verb    = PatchVerb::LearnPlan,
                                           .target  = "patch:0",
+                                          .module  = f.sysModule,
                                           .parent  = "boot",
                                           .alias   = "main",
                                           .heads =
@@ -402,7 +425,7 @@ void buildDurableProgram(DurableProgram &f) {
                                       PatchSpec{
                                           .label   = "patch:1",
                                           .ordinal = 1,
-                                          .verb    = "learn_where",
+                                          .verb    = PatchVerb::LearnWhere,
                                           .target  = "patch:0",
                                           .heads =
                                               {
@@ -415,9 +438,9 @@ void buildDurableProgram(DurableProgram &f) {
                                       PatchSpec{
                                           .label   = "patch:2",
                                           .ordinal = 2,
-                                          .verb    = "learn_method",
-                                          .target  = "lib:Agent.skill",
-                                          .parent  = "lib",
+                                          .verb    = PatchVerb::LearnMethod,
+                                          .target  = "Agent.skill",
+                                          .module  = f.libModule,
                                           .heads =
                                               {
                                                   "reify:src:skill:3",
@@ -428,8 +451,9 @@ void buildDurableProgram(DurableProgram &f) {
                                       PatchSpec{
                                           .label    = "patch:3",
                                           .ordinal  = 3,
-                                          .verb     = "learn_handler",
+                                          .verb     = PatchVerb::LearnHandler,
                                           .target   = "patch:3",
+                                          .module   = f.sysModule,
                                           .parent   = "boot",
                                           .alias    = "tick",
                                           .priority = std::int64_t{7},
@@ -445,8 +469,9 @@ void buildDurableProgram(DurableProgram &f) {
                                 PatchSpec{
                                     .label   = "patch:4",
                                     .ordinal = 4,
-                                    .verb    = "learn_plan",
+                                    .verb    = PatchVerb::LearnPlan,
                                     .target  = "patch:4",
+                                    .module  = f.sysModule,
                                     .parent  = "ghost",
                                     .alias   = "ghost-alias",
                                     .heads =
@@ -934,7 +959,8 @@ TEST(VagentGenesisTest, SessionLearnRegenesisLearnCycles) {
         .imageExtent = f.imageExtent,
   };
   MetaRuntime meta0(ctx0->core, ctx0->vm, *binds0);
-  const auto clause = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  const auto clause =
+      meta0.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
 
   // Cycle 1: promote the agent root, then the ceremony over the fresh
@@ -1042,6 +1068,139 @@ TEST(VagentGenesisTest, SessionLearnRegenesisLearnCycles) {
   EXPECT_EQ(patchRank, 2U);
 }
 
+// The patch record's meaning is structure, not text: the verb is the dim the
+// patch leaves by, the module is a reference cell, ordinal and priority are
+// scalar cells. Replay must reproduce the same installs from that shape, and a
+// symbol name containing ':' must land on the module the record names rather
+// than being split into another module's symbol.
+TEST(VagentGenesisTest, PatchRecordStructureReplaysAcrossGenesis) {
+  ProgramImage f;
+  buildProgramImage(f);
+
+  auto fold0 = std::make_unique<zigzag::Manifold>(
+      f.store.rebuildManifold(f.store.latest()));
+  auto ctx0            = std::make_unique<WorkerContext>(fold0.get(), &f.store);
+  auto &a0             = ctx0->arena;
+  const auto agentCell = a0.makeCell("agent");
+  auto binds0 = mintMetaBindSet(a0, ctx0->core, f.programRoot, agentCell);
+  ASSERT_TRUE(binds0.has_value()) << (binds0 ? "" : binds0.error());
+  binds0->ownModule = f.sysModule;
+  binds0->lineage   = MetaLineage{
+        .programRef  = f.programRoot,
+        .imageExtent = f.imageExtent,
+  };
+  MetaRuntime meta0(ctx0->core, ctx0->vm, *binds0);
+  // `lib` resolves as a module, so a split on the first ':' would have sent
+  // the method's name "a:b" to the wrong place.
+  const auto handler =
+      meta0.learnHandler({"sys", "boot"}, "tick", f.progHeadA, f.progHeadB, 7);
+  ASSERT_TRUE(handler.has_value()) << (handler ? "" : handler.error());
+  const auto method =
+      meta0.learnMethod({"lib", "Agent"}, "lib:name", f.progHeadA);
+  ASSERT_TRUE(method.has_value()) << (method ? "" : method.error());
+
+  const auto patches0 = std::ranges::to<std::vector>(
+      zigzag::rankAfter(a0, agentCell, binds0->dims.patch));
+  ASSERT_EQ(patches0.size(), 2U);
+  EXPECT_EQ(meta0.patchVerb(patches0[0]), PatchVerb::LearnHandler);
+  EXPECT_EQ(meta0.patchVerb(patches0[1]), PatchVerb::LearnMethod);
+  EXPECT_EQ(meta0.patchModule(patches0[0]), f.sysModule);
+  EXPECT_EQ(meta0.patchModule(patches0[1]), f.libModule);
+  EXPECT_EQ(meta0.patchInt(patches0[0], "priority"), 7);
+  EXPECT_TRUE(meta0.patchInt(patches0[1], "ordinal").has_value());
+  EXPECT_FALSE(meta0.patchInt(patches0[1], "priority").has_value());
+  // No verb record is spelled into the descriptor any more.
+  EXPECT_FALSE(meta0.patchField(patches0[0], "verb", true).has_value());
+  // The method's target is its symbol name alone.
+  EXPECT_EQ(meta0.patchField(patches0[1], "target", true), "Agent.lib:name");
+
+  auto c1 = regenesisCycle(f.store, a0, agentCell, f.imageExtent);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  GenesisRoots roots{
+      .programRoot = f.programRoot,
+      .agentCell   = c1->agentCell,
+      .ownModule   = f.sysModule,
+      .imageRecord = f.imageRecord,
+      .imageExtent = f.imageExtent,
+  };
+  auto &a1  = c1->context->arena;
+  auto out1 = runGenesis(f.store, f.store, a1, c1->context->core,
+                         c1->context->vm, roots);
+  ASSERT_TRUE(out1.has_value()) << (out1 ? "" : out1.error());
+  EXPECT_EQ(out1->patchesReplayed, 2U);
+  EXPECT_EQ(out1->patchesDropped, 0U);
+
+  auto binds1 =
+      mintMetaBindSet(a1, c1->context->core, f.programRoot, c1->agentCell);
+  ASSERT_TRUE(binds1.has_value());
+  binds1->ownModule = f.sysModule;
+  MetaRuntime meta1(c1->context->core, c1->context->vm, *binds1);
+  const auto &dims1 = c1->context->core.dims();
+
+  // The method symbol landed on `lib`, whole-named; `sys` holds no such name.
+  const auto symbol = meta1.symbolNamed(f.libModule, "Agent.lib:name");
+  ASSERT_TRUE(symbol.has_value()) << "the method did not replay onto lib";
+  EXPECT_FALSE(meta1.symbolNamed(f.sysModule, "Agent.lib:name").has_value());
+  EXPECT_FALSE(meta1.symbolNamed(f.libModule, "name").has_value());
+
+  // The handler clause replayed with its priority as the scalar it was.
+  const auto clauses = meta1.clausesOf(f.hostSym);
+  ASSERT_EQ(clauses.size(), 1U);
+  EXPECT_TRUE(meta1.apparatusLabelled(clauses.front()))
+      << "a replayed learned clause must keep its machine-label mark";
+  const auto rec = varsRecord(a1, c1->context->core, clauses.front(),
+                              "priority", /*mint=*/false);
+  ASSERT_TRUE(rec.has_value());
+  const auto value = a1.linked(*rec, dims1.values, Posward);
+  ASSERT_TRUE(value.has_value());
+  EXPECT_EQ(a1.asInt64(*value), 7);
+
+  // The records themselves survived the fold in the same shape.
+  const auto patches1 = std::ranges::to<std::vector>(
+      zigzag::rankAfter(a1, c1->agentCell, out1->binds.dims.patch));
+  ASSERT_EQ(patches1.size(), 2U);
+  EXPECT_EQ(meta1.patchVerb(patches1[0]), PatchVerb::LearnHandler);
+  EXPECT_EQ(meta1.patchVerb(patches1[1]), PatchVerb::LearnMethod);
+  EXPECT_EQ(meta1.patchModule(patches1[1]), f.libModule);
+}
+
+// A patch with no verb dim, or whose module reference no longer resolves, is
+// refused by name and dropped like any dead patch, never guessed at.
+TEST(VagentGenesisTest, PatchWithoutVerbOrModuleDropsByName) {
+  DurableProgram f;
+  buildDurableProgram(f);
+  Author a{f.store};
+  CellRef tail = f.patches.back();
+  // A hand-minted record as an older store would carry it: a verb spelled as
+  // a field, no verb dim, no module reference.
+  const auto patch = a.cell("", f.at);
+  a.link(patch, dimAt(f, "d.name"), a.cell("patch:90", f.at), f.at);
+  const auto descriptor = a.cell("", f.at);
+  a.link(patch, dimAt(f, "d.values"), descriptor, f.at);
+  CellRef varsTail = descriptor;
+  storeField(a, varsTail, "verb", a.cell("learn_plan", f.at), f.at, f.dim);
+  storeField(a, varsTail, "target", a.cell("patch:90", f.at), f.at, f.dim);
+  storeField(a, varsTail, "parent", a.cell("boot", f.at), f.at, f.dim);
+  CellRef ownTail = patch;
+  storeField(a, ownTail, "ordinal", a.scalar(90, f.at), f.at, f.dim);
+  a.link(tail, dimAt(f, "d.patch"), patch, f.at);
+
+  auto gc      = freshContext(f.store, f);
+  auto &ar     = gc.context->arena;
+  auto outcome = runGenesis(f.store, f.store, ar, gc.context->core,
+                            gc.context->vm, gc.roots);
+  ASSERT_TRUE(outcome.has_value()) << (outcome ? "" : outcome.error());
+  // The four live verbs replay; the unresolvable host and the old-shape
+  // record are both dropped, the latter naming what it lacks.
+  EXPECT_EQ(outcome->patchesReplayed, 4U);
+  EXPECT_EQ(outcome->patchesDropped, 2U);
+  EXPECT_TRUE(std::ranges::any_of(outcome->faults, [](const std::string &m) {
+    return m.contains("patch patch:90") && m.contains("no replayable verb");
+  })) << "the old-shape record was not refused by name";
+  EXPECT_TRUE(patchRetired(ar, outcome->binds.dims.patchFault,
+                           outcome->binds.dims.ref, f.agentCell, patch));
+}
+
 // The meta serial counter is durable state-side, and promote never commits an
 // in-place value write on a shadowed scalar — only the additive re-point a
 // minted replacement carries. An in-place increment rewinds at every fold and
@@ -1073,8 +1232,9 @@ TEST(VagentGenesisTest, MetaSerialStaysMonotoneAcrossCycles) {
           .imageExtent = f.imageExtent,
     };
     MetaRuntime meta(ctx->core, ctx->vm, *binds);
-    const auto clause = meta.learnPlan("boot", std::format("m{}", round),
-                                       f.progHeadA, f.progHeadB);
+    const auto clause =
+        meta.learnPlan({std::nullopt, "boot"}, std::format("m{}", round),
+                       f.progHeadA, f.progHeadB);
     ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
     const std::string label = meta.labelOf(*clause).value_or("");
     ASSERT_TRUE(label.starts_with("patch:")) << "label: " << label;
@@ -1126,7 +1286,8 @@ TEST(VagentGenesisTest, UnlearnedPatchStaysOutOfReplay) {
         .imageExtent = f.imageExtent,
   };
   MetaRuntime meta0(ctx0->core, ctx0->vm, *binds0);
-  const auto clause = meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  const auto clause =
+      meta0.learnPlan({std::nullopt, "boot"}, "main", f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause.has_value()) << (clause ? "" : clause.error());
   const std::string label = meta0.labelOf(*clause).value_or("");
   ASSERT_TRUE(label.starts_with("patch:"));
@@ -1156,9 +1317,14 @@ TEST(VagentGenesisTest, UnlearnedPatchStaysOutOfReplay) {
         .imageExtent = f.imageExtent,
   };
   MetaRuntime meta1(c1->context->core, c1->context->vm, *binds1);
-  const auto live = meta1.planNamed(label);
-  ASSERT_TRUE(live.has_value()) << "replayed clause did not resolve";
-  const auto removed = meta1.unlearn(*live);
+  // The learned clause's label is the machine's, so it is found by cell on
+  // the host's rank, not by name.
+  EXPECT_FALSE(meta1.planNamed(label).has_value());
+  const auto live =
+      clauseLabelled(a1, f.hostSym, c1->context->core.dims().clause,
+                     c1->context->core.dims().name, label);
+  ASSERT_NE(live, noCell) << "replayed clause did not resolve";
+  const auto removed = meta1.unlearn(live);
   ASSERT_TRUE(removed.has_value()) << (removed ? "" : removed.error());
 
   auto c2 = regenesisCycle(f.store, a1, c1->agentCell, f.imageExtent);
@@ -1184,8 +1350,7 @@ TEST(VagentGenesisTest, UnlearnedPatchStaysOutOfReplay) {
         .imageExtent = f.imageExtent,
   };
   MetaRuntime meta2(c2->context->core, c2->context->vm, *binds2);
-  EXPECT_FALSE(meta2.planNamed(label).has_value())
-      << "the unlearned clause still resolves after genesis";
+  EXPECT_TRUE(meta2.clausesOf(f.hostSym).empty());
 }
 
 } // namespace

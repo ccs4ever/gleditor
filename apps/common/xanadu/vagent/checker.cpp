@@ -2798,23 +2798,6 @@ std::expected<void, std::vector<Diagnostic>> Checker::run() try {
                 "'",
             imported.loc);
   }
-  // §6.7: `src:`, `reify:` and `patch:` are minted-label prefixes, so a
-  // module path heading into any of them could reroute a first-`:`
-  // qualified lookup onto the module arm — user labels stay opaque.
-  if (program_.module) {
-    const auto &path = *program_.module;
-    const auto colon = path.find(':');
-    const auto head  = std::string_view{path}.substr(
-        0, colon == std::string::npos ? path.size() : colon);
-    require(head != "src" && head != "reify" && head != "patch",
-            DiagnosticCode::InvalidIdentifier,
-            "module path begins with the reserved label prefix '" +
-                std::string(head) + ":'",
-            program_.imports.empty() ? (program_.declarations.empty()
-                                            ? SourceLocation{}
-                                            : program_.declarations.front().loc)
-                                     : program_.imports.front().loc);
-  }
   static const std::set<std::string_view> builtinTypes{
       "Int",   "Float", "Str",   "Bool",      "Duration",
       "Time",  "Agent", "Space", "Intention", "Timer",

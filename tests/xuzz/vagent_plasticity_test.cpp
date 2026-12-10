@@ -622,7 +622,7 @@ TEST(VagentPlasticityTest, PlanLibraryIsTheSynapticStructure) {
       mintFragmentHead(h, OpcodeKind::Return, "src:near", true, "Bool");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:go", false);
   const auto learned =
-      h.rt().learnPlan("demo:Feed", "near_water", test.head, body.head);
+      h.rt().learnPlan({"demo", "Feed"}, "near_water", test.head, body.head);
   ASSERT_TRUE(learned.has_value()) << learned.error();
   ASSERT_EQ(h.rt().clausesOf(feed).size(), 3U);
   EXPECT_EQ(h.rt().clausesOf(feed).back(), *learned)
@@ -660,8 +660,9 @@ TEST(VagentPlasticityTest, HebbianGrowthOfARuleRank) {
   const auto grow = [&](std::string_view alias) {
     const auto test =
         mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "Bool");
-    const auto body   = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
-    const auto clause = h.rt().learnPlan("Feed", alias, test.head, body.head);
+    const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
+    const auto clause =
+        h.rt().learnPlan({std::nullopt, "Feed"}, alias, test.head, body.head);
     EXPECT_TRUE(clause.has_value()) << clause.error();
     return clause;
   };
@@ -769,9 +770,9 @@ TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
       << h.rt().verifyClosed(*candidate).detail;
 
   // -- Attempt A: score < incumbent → fail, backtrack drains ----------
-  const auto mark = h.arena.mark();
-  const auto clauseA =
-      h.rt().graftPlan("Feed", "candidate", *candidate, candBody.head);
+  const auto mark    = h.arena.mark();
+  const auto clauseA = h.rt().graftPlan({std::nullopt, "Feed"}, "candidate",
+                                        *candidate, candBody.head);
   ASSERT_TRUE(clauseA.has_value()) << clauseA.error();
   // Mutate acts on the INSTALLED clause cell, not the Code.
   ASSERT_TRUE(h.rt().graftWhere(*clauseA, perturbed.head).has_value());
@@ -791,8 +792,8 @@ TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
       << "the in-mark weight record drained with the branch";
   // Free undo: the install consumption links trailed away — the same
   // candidate and perturbation graft cleanly on the retry.
-  const auto retry =
-      h.rt().graftPlan("Feed", "candidate", *candidate, candBody.head);
+  const auto retry = h.rt().graftPlan({std::nullopt, "Feed"}, "candidate",
+                                      *candidate, candBody.head);
   ASSERT_TRUE(retry.has_value()) << retry.error();
   ASSERT_TRUE(h.rt().graftWhere(*retry, perturbed.head).has_value());
 
@@ -1067,8 +1068,8 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   auto &a0  = s0.arena();
   auto &co0 = s0.core();
   MetaRuntime meta0(co0, s0.ctx->vm, s0.binds);
-  const auto clause =
-      meta0.learnPlan("Feed", "near_water", f.progHeadA, f.progHeadB);
+  const auto clause = meta0.learnPlan({std::nullopt, "Feed"}, "near_water",
+                                      f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause.has_value()) << clause.error();
   const auto clauseLabel = meta0.labelOf(*clause);
   ASSERT_TRUE(clauseLabel.has_value());
@@ -1149,8 +1150,8 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   // writes on already-persistent base cells promote": everything the
   // verbs now touch lives in the checkpoint fold.
   ASSERT_TRUE(meta1.setWeight(resumed, 0.95).has_value());
-  const auto clause2 =
-      meta1.learnPlan("Feed", "deep_water", f.progHeadA, f.progHeadB);
+  const auto clause2 = meta1.learnPlan({std::nullopt, "Feed"}, "deep_water",
+                                       f.progHeadA, f.progHeadB);
   ASSERT_TRUE(clause2.has_value()) << clause2.error();
   const auto label2 = meta1.labelOf(*clause2);
   ASSERT_TRUE(label2.has_value() && label2->starts_with("patch:"));

@@ -27,6 +27,7 @@
 #ifndef COMMON_XANADU_VAGENT_META_HPP
 #define COMMON_XANADU_VAGENT_META_HPP
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -96,6 +97,36 @@ struct MetaDimensions {
                               ///< tombstones, each `+d.ref` → a dropped patch
   DimRef patchUnlearn{noCell}; ///< d.patch-unlearn — agent rank of unlearn
                                ///< tombstones, each `+d.ref` → a retired patch
+  DimRef targetModule{noCell}; ///< d.target-module — a patch or a call
+                               ///< name-record → reference cell naming the
+                               ///< module its symbol target lives on
+  DimRef apparatus{noCell};    ///< d.apparatus — a minted label cell → a marker
+                               ///< cell: the label is the machine's own
+                               ///< (`patch:<n>`, `reify:…`), so no user label
+                               ///< can collide with it by spelling
+  /// One dim per patch verb, indexed by `PatchVerb`: the patch cell's link
+  /// along its verb's dim *is* the verb, so replay dispatches on which dim
+  /// the patch leaves by and never on a verb's spelling.
+  std::array<DimRef, 5> patchVerb{noCell, noCell, noCell, noCell, noCell};
+};
+
+/// The five durable verbs a `d.patch` record can carry. Order is the index
+/// into `MetaDimensions::patchVerb`.
+enum class PatchVerb : std::uint8_t {
+  LearnPlan,
+  LearnHandler,
+  LearnWhere,
+  LearnBody,
+  LearnMethod,
+};
+
+/// A symbol the caller names as a pair: the module (absent means the agent's
+/// own module) and the symbol's own name. The caller states which part is
+/// which, so a name containing `:` is never split and no resolution guess
+/// ("split only when the qualifier is a module") is needed.
+struct SymbolTarget {
+  std::optional<std::string_view> module;
+  std::string_view name;
 };
 
 /// `validate`'s adapter-bound constants (§6.1: the enum's integers are
@@ -244,6 +275,10 @@ public:
   /// shape — the name lives as cell content, not a `+d.name` edge).
   [[nodiscard]] std::optional<CellRef> symbolNamed(std::string_view owner,
                                                    std::string_view name) const;
+  /// The same lookup against a module cell already in hand (a record's
+  /// `d.target-module` reference).
+  [[nodiscard]] std::optional<CellRef> symbolNamed(CellRef module,
+                                                   std::string_view name) const;
 
   /// `clauses_of(cell)`: the cell's `+d.clause` rank — plans of a goal,
   /// handlers of an event type.
@@ -256,6 +291,26 @@ public:
   /// its `d.patch-over` patch or its `d.patch-target` cell — or nullopt when
   /// that clause left its rank or was unlearned.
   [[nodiscard]] std::optional<CellRef> patchTargetClause(CellRef patch) const;
+  /// The patch record's `d.vars`/`+d.values` field texts, and the
+  /// `+d.patch-head` chain's recorded head names in order.
+  [[nodiscard]] std::optional<std::string>
+  patchField(CellRef patch, std::string_view key, bool descriptor) const;
+  /// A scalar field of the patch cell's own `d.vars` (ordinal, priority),
+  /// read as the value it is.
+  [[nodiscard]] std::optional<std::int64_t>
+  patchInt(CellRef patch, std::string_view key) const;
+  /// The verb @p patch left by, from which verb dim it links along.
+  [[nodiscard]] std::optional<PatchVerb> patchVerb(CellRef patch) const;
+  /// The module @p patch's symbol target lives on.
+  [[nodiscard]] std::optional<CellRef> patchModule(CellRef patch) const;
+  [[nodiscard]] std::vector<std::string> patchHeadNames(CellRef patch) const;
+  /// Mark @p label, a `+d.name` cell the machine minted, as apparatus: lookups
+  /// by user label skip it, which is what keeps a user spelling from
+  /// colliding with `patch:<n>`/`reify:…` without reserving a prefix.
+  void markApparatus(CellRef label) const;
+  /// Whether @p cell's `+d.name` label is the machine's own.
+  [[nodiscard]] bool apparatusLabelled(CellRef cell) const;
+
   /// Whether @p patch carries a `d.patch-fault` or `d.patch-unlearn`
   /// tombstone: genesis does not replay it.
   [[nodiscard]] bool patchRetired(CellRef patch) const;
@@ -269,14 +324,14 @@ public:
   [[nodiscard]] std::optional<CellRef> testOf(CellRef clause);
   [[nodiscard]] std::optional<CellRef> bodyOf(CellRef clause);
 
-  /// `plan_named(qualified)`: first-`:` split — the qualifier resolves as a
-  /// module through `moduleNamed`, narrowing the clause-rank walk to that
-  /// module; otherwise the whole string is the name and every module's
-  /// clause ranks are walked. Either arm matches each clause's `+d.name`
-  /// label *verbatim* against the full input string (declared labels are
-  /// the qualified spelling; learned clauses carry `patch:<n>`).
+  /// `plan_named(label)`: the clause whose `+d.name` label equals @p label
+  /// verbatim — declared labels are the qualified spelling, opaque text.
+  /// @p module narrows the walk to one module's symbols; absent walks every
+  /// module. Clauses carrying a machine-minted label (`d.apparatus`) are
+  /// skipped, so a user label spelled like `patch:3` finds the user's clause.
   [[nodiscard]] std::optional<CellRef>
-  planNamed(std::string_view qualified) const;
+  planNamed(std::string_view label,
+            std::optional<CellRef> module = std::nullopt) const;
 
   /// `code_named(label)`: the agent's `+d.code` rank first (the
   /// `learn`-registered heads), then on a miss the program-image label
@@ -534,14 +589,14 @@ public:
   /// formals; the body must be `Code<()>`-shaped. Session-only: no
   /// `d.patch` record, no `d.code` registration.
   [[nodiscard]] std::expected<CellRef, std::string>
-  graftPlan(std::string_view goal, std::string_view name, CellRef test,
+  graftPlan(const SymbolTarget &goal, std::string_view name, CellRef test,
             CellRef body);
 
   /// `graft_handler(event, name, guard, body, priority)`: the event arm
   /// of `graft_plan` — appends additive (no alias dedupe) and carries
   /// `priority` as a `d.vars` record on the minted clause.
   [[nodiscard]] std::expected<CellRef, std::string>
-  graftHandler(std::string_view event, std::string_view name, CellRef guard,
+  graftHandler(const SymbolTarget &event, std::string_view name, CellRef guard,
                CellRef body, std::int64_t priority);
 
   /// `graft_where(clause, test)`: one trailed re-point of the clause's
@@ -559,7 +614,7 @@ public:
   /// symbol cell whose content is the dotted `Agent.member` spelling and
   /// whose `+d.values` names the head.
   [[nodiscard]] std::expected<CellRef, std::string>
-  graftMethod(std::string_view owner, std::string_view name, CellRef code);
+  graftMethod(const SymbolTarget &owner, std::string_view name, CellRef code);
 
   /// `prune(clause)`: unlink a clause off its `d.clause` rank with
   /// predecessor→successor repair; the clause and its attach graphs
@@ -573,14 +628,14 @@ public:
   /// goal's own clause labels, install under a minted `patch:<n>`
   /// label, and append a `d.patch` record carrying the alias.
   [[nodiscard]] std::expected<CellRef, std::string>
-  learnPlan(std::string_view goal, std::string_view alias, CellRef test,
+  learnPlan(const SymbolTarget &goal, std::string_view alias, CellRef test,
             CellRef body);
 
   /// `learn_handler(event, alias, guard, body, priority)`: additive
   /// like `graft_handler`; the record carries `priority` beside the
   /// alias.
   [[nodiscard]] std::expected<CellRef, std::string>
-  learnHandler(std::string_view event, std::string_view alias, CellRef guard,
+  learnHandler(const SymbolTarget &event, std::string_view alias, CellRef guard,
                CellRef body, std::int64_t priority);
 
   /// `learn_where(clause, test)`: reify a registered plus an installed
@@ -595,9 +650,10 @@ public:
 
   /// `learn_method(owner, name, code)`: `graft_method`'s durable twin —
   /// `name` is the functional lookup name verbatim (never minted), the
-  /// record's target is the composed `module:Agent.member` spelling.
+  /// record's `target` is the dotted `Agent.member` symbol name and its module
+  /// is a `d.target-module` reference, never a joined `module:` spelling.
   [[nodiscard]] std::expected<CellRef, std::string>
-  learnMethod(std::string_view owner, std::string_view name, CellRef code);
+  learnMethod(const SymbolTarget &owner, std::string_view name, CellRef code);
 
   /// `unlearn(clause_or_symbol)`: undo the latest `d.patch` whose
   /// recorded target is the argument's name — a `+d.name`-bearing cell
@@ -651,15 +707,14 @@ private:
   /// Read @p head's descriptor signature; `descriptor` false when the
   /// head carries no `+d.values` descriptor (a reflect wrapper).
   [[nodiscard]] MetaSignature signatureOf(CellRef head) const;
-  /// Resolve a `goal`/`event` name to its clause-rank host: first-`:`
-  /// split when the qualifier resolves as a module, else the bare name
-  /// on the agent's own module's `d.vars`.
+  /// The module cell @p target names, or the agent's own module when it
+  /// names none.
   [[nodiscard]] std::expected<CellRef, std::string>
-  clauseHost(std::string_view name) const;
-  /// Resolve a method `owner` (`Agent` or `module:Agent`) to
-  /// `{module, agentName}` — bare owners take the agent's own module.
-  [[nodiscard]] std::expected<std::pair<CellRef, std::string>, std::string>
-  agentOwner(std::string_view owner) const;
+  moduleOf(const SymbolTarget &target) const;
+  /// Resolve a `goal`/`event` target to its clause-rank host: the symbol
+  /// named on the target's module's `d.vars`.
+  [[nodiscard]] std::expected<CellRef, std::string>
+  clauseHost(const SymbolTarget &target) const;
   /// The shared fragment-head shape gate: the operand must be an arena
   /// cell, must carry `+d.entry` (a head, never an op-cell attach — op
   /// wings are single-occupancy), and `pureRequired` arms need the
@@ -741,20 +796,18 @@ private:
     return std::format("patch:{}", serial);
   }
   /// Append a `+d.name` record on the agent's `d.patch` rank: descriptor
-  /// `{target, verb, parent?}`, `+d.patch-head` chain of name records,
-  /// `d.vars` `{ordinal, alias?, priority?}`. The caller draws the serial
-  /// so a clause-installing patch shares one display name with its clause.
+  /// `{target, parent?}`, the verb as the patch's link along its verb dim, the
+  /// symbol's module as a `d.target-module` reference, a `+d.patch-head` chain
+  /// of name records, `d.vars` `{ordinal, alias?, priority?}` with ordinal and
+  /// priority as scalar cells. The caller draws the serial so a
+  /// clause-installing patch shares one display name with its clause.
   [[nodiscard]] std::expected<CellRef, std::string>
-  mintPatch(std::int64_t ordinal, std::string_view verb,
-            std::string_view target, std::optional<std::string_view> parent,
+  mintPatch(std::int64_t ordinal, PatchVerb verb, std::string_view target,
+            std::optional<std::string_view> parent,
+            std::optional<CellRef> module,
             std::optional<std::string_view> alias,
             std::optional<std::int64_t> priority,
             const std::vector<std::string> &headNames);
-  /// The patch record's `d.vars`/`+d.values` field texts, and the
-  /// `+d.patch-head` chain's recorded head names in order.
-  [[nodiscard]] std::optional<std::string>
-  patchField(CellRef patch, std::string_view key, bool descriptor) const;
-  [[nodiscard]] std::vector<std::string> patchHeadNames(CellRef patch) const;
   /// The registered head a prior patch on @p clause left attached on
   /// @p attachDim (`d.grab`/`d.spin`), for `learn_where`/`learn_body`'s
   /// prior-head recording. The patch is matched by cell (`patchConcerns`).
@@ -769,15 +822,6 @@ private:
   /// a reified prior or detach, then the patch drops and un-named
   /// `d.code` registrations follow.
   [[nodiscard]] MetaMutation undoPatch(CellRef patch);
-  /// `name` reserved for apparatus labels (`patch:<n>` is minted, never
-  /// an argument). The prefix is a namespace guard: `patch:<n>` is the
-  /// display `+d.name` of an installed clause, and name lookup
-  /// (`planNamed`, the alias dedupe) still reads it, so a user label cannot
-  /// share it. No identity depends on it.
-  [[nodiscard]] static bool reservedName(std::string_view name) noexcept {
-    return name.starts_with("patch:");
-  }
-
   /// A descriptor's `+d.vars` record whose content is @p key verbatim.
   [[nodiscard]] std::optional<CellRef>
   descriptorField(CellRef descriptor, std::string_view key) const;

@@ -194,8 +194,11 @@ mintFragmentHead(MutationHarness &h, OpcodeKind op, std::string_view label,
 /// The +d.refs chain cells — the record taxonomy the closed walk reads.
 CellRef refRecord(MutationHarness &h, CellRef marked,
                   std::optional<std::string_view> name,
-                  std::optional<std::string_view> role) {
+                  std::optional<std::string_view> role,
+                  std::optional<CellRef> module = std::nullopt) {
   const auto record = h.arena.makeCell();
+  if (module)
+    linkReference(h.arena, h.core, h.binds.dims.targetModule, record, *module);
   zigzag::expectWritten(
       h.arena.link(record, h.binds.dims.ref, Posward, marked));
   if (name)
@@ -356,7 +359,7 @@ TEST(VagentMutationTest, GraftPlanInstallsNamedClause) {
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:body", false);
 
   const auto clause =
-      h.rt().graftPlan("demo:Feed", "near_water", test.head, body.head);
+      h.rt().graftPlan({"demo", "Feed"}, "near_water", test.head, body.head);
   ASSERT_TRUE(clause.has_value()) << clause.error();
   // The clause appends at rank tail, labelled, attach heads linked.
   EXPECT_EQ(h.rt().clausesOf(goal).back(), *clause);
@@ -367,15 +370,28 @@ TEST(VagentMutationTest, GraftPlanInstallsNamedClause) {
   EXPECT_EQ(h.rt().planNamed("near_water"), clause);
 }
 
-TEST(VagentMutationTest, GraftRefusesReservedNameAndMissingHost) {
+TEST(VagentMutationTest, GraftRefusesMissingHostAndKeepsApparatusSpellings) {
   MutationHarness h;
-  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true);
+  const auto demo = h.mintModule("demo");
+  (void)h.mintSymbol(demo, "Feed");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
+  // A user name spelled like a machine label is just a name: nothing is
+  // reserved by prefix, and the machine's own label cell is marked instead.
+  const auto spelled =
+      h.rt().graftPlan({"demo", "Feed"}, "patch:9", test.head, body.head);
+  ASSERT_TRUE(spelled.has_value()) << spelled.error();
+  EXPECT_FALSE(h.rt().apparatusLabelled(*spelled));
+  EXPECT_EQ(h.rt().planNamed("patch:9"), *spelled);
   EXPECT_FALSE(h.rt()
-                   .graftPlan("demo:Feed", "patch:9", test.head, body.head)
+                   .graftPlan({"absent", "Feed"}, "n", test.head, body.head)
                    .has_value());
+  // A `:` inside the symbol's name is part of the name: this host does not
+  // exist, and no split makes "demo:Feed" resolve by another route.
   EXPECT_FALSE(
-      h.rt().graftPlan("absent:Feed", "n", test.head, body.head).has_value());
+      h.rt()
+          .graftPlan({std::nullopt, "demo:Feed"}, "n", test.head, body.head)
+          .has_value());
 }
 
 TEST(VagentMutationTest, GraftRefusesOpCellAndConsumedHead) {
@@ -395,8 +411,9 @@ TEST(VagentMutationTest, GraftRefusesOpCellAndConsumedHead) {
   ASSERT_TRUE(h.rt().graftWhere(clause, test.head).has_value());
   EXPECT_EQ(h.arena.linked(clause, h.core.dims().grab, Posward), test.head);
   EXPECT_FALSE(h.rt().graftWhere(clause, test.head).has_value());
-  EXPECT_FALSE(
-      h.rt().graftPlan("demo:Feed", "n", test.head, body.head).has_value());
+  EXPECT_FALSE(h.rt()
+                   .graftPlan({"demo", "Feed"}, "n", test.head, body.head)
+                   .has_value());
 }
 
 TEST(VagentMutationTest, GraftWhereRepointsGrabAndKeepsOldGraph) {
@@ -451,7 +468,7 @@ TEST(VagentMutationTest, GraftMethodUnlinksThenInstalls) {
   (void)h.mintSymbol(demo, "Forager");
   const auto code =
       mintFragmentHead(h, OpcodeKind::Return, "src:f", false, "Int");
-  const auto symbol = h.rt().graftMethod("demo:Forager", "f", code.head);
+  const auto symbol = h.rt().graftMethod({"demo", "Forager"}, "f", code.head);
   ASSERT_TRUE(symbol.has_value()) << symbol.error();
   // The minted symbol carries the Agent.member spelling on the module's
   // d.vars and +d.values → the head.
@@ -460,7 +477,7 @@ TEST(VagentMutationTest, GraftMethodUnlinksThenInstalls) {
   // A second graft replaces — the old symbol leaves the rank.
   const auto code2 =
       mintFragmentHead(h, OpcodeKind::Return, "src:g", false, "Int");
-  const auto symbol2 = h.rt().graftMethod("demo:Forager", "f", code2.head);
+  const auto symbol2 = h.rt().graftMethod({"demo", "Forager"}, "f", code2.head);
   ASSERT_TRUE(symbol2.has_value());
   std::vector<CellRef> named;
   for (const auto cell : zigzag::rankAfter(h.arena, demo, h.core.dims().vars))
@@ -468,17 +485,18 @@ TEST(VagentMutationTest, GraftMethodUnlinksThenInstalls) {
   ASSERT_EQ(named.size(), 1U);
   EXPECT_EQ(named.front(), *symbol2);
   // The consumed arm: the first head is installed, refusing re-use.
-  EXPECT_FALSE(h.rt().graftMethod("demo:Forager", "h", code.head).has_value());
+  EXPECT_FALSE(
+      h.rt().graftMethod({"demo", "Forager"}, "h", code.head).has_value());
 }
 
 TEST(VagentMutationTest, GraftHandlerAppendsWithPriority) {
   MutationHarness h;
-  const auto demo  = h.mintModule("demo");
-  const auto event = h.mintSymbol(demo, "Bumped");
-  const auto guard = mintFragmentHead(h, OpcodeKind::Return, "g", true);
-  const auto body  = mintFragmentHead(h, OpcodeKind::Return, "b", false);
-  const auto clause =
-      h.rt().graftHandler("demo:Bumped", "watch", guard.head, body.head, 7);
+  const auto demo   = h.mintModule("demo");
+  const auto event  = h.mintSymbol(demo, "Bumped");
+  const auto guard  = mintFragmentHead(h, OpcodeKind::Return, "g", true);
+  const auto body   = mintFragmentHead(h, OpcodeKind::Return, "b", false);
+  const auto clause = h.rt().graftHandler({"demo", "Bumped"}, "watch",
+                                          guard.head, body.head, 7);
   ASSERT_TRUE(clause.has_value()) << clause.error();
   EXPECT_EQ(h.rt().clausesOf(event).back(), *clause);
   EXPECT_EQ(h.rt().labelOf(*clause), "watch");
@@ -520,8 +538,9 @@ TEST(VagentMutationTest, MutationRestoresUnderMarkRelease) {
   const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true);
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
 
-  const auto mark   = h.arena.mark();
-  const auto clause = h.rt().graftPlan("demo:Feed", "m", test.head, body.head);
+  const auto mark = h.arena.mark();
+  const auto clause =
+      h.rt().graftPlan({"demo", "Feed"}, "m", test.head, body.head);
   ASSERT_TRUE(clause.has_value());
   ASSERT_EQ(h.rt().clausesOf(goal).size(), 2U);
   ASSERT_TRUE(h.rt().prune(keep).has_value());
@@ -533,8 +552,9 @@ TEST(VagentMutationTest, MutationRestoresUnderMarkRelease) {
   const auto clauses = h.rt().clausesOf(goal);
   ASSERT_EQ(clauses.size(), 1U);
   EXPECT_EQ(clauses.front(), keep);
-  EXPECT_TRUE(
-      h.rt().graftPlan("demo:Feed", "m", test.head, body.head).has_value());
+  EXPECT_TRUE(h.rt()
+                  .graftPlan({"demo", "Feed"}, "m", test.head, body.head)
+                  .has_value());
 }
 
 TEST(VagentMutationTest, GraftReifiesARegisteredHead) {
@@ -564,7 +584,7 @@ TEST(VagentMutationTest, LearnFailsClosedWithoutLineage) {
   const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true);
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
   const auto result =
-      h.rt().learnPlan("demo:Feed", "alias", test.head, body.head);
+      h.rt().learnPlan({"demo", "Feed"}, "alias", test.head, body.head);
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().find("no program lineage"), std::string::npos);
   // And nothing installed or recorded on the way out.
@@ -575,13 +595,13 @@ TEST(VagentMutationTest, LearnFailsClosedWithoutLineage) {
 TEST(VagentMutationTest, LearnPlanInstallsClausePatchAndRegistrations) {
   MutationHarness h(true);
   const auto demo = h.mintModule("demo");
-  (void)h.mintSymbol(demo, "Feed");
+  const auto goal = h.mintSymbol(demo, "Feed");
   const auto test =
       mintFragmentHead(h, OpcodeKind::Return, "src:t", true, "Bool");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "src:b", false);
 
   const auto clause =
-      h.rt().learnPlan("demo:Feed", "near_water", test.head, body.head);
+      h.rt().learnPlan({"demo", "Feed"}, "near_water", test.head, body.head);
   ASSERT_TRUE(clause.has_value()) << clause.error();
   // The installed clause carries the minted patch:<n> label, never the
   // user alias.
@@ -603,10 +623,70 @@ TEST(VagentMutationTest, LearnPlanInstallsClausePatchAndRegistrations) {
   const auto ps = patches(h);
   ASSERT_EQ(ps.size(), 1U);
   EXPECT_EQ(h.rt().labelOf(ps[0]), *label);
-  // reflect still reports the true structure.
-  EXPECT_EQ(h.rt().planNamed(*label), *clause);
+  // The patch's meaning is structure: the verb is the dim it leaves by, the
+  // module a reference, the ordinal a scalar read as the number it is.
+  EXPECT_EQ(h.rt().patchVerb(ps[0]), PatchVerb::LearnPlan);
+  EXPECT_EQ(h.rt().patchModule(ps[0]), demo);
+  EXPECT_TRUE(h.rt().patchInt(ps[0], "ordinal").has_value());
+  EXPECT_FALSE(h.rt().patchInt(ps[0], "priority").has_value());
+  // The clause's label is the machine's own, marked so no user spelling can
+  // collide with it; name lookup skips it and reflect finds the clause by cell.
+  EXPECT_TRUE(h.rt().apparatusLabelled(*clause));
+  EXPECT_FALSE(h.rt().planNamed(*label).has_value());
+  EXPECT_EQ(h.rt().clausesOf(goal).back(), *clause);
   EXPECT_TRUE(h.rt().testOf(*clause).has_value());
   EXPECT_TRUE(h.rt().bodyOf(*clause).has_value());
+}
+
+// The machine's `patch:<n>` label and a user's identically spelled label are
+// different cells of different kinds: the alias dedupe and plan_named see only
+// the user's, with no prefix reserved.
+TEST(VagentMutationTest, UserLabelSpelledLikeAMachineLabelDoesNotCollide) {
+  MutationHarness h(true);
+  const auto demo = h.mintModule("demo");
+  const auto goal = h.mintSymbol(demo, "Feed");
+  const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
+  const auto learned =
+      h.rt().learnPlan({"demo", "Feed"}, "first", test.head, body.head);
+  ASSERT_TRUE(learned.has_value()) << learned.error();
+  const auto machineLabel = h.rt().labelOf(*learned).value_or("");
+  ASSERT_TRUE(machineLabel.starts_with("patch:"));
+
+  const auto user = h.mintClause(goal, machineLabel);
+  EXPECT_FALSE(h.rt().apparatusLabelled(user));
+  EXPECT_EQ(h.rt().planNamed(machineLabel), user);
+
+  // Learning with that spelling as the alias replaces the user's clause and
+  // leaves the machine's own clause alone.
+  const auto test2 =
+      mintFragmentHead(h, OpcodeKind::Return, "t2", true, "Bool");
+  const auto body2 = mintFragmentHead(h, OpcodeKind::Return, "b2", false);
+  const auto second =
+      h.rt().learnPlan({"demo", "Feed"}, machineLabel, test2.head, body2.head);
+  ASSERT_TRUE(second.has_value()) << second.error();
+  const auto clauses = h.rt().clausesOf(goal);
+  EXPECT_TRUE(std::ranges::contains(clauses, *learned));
+  EXPECT_FALSE(std::ranges::contains(clauses, user));
+}
+
+TEST(VagentMutationTest, LearnMethodKeepsAColonInTheName) {
+  MutationHarness h(true);
+  const auto demo  = h.mintModule("demo");
+  const auto other = h.mintModule("other");
+  const auto code  = mintFragmentHead(h, OpcodeKind::Return, "c", false);
+  // `demo` resolves as a module; the name "demo:f" still belongs to `other`.
+  const auto symbol =
+      h.rt().learnMethod({"other", "Forager"}, "demo:f", code.head);
+  ASSERT_TRUE(symbol.has_value()) << symbol.error();
+  EXPECT_EQ(h.arena.textOf(*symbol), "Forager.demo:f");
+  EXPECT_EQ(h.rt().symbolNamed(other, "Forager.demo:f"), *symbol);
+  EXPECT_FALSE(h.rt().symbolNamed(demo, "Forager.f").has_value());
+  const auto ps = patches(h);
+  ASSERT_EQ(ps.size(), 1U);
+  EXPECT_EQ(h.rt().patchVerb(ps[0]), PatchVerb::LearnMethod);
+  EXPECT_EQ(h.rt().patchModule(ps[0]), other);
+  EXPECT_EQ(h.rt().patchField(ps[0], "target", true), "Forager.demo:f");
 }
 
 TEST(VagentMutationTest, LearnPlanDedupesAliasVerbatim) {
@@ -616,9 +696,10 @@ TEST(VagentMutationTest, LearnPlanDedupesAliasVerbatim) {
   const auto old  = h.mintClause(goal, "near_water");
   const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
-  ASSERT_TRUE(h.rt()
-                  .learnPlan("demo:Feed", "near_water", test.head, body.head)
-                  .has_value());
+  ASSERT_TRUE(
+      h.rt()
+          .learnPlan({"demo", "Feed"}, "near_water", test.head, body.head)
+          .has_value());
   // The declared clause displaced verbatim; the learned one is the only
   // clause and carries its own patch:<n>.
   const auto clauses = h.rt().clausesOf(goal);
@@ -632,7 +713,8 @@ TEST(VagentMutationTest, UnlearnRoundTripsLearnPlan) {
   const auto goal = h.mintSymbol(demo, "Feed");
   const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
-  const auto clause = h.rt().learnPlan("demo:Feed", "a", test.head, body.head);
+  const auto clause =
+      h.rt().learnPlan({"demo", "Feed"}, "a", test.head, body.head);
   ASSERT_TRUE(clause.has_value());
   ASSERT_EQ(registered(h).size(), 2U);
   ASSERT_EQ(patches(h).size(), 1U);
@@ -723,7 +805,7 @@ TEST(VagentMutationTest, LearnMethodRoundTrip) {
   (void)h.mintSymbol(demo, "Forager");
   const auto code =
       mintFragmentHead(h, OpcodeKind::Return, "src:m", false, "Int");
-  const auto symbol = h.rt().learnMethod("demo:Forager", "f", code.head);
+  const auto symbol = h.rt().learnMethod({"demo", "Forager"}, "f", code.head);
   ASSERT_TRUE(symbol.has_value()) << symbol.error();
   EXPECT_EQ(h.arena.textOf(*symbol), "Forager.f");
   const auto installed = h.arena.linked(*symbol, h.core.dims().values, Posward);
@@ -746,8 +828,9 @@ TEST(VagentMutationTest, UnlearnRefusesPatchRecordAndStrangers) {
   (void)h.mintSymbol(demo, "Feed");
   const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
   const auto body = mintFragmentHead(h, OpcodeKind::Return, "b", false);
-  ASSERT_TRUE(
-      h.rt().learnPlan("demo:Feed", "a", test.head, body.head).has_value());
+  ASSERT_TRUE(h.rt()
+                  .learnPlan({"demo", "Feed"}, "a", test.head, body.head)
+                  .has_value());
   const auto patch = patches(h).front();
   // The record is refused by its -d.patch backlink.
   EXPECT_FALSE(h.rt().unlearn(patch).has_value());
@@ -770,12 +853,14 @@ TEST(VagentMutationTest, LearnRefusesProgramSideUnnamedReference) {
   // module is reachable through program() — closed refuses.
   const auto slot = h.arena.makeScalarCell(static_cast<std::int64_t>(demo));
   appendRefs(h, test.head, refRecord(h, slot, std::nullopt, std::nullopt));
-  const auto refused = h.rt().learnPlan("demo:Feed", "a", test.head, body.head);
+  const auto refused =
+      h.rt().learnPlan({"demo", "Feed"}, "a", test.head, body.head);
   ASSERT_FALSE(refused.has_value());
   EXPECT_NE(refused.error().find("closed"), std::string::npos);
   // The same head grafts fine — closed is learn's gate, not graft's.
-  EXPECT_TRUE(
-      h.rt().graftPlan("demo:Feed", "a", test.head, body.head).has_value());
+  EXPECT_TRUE(h.rt()
+                  .graftPlan({"demo", "Feed"}, "a", test.head, body.head)
+                  .has_value());
 }
 
 TEST(VagentMutationTest, LearnAdmitsFailUntilResumeRefusesFailForever) {
@@ -797,15 +882,15 @@ TEST(VagentMutationTest, LearnAdmitsFailUntilResumeRefusesFailForever) {
   EXPECT_TRUE(report.closed) << report.detail;
   EXPECT_FALSE(report.notes.empty());
   const auto learned =
-      h.rt().learnPlan("demo:Feed", "a", deferred.head, body.head);
+      h.rt().learnPlan({"demo", "Feed"}, "a", deferred.head, body.head);
   EXPECT_TRUE(learned.has_value()) << learned.error();
 
-  // A run-role record resolving head-less (demo:Forager's values names
-  // an op, never a head) is fail-forever — refused.
+  // A run-role record resolving head-less (Forager on the module it names;
+  // its values name an op, never a head) is fail-forever — refused.
   const auto doomed =
       mintFragmentHead(h, OpcodeKind::Return, "x", true, "Bool");
   appendRefs(h, doomed.head,
-             refRecord(h, h.arena.makeCell(), "demo:Forager", "run"));
+             refRecord(h, h.arena.makeCell(), "Forager", "run", demo));
   const auto dead = h.rt().verifyClosed(doomed.head);
   EXPECT_FALSE(dead.closed);
   EXPECT_NE(dead.detail.find("fail-forever"), std::string::npos);
@@ -904,17 +989,26 @@ TEST(VagentMutationTest, VerifyClosedRefusesUncoveredProgramSideMember) {
   EXPECT_NE(report.detail.find("outbound"), std::string::npos) << report.detail;
 }
 
-// A malformed patch/vars field parses to nullopt rather than throwing —
-// the std::stoll site it replaced crashed genesis mid-ceremony on a
-// non-numeric record.
-TEST(VagentMutationTest, ToInt64RefusesMalformedText) {
-  EXPECT_EQ(toInt64("42"), 42);
-  EXPECT_EQ(toInt64("-7"), -7);
-  EXPECT_EQ(toInt64("0"), 0);
-  EXPECT_FALSE(toInt64("notanumber").has_value());
-  EXPECT_FALSE(toInt64("12abc").has_value()); // trailing junk rejected
-  EXPECT_FALSE(toInt64("").has_value());
-  EXPECT_FALSE(toInt64("  9").has_value()); // no whitespace tolerance
+// A patch's numeric fields are read as the scalar cells they are; a field that
+// is missing, or holds text where a number belongs, is nullopt and never a
+// number parsed out of its spelling.
+TEST(VagentMutationTest, PatchIntReadsScalarCellsNotText) {
+  MutationHarness h;
+  const auto patch = h.arena.makeCell();
+  const auto field = [&](std::string_view key, CellRef value) {
+    const auto rec = h.arena.makeCell(key);
+    zigzag::expectWritten(
+        h.arena.link(rec, h.core.dims().values, Posward, value));
+    zigzag::expectWritten(
+        h.arena.link(zigzag::rankTail(h.arena, patch, h.core.dims().vars),
+                     h.core.dims().vars, Posward, rec));
+  };
+  field("ordinal", h.arena.makeScalarCell(std::int64_t{-7}));
+  field("priority", h.arena.makeCell("12"));
+  EXPECT_EQ(h.rt().patchInt(patch, "ordinal"), -7);
+  EXPECT_FALSE(h.rt().patchInt(patch, "priority").has_value())
+      << "a text cell is not a number, whatever it spells";
+  EXPECT_FALSE(h.rt().patchInt(patch, "absent").has_value());
 }
 
 // The recipe's `±1` direction flag is a field value, not a referent —
@@ -939,10 +1033,12 @@ TEST(VagentMutationTest, LearnHandlerIsAdditiveWithPriority) {
   const auto b1    = mintFragmentHead(h, OpcodeKind::Return, "b1", false);
   const auto g2    = mintFragmentHead(h, OpcodeKind::Return, "g2", true);
   const auto b2    = mintFragmentHead(h, OpcodeKind::Return, "b2", false);
-  ASSERT_TRUE(
-      h.rt().learnHandler("demo:Bumped", "w", g1.head, b1.head, 2).has_value());
-  ASSERT_TRUE(
-      h.rt().learnHandler("demo:Bumped", "w", g2.head, b2.head, 9).has_value());
+  ASSERT_TRUE(h.rt()
+                  .learnHandler({"demo", "Bumped"}, "w", g1.head, b1.head, 2)
+                  .has_value());
+  ASSERT_TRUE(h.rt()
+                  .learnHandler({"demo", "Bumped"}, "w", g2.head, b2.head, 9)
+                  .has_value());
   // Additive: the same alias installs twice under two patch:<n>.
   EXPECT_EQ(h.rt().clausesOf(event).size(), 2U);
   const auto ps = patches(h);

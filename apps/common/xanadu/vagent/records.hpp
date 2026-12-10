@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <charconv>
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
@@ -81,19 +80,6 @@ optionalRefCell(zigzag::ArenaManifold &arena, CellRef ref) {
                                      CellRef ref) {
   if (const auto handle = optionalRefCell(arena, ref)) return *handle;
   throw std::logic_error("refCell: the referent is not a cell of the arena");
-}
-
-/// Parse a record field as int64. `std::stoll` throws on a malformed
-/// record — a crash mid-ceremony — so fields read through this stay a
-/// `std::nullopt` the caller can fall back or fault on.
-[[nodiscard]] inline std::optional<std::int64_t>
-toInt64(std::string_view text) noexcept {
-  std::int64_t value   = 0;
-  const auto *first    = text.data();
-  const auto *last     = first + text.size();
-  const auto [ptr, ec] = std::from_chars(first, last, value);
-  if (ec != std::errc{} || ptr != last) return std::nullopt;
-  return value;
 }
 
 /// Mint or find the `+d.vars` record keyed @p key on @p owner.
@@ -199,9 +185,9 @@ inline void retirePatch(zigzag::ArenaManifold &arena, VortexCore &core,
                                    rankDim, Posward, tomb));
 }
 
-/// A patch record's field text/int: `descriptor` selects the `+d.values`
+/// A patch record's text field: `descriptor` selects the `+d.values`
 /// descriptor's `d.vars` chain (target/verb/parent), false selects the
-/// patch cell's own (ordinal/alias/priority).
+/// patch cell's own (alias).
 [[nodiscard]] inline std::optional<std::string>
 patchField(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
            std::string_view key, bool descriptor) {
@@ -213,11 +199,22 @@ patchField(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
     if (arena.textOf(record) == key) {
       const auto value = arena.linked(record, core.dims().values, Posward);
       if (!value) return std::nullopt;
-      if (const auto number = arena.asInt64(*value))
-        return std::to_string(*number);
       return arena.textOf(*value);
     }
   }
+  return std::nullopt;
+}
+
+/// A scalar field of the patch cell's own `d.vars` (ordinal, priority), as
+/// the value the cell holds: a number never takes a detour through its text.
+[[nodiscard]] inline std::optional<std::int64_t>
+patchInt(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
+         std::string_view key) {
+  if (!arena.contains(patch)) return std::nullopt;
+  for (const auto record : zigzag::rankAfter(arena, patch, core.dims().vars))
+    if (arena.textOf(record) == key)
+      if (const auto value = arena.linked(record, core.dims().values, Posward))
+        return arena.asInt64(*value);
   return std::nullopt;
 }
 

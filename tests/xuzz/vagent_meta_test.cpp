@@ -207,16 +207,13 @@ agent MetaUser {
           DiagnosticCode::InvalidIdentifier);
 }
 
-TEST(VagentMetaTest, ReservedModulePrefixesRefused) {
-  rejects("module src:demo\nagent A { def f(): Int { 0 } }\n",
-          DiagnosticCode::InvalidIdentifier);
-  // Module-path segments are words — the reserved head is what the
-  // refusal keys on, so `reify:m`/`patch:x` exercise it.
-  rejects("module reify:m\nagent A { def f(): Int { 0 } }\n",
-          DiagnosticCode::InvalidIdentifier);
-  rejects("module patch:x\nagent A { def f(): Int { 0 } }\n",
-          DiagnosticCode::InvalidIdentifier);
-  // A qualified-looking name outside the reserved heads stays legal.
+TEST(VagentMetaTest, LabelLikeModulePathsAreOrdinary) {
+  // Nothing splits a `:` any more, so a module path that reads like a
+  // machine-minted label cannot reroute a lookup: the prefix guard is gone
+  // and machine labels are marked by structure (`d.apparatus`) instead.
+  accepts("module src:demo\nagent A { def f(): Int { 0 } }\n");
+  accepts("module reify:m\nagent A { def f(): Int { 0 } }\n");
+  accepts("module patch:x\nagent A { def f(): Int { 0 } }\n");
   accepts("module demo:mirror\nagent A { def f(): Int { 0 } }\n");
 }
 
@@ -338,6 +335,31 @@ TEST(VagentMetaTest, BindMintRefusesUnderLiveMarks) {
   EXPECT_TRUE(h.arena.release(mark));
 }
 
+TEST(VagentMetaTest, ColonInANameIsNeverSplit) {
+  MetaHarness h;
+  const auto demo = mintModule(h, "demo");
+  // A second module goes on the rank behind the first; two links off the
+  // root would evict one.
+  const auto other = h.arena.makeCell("other");
+  zigzag::expectWritten(
+      h.arena.link(demo, h.core.dims().stdlib, Posward, other));
+  // `demo` resolves as a module, so the old first-`:` rule would have read
+  // "demo:Thing" on `other` as symbol "Thing" on `demo`.
+  const auto demoThing  = mintSymbol(h, demo, "Thing");
+  const auto otherThing = mintSymbol(h, other, "demo:Thing");
+  EXPECT_EQ(h.rt().symbolNamed("other", "demo:Thing"), otherThing);
+  EXPECT_EQ(h.rt().symbolNamed(other, "demo:Thing"), otherThing);
+  EXPECT_EQ(h.rt().symbolNamed("demo", "Thing"), demoThing);
+  // The two-argument form states the module; a qualified spelling in the
+  // owner slot names no module at all.
+  EXPECT_FALSE(h.rt().symbolNamed("other:demo", "Thing").has_value());
+  // A clause whose label contains `:` is found by its whole label.
+  const auto clause = mintClause(h, otherThing, "x:y:z");
+  EXPECT_EQ(h.rt().planNamed("x:y:z"), clause);
+  EXPECT_EQ(h.rt().planNamed("x:y:z", other), clause);
+  EXPECT_FALSE(h.rt().planNamed("y:z").has_value());
+}
+
 TEST(VagentMetaTest, ModuleSymbolAndPlanNamed) {
   MetaHarness h;
   const auto demo    = mintModule(h, "demo");
@@ -355,10 +377,16 @@ TEST(VagentMetaTest, ModuleSymbolAndPlanNamed) {
   // clauses_of walks the symbol's +d.clause rank.
   EXPECT_EQ(h.rt().clausesOf(forager).size(), 1U);
   EXPECT_EQ(h.rt().clausesOf(forager).front(), clause);
-  // plan_named matches the full qualified spelling on the clause's
-  // +d.name label, and the module arm narrows on a resolvable
-  // qualifier.
+  // plan_named matches the whole label on the clause's +d.name text;
+  // a module cell narrows the walk and never rewrites the label.
   EXPECT_EQ(h.rt().planNamed("demo:Forager.f"), clause);
+  EXPECT_EQ(h.rt().planNamed("demo:Forager.f", demo), clause);
+  // A module that holds no such clause finds nothing, rather than the
+  // lookup falling back to another module's.
+  const auto other = h.arena.makeCell("other");
+  zigzag::expectWritten(
+      h.arena.link(demo, h.core.dims().stdlib, Posward, other));
+  EXPECT_FALSE(h.rt().planNamed("demo:Forager.f", other).has_value());
   EXPECT_FALSE(h.rt().planNamed("Forager.f").has_value());
   // label_of is the +d.name text.
   EXPECT_EQ(h.rt().labelOf(clause), "demo:Forager.f");
