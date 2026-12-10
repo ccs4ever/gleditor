@@ -28,6 +28,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/binary_ops.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/publication.hpp"
@@ -78,8 +79,8 @@ Provenance signable() {
 class Keyring {
 public:
   Keyring() {
-    path = std::filesystem::temp_directory_path() /
-           ("xudu-gpg-" + std::to_string(getpid()));
+    path =
+        test_support::scratchRoot() / ("xudu-gpg-" + std::to_string(getpid()));
     std::error_code ignored;
     std::filesystem::remove_all(path, ignored);
     std::filesystem::create_directories(path);
@@ -654,7 +655,7 @@ TEST(ProvenanceTest, documentHelperEmitsSeedableHistoryAndKeepsEarlierSeals) {
   const Keyring keyring;
   ASSERT_TRUE(keyring.usable()) << "cannot create temporary GPG signing key";
   const auto mine = xanadu::createMutableKeys();
-  const auto dir  = std::filesystem::temp_directory_path() /
+  const auto dir  = test_support::scratchRoot() /
                    ("xudu-publication-" + mine.publicKey.hex());
   Store store;
   const auto text   = store.insert({}, 0, "Story Ideas");

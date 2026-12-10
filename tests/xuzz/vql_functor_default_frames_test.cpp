@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -68,7 +69,7 @@ struct Harness {
 
 struct TemporaryDirectory {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_functor_default_frames_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include "../lib/mocks/device.hpp"
+#include "../support/scratch_dir.hpp"
 #include "common/ui/xanadoc/pouch_drawer.hpp"
 #include <atomic>
 #include <cstdlib>
@@ -21,7 +22,7 @@ struct PrivatePouchConfiguration {
   PrivatePouchConfiguration() {
     if (const auto *value = std::getenv("XDG_CONFIG_HOME")) previous = value;
     static std::atomic<unsigned> serial{};
-    root = std::filesystem::temp_directory_path() /
+    root = test_support::scratchRoot() /
            ("gleditor-pouch-test-" + std::to_string(getpid()) + "-" +
             std::to_string(serial.fetch_add(1)));
     std::filesystem::create_directories(root);

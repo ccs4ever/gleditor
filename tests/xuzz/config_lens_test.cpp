@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/config_lens.hpp"
@@ -122,7 +123,7 @@ TEST(ConfigLensTest, ArraysAreIndexedMembers) {
 
 TEST(ConfigLensTest, PathKeysAreStableAcrossRefresh) {
   // The on-disk path exercises the real re-read on refresh().
-  const auto path = fs::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("cfg-lens-" + std::to_string(::getpid()) + ".json");
   {
     std::ofstream f(path);
@@ -170,7 +171,7 @@ TEST(ConfigLensTest, PathKeysAreStableAcrossRefresh) {
 }
 
 TEST(ConfigLensTest, CommitWritesAScalarBackToTheFile) {
-  const auto path = fs::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("cfg-write-" + std::to_string(::getpid()) + ".json");
   {
     std::ofstream f{path};
@@ -201,7 +202,7 @@ TEST(ConfigLensTest, CommitWritesAScalarBackToTheFile) {
 }
 
 TEST(ConfigLensTest, CommitRefusesContainerAndBadScalars) {
-  const auto path = fs::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("cfg-wrefuse-" + std::to_string(::getpid()) + ".json");
   {
     std::ofstream f{path};

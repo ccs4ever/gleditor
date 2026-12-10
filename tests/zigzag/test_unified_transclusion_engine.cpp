@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../lib/mocks/device.hpp"
+#include "../support/scratch_dir.hpp"
 #include "common/ui/slice/unified_transclusion_engine.hpp"
 #include "common/xanadu/format.hpp"
 #include "common/xanadu/microversion.hpp"
@@ -147,8 +148,7 @@ TEST(UnifiedTransclusionEngineTest, NewCellCanReuseExactSourceSpans) {
 
 TEST(UnifiedTransclusionEngineTest,
      OrdinarySliceEditReopensAtLatestWithoutDesignatingAnEdition) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "zigzag_slice_edit_resume";
+  const auto dir = test_support::scratchRoot() / "zigzag_slice_edit_resume";
   std::filesystem::remove_all(dir);
   const auto perma = std::make_shared<xanadu::UserPermascroll>();
   CellRef first    = noCell;

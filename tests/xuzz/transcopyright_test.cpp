@@ -3,6 +3,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/identity/identity_serialization.hpp"
 #include "common/xanadu/lmdb_cache.hpp"
@@ -119,8 +120,7 @@ TEST(TranscopyrightCryptoTest, x25519KemWrapAndUnwrapCek) {
 }
 
 TEST(TranscopyrightStorageTest, lmdbCekCachePutGetErase) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_tc_lmdb_test";
+  const auto tempDir = test_support::scratchRoot() / "xudu_tc_lmdb_test";
   std::error_code ec;
   std::filesystem::remove_all(tempDir, ec);
 
@@ -180,8 +180,8 @@ TEST(TranscopyrightStorageTest, virtualMemoryArenaCommitsAndReadsBack) {
 }
 
 TEST(TranscopyrightStorageTest, userPermascrollSealsHolesAsZeroFillOnWire) {
-  const auto tempDir = std::filesystem::temp_directory_path() /
-                       "xudu_user_permascroll_holes_test";
+  const auto tempDir =
+      test_support::scratchRoot() / "xudu_user_permascroll_holes_test";
   std::error_code ec;
   std::filesystem::remove_all(tempDir, ec);
 
@@ -301,8 +301,7 @@ TEST(TranscopyrightBep10Test, bep10MessagesSerializationRoundTrip) {
 
 TEST(TranscopyrightResolverTest,
      resolverHandlesWithheldHoleAndTranscopyrightLock) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_resolver_tc_test";
+  const auto tempDir = test_support::scratchRoot() / "xudu_resolver_tc_test";
   std::error_code ec;
   std::filesystem::remove_all(tempDir, ec);
   std::filesystem::create_directories(tempDir);
@@ -390,7 +389,7 @@ TEST(TranscopyrightEndToEndTest,
      FullLifecyclePublishingHolesAndTranscopyright) {
   std::error_code ec;
   const auto baseDir =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xudu_tc_e2e_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

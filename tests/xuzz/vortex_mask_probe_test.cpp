@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -307,7 +308,7 @@ struct ForeignSource {
 
 ForeignSource makeForeignSource(const int userLinks) {
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_mask_probe_foreign_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

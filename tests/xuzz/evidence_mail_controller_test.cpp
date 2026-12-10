@@ -6,6 +6,7 @@
 #include <memory>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -16,7 +17,7 @@ using namespace std::chrono_literals;
 class EvidenceMailControllerTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-mail-owner-" +
        xanadu::UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<xanadu::UserPermascroll> scroll =

@@ -14,6 +14,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/segmented_ops_spool.hpp"
@@ -288,8 +289,7 @@ std::uintmax_t segmentFileSize(const std::uintmax_t nodeCount) {
 }
 
 std::filesystem::path scratchDir(const std::string &name) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / ("xudu_seg_" + name);
+  const auto dir = test_support::scratchRoot() / ("xudu_seg_" + name);
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   return dir;

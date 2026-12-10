@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -34,7 +35,7 @@ struct ForeignSource {
 
 ForeignSource makeForeignSource(const std::string_view name) {
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_mask_foreign_" + std::string{name} + "_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

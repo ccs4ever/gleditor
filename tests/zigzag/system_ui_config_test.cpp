@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/ui/xanadoc/session.hpp"
 #include "common/xanadu/system_docs.hpp"
 
@@ -14,7 +15,7 @@ namespace {
 class TemporaryConfig {
 public:
   std::filesystem::path root =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xuzz_ui_upgrade_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

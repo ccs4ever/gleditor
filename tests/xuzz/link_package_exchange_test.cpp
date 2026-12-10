@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/link_package_exchange.hpp"
 
@@ -88,7 +89,7 @@ class LinkPackageExchangeTest : public testing::Test {
 protected:
   MutableKeys keys = createMutableKeys();
   fs::path root =
-      fs::temp_directory_path() / ("xudu-packages-" + keys.publicKey.hex());
+      test_support::scratchRoot() / ("xudu-packages-" + keys.publicKey.hex());
   std::shared_ptr<WireState> wire = std::make_shared<WireState>();
   LinkPackage pkg;
   InfoHash hash;

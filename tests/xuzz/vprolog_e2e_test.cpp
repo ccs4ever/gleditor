@@ -4,6 +4,7 @@
  */
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -84,7 +85,7 @@ TEST(VPrologE2ETest, AppendConcatenationAndSplitting) {
 TEST(VPrologE2ETest, ConsultSourceFileAndRecursion) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_family_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_family_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "parent(pam, bob).\n"
@@ -114,7 +115,7 @@ TEST(VPrologE2ETest, QueryFailureExitsFalse) {
 TEST(VPrologE2ETest, GridVisualizer) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_grid_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_grid_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "edge(a, b).\n"
@@ -135,7 +136,7 @@ TEST(VPrologE2ETest, GridVisualizer) {
 TEST(VPrologE2ETest, ListingFlag) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_listing_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_listing_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "likes(john, pizza).\n"
@@ -189,7 +190,7 @@ TEST(VPrologE2ETest, IntrospectVortexHyperstructureE2E) {
 TEST(VPrologE2ETest, CutPruningAlternatives) {
   std::string bin = vprologBin();
 
-  fs::path tempPl = fs::temp_directory_path() / "vprolog_cut_test.pl";
+  fs::path tempPl = test_support::scratchRoot() / "vprolog_cut_test.pl";
   {
     std::ofstream ofs(tempPl);
     ofs << "max(X, Y, X) :- X >= Y, !.\n"

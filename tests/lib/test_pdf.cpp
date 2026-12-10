@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include <gleditor/text_source.hpp>
 
 namespace {
@@ -83,7 +84,7 @@ TEST(PdfTextSourceTest,
      fileTextSourceAutoDetectsPdfWithoutExtensionViaLibmagic) {
   namespace fs = std::filesystem;
   const auto noExtPath =
-      fs::temp_directory_path() / "sample_pdf_without_any_extension";
+      test_support::scratchRoot() / "sample_pdf_without_any_extension";
   fs::copy_file("tests/samples/sample.pdf", noExtPath,
                 fs::copy_options::overwrite_existing);
 

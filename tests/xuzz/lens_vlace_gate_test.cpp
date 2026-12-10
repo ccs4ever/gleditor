@@ -35,6 +35,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 
 namespace {
@@ -55,7 +56,7 @@ using xanadu::vlace::Driver;
 //   green: 1 (blue green)   + 2 (red green green)          = 3
 //   blue:  1 (blue green)   + 1 (red red blue)             = 2
 std::filesystem::path makeFixture() {
-  auto base = std::filesystem::temp_directory_path() /
+  auto base = test_support::scratchRoot() /
               ("vlace_lens_" + std::to_string(::getpid()));
   std::filesystem::remove_all(base);
   std::filesystem::create_directories(base);

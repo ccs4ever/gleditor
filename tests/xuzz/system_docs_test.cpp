@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/format.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/provenance.hpp"
@@ -792,8 +793,7 @@ TEST(SystemDocsTest, StoreExclusiveConfigLoaders) {
 }
 
 TEST(SystemDocsTest, UserPermascrollWithheldSpanSealing) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_sysdoc_test_seal";
+  const auto tempDir = test_support::scratchRoot() / "xudu_sysdoc_test_seal";
   std::filesystem::remove_all(tempDir);
   std::filesystem::create_directories(tempDir);
 
@@ -826,8 +826,7 @@ TEST(SystemDocsTest, UserPermascrollWithheldSpanSealing) {
 }
 
 TEST(SystemDocsTest, SealLocalSpoolWithheldSpanZeroFilledOnWire) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_sysdoc_test_spool";
+  const auto tempDir = test_support::scratchRoot() / "xudu_sysdoc_test_spool";
   std::filesystem::remove_all(tempDir);
   std::filesystem::create_directories(tempDir);
 

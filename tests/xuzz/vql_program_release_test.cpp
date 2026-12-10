@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <memory>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -160,8 +161,7 @@ TEST(VqlProgramReleaseTest, AReadOnlyRunLeavesTheOlderCellsUnwritten) {
 }
 
 TEST(VqlProgramReleaseTest, AProjectedQuoteKeepsItsSpansAcrossTheRelease) {
-  const auto directory =
-      std::filesystem::temp_directory_path() / "vql_release_quote_test";
+  const auto directory = test_support::scratchRoot() / "vql_release_quote_test";
   std::filesystem::remove_all(directory);
   {
     xanadu::UserPermascroll::Config config;

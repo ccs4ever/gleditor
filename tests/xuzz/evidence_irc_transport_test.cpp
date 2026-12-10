@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/irc_transport.hpp"
 
 #include <gtest/gtest.h>
@@ -218,8 +219,9 @@ struct TestCertificate {
 class TemporaryCaFile {
 public:
   explicit TemporaryCaFile(X509 *certificate) {
-    std::string path = "/tmp/gleditor-irc-ca-XXXXXX";
-    const int fd     = ::mkstemp(path.data());
+    std::string path =
+        (test_support::scratchRoot() / "gleditor-irc-ca-XXXXXX").string();
+    const int fd = ::mkstemp(path.data());
     if (fd < 0) throw std::runtime_error("temporary CA file creation failed");
     path_      = std::move(path);
     FILE *file = ::fdopen(fd, "w");

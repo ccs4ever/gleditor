@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -26,7 +27,7 @@ protected:
 
   void SetUp() override {
     testDir =
-        fs::temp_directory_path() /
+        test_support::scratchRoot() /
         ("xudu_page_break_test_" +
          std::to_string(
              std::chrono::steady_clock::now().time_since_epoch().count()));

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -49,8 +50,8 @@ ProcessResult runCommand(const std::string &cmdLine) {
 class VPLE2ETest : public ::testing::Test {
 protected:
   void SetUp() override {
-    testDir =
-        fs::temp_directory_path() / ("vpl_e2e_" + std::to_string(std::rand()));
+    testDir = test_support::scratchRoot() /
+              ("vpl_e2e_" + std::to_string(std::rand()));
     fs::create_directories(testDir);
   }
 

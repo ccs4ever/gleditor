@@ -20,6 +20,7 @@
 
 #include <gmock/gmock.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
@@ -36,7 +37,7 @@ using namespace zigzag::vortex;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("jump_indirect_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

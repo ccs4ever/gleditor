@@ -28,6 +28,7 @@
 #include "common/xanadu/store_tables.hpp"
 #include "common/xanadu/torrent.hpp"
 
+#include "../support/scratch_dir.hpp"
 #include "torrent_data.hpp"
 
 namespace {
@@ -47,7 +48,7 @@ struct TorrentDataTest : testing::Test {
   DirectoryContentSource source;
 
   void SetUp() override {
-    dir = std::filesystem::temp_directory_path() /
+    dir = test_support::scratchRoot() /
           ("xudu-torrent-" +
            std::string(
                testing::UnitTest::GetInstance()->current_test_info()->name()));
@@ -321,7 +322,7 @@ struct PieceCachePerfTest : testing::Test {
   std::string content;
 
   void SetUp() override {
-    dir = std::filesystem::temp_directory_path() / "xudu-piece-cache-perf";
+    dir = test_support::scratchRoot() / "xudu-piece-cache-perf";
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
 

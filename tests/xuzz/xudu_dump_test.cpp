@@ -20,6 +20,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/binary_ops.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/segmented_ops_spool.hpp"
@@ -58,7 +59,7 @@ Run runDump(const std::string &args) {
 }
 
 fs::path scratch(const std::string &name) {
-  const auto dir = fs::temp_directory_path() / ("xudu_dump_" + name);
+  const auto dir = test_support::scratchRoot() / ("xudu_dump_" + name);
   fs::remove_all(dir);
   fs::create_directories(dir);
   return dir;

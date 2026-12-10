@@ -11,6 +11,7 @@
 #include <tuple>
 #include <unistd.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/reading_place.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -45,7 +46,7 @@ namespace fs = std::filesystem;
 class ReadingPlaceTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    root = fs::temp_directory_path() /
+    root = test_support::scratchRoot() /
            ("reading_place_" + std::to_string(::getpid()) + "_" +
             ::testing::UnitTest::GetInstance()->current_test_info()->name());
     fs::remove_all(root);

@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/managed_torrent.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -95,7 +96,7 @@ TEST(SwarmLensTest, AppendsAppearOnRefreshWithStableKeys) {
 }
 
 TEST(SwarmLensTest, ManagedTorrentsProjectTheLiveHalf) {
-  const auto dir = std::filesystem::temp_directory_path() /
+  const auto dir = test_support::scratchRoot() /
                    ("swarm-lens-" + std::to_string(::getpid()));
   // A closed swarm: no DHT/LSD/trackers -- the manager registers and
   // seeds on this host only.

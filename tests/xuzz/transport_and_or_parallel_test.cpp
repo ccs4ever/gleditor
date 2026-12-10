@@ -17,6 +17,7 @@
 #include "common/xanadu/identity/identity_serialization.hpp"
 #include "common/xanadu/store.hpp"
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_host.hpp"
 #include "common/xanadu/vortex/mesh_swarm.hpp"
@@ -57,7 +58,7 @@ fixturePrimedia(xanadu::Store &, std::string_view bytes, std::uint64_t start,
 TEST(TransportAndOrParallelTest,
      SpoolSliceBundleRoundTripAndZeroTorrentHydration) {
   const auto tempRoot =
-      std::filesystem::temp_directory_path() / "xanadu-spool-slice-bundle-test";
+      test_support::scratchRoot() / "xanadu-spool-slice-bundle-test";
   std::filesystem::remove_all(tempRoot);
 
   auto authorPermascroll = std::make_shared<xanadu::UserPermascroll>();
@@ -195,7 +196,7 @@ TEST(TransportAndOrParallelTest,
                                          xanadu::testing::kAuthorPublicKey));
 
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-direct-channel-" + xanadu::createMutableKeys().publicKey.hex());
   std::filesystem::remove_all(directory);
 
@@ -333,8 +334,7 @@ private:
 
 TEST(TransportAndOrParallelTest,
      SqsVisibilityLeaseHeartbeatAndDeadLetterQuarantine) {
-  const auto tempRoot =
-      std::filesystem::temp_directory_path() / "xanadu-sqs-lease-test";
+  const auto tempRoot = test_support::scratchRoot() / "xanadu-sqs-lease-test";
   std::filesystem::remove_all(tempRoot);
 
   auto requesterKeys = xanadu::createMutableKeys();

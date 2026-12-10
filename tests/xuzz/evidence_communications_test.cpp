@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/communications.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -24,7 +25,7 @@ RecordId messageRecord(const CommunicationRetention &retained) {
 class EvidenceCommunicationsTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-communications-" +
        xanadu::UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<xanadu::UserPermascroll> scroll =

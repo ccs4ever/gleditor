@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <memory>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
@@ -89,7 +90,7 @@ TEST(ArenaPromoteBaseLinkTest, ALinkOverADimensionTheQueryMintedIsPersisted) {
 // of a destination cell rather than the cell itself.
 TEST(ArenaPromoteBaseLinkTest, ALinkFromTheStoresOwnProxyIsPersisted) {
   namespace fs       = std::filesystem;
-  const fs::path dir = fs::temp_directory_path() / "arena_promote_proxy_link";
+  const fs::path dir = test_support::scratchRoot() / "arena_promote_proxy_link";
   fs::remove_all(dir);
   fs::create_directories(dir);
   fs::copy("tests/samples/xudu/core_hypertext/unified_store", dir / "store",

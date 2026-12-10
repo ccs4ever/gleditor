@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/managed_torrent.hpp"
 #include "common/xanadu/merkle_ledger.hpp"
 
@@ -21,7 +22,7 @@ using ::testing::Ne;
 class ManagedTorrentTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    testDir = fs::temp_directory_path() / "gleditor_managed_torrent_test";
+    testDir = test_support::scratchRoot() / "gleditor_managed_torrent_test";
     std::error_code ec;
     fs::remove_all(testDir, ec);
     fs::create_directories(testDir, ec);

@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
 
 namespace {
@@ -23,8 +24,8 @@ using zigzag::LensRepl;
 struct LensReplFixture {
   fs::path dir;
   LensReplFixture() {
-    dir =
-        fs::temp_directory_path() / ("lens-repl-" + std::to_string(::getpid()));
+    dir = test_support::scratchRoot() /
+          ("lens-repl-" + std::to_string(::getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir / "repo");
     run("git init -q -b main " + (dir / "repo").string());

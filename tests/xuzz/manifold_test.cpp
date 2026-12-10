@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/link_layout.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/ops.hpp"
@@ -829,8 +830,7 @@ TEST(ManifoldTest, aHopCostsWhatR12SaysItCosts) {
 }
 
 TEST(ManifoldTest, aSliceSurvivesSavingAndReopening) {
-  const auto dir =
-      std::filesystem::temp_directory_path() / "xudu_manifold_reload_test";
+  const auto dir = test_support::scratchRoot() / "xudu_manifold_reload_test";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
 
@@ -1736,7 +1736,7 @@ TEST(ManifoldTest, publishedHistoryBootstrapsThroughAuthorship) {
   at                         = authorStore.registerScroll(at, targetKey);
 
   const auto scratchDir =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("published-bootstrap-test-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -1765,7 +1765,7 @@ TEST(ManifoldTest, publishedHistoryBootstrapsThroughAuthorship) {
 
 TEST(ManifoldTest, aStoreDirectoryHoldsOnlyOpsAndLocalFacts) {
   const auto dir =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("local-facts-test-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -1801,8 +1801,8 @@ TEST(ManifoldTest, aStoreDirectoryHoldsOnlyOpsAndLocalFacts) {
 class Keyring {
 public:
   Keyring() {
-    path = std::filesystem::temp_directory_path() /
-           ("xudu-gpg-" + std::to_string(getpid()));
+    path =
+        test_support::scratchRoot() / ("xudu-gpg-" + std::to_string(getpid()));
     std::error_code ignored;
     std::filesystem::remove_all(path, ignored);
     std::filesystem::create_directories(path);
@@ -2099,7 +2099,7 @@ TEST(ManifoldTest, aLinkIsACellWithAnAddress) {
 
 TEST(ManifoldTest, aMultiSpanLinkSurvivesPublicationAndTransclusion) {
   const auto dir =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("multispan-link-test-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

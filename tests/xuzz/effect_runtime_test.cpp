@@ -17,6 +17,7 @@
 #include <unistd.h>
 #endif
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/effect_runtime.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -26,7 +27,7 @@ using namespace xanadu::evidence;
 class EffectRuntimeTest : public ::testing::Test {
 protected:
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-effect-runtime-" +
        xanadu::UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<xanadu::UserPermascroll> scroll =

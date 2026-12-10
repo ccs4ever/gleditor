@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
@@ -40,7 +41,7 @@ protected:
   std::shared_ptr<xanadu::DirectoryContentSource> source =
       std::make_shared<xanadu::DirectoryContentSource>();
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("mesh-actor-resume-" + keys.publicKey.hex());
   MeshActorRuntime previous{priorNode.str(), 7};
   std::string checkpointHash;

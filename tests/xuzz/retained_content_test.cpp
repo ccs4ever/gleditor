@@ -5,6 +5,7 @@
 #include <fstream>
 #include <unistd.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/retained_content.hpp"
@@ -23,7 +24,7 @@ protected:
       {.path = "words", .data = "Alice's words"}};
   void SetUp() override {
     static std::atomic<unsigned> serial{};
-    root = fs::temp_directory_path() /
+    root = test_support::scratchRoot() /
            ("xudu-retention-" + std::to_string(getpid()) + "-" +
             std::to_string(serial++));
     torrent = xanadu::makeTorrent(files, "source");

@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/ui/lens_file_picker.hpp"
 
 namespace {
@@ -39,7 +40,7 @@ struct Fixture {
   fs::path root;
 
   Fixture() {
-    root = fs::temp_directory_path() /
+    root = test_support::scratchRoot() /
            ("lens_pick_fix_" + std::to_string(::getpid()));
     fs::remove_all(root);
     fs::create_directories(root / "logs");
@@ -259,7 +260,7 @@ TEST(LensFilePickerTest, DocumentSinkReceivesSnapshotsOnCursorMoves) {
 }
 
 TEST(LensFilePickerTest, ReturnOnEmptyDirectoryIsInert) {
-  const fs::path root = fs::temp_directory_path() /
+  const fs::path root = test_support::scratchRoot() /
                         ("lens_pick_empty_" + std::to_string(::getpid()));
   fs::remove_all(root);
   fs::create_directories(root / "empty");

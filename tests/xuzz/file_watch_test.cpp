@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/zigzag/file_watch.hpp"
 
 namespace {
@@ -19,7 +20,7 @@ using zigzag::FileWatch;
 struct Tmp {
   fs::path path;
   Tmp() {
-    path = fs::temp_directory_path() /
+    path = test_support::scratchRoot() /
            ("filewatch-test-" + std::to_string(::getpid()));
     std::ofstream(path) << "seed\n";
   }

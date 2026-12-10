@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_case.hpp"
 #include "common/xanadu/evidence/subscription.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -20,7 +21,7 @@ namespace {
 class SubscriptionTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-subscription-" + UserPermascroll::generateUniqueDeviceId());
   std::filesystem::path casePath          = directory / "case";
   std::shared_ptr<UserPermascroll> scroll = std::make_shared<UserPermascroll>();

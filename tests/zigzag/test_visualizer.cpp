@@ -10,6 +10,7 @@
 
 #include <gleditor/doc.hpp>
 
+#include "../support/scratch_dir.hpp"
 #include "common/ui/slice/zigzag_visualizer.hpp"
 #include "common/xanadu/format.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
@@ -984,7 +985,7 @@ TEST(ZigzagVisualizerTest, CommandOmnibarViewAndLibraryCommands) {
 
   // :save command to temporary store
   namespace fs = std::filesystem;
-  auto tmpDir  = fs::temp_directory_path() / "zigzag_viz_store_test";
+  auto tmpDir  = test_support::scratchRoot() / "zigzag_viz_store_test";
   fs::create_directories(tmpDir);
   auto savePath = (tmpDir / "test.store").string();
 

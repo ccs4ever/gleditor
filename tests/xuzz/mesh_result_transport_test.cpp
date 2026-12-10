@@ -11,6 +11,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
@@ -30,7 +31,7 @@ constexpr std::string_view repeatedValues = R"(
 class TemporaryDirectory {
 public:
   TemporaryDirectory()
-      : path_(std::filesystem::temp_directory_path() /
+      : path_(test_support::scratchRoot() /
               ("mesh_result_transport_" +
                std::to_string(std::chrono::steady_clock::now()
                                   .time_since_epoch()

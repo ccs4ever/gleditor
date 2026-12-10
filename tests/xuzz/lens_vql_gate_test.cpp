@@ -25,6 +25,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
@@ -55,7 +56,7 @@ using zigzag::ProjectionSession;
 // Sorted-DFS order makes root's children a.txt, b.txt, sub; the root reaches
 // a.txt on d.contains, and a.txt reaches its siblings on d.seq.
 fs::path makeFixture() {
-  auto base = fs::temp_directory_path() /
+  auto base = test_support::scratchRoot() /
               ("vql_lens_gate_" + std::to_string(::getpid()));
   fs::remove_all(base);
   fs::create_directories(base / "sub");

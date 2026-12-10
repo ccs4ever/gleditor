@@ -1,4 +1,5 @@
 #include "../lib/mocks/world_device.hpp"
+#include "../support/scratch_dir.hpp"
 #include "common/ui/xanadoc/beams.hpp"
 #include "common/ui/xanadoc/link_context.hpp"
 #include <algorithm>
@@ -17,7 +18,7 @@ using namespace xanadu;
 class ReaderPackageUiTest : public testing::Test {
 protected:
   MutableKeys keys           = createMutableKeys();
-  std::filesystem::path root = std::filesystem::temp_directory_path() /
+  std::filesystem::path root = test_support::scratchRoot() /
                                ("reader-package-ui-" + keys.publicKey.hex());
   std::map<std::string, std::optional<std::string>> environment;
   void SetUp() override {

@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/log_lens.hpp"
@@ -37,7 +38,7 @@ struct ProjectedLog {
 
   /// @p n lines named line-0 .. line-(n-1); @p pageSize lines a page.
   explicit ProjectedLog(std::size_t n, std::size_t pageSize = 3) {
-    path = fs::temp_directory_path() /
+    path = test_support::scratchRoot() /
            ("log-lens-" + std::to_string(::getpid()) + ".log");
     {
       std::ofstream f(path);

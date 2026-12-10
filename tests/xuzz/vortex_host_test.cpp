@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
@@ -409,7 +410,7 @@ TEST(VortexHostTest, KeymapActionDispatching) {
 TEST(VortexHostTest, SovereignLibraryPackaging) {
   VortexHost host;
   namespace fs = std::filesystem;
-  auto tmpDir  = fs::temp_directory_path() / "vortex_host_lib_test";
+  auto tmpDir  = test_support::scratchRoot() / "vortex_host_lib_test";
   fs::create_directories(tmpDir);
   auto stdlibPath = (tmpDir / "stdlib.store").string();
   auto uiPath     = (tmpDir / "ui.store").string();

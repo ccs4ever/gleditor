@@ -22,6 +22,7 @@
 
 #include <gmock/gmock.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -41,7 +42,7 @@ constexpr std::int64_t kFailed = 7;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("run_call_reference_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

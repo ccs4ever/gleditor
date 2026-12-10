@@ -3,6 +3,7 @@
 #include <atomic>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/identity/identity_serialization.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/store.hpp"
@@ -185,7 +186,7 @@ protected:
                    1};
   NodeId worker{workerIdentity.toString(), workerKeys.publicKey.hex(), 2};
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-mesh-host-" + requesterKeys.publicKey.hex());
   std::shared_ptr<Hardware> hardware = std::make_shared<Hardware>();
   std::shared_ptr<HardwareLink> requesterLink =
@@ -447,7 +448,7 @@ TEST(MeshHostSocketTest,
       delegation, xanadu::testing::kAuthorPublicKey));
   ASSERT_TRUE(workerIdentity->trustDelegation(
       delegation, xanadu::testing::kAuthorPublicKey));
-  const auto root = std::filesystem::temp_directory_path() /
+  const auto root = test_support::scratchRoot() /
                     ("xanadu-mesh-host-socket-" +
                      xanadu::createMutableKeys().publicKey.hex());
   struct Cleanup {

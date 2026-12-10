@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <sstream>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/binary_ops.hpp"
 #include "common/xanadu/foreign_op_handle.hpp"
@@ -19,7 +20,7 @@ protected:
   xanadu::MutableKeys keys = xanadu::createMutableKeys();
   NodeId identity{"author", keys.publicKey.hex(), 1};
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-mesh-value-" + keys.publicKey.hex());
   xanadu::DirectoryContentSource source;
   xanadu::SignedProvenance provenance{"fixture authorship",

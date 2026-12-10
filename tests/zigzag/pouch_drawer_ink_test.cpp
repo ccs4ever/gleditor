@@ -1,4 +1,5 @@
 #include "../lib/mocks/device.hpp"
+#include "../support/scratch_dir.hpp"
 #include "common/ui/xanadoc/pouch_drawer.hpp"
 #include <algorithm>
 #include <cstdlib>
@@ -25,7 +26,7 @@ class IsolatedPouchConfig {
 public:
   IsolatedPouchConfig() {
     if (const auto *value = std::getenv("XDG_CONFIG_HOME")) previous_ = value;
-    directory_ = std::filesystem::temp_directory_path() /
+    directory_ = test_support::scratchRoot() /
                  ("pouch-ink-config-" + std::to_string(getpid()));
     std::filesystem::remove_all(directory_);
     std::filesystem::create_directories(directory_);

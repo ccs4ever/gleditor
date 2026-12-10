@@ -5,6 +5,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
 namespace {
@@ -207,7 +208,7 @@ TEST_F(VQLSemanticsRepairTest, ProjectCopiesTopologyWithoutChangingSources) {
 
 TEST_F(VQLSemanticsRepairTest, ProjectPreservesForeignStoreQuoteBindings) {
   const auto directory =
-      std::filesystem::temp_directory_path() / "vql_projection_quote_test";
+      test_support::scratchRoot() / "vql_projection_quote_test";
   std::filesystem::remove_all(directory);
   {
     xanadu::UserPermascroll::Config config;

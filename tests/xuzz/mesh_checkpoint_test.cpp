@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/mesh_checkpoint.hpp"
 
 namespace zigzag::vortex::mesh {
@@ -52,7 +53,7 @@ TEST(MeshCheckpointTest, OnlyExactAcknowledgementCommitsTheSignedStatePointer) {
   continuation.spawnRequest.capability    = "signed-grant";
   auto encoded                            = encodeContinuation(continuation);
   ASSERT_TRUE(encoded);
-  const auto directory = std::filesystem::temp_directory_path() /
+  const auto directory = test_support::scratchRoot() /
                          ("xanadu-checkpoint-" + keys.publicKey.hex());
   struct Cleanup {
     std::filesystem::path path;
