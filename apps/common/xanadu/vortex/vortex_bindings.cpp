@@ -472,14 +472,19 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
                              DimVector::POS, tag));
     std::optional<CellRef> tail;
     std::size_t records  = 0;
-    const auto addRecord = [&](std::string_view role, std::int64_t value) {
+    const auto addRecord = [&](std::string_view role,
+                               std::optional<CellRef> named) {
       if (records >= limits.maxDescriptorRecords)
         throw std::length_error("binding descriptor record limit exceeded");
       if (role.size() > limits.maxMetadataBytes)
         throw std::length_error("binding descriptor metadata limit exceeded");
       const CellRef record = arena.makeCell(role);
-      expectWritten(arena.setValueBits(record, xanadu::ValueKind::Int64,
-                                       static_cast<std::uint64_t>(value)));
+      // A record names a cell by being a reference to it; a binding with no
+      // target is a record that names nothing.
+      expectWritten(arena.setValueBits(
+          record,
+          named ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
+          named ? static_cast<std::uint64_t>(*named) : 0));
       expectWritten(arena.link(tail.value_or(root),
                                tail ? core_.dims().step : core_.dims().grab,
                                DimVector::POS, record));
@@ -489,18 +494,17 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
     for (const auto &[slot, target] : snapshot.cellReferences) {
       if (!arena.contains(slot) || (target && !arena.contains(*target)))
         throw std::invalid_argument("invalid cell binding reference");
-      addRecord("ref.cell.slot", static_cast<std::int64_t>(slot));
-      addRecord("ref.cell.target",
-                target ? static_cast<std::int64_t>(*target) : -1);
+      addRecord("ref.cell.slot", slot);
+      addRecord("ref.cell.target", target);
     }
     for (const auto &[slot, members] : snapshot.streams) {
       if (!arena.contains(slot))
         throw std::invalid_argument("invalid stream binding slot");
-      addRecord("ref.stream.slot", static_cast<std::int64_t>(slot));
+      addRecord("ref.stream.slot", slot);
       for (const auto member : members) {
         if (!arena.contains(member))
           throw std::invalid_argument("invalid stream member reference");
-        addRecord("ref.stream.member", static_cast<std::int64_t>(member));
+        addRecord("ref.stream.member", member);
       }
     }
     for (const auto &[slot, state] : snapshot.iterators) {
@@ -512,7 +516,7 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
       addRecord(state == ClosedIteratorState::Unavailable
                     ? "ref.iterator.unavailable"
                     : "ref.iterator.exhausted",
-                static_cast<std::int64_t>(slot));
+                slot);
     }
     savepoint.commit();
     return root;
