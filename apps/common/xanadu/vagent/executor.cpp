@@ -638,8 +638,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                                      refCell(arena, core, referent)));
   };
 
-  // A produced reference: runFragment converts a handle-typed Int64
-  // result at the VM boundary, so a host reads it as what it is.
+  // A produced reference: every handle the lowering writes is already a
+  // reference cell, so runFragment hands it over unconverted.
   const auto producedReference =
       [](const CellValue &val) -> std::optional<CellRef> {
     if (const auto *reference = std::get_if<CellReference>(&val))

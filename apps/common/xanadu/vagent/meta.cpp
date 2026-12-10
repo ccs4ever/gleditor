@@ -658,25 +658,6 @@ std::vector<CellRef> MetaRuntime::parameterCells(CellRef descriptor) const {
   return result;
 }
 
-namespace {
-/// Whether a fragment's declared result type names cells: Cell, Intention,
-/// Agent handles, containers and user terms do; the plain scalars never.
-/// `<any>` is the lowering's stamp for a thunk the checker did not thread
-/// a type through, so it classifies as a scalar, like a descriptor-less
-/// head. `Opt<X>` inherits X's answer.
-[[nodiscard]] bool
-resultTypeCarriesReference(const std::optional<std::string> &type) {
-  if (!type) return false;
-  std::string_view inner{*type};
-  if (inner.empty() || inner == "<any>") return false;
-  if (inner.starts_with("Opt<") && inner.ends_with('>'))
-    inner = inner.substr(4, inner.size() - 5);
-  return inner != "Int" && inner != "Float" && inner != "Str" &&
-         inner != "Bool" && inner != "()" && inner != "Duration" &&
-         inner != "Time";
-}
-} // namespace
-
 MetaRunOutcome MetaRuntime::runFragment(CellRef head,
                                         const std::vector<CellValue> &args,
                                         std::optional<CellRef> cursor,
@@ -804,17 +785,6 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
     report.detail  = outcome.errorMessage;
   } else if (produced) {
     report.result = core_.render(*resultCell);
-    // A handle-typed result leaves the VM as the Int64 position the
-    // lowered ops carry; the descriptor's declared type is the one honest
-    // channel that says which Int64s are cells (`some(5)` and a ref are
-    // the same bits), so the boundary converts here and no host caller
-    // reads a handle as a number. `none` (0) names no cell and stays 0.
-    if (report.result)
-      if (const auto *position = std::get_if<std::int64_t>(&*report.result))
-        if (resultTypeCarriesReference(resultTypeOf(head)) &&
-            arena.contains(static_cast<CellRef>(*position)))
-          report.result =
-              CellValue{CellReference{static_cast<CellRef>(*position)}};
   }
 
   // Restore the spill so the descriptor is unchanged across `run`.
