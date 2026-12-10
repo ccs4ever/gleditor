@@ -311,6 +311,74 @@ Findings for the owner:
 - Done when a value of cell type reaches the VM as a `CellReference`, and `cell + 1` is a type
   error.
 
+### F5 survey and result (2026-12-10, base `895206f3`)
+
+**Verdict on the key question.** The type already exists. `Cell` and `Dim` are type constructors of
+their own in the Hindley–Milner pass (`types.cpp`, `tycon("Cell")`), and arithmetic is pinned to
+`Int`/`Float` (`pinGround({"Int", "Float"})`), so `cell + 1` is a `TypeMismatch` in phase `type`.
+Nothing implicit converts between `Cell` and `Int`; `if`, `==` and the verbs refuse a cell where a
+number is expected and the reverse. No type-system change was needed; it is now tested. The gap was
+below the type system: the runtime payload of a `Cell` term was a number in places.
+
+**Survey.** 40 `Int64`/`int64_t` lines in 15 files of `vlace/`, none in `apps/vlace` or `apps/vlacec`,
+plus the cell-register sites that carry a cell number without naming `Int64`. Classified:
+
+- Cell crossing as a number, converted: **10**, in `lower_effects.cpp` and `lower_xanadu.cpp`.
+  - The three `Cell` terms the lens verbs build (`lensMount`, `lensNext`, `lensStub`) carried the
+    cell as an `Int64` constant.
+  - `openLens` minted each root through `Deref`, whose output is the cell's number.
+  - `resolveCellArg` read the term's payload back as an `Int64` and cast it to a cell. The payload
+    slot is a forwarder thunk, so what it read was the thunk's status code (0 or 2): every lens verb
+    on a projected root answered "cell is not session-owned" (a defect that predates the card and
+    was untested).
+  - The four builders of `Cell`/`Dim` terms in the program (`makeText`, `makeDim`, `dimensionNamed`,
+    `linked`) stored the VM register that holds the cell's number, and `unwrapCell` read it back
+    with `Value`, so the cell travelled as an `Int64` through the term. They now store a
+    `MakeReference` of it, and `unwrapCell` reads it with `CellOfReference`.
+- Cell compared with the number 0 as "absent", kept: **2** (`lower_xanadu.cpp:292`, `:387`,
+  `dimensionNamed` and `linked`). The VM's `Link` and `DimByName` answer an absent neighbour as cell
+  0 in an `Int64` register. That is a sentinel in the VM's output convention, so replacing it needs
+  a VM change (an absent reference, as `CellOfReference` has) and owner approval. Proposed, not
+  made.
+- Data, kept: every other `Int64` line. Source literals (`ast.hpp`, `token.hpp`, `lexer.cpp`, `compiler.hpp`'s `Value::i`),
+  link directions (`linkPosward`, the `1` direction operand), term headers and arities
+  (`headerOf`, `lower_data.cpp:218`, `:837`, `:846`), thunk status codes (`kernel.hpp`), the closure
+  call mode and argument flag (`lower_kernel.cpp:120`), the epoch counter, the default result `0`,
+  and three counts the effects return: `IO.Promote` (the arena's cell count; it is not a store
+  promote), `lensCommit` (rows applied) and `lensDirty` (dirty count).
+- Cell printed as a number: **0**. A reference now reads back as `Value::Kind::Reference` and
+  `show` spells it with `xanadu::vql::referenceText` (`#N`), not a copy.
+
+**Convert.** Every `Cell` and `Dim` term now holds a reference cell. The host mints one
+(`CellValue` holding a `CellReference`) for the three lens results and every `openLens` root; the
+program mints one with `MakeReference` in `makeText`, `makeDim`, `dimensionNamed` and `linked`.
+`unwrapCell` turns the payload back into the cell with `CellOfReference` before `Link`, `VqlString`
+or `DimByName` sees it. The host decoder (`cellOfCellTerm`) forces the payload and accepts only a
+reference; a number never names a cell. `readbackScalar` read a reference as "not lowered"; it now
+answers `Value::Kind::Reference`, for a reference cell and for a register that names one. The
+visible change: a cell or dimension prints as `Cell #N` and `Dim #N` (`referenceText`), where it
+printed the content of the cell it held.
+
+**Delete.** vlace no longer emits `Deref` (its one use was the root deref), and the `Int64` branch
+of `resolveCellArg` and its `cellReferenceOf` pre-step are gone. Nothing else is dead: the
+`Neq 0` absence checks are live until the VM change above.
+
+**Prove.** `tests/xuzz/vlace_cell_reference_test.cpp`:
+
+- `ArithmeticOnACellIsATypeError`, `ACellIsNotAnIntOrAFloatOrABool`: `cell + 1`, `1 + cell`, a
+  lambda over a cell, `cell * n`, `if cell`, `cell == 1`, `cellText 1` all fail in phase `type`.
+- `AProjectedRootReachesTheProgramAsAReference`, `ACellAndADimensionTheProgramMakesAreReferences`:
+  a root, `makeText` and `makeDim` read back as `Cell #N` / `Dim #N`, not a number or its content.
+- `ALinkedCellSurvivesTheReferenceItIsHeldAs`: `setLink` then `linked` then `cellText` round trips
+  through the references.
+- `ALensVerbResolvesTheReferenceItWasHanded`, `ACellWithNoSessionIsRefusedByName`: the verb finds
+  the session through the reference and runs with no `ReferenceIsNotANumber` fault; a cell no
+  session owns is refused by name.
+- `AReferenceConstantRelocatesThroughExport`: vlace's reference constant, exported with filler
+  cells ahead so every number moves, loads in a fresh VM and still reaches the named cell.
+
+**Measure.** There is no vlace benchmark (`tools/` and `tests/` have none), so no A/B was run.
+
 ## Order
 
 1. F1 and F2 first. They are the busiest emitters and are independent of each other, so they can run
