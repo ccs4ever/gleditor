@@ -405,6 +405,38 @@ struct Promoted {
   std::vector<CellRef> arena;
 };
 
+/// Why promote() wrote nothing. Every refusal is decided before the first
+/// operation is written, so the store is exactly as it was.
+enum class PromoteReason : std::uint8_t {
+  RootNotInArena, ///< the root, or the target a handle names, is not a cell of
+                  ///< the arena (or is a provenance cell)
+  BudgetExceeded, ///< the reachable subgraph is larger than maxOps
+  HandleWithoutTarget, ///< an ephemeral OpHandle names nothing
+  UnvouchedReference,  ///< a reference to an ephemeral cell that the caller did
+                       ///< not vouch for in relocatedHandles
+  ReferenceTargetOutsideWalk, ///< a vouched reference names an ephemeral cell
+                              ///< that no link of the answer reaches
+  TargetNotInDestination,  ///< a reference names a stored cell that is not an
+                           ///< operation of the destination store
+  ForeignTargetUnnameable, ///< a foreign reference's operation has no name
+                           ///< outside its own store
+  QuotedBytesNotCarriable, ///< quoted bytes of another store cannot be named
+                           ///< from the destination
+  BaseStoreMismatch,       ///< commitShadowed was asked for, but the base
+                           ///< manifold's store is not the destination
+};
+
+/// Why promote() refused: the reason, the cell that refused when one did, and
+/// the cell that cell names when the reason is about that target.
+struct PromoteRefusal {
+  PromoteReason reason{PromoteReason::RootNotInArena};
+  std::optional<CellRef> cell;
+  std::optional<CellRef> target;
+};
+
+/// A sentence that names the reason and the cells, for logs and messages.
+[[nodiscard]] std::string toString(const PromoteRefusal &refusal);
+
 /// Why reclaim() changed nothing.
 enum class ReclaimRefusal : std::uint8_t {
   MarksOutstanding,    ///< a mark is live: moving cells would corrupt its undo
@@ -1342,14 +1374,14 @@ private:
  *        the walk is written to avoid. Session-mutation folding passes
  *        shadowOrder(): a rank append sitting on a shadowed cell behind
  *        unshadowed base records is invisible to the root walk alone.
- * @return nothing, having written nothing, when the reachable subgraph exceeds
- *         @p budget, or when @p root is not a cell of @p from.
+ * @return the refusal, having written nothing, when the walk cannot be
+ *         promoted; PromoteRefusal names the reason and the offending cell.
  *
  * A cell whose content is a run of several spans is promoted as its first span
  * plus a splice per span after it, since one operation carries one span until
  * U3.4's CompactBinaryV4.
  */
-[[nodiscard]] std::optional<Promoted>
+[[nodiscard]] std::expected<Promoted, PromoteRefusal>
 promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         const ArenaManifold &from, CellRef root, PromotionBudget budget = {},
         std::span<const CellRef> extraRoots = {});

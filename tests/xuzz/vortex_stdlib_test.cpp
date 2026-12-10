@@ -789,10 +789,14 @@ TEST(VortexStdLibTest, AReferenceToHomeResolvesToTheImportersHome) {
   ASSERT_TRUE(source.link(lonelyModule, sourceCore.dims().step,
                           zigzag::DimVector::POS, lonely));
   xanadu::Store elsewhere;
-  const auto slots = referenceHandles(source);
-  EXPECT_FALSE(zigzag::promote(
+  const auto slots   = referenceHandles(source);
+  const auto refused = zigzag::promote(
       elsewhere, {}, source, lonelyModule,
-      zigzag::PromotionBudget{.maxOps = 1000, .relocatedHandles = slots}));
+      zigzag::PromotionBudget{.maxOps = 1000, .relocatedHandles = slots});
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().reason,
+            zigzag::PromoteReason::TargetNotInDestination);
+  EXPECT_EQ(refused.error().target, storedOther);
 }
 
 // A reference in a library that names an operation which is not a cell of the

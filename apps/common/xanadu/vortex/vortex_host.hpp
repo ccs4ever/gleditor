@@ -246,8 +246,10 @@ public:
    * @brief Promotes a compiled opcode subgraph rooted at entryOpcode into a
    * Store, and links it to persistentTarget along attachDimension in direction
    * dir.
+   * @return the promotion, or the sentence that says why nothing was written
+   *         (promote()'s refusal names its reason and cell).
    */
-  std::optional<zigzag::Promoted>
+  std::expected<zigzag::Promoted, std::string>
   promoteAndAttachToStore(CellRef entryOpcode, CellRef persistentTarget,
                           std::string_view attachDimension, DimVector dir,
                           xanadu::Store &store,

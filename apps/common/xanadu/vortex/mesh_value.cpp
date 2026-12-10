@@ -258,7 +258,10 @@ static std::expected<ValueSeed, std::string> publishValueImpl(
     const auto promoted =
         promote(store, parent, arena, root,
                 {.maxOps = limits.operations, .relocatedHandles = handles});
-    if (!promoted || promoted->cells.empty())
+    if (!promoted)
+      return std::unexpected("mesh value: " +
+                             zigzag::toString(promoted.error()));
+    if (promoted->cells.empty())
       return std::unexpected("mesh value: promotion refused");
     store.sealMetadata();
     const auto provenance = signer(store);
@@ -631,7 +634,8 @@ mergeValues(xanadu::Store &destination, const xanadu::MicroversionId &parent,
         promote(destination, parent, *imports[i].arena, imports[i].root,
                 {.maxOps = limits.operations, .relocatedHandles = handles});
     if (!promoted)
-      return std::unexpected("mesh value: result promotion refused");
+      return std::unexpected("mesh value: result " +
+                             zigzag::toString(promoted.error()));
     out.push_back({unique[i]->contentHash, std::move(*promoted)});
   }
   return out;

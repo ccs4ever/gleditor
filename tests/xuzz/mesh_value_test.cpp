@@ -394,7 +394,11 @@ TEST(MeshForeignHandleTest,
   const auto target = arena.makeCell("no birth operation yet");
   ASSERT_TRUE(arena.setValueBits(handle, xanadu::ValueKind::OpHandle, target));
   xanadu::Store destination;
-  EXPECT_FALSE(zigzag::promote(destination, {}, arena, handle));
+  const auto refused = zigzag::promote(destination, {}, arena, handle);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().reason, zigzag::PromoteReason::UnvouchedReference);
+  EXPECT_EQ(refused.error().cell, handle);
+  EXPECT_EQ(refused.error().target, target);
   EXPECT_EQ(destination.opCount(), 0U);
 }
 

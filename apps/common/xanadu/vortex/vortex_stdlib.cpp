@@ -3660,6 +3660,8 @@ bool VortexStdLib::exportModuleToStore(std::string_view modulePath,
   auto promoted =
       zigzag::promote(destStore, parent, core_.arena(), mod, budget);
   if (!promoted) {
+    GLEDITOR_LOG_WARN("vortex.stdlib", "exportModuleToStore: {}",
+                      zigzag::toString(promoted.error()));
     return false;
   }
   destStore.repointCurrentVersion(promoted->version);
@@ -3680,6 +3682,8 @@ bool VortexStdLib::exportStandardLibraryToStore(
   auto promoted =
       zigzag::promote(destStore, parent, core_.arena(), stdlibRoot, budget);
   if (!promoted) {
+    GLEDITOR_LOG_WARN("vortex.stdlib", "exportStandardLibraryToStore: {}",
+                      zigzag::toString(promoted.error()));
     return false;
   }
   destStore.repointCurrentVersion(promoted->version);
