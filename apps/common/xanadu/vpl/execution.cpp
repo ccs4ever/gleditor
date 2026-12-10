@@ -23,9 +23,10 @@ private:
   zigzag::CellRef cursor_;
 };
 
-// A rank view carries the first cell's number as a scalar payload and its
-// measured extents: the oracle's `mintRank` did, and `⍴A` reads its answer as
-// `scalarInt()` while the result is still a rank of one cell.
+// A rank view carries the first cell's value (data, not the cell's own number)
+// as a scalar payload and its measured extents: the oracle's `mintRank` did,
+// and `⍴A` reads its answer as `scalarInt()` while the result is still a rank
+// of one cell.
 VplView makeRankView(std::optional<zigzag::CellRef> origin,
                      const std::vector<zigzag::DirectedDim> &axes,
                      const AxisReversed &reversed, const AxisBounds &bounds,

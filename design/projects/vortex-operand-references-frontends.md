@@ -131,6 +131,62 @@ dimension" would replace the Int64 `noCell` constant the view probes compare a `
   dimensions") points to references, with each element its own cell.
 - Done when a grid's cell elements reach the host as references and survive `promote`.
 
+### F2 survey and result (2026-12-10, base `5559a3c0`)
+
+**Verdict on the key question.** A lattice grid's cell axis is neither an array of numbers that
+index cells nor an array of `CellReference` values. It is the thing a reference stands for: a rank
+of cells, one cell per element, linked along a dimension cell (`compileVector` links the element
+cells along `d.step` with `linkChain` and records the origin cell and the axis in `rankAxes_`; every
+lowering mints its result the same way). The host holds a `VplView`, an origin `CellRef` plus
+`DirectedDim` axes, and reads elements by walking links in the arena. No grid element ever travels
+as an `Int64`, so owner ruling 5 ("solve with cells and dimensions") is already how VPL is built and
+no core change is needed.
+
+**Survey.** 86 `Int64`/`int64_t` mentions in 16 files of `vpl/`, `apps/vpl` and `apps/vplc`, plus
+`asInt64` reads. Classified:
+
+- Cell crossing as a number, to convert: **0**.
+- Data, kept: 83 mentions.
+  - Source literals: `ast.hpp`, `token.hpp`, and `literalPermutation` in `lower_views.cpp`.
+  - Sign of a direction: `asValue` in `lower_iota.cpp`, `graph_emit.cpp` and `lower_enclose.cpp`,
+    plus `lower_support.hpp` and `lower_outer_reshape.cpp`. Counters and identities such as
+    `kNoneYet`, `kOneStep`, `kLeastCount`, `kTruncate`, `kBoolTrue`, the fold identities and the
+    iota origin and count.
+  - Coordinates and extents in `view.hpp`.
+  - The scalar payload read from the origin cell by `makeRankView` and `makeView`: the cell's value.
+    Its comment said "the first cell's number"; reworded.
+  - `Hypertime`'s result, a count of operations (the high-water mark), which is a time, not a cell.
+- Cell printed as a number (diagnostics, kept): 4 sites.
+  - `compiler.cpp` disassembly, `c#<n>` for an input and an output slot.
+  - `apps/vpl/main.cpp`, `formatCell`'s last fallback.
+  - `execution.cpp`, `unplacedBranchTarget`'s message.
+  - These label a cell for a person reading a listing; nothing reads them back.
+
+Every cell-valued operand VPL emits is a slot bound with `bindInput`/`bindOutput`. Dimension,
+handle and control-target operands (the table's `dimensionOperands`, `handleOperand`,
+`controlTarget`) are bound to cells; none is an `Int64` constant. VPL emits none of
+`Resolve`, `Find`, `FieldSet`, `MakeReference`, `CellOfInt` and no frame or closure opcode; cells
+move between registers through `CopyCellRefs`/`ClearCellRefs`, which the VM keeps in its own
+cell-reference channel (`vortex_streams.cpp`). `Bind` (`compileAssign`) writes a value cell's
+value; the executor's `bindings_` map holds the variable's `VplView`, so no cell identity rides
+through `Bind`'s Int64.
+
+**Convert.** No cell crossed as a number, so there is nothing to convert. The round trip did find a
+defect of the same family on the host side: `VplView::shape` and `collectCells` bounded their walks
+by `arena.cellCount()`, the arena's own slots, which cuts a grid whose cells live in a loaded store
+(the base) short at the arena's own size. They now use `traversalBound()`, which `ArenaManifold`
+provides for exactly this. **Delete.** Nothing is dead: `Bind` is exercised by
+`vpl_compiler_test` and `vpl_graph_emit_test`, and the three diagnostics are live.
+
+**Prove.** `tests/xuzz/vpl_cell_reference_test.cpp`:
+
+- `NamingOperandsAreCellsNotNumbers`: audits every emitted opcode of seven grid programs against the
+  opcode table; a dimension, handle or control-target operand bound to an Int64 would fail it.
+- `GridElementsAreCellsAlongTheRankDimension`: each element is its own distinct cell and the run
+  raises no `ReferenceIsNotANumber` fault.
+- `GridProgramRelocatesThroughExport`: with filler cells ahead of the program so every cell number
+  changes on export, the saved program loads and runs in a fresh VM and yields the same elements.
+
 ## Card F3: vprolog and Vlog (`apps/common/xanadu/vprolog/`, `zigzag/vlog.*`)
 
 - Two vprolog files mention `Int64`. None use references.

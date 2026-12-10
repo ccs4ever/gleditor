@@ -310,7 +310,7 @@ public:
     };
 
     // Walk primary axis
-    dims.push_back(walkCount(origin_, 0, arena.cellCount() + 1));
+    dims.push_back(walkCount(origin_, 0, arena.traversalBound() + 1));
 
     // If higher valence, measure secondary extents along subsequent axes
     for (std::size_t a = 1; a < axes_.size(); ++a) {
@@ -320,9 +320,9 @@ public:
 
       // Sample along previous axis positions
       std::optional<zigzag::CellRef> rowCur = origin_;
-      std::size_t rowLimit                  = arena.cellCount() + 1;
+      std::size_t rowLimit                  = arena.traversalBound() + 1;
       while (rowCur && rowLimit-- > 0) {
-        const auto extent = walkCount(rowCur, a, arena.cellCount() + 1);
+        const auto extent = walkCount(rowCur, a, arena.traversalBound() + 1);
         if (!extentSet) {
           firstExtent = extent;
           extentSet   = true;
@@ -393,8 +393,9 @@ public:
     if (axes_.size() == 1) {
       auto sh                            = shape(arena);
       std::optional<zigzag::CellRef> cur = origin_;
-      std::size_t limit                  = sh.empty() ? arena.cellCount() + 1
-                                                      : std::min(sh[0], arena.cellCount() + 1);
+      std::size_t limit                  = sh.empty()
+                                               ? arena.traversalBound() + 1
+                                               : std::min(sh[0], arena.traversalBound() + 1);
       while (cur && limit-- > 0) {
         cells.push_back(*cur);
         cur = arena.linked(*cur, axes_[0].dim, axes_[0].dir);
