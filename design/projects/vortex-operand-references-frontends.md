@@ -242,6 +242,66 @@ Findings for the owner:
 - New standard-library code lives in Vortex, in `std:goal`, and reuses existing functions.
 - Done when a generator yielding cells yields references.
 
+### Survey (at `7069573e`)
+
+The vicon front end itself carries no cell as a number: the language has no cell-valued expression
+(no `#N` literal, no cell builtin), and stage 4 already made every static Jump/Branch/Choice/Call
+operand the opcode cell itself.
+
+| site                                                 | class                  | disposition                                |
+| ---------------------------------------------------- | ---------------------- | ------------------------------------------ |
+| `lexer.cpp:216-232`, `token.hpp:100`, `ast.hpp:30`   | data (integer literal) | stays                                      |
+| `compiler.cpp:167` `mintScalar`, `:886-888` 0/1/-1   | data (offsets, step)   | stays                                      |
+| `compiler.cpp:254-260` literal cells                 | data                   | stays                                      |
+| `compiler.cpp:174` `opref`                           | cell, already a cell   | comment was stale ("stay numbers"); fixed  |
+| `compiler.hpp:45-49,104-115,162-182` `noCell` fields | cell, compile-time     | not crossing; see finding (a)              |
+| `driver.cpp:87` `"#" + to_string(v.cell)`            | cell, a private copy   | now `vql::referenceText`                   |
+| `vortex_stdlib.cpp` `#GOAL_BANG`/`EVERY`/`IF`        | cell, **crossed as**   | converted to `CellReference` in and out    |
+| `vortex_stdlib.cpp` `#GOAL_WHILE`/`UNTIL`            | `Int64`                | operands converted; iteration count is data |
+| `apps/vicon/main.cpp`, `apps/viconc/main.cpp`        | cell number printed    | `viconc --dump` prints `entry: cell N`, a diagnostic address, not a value; stays |
+
+The sites that mattered were the five `std:goal` host routines (the synchronous forms of `every`,
+`!x`, `if`, `while`, `until`): they read every operand with `toInt64`, so an integer equal to a cell
+number named that cell, and they answered a list head and `!x` elements as `Int64`.
+
+### Result
+
+- The routines read operands as `CellReference` only; an integer operand reads as absent and the
+  routine answers nothing. `bang` and `every` answer a reference to the list head, and `bang`'s
+  elements are references. The `refArg`/`optionalRefArg` pair with its `noCell` sentinel is deleted
+  (it had no other callers).
+- `Driver::render` spells a reference through `xanadu::vql::referenceText`.
+- Tests, `tests/xuzz/vicon_cell_reference_test.cpp` (5): a generator over cells yields references on
+  the first answer and on each answer reached by `Fail` into a `Choice` (both `goalResults` and the
+  driver's `goalProduce`/`goalResume` loop); `bang` yields references in a list whose head is a
+  reference; an integer equal to a cell number names no cell for `bang` or `every`;
+  `Driver::render` spells a reference as `#N` through `referenceText` and a number as data; a
+  yielded reference relocates through `promote`.
+- Deleted: `refArg` and the integer `optionalRefArg` in `call()`, and the private `"#"` spelling in
+  `Driver::render`. No vicon code converted a cell to or from a number, so no other deletion is
+  proven.
+- A/B: none. vicon has no benchmark (no tool under `tools/`, no benchmark test), and the change is
+  confined to five host routines that no program in the tree calls.
+
+Findings for the owner:
+
+- (a) `compiler.hpp` still carries `zigzag::noCell` as the "not yet minted" default of about 25
+  members (`CompiledProgram::entry`, `haltOp_`, `failOp_`, ...) and `emitCall`'s `body`. They are
+  compile-time bookkeeping and never reach the VM, so they are not the crossing this card is about,
+  but they are sentinels outside IO. Converting them to `std::optional<CellRef>` is a mechanical
+  vicon-only change; not done here, as it widens the card.
+- (b) Promote refusal in a Harness arena. `promote` returned nothing for a reference answer when the
+  answer hung off the store's home cell, and succeeded for the same answer in a bare arena, with a
+  `VortexCore` alone, and with core plus VM. Cause: `VortexStdLib` files its module graph on
+  `core_.home()`'s `d.stdlib` rank. When the home is the base store's home, linking the answer there
+  shadows it, so `promote`'s walk reaches the stdlib's ephemeral cells, and an ephemeral reference
+  that `relocatedHandles` does not vouch for is refused. This is correct core behaviour and a
+  test-harness matter, not a defect: hang the answer on a cell the store made, as the new test
+  does. The refusal returns an empty optional with no reason, which is why F3 could not tell.
+  Giving `promote` a refusal reason would be a core change (not made, needs approval).
+- (c) F3's note (c) stands: `vortex_stdlib.cpp`'s `#ZZ_`/`#NAV_`/`#ARRAY_` routines still read cell
+  operands with `toInt64`; they are outside vicon and are not touched here.
+
 ## Card F5: vlace (`apps/common/xanadu/vlace/`)
 
 - About 15 files mention `Int64`. None use references.

@@ -169,8 +169,8 @@ CellRef Compiler::mintScalar(std::int64_t v) {
 }
 
 /// A static Jump/Branch/Choice target is the opcode cell itself, so export
-/// relocates it with the graph. The procedure-entry and return indirections
-/// below stay numbers: they are patched or written at run time.
+/// relocates it with the graph, and the return bridge's Call pushes a
+/// reference too, so no cell reaches the VM as a number.
 CellRef Compiler::opref(CellRef target) { return target; }
 
 void Compiler::spin(CellRef from, CellRef to) {

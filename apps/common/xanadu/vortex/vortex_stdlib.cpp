@@ -804,70 +804,80 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   }
   if (opName.starts_with("#GOAL_")) {
     // std:goal's host-driven routines: the synchronous forms of control
-    // structures the vicon compiler emits inline. Args carry CellRefs as
-    // integers, as the #ZZ_ routines take them.
-    const auto refArg = [&args](const std::size_t i) -> CellRef {
-      return i < args.size() ? static_cast<CellRef>(toInt64(args[i])) : noCell;
-    };
+    // structures the vicon compiler emits inline. A cell arrives and leaves as
+    // a CellReference; an integer that happens to equal a cell's number names
+    // nothing, so an operand that is not a reference reads as absent.
     const auto optionalRefArg =
         [&args](const std::size_t i) -> std::optional<CellRef> {
       if (i >= args.size()) return std::nullopt;
-      const auto ref = static_cast<CellRef>(toInt64(args[i]));
-      return ref == noCell ? std::nullopt : std::optional<CellRef>{ref};
+      const auto *ref = std::get_if<CellReference>(&args[i]);
+      return nullptr == ref ? std::nullopt : std::optional<CellRef>{ref->cell};
+    };
+    const auto reference =
+        [](const std::optional<CellRef> cell) -> std::vector<CellValue> {
+      if (!cell) return {};
+      return {CellValue{CellReference{.cell = *cell}}};
     };
     if (opName == "#GOAL_BANG") {
-      // !x over a rank: every element's CellRef as a std:collections list,
-      // eagerly. The lazy one-#Choice-per-step form is the inline emission.
-      const CellRef head = refArg(0);
-      const DimRef dim   = refArg(1) != noCell ? static_cast<DimRef>(refArg(1))
-                                               : core_.dims().step;
+      // !x over a rank: every element as a reference in a std:collections
+      // list, eagerly. The lazy one-#Choice-per-step form is the inline
+      // emission.
+      const auto head  = optionalRefArg(0);
+      const DimRef dim = optionalRefArg(1).value_or(core_.dims().step);
       std::vector<CellValue> items;
-      if (head != noCell && core_.arena().contains(head)) {
-        for (const CellRef cell : zigzag::rank(core_.arena(), head, dim)) {
-          items.push_back(static_cast<std::int64_t>(cell));
+      if (head && core_.arena().contains(*head)) {
+        for (const CellRef cell : zigzag::rank(core_.arena(), *head, dim)) {
+          items.emplace_back(CellReference{.cell = cell});
         }
       }
-      return {static_cast<std::int64_t>(createList(items).value_or(noCell))};
+      return reference(createList(items));
     }
     if (opName == "#GOAL_EVERY") {
-      const CellRef haltOp = refArg(2) != noCell ? refArg(2) : goalHalt_;
-      const auto values    = goalResults(refArg(0), optionalRefArg(1), haltOp);
-      return {static_cast<std::int64_t>(createList(values).value_or(noCell))};
+      const auto entry = optionalRefArg(0);
+      if (!entry) return {};
+      const CellRef haltOp = optionalRefArg(2).value_or(goalHalt_);
+      const auto values    = goalResults(*entry, optionalRefArg(1), haltOp);
+      return reference(createList(values));
     }
     if (opName == "#GOAL_IF") {
-      const CellRef haltOp = refArg(6) != noCell ? refArg(6) : goalHalt_;
-      if (goalBoundedFirst(refArg(0), optionalRefArg(1), haltOp).has_value()) {
+      const auto condEntry = optionalRefArg(0);
+      if (!condEntry) return {};
+      const CellRef haltOp = optionalRefArg(6).value_or(goalHalt_);
+      if (goalBoundedFirst(*condEntry, optionalRefArg(1), haltOp).has_value()) {
         // The condition produced; the if's result is the then-arm's.
-        if (auto v = goalBoundedFirst(refArg(2), optionalRefArg(3), haltOp)) {
+        const auto thenEntry = optionalRefArg(2);
+        if (!thenEntry) return {};
+        if (auto v = goalBoundedFirst(*thenEntry, optionalRefArg(3), haltOp)) {
           return {*v};
         }
         return {};
       }
-      const CellRef elseEntry = refArg(4);
-      if (elseEntry == noCell) {
+      const auto elseEntry = optionalRefArg(4);
+      if (!elseEntry) {
         return {}; // no else arm: a failing condition fails the if
       }
-      if (auto v = goalBoundedFirst(elseEntry, optionalRefArg(5), haltOp)) {
+      if (auto v = goalBoundedFirst(*elseEntry, optionalRefArg(5), haltOp)) {
         return {*v};
       }
       return {};
     }
     if (opName == "#GOAL_WHILE" || opName == "#GOAL_UNTIL") {
-      const CellRef condEntry = refArg(0);
-      const auto condOut      = optionalRefArg(1);
-      const CellRef bodyEntry = refArg(2);
-      const auto bodyOut      = optionalRefArg(3);
-      const CellRef haltOp    = refArg(4) != noCell ? refArg(4) : goalHalt_;
+      const auto condEntry = optionalRefArg(0);
+      const auto condOut   = optionalRefArg(1);
+      const auto bodyEntry = optionalRefArg(2);
+      const auto bodyOut   = optionalRefArg(3);
+      if (!condEntry || !bodyEntry) return {};
+      const CellRef haltOp    = optionalRefArg(4).value_or(goalHalt_);
       const bool isWhile      = opName == "#GOAL_WHILE";
       std::int64_t iterations = 0;
       // The condition is re-entered each iteration under bounded evaluation
       // (section 5.1); the same run-cycle bound guards a `repeat` condition.
       while (iterations < 100000) {
-        if (goalBoundedFirst(condEntry, condOut, haltOp).has_value() !=
+        if (goalBoundedFirst(*condEntry, condOut, haltOp).has_value() !=
             isWhile) {
           break;
         }
-        std::ignore = goalBoundedFirst(bodyEntry, bodyOut, haltOp);
+        std::ignore = goalBoundedFirst(*bodyEntry, bodyOut, haltOp);
         ++iterations;
       }
       return {iterations};
@@ -2468,7 +2478,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
   // Host-driven routines: the synchronous forms of the control structures
   // the compiler emits inline, dispatched by label inside call() -- the
   // same style as #ZZ_/#ARRAY_. Their operand cells carry entry-op and
-  // result-cell refs as integer values.
+  // result-cell refs as CellReference values.
   const auto hostRoutine =
       [this, mod](std::string_view symbol, std::string_view label,
                   std::initializer_list<CellRef> ins, CellRef outCell) {
