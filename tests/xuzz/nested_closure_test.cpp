@@ -254,9 +254,9 @@ TEST(NestedClosureTest, AThousandNestedClosuresNeedNoHostStack) {
 // no honest closure can do this, so the guard refuses by name at capture.
 TEST(NestedClosureTest, AClosureThatCapturesItselfIsRefusedByName) {
   Harness h;
-  const auto seed   = h.arena.makeCell("seed");
-  const auto inner  = h.over({seed});
-  const auto outer  = h.over({inner});
+  const auto seed  = h.arena.makeCell("seed");
+  const auto inner = h.over({seed});
+  const auto outer = h.over({inner});
   // Point the inner's captured-cell record at the outer: outer -> inner ->
   // outer.
   ASSERT_TRUE(h.arena.setValueBits(lastRecordOf(h, inner),
@@ -271,7 +271,7 @@ TEST(NestedClosureTest, AClosureThatCapturesItselfIsRefusedByName) {
   EXPECT_FALSE(captureClosure(h.vm, outer));
   EXPECT_EQ(h.arena.cellCount(), cells);
   // A closure that names itself directly.
-  const auto solo   = h.over({seed});
+  const auto solo = h.over({seed});
   ASSERT_TRUE(h.arena.setValueBits(lastRecordOf(h, solo),
                                    xanadu::ValueKind::OpHandle,
                                    static_cast<std::uint64_t>(solo)));
@@ -881,9 +881,9 @@ TEST(JointCaptureTest, TheNodeLimitIsEachRootsOwnAndCountsOnlyWhatItAdds) {
 // roll-back leaves the others' nodes alone.
 TEST(JointCaptureTest, ACycleThroughARootIsRefusedByNameForThatRootAlone) {
   Harness h;
-  const auto seed   = h.arena.makeCell("seed");
-  const auto solo   = h.over({seed});
-  const auto fine   = h.over({h.arena.makeCell("x")});
+  const auto seed = h.arena.makeCell("seed");
+  const auto solo = h.over({seed});
+  const auto fine = h.over({h.arena.makeCell("x")});
   ASSERT_TRUE(h.arena.setValueBits(lastRecordOf(h, solo),
                                    xanadu::ValueKind::OpHandle,
                                    static_cast<std::uint64_t>(solo)));

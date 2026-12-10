@@ -1883,10 +1883,10 @@ TEST(VortexClosureTest,
     const auto first =
         h.arena.linked(descriptor, h.core.dims().grab, DimVector::POS);
     ASSERT_TRUE(first);
-    const auto originalValue = h.arena.asInt64(*first);
+    const auto originalValue = h.arena.handleTarget(*first);
     ASSERT_TRUE(originalValue);
     ASSERT_TRUE(restateText(h, *first, "unknown.closure.role"));
-    EXPECT_EQ(h.arena.asInt64(*first), originalValue);
+    EXPECT_EQ(h.arena.handleTarget(*first), originalValue);
     EXPECT_FALSE(h.vm.closureDescriptor(descriptor));
   }
 
@@ -1945,10 +1945,10 @@ TEST(VortexClosureTest,
     const auto first =
         h.arena.linked(*value, h.core.dims().grab, DimVector::POS);
     ASSERT_TRUE(first);
-    const auto originalValue = h.arena.asInt64(*first);
+    const auto originalValue = h.arena.handleTarget(*first);
     ASSERT_TRUE(originalValue);
     ASSERT_TRUE(restateText(h, *first, "unknown.value.role"));
-    EXPECT_EQ(h.arena.asInt64(*first), originalValue);
+    EXPECT_EQ(h.arena.handleTarget(*first), originalValue);
     EXPECT_FALSE(h.vm.closureValue(*value));
   }
 }

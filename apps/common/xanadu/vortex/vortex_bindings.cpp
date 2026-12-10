@@ -482,8 +482,7 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
       // A record names a cell by being a reference to it; a binding with no
       // target is a record that names nothing.
       expectWritten(arena.setValueBits(
-          record,
-          named ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
+          record, named ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
           named ? static_cast<std::uint64_t>(*named) : 0));
       expectWritten(arena.link(tail.value_or(root),
                                tail ? core_.dims().step : core_.dims().grab,

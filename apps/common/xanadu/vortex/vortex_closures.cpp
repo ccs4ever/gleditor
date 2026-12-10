@@ -658,7 +658,8 @@ VortexVM::closureDescriptor(const CellRef root) const try {
     std::optional<CellRef> named;
     if (namesCell) {
       named = arena.handleTarget(*record);
-      if (!named) return fail("closure descriptor record has an invalid value type");
+      if (!named)
+        return fail("closure descriptor record has an invalid value type");
     } else {
       if (arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
         return fail("closure descriptor record has an invalid value type");
@@ -896,8 +897,7 @@ VortexVM::closureValue(const CellRef root) const try {
     std::optional<CellRef> named;
     if (namesCell) {
       named = arena.handleTarget(*record);
-      if (!named)
-        return fail("closure value record has an invalid value type");
+      if (!named) return fail("closure value record has an invalid value type");
     } else {
       if (arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
         return fail("closure value record has an invalid value type");
@@ -1020,7 +1020,8 @@ std::expected<void, ClosureDescriptorError> forEachClosureRecord(
       return std::unexpected(
           closureError("closure records exceed their limit or cycle"));
     const auto role = unchargedText(arena, *record, limits.maxMetadataBytes);
-    if (!role) return std::unexpected(closureError("closure record is malformed"));
+    if (!role)
+      return std::unexpected(closureError("closure record is malformed"));
     // A record that names a cell is a reference cell; any other is a count.
     if (const auto named = arena.handleTarget(*record)) {
       if (const auto done = visit({.role = *role, .named = named}); !done)
@@ -1032,8 +1033,8 @@ std::expected<void, ClosureDescriptorError> forEachClosureRecord(
       const auto value = arena.asInt64(*record);
       if (!value || *value < 0)
         return std::unexpected(closureError("closure record is malformed"));
-      if (const auto done = visit({.role  = *role,
-                                   .value = static_cast<std::uint64_t>(*value)});
+      if (const auto done = visit(
+              {.role = *role, .value = static_cast<std::uint64_t>(*value)});
           !done)
         return done;
     }

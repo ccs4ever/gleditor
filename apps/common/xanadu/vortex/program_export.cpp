@@ -644,10 +644,10 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
       const auto roleText = store.userPermascroll().append(role);
       version             = store.makeCell(version, roleText);
       const auto record   = *store.cellRefOf(version);
-      version             = store.setValue(
-          version, record, roleText,
-          named ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
-          named ? static_cast<std::uint64_t>(*named) : 0);
+      version             = store.setValue(version, record, roleText,
+                               named ? xanadu::ValueKind::OpHandle
+                                                 : xanadu::ValueKind::None,
+                               named ? static_cast<std::uint64_t>(*named) : 0);
       version = store.setLink(version, lastRecord.value_or(*persistedBindings),
                               lastRecord ? stepAxis : grabAxis, DimVector::POS,
                               record);

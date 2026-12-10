@@ -93,9 +93,9 @@ void appendDescriptorRecords(VortexCore &core, const CellRef descriptor,
     const CellRef record = arena.makeCell(role);
     // The record is a reference cell, so the arena relocates it by what it
     // names.
-    zigzag::expectWritten(arena.setValueBits(
-        record, xanadu::ValueKind::OpHandle,
-        static_cast<std::uint64_t>(target)));
+    zigzag::expectWritten(
+        arena.setValueBits(record, xanadu::ValueKind::OpHandle,
+                           static_cast<std::uint64_t>(target)));
     zigzag::expectWritten(
         arena.link(recordTail, isFirst ? core.dims().grab : core.dims().step,
                    DimVector::POS, record));
