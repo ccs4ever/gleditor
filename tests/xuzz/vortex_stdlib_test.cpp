@@ -599,16 +599,15 @@ TEST(VortexStdLibTest, ArrayModuleOperations) {
   // Check invocation via call()
   auto callIotaRes =
       h.stdlib.call("sys:array/iota", {static_cast<std::int64_t>(4),
-                                       static_cast<std::int64_t>(d1)});
+                                       CellValue{CellReference{.cell = d1}}});
   ASSERT_EQ(callIotaRes.size(), 1u);
-  CellRef callHead =
-      static_cast<CellRef>(std::get<std::int64_t>(callIotaRes[0]));
-  EXPECT_NE(callHead, noCell);
+  ASSERT_TRUE(std::holds_alternative<CellReference>(callIotaRes[0]));
+  CellRef callHead = std::get<CellReference>(callIotaRes[0]).cell;
   EXPECT_EQ(h.stdlib.arrayTally(callHead, d1), 4u);
 
-  auto callTallyRes =
-      h.stdlib.call("sys:array/tally", {static_cast<std::int64_t>(callHead),
-                                        static_cast<std::int64_t>(d1)});
+  auto callTallyRes = h.stdlib.call("sys:array/tally",
+                                    {CellValue{CellReference{.cell = callHead}},
+                                     CellValue{CellReference{.cell = d1}}});
   ASSERT_EQ(callTallyRes.size(), 1u);
   EXPECT_EQ(callTallyRes[0], CellValue(static_cast<std::int64_t>(4)));
 }
@@ -621,14 +620,15 @@ TEST(VortexStdLibTest, ArrayShapeAndTallyDistinguishInvalidOrigins) {
             std::nullopt);
   EXPECT_EQ(h.stdlib.arrayTally(noCell, dim), std::nullopt);
   const auto noCellTally =
-      h.stdlib.call("sys:array/tally", {static_cast<std::int64_t>(noCell),
-                                        static_cast<std::int64_t>(dim)});
+      h.stdlib.call("sys:array/tally",
+                    {CellValue{false}, CellValue{CellReference{.cell = dim}}});
   ASSERT_EQ(noCellTally.size(), 1U);
   EXPECT_EQ(noCellTally.front(), CellValue(std::int64_t{0}));
-  EXPECT_THROW(
-      h.stdlib.call("sys:array/tally", {static_cast<std::int64_t>(999999),
-                                        static_cast<std::int64_t>(dim)}),
-      std::invalid_argument);
+  EXPECT_THROW(h.stdlib.call("sys:array/tally",
+                             {CellValue{CellReference{
+                                  .cell = static_cast<CellRef>(999999)}},
+                              CellValue{CellReference{.cell = dim}}}),
+               std::invalid_argument);
   EXPECT_THROW(h.stdlib.call("sys:array/tally", {}), std::invalid_argument);
 
   const CellRef head = h.stdlib.arrayIota(1, dim).value();
@@ -944,3 +944,131 @@ TEST(VortexStdLibTest, DataParallelMapFilterFoldIsDeterministic) {
 }
 
 } // namespace
+
+// G3: the #ARRAY_, #ZZ_ and #NAV_ routines read a cell, and a dimension, as a
+// CellReference and answer one. An integer equal to a cell's number names
+// nothing, and "no cell" is the empty reference's false, never a number.
+namespace {
+CellValue refTo(const CellRef cell) {
+  return CellValue{CellReference{.cell = cell}};
+}
+CellValue numberOf(const CellRef cell) {
+  return CellValue{static_cast<std::int64_t>(cell)};
+}
+const CellReference *answerRef(const std::vector<CellValue> &answer) {
+  return answer.size() == 1 ? std::get_if<CellReference>(&answer.front())
+                            : nullptr;
+}
+bool isAbsentAnswer(const std::vector<CellValue> &answer) {
+  return answer.size() == 1 && answer.front() == CellValue{false};
+}
+} // namespace
+
+TEST(VortexStdLibTest, NavRoutinesTakeAndAnswerReferences) {
+  TestHarness h;
+  const DimRef d1  = h.arena.makeCell("d.nav");
+  const CellRef c1 = h.arena.makeCell("1");
+  const CellRef c2 = h.arena.makeCell("2");
+  const CellRef c3 = h.arena.makeCell("3");
+  ASSERT_TRUE(h.arena.link(c1, d1, zigzag::DimVector::POS, c2));
+  ASSERT_TRUE(h.arena.link(c2, d1, zigzag::DimVector::POS, c3));
+
+  const auto head = h.stdlib.call("std:nav/hop_head", {refTo(c3), refTo(d1)});
+  ASSERT_NE(answerRef(head), nullptr);
+  EXPECT_EQ(answerRef(head)->cell, c1);
+  const auto tail = h.stdlib.call("std:nav/hop_tail", {refTo(c1), refTo(d1)});
+  ASSERT_NE(answerRef(tail), nullptr);
+  EXPECT_EQ(answerRef(tail)->cell, c3);
+  const auto home = h.stdlib.call("std:nav/jump_home", {});
+  ASSERT_NE(answerRef(home), nullptr);
+  EXPECT_EQ(answerRef(home)->cell, h.core.home());
+
+  // Integers equal to real cell numbers name no cell.
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:nav/hop_head", {numberOf(c3), refTo(d1)})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:nav/hop_head", {refTo(c3), numberOf(d1)})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:nav/hop_tail", {numberOf(c1), numberOf(d1)})));
+}
+
+TEST(VortexStdLibTest, ZzRoutinesTakeAndAnswerReferences) {
+  TestHarness h;
+  const DimRef d1  = h.arena.makeCell("d.zz");
+  const CellRef c1 = h.arena.makeCell("1");
+  const CellRef c2 = h.arena.makeCell("2");
+  ASSERT_TRUE(h.arena.link(c1, d1, zigzag::DimVector::POS, c2));
+  const CellValue pos{static_cast<std::int64_t>(1)};
+
+  const auto step =
+      h.stdlib.call("std:zigzag/step", {refTo(c1), refTo(d1), pos});
+  ASSERT_NE(answerRef(step), nullptr);
+  EXPECT_EQ(answerRef(step)->cell, c2);
+  // The end of the rank: nothing to step to is the absent answer.
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:zigzag/step", {refTo(c2), refTo(d1), pos})));
+  // Integers equal to real cell numbers.
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:zigzag/step", {numberOf(c1), refTo(d1), pos})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:zigzag/step", {refTo(c1), numberOf(d1), pos})));
+
+  const auto inserted = h.stdlib.call(
+      "std:zigzag/insert", {refTo(c2), refTo(d1), pos, std::string("new")});
+  ASSERT_NE(answerRef(inserted), nullptr);
+  EXPECT_EQ(h.arena.textOf(answerRef(inserted)->cell), "new");
+  EXPECT_TRUE(isAbsentAnswer(h.stdlib.call(
+      "std:zigzag/insert", {numberOf(c2), refTo(d1), pos, std::string("x")})));
+
+  const auto dup = h.stdlib.call("std:zigzag/duplicate", {refTo(c1)});
+  ASSERT_NE(answerRef(dup), nullptr);
+  EXPECT_NE(answerRef(dup)->cell, c1);
+  EXPECT_TRUE(
+      isAbsentAnswer(h.stdlib.call("std:zigzag/duplicate", {numberOf(c1)})));
+  EXPECT_TRUE(
+      isAbsentAnswer(h.stdlib.call("std:zigzag/delete", {numberOf(c1)})));
+  EXPECT_TRUE(isAbsentAnswer(h.stdlib.call(
+      "std:zigzag/link", {numberOf(c1), refTo(c2), refTo(d1), pos})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:zigzag/unlink", {numberOf(c1), refTo(d1), pos})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("std:zigzag/clone_to_chain", {numberOf(c1), refTo(c2)})));
+}
+
+TEST(VortexStdLibTest, ArrayRoutinesTakeAndAnswerReferences) {
+  TestHarness h;
+  const DimRef d1 = h.arena.makeCell("d.arr");
+  const auto iota = h.stdlib.call("sys:array/iota",
+                                  {static_cast<std::int64_t>(5), refTo(d1)});
+  ASSERT_NE(answerRef(iota), nullptr);
+  const CellRef head = answerRef(iota)->cell;
+
+  const auto taken = h.stdlib.call(
+      "sys:array/take", {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
+  ASSERT_NE(answerRef(taken), nullptr);
+  EXPECT_EQ(h.stdlib.arrayTally(answerRef(taken)->cell, d1), 2u);
+  const auto dropped = h.stdlib.call(
+      "sys:array/drop", {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
+  ASSERT_NE(answerRef(dropped), nullptr);
+  EXPECT_EQ(h.stdlib.arrayTally(answerRef(dropped)->cell, d1), 3u);
+  const auto reversed =
+      h.stdlib.call("sys:array/reverse", {refTo(head), refTo(d1)});
+  ASSERT_NE(answerRef(reversed), nullptr);
+
+  // An integer equal to the origin's cell number is not the origin.
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("sys:array/take", {numberOf(head), refTo(d1),
+                                       static_cast<std::int64_t>(2)})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("sys:array/reverse", {numberOf(head), refTo(d1)})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.stdlib.call("sys:array/drop", {refTo(head), numberOf(d1),
+                                       static_cast<std::int64_t>(1)})));
+  // The empty array is the absent answer, and its tally is zero.
+  EXPECT_TRUE(isAbsentAnswer(h.stdlib.call(
+      "sys:array/iota", {static_cast<std::int64_t>(0), refTo(d1)})));
+  EXPECT_THROW(h.stdlib.call("sys:array/tally", {numberOf(head), refTo(d1)}),
+               std::invalid_argument);
+  EXPECT_THROW(h.stdlib.call("sys:array/tally", {refTo(head), numberOf(d1)}),
+               std::invalid_argument);
+}

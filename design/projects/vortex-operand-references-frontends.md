@@ -453,6 +453,45 @@ a where/body patch's target resolve by cell (`d.patch-over`, `d.patch-target`, `
 Nothing matches a tombstone or an unlearn target by label text. The `patch:` prefix guards stay as
 namespace guards. Details, refused alternatives and tests are in `vortex-operand-references.md` §23.
 
+### G3
+
+Result: the `#ARRAY_`, `#ZZ_` and `#NAV_` branches of `VortexStdLib::call` read every cell, and every
+dimension (a dimension is a cell), as a `CellReference` and answer one. An integer equal to a cell's
+number names nothing, whatever the routine.
+
+- Operands: one `refArg` helper (the F4 `optionalRefArg`, now shared by the `std:goal` branch)
+  reads a reference or nothing. Counts (`n`, `count`) and directions (the sign of an integer) are
+  data and stay numbers; `#ZZ_INSERT`'s text stays text.
+- Answers: a cell comes back as a `CellReference`. "No cell" (an empty array, the end of a rank, a
+  refused operand, a failed edit) is `CellValue{false}`, the empty reference's value that `Link` and
+  `DimByName` answer (`absentAnswer()` in `vortex_vm.cpp`; not exported, since exporting it is a VM
+  change, so the stdlib spells the same value). A consumer tests it with `Not` or `BranchFalseCell`.
+  `#NAV_JUMP_HOME` answers a reference. The old `value_or(noCell)` answers are gone.
+- `#ARRAY_TALLY` keeps its two documented outcomes with the new vocabulary: the absent answer as
+  origin is the empty array and tallies 0; an integer, a missing operand, or a reference to a cell the
+  arena lacks throws `std::invalid_argument`.
+- Callers: the only callers of these routines through `call()` are the command bar's
+  `:call <fn> [args]` and tests. The keymap actions in `system://keymap` reach `zzStep`, `hopHead`,
+  `zzInsert` and the rest through `VortexHost::executeAction`, which already passes `CellRef` to the
+  typed C++ methods; `#NAV_STEP_*` and the other extra action routines have no `call()` branch and
+  take no operands. No stored program shape changed, so there is no format bump and no fixture
+  change. `:call` now parses `#N` as a reference (a bare number stays data), so a user can still
+  reach these routines from the command bar.
+- Deleted: none. Every routine is reachable by name through `call()` and the command-bar palette, so
+  zero callers cannot be proven for any of them.
+- Tests (`tests/xuzz/vortex_stdlib_test.cpp`): `NavRoutinesTakeAndAnswerReferences`,
+  `ZzRoutinesTakeAndAnswerReferences`, `ArrayRoutinesTakeAndAnswerReferences` (a reference works;
+  an integer equal to the cell's number gives the absent answer or, for tally, is refused; the
+  empty array is the absent answer), and the existing array `call()` test moved to references.
+- A/B (`ArrayfiladeBenchmarkTest`, base against branch, interleaved, three rounds, loaded machine):
+  Arrayfilade subscripting 708-740 us both; parallel reduction 137-154 us both; predicate pushdown
+  47-52 us both, within noise. The change is dispatch in `call()`, which no benchmark calls; there
+  is no NAV or ZZ benchmark. No Arrayfilade flake showed in six runs on either binary.
+- Gate: `xuzz_test` has the 11 baseline failures; `E2EBinaryOrchestrationTest.
+  aDraggedSelectionLandsWhereItIsDropped` failed once in the full run and passed three times in
+  isolation. `gleditor_test` had `ButtonFlow`, and `PdfTextSourceTest` once under load (passes alone
+  and on rerun).
+
 ### G4
 
 `promote` returns `std::expected<Promoted, PromoteRefusal>`; the reason is one of nine, each from a
