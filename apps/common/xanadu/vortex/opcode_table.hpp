@@ -1242,6 +1242,17 @@ describe(const OpcodeKind kind) noexcept {
                       .readsHostState = true,
                       .meshRefusal    = kMeshCellReference,
                       .rawCallRefusal = kRawCellReference};
+  case OpcodeKind::IsAbsent: // 109
+    // Reads the VM's reference table, which no sealed form has, and answers by
+    // identity like SameCell, so a memo entry keyed on content would be wrong.
+    return OpcodeInfo{.kind           = OpcodeKind::IsAbsent,
+                      .identifier     = "IsAbsent",
+                      .name           = "IS_ABSENT",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshCellReference,
+                      .rawCallRefusal = kRawCellReference};
   }
   return std::nullopt;
 }

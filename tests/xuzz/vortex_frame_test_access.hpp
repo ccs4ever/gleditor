@@ -105,6 +105,17 @@ struct FrameTestAccess {
     return text;
   }
 
+  /// One opcode's body, so a test can read the answer a step does not
+  /// publish (Linked leaves its slot as the head it was bound to).
+  static ExecutionResult body(VortexVM &vm, const OpcodeKind kind,
+                              const CellRef opcode,
+                              const std::vector<CellValue> &inputs,
+                              std::vector<CellValue> &outputs) {
+    bool jumped = false;
+    return vm.executeOpcodeBody(kind, opcode, inputs, outputs, std::nullopt,
+                                jumped);
+  }
+
   static void arm(VortexVM &vm, const std::optional<std::size_t> nth) {
     vm.frameProbe_.arm(nth);
   }

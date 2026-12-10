@@ -47,10 +47,10 @@ CellRef VQLCompiler::emitBinary(const OpcodeKind kind, const CellRef left,
   return result;
 }
 
-CellRef VQLCompiler::emitNot(const CellRef value,
-                             const std::string_view label) {
+CellRef VQLCompiler::emitIsAbsent(const CellRef value,
+                                  const std::string_view label) {
   const CellRef result = core_.arena().makeCell();
-  const auto op        = emitOp(OpcodeKind::Not, label);
+  const auto op        = emitOp(OpcodeKind::IsAbsent, label);
   emitInput(op, value);
   emitOutput(op, result);
   return result;
@@ -446,9 +446,10 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
   return emitMap(stream, [&](const CellRef current) {
     const CellRef out    = emitStreamClear();
     const CellRef marker = emitLinkRead(current, dims.marker);
-    // A Link that finds no neighbour answers the empty reference, whose truth
-    // value is false: a cell with no marker is a plain cell.
-    const CellRef plain       = emitNot(marker, "#VIEW_IS_PLAIN");
+    // A Link that finds no neighbour answers the empty reference: a cell with
+    // no marker is a plain cell. Asked of the kind, not the truth, because a
+    // marker whose box holds false is still a marker.
+    const CellRef plain       = emitIsAbsent(marker, "#VIEW_IS_PLAIN");
     const CellRef handleLabel = mintOpcode(OpcodeKind::Nop, "#VIEW_HANDLE");
     const CellRef end         = mintOpcode(OpcodeKind::Nop, "#VIEW_STEP_END");
     const auto toHandle = emitOp(OpcodeKind::BranchFalseCell, "#VIEW_DISPATCH");
