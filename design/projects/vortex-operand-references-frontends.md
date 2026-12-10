@@ -439,9 +439,9 @@ design, the refused alternatives and the A/B.
 - No other emitter or stdlib routine compared a `Link`/`DimByName` result with 0 or `noCell`; the
   rest already branch on truthiness.
 - `resolveCell` no longer casts an `Int64` operand to a `CellRef`.
-- Left, needs separate approval: the `Linked` opcode's follow mode (`vortex_vm.cpp`, `referenced =
-  static_cast<CellRef>(toInt(inputs[0]))`) is the same cast, and `Break`, `Value`, `Deref`,
-  `ProbeLink` and `CellOfInt` still answer `Int64` `noCell`.
+- Left, needs separate approval: the `Linked` opcode's follow mode (`vortex_vm.cpp`,
+  `referenced = static_cast<CellRef>(toInt(inputs[0]))`) is the same cast, and `Break`, `Value`,
+  `Deref`, `ProbeLink` and `CellOfInt` still answer `Int64` `noCell`.
 
 ### G2
 
@@ -455,21 +455,21 @@ namespace guards. Details, refused alternatives and tests are in `vortex-operand
 
 ### G3
 
-Result: the `#ARRAY_`, `#ZZ_` and `#NAV_` branches of `VortexStdLib::call` read every cell, and every
-dimension (a dimension is a cell), as a `CellReference` and answer one. An integer equal to a cell's
-number names nothing, whatever the routine.
+Result: the `#ARRAY_`, `#ZZ_` and `#NAV_` branches of `VortexStdLib::call` read every cell, and
+every dimension (a dimension is a cell), as a `CellReference` and answer one. An integer equal to a
+cell's number names nothing, whatever the routine.
 
-- Operands: one `refArg` helper (the F4 `optionalRefArg`, now shared by the `std:goal` branch)
-  reads a reference or nothing. Counts (`n`, `count`) and directions (the sign of an integer) are
-  data and stay numbers; `#ZZ_INSERT`'s text stays text.
+- Operands: one `refArg` helper (the F4 `optionalRefArg`, now shared by the `std:goal` branch) reads
+  a reference or nothing. Counts (`n`, `count`) and directions (the sign of an integer) are data and
+  stay numbers; `#ZZ_INSERT`'s text stays text.
 - Answers: a cell comes back as a `CellReference`. "No cell" (an empty array, the end of a rank, a
   refused operand, a failed edit) is `CellValue{false}`, the empty reference's value that `Link` and
   `DimByName` answer (`absentAnswer()` in `vortex_vm.cpp`; not exported, since exporting it is a VM
   change, so the stdlib spells the same value). A consumer tests it with `Not` or `BranchFalseCell`.
   `#NAV_JUMP_HOME` answers a reference. The old `value_or(noCell)` answers are gone.
 - `#ARRAY_TALLY` keeps its two documented outcomes with the new vocabulary: the absent answer as
-  origin is the empty array and tallies 0; an integer, a missing operand, or a reference to a cell the
-  arena lacks throws `std::invalid_argument`.
+  origin is the empty array and tallies 0; an integer, a missing operand, or a reference to a cell
+  the arena lacks throws `std::invalid_argument`.
 - Callers: the only callers of these routines through `call()` are the command bar's
   `:call <fn> [args]` and tests. The keymap actions in `system://keymap` reach `zzStep`, `hopHead`,
   `zzInsert` and the rest through `VortexHost::executeAction`, which already passes `CellRef` to the
@@ -480,17 +480,17 @@ number names nothing, whatever the routine.
 - Deleted: none. Every routine is reachable by name through `call()` and the command-bar palette, so
   zero callers cannot be proven for any of them.
 - Tests (`tests/xuzz/vortex_stdlib_test.cpp`): `NavRoutinesTakeAndAnswerReferences`,
-  `ZzRoutinesTakeAndAnswerReferences`, `ArrayRoutinesTakeAndAnswerReferences` (a reference works;
-  an integer equal to the cell's number gives the absent answer or, for tally, is refused; the
-  empty array is the absent answer), and the existing array `call()` test moved to references.
+  `ZzRoutinesTakeAndAnswerReferences`, `ArrayRoutinesTakeAndAnswerReferences` (a reference works; an
+  integer equal to the cell's number gives the absent answer or, for tally, is refused; the empty
+  array is the absent answer), and the existing array `call()` test moved to references.
 - A/B (`ArrayfiladeBenchmarkTest`, base against branch, interleaved, three rounds, loaded machine):
   Arrayfilade subscripting 708-740 us both; parallel reduction 137-154 us both; predicate pushdown
   47-52 us both, within noise. The change is dispatch in `call()`, which no benchmark calls; there
   is no NAV or ZZ benchmark. No Arrayfilade flake showed in six runs on either binary.
-- Gate: `xuzz_test` has the 11 baseline failures; `E2EBinaryOrchestrationTest.
-  aDraggedSelectionLandsWhereItIsDropped` failed once in the full run and passed three times in
-  isolation. `gleditor_test` had `ButtonFlow`, and `PdfTextSourceTest` once under load (passes alone
-  and on rerun).
+- Gate: `xuzz_test` has the 11 baseline failures;
+  `E2EBinaryOrchestrationTest. aDraggedSelectionLandsWhereItIsDropped` failed once in the full run
+  and passed three times in isolation. `gleditor_test` had `ButtonFlow`, and `PdfTextSourceTest`
+  once under load (passes alone and on rerun).
 
 ### G4
 
@@ -499,6 +499,61 @@ refusal the function already had, and the refusal names the cell. A stray scratc
 or mark conflict are not refusals of `promote`, so they are not reasons. Every caller names the
 reason. F4's shadowed-home case is a test: the refusal is `UnvouchedReference` on a cell of the
 `d.stdlib` rank. Details are in `vortex-operand-references.md` §25.
+
+### G5
+
+Front-end and result-slice only; no VM, `ArenaManifold` or `Store` change.
+
+- **Row shape.** `ResultRow` (`result_slice.hpp`) keeps `text` for rows that are typed or quoted and
+  gains `reference`, the cell the row *is*, and `sources`, the cells it came from. Both are a
+  `CellName`: an `ArenaCell` (the producer's arena and a cell in it) or a `GlobalOpRef` (a store's
+  identity and the operation that made the cell). The `<store>#cell=<N>` string is gone; so is the
+  `source` text field and `resultRows`' `transientPath` parameter.
+- **Writing.** `writeResultSlice` writes a `GlobalOpRef` as a foreign operation handle cell. An
+  `ArenaCell` goes through `promote()`: a proxy of a loaded store's cell becomes the same handle, a
+  cell the query minted is relocated with its content. A row's sources are handle cells chained
+  along `d.source` (a rank, so several sources are several cells, not a `;`-joined string). A
+  refused promote throws `ResultCellRefused`, whose `refusal()` is the `PromoteRefusal`; `vquery`
+  prints its sentence and exits 1 instead of aborting.
+- **Identity.** `storeCellRef(store, cell)` names a stored cell by `"store:" + DocumentId` and the
+  operation's `MicroversionId`. It replaces the path-or-`store:` split, so a source no longer
+  depends on where the file happened to be. `promote()` names a loaded store's proxies by the
+  scroll's global key or the space's label; rows built by `vquery` use `storeCellRef` for stored
+  cells and reach `promote()` only for cells the query minted, so one convention appears in a result
+  store.
+- **Reading.** `readResultSlice` answers a handle cell as a `reference` (`GlobalOpRef`) and a source
+  cell the same way. A source that is text (a store written before G5) is refused with
+  `std::invalid_argument`, not parsed. No version bump: a result store has no header of its own, and
+  the slice's dimensions did not change name or shape.
+- **Producers converted.** `vquery` `resultRows` (a result whose `CellValue` is a `CellReference`
+  becomes a reference row; the source is the foreign cell's `storeCellRef`), `vpl` `resultRows`
+  (each dependency a source), `vprolog` (`openFactStore` returns an `InputProvenance` with the path,
+  which the `meta:` lookup had been mistaking for the `path#cell=` string, and the cells).
+  Consumers: `readResultSlice` in `vprolog`'s `openFactStore` and the tests.
+- **Text and JSON output** are untouched: they print `resultText` from the producer's own value,
+  `#N` for a reference. A row's `text` for a reference row is the same spelling, for display only.
+- **Dropped.** The `d.source` text on a `find()` line hit (`identity#version=V&at=N`, minted by
+  `prose_hits.cpp` in the engine) named a text position, not a cell. It is not carried; the row's
+  `quote` already addresses those bytes in the permascroll.
+- **Typed host error.** `VortexHost::promoteAndAttachToStore` returns
+  `std::expected<Promoted, HostPromoteError>`, a `std::variant` of `MissingEntryOpcode`,
+  `RelocationCollectionFailed`, `NothingPromoted` and the unwrapped `PromoteRefusal`;
+  `toString(HostPromoteError)` is what callers log. The first two are the two named in the card;
+  `NothingPromoted` was a third string case, "promote wrote no cell for the program".
+- **Tests.** `result_reference_test.cpp`: handle written and read back, minted cell relocated,
+  `UnvouchedReference` reported typed, text source refused, and `vqlResultRows` over a loaded store
+  (a result naming a cell writes a reference cell that names the right operation after the write and
+  read back; the text is still `#N`). `VortexHostTest.APromotionThatWritesNothing...` covers the
+  host error. `xuzz_test` 5591 passed with the 11 baseline failures; `zigzag_test` 267 passed
+  (MailDraftEnvelope); `gleditor_test` 841 passed (ButtonFlow); no leaks; `format-check` and `lint`
+  clean.
+- **Moved.** The VQL row builder left `apps/vquery/main.cpp` for `vql/result_rows.{hpp,cpp}`
+  (`vqlResultRows`) so it can be tested; a stored OpHandle read through a loaded store's proxy
+  renders as text, not a `CellReference` (the arena's `valueKindOf` does not follow a proxy), so a
+  query reaches a reference row only through a reference cell the query or program made. That is a
+  VM/arena matter and needs separate approval if it is to change.
+- **UX.** Headless: `vquery -o`, `vpl --store -o` write stores whose sources are `foreign_op_handle`
+  cells (`xudu-dump`); `vquery` and `vpl` reopen the saved result; text output unchanged.
 
 ### G6
 
