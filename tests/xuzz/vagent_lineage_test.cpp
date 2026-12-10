@@ -446,6 +446,25 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   if (a1.contains(restated)) EXPECT_EQ(a1.textOf(restated), "child-member");
 }
 
+TEST(VagentLineageTest, PidCellsSurviveRegenesis) {
+  LineageHarness h;
+  auto &a0         = h.arena();
+  auto &core0      = h.context->core;
+  const auto agent = a0.makeCell("agent");
+  const xanadu::identity::ActorPid pid{"n1:2", "3:c", 7, 9};
+  const auto rec = varsRecord(a0, core0, agent, "pid", true);
+  ASSERT_TRUE(rec);
+  writePid(a0, core0, *rec, pid);
+
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1 = c1->context->arena;
+  const auto rec1 =
+      varsRecord(a1, c1->context->core, c1->agentCell, "pid", false);
+  ASSERT_TRUE(rec1) << "the pid record did not fold";
+  EXPECT_EQ(readPid(a1, c1->context->core, *rec1), pid);
+}
+
 TEST(VagentLineageTest, SessionMintFilesOnceWithNoVisibleTwin) {
   LineageHarness h;
   auto &a0         = h.arena();

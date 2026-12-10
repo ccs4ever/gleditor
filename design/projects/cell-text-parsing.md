@@ -53,6 +53,41 @@ string must be split at that one call site by the caller who knows its module, n
 module and scalar ordinal), `vagent_genesis_test` (`PatchRecordStructureReplaysAcrossGenesis`,
 `PatchWithoutVerbOrModuleDropsByName`, and the durable fixture now authors the new shape).
 
+### H7: vagent pid as cells
+
+Front end only (`apps/common/xanadu/vagent/`). No change to the VM, `ArenaManifold`, the store or
+the ops format. Finding F13 (the pid part).
+
+**What changed**
+
+| was                                                                                                                                         | now                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the `pid` and `$parentPid` records held `<nlen>:<node><clen>:<cursor>:<epoch>:<seq>` text, split back with `find(':')` and `std::stoull`    | the record's value is a pid cell; node and cursor are text cells on `d.pid-node` and `d.pid-cursor`, epoch and sequence are scalar cells on `d.pid-epoch` and `d.pid-sequence`; nothing is split |
+| members were found by comparing two rendered strings (`memberForPid`, the stop-from-parent check, the `Moved` rebind, the drain's remote test) | the same lookups compare `ActorPid` values read from the cells (`readPid` / `writePid` in `records.hpp`, shared by the adapter and the executor)                                              |
+| `renderPid` / `parsePid` in the adapter, a private copy of `MeshActorRuntime::pidKey`                                                       | deleted; `wireRequestSuffix` renders the pid into a wire `requestId` at the send boundary, written once and never read back                                                                    |
+
+**Why dims per component.** The old form needed a length prefix because a node or cursor could
+contain the separator; a cell holds its text whole, so a node named `a1:b` or a cursor `1:b:c` can
+no longer be mistaken for a boundary (two different pids used to be able to render alike). The
+four dims are filed in `kAgentDimensionNames` with the other role dims. Epoch and sequence are
+`uint64`; the scalar cell is signed, so the bits cross by `bit_cast` both ways and the full range
+round-trips.
+
+**The wire.** `ActorMessage` already carries `ActorPid` as a structure, not text, so nothing about
+the pid is parsed on receipt. The only text the pid still produces is the `requestId` dedupe suffix
+(`entry.id:<pid text>`), which the receiving side treats as an opaque key. That encoder sits in
+`adapter.cpp` beside the send and is the only place a pid is rendered.
+
+**Old stores.** There is no tag string to bump: the shape is the cells. A `pid` record in the old
+text shape has no pid cell parts, so `readPid` answers nothing and the member is treated as having
+no wire identity (a local-delivery target) until genesis rewrites it. Agent stores regenerate from
+source and no `tests/samples/vagent` fixtures exist.
+
+**Tests.** `vagent_adapter_test` (`PidIsCellsAndSeparatorLookalikesDoNotConfuseIt`: a pid with a
+colon-and-digits node versus a lookalike, the parts as cells, full-width `uint64`;
+`MovedFromParentRenamesParentPidAndRebinds` and the stop-from-parent tests now author `$parentPid`
+through `writePid`) and `vagent_lineage_test` (`PidCellsSurviveRegenesis`).
+
 ### H8: vagent pattern variables as Vlog variable cells
 
 Front end only (`apps/common/xanadu/vagent/`). No change to the VM, `ArenaManifold`, `Vlog`, the

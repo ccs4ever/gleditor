@@ -123,6 +123,49 @@ TEST(VagentAdapterTest, NotedPidResolvesBackToItsMember) {
   EXPECT_EQ(*h.adapter.memberForPid(h.ctx, moved), *member);
 }
 
+TEST(VagentAdapterTest, PidIsCellsAndSeparatorLookalikesDoNotConfuseIt) {
+  AdapterHarness h;
+  const auto image = h.lower("module demo\nevent Boot\nagent A {\n"
+                             "  var child: Opt<Agent> := none\n"
+                             "  on Boot { child := spawn A() }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  ASSERT_TRUE(h.adapter(h.execution(h.send("Boot")), h.ctx));
+  const auto member = h.memberCell(image->agentCell, "child");
+  ASSERT_TRUE(member);
+  auto &arena = h.ctx.arena;
+  auto &core  = h.ctx.core;
+
+  // Under the old length-prefixed text these two rendered to one string
+  // ("1:a1:b:3:4"), and a name carrying digits and colons re-split wrongly.
+  const ActorPid left{"a1:b", "c", 3, 4};
+  const ActorPid right{"a", "1:b:c", 3, 4};
+  ASSERT_NE(left, right);
+  h.adapter.noteMemberPid(h.ctx, *member, left);
+  EXPECT_EQ(h.adapter.memberPid(h.ctx, *member), left);
+  EXPECT_TRUE(h.adapter.memberForPid(h.ctx, left).has_value());
+  EXPECT_FALSE(h.adapter.memberForPid(h.ctx, right).has_value());
+
+  // The record's value is a cell whose parts are cells on their own dims.
+  const auto rec = varsRecord(arena, core, *member, "pid", false);
+  ASSERT_TRUE(rec);
+  const auto holder = arena.linked(*rec, core.dims().values, DimVector::POS);
+  ASSERT_TRUE(holder);
+  const auto node =
+      arena.linked(*holder, core.findOrMintDimension("d.pid-node"), Posward);
+  ASSERT_TRUE(node);
+  EXPECT_EQ(arena.textOf(*node), "a1:b");
+  const auto epoch =
+      arena.linked(*holder, core.findOrMintDimension("d.pid-epoch"), Posward);
+  ASSERT_TRUE(epoch);
+  EXPECT_EQ(arena.asInt64(*epoch), 3);
+
+  // A full-width epoch and sequence survive the signed scalar.
+  const ActorPid wide{"n", "c", ~std::uint64_t{0}, std::uint64_t{1} << 63};
+  h.adapter.noteMemberPid(h.ctx, *member, wide);
+  EXPECT_EQ(h.adapter.memberPid(h.ctx, *member), wide);
+}
+
 TEST(VagentAdapterTest, ActorDownBecomesChildDownAndFailsTheWait) {
   AdapterHarness h;
   const auto image =
@@ -327,16 +370,10 @@ TEST(VagentAdapterTest, MovedFromParentRenamesParentPidAndRebinds) {
   const ActorPid oldParent{"n1", "parentid", 1, 1};
   const auto parent = arena.makeCell();
   h.adapter.noteMemberPid(h.ctx, parent, oldParent);
-  const auto pidRec = varsRecord(arena, core, parent, "pid", false);
-  ASSERT_TRUE(pidRec);
-  const auto pidText =
-      arena.linked(*pidRec, core.dims().values, DimVector::POS);
-  ASSERT_TRUE(pidText);
   const auto ppRec =
       varsRecord(arena, core, image->agentCell, "$parentPid", true);
   ASSERT_TRUE(ppRec);
-  zigzag::expectWritten(arena.link(*ppRec, core.dims().values, DimVector::POS,
-                                   arena.makeCell(arena.textOf(*pidText))));
+  writePid(arena, core, *ppRec, oldParent);
   const auto psRec = varsRecord(arena, core, image->agentCell, "$parent", true);
   ASSERT_TRUE(psRec);
   zigzag::expectWritten(arena.link(*psRec, core.dims().values, DimVector::POS,
@@ -367,19 +404,14 @@ TEST(VagentAdapterTest, MovedFromParentRenamesParentPidAndRebinds) {
   ASSERT_TRUE(heldName);
   EXPECT_EQ(arena.textOf(*heldName), "P");
 
-  // $parentPid renamed to the new incarnation — the text the rebound
-  // member's own pid record carries — and the pid resolves to it.
+  // $parentPid renamed to the new incarnation — the pid the rebound
+  // member's own record carries — and the pid resolves to it.
   const auto pp =
       varsRecord(arena, core, image->agentCell, "$parentPid", false);
   ASSERT_TRUE(pp);
-  const auto ppv = arena.linked(*pp, core.dims().values, DimVector::POS);
-  ASSERT_TRUE(ppv);
-  const auto newPidRec = varsRecord(arena, core, heldMember, "pid", false);
-  ASSERT_TRUE(newPidRec);
-  const auto newPidText =
-      arena.linked(*newPidRec, core.dims().values, DimVector::POS);
-  ASSERT_TRUE(newPidText);
-  EXPECT_EQ(arena.textOf(*ppv), arena.textOf(*newPidText));
+  EXPECT_EQ(readPid(arena, core, *pp), (ActorPid{"n2", "parentid", 2, 1}));
+  EXPECT_EQ(h.adapter.memberPid(h.ctx, heldMember),
+            (ActorPid{"n2", "parentid", 2, 1}));
   const auto resolved =
       h.adapter.memberForPid(h.ctx, ActorPid{"n2", "parentid", 2, 1});
   ASSERT_TRUE(resolved);
@@ -1396,8 +1428,7 @@ TEST(VagentAdapterTest, MigrationGenesisWiresMovedToParentAndChild) {
   h.adapter.noteMemberPid(h.ctx, parent, parentPid);
   if (const auto rec =
           varsRecord(arena, core, image->agentCell, "$parentPid", true))
-    zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
-                                     arena.makeCell("5:node08:parentid:1:2")));
+    writePid(arena, core, *rec, ActorPid{"node0", "parentid", 1, 2});
 
   xanadu::Store transported;
   ActorMessage request;
