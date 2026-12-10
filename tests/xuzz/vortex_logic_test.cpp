@@ -700,7 +700,7 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
       h.stdlib.makeTerm("cell_link", {fromRef, dimVar, dirVar, toVar});
   auto linkSols = h.stdlib.solveQuery(goalLink);
   ASSERT_FALSE(linkSols.empty());
-  EXPECT_EQ(linkSols[0].formatted["Dir"], "pos");
+  EXPECT_EQ(linkSols[0].formatted["Dir"], "1");
   EXPECT_EQ(linkSols[0].formatted["To"], "#" + std::to_string(c2));
 
   // 3. Query bridge_edge(U, Dim, V)
@@ -720,11 +720,14 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
       .length = 10,
   });
   CellRef cSpanRef     = h.core.arena().makeReference(cellWithSpan).value();
-  CellRef spVar        = h.stdlib.makeVar("Span");
-  CellRef goalSpan     = h.stdlib.makeTerm("cell_span", {cSpanRef, spVar});
-  auto spanSols        = h.stdlib.solveQuery(goalSpan);
+  CellRef startVar     = h.stdlib.makeVar("Start");
+  CellRef lengthVar    = h.stdlib.makeVar("Length");
+  CellRef goalSpan =
+      h.stdlib.makeTerm("cell_span", {cSpanRef, startVar, lengthVar});
+  auto spanSols = h.stdlib.solveQuery(goalSpan);
   ASSERT_FALSE(spanSols.empty());
-  EXPECT_EQ(spanSols[0].formatted["Span"], "[42,10]");
+  EXPECT_EQ(spanSols[0].formatted["Start"], "42");
+  EXPECT_EQ(spanSols[0].formatted["Length"], "10");
 }
 
 // An integer never names a cell, wide or narrow, and a reference to a cell the
@@ -748,7 +751,8 @@ TEST(VortexLogicTest, HypermediaPredicatesRefuseIntegersAndStaleReferences) {
   const auto dimension = h.stdlib.makeVar("Dimension");
   const auto direction = h.stdlib.makeVar("Direction");
   const auto target    = h.stdlib.makeVar("Target");
-  const auto span      = h.stdlib.makeVar("Span");
+  const auto start     = h.stdlib.makeVar("Start");
+  const auto length    = h.stdlib.makeVar("Length");
   const auto bridgeDim = h.core.arena().makeCell("d.test");
   for (const auto bad : {integer, stale}) {
     const auto run = [&](const CellRef goal) {
@@ -757,7 +761,7 @@ TEST(VortexLogicTest, HypermediaPredicatesRefuseIntegersAndStaleReferences) {
     const std::array<CellRef, 4> goals{
         h.stdlib.makeTerm("cell_value", {bad, value}),
         h.stdlib.makeTerm("cell_link", {bad, dimension, direction, target}),
-        h.stdlib.makeTerm("cell_span", {bad, span}),
+        h.stdlib.makeTerm("cell_span", {bad, start, length}),
         h.stdlib.makeTerm("bridge_edge", {bad, bridgeDim, target})};
     for (const auto goal : goals) {
       if (bad == integer)

@@ -385,12 +385,12 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
 
 // -- Relations (Owner: P3 machinery, logic_relations.cpp; providers: P3, P4) --
 
-/// Registers vortex_module/1, vortex_function/1-3 (+ stdlib_ aliases),
-/// vortex_instruction/3, vortex_contract/3, vortex_param/4, setting/2,
+/// Registers vortex_module/1, vortex_function/1-2 (+ stdlib_ aliases),
+/// vortex_instruction/4, vortex_contract/4, vortex_param/5, setting/2,
 /// setting_shape/2, setting_default/2, transclude/3, xanalink/3. (P3)
 void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib);
 
-/// Registers cell_value/2, cell_link/4, cell_span/2, bridge_edge/2-3, and the
+/// Registers cell_value/2, cell_link/4, cell_span/3, bridge_edge/2-3, and the
 /// lens and SQL fact enumerations that ride on them. (P4,
 /// logic_relations_arena.cpp)
 void registerArenaRelations(RelationRegistry &registry, VortexStdLib &stdlib);
