@@ -668,9 +668,9 @@ agent MetaUser {
   std::vector<CellRef> positions;
   for (const auto cell :
        zigzag::rankAfter(h.arena, *opsHead, h.core.dims().step)) {
-    const auto position = h.arena.asInt64(cell);
+    const auto position = h.arena.handleTarget(cell);
     ASSERT_TRUE(position);
-    positions.push_back(static_cast<CellRef>(*position));
+    positions.push_back(*position);
   }
   EXPECT_EQ(positions, h.compiler.programOps());
   for (const auto op : positions)

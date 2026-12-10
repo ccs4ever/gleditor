@@ -1047,14 +1047,12 @@ struct Lowerer {
   // live edge: one link per cell per dimension is the pairing the
   // arena maintains, so N symbols pointing +d.holder at one agent
   // would evict each other off the agent's single -d.holder slot. The
-  // edge lands on a fresh scalar cell whose int64 is the agent ref;
-  // dispatch reads linked(sym, d.holder) → asInt64 → CellRef, which
-  // keeps ownership symbol-side and single-edge-safe.
+  // edge lands on a fresh reference cell naming the agent, which keeps
+  // ownership symbol-side and single-edge-safe.
   void mintHolder(CellRef sym) {
     if (arena.linked(sym, holderDim(), Posward)) return;
-    zigzag::expectWritten(arena.link(
-        sym, holderDim(), DimVector::POS,
-        arena.makeScalarCell(static_cast<std::int64_t>(image.agentCell))));
+    zigzag::expectWritten(arena.link(sym, holderDim(), DimVector::POS,
+                                     refCell(arena, core, image.agentCell)));
   }
   DimRef holderDim() {
     if (holderDim_ == zigzag::noCell)

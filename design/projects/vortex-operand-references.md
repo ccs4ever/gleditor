@@ -1076,3 +1076,42 @@ through all of `xuzz_test` (5535 passed; the 11 failures are the unchanged basel
 Before the change the same inputs had 52 re-kinds, 50 restores, 94 OpHandle-arm hits, 89 chain-walk
 writes, 25 Int64-spelled `writeReferent`s and 206/1908 reify marks (section 18.3); the deleted paths
 had no producer left. Instrumentation reverted.
+
+## 20. Stage 4, card 4g: VAgent's last Int64 handles (2026-12-09, branch `stage4g`)
+
+### 20.1 What changed
+
+- `runFragment` no longer converts a handle result at its boundary: instrumented over the full
+  `xuzz_test` run (5574 tests) the conversion fired 0 times, because every lowered handle is already a
+  reference cell. The conversion is deleted.
+- Descriptor head positions (else, guard, pattern) are reference cells (step 2).
+- The `+d.owner` scope arm (`varsRecord`) and the `+d.holder` edge (`Lowerer::mintHolder`) are
+  reference cells naming the owner or the agent; readers compare `handleTarget`, and `apps/vagent`'s
+  variable listing does the same. The program image's `ops` enumeration is a rank of reference cells,
+  and `registerProgramImage` reads it with `handleTarget`.
+- A link tuple's dimension anchor in a recipe is a reference cell naming the dimension, built with
+  `makeSlot` in `compileFragment` and in `reify`'s copy. Its dimension still re-resolves by name; the
+  reference is what promote relocates. Only the tuple's direction flag (+1/-1) stays a number.
+
+### 20.2 Deleted
+
+`restateScopeArms` and its two calls (promote now relocates a reference by what it names, so a scope
+arm needs no restatement), and `seedProgramImage`'s ops-enumeration walk, `varsMember`, the
+`arenaPositions` twin map and the per-member `setValue` pass (about 190 lines in `lineage.cpp`).
+
+### 20.3 Fixtures
+
+The four ops-enumeration fixtures (genesis durable program and program image, P16, plasticity) author
+their members as `OpHandle` cells (`Store::makeOpHandle`), matching what the engine now emits.
+Fixture dim anchors remain scalar; the reader never reads the value.
+
+### 20.4 The `patch:<n>` idempotency guard (review, not changed)
+
+`replayPatch` recognises an already-carried clause by `meta.labelOf(carried) == label`. That is
+identity by name. It is sound while `patch:<n>` serials are unique (the one counter in `meta.cpp`,
+minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard that
+makes the property hold. The cell-identity alternative needs the patch record to carry a reference to
+the clause it installed (a new `+d.installed`-style edge written at install and read by replay). That
+is a new record shape and a new dimension in core VAgent genesis, so it needs owner approval and is
+not made here. Refused for now: comparing clause cells directly, since the replay's output is by
+design never in the fold except through a reachable reference, which is the case the guard exists for.

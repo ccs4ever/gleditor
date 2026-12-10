@@ -366,14 +366,14 @@ VortexVM::registerProgramImage(CellRef imageRecord) {
   std::vector<CellRef> enumeration;
   for (const auto member :
        zigzag::rankAfter(core_.arena(), *opsHead, dims.step)) {
-    const auto position = core_.arena().asInt64(member);
-    if (!position || *position <= 0 ||
-        static_cast<std::uint64_t>(*position) >
-            std::numeric_limits<CellRef>::max()) {
+    // An op is named by a reference cell, so promote carries the
+    // enumeration across a checkpoint without a restatement pass.
+    const auto position = core_.arena().handleTarget(member);
+    if (!position || !core_.arena().contains(*position)) {
       return std::unexpected(
           "registerProgramImage: ops member does not name a cell");
     }
-    enumeration.push_back(static_cast<CellRef>(*position));
+    enumeration.push_back(*position);
   }
   return registerProgramOps(enumeration);
 }

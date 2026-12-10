@@ -128,15 +128,15 @@ TEST(VagentDeclsTest, AgentImageAssembles) {
   ASSERT_TRUE(tick.has_value());
   ASSERT_TRUE(value.has_value());
 
-  // Goal/event symbols carry +d.holder → a scalar cell whose content
-  // is the agent ref (one link per cell per dim means the agent's
+  // Goal/event symbols carry +d.holder → a reference cell naming the
+  // agent (one link per cell per dim means the agent's
   // -d.holder slot could only ever pair one symbol).
   const auto holderOf = [&](CellRef sym) {
     const auto cell = h.arena.linked(sym, holder, Posward);
-    return cell ? h.arena.asInt64(*cell) : std::nullopt;
+    return cell ? h.arena.handleTarget(*cell) : std::nullopt;
   };
-  EXPECT_EQ(holderOf(*reach), static_cast<std::int64_t>(image->agentCell));
-  EXPECT_EQ(holderOf(*tick), static_cast<std::int64_t>(image->agentCell));
+  EXPECT_EQ(holderOf(*reach), image->agentCell);
+  EXPECT_EQ(holderOf(*tick), image->agentCell);
 
   // The plan clause: +d.name/+d.grab/+d.spin on the goal's +d.clause
   // rank — the graftPlan shape — with declared body-head names.

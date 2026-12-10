@@ -921,6 +921,12 @@ struct Author {
     EXPECT_TRUE(ref.has_value()) << "makeScalarCell produced no cell";
     return ref.value_or(noCell);
   }
+  CellRef opHandle(std::uint32_t target, MicroversionId &at) {
+    at             = store.makeOpHandle(at, target, "");
+    const auto ref = store.cellRefOf(at);
+    EXPECT_TRUE(ref.has_value()) << "makeOpHandle produced no cell";
+    return ref.value_or(noCell);
+  }
   void link(CellRef from, DimRef dim, CellRef to, MicroversionId &at) {
     at = store.setLink(at, from, dim, Posward, to);
   }
@@ -1015,7 +1021,7 @@ void buildImage(Image &f) {
   a.link(imgVars, dimAt(f, "d.vars"), opsRec, f.at);
   CellRef tail = opsHead;
   for (const auto op : {f.opA, f.opB}) {
-    const auto m = a.scalar(static_cast<std::int64_t>(op), f.at);
+    const auto m = a.opHandle(op, f.at);
     a.link(tail, dimAt(f, "d.step"), m, f.at);
     tail = m;
   }

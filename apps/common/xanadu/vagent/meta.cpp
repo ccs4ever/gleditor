@@ -1607,7 +1607,7 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
       const auto nameCell = arena.linked(m, dims.name, Posward);
       const auto dim      = resolveDimension(arena.textOf(*nameCell));
       if (!dim) return std::unexpected(dim.error());
-      c = arena.makeScalarCell(static_cast<std::int64_t>(*dim));
+      c = zigzag::vortex::makeSlot(arena, *dim);
       zigzag::expectWritten(arena.link(
           c, dims.name, Posward, arena.makeCell(arena.textOf(*nameCell))));
       break;
