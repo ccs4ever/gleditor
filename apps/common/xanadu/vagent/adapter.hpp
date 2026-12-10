@@ -238,7 +238,9 @@ public:
 
 private:
   VagentExecutor executor_;
-  std::map<std::string, NativeBody> natives_;
+  // Keyed by the pair, not a joined string: "a.b"+"c" and "a"+"b.c" are two
+  // natives and must not collide.
+  std::map<std::pair<std::string, std::string>, NativeBody> natives_;
   SpawnSender spawnSender_;
   SendSender sendSender_;
 };
