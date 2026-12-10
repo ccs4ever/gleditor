@@ -29,13 +29,13 @@
 #include "common/xanadu/store_stream.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
-#include "common/xanadu/vql/result_text.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
 #include "protected_credential_prompt.hpp"
@@ -60,7 +60,7 @@ resultRows(const xanadu::MultiStoreCoordinator &coordinator,
   for (const auto cell : results) {
     const auto value = coordinator.core().render(cell);
     if (!value) continue;
-    const std::string rendered = xanadu::vql::resultText(*value);
+    const std::string rendered = zigzag::vortex::resultText(*value);
     std::string source;
     if (const auto foreign = coordinator.arena().resolveSourceCell(
             coordinator.derefCloneMaster(cell).value_or(cell))) {
@@ -530,7 +530,7 @@ int main(int argc, char *argv[]) {
           std::cout << (std::get<bool>(*val) ? "true" : "false") << "\n";
         } else if (const auto *named =
                        std::get_if<zigzag::vortex::CellReference>(&*val)) {
-          std::cout << xanadu::vql::referenceText(*named) << "\n";
+          std::cout << zigzag::vortex::referenceText(*named) << "\n";
         }
       }
     }

@@ -5,6 +5,9 @@
 #include "common/xanadu/vprolog/lexer.hpp"
 
 #include <cctype>
+#include <limits>
+
+#include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vprolog {
 
@@ -24,6 +27,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "Float";
   case TokenKind::StringLiteral:
     return "String";
+  case TokenKind::CellReference:
+    return "CellReference";
   case TokenKind::OpenParen:
     return "(";
   case TokenKind::CloseParen:
@@ -416,6 +421,35 @@ Token Lexer::nextToken() {
                  .text        = strRes.text,
                  .loc         = startLoc,
                  .stringValue = std::move(strRes.value)};
+  }
+
+  // Cell reference literal: '#' then decimal digits. Prolog gives '#' no
+  // meaning of its own (it is neither an operator nor a comment character in
+  // this dialect), so the spelling is the one every other front end prints.
+  if (c == '#') {
+    std::int64_t cell = 0;
+    bool any          = false;
+    bool overflow     = false;
+    while (pos_ < source_.size() &&
+           std::isdigit(static_cast<unsigned char>(peekChar().value()))) {
+      const int digit = advanceChar().value() - '0';
+      any             = true;
+      if (cell > (std::numeric_limits<zigzag::CellRef>::max() - digit) / 10)
+        overflow = true;
+      else
+        cell = cell * 10 + digit;
+    }
+    if (!any || overflow) {
+      return Token{.kind        = TokenKind::Error,
+                   .text        = source_.substr(startPos, pos_ - startPos),
+                   .loc         = startLoc,
+                   .stringValue = any ? "Cell reference is out of range"
+                                      : "Expected a cell number after '#'"};
+    }
+    return Token{.kind     = TokenKind::CellReference,
+                 .text     = source_.substr(startPos, pos_ - startPos),
+                 .loc      = startLoc,
+                 .intValue = cell};
   }
 
   // Numbers

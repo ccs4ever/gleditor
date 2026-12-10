@@ -22,14 +22,15 @@
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
-#include "common/xanadu/vql/result_text.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
 
 using namespace xanadu::vql;
+using namespace zigzag::vortex;
 using zigzag::DimVector;
 using zigzag::vortex::CellReference;
 using zigzag::vortex::CellValue;

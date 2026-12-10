@@ -23,10 +23,10 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vicon/driver.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
-#include "common/xanadu/vql/result_text.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
@@ -160,7 +160,7 @@ TEST(ViconCellReferenceTest, DriverRendersAReferenceAsACellAndANumberAsData) {
   const CellRef number =
       driver.core().arena().makeScalarCell(static_cast<std::int64_t>(target));
   EXPECT_EQ(driver.render(ref),
-            xanadu::vql::referenceText(CellReference{.cell = target}));
+            zigzag::vortex::referenceText(CellReference{.cell = target}));
   EXPECT_EQ(driver.render(number), std::to_string(target));
   EXPECT_NE(driver.render(ref), driver.render(number));
 }

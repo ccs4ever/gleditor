@@ -286,6 +286,8 @@ Term Parser::parsePrimary() {
     return Term(Number{tok.intValue});
   case TokenKind::FloatLiteral:
     return Term(Number{tok.floatValue});
+  case TokenKind::CellReference:
+    return Term(Reference{static_cast<std::uint32_t>(tok.intValue)});
   case TokenKind::StringLiteral:
     return Term(String{std::string(tok.stringValue)});
   case TokenKind::Cut:
@@ -368,6 +370,8 @@ std::string formatTerm(const Term &term) {
     }
   } else if (const auto *str = term.asString()) {
     oss << "\"" << str->value << "\"";
+  } else if (const auto *ref = term.asReference()) {
+    oss << "#" << ref->cell;
   } else if (const auto *list = term.asList()) {
     oss << "[";
     for (std::size_t i = 0; i < list->elements.size(); ++i) {

@@ -1,28 +1,28 @@
-#include "common/xanadu/vql/result_text.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 
 #include <type_traits>
 #include <variant>
 
 #include "common/xanadu/scalar.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
-std::string referenceText(const zigzag::vortex::CellReference &reference) {
+std::string referenceText(const CellReference &reference) {
   return "#" + std::to_string(reference.cell);
 }
 
-std::string resultText(const zigzag::vortex::CellValue &value) {
+std::string resultText(const CellValue &value) {
   return std::visit(
       [](const auto &held) -> std::string {
         using T = std::decay_t<decltype(held)>;
         if constexpr (std::is_same_v<T, std::string>)
           return held;
-        else if constexpr (std::is_same_v<T, zigzag::vortex::CellReference>)
+        else if constexpr (std::is_same_v<T, CellReference>)
           return referenceText(held);
         else
-          return scalarValue(held).text;
+          return xanadu::scalarValue(held).text;
       },
       value);
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex

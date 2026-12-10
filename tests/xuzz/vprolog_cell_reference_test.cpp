@@ -226,4 +226,46 @@ TEST(VprologCellReferenceTest, AnAnswerNamingACellRelocatesWhenPromoted) {
   EXPECT_EQ(after.refusedOps(), 0U);
 }
 
+// The REPL hands each line to Compiler::compileQuery(string_view), so these
+// tests are what a user typing `cell_value(#N, V)` reaches.
+TEST(VprologCellReferenceLiteralTest, TypedHandleReadsTheCellItNames) {
+  Harness h;
+  const CellRef cell = h.arena.makeCell("typed at the prompt");
+  const auto text = h.all("cell_value(#" + std::to_string(cell) + ", V).", "V");
+  ASSERT_EQ(text.size(), 1U);
+  EXPECT_EQ(text.front(), "typed at the prompt");
+}
+
+TEST(VprologCellReferenceLiteralTest,
+     LiteralIsAReferenceNotTheIntegerEqualToIt) {
+  Harness h;
+  const CellRef cell  = h.arena.makeCell("named");
+  const std::string n = std::to_string(cell);
+  EXPECT_EQ(h.solve("X = #" + n + ", Y = #" + n + ", X = Y.").size(), 1U);
+  EXPECT_TRUE(h.solve("#" + n + " = " + n + ".").empty())
+      << "#N unified with the integer N";
+  const auto printed = h.all("X = #" + n + ".", "X");
+  ASSERT_EQ(printed.size(), 1U);
+  EXPECT_EQ(printed.front(), "#" + n);
+}
+
+TEST(VprologCellReferenceLiteralTest, CellTheArenaDoesNotHoldIsRefusedByName) {
+  Harness h;
+  const std::string beyond = std::to_string(h.arena.cellCount() + 1000);
+  try {
+    h.compiler.compileQuery("cell_value(#" + beyond + ", V).");
+    FAIL() << "a literal naming a missing cell was accepted";
+  } catch (const std::exception &error) {
+    EXPECT_THAT(std::string(error.what()), testing::HasSubstr("#" + beyond));
+    EXPECT_THAT(std::string(error.what()), testing::HasSubstr("does not hold"));
+  }
+}
+
+TEST(VprologCellReferenceLiteralTest, MalformedLiteralsAreSyntaxErrors) {
+  Harness h;
+  EXPECT_ANY_THROW(h.compiler.compileQuery("cell_value(#, V)."));
+  EXPECT_ANY_THROW(h.compiler.compileQuery("cell_value(#x, V)."));
+  EXPECT_ANY_THROW(h.compiler.compileQuery("cell_value(#99999999999, V)."));
+}
+
 } // namespace

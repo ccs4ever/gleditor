@@ -25,6 +25,7 @@ enum class TokenKind : std::uint8_t {
   IntegerLiteral, ///< e.g. 42, -5
   FloatLiteral,   ///< e.g. 3.14159
   StringLiteral,  ///< e.g. "text"
+  CellReference,  ///< e.g. #42, a cell of the arena named by number
 
   // Delimiters
   OpenParen,    ///< "("

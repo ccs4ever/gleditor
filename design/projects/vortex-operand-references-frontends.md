@@ -448,10 +448,10 @@ design, the refused alternatives and the A/B.
 The stable identity is the patch record's cell: it persists across geneses (replay mints no patch),
 and it owns the `ordinal` and the `d.patch-clause` edge. A re-minted clause or symbol cannot be the
 key; a program-original clause is an image cell, stable within one lineage. Tombstones are cells on
-the agent's `d.patch-fault` / `d.patch-unlearn` ranks whose `+d.ref` names the patch; `unlearn` and a
-where/body patch's target resolve by cell (`d.patch-over`, `d.patch-target`, `d.patch-symbol`). Nothing
-matches a tombstone or an unlearn target by label text. The `patch:` prefix guards stay as namespace
-guards. Details, refused alternatives and tests are in `vortex-operand-references.md` §23.
+the agent's `d.patch-fault` / `d.patch-unlearn` ranks whose `+d.ref` names the patch; `unlearn` and
+a where/body patch's target resolve by cell (`d.patch-over`, `d.patch-target`, `d.patch-symbol`).
+Nothing matches a tombstone or an unlearn target by label text. The `patch:` prefix guards stay as
+namespace guards. Details, refused alternatives and tests are in `vortex-operand-references.md` §23.
 
 ### G4
 
@@ -460,3 +460,30 @@ refusal the function already had, and the refusal names the cell. A stray scratc
 or mark conflict are not refusals of `promote`, so they are not reasons. Every caller names the
 reason. F4's shadowed-home case is a test: the refusal is `UnvouchedReference` on a cell of the
 `d.stdlib` rank. Details are in `vortex-operand-references.md` §25.
+
+### G6
+
+Front-end only; no core change.
+
+- **`result_text` moved.** `vql/result_text.{hpp,cpp}` is now `vortex/result_text.{hpp,cpp}`, in
+  namespace `zigzag::vortex` like the rest of `vortex/` (it needs only `vortex_core`). Includers
+  updated: `vortex_stdlib.cpp`, vlace's `compiler.cpp`, vicon's `driver.cpp`, `apps/vquery/main.cpp`
+  and the two reference tests. No forwarding header; the Makefile globs sources.
+- **vprolog `#N` literal.** Spelling `#N` (decimal digits straight after `#`), the spelling every
+  other front end prints. `#` has no meaning in this dialect (not an operator, not a comment
+  character; comments are `%`), so there was no collision and no reason to pick a different
+  spelling. A new `CellReference` token, an AST `Reference` term, a parser primary and a compiler
+  arm that calls `ArenaManifold::makeReference`. A cell the arena does not hold throws
+  `LogicRefusal` naming it ("reference #N names a cell the arena does not hold"); a `#` with no
+  digits, or a number beyond `CellRef`, is a lexer error. The literal never becomes an integer, so
+  `#42 = 42` fails. REPL-level tests (they go through `Compiler::compileQuery(string)`, which is
+  what the REPL calls) are `VprologCellReferenceLiteralTest` in `vprolog_cell_reference_test.cpp`.
+- **vicon optionals.** The `noCell` defaults were of three kinds. Per-program plumbing (`haltOp_`,
+  `failOp_`, `resultCell_`, `nullCell_`, `scratchCell_`, `zero_`, `one_`, `negOne_`, `retResolve_`,
+  and the produce context) exists as a group from the start of `compile()`, so one
+  `std::optional<Plumbing>` guards them and `plumbing()` states the misuse once, instead of 11
+  `.value()` calls. `procRes_` is a real `std::optional<CellRef>` that replaces `insideProc_`.
+  `CompiledProgram`'s four cells are always set on success and carry no default. `LoopContext`'s
+  five fields are optionals. Dead `EmitResult` and `scanSubject_` were deleted; `emitLiteral`'s
+  `lit` and `emitCall`'s `body` became lambda results. No bug surfaced: `LoopContext` is never
+  pushed, so `break`/`next` are always refused as outside a loop.
