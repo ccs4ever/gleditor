@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/link_navigation.hpp"
 #include "common/xanadu/reader_link_packages.hpp"
@@ -12,7 +13,7 @@ class ReaderLinkPackagesTest : public testing::Test {
 protected:
   MutableKeys keys = createMutableKeys();
   std::filesystem::path root =
-      std::filesystem::temp_directory_path() / keys.publicKey.hex();
+      test_support::scratchRoot() / keys.publicKey.hex();
   Scroll scroll = Scroll::ofTorrentFile(
       makeTorrent(
           std::vector<TorrentContent>{

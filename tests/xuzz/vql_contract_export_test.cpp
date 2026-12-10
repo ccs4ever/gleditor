@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -38,7 +39,7 @@ public:
   TemporaryDirectory() {
     const auto stamp =
         std::chrono::steady_clock::now().time_since_epoch().count();
-    path_ = fs::temp_directory_path() /
+    path_ = test_support::scratchRoot() /
             ("vql_contract_export_" + std::to_string(stamp));
     fs::create_directories(path_);
   }

@@ -20,6 +20,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include <gleditor/media_stream.hpp>
 
 using gleditor::ByteRange;
@@ -144,7 +145,7 @@ TEST(MediaStreamTest, MemoryMediaStreamFromBytesAndData) {
 }
 
 TEST(MediaStreamTest, FileMediaStreamNonExistent) {
-  EXPECT_THROW(FileMediaStream(std::filesystem::temp_directory_path().string()),
+  EXPECT_THROW(FileMediaStream(test_support::scratchRoot().string()),
                std::ios_base::failure);
   EXPECT_THROW(FileMediaStream("/path/to/non_existent_file_xyz_123.bin"),
                std::ios_base::failure);
@@ -240,7 +241,7 @@ TEST(MediaStreamTest, VlcStreamCallbacksBridge) {
 
 TEST(MediaStreamTest, EmptyFileHasKnownZeroSizeWhileDisappearedFileIsAnError) {
   const auto path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("gleditor-stream-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

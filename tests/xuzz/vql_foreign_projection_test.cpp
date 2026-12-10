@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -48,7 +49,7 @@ struct ForeignProfileSource {
 
 ForeignSource makeForeignSource(const std::string_view name) {
   const auto directory =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_foreign_projection_" + std::string{name} + "_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -94,7 +95,7 @@ CellRef appendProxy(ArenaManifold &arena, const std::uint32_t space,
 ForeignProfileSource makeForeignProfileSource(const std::size_t count,
                                               const std::string_view label) {
   const auto directory =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_foreign_profile_" + std::string{label} + "_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/mail_transport.hpp"
 
 #include <gtest/gtest.h>
@@ -184,7 +185,9 @@ private:
       EVP_PKEY_free(key);
       throw std::runtime_error("TLS fixture server initialization failed");
     }
-    char path[]  = "/tmp/xuzz-smtp-ca-XXXXXX";
+    auto pathText =
+        (test_support::scratchRoot() / "xuzz-smtp-ca-XXXXXX").string();
+    char *path   = pathText.data();
     const int fd = ::mkstemp(path);
     if (fd < 0) {
       SSL_CTX_free(context);

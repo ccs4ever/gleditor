@@ -704,7 +704,7 @@ COMMON_UI_OBJS     := $(call obj,$(COMMON_UI_SRCS))
 XUDU_CORE_OBJS  := $(COMMON_XANADU_OBJS)
 XUZZ_OBJS       := $(call obj,$(XUZZ_SRCS))
 # One refusal to run without the XDG redirect, shared by all three binaries.
-TEST_SUPPORT_SRCS := tests/support/xdg_guard.cpp
+TEST_SUPPORT_SRCS := tests/support/xdg_guard.cpp tests/support/scratch_dir.cpp
 LIB_TEST_SRCS    += $(TEST_SUPPORT_SRCS)
 ZIGZAG_TEST_SRCS += $(TEST_SUPPORT_SRCS)
 XUZZ_TEST_SRCS   += $(TEST_SUPPORT_SRCS)
@@ -1467,11 +1467,21 @@ TEST_FILTER ?= -$(SWARM_NETNS_TESTS)
 TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
 	xudu-swarm-peer vquery vpl vplc vprolog vlace vlacec vicon viconc vagent)
 
+# The suites' scratch files go under the build tree, not the shared /tmp: a
+# leak is then visible (and counted by tests/support/scratch_dir.cpp, which
+# fails the run under GLEDITOR_TEST_TMP_STRICT) instead of filling a tmpfs
+# quota that other people's runs also need. Set on the test commands only, so
+# compilers and ccache keep the ordinary TMPDIR.
+TEST_TMPDIR   ?= $(CURDIR)/build/test-tmp
+TEST_TMP_ENV  := TMPDIR=$(TEST_TMPDIR) GLEDITOR_TEST_TMP_STRICT=1
+
 .PHONY: test test/all test/integration test/e2e-orchestration
 test: $(TEST_PROGRAMS) $(OBJDIR)/gleditor_test $(OBJDIR)/xuzz_test $(OBJDIR)/zigzag_test
-	$(OBJDIR)/gleditor_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
-	$(OBJDIR)/xuzz_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
-	$(OBJDIR)/zigzag_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	@rm -rf $(TEST_TMPDIR) && mkdir -p $(TEST_TMPDIR)
+	$(TEST_TMP_ENV) $(OBJDIR)/gleditor_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	$(TEST_TMP_ENV) $(OBJDIR)/xuzz_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	$(TEST_TMP_ENV) $(OBJDIR)/zigzag_test $(if $(TEST_FILTER),--gtest_filter='$(TEST_FILTER)')
+	@rm -rf $(TEST_TMPDIR)
 	@if [ -z "$(TEST_FILTER)" ] || [ "$(TEST_FILTER)" = "-$(SWARM_NETNS_TESTS)" ] || echo "$(TEST_FILTER)" | grep -qE 'Swarm|MutableName|PublicationOutboxNetwork|\*'; then \
 		tools/swarm-netns-test.sh && \
 		XUDU_SWARM_TEST_FILTER='PublicationOutboxNetworkTest.*:MeshCheckpointNetworkTest.*' tools/swarm-netns-test.sh; \

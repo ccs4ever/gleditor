@@ -25,6 +25,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/meta.hpp"
@@ -83,7 +84,7 @@ TEST(VortexCellIntTest, RoundTripReturnsTheSameCellForCellsAndDimensions) {
 TEST(VortexCellIntTest, RoundTripReturnsADurableBaseCell) {
   xanadu::UserPermascroll::Config config;
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_cell_int_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -432,7 +433,7 @@ TEST(VortexCellIntTest, MeshRefusesBothAsImpureNamingTheOpcode) {
 TEST(VortexCellIntTest, AHistoryChainIndexNamesNoCell) {
   xanadu::UserPermascroll::Config config;
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_cell_int_chain_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -478,7 +479,7 @@ TEST(VortexCellIntTest, AHistoryChainIndexNamesNoCell) {
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_cell_int_export_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

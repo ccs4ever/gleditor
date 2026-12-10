@@ -26,6 +26,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/effect_runtime.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -350,7 +351,9 @@ private:
     if (!context || SSL_CTX_use_certificate(context, certificate) != 1 ||
         SSL_CTX_use_PrivateKey(context, key) != 1)
       throw std::runtime_error("SMTP TLS fixture initialization failed");
-    char path[]  = "/tmp/xuzz-effect-smtp-ca-XXXXXX";
+    auto pathText =
+        (test_support::scratchRoot() / "xuzz-effect-smtp-ca-XXXXXX").string();
+    char *path   = pathText.data();
     const int fd = ::mkstemp(path);
     if (fd < 0) throw std::runtime_error("SMTP TLS CA file creation failed");
     ::close(fd);
@@ -476,7 +479,7 @@ private:
 class EffectCommunicationsTest : public ::testing::Test {
 protected:
   std::filesystem::path parent =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-effect-communications-" +
        xanadu::UserPermascroll::generateUniqueDeviceId());
   std::filesystem::path path = parent / "case";

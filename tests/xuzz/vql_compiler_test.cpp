@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -341,7 +342,7 @@ TEST_F(VQLCompilerTest, ExportToStorePersistence) {
 
   // Save to temporary directory and verify reloading
   std::string tempDir =
-      "/tmp/test_vql_compiler_store_" +
+      (test_support::scratchRoot() / "test_vql_compiler_store_").string() +
       std::to_string(
           std::chrono::system_clock::now().time_since_epoch().count());
   std::filesystem::create_directories(tempDir);

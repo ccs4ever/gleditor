@@ -10,6 +10,7 @@
 #include <thread>
 #include <tuple>
 
+#include "../support/scratch_dir.hpp"
 #include "common/ui/evidence/evidence_case_panel.hpp"
 #include "common/xanadu/evidence/evidence_case.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -229,7 +230,7 @@ TEST(EvidencePanelTest,
      MailDraftEnvelopeContentAndReviewKeepCaptionsAndOccurrencesVisible) {
   const auto unique =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto path = std::filesystem::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("gleditor-mail-draft-panel-" + std::to_string(unique));
   struct Cleanup {
     std::filesystem::path path;
@@ -399,7 +400,7 @@ TEST(EvidencePanelTest, WindowInputsBoundsAndLimitsAreReachableByNamedScreens) {
 TEST(EvidencePanelTest, WindowFormRunsAgainstAStoredSqliteObservation) {
   const auto unique =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto directory = std::filesystem::temp_directory_path() /
+  const auto directory = test_support::scratchRoot() /
                          ("gleditor-window-panel-" + std::to_string(unique));
   struct Cleanup {
     std::filesystem::path path;
@@ -490,7 +491,7 @@ TEST(EvidencePanelTest, WindowFormRunsAgainstAStoredSqliteObservation) {
 TEST(EvidencePanelTest, NewSourceAndNoteUseVisibleOverlayControls) {
   const auto unique =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto path = std::filesystem::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("gleditor-evidence-panel-" + std::to_string(unique));
   struct Cleanup {
     std::filesystem::path path;
@@ -533,7 +534,7 @@ TEST(EvidencePanelTest, NewSourceAndNoteUseVisibleOverlayControls) {
 TEST(EvidencePanelTest, LocatesUtf8BytesPreviewsThenPinsTheVerifiedSpan) {
   const auto unique =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto path = std::filesystem::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("gleditor-evidence-span-" + std::to_string(unique));
   struct Cleanup {
     std::filesystem::path path;
@@ -703,7 +704,7 @@ TEST(EvidencePanelTest, LocatesUtf8BytesPreviewsThenPinsTheVerifiedSpan) {
 TEST(EvidencePanelTest, FakeWorkRequiresVisibleReviewGrantAndDispatchSteps) {
   const auto unique =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto path = std::filesystem::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("gleditor-evidence-work-" + std::to_string(unique));
   struct Cleanup {
     std::filesystem::path path;
@@ -805,7 +806,7 @@ TEST(EvidencePanelTest, FakeWorkRequiresVisibleReviewGrantAndDispatchSteps) {
 TEST(EvidencePanelTest, HistoryTextIsImportedWithoutCreatingAnAttempt) {
   const auto unique =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto path = std::filesystem::temp_directory_path() /
+  const auto path = test_support::scratchRoot() /
                     ("gleditor-evidence-history-" + std::to_string(unique));
   struct Cleanup {
     std::filesystem::path path;

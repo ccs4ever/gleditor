@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -28,8 +29,8 @@ std::string quote(const std::string &value) {
 
 class EvidenceWindowControllerTest : public ::testing::Test {
 protected:
-  std::filesystem::path directory = std::filesystem::temp_directory_path() /
-                                    ("evidence-window-controller-" +
+  std::filesystem::path directory =
+      test_support::scratchRoot() / ("evidence-window-controller-" +
                                      UserPermascroll::generateUniqueDeviceId());
   std::filesystem::path database          = directory / "events.sqlite";
   std::shared_ptr<UserPermascroll> scroll = std::make_shared<UserPermascroll>();

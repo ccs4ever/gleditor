@@ -30,6 +30,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -53,7 +54,7 @@ using namespace zigzag::vortex;
 //     sub/
 //       c.txt       "gamma"
 std::filesystem::path makeFixture() {
-  auto base = std::filesystem::temp_directory_path() /
+  auto base = test_support::scratchRoot() /
               ("vlens_vprolog_" + std::to_string(::getpid()));
   std::filesystem::remove_all(base);
   std::filesystem::create_directories(base / "sub");

@@ -21,6 +21,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -47,7 +48,7 @@ const auto anyMayMove     = [](CellRef) { return true; };
 
 struct TempDir {
   fs::path path =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("handle_refs_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

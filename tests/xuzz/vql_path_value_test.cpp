@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vagent/meta.hpp"
@@ -527,7 +528,7 @@ TEST(VQLPathValueOpcodeTest, MeshRefusesItAsImpureNamingTheOpcode) {
 // handle, a cell, with the rest of the arena.
 TEST(VQLPathValueOpcodeTest, ExportDoesNotRefuseAProgramApplyingAPath) {
   namespace fs        = std::filesystem;
-  const auto base     = fs::temp_directory_path() / "rp2-export-XXXXXX";
+  const auto base     = test_support::scratchRoot() / "rp2-export-XXXXXX";
   std::string pattern = base.string();
   ASSERT_NE(mkdtemp(pattern.data()), nullptr);
   const fs::path dir{pattern};

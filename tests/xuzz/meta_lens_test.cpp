@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -41,8 +42,8 @@ struct StoreFixture {
   std::unique_ptr<zigzag::Manifold> fold;
 
   StoreFixture() {
-    dir =
-        fs::temp_directory_path() / ("meta-lens-" + std::to_string(::getpid()));
+    dir = test_support::scratchRoot() /
+          ("meta-lens-" + std::to_string(::getpid()));
     UserPermascroll::Config cfg;
     cfg.storageDir = dir / "permascroll";
     auto perma     = std::make_shared<UserPermascroll>(cfg);

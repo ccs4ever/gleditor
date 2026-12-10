@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
@@ -312,7 +313,7 @@ TEST(ProjectTopologyOpcodeTest, AnIsolatedCopyAnswersWithoutTouchingHome) {
 
 TEST(ProjectTopologyOpcodeTest, AQuoteCopyKeepsItsSpansAndSpace) {
   const auto directory =
-      std::filesystem::temp_directory_path() / "project_topology_quote_test";
+      test_support::scratchRoot() / "project_topology_quote_test";
   std::filesystem::remove_all(directory);
   {
     xanadu::UserPermascroll::Config config;
@@ -413,7 +414,7 @@ TEST(ProjectTopologyOpcodeTest,
   // proxy; that is an ordinary read in this arena, so a refusal leaves no copy
   // and writes no source cell, but the proxies the walk needed remain.
   const auto directory =
-      std::filesystem::temp_directory_path() / "project_topology_proxy_test";
+      test_support::scratchRoot() / "project_topology_proxy_test";
   std::filesystem::remove_all(directory);
   {
     xanadu::UserPermascroll::Config config;

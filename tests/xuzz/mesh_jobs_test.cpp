@@ -5,6 +5,7 @@
 #include <future>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/resolver.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -24,7 +25,7 @@ protected:
   NodeId requester{peer.toString(), requesterKeys.publicKey.hex(), 1};
   NodeId worker{std::string(40, 'B'), workerKeys.publicKey.hex(), 3};
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xanadu-mesh-jobs-" + workerKeys.publicKey.hex());
   std::shared_ptr<xanadu::DirectoryContentSource> source =
       std::make_shared<xanadu::DirectoryContentSource>();

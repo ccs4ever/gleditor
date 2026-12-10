@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/publication_ledger.hpp"
 
 namespace xanadu {
@@ -152,7 +153,7 @@ TEST(PublicationLedgerTest, TsvSerializationRoundTrip) {
   // File save/load
   namespace fs = std::filesystem;
   const fs::path tempPath =
-      fs::temp_directory_path() / "test_publication_ledger.tsv";
+      test_support::scratchRoot() / "test_publication_ledger.tsv";
   EXPECT_TRUE(original.saveToFile(tempPath.string()));
 
   const auto fromFile = PublicationLedger::loadFromFile(tempPath.string());

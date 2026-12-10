@@ -11,6 +11,7 @@
 #include <string>
 #include <tuple>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/segmented_primedia_spool.hpp"
 
 namespace {
@@ -40,8 +41,7 @@ TEST(SegmentedPrimediaSpoolTest, appendAndReadLocalSpans) {
 }
 
 TEST(SegmentedPrimediaSpoolTest, multiSegmentContinuityAcrossSeals) {
-  const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_primedia_seal_test";
+  const auto tempDir = test_support::scratchRoot() / "xudu_primedia_seal_test";
   std::filesystem::create_directories(tempDir);
   const auto seg1Path = tempDir / "seg1.spool";
 
@@ -75,7 +75,7 @@ TEST(SegmentedPrimediaSpoolTest, multiSegmentContinuityAcrossSeals) {
 
 TEST(SegmentedPrimediaSpoolTest, LifecycleAndActiveSegments) {
   const auto tempDir =
-      std::filesystem::temp_directory_path() / "xudu_primedia_lifecycle_test";
+      test_support::scratchRoot() / "xudu_primedia_lifecycle_test";
   std::filesystem::create_directories(tempDir);
   const auto active1 = tempDir / "active1.spool";
   const auto active2 = tempDir / "active2.spool";
@@ -172,7 +172,7 @@ struct ActiveSegmentTest : testing::Test {
 
   void SetUp() override {
     dir =
-        std::filesystem::temp_directory_path() /
+        test_support::scratchRoot() /
         ("xudu-primedia-" +
          std::string(
              ::testing::UnitTest::GetInstance()->current_test_info()->name()));

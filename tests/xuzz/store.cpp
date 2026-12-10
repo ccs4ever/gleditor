@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/binary_ops.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/microversion.hpp"
@@ -492,7 +493,7 @@ struct StoreRoundTripTest : testing::Test {
   void SetUp() override {
     perma = std::make_shared<xanadu::UserPermascroll>();
     dir =
-        std::filesystem::temp_directory_path() /
+        test_support::scratchRoot() /
         ("xudu-test-" +
          std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
          "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());

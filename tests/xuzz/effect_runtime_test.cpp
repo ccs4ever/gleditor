@@ -17,6 +17,7 @@
 #include <unistd.h>
 #endif
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/effect_runtime.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -26,7 +27,7 @@ using namespace xanadu::evidence;
 class EffectRuntimeTest : public ::testing::Test {
 protected:
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-effect-runtime-" +
        xanadu::UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<xanadu::UserPermascroll> scroll =
@@ -311,7 +312,10 @@ TEST_F(EffectRuntimeTest,
   std::filesystem::path receiptInbox;
   for (const auto &entry :
        std::filesystem::directory_iterator(path.parent_path())) {
-    if (entry.path().filename().string().starts_with(inboxPrefix)) {
+    // The case's `<name>.owner.lock` sits beside it and shares the prefix; the
+    // directory order is the filesystem's, so only the directory is the inbox.
+    if (entry.is_directory() &&
+        entry.path().filename().string().starts_with(inboxPrefix)) {
       receiptInbox = entry.path();
       break;
     }

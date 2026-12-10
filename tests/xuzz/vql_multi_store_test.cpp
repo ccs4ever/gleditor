@@ -13,6 +13,7 @@
 #include <string>
 #include <tuple>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/store_loader.hpp"
@@ -31,7 +32,7 @@ using zigzag::DimVector;
 using zigzag::noCell;
 
 fs::path tempStoreDir(const std::string &name) {
-  const auto dir = fs::temp_directory_path() / ("vql_store_test_" + name);
+  const auto dir = test_support::scratchRoot() / ("vql_store_test_" + name);
   fs::remove_all(dir);
   fs::create_directories(dir);
   return dir;

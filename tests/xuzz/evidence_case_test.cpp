@@ -11,6 +11,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_case.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -20,7 +21,7 @@ using namespace xanadu::evidence;
 class EvidenceCaseTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-case-" + xanadu::UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<xanadu::UserPermascroll> scroll =
       std::make_shared<xanadu::UserPermascroll>();

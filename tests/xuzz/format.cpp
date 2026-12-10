@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <string>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/format.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/ops.hpp"
@@ -199,7 +200,7 @@ struct StoreFormatRoundTripTest : testing::Test {
   void SetUp() override {
     perma = std::make_shared<xanadu::UserPermascroll>();
     dir =
-        std::filesystem::temp_directory_path() /
+        test_support::scratchRoot() /
         ("xudu-format-test-" +
          std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
          "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());

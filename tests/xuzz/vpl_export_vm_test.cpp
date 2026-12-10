@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -18,7 +19,7 @@ namespace {
 class VPLExportVMTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    root = std::filesystem::temp_directory_path() /
+    root = test_support::scratchRoot() /
            ("vpl_export_vm_" +
             std::to_string(
                 std::chrono::steady_clock::now().time_since_epoch().count()));

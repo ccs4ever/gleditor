@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/effect_adapter.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -23,7 +24,7 @@ using Db = std::unique_ptr<sqlite3, DbCloser>;
 class SqlPatchTest : public ::testing::Test {
 protected:
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-sql-patch-" +
        xanadu::UserPermascroll::generateUniqueDeviceId() + ".db");
 

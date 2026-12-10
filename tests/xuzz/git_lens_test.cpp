@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/git_lens.hpp"
@@ -31,8 +32,8 @@ using zigzag::vortex::VortexCore;
 struct GitFixture {
   fs::path repo;
   GitFixture(std::size_t n) {
-    repo =
-        fs::temp_directory_path() / ("git-lens-" + std::to_string(::getpid()));
+    repo = test_support::scratchRoot() /
+           ("git-lens-" + std::to_string(::getpid()));
     fs::remove_all(repo);
     fs::create_directories(repo);
     run("git init -q -b main " + repo.string());

@@ -24,6 +24,7 @@
 #include <string>
 #include <string_view>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
@@ -211,7 +212,7 @@ TEST(OpcodeTablesAgreeTest, TheMeshRefusesExactlyWhatARowMarksNotRunnable) {
 
 std::string exportError(const OpcodeKind kind) {
   namespace fs        = std::filesystem;
-  const auto base     = fs::temp_directory_path() / "opcode-table-XXXXXX";
+  const auto base     = test_support::scratchRoot() / "opcode-table-XXXXXX";
   std::string pattern = base.string();
   EXPECT_NE(mkdtemp(pattern.data()), nullptr);
   const fs::path dir{pattern};

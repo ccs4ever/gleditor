@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/zigzag/sqlite_backend.hpp"
 
 namespace {
@@ -31,7 +32,7 @@ struct FixtureDb {
   fs::path path;
 
   explicit FixtureDb(std::string_view journalMode, bool populate = true) {
-    path = fs::temp_directory_path() /
+    path = test_support::scratchRoot() /
            ("sqlite-backend-test-" + std::to_string(::getpid()) + "-" +
             std::to_string(counter++) + ".db");
     sqlite3 *db = nullptr;
@@ -318,7 +319,7 @@ TEST(SqliteBackendTest, BlobBudgetTruncatesButDoesNotFail) {
 TEST(SqliteBackendTest, PathWithQueryCharsOpensCleanly) {
   // A literal '?'/'#' in a filename would parse as URI query/fragment
   // without the percent-encoding in open().
-  const auto dir = fs::temp_directory_path();
+  const auto dir = test_support::scratchRoot();
   const auto odd = dir / ("sqlite-backend-test-odd?name#frag.db");
   {
     sqlite3 *db = nullptr;

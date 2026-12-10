@@ -23,6 +23,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
@@ -130,7 +131,7 @@ TEST(VortexEpochOfCellTest, ARecordedEpochTellsAReusedNumberFromTheOriginal) {
 TEST(VortexEpochOfCellTest, ADurableBaseCellIsBornInEpochZero) {
   xanadu::UserPermascroll::Config config;
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_epoch_of_cell_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -457,7 +458,7 @@ TEST(VortexEpochOfCellTest, TheMeshDecodeCeilingStopsAfterIt) {
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_epoch_of_cell_export_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

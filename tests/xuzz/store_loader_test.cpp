@@ -3,6 +3,7 @@
  * @brief Unit tests for StoreLoader native import and air-gapped fat store
  *        reconstitution with minimal primedia fragments.
  */
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/compact_op.hpp"
 #include "common/xanadu/link_package.hpp"
 #include "common/xanadu/session_container.hpp"
@@ -63,7 +64,7 @@ std::string computeSha256Hex(std::span<const std::uint8_t> data) {
 class StoreLoaderTest : public ::testing::Test {
 protected:
   void SetUp() override {
-    testDir_ = std::filesystem::temp_directory_path() /
+    testDir_ = test_support::scratchRoot() /
                ("store_loader_test_" + std::to_string(std::time(nullptr)));
     std::filesystem::create_directories(testDir_);
   }

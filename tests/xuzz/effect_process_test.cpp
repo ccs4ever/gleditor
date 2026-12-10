@@ -1,3 +1,4 @@
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/effect_adapter.hpp"
 
 #include <gtest/gtest.h>
@@ -83,7 +84,7 @@ TEST(ProcessEffectTest, UsesOwnedWorkingDirectoryEnvironmentAndStdin) {
   ASSERT_FALSE(shellPath.empty());
   ASSERT_FALSE(catPath.empty());
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("gleditor-effect-cwd-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -144,7 +145,7 @@ TEST(ProcessEffectTest, BoundsOutputDrainWhenDescendantEscapesProcessGroup) {
     GTEST_SKIP() << "Requires POSIX sh, setsid, and sleep executables";
 
   const auto pidFile =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("gleditor-effect-escaped-child-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -278,7 +279,7 @@ TEST(ProcessEffectTest, ChangedExecutableBytesInvalidatePinnedAuthority) {
   const auto printfPath = executable("printf");
   ASSERT_FALSE(printfPath.empty());
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("gleditor-effect-target-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

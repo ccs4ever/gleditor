@@ -9,6 +9,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
@@ -101,7 +102,7 @@ TEST(VQLSortTest, LambdaReceivesEachCandidateAsItsContext) {
 TEST(VQLSortTest, SortingAStoreProxyDoesNotAppendStoreOperations) {
   int unique{};
   const auto path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_sort_" + std::to_string(reinterpret_cast<std::uintptr_t>(&unique)));
   UserPermascroll::Config config;
   config.storageDir = path / "permascroll";

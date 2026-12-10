@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/capture.hpp"
 
 namespace {
@@ -36,8 +37,7 @@ class TemporaryDatabase {
 public:
   TemporaryDatabase() {
     auto pattern =
-        (std::filesystem::temp_directory_path() / "gleditor-capture-XXXXXX")
-            .string();
+        (test_support::scratchRoot() / "gleditor-capture-XXXXXX").string();
     std::vector<char> writable(pattern.begin(), pattern.end());
     writable.push_back('\0');
     const int descriptor = mkstemp(writable.data());

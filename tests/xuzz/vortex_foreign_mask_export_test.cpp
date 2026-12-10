@@ -13,6 +13,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -25,7 +26,7 @@ namespace fs = std::filesystem;
 
 struct TempDir {
   fs::path path =
-      fs::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_foreign_mask_export_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

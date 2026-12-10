@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/extern_ref.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/ops.hpp"
@@ -55,7 +56,7 @@ using zigzag::Space;
 
 fs::path tempStoreDir(const std::string &name) {
   const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-  const auto dir = fs::temp_directory_path() /
+  const auto dir = test_support::scratchRoot() /
                    ("arena_fed_test_" + name + "_" + std::to_string(now));
   fs::remove_all(dir);
   fs::create_directories(dir);

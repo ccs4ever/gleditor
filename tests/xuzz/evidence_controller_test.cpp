@@ -8,6 +8,7 @@
 #include <sstream>
 #include <thread>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/evidence/evidence_controller.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -23,7 +24,7 @@ std::string quoteArgument(std::string_view text) {
 class EvidenceControllerTest : public ::testing::Test {
 protected:
   std::filesystem::path directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("evidence-controller-" +
        xanadu::UserPermascroll::generateUniqueDeviceId());
   std::shared_ptr<xanadu::UserPermascroll> scroll =

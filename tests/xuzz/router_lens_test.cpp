@@ -16,6 +16,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/filesystem_lens.hpp"
@@ -48,7 +49,7 @@ struct RouterFixture {
   fs::path txtFile;
 
   RouterFixture() {
-    dir = fs::temp_directory_path() /
+    dir = test_support::scratchRoot() /
           ("router-lens-" + std::to_string(::getpid()));
     fs::remove_all(dir);
     fs::create_directories(dir);

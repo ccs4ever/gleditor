@@ -9,6 +9,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -17,7 +18,7 @@ namespace {
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_bindings_export_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

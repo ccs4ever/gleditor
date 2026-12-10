@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 
@@ -59,7 +60,7 @@ ProcessResult runVQuery(const std::string &args) {
 class VQueryE2ETest : public ::testing::Test {
 protected:
   void SetUp() override {
-    testDir = fs::temp_directory_path() /
+    testDir = test_support::scratchRoot() /
               ("vquery_test_" + std::to_string(std::rand()));
     fs::create_directories(testDir);
   }

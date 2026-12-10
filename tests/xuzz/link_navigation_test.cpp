@@ -9,6 +9,7 @@
 #include <variant>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/link_navigation.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "two_by_three_fixture.hpp"
@@ -396,7 +397,7 @@ TEST(LinkNavigationTest, ActivityForwardChoosesEitherExistingBranch) {
 TEST(LinkNavigationTest, AuthoredManyToManyLinkSurvivesStoreReopen) {
   auto fixture = xuzz_test::makeTwoByThree();
   const auto directory =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("xuzz-link-reopen-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

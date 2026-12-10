@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -30,7 +31,7 @@ using zigzag::vortex::OpcodeKind;
 
 struct TempDir {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vortex_closures_" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));

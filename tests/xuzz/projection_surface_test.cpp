@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/zigzag/config_lens.hpp"
 #include "common/xanadu/zigzag/filesystem_lens.hpp"
 #include "common/xanadu/zigzag/projection_surface.hpp"
@@ -29,7 +30,7 @@ namespace fs = std::filesystem;
 struct Fixture {
   fs::path root;
   Fixture() {
-    root = fs::temp_directory_path() /
+    root = test_support::scratchRoot() /
            ("proj_surface_" + std::to_string(::getpid()));
     fs::remove_all(root);
     fs::create_directories(root / "sub");

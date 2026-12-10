@@ -13,6 +13,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -37,7 +38,7 @@ struct FindFixture : ::testing::Test {
 
   void SetUp() override {
     dir =
-        fs::temp_directory_path() /
+        test_support::scratchRoot() /
         ("vql_find_test_" +
          std::string(
              ::testing::UnitTest::GetInstance()->current_test_info()->name()));

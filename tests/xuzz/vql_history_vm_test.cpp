@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/parser.hpp"
@@ -23,7 +24,7 @@ using zigzag::DimVector;
 
 struct PinnedStore {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_history_vm_" + UserPermascroll::generateUniqueDeviceId());
   UserPermascroll::Config config = [] {
     UserPermascroll::Config cfg;

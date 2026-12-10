@@ -8,6 +8,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
@@ -22,7 +23,7 @@ using zigzag::DimVector;
 
 struct HistoryFixture {
   std::filesystem::path path =
-      std::filesystem::temp_directory_path() /
+      test_support::scratchRoot() /
       ("vql_history_" + std::to_string(reinterpret_cast<std::uintptr_t>(this)));
   UserPermascroll::Config config = [] {
     UserPermascroll::Config cfg;

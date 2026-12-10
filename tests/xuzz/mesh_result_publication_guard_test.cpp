@@ -7,6 +7,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
@@ -18,7 +19,7 @@ namespace {
 class TemporaryDirectory {
 public:
   TemporaryDirectory()
-      : path_(std::filesystem::temp_directory_path() /
+      : path_(test_support::scratchRoot() /
               ("mesh_result_publication_guard_" +
                std::to_string(std::chrono::steady_clock::now()
                                   .time_since_epoch()

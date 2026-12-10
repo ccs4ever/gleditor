@@ -117,6 +117,16 @@ set and none lies inside the real home's `.local/share`, `.config` or `.cache`. 
 global environment, `tests/support/xdg_guard.cpp`, linked into all three. `tools/*.sh` that launch
 binaries source `tools/xdg-redirect.sh`, which defaults the three into `build/xdg/`.
 
+### Scratch files
+
+A test never names `/tmp` or calls `temp_directory_path()` itself. It takes paths from
+`tests/support/scratch_dir.hpp` (`test_support::scratchRoot()`, `scratchPath()`, `scratchDir()`, or
+the RAII `ScopedTempDir`): one per-process directory under `$TMPDIR`, removed when the binary exits
+even if a test failed an ASSERT. `make test` points `TMPDIR` at `build/test-tmp` and sets
+`GLEDITOR_TEST_TMP_STRICT=1`, so a test binary that leaves anything else in `$TMPDIR` fails its run
+(without the variable it only warns). Outside make, export `TMPDIR=$PWD/build/tmp` with the other
+variables below and count what is left.
+
 ### Running them
 
 ```sh

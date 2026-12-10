@@ -18,6 +18,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/scratch_dir.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/filesystem_lens.hpp"
@@ -37,8 +38,8 @@ using zigzag::ProjectionSession;
 //     sub/
 //       c.txt       "gamma"
 std::filesystem::path makeFixture() {
-  auto base = std::filesystem::temp_directory_path() /
-              ("vlens_fix_" + std::to_string(::getpid()));
+  auto base =
+      test_support::scratchRoot() / ("vlens_fix_" + std::to_string(::getpid()));
   std::filesystem::remove_all(base);
   std::filesystem::create_directories(base / "sub");
   auto write = [](const std::filesystem::path &p, const std::string &s) {
