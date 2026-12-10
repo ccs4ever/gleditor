@@ -14,7 +14,7 @@
 // resolves a member by its index in the home directory's +d.agents
 // rank (VagentExecutor's agentCellOf convention: the declared agent
 // is sequence 1). The durable half of the translation is a `pid`
-// varsRecord on the member cell carrying the rendered mesh key —
+// varsRecord on the member cell whose value is a pid cell (parts on d.pid-*) —
 // written by noteMemberPid at spawn-completion and rewritten by
 // genesis on each reincarnation — so a crashed adapter loses no
 // mapping and a migrated member's identity follows it.
@@ -127,11 +127,11 @@ public:
 
   /// Write the member's durable mesh identity — the `pid` record a
   /// later memberForPid resolves through. Idempotent; a reincarnation
-  /// overwrites the prior incarnation's key.
+  /// overwrites the prior incarnation's pid.
   void noteMemberPid(zigzag::vortex::WorkerContext &ctx, zigzag::CellRef member,
                      const zigzag::vortex::mesh::ActorPid &pid) const;
 
-  /// The member whose `pid` record names @p pid's rendered key, if
+  /// The member whose `pid` record names @p pid, if
   /// any — the only sound resolution for a mesh pid, whose
   /// spawnSequence is the runtime's global counter, never a member
   /// index.

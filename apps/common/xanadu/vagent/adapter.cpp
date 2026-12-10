@@ -21,56 +21,13 @@ using zigzag::CellRef;
 using zigzag::DimVector;
 using zigzag::noCell;
 
-/// The same key shape MeshActorRuntime::pidKey renders — a private
-/// static there, so the adapter keeps its own copy; the two must agree
-/// because the mesh's actors_ map and a member's `pid` record are the
-/// same lookup from opposite sides.
-[[nodiscard]] std::string renderPid(const mesh::ActorPid &pid) {
-  return std::to_string(pid.node.size()) + ":" + pid.node +
-         std::to_string(pid.cursor.size()) + ":" + pid.cursor + ":" +
-         std::to_string(pid.epoch) + ":" + std::to_string(pid.spawnSequence);
-}
-
-/// renderPid's inverse — a member's durable `pid` record text back
-/// into the mesh identity a wire send needs.
-/// `<nlen>:<node><clen>:<cursor>:<epoch>:<seq>`.
-[[nodiscard]] std::optional<mesh::ActorPid> parsePid(std::string_view key) {
-  const auto field = [&](std::size_t &pos) -> std::optional<std::string_view> {
-    const auto colon = key.find(':', pos);
-    if (colon == std::string_view::npos) return std::nullopt;
-    const auto len = [&]() -> std::optional<std::size_t> {
-      try {
-        return static_cast<std::size_t>(
-            std::stoull(std::string{key.substr(pos, colon - pos)}));
-      } catch (...) {
-        return std::nullopt;
-      }
-    }();
-    if (!len) return std::nullopt;
-    pos = colon + 1;
-    if (pos + *len > key.size()) return std::nullopt;
-    const auto out = key.substr(pos, *len);
-    pos += *len;
-    return out;
-  };
-  std::size_t pos = 0;
-  mesh::ActorPid pid;
-  const auto node   = field(pos);
-  const auto cursor = field(pos);
-  if (!node || !cursor || pos >= key.size() || key[pos] != ':')
-    return std::nullopt;
-  ++pos;
-  const auto colon = key.find(':', pos);
-  if (colon == std::string_view::npos) return std::nullopt;
-  try {
-    pid.node          = std::string{*node};
-    pid.cursor        = std::string{*cursor};
-    pid.epoch         = std::stoull(std::string{key.substr(pos, colon - pos)});
-    pid.spawnSequence = std::stoull(std::string{key.substr(colon + 1)});
-  } catch (...) {
-    return std::nullopt;
-  }
-  return pid.isValid() ? std::optional{pid} : std::nullopt;
+/// The text a wire requestId carries for its target, so one broadcast cannot
+/// collide with itself across members. It is encoded here at the boundary,
+/// written once and never read back: the target travels as the pid itself.
+[[nodiscard]] std::string wireRequestSuffix(const mesh::ActorPid &pid) {
+  return std::format("{}:{}{}:{}:{}:{}", pid.node.size(), pid.node,
+                     pid.cursor.size(), pid.cursor, pid.epoch,
+                     pid.spawnSequence);
 }
 
 /// `home +d.dirs → directory +d.agents → member` — the walk
@@ -88,16 +45,13 @@ directoryMembers(zigzag::ArenaManifold &arena,
   return members;
 }
 
-/// The member's durable `pid` record — a text cell holding the
-/// rendered mesh key, overwritten per incarnation.
-[[nodiscard]] std::optional<std::string>
-memberPidKey(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
-             CellRef member) {
+/// The member's durable `pid` record: a pid cell whose parts are cells,
+/// overwritten per incarnation.
+[[nodiscard]] std::optional<mesh::ActorPid>
+memberPidOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+            CellRef member) {
   const auto rec = varsRecord(arena, core, member, "pid", false);
-  if (!rec) return std::nullopt;
-  const auto v = arena.linked(*rec, core.dims().values, DimVector::POS);
-  if (!v) return std::nullopt;
-  return std::string{arena.textOf(*v)};
+  return rec ? readPid(arena, core, *rec) : std::nullopt;
 }
 
 /// The member cell @p member's `$parent` record names — the scalar-ref
@@ -243,7 +197,7 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
   } else {
     const auto members  = directoryMembers(arena, core);
     const auto anyNoted = std::ranges::any_of(members, [&](CellRef m) {
-      return memberPidKey(arena, core, m).has_value();
+      return memberPidOf(arena, core, m).has_value();
     });
     if (!anyNoted) {
       const auto index =
@@ -324,15 +278,10 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
           // swing the $parent scalar now.
           if (const auto pp =
                   varsRecord(arena, core, *self, "$parentPid", false))
-            if (const auto pv =
-                    arena.linked(*pp, core.dims().values, DimVector::POS))
-              if (const auto old = parsePid(arena.textOf(*pv));
+            if (arena.linked(*pp, core.dims().values, DimVector::POS))
+              if (const auto old = readPid(arena, core, *pp);
                   old && old->cursor == exec.message->source->cursor) {
-                zigzag::expectWritten(
-                    arena.unlink(*pp, core.dims().values, DimVector::POS));
-                zigzag::expectWritten(arena.link(
-                    *pp, core.dims().values, DimVector::POS,
-                    arena.makeCell(renderPid(*exec.message->source))));
+                writePid(arena, core, *pp, *exec.message->source);
                 if (const auto prec =
                         varsRecord(arena, core, *self, "$parent", true)) {
                   if (arena.linked(*prec, core.dims().values, DimVector::POS))
@@ -350,8 +299,8 @@ VagentAdapter::operator()(const mesh::ActorExecution &exec,
         // pid must be the member $parent records. Anyone else's stop
         // is consumed and dropped — no refuse kind is defined for it.
         const auto parent = parentMember(arena, core, *self);
-        if (parent != noCell && memberPidKey(arena, core, parent) ==
-                                    renderPid(*exec.message->source)) {
+        if (parent != noCell &&
+            memberPidOf(arena, core, parent) == exec.message->source) {
           executor_.stoppedByParent(arena, core, *self);
           // §4.5's announcement returns over the same arm — the
           // parent hears ChildStopping{cause:"stop"} from the
@@ -491,9 +440,7 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
       noteMemberPid(ctx, parent, *genesis.request->source);
     }
     if (const auto rec = varsRecord(arena, core, self, "$parentPid", true))
-      zigzag::expectWritten(
-          arena.link(*rec, core.dims().values, DimVector::POS,
-                     arena.makeCell(renderPid(*genesis.request->source))));
+      writePid(arena, core, *rec, *genesis.request->source);
   }
   // Rebind the scalar through the durable pid text — first-spawn and
   // resume both land here, so a publish-stale position renames the
@@ -501,18 +448,16 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
   // the old incarnation until Moved{name}'s peer rebind reaches it —
   // member naming on the wire is the deferred half.
   if (const auto rec = varsRecord(arena, core, self, "$parentPid", false))
-    if (const auto v = arena.linked(*rec, core.dims().values, DimVector::POS))
-      if (const auto parentPid = parsePid(arena.textOf(*v)))
-        if (const auto parent = memberForPid(ctx, *parentPid))
-          if (const auto prec =
-                  varsRecord(arena, core, self, "$parent", true)) {
-            if (arena.linked(*prec, core.dims().values, DimVector::POS))
-              zigzag::expectWritten(
-                  arena.unlink(*prec, core.dims().values, DimVector::POS));
-            zigzag::expectWritten(arena.link(*prec, core.dims().values,
-                                             DimVector::POS,
-                                             refCell(arena, core, *parent)));
-          }
+    if (const auto parentPid = readPid(arena, core, *rec))
+      if (const auto parent = memberForPid(ctx, *parentPid))
+        if (const auto prec = varsRecord(arena, core, self, "$parent", true)) {
+          if (arena.linked(*prec, core.dims().values, DimVector::POS))
+            zigzag::expectWritten(
+                arena.unlink(*prec, core.dims().values, DimVector::POS));
+          zigzag::expectWritten(arena.link(*prec, core.dims().values,
+                                           DimVector::POS,
+                                           refCell(arena, core, *parent)));
+        }
 
   if (genesis.transported != nullptr) {
     executor_.resumed(arena, core, self);
@@ -521,7 +466,7 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
     // next committed turn's drain wires to each member's recorded
     // pid. Space hosts are not materialized as members yet; they join
     // the set when the space registry exists.
-    const auto selfKey = memberPidKey(arena, core, self);
+    const auto selfKey = memberPidOf(arena, core, self);
     std::string selfName;
     if (const auto n = arena.linked(self, core.dims().name))
       selfName = std::string{arena.textOf(*n)};
@@ -531,7 +476,7 @@ VagentAdapter::genesis(const mesh::ActorGenesis &genesis,
     for (const CellRef peer : directoryMembers(arena, core))
       if (parentMember(arena, core, peer) == self) targets.push_back(peer);
     for (const CellRef target : targets)
-      if (const auto key = memberPidKey(arena, core, target);
+      if (const auto key = memberPidOf(arena, core, target);
           key && key != selfKey)
         stageSend(ctx, self, target, "Moved", {{"name", selfName}},
                   std::format("moved:{}", target));
@@ -543,7 +488,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
                           CellRef member) const {
   auto &arena        = ctx.arena;
   auto &core         = ctx.core;
-  const auto selfKey = memberPidKey(arena, core, member);
+  const auto selfKey = memberPidOf(arena, core, member);
   // §3.7's remote arm: a member whose `pid` record names another
   // incarnation is wire-reachable — the send rides the same
   // `dispatched` mark the spawn arm uses (at-least-once by ordering,
@@ -551,7 +496,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
   // requestId carries the target's key so one broadcast can't
   // collide with itself across members.
   const auto remoteSend = [&](const OutboxEntry &entry,
-                              const std::string &targetKey) {
+                              const mesh::ActorPid &target) {
     if (entry.cell == noCell ||
         varsRecord(arena, core, entry.cell, "dispatched", false))
       return;
@@ -559,9 +504,8 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       executor_.deliveryFailed(arena, core, entry, DeliveryCause::Transport);
       return;
     }
-    const auto target = parsePid(targetKey);
-    const auto source = selfKey ? parsePid(*selfKey) : std::nullopt;
-    if (!target || !source) {
+    const auto &source = selfKey;
+    if (!source) {
       executor_.deliveryFailed(arena, core, entry, DeliveryCause::Transport);
       return;
     }
@@ -624,9 +568,9 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       spec.fields.emplace_back("__correlation", entry.correlation);
     mesh::ActorMessage message;
     message.type      = MessageType::ActorSend;
-    message.requestId = entry.id + ":" + targetKey;
+    message.requestId = entry.id + ":" + wireRequestSuffix(target);
     message.source    = *source;
-    message.target    = *target;
+    message.target    = target;
     message.value     = renderPercept(spec.name, spec.fields);
     const auto sent   = sendSender_(ctx, message);
     if (!sent) {
@@ -642,7 +586,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
     if (entry.targetMember != noCell) {
       // Member-addressed entries bypass name routing entirely — the
       // target's pid record decides wire-vs-local.
-      if (const auto targetKey = memberPidKey(arena, core, entry.targetMember);
+      if (const auto targetKey = memberPidOf(arena, core, entry.targetMember);
           targetKey && targetKey != selfKey) {
         remoteSend(entry, *targetKey);
       } else {
@@ -756,7 +700,7 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
       // record naming another incarnation turns the delivery into a
       // wire send; the requestId's target key keeps a broadcast to
       // two remote members from colliding on the wire's dedupe.
-      if (const auto targetKey = memberPidKey(arena, core, delivery.agent);
+      if (const auto targetKey = memberPidOf(arena, core, delivery.agent);
           targetKey && targetKey != selfKey) {
         remoteSend(entry, *targetKey);
       } else {
@@ -769,19 +713,15 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
 void VagentAdapter::noteMemberPid(zigzag::vortex::WorkerContext &ctx,
                                   CellRef member,
                                   const mesh::ActorPid &pid) const {
-  const auto rec = varsRecord(ctx.arena, ctx.core, member, "pid", true);
-  if (!rec) return;
-  zigzag::expectWritten(ctx.arena.link(*rec, ctx.core.dims().values,
-                                       DimVector::POS,
-                                       ctx.arena.makeCell(renderPid(pid))));
+  if (const auto rec = varsRecord(ctx.arena, ctx.core, member, "pid", true))
+    writePid(ctx.arena, ctx.core, *rec, pid);
 }
 
 std::optional<CellRef>
 VagentAdapter::memberForPid(zigzag::vortex::WorkerContext &ctx,
                             const mesh::ActorPid &pid) const {
-  const auto key = renderPid(pid);
   for (const CellRef member : directoryMembers(ctx.arena, ctx.core))
-    if (memberPidKey(ctx.arena, ctx.core, member) == key) return member;
+    if (memberPidOf(ctx.arena, ctx.core, member) == pid) return member;
   return std::nullopt;
 }
 
@@ -803,8 +743,7 @@ VagentAdapter::members(zigzag::vortex::WorkerContext &ctx) const {
 std::optional<mesh::ActorPid>
 VagentAdapter::memberPid(zigzag::vortex::WorkerContext &ctx,
                          CellRef member) const {
-  const auto key = memberPidKey(ctx.arena, ctx.core, member);
-  return key ? parsePid(*key) : std::nullopt;
+  return memberPidOf(ctx.arena, ctx.core, member);
 }
 
 std::optional<std::size_t>
