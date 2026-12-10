@@ -1,12 +1,12 @@
 # Vortex operand references: making every wing slot a reference, not a cell number
 
-Status: research and design, plus stages 0 and 1 built (2026-12-04, branch `slotaccess`, section 11).
-Stage 2 onward is not built. The sections below were written before stage 0 and say "no benchmark
-was run"; section 11 holds the numbers. Branch `operandrefs`, based on `feature/vql-completion` at
-`1fc09b53` (the `promotefix` merge). Every claim about code
-cites `path:line` at that commit; paths are under `apps/common/xanadu/` unless they say otherwise.
-Counts come from `grep` over the tree at that commit and are stated as line counts, not as sites a
-person would edit.
+Status: research and design, plus stages 0 and 1 built (2026-12-04, branch `slotaccess`, section
+11). Stage 2 onward is not built. The sections below were written before stage 0 and say "no
+benchmark was run"; section 11 holds the numbers. Branch `operandrefs`, based on
+`feature/vql-completion` at `1fc09b53` (the `promotefix` merge). Every claim about code cites
+`path:line` at that commit; paths are under `apps/common/xanadu/` unless they say otherwise. Counts
+come from `grep` over the tree at that commit and are stated as line counts, not as sites a person
+would edit.
 
 The owner's rule is "the xanadulogical way": a reference is a cell or a link, never an integer. The
 control targets (`vortex-export-relocation.md` §11, §12), the handle operands and boxes (cards C1
@@ -491,41 +491,40 @@ fallback, bump the ops format) and everything after it remain unapproved.
 Baseline, `feature/vql-completion` at `c809a367` plus the benchmark test, nothing else running on
 this worktree (median of 5 runs):
 
-| measure                                    |    median | runs                           |
-| ------------------------------------------ | --------: | ------------------------------ |
-| operand fetch, compiled VQL (ns per pair)  |     148.7 | 183.9 144.5 137.8 161.3 148.7  |
-| operand fetch, 3 in 1 out (ns per pair)    |     295.2 | 299.8 271.2 264.3 295.2 305.8  |
-| `vql-rank-benchmark` plain (`median_run_us`) |    2877.5 | 3441 2747 2921 2877 2920       |
-| `vql-rank-benchmark --functor`             |    2909.0 | 3490 2807 2909 2912 2805       |
+| measure                                      | median | runs                          |
+| -------------------------------------------- | -----: | ----------------------------- |
+| operand fetch, compiled VQL (ns per pair)    |  148.7 | 183.9 144.5 137.8 161.3 148.7 |
+| operand fetch, 3 in 1 out (ns per pair)      |  295.2 | 299.8 271.2 264.3 295.2 305.8 |
+| `vql-rank-benchmark` plain (`median_run_us`) | 2877.5 | 3441 2747 2921 2877 2920      |
+| `vql-rank-benchmark --functor`               | 2909.0 | 3490 2807 2909 2912 2805      |
 
 The first run of each series is cold and runs high.
 
 ### 11.2 Stage 1: what changed
 
-One accessor pair and one slot lister, in the Vortex core layer
-(`vortex/vortex_core.{hpp,cpp}`, namespace `zigzag::vortex`):
+One accessor pair and one slot lister, in the Vortex core layer (`vortex/vortex_core.{hpp,cpp}`,
+namespace `zigzag::vortex`):
 
 - `slotTarget(arena, slot) -> std::optional<CellRef>`: the one decode of a slot. It is nullopt for a
   cell that is not an `Int64`, a negative value, or a value wider than a `CellRef`. It says what the
-  cell holds, not whether that cell exists; a caller that needs a live target adds
-  `arena.contains`.
-- `makeSlot(arena, target) -> CellRef`: the one writer of a slot's value, so reader and writer are
-  a pair that stage 2 flips together.
+  cell holds, not whether that cell exists; a caller that needs a live target adds `arena.contains`.
+- `makeSlot(arena, target) -> CellRef`: the one writer of a slot's value, so reader and writer are a
+  pair that stage 2 flips together.
 - `VortexCore::wingSlots(opcode, side)`: the slot cells of a wing, lazily (a `RankView`), where
   `inputsOf`/`outputsOf` list what the slots name.
 
 Readers and writers routed through them:
 
-| site                                                                                      | before                                           | after                                  |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------ | -------------------------------------- |
-| `VortexCore::wingOf`                                                                      | inline `asInt64` lambda, own rank walk           | `slotTarget` + `wingSlots`             |
-| `VortexCore::bindInput`/`bindOutput`                                                      | `makeScalarCell(int64)`                          | `makeSlot`                             |
-| `program_export.cpp` wing loop                                                            | own walk, own range checks                       | `wingSlots` + `slotTarget` + `contains` |
-| `vagent/compiler.cpp` `bindIn`, `bindOut`, `bindInCapture`, `bindInNamed`                 | `makeScalarCell(int64)`                          | `makeSlot`                             |
-| `vagent/records.hpp` `refCell`                                                            | `makeScalarCell(int64)`                          | `makeSlot`                             |
-| `vagent/lineage.cpp` `restate`, `harvestRelocationTargets`, the marked-ref harvest        | `asInt64` + `static_cast<CellRef>`               | `slotTarget`                           |
-| `vagent/p16.cpp` re-kind ceremony                                                         | `asInt64` + `static_cast<CellRef>`               | `slotTarget`                           |
-| `vagent_fragment_test.cpp` (3 lines), `vagent_lineage_test.cpp` (2 lines)                 | `asInt64` compared with a cast                   | `slotTarget`                           |
+| site                                                                               | before                                 | after                                   |
+| ---------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------- |
+| `VortexCore::wingOf`                                                               | inline `asInt64` lambda, own rank walk | `slotTarget` + `wingSlots`              |
+| `VortexCore::bindInput`/`bindOutput`                                               | `makeScalarCell(int64)`                | `makeSlot`                              |
+| `program_export.cpp` wing loop                                                     | own walk, own range checks             | `wingSlots` + `slotTarget` + `contains` |
+| `vagent/compiler.cpp` `bindIn`, `bindOut`, `bindInCapture`, `bindInNamed`          | `makeScalarCell(int64)`                | `makeSlot`                              |
+| `vagent/records.hpp` `refCell`                                                     | `makeScalarCell(int64)`                | `makeSlot`                              |
+| `vagent/lineage.cpp` `restate`, `harvestRelocationTargets`, the marked-ref harvest | `asInt64` + `static_cast<CellRef>`     | `slotTarget`                            |
+| `vagent/p16.cpp` re-kind ceremony                                                  | `asInt64` + `static_cast<CellRef>`     | `slotTarget`                            |
+| `vagent_fragment_test.cpp` (3 lines), `vagent_lineage_test.cpp` (2 lines)          | `asInt64` compared with a cast         | `slotTarget`                            |
 
 `vagent/fragment.cpp` has no slot decode: the plan's citation (`:387-410`) is the recipe writer,
 which records slots but never reads one.
@@ -537,30 +536,30 @@ callsite argument cell at `:2086`, `records.hpp:104`). They are separate classes
 stage 2 does not flip (section 6.3); routing them through a slot accessor would claim a uniformity
 they do not have. They belong to the stage 4 cards.
 
-`program_export`'s wing loop kept its loud cycle refusal: the rank view stops quietly at a ring or
-a self-link, so the loop also refuses a wing whose last slot still has a successor.
+`program_export`'s wing loop kept its loud cycle refusal: the rank view stops quietly at a ring or a
+self-link, so the loop also refuses a wing whose last slot still has a successor.
 
 No representation change, no format change, no fixture.
 
 ### 11.3 Where `wingOf` guesses: every case that reaches the fallback
 
-The guess is now one named function, `VortexCore::slotIsOperand`, with a trace-level log line in
-the `vortex.slot` category. To find every case, a temporary `stderr` line was put in it and all
-three test binaries (`xuzz_test` 5,486 tests, `zigzag_test`, `gleditor_test`) were run against a
-full `make` (so the child processes the end-to-end tests launch carried it too, though their
-stderr is captured). It was removed afterwards.
+The guess is now one named function, `VortexCore::slotIsOperand`, with a trace-level log line in the
+`vortex.slot` category. To find every case, a temporary `stderr` line was put in it and all three
+test binaries (`xuzz_test` 5,486 tests, `zigzag_test`, `gleditor_test`) were run against a full
+`make` (so the child processes the end-to-end tests launch carried it too, though their stderr is
+captured). It was removed afterwards.
 
 It was reached 5 times, in 2 tests, and nowhere else:
 
-| test                                                                                         | hits | what the slot is                                                       |
-| -------------------------------------------------------------------------------------------- | ---: | ---------------------------------------------------------------------- |
-| `TransportAndOrParallelTest.Model1OracleRecomputationFastForwardsWithoutPushingAncestorChoicePoints` |    4 | a plain (valueless) cell hung on the wing by hand: not an `Int64`      |
-| `TransportAndOrParallelTest.Model2ShadowDeltaPrefixPreservesParentLogicBindingsAtDepthGreaterThanOne` |    1 | the same                                                               |
+| test                                                                                                  | hits | what the slot is                                                  |
+| ----------------------------------------------------------------------------------------------------- | ---: | ----------------------------------------------------------------- |
+| `TransportAndOrParallelTest.Model1OracleRecomputationFastForwardsWithoutPushingAncestorChoicePoints`  |    4 | a plain (valueless) cell hung on the wing by hand: not an `Int64` |
+| `TransportAndOrParallelTest.Model2ShadowDeltaPrefixPreservesParentLogicBindingsAtDepthGreaterThanOne` |    1 | the same                                                          |
 
-Both are in `tests/xuzz/transport_and_or_parallel_test.cpp` (`:456`, `:465`, `:633`, `:635`),
-which link the operand cell itself onto `+d.grab` instead of calling `bindInput`. No compiler,
-stdlib builder, VAgent emitter or CLI path hit it: every production slot is an `Int64` naming a
-live cell. The two sub-cases of the guess are:
+Both are in `tests/xuzz/transport_and_or_parallel_test.cpp` (`:456`, `:465`, `:633`, `:635`), which
+link the operand cell itself onto `+d.grab` instead of calling `bindInput`. No compiler, stdlib
+builder, VAgent emitter or CLI path hit it: every production slot is an `Int64` naming a live cell.
+The two sub-cases of the guess are:
 
 1. The slot is not an `Int64`: read as the operand itself through its clone master. Reached by the
    two tests above.
@@ -577,23 +576,23 @@ the fallback can be deleted if the two transport tests are changed to build thei
 ### 11.4 After: stage 1 is not neutral, it is faster
 
 The machine was heavily loaded when the after run was made (load average 36 on 32 cores, other
-agents building), so absolute numbers are about 1.5 times the quiet baseline and the baseline
-column above cannot be compared with them. The comparison that holds is an interleaved A/B: the
-stage 0 binaries and the stage 1 binaries alternated, 9 pairs, median of 9, same load.
+agents building), so absolute numbers are about 1.5 times the quiet baseline and the baseline column
+above cannot be compared with them. The comparison that holds is an interleaved A/B: the stage 0
+binaries and the stage 1 binaries alternated, 9 pairs, median of 9, same load.
 
-| measure                                   | before (`c809a367`) | after (stage 1) |   change |
-| ----------------------------------------- | ------------------: | --------------: | -------: |
-| operand fetch, compiled VQL (ns per pair) |               240.7 |           173.9 |    -28 % |
-| operand fetch, 3 in 1 out (ns per pair)   |               421.1 |           257.6 |    -39 % |
-| `vql-rank-benchmark` plain (us)           |              4640.5 |          4282.4 |     -8 % |
-| `vql-rank-benchmark --functor` (us)       |              4654.8 |          4315.3 |     -7 % |
+| measure                                   | before (`c809a367`) | after (stage 1) | change |
+| ----------------------------------------- | ------------------: | --------------: | -----: |
+| operand fetch, compiled VQL (ns per pair) |               240.7 |           173.9 |  -28 % |
+| operand fetch, 3 in 1 out (ns per pair)   |               421.1 |           257.6 |  -39 % |
+| `vql-rank-benchmark` plain (us)           |              4640.5 |          4282.4 |   -8 % |
+| `vql-rank-benchmark --functor` (us)       |              4654.8 |          4315.3 |   -7 % |
 
 The cause is in the old lambda, not the new one. `wingOf` ended its chain with
 `.value_or(masterOf(slot))`, and `value_or` evaluates its argument eagerly, so every slot paid a
 `cloneMaster` walk whether or not the slot was a reference. The fallback now runs only when needed
 (`slotIsOperand`). That is a free consequence of making the guess a named branch, and it prices the
-guess: it was about a third of operand fetch. The rank benchmark moves less because most of its
-time is in the VM around the fetch. Stage 2's flip should be compared against the "after" column.
+guess: it was about a third of operand fetch. The rank benchmark moves less because most of its time
+is in the VM around the fetch. Stage 2's flip should be compared against the "after" column.
 
 ### 11.5 Linked's row
 
@@ -618,33 +617,33 @@ Approved by the owner on 2026-12-08. Three changes, one format bump.
 
 - **The flip.** A wing slot is an `OpHandle` reference cell naming its operand (`makeSlot` calls
   `ArenaManifold::makeReference`, `slotTarget` is `handleTarget`). `bindInput`, `bindOutput` and
-  VAgent's `bindIn`, `bindOut`, `bindInCapture` and `bindInNamed` keep their signatures. A target the
-  arena does not contain is refused by name. The numbered-Int64 reading survives only as
+  VAgent's `bindIn`, `bindOut`, `bindInCapture` and `bindInNamed` keep their signatures. A target
+  the arena does not contain is refused by name. The numbered-Int64 reading survives only as
   `cellNumber`/`makeCellNumber`, for the references stage 4 converts.
-- **The fallback is gone.** `slotIsOperand` is deleted; `wingOf` throws "operand slot N of opcode M is
-  not a reference cell". The two hand-wired tests in `transport_and_or_parallel_test.cpp` use
+- **The fallback is gone.** `slotIsOperand` is deleted; `wingOf` throws "operand slot N of opcode M
+  is not a reference cell". The two hand-wired tests in `transport_and_or_parallel_test.cpp` use
   `bindInput`/`bindOutput`, and `VortexCoreTest.AWingSlotThatNamesNoCellIsReadAsTheOperandItself` is
   now the refusal test. `VortexCore::wingOwner(slot)` answers structurally which opcode owns a slot.
 - **Promote vouching.** Promote follows an ephemeral handle only when it is vouched
   (`PromotionBudget::relocatedHandles`) or marked. Callers that carry programs pass
   `referenceHandles(arena)`; `ArenaManifold::promote` is unchanged. Export vouches every handle
   through `referenceHolders` already.
-- **Format.** `opsSegmentFormatVersion` 4 to 5, version 4 refused by name naming both numbers. Export
-  writes two operations per slot, not three. `xudu-dump --section=ops` of every fixture is identical
-  before and after; only the header (`format=5`) differs. Fixtures regenerated.
+- **Format.** `opsSegmentFormatVersion` 4 to 5, version 4 refused by name naming both numbers.
+  Export writes two operations per slot, not three. `xudu-dump --section=ops` of every fixture is
+  identical before and after; only the header (`format=5`) differs. Fixtures regenerated.
 - **C4 pins closed.** `Find`, `FieldSet` (`cellNumberOperand`) and `ProjectTopology`
-  (`groupDimensionOperand`) are described in the opcode table, so the one relocation map covers them;
-  `gaps()` in `opcode_roundtrip_test.cpp` is empty. A plain VQL `project(...)` outside a lambda
-  exported and promoted fine once the table row existed;
+  (`groupDimensionOperand`) are described in the opcode table, so the one relocation map covers
+  them; `gaps()` in `opcode_roundtrip_test.cpp` is empty. A plain VQL `project(...)` outside a
+  lambda exported and promoted fine once the table row existed;
   `OpcodeRoundTripTest.AVqlProjectCopyExportsAndPromotesAndRunsTheSame` pins it from VQL source.
 - **Reclaim copy.** `CopyOut` carries an `OpHandle` with its target and re-points it, so a program
   reachable from a result survives the release intact
-  (`VortexProgramCopyOutTest.AProgramReachableFromAResultSurvivesTheRelease`); `copyTopology` refuses
-  a slot by name (`...TheTopologyCopyRefusesAProgramSlotByName`).
+  (`VortexProgramCopyOutTest.AProgramReachableFromAResultSurvivesTheRelease`); `copyTopology`
+  refuses a slot by name (`...TheTopologyCopyRefusesAProgramSlotByName`).
 - **Measured** (interleaved A/B against `ee97d2f4`, 9 pairs, medians, load about 9): operand fetch
   104.1 to 91.0 ns (compiled VQL, -12.6 %) and 162.2 to 141.3 ns (3 in, 1 out, -12.9 %);
-  `vql-rank-benchmark` 2546.7 to 2598.2 us (+2.0 %, noise) and `--functor` 2677.7 to 2532.5 us
-  (-5.4 %). No regression.
+  `vql-rank-benchmark` 2546.7 to 2598.2 us (+2.0 %, noise) and `--functor` 2677.7 to 2532.5 us (-5.4
+  %). No regression.
 - **What stage 3 can delete.** For wing slots only: P16's re-kind and restore (guarded by
   `wingOwner` now), `restateRefSlots` and the harvest of slot referents, the slot half of the marker
   inventory, and `writeReferent`/`wingOwner` guards. The marked Int64 positions stay until stage 4.
@@ -658,19 +657,19 @@ Approved by the owner on 2026-12-09. Wing slots only; the marked `Int64` positio
 A temporary `stderr` line at each site, all of `xuzz_test` (5,486 tests plus the child programs'
 output captured), counted what each piece of compensation was handed:
 
-| site                                                    | slot cells seen | what it did to them                            |
-| ------------------------------------------------------- | --------------: | ---------------------------------------------- |
-| `restateRefSlots`' `restate`                            |           2,652 | nothing: `cellNumber` of an `OpHandle` is nullopt |
-| the marked-slot harvest (`harvestRelocationTargets`)    |             298 | nothing, same reason                           |
-| P16 `restoreMarked`'s `wingOwner` guard                 |               0 | never reached: no test puts a capture head through P16 |
-| genesis (e) ordinary arm's `wingOwner` guard            |               0 | never reached, same                            |
+| site                                                 | slot cells seen | what it did to them                                    |
+| ---------------------------------------------------- | --------------: | ------------------------------------------------------ |
+| `restateRefSlots`' `restate`                         |           2,652 | nothing: `cellNumber` of an `OpHandle` is nullopt      |
+| the marked-slot harvest (`harvestRelocationTargets`) |             298 | nothing, same reason                                   |
+| P16 `restoreMarked`'s `wingOwner` guard              |               0 | never reached: no test puts a capture head through P16 |
+| genesis (e) ordinary arm's `wingOwner` guard         |               0 | never reached, same                                    |
 
 The first two are dead by argument as well: a slot is an `OpHandle` since stage 2, and both read it
 through `cellNumber`, which reads `Int64` only. The last two are dead in the tests only because no
 test sends a *capture* slot through them; by argument they were live, because every wing slot had a
-`+d.refs` record and a `d.mesh.relocation` marker, so `markedCells()` listed it, and an `OpHandle` in
-that list is exactly what the restore and (e)'s `OpHandle` arm turn back into an `Int64`. The guards
-were the only thing between a live wing and numbers no op can read.
+`+d.refs` record and a `d.mesh.relocation` marker, so `markedCells()` listed it, and an `OpHandle`
+in that list is exactly what the restore and (e)'s `OpHandle` arm turn back into an `Int64`. The
+guards were the only thing between a live wing and numbers no op can read.
 
 ### 13.2 The deletion is at the source: a slot is never marked
 
@@ -686,13 +685,14 @@ Emission no longer writes them, and the three guards go with the cells they guar
   its value, not compensation.
 - `p16.cpp`: the `wingOwner` guard in `restoreMarked` and the `core_` field it needed.
 - `genesis.cpp`: the `wingOwner` guard in (e)'s ordinary arm.
-- `lineage.cpp`: `restate` no longer follows `+d.refFor` to a slot (the member is restated; the slot is
-  a reference), the `refFor` condition in the regenesis harvest filter (a marked cell is never a
-  refFor target now), and `restateRefSlots`'s doc, which described a slot population it no longer has.
+- `lineage.cpp`: `restate` no longer follows `+d.refFor` to a slot (the member is restated; the slot
+  is a reference), the `refFor` condition in the regenesis harvest filter (a marked cell is never a
+  refFor target now), and `restateRefSlots`'s doc, which described a slot population it no longer
+  has.
 
-Pinned by `VagentFragmentTest.OperandSlotsTakeNoRefsRecordAndNoRelocationMarker` (a refs record
-that marks a wing slot, or a marker on one, in the source or in a reified copy; it fails on the
-previous `fragment.cpp`).
+Pinned by `VagentFragmentTest.OperandSlotsTakeNoRefsRecordAndNoRelocationMarker` (a refs record that
+marks a wing slot, or a marker on one, in the source or in a reified copy; it fails on the previous
+`fragment.cpp`).
 
 ### 13.3 What stays, and why
 
@@ -833,8 +833,8 @@ spread; compile cell growth 74 to 73).
 
 ### 15.5 Remainder for a stage 4c card
 
-- The VAgent handle value model: `Resolve` and `Bind` carry `OpHandle` references instead of
-  `Int64` cell numbers, so `$owner`, term and agent handles and `cells"..."` ref-boxes are cells.
+- The VAgent handle value model: `Resolve` and `Bind` carry `OpHandle` references instead of `Int64`
+  cell numbers, so `$owner`, term and agent handles and `cells"..."` ref-boxes are cells.
 - `Find` and `FieldSet`'s `cellNumberOperand`, and the `reference()`, `namedRef` and `dimRef`
   convention cells with the var-slot holder `Int64` mark.
 - The deletions those inputs block: P16's re-kind and restore, genesis (e)'s `OpHandle` arm,
@@ -868,8 +868,8 @@ Steps 2 to 4 of the card are one change, not three, and it is not a card-sized o
   has `DimByName`, an opcode that only ever yields a cell; `Resolve` yields any value, so it cannot
   join `publishesReference` (`writeCellReferences` would write `noCell` for a string).
 - Making `Resolve` carry references means `Bind` writes the bound cell as an `OpHandle` when its
-  operand is a published reference, and `Resolve` publishes the target in `cellReferences_` when
-  the value cell is a handle, per execution. Both are shared with VQL, VPL and vicon.
+  operand is a published reference, and `Resolve` publishes the target in `cellReferences_` when the
+  value cell is a handle, per execution. Both are shared with VQL, VPL and vicon.
 - The host side must then bind reference arguments as reference cells. Today `executor.cpp` passes
   `std::vector<CellValue>` (`withOwner` pushes the owner as an `Int64`, `$owner` is
   `intentionField(..).value_or(0)`), and `outcome.result` returns a handle as an `Int64` that
@@ -885,9 +885,9 @@ Steps 2 to 4 of the card are one change, not three, and it is not a card-sized o
 
 ### 16.3 Remainder for a card that owns the value model
 
-Design the reference-carrying run API (argument and result), then convert in this order: `Bind`
-and `Resolve` publish references; `Find` and `FieldSet` read the subject through `resolveCell` and
-drop `cellNumberOperand` with its relocation row; the host binds `$owner`, handles and `cells"..."`
+Design the reference-carrying run API (argument and result), then convert in this order: `Bind` and
+`Resolve` publish references; `Find` and `FieldSet` read the subject through `resolveCell` and drop
+`cellNumberOperand` with its relocation row; the host binds `$owner`, handles and `cells"..."`
 ref-boxes as reference cells; `reference()`, `namedRef` and the var-slot holder become references;
 then the deletions of 15.5, each proved dead by an instrumented count. That card changes the ops
 format only if the table loses `cellNumberOperand` from a serialised form, which it does not today.
@@ -912,9 +912,9 @@ table flag; `writeCellReferences` writes a non-cell value as itself rather than 
 number. A reference cell is read as the reference, not as the content of the cell it names
 (`inputValue`), which is what lets `Value` copy one. `Find` and `FieldSet` read their subject with
 `referenceOperand`; `cellNumberOperand` and the relocation map's integer rewrite for it are deleted,
-because a term operand is now a reference cell, which the generic reference relocation already moves.
-`gaps()` stays empty and the round-trip pins stay equalities. No ops format change: a reference cell
-was already an OpHandle, so no version bump and no fixture regeneration.
+because a term operand is now a reference cell, which the generic reference relocation already
+moves. `gaps()` stays empty and the round-trip pins stay equalities. No ops format change: a
+reference cell was already an OpHandle, so no version bump and no fixture regeneration.
 
 The host binds `$owner`, frames, payloads, fact values and stored args as references, and the
 compiler's `reference()`, `namedRef` and Record literals are reference cells. `CellOfInt` on a
@@ -926,8 +926,8 @@ reference is the identity. `Linked`'s ref-boxes (the `cells"..."` ranks) are ref
   is now a handle, and the arm counted two where it counted one). P16's re-kind, `restateRefSlots`,
   `harvestRelocationTargets` and the dense walk, `writeReferent`'s Int64 spelling and
   `VortexCore::wingOwner` still have inputs: `storeVarRef`'s var-slot holder still writes an Int64
-  with a relocation mark, `refTypedResult` still reads an Int64 result by its descriptor's type
-  (a VAgent program's own handle outputs reach `outcome.result` as numbers when an extern returns one),
+  with a relocation mark, `refTypedResult` still reads an Int64 result by its descriptor's type (a
+  VAgent program's own handle outputs reach `outcome.result` as numbers when an extern returns one),
   and `dimRef` is unchanged. Each is its own conversion, then its own instrumented count.
 - Calling a reference's number: `toInt` and `toDouble` of a `CellReference` return the cell number,
   so generic arithmetic does not fault on one. A later card may refuse it.
@@ -936,17 +936,17 @@ reference is the identity. `Linked`'s ref-boxes (the `cells"..."` ranks) are ref
 
 ### 18.1 Converted
 
-- `storeVarRef`'s var-slot arm writes a reference into the holder (`writeValue` of a
-  `CellReference` makes the holder an OpHandle cell) and mints no `d.mesh.relocation` mark. Promote
-  relocates a reference by what it names, so no manifest is needed. The field-initialiser mark in
-  the same file goes with it.
+- `storeVarRef`'s var-slot arm writes a reference into the holder (`writeValue` of a `CellReference`
+  makes the holder an OpHandle cell) and mints no `d.mesh.relocation` mark. Promote relocates a
+  reference by what it names, so no manifest is needed. The field-initialiser mark in the same file
+  goes with it.
 - `refTypedResult` is deleted. `MetaRuntime::runFragment` converts a handle-typed Int64 result to a
   `CellReference` at the VM boundary, because the descriptor's declared result type is the only
-  honest channel that says which Int64s are cells (`some(5)` and a ref are the same bits). Every host
-  caller (`capcall`, field init, `else` recovery, `ask` answers) now sees a reference and reads it as
-  one. What is left is the lowering itself: its ops still carry a handle as an Int64 inside the VM,
-  and the boundary conversion stands until the compiler emits `MakeReference` for a handle-typed
-  result.
+  honest channel that says which Int64s are cells (`some(5)` and a ref are the same bits). Every
+  host caller (`capcall`, field init, `else` recovery, `ask` answers) now sees a reference and reads
+  it as one. What is left is the lowering itself: its ops still carry a handle as an Int64 inside
+  the VM, and the boundary conversion stands until the compiler emits `MakeReference` for a
+  handle-typed result.
 - `dimRef`: nothing left. Dimension operands became cells in 4b; only a stale comment named it.
 - `toInt` and `toDouble` of a `CellReference` throw a private `ReferenceIsNotANumber`, which
   `executeOpcodeBody` turns into the ordinary typed `Precondition` fault ("a reference names a cell
@@ -958,14 +958,14 @@ reference is the identity. `Linked`'s ref-boxes (the `cells"..."` ranks) are ref
 Instrumented counts across the xuzz suite (benchmarks, evidence and subscription excluded) before
 the deletion, then a green suite after it.
 
-| deleted                                                                   | evidence                                                                                          |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `harvestRelocationTargets` and the seed-time call                         | 0 targets in every test; marks exist only after a reify, which follows the seed                    |
-| the regenesis state-side marked-ref harvest, `markedRelocationSlots`      | its only inputs were var-slot holders and payload cells; both are reference cells now             |
-| `restateRefSlots`'s dense mark walk                                       | the chain walk reaches every remaining mark (each reify recipe member joins `+d.refs`); suite green |
-| the mark minted by fragment emission (`refsRecord`'s nameless branch)     | 3 hits, all `reference()` cells, which are reference cells and now take `slot = true`             |
-| `storeVar`'s stale-mark clear, `argValuesOf`'s and the ask-reply marked reads, the adapter's marked-Int64 refusal | 0 hits                                                          |
-| `VortexCore::wingOwner`                                                   | its one product caller was `writeReferent`; the spelling now follows the written counterpart's kind |
+| deleted                                                                                                           | evidence                                                                                            |
+| ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `harvestRelocationTargets` and the seed-time call                                                                 | 0 targets in every test; marks exist only after a reify, which follows the seed                     |
+| the regenesis state-side marked-ref harvest, `markedRelocationSlots`                                              | its only inputs were var-slot holders and payload cells; both are reference cells now               |
+| `restateRefSlots`'s dense mark walk                                                                               | the chain walk reaches every remaining mark (each reify recipe member joins `+d.refs`); suite green |
+| the mark minted by fragment emission (`refsRecord`'s nameless branch)                                             | 3 hits, all `reference()` cells, which are reference cells and now take `slot = true`               |
+| `storeVar`'s stale-mark clear, `argValuesOf`'s and the ask-reply marked reads, the adapter's marked-Int64 refusal | 0 hits                                                                                              |
+| `VortexCore::wingOwner`                                                                                           | its one product caller was `writeReferent`; the spelling now follows the written counterpart's kind |
 
 `writeReferent` takes the kind of an already-written counterpart (the source slot of a reified twin,
 the cell itself on a rebind), because a slot that is minted and not yet written has no kind. The
@@ -973,9 +973,9 @@ Int64 spelling stays (below).
 
 ### 18.3 Kept, with the evidence
 
-All of these have one remaining input: the **recipe members of a reified copy**, which the card
-list puts out of scope (they stay marked Int64 positions so genesis can re-mint their referents
-without installing the clause twice).
+All of these have one remaining input: the **recipe members of a reified copy**, which the card list
+puts out of scope (they stay marked Int64 positions so genesis can re-mint their referents without
+installing the clause twice).
 
 - **P16's re-kind and restore.** 52 re-kinds and 50 restores across 7 tests, every marked cell a
   reify recipe member or its ref-record; `VagentP16Test.LearnCheckpointResumeLearnCheckpointResume`
@@ -984,8 +984,8 @@ without installing the clause twice).
   re-kind: promote relocates the re-kinded recipe member as a handle, and the arm writes its target
   back as the Int64 the recipe members are. 94 hits (the P16 and plasticity tests, plus two genesis
   ones). Removing it (an experiment, reverted) fails `VagentP16Test.LearnCheckpoint...` and
-  `VagentGenesisTest.FullCeremonyReplaysMutations`, which assert that a rebound slot is an Int64 again.
-  It goes with P16 when the recipe members become reference cells.
+  `VagentGenesisTest.FullCeremonyReplaysMutations`, which assert that a rebound slot is an Int64
+  again. It goes with P16 when the recipe members become reference cells.
 - **`restateRefSlots`'s chain walk.** 89 writes across four genesis tests, all reify recipe members.
 - **`writeReferent`'s Int64 spelling.** 25 hits: the ref-capture slots and dimension members of a
   reified copy.
@@ -1012,86 +1012,89 @@ The mechanism, reproduced and confirmed here:
 
 - `runGenesis`'s (d) replay of a `learn_plan`/`learn_handler` record **always mints a clause**, and
   never asks whether the received fold already carries one. It was correct only because nothing the
-  checkpoint promoted could reach the installed copy: the clause sits on the host's `d.clause` rank, a
-  program-side shadow that `regenesisCycle` deliberately does not seed ("seeding them would promote
-  the installed copy the replay then re-mints"), and a number-valued recipe member is opaque to
-  promote's walk.
+  checkpoint promoted could reach the installed copy: the clause sits on the host's `d.clause` rank,
+  a program-side shadow that `regenesisCycle` deliberately does not seed ("seeding them would
+  promote the installed copy the replay then re-mints"), and a number-valued recipe member is opaque
+  to promote's walk.
 - A reference cell is not opaque: promote follows it by what it names. Any state-side cell that
   reaches a cell of the installed copy therefore carries the copy, and through the copy's back edges
   the clause. The fold then holds the first install and the replay installs a second.
 - The invariant "the replay's output is never in the fold" was implicit, and a reference breaks it
   silently. The fix is to state it where it is needed: the replay recognises a carried clause.
 
-Confirmation: with the guard removed, a second `runGenesis` over the resumed arena (a fold that carries
-the clause) yields 2 clauses; with it, 1 and the same clause cell. The same experiment on the 4e tree
-with only the `Data` members of a reified copy made references (marks, refs records and P16 all still
-present) did **not** reproduce the double install on the current base, and neither did adding a refs
-record or a marker per member to this tree: in the shipped fixtures nothing state-side reaches the
-copy. So 4a's failure came from a reachability that the later cards (4c to 4e) removed by other means,
-and the guard is what makes the property hold rather than happen to hold.
+Confirmation: with the guard removed, a second `runGenesis` over the resumed arena (a fold that
+carries the clause) yields 2 clauses; with it, 1 and the same clause cell. The same experiment on
+the 4e tree with only the `Data` members of a reified copy made references (marks, refs records and
+P16 all still present) did **not** reproduce the double install on the current base, and neither did
+adding a refs record or a marker per member to this tree: in the shipped fixtures nothing state-side
+reaches the copy. So 4a's failure came from a reachability that the later cards (4c to 4e) removed
+by other means, and the guard is what makes the property hold rather than happen to hold.
 
 ### 19.2 What changed
 
-- `reify`'s copy: recipe members naming a cell are `makeSlot` references to the mapped cell; a tuple's
-  direction and a dimension anchor stay numbers (the anchor is never read, its dimension re-resolves
-  by name). The copy mints no `d.mesh.relocation` mark and no refs record per member; only
-  name-records are copied, and a nameless `+d.refs` record is refused by name in `reify` and reported
-  as a fault in genesis (e). A ref-capture slot of the copy is a reference to the rebound cell.
+- `reify`'s copy: recipe members naming a cell are `makeSlot` references to the mapped cell; a
+  tuple's direction and a dimension anchor stay numbers (the anchor is never read, its dimension
+  re-resolves by name). The copy mints no `d.mesh.relocation` mark and no refs record per member;
+  only name-records are copied, and a nameless `+d.refs` record is refused by name in `reify` and
+  reported as a fault in genesis (e). A ref-capture slot of the copy is a reference to the rebound
+  cell.
 - `replayPatch` recognises a clause the fold already carries (same `patch:<n>` label on the host's
   rank), keeps its identity, and adds its heads to (e)'s sweep.
 
 ### 19.3 Deleted
 
-| deleted | evidence |
-| --- | --- |
-| P16's re-kind and restore (`onFlagged`'s `Int64 -> OpHandle` pass, `restoreMarked`, the marked-cell inventory); `makeP16Ceremony` now takes the publish command only | its only input was the reify recipe members; the flag state machine and publish stay |
-| genesis (e)'s `OpHandle` arm and the whole ordinary ref-record arm; `refRecordsRebound` | nothing mints a nameless record; instrumented hits: see 19.5 |
-| `restateRefSlots` and its three calls | its inputs were the same marked members |
-| `writeReferent`'s `Int64` spelling and its `like` parameter | every slot is a reference cell |
-| the reify-minted marks, `FragmentDims::meshRelocation`, `MetaDimensions::meshRelocation`, the vocabulary entry | nothing in VAgent writes or reads `d.mesh.relocation`; the mesh evaluator's own wire marks are untouched |
+| deleted                                                                                                                                                              | evidence                                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| P16's re-kind and restore (`onFlagged`'s `Int64 -> OpHandle` pass, `restoreMarked`, the marked-cell inventory); `makeP16Ceremony` now takes the publish command only | its only input was the reify recipe members; the flag state machine and publish stay                     |
+| genesis (e)'s `OpHandle` arm and the whole ordinary ref-record arm; `refRecordsRebound`                                                                              | nothing mints a nameless record; instrumented hits: see 19.5                                             |
+| `restateRefSlots` and its three calls                                                                                                                                | its inputs were the same marked members                                                                  |
+| `writeReferent`'s `Int64` spelling and its `like` parameter                                                                                                          | every slot is a reference cell                                                                           |
+| the reify-minted marks, `FragmentDims::meshRelocation`, `MetaDimensions::meshRelocation`, the vocabulary entry                                                       | nothing in VAgent writes or reads `d.mesh.relocation`; the mesh evaluator's own wire marks are untouched |
 
 ### 19.4 Changed assertions
 
-- `VagentP16Test.LearnCheckpointResumeLearnCheckpointResume`: the "marked cells read Int64 again" and
-  "resumed positions are persistent Int64" checks are replaced by: exactly one `patch:` clause after
-  each resume, the same clause cell after a second genesis, and every recipe member of the resumed
-  copy is a reference cell (the only numbers are a direction and a named anchor). The re-kind arm
-  tests (`OnFlaggedRekinds...`, `TurnEndPublishes...OpHandle`, `PublishRefusalRestoresAndReArms`,
-  `RestoreAllIsIdempotent`, `MissingRefCellVetoes`, `InstalledCopiesJoin`,
-  `ReifyRegeneratesOneMarker`) are replaced by four flag-state-machine tests.
+- `VagentP16Test.LearnCheckpointResumeLearnCheckpointResume`: the "marked cells read Int64 again"
+  and "resumed positions are persistent Int64" checks are replaced by: exactly one `patch:` clause
+  after each resume, the same clause cell after a second genesis, and every recipe member of the
+  resumed copy is a reference cell (the only numbers are a direction and a named anchor). The
+  re-kind arm tests (`OnFlaggedRekinds...`, `TurnEndPublishes...OpHandle`,
+  `PublishRefusalRestoresAndReArms`, `RestoreAllIsIdempotent`, `MissingRefCellVetoes`,
+  `InstalledCopiesJoin`, `ReifyRegeneratesOneMarker`) are replaced by four flag-state-machine tests.
 - `VagentPlasticityTest.LearnedWeightScheduleSurvivesCheckpointResume`: the ephemeral-position and
   "restored to Int64" checks are dropped with the ceremony arguments.
-- `VagentGenesisTest.FullCeremonyReplaysMutations`: `asInt64(slot) == head` becomes `handleTarget(slot)
-  == head` (and the same for the call, installed-call and role-less slots) with the kind asserted
-  `OpHandle`; the `handleSlot`/`intSlot` ref-record fixtures and `refRecordsRebound` go.
+- `VagentGenesisTest.FullCeremonyReplaysMutations`: `asInt64(slot) == head` becomes
+  `handleTarget(slot) == head` (and the same for the call, installed-call and role-less slots) with
+  the kind asserted `OpHandle`; the `handleSlot`/`intSlot` ref-record fixtures and
+  `refRecordsRebound` go.
 - `VagentFragmentTest` (reified copy): recipe members of the source and the copy are references and
-  no refs record is nameless; the marker checks go. `VagentMetaTest.ReifyReplaysRecipeAndMintsLabels`
-  loses its nameless ref-record and marker check; `ReifyRefCaptureRebindsAndAppendsCloneRank` reads
-  the copy slot as a reference. `VagentLineageTest` drops the marker alternatives.
+  no refs record is nameless; the marker checks go.
+  `VagentMetaTest.ReifyReplaysRecipeAndMintsLabels` loses its nameless ref-record and marker check;
+  `ReifyRefCaptureRebindsAndAppendsCloneRank` reads the copy slot as a reference.
+  `VagentLineageTest` drops the marker alternatives.
 
 ### 19.5 Instrumented evidence
 
-A temporary `stderr` line at the genesis (e) nameless-record arm and at `reify`'s nameless refusal ran
-through all of `xuzz_test` (5535 passed; the 11 failures are the unchanged baseline): 0 hits at either.
-Before the change the same inputs had 52 re-kinds, 50 restores, 94 OpHandle-arm hits, 89 chain-walk
-writes, 25 Int64-spelled `writeReferent`s and 206/1908 reify marks (section 18.3); the deleted paths
-had no producer left. Instrumentation reverted.
+A temporary `stderr` line at the genesis (e) nameless-record arm and at `reify`'s nameless refusal
+ran through all of `xuzz_test` (5535 passed; the 11 failures are the unchanged baseline): 0 hits at
+either. Before the change the same inputs had 52 re-kinds, 50 restores, 94 OpHandle-arm hits, 89
+chain-walk writes, 25 Int64-spelled `writeReferent`s and 206/1908 reify marks (section 18.3); the
+deleted paths had no producer left. Instrumentation reverted.
 
 ## 20. Stage 4, card 4g: VAgent's last Int64 handles (2026-12-09, branch `stage4g`)
 
 ### 20.1 What changed
 
 - `runFragment` no longer converts a handle result at its boundary: instrumented over the full
-  `xuzz_test` run (5574 tests) the conversion fired 0 times, because every lowered handle is already a
-  reference cell. The conversion is deleted.
+  `xuzz_test` run (5574 tests) the conversion fired 0 times, because every lowered handle is already
+  a reference cell. The conversion is deleted.
 - Descriptor head positions (else, guard, pattern) are reference cells (step 2).
 - The `+d.owner` scope arm (`varsRecord`) and the `+d.holder` edge (`Lowerer::mintHolder`) are
   reference cells naming the owner or the agent; readers compare `handleTarget`, and `apps/vagent`'s
-  variable listing does the same. The program image's `ops` enumeration is a rank of reference cells,
-  and `registerProgramImage` reads it with `handleTarget`.
+  variable listing does the same. The program image's `ops` enumeration is a rank of reference
+  cells, and `registerProgramImage` reads it with `handleTarget`.
 - A link tuple's dimension anchor in a recipe is a reference cell naming the dimension, built with
-  `makeSlot` in `compileFragment` and in `reify`'s copy. Its dimension still re-resolves by name; the
-  reference is what promote relocates. Only the tuple's direction flag (+1/-1) stays a number.
+  `makeSlot` in `compileFragment` and in `reify`'s copy. Its dimension still re-resolves by name;
+  the reference is what promote relocates. Only the tuple's direction flag (+1/-1) stays a number.
 
 ### 20.2 Deleted
 
@@ -1101,17 +1104,69 @@ arm needs no restatement), and `seedProgramImage`'s ops-enumeration walk, `varsM
 
 ### 20.3 Fixtures
 
-The four ops-enumeration fixtures (genesis durable program and program image, P16, plasticity) author
-their members as `OpHandle` cells (`Store::makeOpHandle`), matching what the engine now emits.
-Fixture dim anchors remain scalar; the reader never reads the value.
+The four ops-enumeration fixtures (genesis durable program and program image, P16, plasticity)
+author their members as `OpHandle` cells (`Store::makeOpHandle`), matching what the engine now
+emits. Fixture dim anchors remain scalar; the reader never reads the value.
 
 ### 20.4 The `patch:<n>` idempotency guard (review, not changed)
 
 `replayPatch` recognises an already-carried clause by `meta.labelOf(carried) == label`. That is
 identity by name. It is sound while `patch:<n>` serials are unique (the one counter in `meta.cpp`,
-minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard that
-makes the property hold. The cell-identity alternative needs the patch record to carry a reference to
-the clause it installed (a new `+d.installed`-style edge written at install and read by replay). That
-is a new record shape and a new dimension in core VAgent genesis, so it needs owner approval and is
-not made here. Refused for now: comparing clause cells directly, since the replay's output is by
-design never in the fold except through a reachable reference, which is the case the guard exists for.
+minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard
+that makes the property hold. The cell-identity alternative needs the patch record to carry a
+reference to the clause it installed (a new `+d.installed`-style edge written at install and read by
+replay). That is a new record shape and a new dimension in core VAgent genesis, so it needs owner
+approval and is not made here. Refused for now: comparing clause cells directly, since the replay's
+output is by design never in the fold except through a reachable reference, which is the case the
+guard exists for.
+
+## 21. Stage 4, card 4h: the VM's own records are references (2026-12-09, branch `stage4h`)
+
+### 21.1 What changed
+
+- `VortexVM::writeCursorCell` (`vortex_vm.cpp`) is the one writer of a cursor's program counter: an
+  `OpHandle` reference cell, or `None` when the cursor has no next opcode. `setCursorOpcode`, the
+  frame return arm and `RestoreBindings` all call it; the three inline `Int64`/`None` spellings are
+  gone.
+- Frame descriptor records (`ref.entry`, `ref.local`, `ref.argument-*`, `ref.result-*`), closure
+  records (`addReferenceRecord` in `vortex_closures.cpp`) and bindings descriptor records
+  (`vortex_bindings.cpp`) are `OpHandle` cells read with `handleTarget`. A cell binding with no
+  target (formerly `-1`) is a `None` record that names nothing, accepted only under
+  `ref.cell.target`; the reader refuses it under any other role, and a non-reference record is
+  refused by name ("has an invalid value type").
+- Integer rewriting is deleted: `ProgramRelocations::references`, the parsed descriptors'
+  `referenceCells` (frame, bindings), and the export/promote loops that renumbered them. The arena
+  relocates a reference by what it names, so there is no second list to keep in step.
+- Ops segment format 6 to 7 (`segmented_ops_spool.hpp`), refused by number with both versions named
+  (`aVersionSixSegmentIsRefusedNamingBothVersions`). Every `ops.nodes` fixture under
+  `tests/samples/` is regenerated in the same commit with both scripts; no reader for 6 is kept.
+
+### 21.2 Tests
+
+Changed assertions: `nested_closure_test.cpp` (`lastRecordOf`), `vortex_binding_runtime_test.cpp`,
+and three tests that wrote or read a record as `Int64` (`VortexFrameTest.DescriptorLabelsRefuse...`,
+`VortexClosureTest.DescriptorAndValueParsersReject...` twice) now use `OpHandle`/`handleTarget`.
+Full gate after the rebase onto 4g (`32db0fe2`): xuzz 5536 passed with the 11 baseline failures (IRC
+3, Workflow 5, Subscription 3), zigzag 267 with MailDraftEnvelope, gleditor 841 with ButtonFlow.
+
+### 21.3 Measurements
+
+Base is `feature/vql-completion` at `32db0fe2`, same machine, load 5 to 36 (others were building, so
+only the cell counts are exact):
+
+| measure                                                  | base      | 4h                                  |
+| -------------------------------------------------------- | --------- | ----------------------------------- |
+| nested-closure probe, last step cells at n = 10..80      | 172       | 172                                 |
+| nested-closure probe, 80 steps, seconds (3 runs)         | 0.75-0.83 | 0.61-0.71                           |
+| VortexCore operand fetch, 3 in 1 out, median ns (3 runs) | 225-252   | 229-256                             |
+| VortexVM execution rate, instrs/sec                      | 478k-501k | 428k-480k (one 293k run under load) |
+
+Cells per step stay 172: 4h changes what a record holds, not how many records exist, so the 172 of
+section 16.8 is the expected figure and is not a win claimed here. Timings are within load noise.
+
+### 21.4 Refused alternatives
+
+- Keep `referenceCells` as a cross-check beside the reference kind: two sources of truth for one
+  fact, and the list is what made export rewrite integers. Refused; deleted.
+- A `-1` or `0` for "binding without a target": a sentinel outside wire IO. A `None` record says it.
+- Dual-reading format 6 and 7: nothing is in production (R11); bump and delete.

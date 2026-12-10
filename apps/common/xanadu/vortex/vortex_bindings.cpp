@@ -268,9 +268,7 @@ ExecutionResult VortexVM::executeRestoreBindings(const CellRef opcode,
     restoreBindings(descriptor->snapshot);
     frameProbe_.hit(); // new tables in place
     arena.consumeWork();
-    expectWritten(arena.setValueBits(
-        cursor, next ? xanadu::ValueKind::Int64 : xanadu::ValueKind::None,
-        next ? static_cast<std::uint64_t>(*next) : 0));
+    writeCursorCell(cursor, next);
     cursorPC_.at(cursor) = next;
     frameProbe_.hit(); // cursor advanced
     savepoint.commit();
@@ -474,14 +472,18 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
                              DimVector::POS, tag));
     std::optional<CellRef> tail;
     std::size_t records  = 0;
-    const auto addRecord = [&](std::string_view role, std::int64_t value) {
+    const auto addRecord = [&](std::string_view role,
+                               std::optional<CellRef> named) {
       if (records >= limits.maxDescriptorRecords)
         throw std::length_error("binding descriptor record limit exceeded");
       if (role.size() > limits.maxMetadataBytes)
         throw std::length_error("binding descriptor metadata limit exceeded");
       const CellRef record = arena.makeCell(role);
-      expectWritten(arena.setValueBits(record, xanadu::ValueKind::Int64,
-                                       static_cast<std::uint64_t>(value)));
+      // A record names a cell by being a reference to it; a binding with no
+      // target is a record that names nothing.
+      expectWritten(arena.setValueBits(
+          record, named ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
+          named ? static_cast<std::uint64_t>(*named) : 0));
       expectWritten(arena.link(tail.value_or(root),
                                tail ? core_.dims().step : core_.dims().grab,
                                DimVector::POS, record));
@@ -491,18 +493,17 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
     for (const auto &[slot, target] : snapshot.cellReferences) {
       if (!arena.contains(slot) || (target && !arena.contains(*target)))
         throw std::invalid_argument("invalid cell binding reference");
-      addRecord("ref.cell.slot", static_cast<std::int64_t>(slot));
-      addRecord("ref.cell.target",
-                target ? static_cast<std::int64_t>(*target) : -1);
+      addRecord("ref.cell.slot", slot);
+      addRecord("ref.cell.target", target);
     }
     for (const auto &[slot, members] : snapshot.streams) {
       if (!arena.contains(slot))
         throw std::invalid_argument("invalid stream binding slot");
-      addRecord("ref.stream.slot", static_cast<std::int64_t>(slot));
+      addRecord("ref.stream.slot", slot);
       for (const auto member : members) {
         if (!arena.contains(member))
           throw std::invalid_argument("invalid stream member reference");
-        addRecord("ref.stream.member", static_cast<std::int64_t>(member));
+        addRecord("ref.stream.member", member);
       }
     }
     for (const auto &[slot, state] : snapshot.iterators) {
@@ -514,7 +515,7 @@ VortexVM::makeBindingsDescriptor(const RuntimeBindingSnapshot &snapshot) {
       addRecord(state == ClosedIteratorState::Unavailable
                     ? "ref.iterator.unavailable"
                     : "ref.iterator.exhausted",
-                static_cast<std::int64_t>(slot));
+                slot);
     }
     savepoint.commit();
     return root;
@@ -572,21 +573,20 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
     if (visited.size() >= limits.maxDescriptorRecords ||
         !visited.insert(*record).second)
       return fail("bindings descriptor record limit or cycle exceeded");
-    if (!arena.contains(*record) || arena.isProxy(*record) ||
-        arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+    if (!arena.contains(*record) || arena.isProxy(*record))
       return fail("bindings descriptor record has an invalid value type");
-    const auto raw = arena.asInt64(*record);
     const auto role =
         boundedText(arena, *record, limits.maxMetadataBytes, &remaining);
-    if (!raw || !role || *raw < -1)
-      return fail("bindings descriptor record is malformed");
+    if (!role) return fail("bindings descriptor record is malformed");
+    // Every record is a reference cell, but a cell binding with no target: its
+    // target record holds nothing, which is not a number to mistake for a cell.
+    const auto named = arena.handleTarget(*record);
+    if (!named && !(*role == "ref.cell.target" &&
+                    arena.valueKindOf(*record) == xanadu::ValueKind::None))
+      return fail("bindings descriptor record has an invalid value type");
     const auto readTarget = [&]() -> std::optional<CellRef> {
-      if (*raw < 0 || static_cast<std::uint64_t>(*raw) >
-                          std::numeric_limits<CellRef>::max())
-        return std::nullopt;
-      const auto target = static_cast<CellRef>(*raw);
-      if (!arena.contains(target)) return std::nullopt;
-      return target;
+      if (!named || !arena.contains(*named)) return std::nullopt;
+      return *named;
     };
     if (*role != "ref.stream.member") pendingStreamSlot.reset();
     if (*role == "ref.cell.slot") {
@@ -594,14 +594,12 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
       const auto slot = readTarget();
       if (!slot) return fail("invalid cell binding slot");
       pendingCellSlot = *slot;
-      parsed.referenceCells.emplace_back(*record, *slot);
     } else if (*role == "ref.cell.target") {
       if (!pendingCellSlot) return fail("orphan cell target record");
       std::optional<CellRef> target;
-      if (*raw >= 0) {
+      if (named) {
         target = readTarget();
         if (!target) return fail("invalid cell binding target");
-        parsed.referenceCells.emplace_back(*record, *target);
       }
       if (!parsed.snapshot.cellReferences.emplace(*pendingCellSlot, target)
                .second)
@@ -614,13 +612,11 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
         return fail("invalid or duplicate stream binding slot");
       pendingStreamSlot = *slot;
       parsed.snapshot.streams.emplace(*slot, std::vector<CellRef>{});
-      parsed.referenceCells.emplace_back(*record, *slot);
     } else if (*role == "ref.stream.member") {
       if (!pendingStreamSlot) return fail("orphan stream member record");
       const auto member = readTarget();
       if (!member) return fail("invalid stream member reference");
       parsed.snapshot.streams.at(*pendingStreamSlot).push_back(*member);
-      parsed.referenceCells.emplace_back(*record, *member);
     } else if (*role == "ref.iterator.unavailable" ||
                *role == "ref.iterator.exhausted") {
       if (pendingCellSlot) return fail("cell binding missing target record");
@@ -632,7 +628,6 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
                                         *role == "ref.iterator.unavailable"
                                             ? ClosedIteratorState::Unavailable
                                             : ClosedIteratorState::Exhausted);
-      parsed.referenceCells.emplace_back(*record, *slot);
     } else {
       return fail("bindings descriptor contains an unknown record role");
     }
@@ -640,7 +635,7 @@ VortexVM::bindingsDescriptor(const CellRef root) const try {
             parsed.snapshot.iterators.size() >
         limits.maxSlots)
       return fail("bindings descriptor exceeds the slot limit");
-    references = parsed.referenceCells.size();
+    if (named) ++references;
     if (references > limits.maxReferences)
       return fail("bindings descriptor exceeds the reference limit");
     record = uniqueLink(arena, *record, core_.dims().step,

@@ -122,6 +122,16 @@ struct Harness {
   }
 };
 
+/// The last record of a closure value: its final captured-cell reference.
+CellRef lastRecordOf(Harness &h, const CellRef closure) {
+  auto record = h.arena.linked(closure, h.core.dims().grab, DimVector::POS);
+  EXPECT_TRUE(record);
+  while (const auto next =
+             h.arena.linked(*record, h.core.dims().step, DimVector::POS))
+    record = next;
+  return *record;
+}
+
 std::size_t closureNodes(const HeldClosureImage &image) {
   std::size_t count = 0;
   for (const auto &node : image.nodes)
@@ -244,16 +254,13 @@ TEST(NestedClosureTest, AThousandNestedClosuresNeedNoHostStack) {
 // no honest closure can do this, so the guard refuses by name at capture.
 TEST(NestedClosureTest, AClosureThatCapturesItselfIsRefusedByName) {
   Harness h;
-  const auto seed   = h.arena.makeCell("seed");
-  const auto inner  = h.over({seed});
-  const auto outer  = h.over({inner});
-  const auto parsed = h.vm.closureValue(inner);
-  ASSERT_TRUE(parsed);
-  ASSERT_FALSE(parsed->referenceCells.empty());
+  const auto seed  = h.arena.makeCell("seed");
+  const auto inner = h.over({seed});
+  const auto outer = h.over({inner});
   // Point the inner's captured-cell record at the outer: outer -> inner ->
   // outer.
-  const auto record = parsed->referenceCells.back().first;
-  ASSERT_TRUE(h.arena.setValueBits(record, xanadu::ValueKind::Int64,
+  ASSERT_TRUE(h.arena.setValueBits(lastRecordOf(h, inner),
+                                   xanadu::ValueKind::OpHandle,
                                    static_cast<std::uint64_t>(outer)));
   const auto image = captureClosure(h.vm, outer);
   ASSERT_FALSE(image);
@@ -264,12 +271,9 @@ TEST(NestedClosureTest, AClosureThatCapturesItselfIsRefusedByName) {
   EXPECT_FALSE(captureClosure(h.vm, outer));
   EXPECT_EQ(h.arena.cellCount(), cells);
   // A closure that names itself directly.
-  const auto solo   = h.over({seed});
-  const auto soloRc = h.vm.closureValue(solo);
-  ASSERT_TRUE(soloRc);
-  ASSERT_FALSE(soloRc->referenceCells.empty());
-  ASSERT_TRUE(h.arena.setValueBits(soloRc->referenceCells.back().first,
-                                   xanadu::ValueKind::Int64,
+  const auto solo = h.over({seed});
+  ASSERT_TRUE(h.arena.setValueBits(lastRecordOf(h, solo),
+                                   xanadu::ValueKind::OpHandle,
                                    static_cast<std::uint64_t>(solo)));
   const auto direct = captureClosure(h.vm, solo);
   ASSERT_FALSE(direct);
@@ -877,14 +881,11 @@ TEST(JointCaptureTest, TheNodeLimitIsEachRootsOwnAndCountsOnlyWhatItAdds) {
 // roll-back leaves the others' nodes alone.
 TEST(JointCaptureTest, ACycleThroughARootIsRefusedByNameForThatRootAlone) {
   Harness h;
-  const auto seed   = h.arena.makeCell("seed");
-  const auto solo   = h.over({seed});
-  const auto fine   = h.over({h.arena.makeCell("x")});
-  const auto parsed = h.vm.closureValue(solo);
-  ASSERT_TRUE(parsed);
-  ASSERT_FALSE(parsed->referenceCells.empty());
-  ASSERT_TRUE(h.arena.setValueBits(parsed->referenceCells.back().first,
-                                   xanadu::ValueKind::Int64,
+  const auto seed = h.arena.makeCell("seed");
+  const auto solo = h.over({seed});
+  const auto fine = h.over({h.arena.makeCell("x")});
+  ASSERT_TRUE(h.arena.setValueBits(lastRecordOf(h, solo),
+                                   xanadu::ValueKind::OpHandle,
                                    static_cast<std::uint64_t>(solo)));
   const std::array<CellRef, 3> roots{fine, solo, fine};
   const auto joint = captureClosures(h.vm, roots);

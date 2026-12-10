@@ -78,7 +78,14 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// holds every such operand as a number the relocation map rewrote, and
 /// reading one as a cell would name whatever cell now sits there (R11: refuse,
 /// do not carry a reader for the old shape).
-inline constexpr std::uint32_t opsSegmentFormatVersion = 6;
+///
+/// Version 7: a cursor's program counter, a frame, closure or bindings
+/// descriptor record that names a cell, and a closure value's captured cells
+/// are reference cells (OpHandle), not Int64 numbers the relocation map
+/// rewrote. The node layout did not change, but a version 6 segment holds each
+/// of them as a number, and reading one as a reference would find no
+/// reference at all (R11: refuse, do not carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 7;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.

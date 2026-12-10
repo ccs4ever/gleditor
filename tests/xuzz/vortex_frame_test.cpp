@@ -589,7 +589,7 @@ TEST(VortexFrameTest, DescriptorLabelsRefuseOversizedTextBeforeReadingPayload) {
   const auto descriptor = h.arena.makeCell("VORTEX_FRAME/2");
   const auto target     = h.op(OpcodeKind::ReturnFrame);
   zigzag::expectWritten(
-      h.arena.setValueBits(oversized, xanadu::ValueKind::Int64, target));
+      h.arena.setValueBits(oversized, xanadu::ValueKind::OpHandle, target));
   zigzag::expectWritten(
       h.arena.link(descriptor, h.core.dims().grab, DimVector::POS, oversized));
   const auto parsed = h.vm.frameDescriptor(descriptor);
