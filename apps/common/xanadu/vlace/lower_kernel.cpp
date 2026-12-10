@@ -929,11 +929,10 @@ std::optional<Lowered<Operand>> topLevelOperand(LowerContext &ctx,
     } catch (const std::exception &error) {
       // Leave no entry stuck in Lowering: a later use must see the failure,
       // not an operand for a cell that never got code.
-      fail(rewordBudgetFailure(error.what())
-               .value_or(
-                   EvalError{.code   = CompileError::UnexpectedToken,
-                             .detail = std::string("vlace: ") + error.what(),
-                             .loc    = {}}));
+      fail(budgetErrorOf(error).value_or(
+          EvalError{.code   = CompileError::UnexpectedToken,
+                    .detail = std::string("vlace: ") + error.what(),
+                    .loc    = {}}));
       throw;
     }
     entry.phase = Phase::Ready;
@@ -1058,8 +1057,7 @@ std::expected<ValuePtr, EvalError> forceValueOnVm(Compiler &compiler,
   } catch (const LoweringBudgetExceeded &budget) {
     return std::unexpected(budget.error());
   } catch (const std::exception &error) {
-    if (auto budget = rewordBudgetFailure(error.what()))
-      return std::unexpected(*budget);
+    if (auto budget = budgetErrorOf(error)) return std::unexpected(*budget);
     return internalError(error.what());
   }
 }

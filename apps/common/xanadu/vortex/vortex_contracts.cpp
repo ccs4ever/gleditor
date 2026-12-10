@@ -193,7 +193,8 @@ ExecutionResult VortexVM::executeTypeContract(OpcodeKind kind, CellRef opcode,
     if (outputsPrepared) forgetCaptureMappings();
     return {.success       = false,
             .failingClause = opcode,
-            .errorMessage  = error.what()};
+            .errorMessage  = error.what(),
+            .fault         = faultOf(error)};
   }
 }
 

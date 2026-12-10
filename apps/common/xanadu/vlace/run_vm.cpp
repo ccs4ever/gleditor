@@ -117,7 +117,7 @@ private:
 EvalError exceptionToEval(const std::exception &error) {
   if (const auto *render = dynamic_cast<const RenderFailure *>(&error))
     return render->error();
-  if (auto budget = rewordBudgetFailure(error.what())) return *budget;
+  if (auto budget = budgetErrorOf(error)) return *budget;
   return EvalError{.code   = CompileError::UnexpectedToken,
                    .detail = std::string("vlace: ") + error.what(),
                    .loc    = {}};
@@ -191,7 +191,8 @@ Lowered<Operand> runBlock(LowerContext &ctx, Block block, Operand result) {
   } catch (const std::exception &error) {
     return std::unexpected(exceptionToEval(error));
   }
-  if (!run.success) return std::unexpected(failureToEval(run));
+  if (!run.success)
+    return std::unexpected(failureToEval(run, ctx.core(), ctx.state()));
   return result;
 }
 

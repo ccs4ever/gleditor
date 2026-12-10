@@ -43,7 +43,7 @@ ValuePtr makeUnit(Compiler &compiler) {
 EvalError exceptionToEval(const std::exception &error) {
   if (const auto *render = dynamic_cast<const RenderFailure *>(&error))
     return render->error();
-  if (auto budget = rewordBudgetFailure(error.what())) return *budget;
+  if (auto budget = budgetErrorOf(error)) return *budget;
   return EvalError{
       .code = CompileError::UnexpectedToken, .detail = error.what(), .loc = {}};
 }

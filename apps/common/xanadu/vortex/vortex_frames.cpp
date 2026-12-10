@@ -165,6 +165,8 @@ VortexVM::makeFrameDescriptor(const FrameDescriptorSpec &spec) {
     savepoint.commit();
     return descriptor;
   } catch (const std::exception &error) {
+    // A spent budget is no descriptor fault; let it reach the typed channel.
+    if (faultOf(error)) throw;
     return fail(error.what());
   }
 }
@@ -209,6 +211,8 @@ VortexVM::finalizeFrameDescriptor(const CellRef reserved,
     savepoint.commit();
     return this;
   } catch (const std::exception &error) {
+    // A spent budget is no descriptor fault; let it reach the typed channel.
+    if (faultOf(error)) throw;
     return fail(error.what());
   }
 }
@@ -395,7 +399,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
   const std::size_t depth =
       framesIt == activationFrames_.end() ? 0 : framesIt->second.size();
   if (depth >= frameLimits_.maxDepth)
-    return fail("activation frame depth limit exceeded");
+    return fail("activation frame depth limit exceeded").spentBudget();
   if (frameBackingCellsAllocated_ > frameLimits_.maxBackingCells ||
       descriptor.locals.size() >
           frameLimits_.maxBackingCells - frameBackingCellsAllocated_)
@@ -445,7 +449,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
   const auto retainedMaximum =
       retainedGroupsAccounting_->maximum.load(std::memory_order_relaxed);
   if (retained > retainedMaximum || retainedUnits > retainedMaximum - retained)
-    return fail("retained Groups reference budget exceeded");
+    return fail("retained Groups reference budget exceeded").spentBudget();
   const auto guards = guardStacks_.find(cursor);
   const std::size_t guardBaseline =
       guards == guardStacks_.end() || !guards->second ? 0
@@ -526,7 +530,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
     try {
       requireStreamCursor(cursor);
     } catch (const std::exception &error) {
-      return fail(error.what());
+      return fail(error.what()).causedBy(error);
     }
   }
   zigzag::Mark mark;
@@ -535,7 +539,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
     mark = arena.mark();
   } catch (const std::exception &error) {
     rollBack();
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
   try {
     frame.localBacking.reserve(descriptor.locals.size());
@@ -619,7 +623,7 @@ ExecutionResult VortexVM::invokeFramePrepared(
       rollBack();
       zigzag::expectMarkOrder(arena.release(mark));
     }
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 
@@ -820,7 +824,7 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
   try {
     mark = arena.mark();
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
   try {
     for (std::size_t i = 0; i < results.size(); ++i) {
@@ -883,7 +887,7 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
   } catch (const std::exception &error) {
     zigzag::expectMarkOrder(arena.release(mark));
     rollBack();
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
   return {};
 }

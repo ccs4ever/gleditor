@@ -10,8 +10,7 @@ std::expected<std::optional<ClosureLambdaSyntax>, FrameEligibilityError>
 analyzeClosureLambdaSyntax(const PathLambda &lambda,
                            const FrameEligibilityLimits limits) {
   auto scope = analyzeFrameClosureScope(lambda, limits);
-  if (!scope)
-    return std::unexpected(FrameEligibilityError{scope.error().message});
+  if (!scope) return std::unexpected(scope.error());
   if (scope->refusalReason) return std::optional<ClosureLambdaSyntax>{};
 
   ClosureLambdaSyntax result;

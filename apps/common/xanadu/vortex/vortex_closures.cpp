@@ -100,7 +100,7 @@ std::optional<std::string> claimedTag(const VortexCore &core,
                                ? SIZE_MAX
                                : std::max<std::size_t>(4096, byteLimit * 4)});
   if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
-    throw std::runtime_error("Vortex evaluation work budget exhausted");
+    throw zigzag::BudgetExhausted("Vortex evaluation work budget exhausted");
   if (claim != zigzag::RuntimeObjectClaimResult::Claimed) return std::nullopt;
   const auto kindCell = arena.linked(root, *dimension, DimVector::POS);
   if (!kindCell) return std::nullopt;
@@ -463,7 +463,8 @@ readClosureActualNames(ArenaManifold &arena,
           arena, slot, *runtimeObjectClaim,
           {.maxRootRelations = relationLimit, .maxMappingWork = mappingWork});
       if (claim == zigzag::RuntimeObjectClaimResult::FuelExhausted)
-        throw std::runtime_error("Vortex evaluation work budget exhausted");
+        throw zigzag::BudgetExhausted(
+            "Vortex evaluation work budget exhausted");
       if (claim != zigzag::RuntimeObjectClaimResult::NoClaim)
         return std::unexpected(closureError(
             "closure actual name must be an unclaimed plain String cell"));
@@ -851,6 +852,8 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
     closureEnvironmentCellsCreated_ += valueCells;
     return root;
   } catch (const std::exception &error) {
+    // A spent budget is no descriptor fault; let it reach the typed channel.
+    if (faultOf(error)) throw;
     return fail(error.what());
   }
 } catch (const std::exception &error) {
@@ -1257,7 +1260,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       if (closingReferences) cellReferences_.swap(*closingReferences);
       closureValuesCreated_           = priorValuesCreated;
       closureEnvironmentCellsCreated_ = priorEnvironmentCellsCreated;
-      return fail(error.what());
+      return fail(error.what()).causedBy(error);
     }
   }
 
@@ -1313,7 +1316,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
         ++handleCount;
       });
     } catch (const std::exception &error) {
-      return fail(error.what());
+      return fail(error.what()).causedBy(error);
     }
     if (!handle)
       return fail("CheckClosureCall requires exactly one closure handle");
@@ -1382,7 +1385,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       references.rollback();
       programCounters.rollback();
       if (closingReferences) cellReferences_.swap(*closingReferences);
-      return fail(error.what());
+      return fail(error.what()).causedBy(error);
     }
   }
 
@@ -1429,7 +1432,7 @@ ExecutionResult VortexVM::executeClosureOpcodeBody(const OpcodeKind kind,
       ++handleCount;
     });
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
   if (!handle)
     return fail("ApplyClosure requires exactly one closure handle; input is "
@@ -1532,7 +1535,7 @@ VortexVM::applyClosureValue(const ClosureApplication &application,
         return fail(who + " invocation-reference limit exceeded");
     }
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
   const bool contextualRest = mode == ClosureCallMode::Contextual &&
                               descriptor->variadicFormalIndex &&

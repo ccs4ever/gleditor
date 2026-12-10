@@ -237,7 +237,7 @@ ExecutionResult VortexVM::executeVqlCompare(const CellRef opcode,
         compareSameOrTextFallback(classify(*left), classify(*right), kind));
     return {};
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 
