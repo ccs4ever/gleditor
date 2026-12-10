@@ -83,26 +83,32 @@ bool consultFile(Compiler &compiler, std::vector<Clause> &clauses,
   }
 }
 
-std::string
+/// Where an opened fact store is and which of its cells the facts are: the
+/// result rows written from them name those cells, not a "<path>#cell=<N>".
+struct InputProvenance {
+  std::string path;
+  std::vector<xanadu::CellName> sources;
+};
+
+InputProvenance
 openFactStore(Compiler &compiler, std::vector<Clause> &clauses,
               const std::string &path,
               const std::shared_ptr<xanadu::UserPermascroll> &permascroll,
               const bool streamed = false) {
   xanadu::Store input(permascroll);
   input.load(path);
-  const auto sourceName = streamed ? "store:" + input.documentId().str() : path;
-  const auto version    = input.primaryCurrentVersion();
-  const auto rows       = xanadu::readResultSlice(input, version);
-  const auto manifold   = input.rebuildManifold(version);
-  const auto resultDim  = manifold.dimensionNamed("d.result", input);
-  std::string sources;
+  const auto version   = input.primaryCurrentVersion();
+  const auto rows      = xanadu::readResultSlice(input, version);
+  const auto manifold  = input.rebuildManifold(version);
+  const auto resultDim = manifold.dimensionNamed("d.result", input);
+  InputProvenance provenance{.path = streamed ? std::string{} : path};
   const auto home = manifold.home();
   if (resultDim && home) {
     auto cell = manifold.linked(*home, *resultDim, DimVector::POS);
     for (std::size_t remaining = manifold.cellCount(); cell && remaining-- > 0;
          cell = manifold.linked(*cell, *resultDim, DimVector::POS)) {
-      if (!sources.empty()) sources += ";";
-      sources += sourceName + "#cell=" + std::to_string(*cell);
+      if (const auto named = xanadu::storeCellRef(input, *cell))
+        provenance.sources.emplace_back(*named);
     }
   }
   std::vector<Clause> parsed;
@@ -116,7 +122,7 @@ openFactStore(Compiler &compiler, std::vector<Clause> &clauses,
     clauses.push_back(clause);
   }
   std::cout << "% Opened " << rows.size() << " facts from " << path << "\n";
-  return sources;
+  return provenance;
 }
 
 void printListing(const std::vector<Clause> &clauses,
@@ -179,7 +185,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
   std::string buffer;
   std::vector<xanadu::ResultRow> lastResults;
   bool hasQuery = false;
-  std::string inputProvenance;
+  InputProvenance inputProvenance;
   // The compiler's core: projected cells are cells goals can unify over.
   zigzag::LensRepl lensRepl(compiler.core());
   // :open consumes the store it loads, so meta: opens its own on first
@@ -189,7 +195,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
       [&metaStore, &inputProvenance, &permascroll](const std::string_view label)
       -> std::expected<std::pair<zigzag::Manifold, const xanadu::SpanReader *>,
                        std::string> {
-    const auto path = label.empty() ? inputProvenance : std::string{label};
+    const auto path = label.empty() ? inputProvenance.path : std::string{label};
     if (!std::filesystem::exists(path)) {
       return std::unexpected("meta: needs an open store -- :open one first");
     }
@@ -384,7 +390,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
           }
           if (q.variables.empty()) value = "true";
           lastResults.push_back(
-              {.text = std::move(value), .source = inputProvenance});
+              {.text = std::move(value), .sources = inputProvenance.sources});
         }
 
         if (sols.empty()) {
@@ -574,7 +580,7 @@ int main(int argc, char *argv[]) {
   }
 
   std::unique_ptr<xanadu::TemporaryStreamStore> stdinStore;
-  std::string inputProvenance;
+  InputProvenance inputProvenance;
   const auto outputStore  = program.get<std::string>("--output-store");
   const bool streamOutput = outputStore == "-";
   auto *originalOutput    = std::cout.rdbuf();
@@ -643,7 +649,8 @@ int main(int argc, char *argv[]) {
             value += found != solution.formatted.end() ? found->second : "_";
           }
           if (query.variables.empty()) value = "true";
-          rows.push_back({.text = std::move(value), .source = inputProvenance});
+          rows.push_back(
+              {.text = std::move(value), .sources = inputProvenance.sources});
         }
         if (streamOutput) {
           streamStore = std::make_unique<xanadu::TemporaryStreamStore>();

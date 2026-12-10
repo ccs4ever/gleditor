@@ -133,32 +133,24 @@ std::string formatView(const VplView &view, const ArenaManifold &arena) {
   return oss.str();
 }
 
-std::vector<xanadu::ResultRow>
-resultRows(const VplView &view, const ArenaManifold &arena,
-           const xanadu::MultiStoreCoordinator &coordinator,
-           const Executor &executor,
-           const std::string_view transientPath = {}) {
+std::vector<xanadu::ResultRow> resultRows(const VplView &view,
+                                          const ArenaManifold &arena,
+                                          const Executor &executor) {
   const auto sourceOf = [&](const std::span<const CellRef> dependencies) {
-    std::string source;
+    std::vector<xanadu::CellName> sources;
     for (const auto dependency : dependencies) {
       if (const auto foreign = arena.resolveForeign(dependency)) {
-        for (const auto &info : coordinator.stores()) {
-          if (info.store.get() != foreign->first) continue;
-          const auto identity = info.path == transientPath
-                                    ? "store:" + info.store->documentId().str()
-                                    : info.path;
-          if (!source.empty()) source += ";";
-          source += identity + "#cell=" + std::to_string(foreign->second);
-          break;
-        }
+        if (const auto named =
+                xanadu::storeCellRef(*foreign->first, foreign->second))
+          sources.emplace_back(*named);
       }
     }
-    return source;
+    return sources;
   };
   std::vector<xanadu::ResultRow> rows;
   if (view.isScalar()) {
-    rows.push_back({.text   = persistedViewText(view, arena),
-                    .source = sourceOf(view.dependencies())});
+    rows.push_back({.text    = persistedViewText(view, arena),
+                    .sources = sourceOf(view.dependencies())});
     return rows;
   }
   const auto cells = view.collectCells(arena);
@@ -169,9 +161,9 @@ resultRows(const VplView &view, const ArenaManifold &arena,
       quote = xanadu::QuotedSpans{.store = quoted->store,
                                   .spans = std::move(quoted->spans)};
     }
-    rows.push_back({.text   = persistedCellText(arena, cell),
-                    .source = sourceOf(executor.dependenciesOf(cell)),
-                    .quote  = std::move(quote)});
+    rows.push_back({.text    = persistedCellText(arena, cell),
+                    .sources = sourceOf(executor.dependenciesOf(cell)),
+                    .quote   = std::move(quote)});
   }
   return rows;
 }
@@ -536,9 +528,8 @@ int main(int argc, char *argv[]) {
         streamStore = std::make_unique<xanadu::TemporaryStreamStore>();
       const auto destination =
           streamOutput ? streamStore->path() : std::filesystem::path(outStore);
-      xanadu::writeResultSlice(
-          store, resultRows(*batchResult, arena, coordinator, executor,
-                            stdinStore ? stdinStore->path().string() : ""));
+      xanadu::writeResultSlice(store,
+                               resultRows(*batchResult, arena, executor));
       store.save(destination.string());
       if (streamOutput) {
         std::cout.flush();
@@ -701,9 +692,7 @@ int main(int argc, char *argv[]) {
           if (std::filesystem::exists(path)) {
             throw std::invalid_argument("result path already exists: " + path);
           }
-          const auto rows =
-              resultRows(lastView, arena, coordinator, executor,
-                         stdinStore ? stdinStore->path().string() : "");
+          const auto rows = resultRows(lastView, arena, executor);
           xanadu::Store output(permascroll);
           xanadu::writeResultSlice(output, rows);
           output.save(path);

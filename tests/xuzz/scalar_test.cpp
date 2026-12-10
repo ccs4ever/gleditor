@@ -361,9 +361,9 @@ TEST(ScalarTest, aResultRowQuotingAStoreTranscludesItsBytes) {
   const auto typed = source.insert(MicroversionId{}, 0, "quoted line");
   const auto spans = source.rebuild(typed).spansFor(0, 6);
   const std::vector<xanadu::ResultRow> rows{
-      {.text   = "quoted",
-       .source = "/tmp/source#version=1&at=0",
-       .quote  = xanadu::QuotedSpans{.store = &source, .spans = spans}},
+      {.text    = "quoted",
+       .sources = {xanadu::storeCellRef(source, 1).value()},
+       .quote   = xanadu::QuotedSpans{.store = &source, .spans = spans}},
   };
   const auto version = xanadu::writeResultSlice(output, rows);
   const auto read    = xanadu::readResultSlice(output, version);
@@ -389,10 +389,14 @@ TEST(ScalarTest, aResultRowQuotingAnUnreachableScrollIsRefused) {
 }
 
 TEST(ScalarTest, resultSliceKeepsRowsValuesAndSourceReferences) {
+  Store source;
+  auto at = source.sliceGenesis(MicroversionId{});
+  at      = source.makeCell(at, "first");
+  at      = source.makeCell(at, "second");
   Store store;
   const std::vector<xanadu::ResultRow> rows{
-      {.text = "12", .source = "/tmp/source#cell=42"},
-      {.text = "ready", .source = "/tmp/source#cell=58"},
+      {.text = "12", .sources = {xanadu::storeCellRef(source, 1).value()}},
+      {.text = "ready", .sources = {xanadu::storeCellRef(source, 2).value()}},
   };
   const auto version = xanadu::writeResultSlice(store, rows);
   EXPECT_EQ(xanadu::readResultSlice(store, version), rows);

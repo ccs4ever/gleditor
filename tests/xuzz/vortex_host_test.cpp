@@ -289,6 +289,32 @@ TEST(VortexHostTest, VQLCompilationPromotionToStore) {
   EXPECT_EQ(*linkedToTarget, promoted->cells.front());
 }
 
+TEST(VortexHostTest, APromotionThatWritesNothingNamesItsTypedReason) {
+  Store store;
+  auto parent          = store.sliceGenesis({});
+  auto manifold        = store.rebuildManifold(parent);
+  const auto opsBefore = store.opCount();
+  VortexHost host(&manifold);
+
+  const auto none = host.promoteAndAttachToStore(noCell, noCell, "d.spin",
+                                                 DimVector::POS, store, parent);
+  ASSERT_FALSE(none.has_value());
+  const auto *missing = std::get_if<MissingEntryOpcode>(&none.error());
+  ASSERT_NE(missing, nullptr) << toString(none.error());
+  EXPECT_FALSE(missing->entry.has_value());
+
+  // A cell the host's arena does not hold is a missing entry too, and says
+  // which cell it was given.
+  const CellRef elsewhere = zigzag::ephemeralBit | 0x7fffU;
+  const auto absent       = host.promoteAndAttachToStore(
+      elsewhere, noCell, "d.spin", DimVector::POS, store, parent);
+  ASSERT_FALSE(absent.has_value());
+  const auto *named = std::get_if<MissingEntryOpcode>(&absent.error());
+  ASSERT_NE(named, nullptr);
+  EXPECT_EQ(named->entry, std::optional<CellRef>{elsewhere});
+  EXPECT_EQ(store.opCount(), opsBefore);
+}
+
 TEST(VortexHostTest, VQLQuickNavigationEvaluation) {
   VortexHost host;
   auto &arena = host.arena();

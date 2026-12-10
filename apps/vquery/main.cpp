@@ -36,6 +36,7 @@
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
+#include "common/xanadu/vql/result_rows.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
 #include "protected_credential_prompt.hpp"
@@ -49,55 +50,6 @@ std::string extractStoreLabel(const std::string &path) {
     name = p.parent_path().filename().string();
   }
   return name.empty() ? "store" : name;
-}
-
-std::vector<xanadu::ResultRow>
-resultRows(const xanadu::MultiStoreCoordinator &coordinator,
-           const std::vector<zigzag::CellRef> &results,
-           const std::string_view transientPath = {}) {
-  std::vector<xanadu::ResultRow> rows;
-  rows.reserve(results.size());
-  for (const auto cell : results) {
-    const auto value = coordinator.core().render(cell);
-    if (!value) continue;
-    const std::string rendered = zigzag::vortex::resultText(*value);
-    std::string source;
-    if (const auto foreign = coordinator.arena().resolveSourceCell(
-            coordinator.derefCloneMaster(cell).value_or(cell))) {
-      for (const auto &info : coordinator.stores()) {
-        if (info.store.get() == foreign->first) {
-          const auto identity = info.path == transientPath
-                                    ? "store:" + info.store->documentId().str()
-                                    : info.path;
-          source = identity + "#cell=" + std::to_string(foreign->second);
-          break;
-        }
-      }
-    }
-    if (source.empty()) {
-      // A cell the query minted -- a line find() read out of a document --
-      // says where it came from along d.source.
-      if (const auto sourceDim = coordinator.core().findDimension("d.source")) {
-        const auto &arena = coordinator.arena();
-        if (const auto origin = arena.linked(cell, *sourceDim)) {
-          source = arena.textOf(*origin);
-        }
-      }
-    }
-    // The bytes where they already are: a cell of a loaded store, or a line a
-    // search quoted out of a document. A constructed value has none.
-    std::optional<xanadu::QuotedSpans> quote;
-    if (const auto master = coordinator.derefCloneMaster(cell)) {
-      if (const auto quoted = coordinator.arena().quotedContent(*master)) {
-        quote = xanadu::QuotedSpans{.store = quoted->store,
-                                    .spans = std::move(quoted->spans)};
-      }
-    }
-    rows.push_back({.text   = std::move(rendered),
-                    .source = std::move(source),
-                    .quote  = std::move(quote)});
-  }
-  return rows;
 }
 
 void printHelpREPL() {
@@ -606,9 +558,13 @@ int main(int argc, char *argv[]) {
       const auto destination =
           streamOutput ? streamStore->path() : std::filesystem::path(outPath);
       xanadu::Store outStore(permascroll);
-      xanadu::writeResultSlice(
-          outStore, resultRows(coordinator, lastResults,
-                               stdinStore ? stdinStore->path().string() : ""));
+      try {
+        xanadu::writeResultSlice(
+            outStore, xanadu::vqlResultRows(coordinator, lastResults));
+      } catch (const xanadu::ResultCellRefused &refused) {
+        std::cerr << "Result store not written: " << refused.what() << "\n";
+        return 1;
+      }
       outStore.save(destination.string());
       if (streamOutput) {
         std::cout.flush();
@@ -725,9 +681,7 @@ int main(int argc, char *argv[]) {
           if (std::filesystem::exists(path)) {
             throw std::invalid_argument("result path already exists: " + path);
           }
-          const auto rows =
-              resultRows(coordinator, lastResults,
-                         stdinStore ? stdinStore->path().string() : "");
+          const auto rows = xanadu::vqlResultRows(coordinator, lastResults);
           xanadu::Store output(permascroll);
           xanadu::writeResultSlice(output, rows);
           output.save(path);

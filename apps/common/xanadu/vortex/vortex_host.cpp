@@ -651,17 +651,37 @@ xanadu::vql::CompilationResult VortexHost::compileAndAttachVQL(
   return result;
 }
 
-std::expected<zigzag::Promoted, std::string>
+std::string toString(const HostPromoteError &error) {
+  return std::visit(
+      [](const auto &reason) -> std::string {
+        using Reason = std::decay_t<decltype(reason)>;
+        if constexpr (std::is_same_v<Reason, MissingEntryOpcode>) {
+          return reason.entry
+                     ? "entry opcode " + std::to_string(*reason.entry) +
+                           " is not a cell of the host's arena"
+                     : std::string{"no entry opcode"};
+        } else if constexpr (std::is_same_v<Reason,
+                                            RelocationCollectionFailed>) {
+          return "cannot promote program: " + reason.what;
+        } else if constexpr (std::is_same_v<Reason, NothingPromoted>) {
+          return "promote wrote no cell for the program";
+        } else {
+          return zigzag::toString(reason);
+        }
+      },
+      error);
+}
+
+std::expected<zigzag::Promoted, HostPromoteError>
 VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
                                     CellRef persistentTarget,
                                     std::string_view attachDimension,
                                     DimVector dir, xanadu::Store &store,
                                     const xanadu::MicroversionId &parent) {
   if (entryOpcode == noCell || !primary_.arena.contains(entryOpcode)) {
-    return std::unexpected(zigzag::toString(zigzag::PromoteRefusal{
-        .reason = zigzag::PromoteReason::RootNotInArena,
-        .cell   = entryOpcode == noCell ? std::nullopt
-                                        : std::optional<CellRef>{entryOpcode}}));
+    return std::unexpected(MissingEntryOpcode{
+        .entry = entryOpcode == noCell ? std::nullopt
+                                       : std::optional<CellRef>{entryOpcode}});
   }
 
   // An operand slot is a reference cell naming its operand, which no link
@@ -677,8 +697,7 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
   } catch (const std::runtime_error &refusal) {
     GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
                       refusal.what());
-    return std::unexpected(std::string{"cannot promote program: "} +
-                           refusal.what());
+    return std::unexpected(RelocationCollectionFailed{refusal.what()});
   }
   // A reference cell, an operand slot among them, is vouched for: promote
   // follows it to what it names when a link reaches the holder, so a program's
@@ -703,11 +722,9 @@ VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
   if (!promoted) {
     GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
                       zigzag::toString(promoted.error()));
-    return std::unexpected(zigzag::toString(promoted.error()));
+    return std::unexpected(promoted.error());
   }
-  if (promoted->cells.empty()) {
-    return std::unexpected("promote wrote no cell for the program");
-  }
+  if (promoted->cells.empty()) return std::unexpected(NothingPromoted{});
   if (persistentTarget != noCell && persistentTarget != zigzag::noCell) {
     auto manifold     = store.rebuildManifold(promoted->version);
     const auto attach = zigzag::DimensionRegistry::instance().getOrCreate(

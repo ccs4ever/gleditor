@@ -3382,7 +3382,7 @@ bool ZigzagVisualizer::translateVQLAndAttachToFocus(std::string_view vqlQuery,
     }
     GLEDITOR_LOG_WARN("zigzag.view", "palette program not persisted: {}",
                       promoted ? std::string{"promotion wrote no cell"}
-                               : promoted.error());
+                               : zigzag::vortex::toString(promoted.error()));
   }
 
   // Pure in-memory / arena mode

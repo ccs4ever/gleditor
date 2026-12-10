@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include "common/xanadu/microversion.hpp"
@@ -45,6 +46,28 @@ struct LogicQueryError {
   std::string message;
   bool operator==(const LogicQueryError &) const = default;
 };
+
+/// promoteAndAttachToStore() was given no entry opcode, or one the host's
+/// arena does not hold.
+struct MissingEntryOpcode {
+  std::optional<CellRef> entry; ///< what it was given, when it was a cell
+};
+/// The walk that finds what a program's reference cells name refused; what()
+/// of the refusal says which cell no road can carry.
+struct RelocationCollectionFailed {
+  std::string what;
+};
+/// promote() succeeded and minted no cell for the program.
+struct NothingPromoted {};
+
+/// Why promoteAndAttachToStore() wrote nothing: the host's own cases, or
+/// promote()'s typed refusal unwrapped.
+using HostPromoteError =
+    std::variant<MissingEntryOpcode, RelocationCollectionFailed,
+                 NothingPromoted, PromoteRefusal>;
+
+/// A sentence naming the reason, for logs and messages.
+[[nodiscard]] std::string toString(const HostPromoteError &error);
 
 struct VortexHostConfig {
   std::size_t schedulerCycleBudget{1000};
@@ -246,10 +269,10 @@ public:
    * @brief Promotes a compiled opcode subgraph rooted at entryOpcode into a
    * Store, and links it to persistentTarget along attachDimension in direction
    * dir.
-   * @return the promotion, or the sentence that says why nothing was written
-   *         (promote()'s refusal names its reason and cell).
+   * @return the promotion, or why nothing was written: promote()'s own typed
+   *         refusal, or one of the host's three (see HostPromoteError).
    */
-  std::expected<zigzag::Promoted, std::string>
+  std::expected<zigzag::Promoted, HostPromoteError>
   promoteAndAttachToStore(CellRef entryOpcode, CellRef persistentTarget,
                           std::string_view attachDimension, DimVector dir,
                           xanadu::Store &store,
