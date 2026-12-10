@@ -291,18 +291,14 @@ TEST(VPrologCompilerTest, IntrospectVortexStdLib) {
   }
   EXPECT_TRUE(foundAbs);
 
-  // Query 3-arity function path
+  // Module and symbol are two arguments; no joined path is answered.
   CompiledQuery qPath =
-      h.compiler.compileQuery("vortex_function('std:string', Fn, Path)");
+      h.compiler.compileQuery("vortex_function('std:string', Fn)");
   auto pathSols = h.compiler.solve(qPath);
   EXPECT_GE(pathSols.size(), 3u);
   bool foundTrim = false;
-  for (const auto &s : pathSols) {
-    if (s.formatted.at("Fn") == "trim" &&
-        s.formatted.at("Path") == "std:string/trim") {
-      foundTrim = true;
-    }
-  }
+  for (const auto &s : pathSols)
+    if (s.formatted.at("Fn") == "trim") foundTrim = true;
   EXPECT_TRUE(foundTrim);
 }
 
@@ -312,7 +308,7 @@ TEST(VPrologCompilerTest, IntrospectVortexInstructionsAndPipelines) {
   // std:math/clamp is composed of a 2-instruction pipeline:
   // #CLAMP_MAX -> #CLAMP_MIN
   CompiledQuery qClamp = h.compiler.compileQuery(
-      "vortex_instruction('std:math/clamp', Step, Label)");
+      "vortex_instruction('std:math', clamp, Step, Label)");
   auto clampSols = h.compiler.solve(qClamp);
   ASSERT_EQ(clampSols.size(), 2u);
   EXPECT_EQ(clampSols[0].formatted.at("Step"), "0");
@@ -322,7 +318,7 @@ TEST(VPrologCompilerTest, IntrospectVortexInstructionsAndPipelines) {
 
   // std:string/clean is composed of #STR_TRIM -> #STR_TO_LOWER
   CompiledQuery qClean = h.compiler.compileQuery(
-      "vortex_instruction('std:string/clean', Step, Label)");
+      "vortex_instruction('std:string', clean, Step, Label)");
   auto cleanSols = h.compiler.solve(qClean);
   ASSERT_EQ(cleanSols.size(), 2u);
   EXPECT_EQ(cleanSols[0].formatted.at("Label"), "#STR_TRIM");
@@ -334,7 +330,7 @@ TEST(VPrologCompilerTest, IntrospectVortexContractsAndParams) {
 
   // std:math/div has a precondition: #REQUIRE_NON_ZERO
   CompiledQuery qDiv =
-      h.compiler.compileQuery("vortex_contract('std:math/div', Type, Label)");
+      h.compiler.compileQuery("vortex_contract('std:math', div, Type, Label)");
   auto divSols = h.compiler.solve(qDiv);
   ASSERT_GE(divSols.size(), 1u);
   EXPECT_EQ(divSols[0].formatted.at("Type"), "precondition");
@@ -342,15 +338,15 @@ TEST(VPrologCompilerTest, IntrospectVortexContractsAndParams) {
 
   // std:math/abs has a postcondition: #REQUIRE_NON_NEGATIVE
   CompiledQuery qAbs =
-      h.compiler.compileQuery("vortex_contract('std:math/abs', Type, Label)");
+      h.compiler.compileQuery("vortex_contract('std:math', abs, Type, Label)");
   auto absSols = h.compiler.solve(qAbs);
   ASSERT_GE(absSols.size(), 1u);
   EXPECT_EQ(absSols[0].formatted.at("Type"), "postcondition");
   EXPECT_EQ(absSols[0].formatted.at("Label"), "#REQUIRE_NON_NEGATIVE");
 
-  // std:math/max has input and output wings introspectable via vortex_param/4
+  // std:math/max has input and output wings introspectable via vortex_param/5
   CompiledQuery qParams = h.compiler.compileQuery(
-      "vortex_param('std:math/max', Wing, Slot, Target)");
+      "vortex_param('std:math', max, Wing, Slot, Target)");
   auto paramSols = h.compiler.solve(qParams);
   // max has 2 inputs and 1 output
   ASSERT_EQ(paramSols.size(), 3u);

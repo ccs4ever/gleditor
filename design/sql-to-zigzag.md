@@ -1250,9 +1250,9 @@ names, not the source:
 run identically over a projected database, a projected directory, and a hand-built slice — the
 `lens_vql_gate_test.cpp` equivalence is the gate to extend (`tests/xuzz/sql_lens_test.cpp` reusing
 the same assert-both-shapes pattern). vprolog's `cell_link/4` walks the same ranks:
-`cell_link(Sight,'d.subject',pos,Next)` steps toward the subject (the rank terminates at it, so a
-recursive walk reaches it), `cell_link(Subj,'d.subject',neg,S)` enumerates a subject's sightings,
-and `cell_link(V,'d.ofcol',pos,C)` steps toward a value's column; `extkey/2` (the lens doc §9A.3
+`cell_link(Sight,'d.subject',1,Next)` steps toward the subject (the rank terminates at it, so a
+recursive walk reaches it), `cell_link(Subj,'d.subject',-1,S)` enumerates a subject's sightings, and
+`cell_link(V,'d.ofcol',pos,C)` steps toward a value's column; `extkey/2` (the lens doc §9A.3
 predicate — currently a doc-comment contract on `ProjectionSession::keyFor`,
 [`projection_session.hpp:42-44`](apps/common/xanadu/zigzag/projection_session.hpp)) recovers
 `"sql:sqlite:…:pk:i:1042"` from a bound cell — *more* load-bearing for SQL than for any prior lens,

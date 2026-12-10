@@ -64,7 +64,7 @@ constexpr std::size_t kLogicMaxDescriptorRecords = 2 * kLogicMaxLocalsPerFrame;
 // are tried first), and a name that is in no table keeps the recorded ruling:
 // an unknown predicate fails without an error. Delete a row when a card lowers
 // it; the dispatch then reaches that card's emitter first.
-// The widest relation (vortex_param/4, cell_link/4) plus headroom for a
+// The widest relation (vortex_param/5) plus headroom for a
 // provider a later card adds; only bounds the wrong-arity lookup below.
 constexpr std::size_t kMaxRelationArity = 8;
 

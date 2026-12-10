@@ -30,6 +30,11 @@ namespace zigzag::vortex::logic {
 
 namespace {
 
+// The widest relation is vortex_param/5; a provider of any greater arity
+// would otherwise be skipped here and surface only as a missing provider at run
+// time.
+inline constexpr std::size_t kMaxProviderArity = 5;
+
 inline constexpr std::string_view kAllRelationNames[] = {
     "vortex_module",      "stdlib_module",
     "vortex_function",    "stdlib_function",
@@ -45,139 +50,141 @@ inline constexpr std::string_view kAllRelationNames[] = {
 // Helper functions for introspection & settings
 // =============================================================================
 
-struct FunctionItem {
-  std::string mod;
-  std::string sym;
+/// One exported symbol: the module and the symbol are two names read off two
+/// cells, never one `module/symbol` string, so a name holding '/' or ',' is
+/// an ordinary name and nothing is split on the way back in. @c entry is the
+/// symbol's entry op, absent for a symbol that exports none.
+struct SymbolEntry {
+  std::string module;
+  std::string symbol;
+  std::optional<CellRef> entry;
 };
 
-std::vector<FunctionItem> allFunctions(VortexStdLib &stdlib) {
-  std::vector<FunctionItem> items;
-  for (const auto &m : stdlib.modules()) {
-    for (const auto &s : stdlib.symbolsInModule(m)) {
-      items.push_back({m, s});
+/// Every symbol of every module, narrowed by the given names. Walks the
+/// module rank off home and each module's d.vars rank directly: going through
+/// VortexStdLib::resolve would join the two names and split them again.
+std::vector<SymbolEntry>
+symbolEntries(VortexCore &core, const std::optional<std::string> &module,
+              const std::optional<std::string> &symbol) {
+  auto &arena = core.arena();
+  std::vector<SymbolEntry> items;
+  for (const CellRef mod : rankAfter(arena, core.home(), core.dims().stdlib)) {
+    arena.consumeWork();
+    std::string moduleName = arena.textOf(mod);
+    if (module && *module != moduleName) continue;
+    for (const CellRef sym : rankAfter(arena, mod, core.dims().vars)) {
+      arena.consumeWork();
+      std::string symbolName = arena.textOf(sym);
+      if (symbol && *symbol != symbolName) continue;
+      items.push_back({moduleName, std::move(symbolName),
+                       arena.linked(sym, core.dims().values, DimVector::POS)});
     }
   }
   return items;
 }
 
+/// The text of a bound relation argument, absent for a variable: the filter a
+/// provider hands to symbolEntries.
+std::optional<std::string> boundName(const VortexStdLib &stdlib,
+                                     const VortexCore &core,
+                                     const CellRef argument) {
+  const auto bound = stdlib.deref(argument);
+  if (!bound || stdlib.isVar(*bound)) return std::nullopt;
+  return core.arena().textOf(*bound);
+}
+
 struct InstructionItem {
-  std::string path;
+  std::string module;
+  std::string symbol;
   std::int64_t step{};
   std::string label;
 };
 
 std::vector<InstructionItem>
-collectInstructions(VortexCore &core, VortexStdLib &stdlib,
-                    const std::optional<std::string> &boundPath) {
+collectInstructions(VortexCore &core, const std::optional<std::string> &module,
+                    const std::optional<std::string> &symbol) {
   std::vector<InstructionItem> items;
-  const auto collectForPath = [&](const std::string &fullPath) {
-    const auto resolved = stdlib.resolve(fullPath);
-    if (!resolved) return;
-    std::optional<CellRef> curOp = *resolved;
+  for (const auto &entry : symbolEntries(core, module, symbol)) {
+    std::optional<CellRef> curOp = entry.entry;
     std::int64_t stepIdx         = 0;
     std::size_t limit            = core.arena().cellCount() + 1;
     while (curOp && limit-- > 0) {
       core.arena().consumeWork();
-      items.push_back({fullPath, stepIdx++, core.arena().textOf(*curOp)});
+      items.push_back(
+          {entry.module, entry.symbol, stepIdx++, core.arena().textOf(*curOp)});
       curOp = core.arena().linked(*curOp, core.dims().spin, DimVector::POS);
-    }
-  };
-
-  if (boundPath) {
-    collectForPath(*boundPath);
-  } else {
-    for (const auto &m : stdlib.modules()) {
-      core.arena().consumeWork();
-      for (const auto &s : stdlib.symbolsInModule(m)) {
-        core.arena().consumeWork();
-        collectForPath(m + "/" + s);
-      }
     }
   }
   return items;
 }
 
+/// Which side of an operation a contract guards. The query-visible atom is
+/// spelled once, by contractKindName; collection and filtering never compare
+/// the spelling.
+enum class ContractKind : std::uint8_t { Precondition, Postcondition };
+
+[[nodiscard]] constexpr std::string_view
+contractKindName(const ContractKind kind) noexcept {
+  return kind == ContractKind::Precondition ? "precondition" : "postcondition";
+}
+
 struct ContractItem {
-  std::string path;
-  std::string type;
+  std::string module;
+  std::string symbol;
+  ContractKind kind{ContractKind::Precondition};
   std::string label;
 };
 
 std::vector<ContractItem>
-collectContracts(VortexCore &core, VortexStdLib &stdlib,
-                 const std::optional<std::string> &boundPath) {
+collectContracts(VortexCore &core, const std::optional<std::string> &module,
+                 const std::optional<std::string> &symbol) {
   std::vector<ContractItem> items;
-  const auto collectForPath = [&](const std::string &fullPath) {
-    const auto resolved = stdlib.resolve(fullPath);
-    if (!resolved) return;
-    std::optional<CellRef> curOp = *resolved;
+  for (const auto &entry : symbolEntries(core, module, symbol)) {
+    std::optional<CellRef> curOp = entry.entry;
     std::size_t limit            = core.arena().cellCount() + 1;
     while (curOp && limit-- > 0) {
       core.arena().consumeWork();
       for (const CellRef p : core.preconditionsOf(*curOp)) {
         core.arena().consumeWork();
-        items.push_back({fullPath, "precondition", core.arena().textOf(p)});
+        items.push_back({entry.module, entry.symbol, ContractKind::Precondition,
+                         core.arena().textOf(p)});
       }
       for (const CellRef p : core.postconditionsOf(*curOp)) {
         core.arena().consumeWork();
-        items.push_back({fullPath, "postcondition", core.arena().textOf(p)});
+        items.push_back({entry.module, entry.symbol,
+                         ContractKind::Postcondition, core.arena().textOf(p)});
       }
       curOp = core.arena().linked(*curOp, core.dims().spin, DimVector::POS);
-    }
-  };
-
-  if (boundPath) {
-    collectForPath(*boundPath);
-  } else {
-    for (const auto &m : stdlib.modules()) {
-      core.arena().consumeWork();
-      for (const auto &s : stdlib.symbolsInModule(m)) {
-        core.arena().consumeWork();
-        collectForPath(m + "/" + s);
-      }
     }
   }
   return items;
 }
 
 struct ParamItem {
-  std::string path;
+  std::string module;
+  std::string symbol;
   std::string wing;
   std::int64_t slotIndex{};
   CellRef target{};
 };
 
-std::vector<ParamItem>
-collectParams(VortexCore &core, VortexStdLib &stdlib,
-              const std::optional<std::string> &boundPath) {
+std::vector<ParamItem> collectParams(VortexCore &core,
+                                     const std::optional<std::string> &module,
+                                     const std::optional<std::string> &symbol) {
   std::vector<ParamItem> items;
-  const auto collectForPath = [&](const std::string &fullPath) {
-    const auto resolved = stdlib.resolve(fullPath);
-    if (!resolved) return;
-    const CellRef entryOp = *resolved;
-    const auto inCells    = core.inputsOf(entryOp);
+  for (const auto &entry : symbolEntries(core, module, symbol)) {
+    if (!entry.entry) continue;
+    const auto inCells = core.inputsOf(*entry.entry);
     for (std::size_t i = 0; i < inCells.size(); ++i) {
       core.arena().consumeWork();
-      items.push_back(
-          {fullPath, "input", static_cast<std::int64_t>(i), inCells[i]});
+      items.push_back({entry.module, entry.symbol, "input",
+                       static_cast<std::int64_t>(i), inCells[i]});
     }
-    const auto outCells = core.outputsOf(entryOp);
+    const auto outCells = core.outputsOf(*entry.entry);
     for (std::size_t i = 0; i < outCells.size(); ++i) {
       core.arena().consumeWork();
-      items.push_back(
-          {fullPath, "output", static_cast<std::int64_t>(i), outCells[i]});
-    }
-  };
-
-  if (boundPath) {
-    collectForPath(*boundPath);
-  } else {
-    for (const auto &m : stdlib.modules()) {
-      core.arena().consumeWork();
-      for (const auto &s : stdlib.symbolsInModule(m)) {
-        core.arena().consumeWork();
-        collectForPath(m + "/" + s);
-      }
+      items.push_back({entry.module, entry.symbol, "output",
+                       static_cast<std::int64_t>(i), outCells[i]});
     }
   }
   return items;
@@ -337,7 +344,7 @@ public:
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto items  = allFunctions(stdlib_);
+    const auto items  = symbolEntries(*core_, std::nullopt, std::nullopt);
     const auto limit  = request.limit.value_or(items.size());
     const auto bound0 = stdlib_.deref(request.arguments[0]);
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
@@ -345,8 +352,8 @@ public:
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar0 && core_->arena().textOf(*bound0) != item.sym) continue;
-      const CellRef fCell = core_->arena().makeCell(item.sym);
+      if (!isVar0 && core_->arena().textOf(*bound0) != item.symbol) continue;
+      const CellRef fCell = core_->arena().makeCell(item.symbol);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
@@ -375,7 +382,7 @@ public:
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto items  = allFunctions(stdlib_);
+    const auto items  = symbolEntries(*core_, std::nullopt, std::nullopt);
     const auto limit  = request.limit.value_or(items.size());
     const auto bound0 = stdlib_.deref(request.arguments[0]);
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
@@ -385,10 +392,10 @@ public:
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar0 && core_->arena().textOf(*bound0) != item.mod) continue;
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.sym) continue;
-      const CellRef mCell = core_->arena().makeCell(item.mod);
-      const CellRef fCell = core_->arena().makeCell(item.sym);
+      if (!isVar0 && core_->arena().textOf(*bound0) != item.module) continue;
+      if (!isVar1 && core_->arena().textOf(*bound1) != item.symbol) continue;
+      const CellRef mCell = core_->arena().makeCell(item.module);
+      const CellRef fCell = core_->arena().makeCell(item.symbol);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
@@ -402,98 +409,48 @@ private:
   VortexStdLib &stdlib_;
 };
 
-class VortexFunctionProvider3 : public CoreBoundProvider {
-public:
-  explicit VortexFunctionProvider3(VortexStdLib &stdlib) : stdlib_(stdlib) {}
-
-  [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
-
-  [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 3> kKinds{ArgKind::Atom, ArgKind::Atom,
-                                                   ArgKind::Atom};
-    return kKinds;
-  }
-
-  [[nodiscard]] std::optional<RelationAnswer>
-  next(const RelationRequest &request) override {
-    if (!core_) return std::nullopt;
-    const auto items  = allFunctions(stdlib_);
-    const auto limit  = request.limit.value_or(items.size());
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
-    const auto bound2 = stdlib_.deref(request.arguments[2]);
-    const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
-
-    for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
-      core_->arena().consumeWork();
-      const auto &item       = items[i];
-      const std::string path = item.mod + "/" + item.sym;
-      if (!isVar0 && core_->arena().textOf(*bound0) != item.mod) continue;
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.sym) continue;
-      if (!isVar2 && core_->arena().textOf(*bound2) != path) continue;
-      const CellRef mCell = core_->arena().makeCell(item.mod);
-      const CellRef fCell = core_->arena().makeCell(item.sym);
-      const CellRef pCell = core_->arena().makeCell(path);
-      return RelationAnswer{
-          .nextPosition = i + 1,
-          .limit        = limit,
-          .cells        = {mCell, fCell, pCell},
-      };
-    }
-    return std::nullopt;
-  }
-
-private:
-  VortexStdLib &stdlib_;
-};
-
 class VortexInstructionProvider : public CoreBoundProvider {
 public:
   explicit VortexInstructionProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
-  [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
+  [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 3> kKinds{
-        ArgKind::Atom, ArgKind::Integer, ArgKind::Atom};
+    static constexpr std::array<ArgKind, 4> kKinds{
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Integer, ArgKind::Atom};
     return kKinds;
   }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const std::optional<std::string> pathFilter =
-        isVar0 ? std::nullopt
-               : std::optional<std::string>{core_->arena().textOf(*bound0)};
-
-    const auto items = collectInstructions(*core_, stdlib_, pathFilter);
+    const auto items = collectInstructions(
+        *core_, boundName(stdlib_, *core_, request.arguments[0]),
+        boundName(stdlib_, *core_, request.arguments[1]));
     const auto limit = request.limit.value_or(items.size());
 
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
     const auto bound2 = stdlib_.deref(request.arguments[2]);
     const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
+    const auto bound3 = stdlib_.deref(request.arguments[3]);
+    const bool isVar3 = !bound3 || stdlib_.isVar(*bound3);
 
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar1) {
-        const auto stepVal = core_->arena().asInt64(*bound1);
+      if (!isVar2) {
+        const auto stepVal = core_->arena().asInt64(*bound2);
         if (!stepVal || *stepVal != item.step) continue;
       }
-      if (!isVar2 && core_->arena().textOf(*bound2) != item.label) continue;
+      if (!isVar3 && core_->arena().textOf(*bound3) != item.label) continue;
 
-      const CellRef pCell   = core_->arena().makeCell(item.path);
+      const CellRef mCell   = core_->arena().makeCell(item.module);
+      const CellRef sCell   = core_->arena().makeCell(item.symbol);
       const CellRef idxCell = core_->arena().makeScalarCell(item.step);
       const CellRef lblCell = core_->arena().makeCell(item.label);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
-          .cells        = {pCell, idxCell, lblCell},
+          .cells        = {mCell, sCell, idxCell, lblCell},
       };
     }
     return std::nullopt;
@@ -507,44 +464,41 @@ class VortexContractProvider : public CoreBoundProvider {
 public:
   explicit VortexContractProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
-  [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
+  [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 3> kKinds{ArgKind::Atom, ArgKind::Atom,
-                                                   ArgKind::Atom};
+    static constexpr std::array<ArgKind, 4> kKinds{
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Atom, ArgKind::Atom};
     return kKinds;
   }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const std::optional<std::string> pathFilter =
-        isVar0 ? std::nullopt
-               : std::optional<std::string>{core_->arena().textOf(*bound0)};
-
-    const auto items = collectContracts(*core_, stdlib_, pathFilter);
+    const auto items = collectContracts(
+        *core_, boundName(stdlib_, *core_, request.arguments[0]),
+        boundName(stdlib_, *core_, request.arguments[1]));
     const auto limit = request.limit.value_or(items.size());
 
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
-    const auto bound2 = stdlib_.deref(request.arguments[2]);
-    const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
+    const auto kindName = boundName(stdlib_, *core_, request.arguments[2]);
+    const auto bound3   = stdlib_.deref(request.arguments[3]);
+    const bool isVar3   = !bound3 || stdlib_.isVar(*bound3);
 
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.type) continue;
-      if (!isVar2 && core_->arena().textOf(*bound2) != item.label) continue;
+      if (kindName && *kindName != contractKindName(item.kind)) continue;
+      if (!isVar3 && core_->arena().textOf(*bound3) != item.label) continue;
 
-      const CellRef pCell    = core_->arena().makeCell(item.path);
-      const CellRef typeCell = core_->arena().makeCell(item.type);
-      const CellRef lblCell  = core_->arena().makeCell(item.label);
+      const CellRef mCell = core_->arena().makeCell(item.module);
+      const CellRef sCell = core_->arena().makeCell(item.symbol);
+      const CellRef typeCell =
+          core_->arena().makeCell(contractKindName(item.kind));
+      const CellRef lblCell = core_->arena().makeCell(item.label);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
-          .cells        = {pCell, typeCell, lblCell},
+          .cells        = {mCell, sCell, typeCell, lblCell},
       };
     }
     return std::nullopt;
@@ -558,54 +512,52 @@ class VortexParamProvider : public CoreBoundProvider {
 public:
   explicit VortexParamProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
 
-  [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
+  [[nodiscard]] std::size_t arity() const noexcept override { return 5; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 4> kKinds{
-        ArgKind::Atom, ArgKind::Atom, ArgKind::Integer, ArgKind::Cell};
+    static constexpr std::array<ArgKind, 5> kKinds{
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Atom, ArgKind::Integer,
+        ArgKind::Cell};
     return kKinds;
   }
 
   [[nodiscard]] std::optional<RelationAnswer>
   next(const RelationRequest &request) override {
     if (!core_) return std::nullopt;
-    const auto bound0 = stdlib_.deref(request.arguments[0]);
-    const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
-    const std::optional<std::string> pathFilter =
-        isVar0 ? std::nullopt
-               : std::optional<std::string>{core_->arena().textOf(*bound0)};
-
-    const auto items = collectParams(*core_, stdlib_, pathFilter);
+    const auto items =
+        collectParams(*core_, boundName(stdlib_, *core_, request.arguments[0]),
+                      boundName(stdlib_, *core_, request.arguments[1]));
     const auto limit = request.limit.value_or(items.size());
 
-    const auto bound1 = stdlib_.deref(request.arguments[1]);
-    const bool isVar1 = !bound1 || stdlib_.isVar(*bound1);
     const auto bound2 = stdlib_.deref(request.arguments[2]);
     const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
     const auto bound3 = stdlib_.deref(request.arguments[3]);
     const bool isVar3 = !bound3 || stdlib_.isVar(*bound3);
+    const auto bound4 = stdlib_.deref(request.arguments[4]);
+    const bool isVar4 = !bound4 || stdlib_.isVar(*bound4);
 
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar1 && core_->arena().textOf(*bound1) != item.wing) continue;
-      if (!isVar2) {
-        const auto slotVal = core_->arena().asInt64(*bound2);
+      if (!isVar2 && core_->arena().textOf(*bound2) != item.wing) continue;
+      if (!isVar3) {
+        const auto slotVal = core_->arena().asInt64(*bound3);
         if (!slotVal || *slotVal != item.slotIndex) continue;
       }
-      if (!isVar3) {
-        const auto targetVal = cellRefArgument(core_->arena(), *bound3);
+      if (!isVar4) {
+        const auto targetVal = cellRefArgument(core_->arena(), *bound4);
         if (!targetVal || *targetVal != item.target) continue;
       }
 
-      const CellRef pCell    = core_->arena().makeCell(item.path);
+      const CellRef mCell    = core_->arena().makeCell(item.module);
+      const CellRef sCell    = core_->arena().makeCell(item.symbol);
       const CellRef wCell    = core_->arena().makeCell(item.wing);
       const CellRef idxCell  = core_->arena().makeScalarCell(item.slotIndex);
       const CellRef slotCell = referenceTo(core_->arena(), item.target);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
-          .cells        = {pCell, wCell, idxCell, slotCell},
+          .cells        = {mCell, sCell, wCell, idxCell, slotCell},
       };
     }
     return std::nullopt;
@@ -941,14 +893,10 @@ void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib) {
                std::make_unique<VortexFunctionProvider1>(stdlib));
   registry.add("vortex_function",
                std::make_unique<VortexFunctionProvider2>(stdlib));
-  registry.add("vortex_function",
-               std::make_unique<VortexFunctionProvider3>(stdlib));
   registry.add("stdlib_function",
                std::make_unique<VortexFunctionProvider1>(stdlib));
   registry.add("stdlib_function",
                std::make_unique<VortexFunctionProvider2>(stdlib));
-  registry.add("stdlib_function",
-               std::make_unique<VortexFunctionProvider3>(stdlib));
 
   registry.add("vortex_instruction",
                std::make_unique<VortexInstructionProvider>(stdlib));
@@ -1048,7 +996,7 @@ void installRelationProvider(CompileContext &ctx) {
   for (const auto nameView : kAllRelationNames) {
     const std::string name(nameView);
     bool hasAny = false;
-    for (std::size_t arity = 1; arity <= 4; ++arity) {
+    for (std::size_t arity = 1; arity <= kMaxProviderArity; ++arity) {
       if (auto *provider = ctx.relations.find(PredicateKey{name, arity})) {
         hasAny = true;
         if (auto *bound = dynamic_cast<CoreBoundProvider *>(provider)) {

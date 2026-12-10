@@ -117,10 +117,10 @@ TEST(VprologCellReferenceTest, ACellAnswerPrintsAsACellAndNotAsANumber) {
   const CellRef dim   = h.arena.makeCell("d.test");
   ASSERT_TRUE(h.arena.link(alpha, dim, DimVector::POS, beta));
 
-  const auto to = h.all("cell_link(F, 'd.test', pos, T).", "T");
+  const auto to = h.all("cell_link(F, 'd.test', 1, T).", "T");
   ASSERT_EQ(to.size(), 1U);
   EXPECT_EQ(to.front(), "#" + std::to_string(beta));
-  const auto from = h.all("cell_link(F, 'd.test', pos, T).", "F");
+  const auto from = h.all("cell_link(F, 'd.test', 1, T).", "F");
   ASSERT_EQ(from.size(), 1U);
   EXPECT_EQ(from.front(), "#" + std::to_string(alpha));
 }
@@ -133,9 +133,9 @@ TEST(VprologCellReferenceTest, AnAnswerFeedsTheNextGoalAsACell) {
   const CellRef dim   = h.arena.makeCell("d.test");
   ASSERT_TRUE(h.arena.link(alpha, dim, DimVector::POS, beta));
 
-  EXPECT_EQ(h.all("cell_link(F, 'd.test', pos, T), cell_value(T, V).", "V"),
+  EXPECT_EQ(h.all("cell_link(F, 'd.test', 1, T), cell_value(T, V).", "V"),
             (std::vector<std::string>{"beta"}));
-  EXPECT_EQ(h.all("cell_link(F, 'd.test', pos, T), cell_link(T, 'd.test', neg, "
+  EXPECT_EQ(h.all("cell_link(F, 'd.test', 1, T), cell_link(T, 'd.test', -1, "
                   "B), cell_value(B, V).",
                   "V"),
             (std::vector<std::string>{"alpha"}));
@@ -197,7 +197,7 @@ TEST(VprologCellReferenceTest, AnAnswerNamingACellRelocatesWhenPromoted) {
   const CellRef beta  = h.arena.makeCell("beta");
   ASSERT_TRUE(h.arena.link(alpha, test, DimVector::POS, beta));
 
-  const auto solutions = h.solve("cell_link(F, 'd.test', pos, T).");
+  const auto solutions = h.solve("cell_link(F, 'd.test', 1, T).");
   ASSERT_EQ(solutions.size(), 1U);
   // The solution's cells are released with the solve, so the answer is
   // checked as it was printed and then re-minted as the reference it named.
