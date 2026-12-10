@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <optional>
 #include <span>
@@ -25,6 +26,7 @@
 #include <vector>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace zigzag::vortex {
@@ -117,11 +119,86 @@ enum class ContractViolationKind : std::uint8_t {
   KindImmutability,
 };
 
+/// What kind of refusal stopped a run, for consumers that must react to the
+/// kind rather than to the words in errorMessage.
+enum class FaultKind : std::uint8_t {
+  /// A cycle, work, byte, depth or count budget ran out.
+  Budget,
+  /// A contract refused: ExecutionResult::contractViolation says which.
+  Contract,
+};
+
+/// A refusal on its way to becoming an ExecutionResult: the words for display
+/// and, separately, the kind a consumer may dispatch on.
+struct Refusal {
+  std::string message;
+  std::optional<FaultKind> fault;
+};
+
+/// The fault a caught exception stands for: Budget for a BudgetExhausted,
+/// none for anything else.
+[[nodiscard]] inline std::optional<FaultKind>
+faultOf(const std::exception &cause) noexcept {
+  if (dynamic_cast<const zigzag::BudgetExhausted *>(&cause) != nullptr)
+    return FaultKind::Budget;
+  return std::nullopt;
+}
+
 struct ExecutionResult {
   bool success{true};
   ContractViolationKind contractViolation{ContractViolationKind::None};
   std::optional<CellRef> failingClause;
+  /// For display only; no consumer may classify a failure by its text.
   std::string errorMessage;
+  /// Set by the site that refused, because a message cannot be dispatched on:
+  /// wording changes, and a front end that sniffs it breaks silently.
+  std::optional<FaultKind> fault;
+
+  /// The kind of refusal, whether it was stored in @c fault or implied by a
+  /// contract violation.
+  [[nodiscard]] std::optional<FaultKind> faultKind() const noexcept {
+    if (fault) return fault;
+    if (contractViolation != ContractViolationKind::None)
+      return FaultKind::Contract;
+    return std::nullopt;
+  }
+
+  [[nodiscard]] bool budgetExhausted() const noexcept {
+    return faultKind() == FaultKind::Budget;
+  }
+
+  /// A failed result whose cause is a spent budget.
+  [[nodiscard]] static ExecutionResult
+  budgetFailure(std::string message,
+                std::optional<CellRef> clause = std::nullopt) {
+    return {.success       = false,
+            .failingClause = clause,
+            .errorMessage  = std::move(message),
+            .fault         = FaultKind::Budget};
+  }
+
+  /// A failed result carrying @p refusal's words and kind.
+  [[nodiscard]] static ExecutionResult
+  refused(Refusal refusal, std::optional<CellRef> clause = std::nullopt) {
+    return {.success       = false,
+            .failingClause = clause,
+            .errorMessage  = std::move(refusal.message),
+            .fault         = refusal.fault};
+  }
+
+  /// Marks this failure as a spent budget. Chains, so a failing site reads
+  /// `return fail("... limit exceeded").spentBudget();`.
+  ExecutionResult &&spentBudget() && noexcept {
+    fault = FaultKind::Budget;
+    return std::move(*this);
+  }
+
+  /// Types a failure built from a caught exception: a BudgetExhausted becomes
+  /// a Budget fault; anything else stays untyped.
+  ExecutionResult &&causedBy(const std::exception &cause) && noexcept {
+    if (const auto kind = faultOf(cause)) fault = kind;
+    return std::move(*this);
+  }
 };
 
 /**

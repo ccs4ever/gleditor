@@ -44,13 +44,12 @@ VortexVM::executeShapeProject(const CellRef opcode,
     const auto selection = xanadu::vql::planShapeProject(
         core_, *shapeDims, *pathDims, operands->handle, limits, charge);
     if (spent)
-      return ExecutionResult{.success      = false,
-                             .errorMessage = std::string{maxCyclesMessage}};
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
     if (!selection) return fail(selection.error());
     return projectStream(inputs.front(), *selection, slots.front(),
                          "ShapeProject");
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 

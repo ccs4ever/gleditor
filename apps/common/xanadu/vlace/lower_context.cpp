@@ -6,7 +6,6 @@
 #include "common/xanadu/vlace/lower_context.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <format>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -19,40 +18,18 @@ using zigzag::vortex::OpcodeKind;
 
 namespace {
 
-/// Marks an Assert message as a VLace failure rather than a VM one.
-constexpr std::string_view failureTag = "VLACE";
-constexpr char failureSeparator       = '|';
-
-/// The text of LoweringBudgetExceeded, so the reworder recognises it.
+/// The text of LoweringBudgetExceeded.
 constexpr std::string_view loweringBudgetText =
     "VLace lowering cell budget exhausted";
 
-/// The VM texts that mean the budget ran out, one per budget the VM keeps.
-constexpr std::string_view budgetTexts[] = {
-    "activation frame depth limit exceeded",
-    "Exceeded max cycles",
-    "Vortex evaluation work budget exhausted",
-    loweringBudgetText,
-};
-
-std::optional<CompileError> codeFromName(std::string_view name) {
-  constexpr auto first = static_cast<std::uint8_t>(CompileError::LexicalError);
+/// The CompileError a stored code stands for, nullopt when the number names
+/// none: the code travels as a scalar cell, so it is checked as a number.
+std::optional<CompileError> codeFromInt(std::int64_t value) {
+  constexpr auto first = static_cast<std::int64_t>(CompileError::LexicalError);
   constexpr auto last =
-      static_cast<std::uint8_t>(CompileError::InvalidArgument);
-  for (std::uint8_t c = first; c <= last; ++c) {
-    const auto code = static_cast<CompileError>(c);
-    if (compileErrorName(code) == name) return code;
-  }
-  return std::nullopt;
-}
-
-std::optional<std::size_t> parseCount(std::string_view text) {
-  std::size_t value{};
-  const auto [end, ec] =
-      std::from_chars(text.data(), text.data() + text.size(), value);
-  if (ec != std::errc{} || end != text.data() + text.size())
-    return std::nullopt;
-  return value;
+      static_cast<std::int64_t>(CompileError::InvalidArgument);
+  if (value < first || value > last) return std::nullopt;
+  return static_cast<CompileError>(value);
 }
 
 } // namespace
@@ -92,7 +69,11 @@ std::optional<std::size_t> CtorTable::fieldIndex(std::string_view ctor,
 const LowerState::KernelDims &
 LowerState::kernelDims(zigzag::vortex::VortexCore &core) {
   if (!kernelDims_) {
-    kernelDims_ = KernelDims{.thunk = core.findOrMintDimension("d.thunk")};
+    kernelDims_ =
+        KernelDims{.thunk      = core.findOrMintDimension("d.thunk"),
+                   .failCode   = core.findOrMintDimension("d.failcode"),
+                   .failLine   = core.findOrMintDimension("d.failline"),
+                   .failColumn = core.findOrMintDimension("d.failcolumn")};
   }
   return *kernelDims_;
 }
@@ -108,7 +89,7 @@ LowerContext::LowerContext(Compiler &compiler)
 void LowerContext::chargeCells(std::size_t count) {
   generatedCells_ += count;
   if (generatedCells_ > maxGeneratedCells) {
-    throw LoweringBudgetExceeded(*rewordBudgetFailure(loweringBudgetText));
+    throw LoweringBudgetExceeded(budgetError(loweringBudgetText));
   }
 }
 
@@ -176,9 +157,20 @@ CellRef LowerContext::emitRuntimeFailure(CompileError code, SourceLocation loc,
                                          std::string_view detail) {
   const CellRef op = emitOp(OpcodeKind::Assert, "#vlace_fail");
   emitInput(op, emitConstant(CellValue{false}).cell);
-  emitInput(
-      op,
-      emitConstant(CellValue{encodeRuntimeFailure(code, loc, detail)}).cell);
+  // The Assert's diagnostic is the detail text. Code and position ride beside
+  // it as scalar cells, so reading them back never parses the text.
+  const auto &dims    = state_.kernelDims(core_);
+  const CellRef where = emitConstant(CellValue{std::string(detail)}).cell;
+  chargeCells(3);
+  auto &arena       = core_.arena();
+  const auto attach = [&](const zigzag::DimRef dim, const std::int64_t value) {
+    zigzag::expectWritten(
+        arena.link(where, dim, false, arena.makeScalarCell(value)));
+  };
+  attach(dims.failCode, static_cast<std::int64_t>(code));
+  attach(dims.failLine, static_cast<std::int64_t>(loc.line));
+  attach(dims.failColumn, static_cast<std::int64_t>(loc.column));
+  emitInput(op, where);
   return op;
 }
 
@@ -239,54 +231,51 @@ std::unexpected<EvalError> notLowered(std::string_view what,
               loc);
 }
 
-std::string encodeRuntimeFailure(CompileError code, SourceLocation loc,
-                                 std::string_view detail) {
-  return std::format("{}{}{}{}{}:{}{}{}", failureTag, failureSeparator,
-                     compileErrorName(code), failureSeparator, loc.line,
-                     loc.column, failureSeparator, detail);
+EvalError budgetError(std::string_view what) {
+  return EvalError{
+      .code   = CompileError::BudgetExhausted,
+      .detail = std::format("Vlace evaluation budget exhausted: {}", what),
+      .loc    = {}};
 }
 
-std::optional<EvalError> decodeRuntimeFailure(std::string_view message) {
-  // The detail is last and may itself contain the separator, so split only the
-  // first three fields.
-  const auto field = [&message]() -> std::optional<std::string_view> {
-    const auto at = message.find(failureSeparator);
-    if (at == std::string_view::npos) return std::nullopt;
-    const auto head = message.substr(0, at);
-    message.remove_prefix(at + 1);
-    return head;
+std::optional<EvalError> budgetErrorOf(const std::exception &error) {
+  if (dynamic_cast<const zigzag::BudgetExhausted *>(&error) == nullptr)
+    return std::nullopt;
+  return budgetError(error.what());
+}
+
+std::optional<EvalError>
+readRuntimeFailure(const zigzag::vortex::ExecutionResult &r,
+                   zigzag::vortex::VortexCore &core, LowerState &state) {
+  if (!r.failingClause) return std::nullopt;
+  const auto operands = core.inputsOf(*r.failingClause);
+  if (operands.size() != 2) return std::nullopt;
+  auto &arena      = core.arena();
+  const auto &dims = state.kernelDims(core);
+  const auto read =
+      [&](const zigzag::DimRef dim) -> std::optional<std::int64_t> {
+    const auto cell = arena.linked(operands[1], dim, zigzag::DimVector::POS);
+    if (!cell) return std::nullopt;
+    return arena.asInt64(*cell);
   };
-  const auto tag = field();
-  if (!tag || *tag != failureTag) return std::nullopt;
-  const auto name = field();
-  const auto pos  = field();
-  if (!name || !pos) return std::nullopt;
-  const auto code  = codeFromName(*name);
-  const auto colon = pos->find(':');
-  if (!code || colon == std::string_view::npos) return std::nullopt;
-  const auto line   = parseCount(pos->substr(0, colon));
-  const auto column = parseCount(pos->substr(colon + 1));
-  if (!line || !column) return std::nullopt;
-  return EvalError{.code   = *code,
-                   .detail = std::string(message),
-                   .loc    = SourceLocation{.line = *line, .column = *column}};
+  const auto code   = read(dims.failCode);
+  const auto line   = read(dims.failLine);
+  const auto column = read(dims.failColumn);
+  if (!code || !line || !column || *line < 0 || *column < 0)
+    return std::nullopt;
+  const auto known = codeFromInt(*code);
+  if (!known) return std::nullopt;
+  return EvalError{
+      .code   = *known,
+      .detail = r.errorMessage,
+      .loc    = SourceLocation{.line   = static_cast<std::size_t>(*line),
+                               .column = static_cast<std::size_t>(*column)}};
 }
 
-std::optional<EvalError> rewordBudgetFailure(std::string_view vmMessage) {
-  for (const auto text : budgetTexts) {
-    if (vmMessage.find(text) != std::string_view::npos) {
-      return EvalError{
-          .code   = CompileError::BudgetExhausted,
-          .detail = std::format("Vlace evaluation budget exhausted: {}", text),
-          .loc    = {}};
-    }
-  }
-  return std::nullopt;
-}
-
-EvalError failureToEval(const zigzag::vortex::ExecutionResult &r) {
-  if (auto encoded = decodeRuntimeFailure(r.errorMessage)) return *encoded;
-  if (auto budget = rewordBudgetFailure(r.errorMessage)) return *budget;
+EvalError failureToEval(const zigzag::vortex::ExecutionResult &r,
+                        zigzag::vortex::VortexCore &core, LowerState &state) {
+  if (auto typed = readRuntimeFailure(r, core, state)) return *typed;
+  if (r.budgetExhausted()) return budgetError(r.errorMessage);
   return EvalError{.code = CompileError::UnexpectedToken,
                    .detail =
                        std::format("vlace: VM failure: {}", r.errorMessage),

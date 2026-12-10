@@ -52,3 +52,48 @@ string must be split at that one call site by the caller who knows its module, n
 `LearnMethodKeepsAColonInTheName`, `LearnPlanInstallsClausePatchAndRegistrations` for the verb,
 module and scalar ordinal), `vagent_genesis_test` (`PatchRecordStructureReplaysAcrossGenesis`,
 `PatchWithoutVerbOrModuleDropsByName`, and the durable fixture now authors the new shape).
+
+### H1: typed faults on `ExecutionResult`; vlace runtime failures as cells
+
+Core change (owner approved). No change to `CompactOpNode`, the store or any on-disk format. Finding
+F1 and the vpl and vlace parts of F2. `classifyCompilerFailure` (the exception-message markers in
+`vql/compiler.cpp`) is H2's and is untouched.
+
+**What changed**
+
+| was | now |
+| --- | --- |
+| `ExecutionResult` carried failure only as `errorMessage`; front ends tested the text | `ExecutionResult::fault` (`std::optional<FaultKind>`: `Budget`, `Contract`); `faultKind()` also reports `Contract` when `contractViolation` is set; `budgetExhausted()` for consumers. `errorMessage` is display only |
+| the VM's budget sites (cycle limit in six opcodes, frame depth, guard-scope, guard budgets, mutation-group depth/participants/cycles, scoped-choice limits, retained-Groups budget, the mask planners' limits) returned or threw bare text | they return `ExecutionResult::budgetFailure(...)` / `.spentBudget()`, or throw `zigzag::BudgetExhausted` (`zigzag/budget_exhausted.hpp`, derives `std::runtime_error`); every `catch` that built an `ExecutionResult` from `error.what()` now passes the exception through `faultOf`/`causedBy`, so a thrown budget keeps its kind |
+| the mask planners returned `std::string` errors | they return `Refusal{message, fault}`; a spent limit is a Budget whichever opcode asked |
+| `vql/execution.cpp` `budgetFailure()`: ten lowercase substring tests | deleted; `execution.budgetExhausted()` for VM results, a `dynamic_cast` to `BudgetExhausted` for thrown exceptions |
+| VQL compile-time `std::invalid_argument("... budget exhausted")` | `QueryRefusal(QueryErrorCategory::Budget, ...)`, the type that already existed; frame eligibility reports `FrameEligibilityError::budgetExhausted` and `compile_call.cpp` throws by that flag |
+| `vpl/execution.cpp`: `errorMessage == "Exceeded max cycles"` | `execution.budgetExhausted()` |
+| `vortex/logic_compile_core.cpp` (vprolog driver): `errorMessage == kVmCycleBudgetMessage` | `result.budgetExhausted()`; the constant is deleted |
+| vlace `budgetTexts[]` and `rewordBudgetFailure` | deleted; `failureToEval` reads `fault`, `exceptionToEval` and its two siblings read the exception type (`budgetErrorOf`) |
+| vlace `encodeRuntimeFailure`/`decodeRuntimeFailure`: `VLACE\|Code\|line:col\|detail` in the Assert message | the Assert's message cell holds the detail text alone and links to three scalar cells on `d.failcode`, `d.failline`, `d.failcolumn` (minted by `LowerState::kernelDims`); `readRuntimeFailure` reads the failing clause's second input and `asInt64`s the three. A detail containing `\|` is only text |
+
+**Behaviour that moved.** The rule is now "a spent limit is a Budget", where the old rule was "the
+message happens to contain one of ten phrases". So `ApplyShape` and `ShapeHolds` limit refusals
+(which carried no marker word) report Budget, and the vpl `Budget` stage and the vprolog
+`BudgetSpent` outcome cover every VM budget rather than the cycle limit alone. Limits that are
+configuration errors (`... limit is zero`, `... limit is invalid`) keep their old classification
+where the old text decided it; closure and binding "limit exceeded" refusals, which no marker
+matched, stay Runtime. `ShapeHolds`' probe returns a string through `vql::shapeHolds` and stays
+untyped.
+
+**Wire.** Nothing: `ExecutionResult` is never serialised.
+
+**Not done, deliberately.** `Precondition`, `Postcondition` and `KindImmutability` remain on
+`contractViolation`; `FaultKind::Contract` is the unified view of them rather than a second store.
+`classifyCompilerFailure` (H2), `toInt`/`toDouble` (H3) and the `LensRepl` exit-code decoding (H2)
+are untouched.
+
+**Tests.** `execution_fault_kind_test` (a spent cycle budget is typed; budget wording in an
+`Assert` message is not a budget; contract views; `faultOf`/`causedBy`; arena fuel throws
+`BudgetExhausted`), `vlace_lower_context_test` (`TypedBudgetFaultBecomesBudgetExhausted`,
+`BudgetWordsWithoutAFaultAreNotABudget`, `ThrownBudgetExhaustedIsTypedNotSniffed`,
+`DetailWithOldSeparatorsStaysDetail`, the emitted failure reading back code, line and column),
+`vortex_mutation_groups_test` (typed assertion beside each cycle-limit message), and the existing
+Budget-category tests in `vql_*` and `vpl_*`, which now pass only through the typed path.
+

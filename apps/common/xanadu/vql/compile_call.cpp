@@ -52,6 +52,14 @@ template <class Action> struct RestoreScope {
   ~RestoreScope() { action(); }
 };
 
+/// Refuses with the category the scan's own flag names, never one read back
+/// out of its message.
+[[noreturn]] void throwEligibilityError(const FrameEligibilityError &error) {
+  if (error.budgetExhausted)
+    throw QueryRefusal(QueryErrorCategory::Budget, error.message);
+  throw std::invalid_argument(error.message);
+}
+
 } // namespace
 
 class VQLCompiler::IsolatedCompileState {
@@ -405,8 +413,7 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
                 *(*program)->steps,
                 FrameEligibilityLimits{
                     .maxWork = remainingClosedFunctorTemplateWork_});
-            if (!programScope)
-              throw std::invalid_argument(programScope.error().message);
+            if (!programScope) throwEligibilityError(programScope.error());
             if (programScope->refusalReason) {
               unsupportedFunctorArgument = true;
             } else {
@@ -711,7 +718,8 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
       if ((parameter.type ||
            std::holds_alternative<DestructurePattern>(parameter.target)) &&
           diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "parameter guard diagnostic exceeds the configured text budget");
       std::optional<TypeExpr> restShape;
       if (const auto *pattern =
@@ -756,7 +764,8 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
         (parameter.type ||
          std::holds_alternative<DestructurePattern>(parameter.target))) {
       if (diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "parameter guard diagnostic exceeds the configured text budget");
       if (parameter.type)
         typePrepared = prepareContractValidator(*parameter.type, cells);
@@ -873,7 +882,8 @@ VQLCompiler::normalizeClosedFunctorTemplate(
       if (!closedLiteralPredicateView(predicate)) return std::nullopt;
       const auto predicateWork = closedFunctorPredicateWork(predicate);
       if (predicateWork == std::numeric_limits<std::size_t>::max())
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "compiled VQL closed functor template work budget exhausted");
       addWork(predicateWork);
     }
@@ -964,7 +974,8 @@ void VQLCompiler::finalizeNativeFrame(
   const auto addRecords   = [this, &recordCount](const std::size_t count) {
     if (recordCount > remainingFrameDescriptorRecords_ ||
         count > remainingFrameDescriptorRecords_ - recordCount)
-      throw std::invalid_argument(
+      throw QueryRefusal(
+          QueryErrorCategory::Budget,
           "compiled VQL frame descriptor record budget exhausted");
     recordCount += count;
   };
@@ -1281,8 +1292,9 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
     auto state = frameDefinitions_.find(key);
     if (state == frameDefinitions_.end()) {
       if (frameDefinitions_.size() >= maxNamedFrameVariants_)
-        throw std::invalid_argument(
-            "named frame variant budget exhausted for " + definition.name);
+        throw QueryRefusal(QueryErrorCategory::Budget,
+                           "named frame variant budget exhausted for " +
+                               definition.name);
       const auto templateCopyWork =
           closedFunctorTemplateWork(key.functorTemplates);
       chargeClosedFunctorTemplateWork(templateCopyWork);
@@ -1846,7 +1858,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
       if ((parameter.type ||
            std::holds_alternative<DestructurePattern>(parameter.target)) &&
           diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-        throw std::invalid_argument(
+        throw QueryRefusal(
+            QueryErrorCategory::Budget,
             "parameter guard diagnostic exceeds the configured text budget");
       const CellRef clearRest =
           emitOp(OpcodeKind::StreamClear, "#FRAME_TYPED_REST_CLEAR");
@@ -1967,7 +1980,8 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
     if ((parameter.type ||
          std::holds_alternative<DestructurePattern>(parameter.target)) &&
         diagnostic.size() > vm_.guardLimits().maxDiagnosticBytes)
-      throw std::invalid_argument(
+      throw QueryRefusal(
+          QueryErrorCategory::Budget,
           "parameter guard diagnostic exceeds the configured text budget");
     std::optional<PreparedContractValidator> typePrepared;
     std::optional<PreparedContractValidator> destructurePrepared;
@@ -2042,7 +2056,7 @@ void VQLCompiler::compileFrameDefinition(const DefDeclaration &definition,
 
 CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
   const auto analyzed = analyzeClosureLambdaSyntax(lambda);
-  if (!analyzed) throw std::invalid_argument(analyzed.error().message);
+  if (!analyzed) throwEligibilityError(analyzed.error());
   // The bounded walk must precede recursive type validation, including when
   // an unsupported type made scope analysis decline this closure form.
   DefDeclaration definition{
@@ -2066,8 +2080,8 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
         "VQL lambda exceeds configured capture or formal limits");
   const auto chargeCaptureWork = [this](const std::size_t amount) {
     if (amount > remainingClosureCaptureWork_)
-      throw std::invalid_argument(
-          "VQL lambda capture metadata work budget exhausted");
+      throw QueryRefusal(QueryErrorCategory::Budget,
+                         "VQL lambda capture metadata work budget exhausted");
     remainingClosureCaptureWork_ -= amount;
   };
   std::unordered_set<std::string> captureNames;
@@ -2200,7 +2214,8 @@ CellRef VQLCompiler::compileClosureLambda(const PathLambda &lambda) {
     throw std::invalid_argument(
         "VQL lambda exceeds configured closure stream limits");
   if (frameDefinitions_.size() >= maxNamedFrameVariants_)
-    throw std::invalid_argument("compiled VQL frame variant budget exhausted");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "compiled VQL frame variant budget exhausted");
 
   const auto frameLimits         = vm_.frameLimits();
   const std::size_t defaultCount = static_cast<std::size_t>(

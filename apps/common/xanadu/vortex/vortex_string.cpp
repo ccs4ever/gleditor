@@ -128,7 +128,7 @@ ExecutionResult VortexVM::executeVqlString(const CellRef opcode,
     outputs.emplace_back(canonicalScalarText(*scalar));
     return {};
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 
@@ -196,7 +196,7 @@ ExecutionResult VortexVM::executeVqlAdd(const CellRef opcode,
 
     return fail("VqlAdd requires strings or numeric scalar values");
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 
@@ -244,7 +244,7 @@ ExecutionResult VortexVM::executeVqlBoxScalar(const CellRef opcode,
     outputs.emplace_back(static_cast<std::int64_t>(boxed));
     return {};
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 
@@ -282,7 +282,7 @@ VortexVM::executeCurrentTimestamp(const CellRef opcode,
     savepoint.commit();
     return {};
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 

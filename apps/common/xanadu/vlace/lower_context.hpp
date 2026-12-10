@@ -186,6 +186,11 @@ public:
   struct KernelDims {
     zigzag::DimRef thunk; ///< thunk cell -> its suspended closure, then the
                           ///< box of its forced value
+    /// A run-time failure's message cell -> scalar cells holding the
+    /// CompileError number, the line and the column.
+    zigzag::DimRef failCode;
+    zigzag::DimRef failLine;
+    zigzag::DimRef failColumn;
   };
   [[nodiscard]] const KernelDims &kernelDims(zigzag::vortex::VortexCore &core);
 
@@ -262,8 +267,9 @@ public:
   Block swapBlock(Block next) noexcept;
   [[nodiscard]] const Block &block() const noexcept { return block_; }
 
-  /// Emit `Assert(false, "VLACE|Code|line:col|detail")`: a run-time failure
-  /// that Compiler decodes with failureToEval. Returns the Assert op.
+  /// Emit `Assert(false, detail)` whose message cell carries the code and
+  /// position as scalar cells on the failure dimensions: a run-time failure
+  /// that failureToEval reads back as typed fields. Returns the Assert op.
   zigzag::CellRef emitRuntimeFailure(CompileError code, SourceLocation loc,
                                      std::string_view detail);
 
@@ -345,24 +351,24 @@ fail(CompileError code, std::string detail, SourceLocation loc = {});
   return false;
 }
 
-/// The text of a run-time failure: "VLACE|Code|line:col|detail".
-[[nodiscard]] std::string encodeRuntimeFailure(CompileError code,
-                                               SourceLocation loc,
-                                               std::string_view detail);
+/// An EvalError of code BudgetExhausted naming what ran out.
+[[nodiscard]] EvalError budgetError(std::string_view what);
 
-/// Decode an encoded run-time failure; nullopt when @p message is not one.
+/// budgetError for a thrown BudgetExhausted, nullopt for any other exception.
 [[nodiscard]] std::optional<EvalError>
-decodeRuntimeFailure(std::string_view message);
+budgetErrorOf(const std::exception &error);
 
-/// Map the VM texts that mean "ran out of budget" (frame depth, cycles, arena
-/// work) and the lowering-budget text to CompileError::BudgetExhausted; nullopt
-/// for any other text.
+/// The failure an emitRuntimeFailure Assert raised, read from the typed cells
+/// beside its message; nullopt when the failing clause is not one.
 [[nodiscard]] std::optional<EvalError>
-rewordBudgetFailure(std::string_view vmMessage);
+readRuntimeFailure(const zigzag::vortex::ExecutionResult &r,
+                   zigzag::vortex::VortexCore &core, LowerState &state);
 
-/// A failed VM run as an EvalError: an encoded VLace failure, else a budget
-/// failure, else UnexpectedToken "vlace: VM failure: <text>".
-[[nodiscard]] EvalError failureToEval(const zigzag::vortex::ExecutionResult &r);
+/// A failed VM run as an EvalError: a typed VLace failure, else a budget fault
+/// (ExecutionResult::fault), else UnexpectedToken "vlace: VM failure: <text>".
+[[nodiscard]] EvalError failureToEval(const zigzag::vortex::ExecutionResult &r,
+                                      zigzag::vortex::VortexCore &core,
+                                      LowerState &state);
 
 } // namespace xanadu::vlace::lower
 

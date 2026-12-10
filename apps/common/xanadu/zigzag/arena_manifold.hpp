@@ -70,6 +70,7 @@
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/spool.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
 namespace xanadu {
@@ -714,7 +715,7 @@ public:
   void consumeWork() const {
     if (workRemaining_) {
       if (*workRemaining_ == 0)
-        throw std::runtime_error("Vortex evaluation work budget exhausted");
+        throw BudgetExhausted("Vortex evaluation work budget exhausted");
       --*workRemaining_;
     }
   }

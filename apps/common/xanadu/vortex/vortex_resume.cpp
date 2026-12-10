@@ -21,10 +21,12 @@ bool isResumeScalar(const CellValue &value) {
          std::holds_alternative<bool>(value);
 }
 
-ExecutionResult resumeFailure(const CellRef opcode, std::string message) {
+ExecutionResult resumeFailure(const CellRef opcode, std::string message,
+                              std::optional<FaultKind> fault = std::nullopt) {
   return {.success       = false,
           .failingClause = opcode,
-          .errorMessage  = std::move(message)};
+          .errorMessage  = std::move(message),
+          .fault         = fault};
 }
 
 } // namespace
@@ -99,7 +101,7 @@ VortexVM::executeResumeInit(const CellRef opcode,
       cellReferences_.erase(outputSlot);
     }
     savepoint.rollback();
-    return resumeFailure(opcode, error.what());
+    return resumeFailure(opcode, error.what(), faultOf(error));
   }
 }
 
