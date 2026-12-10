@@ -617,3 +617,30 @@ refused alternatives and tests are in `vortex-operand-references.md` §26.
   its sources.
 - **Unnamed clauses.** `learn_where` and `learn_body` accept a clause with no `+d.name`
   (`LearnWhereAcceptsAnonymousClauseKeyedByCell`, `LearnBodyAcceptsAnonymousClauseKeyedByCell`).
+
+### G8
+
+Closes the last three spellings of absence as `Int64` `noCell` and gives consumers a way to ask
+absence of an answer's kind. Detail, the refused alternatives and the tests are in
+`vortex-operand-references.md` §27.
+
+- **VM.** `Linked` answers a `CellReference` to its head, or `absentAnswer()` when it has no subject.
+  `VqlFieldProbe` answers the neighbour, or `absentAnswer()` (it published `noCell` as an `Int64`).
+  `Find` answers `absentAnswer()` where it answered a bare `false`. The card named `FindN`; no such
+  opcode exists and `Find` is the named-member read whose missing answer was spelled `false`. `Linked`
+  and `VqlFieldProbe` are in `answersAbsent`. `Find` is not: its present answer is a rendered value
+  that can itself be `false`, so it flags its own absence (`findAbsent_`) and `writeOutput` publishes the
+  empty reference only then.
+- **`IsAbsent`** (new opcode, ordinal 109, one slot in, one Bool out): true iff the operand is the empty
+  reference. The truth test is unchanged. There was no existing kind test: `FreshnessOfCell` answers
+  text about freshness and needs a witness operand.
+- **VQL.** The view probes (`compile_view_steps.cpp`, `compile_dynamic_view.cpp`) ask `IsAbsent` of the
+  marker read (`emitNot` is now `emitIsAbsent`). Truth of the marker's content was the question
+  asked before, which a marker box holding a falsy value would have answered wrongly.
+- **vlace.** `linked` branches on `IsAbsent` (`LowerContext::branchIfAbsent`). It branched on truth, so
+  a neighbour holding `false`, `0` or empty text was `None`. `dimensionNamed` is unchanged: a dimension is
+  never a falsy value.
+- **No change needed.** VPL, vprolog and vicon read none of the three answers; vagent's `Find`
+  consumer (`term.field`) still sees `false` for a missing member, and its `Linked` answer is unread.
+  Stdlib and the `.vagent` sources read none of them by truth.
+

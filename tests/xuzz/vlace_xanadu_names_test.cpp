@@ -56,4 +56,25 @@ TEST(VlaceXanaduNamesTest, ZeroIsNeverACellSoAbsenceCannotBeConfusedWithOne) {
   EXPECT_EQ(none->value, "None");
 }
 
+// A present neighbour whose content reads false to a truth test is still
+// Some: absence is the empty reference, not a falsy cell.
+TEST(VlaceXanaduNamesTest, ANeighbourHoldingFalsyContentIsSomeNotNone) {
+  for (const char *content : {"false", "0", ""}) {
+    Driver d;
+    d.withTypeChecking(false);
+    const std::string src = std::string("let dd = makeDim \"d.t\" in "
+                                        "let a = makeText \"head\" in "
+                                        "let b = makeText \"") +
+                            content +
+                            "\" in "
+                            "case setLink a dd b of "
+                            "  Unit => (case linked a dd of "
+                            "             None => \"none\" ; "
+                            "             Some n => \"some\")";
+    const auto r = d.run(src);
+    ASSERT_TRUE(r.has_value()) << Driver::formatError(r.error());
+    EXPECT_EQ(r->value, "some") << "content '" << content << "'";
+  }
+}
+
 } // namespace

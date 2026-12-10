@@ -44,10 +44,13 @@ struct CellReference {
 using CellValue =
     std::variant<std::string, double, std::int64_t, bool, CellReference>;
 
-/// What an opcode or stdlib routine answers when it has no cell to give: the
-/// empty reference, whose value is the truth value false. A consumer branches
-/// on it with the opcodes it already has (Not, BranchFalseCell) and never
-/// compares a number, so no Int64 (0 included) means "no cell".
+/// What an opcode or stdlib routine answers when it has no cell to give. As a
+/// value it is the Bool false, so Not and BranchFalseCell read it as false; it
+/// becomes the empty reference only where the VM publishes it into a slot
+/// (writeCellReferences records the slot as naming no cell). The value alone
+/// cannot be told from data that is false: a consumer that must ask asks the
+/// slot with IsAbsent, and never compares a number, so no Int64 (0 included)
+/// means "no cell".
 [[nodiscard]] inline CellValue absentAnswer() { return CellValue{false}; }
 
 /// A fresh reference cell naming @p reference's cell. A reference to a cell
