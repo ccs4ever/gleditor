@@ -457,7 +457,7 @@ struct Lowerer {
         if (expr.recovery) {
           auto head = marshalElse(decl, params, *expr.recovery, clauseName);
           if (!head) return std::unexpected(head.error());
-          field("else", arena.makeScalarCell(static_cast<std::int64_t>(*head)));
+          field("else", refCell(arena, core, *head));
         }
       }
       return step;
@@ -607,9 +607,7 @@ struct Lowerer {
       field("payload", payload);
       field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                             std::stoll(expr.deadline->text))));
-      if (elseHead != noCell)
-        field("else",
-              arena.makeScalarCell(static_cast<std::int64_t>(elseHead)));
+      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
       return step;
     }
 
@@ -729,9 +727,7 @@ struct Lowerer {
       if (expr.deadline)
         field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                               std::stoll(expr.deadline->text))));
-      if (elseHead != noCell)
-        field("else",
-              arena.makeScalarCell(static_cast<std::int64_t>(elseHead)));
+      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
       return step;
     }
 
@@ -791,12 +787,8 @@ struct Lowerer {
       }
       field("deadline", arena.makeScalarCell(static_cast<std::int64_t>(
                             std::stoll(expr.deadline->text))));
-      if (guardHead != noCell)
-        field("guard",
-              arena.makeScalarCell(static_cast<std::int64_t>(guardHead)));
-      if (elseHead != noCell)
-        field("else",
-              arena.makeScalarCell(static_cast<std::int64_t>(elseHead)));
+      if (guardHead != noCell) field("guard", refCell(arena, core, guardHead));
+      if (elseHead != noCell) field("else", refCell(arena, core, elseHead));
       return step;
     }
 
@@ -1894,9 +1886,8 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         return;
       }
       if (const auto rec = varsRecord(arena, core, clause, "pattern", true))
-        zigzag::expectWritten(arena.link(
-            *rec, dims().values, DimVector::POS,
-            arena.makeScalarCell(static_cast<std::int64_t>(*pattern))));
+        zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
+                                         refCell(arena, core, *pattern)));
       return;
     }
     if (!decl.body) {
