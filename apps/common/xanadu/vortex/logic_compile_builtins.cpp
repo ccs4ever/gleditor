@@ -97,15 +97,13 @@ void emitRaise(CompileContext &ctx, Chain &chain, std::string message) {
                                Chain &chain, CellRef term,
                                const std::string &site);
 
-// A Bool: `bound` is an Int64 or a Double. `x + 0` equals `x` as a variant only
-// then: a string, Bool or unbound variable converts to a different
-// alternative. That is the one numeric type test the instruction set offers,
-// and it stops the arithmetic ops from coercing an atom to 0.
+// A Bool: `bound` is an Int64 or a Double. IsNumber asks the value's own type,
+// which is the one numeric test the instruction set offers; the arithmetic ops
+// refuse an atom, a Bool or an unbound variable with a fault, so they cannot
+// be used to find out.
 [[nodiscard]] CellRef emitNumericTest(CompileContext &ctx, FrameScope &scope,
                                       Chain &chain, CellRef bound) {
-  const CellRef zero    = emitConstant(ctx, chain, std::int64_t{0});
-  const CellRef shifted = op2(ctx, scope, chain, OpcodeKind::Add, bound, zero);
-  return op2(ctx, scope, chain, OpcodeKind::Eq, bound, shifted);
+  return op1(ctx, scope, chain, OpcodeKind::IsNumber, bound);
 }
 
 // A variable leaf holds a number at run time or is evaluated: a number takes

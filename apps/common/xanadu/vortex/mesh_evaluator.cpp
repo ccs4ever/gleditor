@@ -517,9 +517,13 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
   std::vector<CellValue> values;
   for (auto input : inputs)
     values.push_back(context.core.render(input).value());
-  const auto integer = [](const CellValue &value) -> std::int64_t {
+  // Overflow is the only thing asked here, so a value with no integer reading
+  // (text, which the VM refuses as an operand when the opcode runs) has
+  // nothing to check; it is not read as 0.
+  const auto integer =
+      [](const CellValue &value) -> std::optional<std::int64_t> {
     return std::visit(
-        [](const auto &v) -> std::int64_t {
+        [](const auto &v) -> std::optional<std::int64_t> {
           using Type = std::remove_cvref_t<decltype(v)>;
           if constexpr (std::same_as<Type, double>) {
             if (!std::isfinite(v) || v < -9223372036854775808.0 ||
@@ -528,11 +532,7 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
                   "Vortex artifact integer conversion overflow");
             return static_cast<std::int64_t>(v);
           } else if constexpr (std::same_as<Type, std::string>) {
-            try {
-              return std::stoll(v);
-            } catch (...) {
-              return 0;
-            }
+            return std::nullopt;
           } else if constexpr (std::same_as<Type, CellReference>) {
             return static_cast<std::int64_t>(v.cell);
           } else
@@ -571,7 +571,9 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
   if (realArithmetic && opcode != OpcodeKind::DivMod &&
       opcode != OpcodeKind::Mod)
     return;
-  const auto left = integer(values[0]), right = integer(values[1]);
+  const auto leftRead = integer(values[0]), rightRead = integer(values[1]);
+  if (!leftRead || !rightRead) return;
+  const auto left = *leftRead, right = *rightRead;
   std::int64_t result{};
   bool overflow = false;
   switch (opcode) {

@@ -22,6 +22,7 @@
 #ifndef COMMON_XANADU_VORTEX_STDLIB_HPP
 #define COMMON_XANADU_VORTEX_STDLIB_HPP
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -86,6 +87,75 @@ struct LibraryImportRefusal {
   std::optional<CellRef> holder;
   std::optional<CellRef> target;
 };
+
+/// The routines call() runs natively instead of through their bindings. The
+/// routine's identity is its cell, registered when the cell is minted (the
+/// shape of VortexVM::opcodeMap_); the name below is the label written on the
+/// cell for display and for people who read the arena, never read back.
+enum class RoutineKind : std::uint8_t {
+  ArrayIota,
+  ArrayTally,
+  ArrayTake,
+  ArrayDrop,
+  ArrayReverse,
+  ZzStep,
+  ZzInsert,
+  ZzUnlink,
+  ZzLink,
+  ZzDelete,
+  ZzCloneChain,
+  ZzDuplicate,
+  NavHopHead,
+  NavHopTail,
+  NavJumpHome,
+  GcSweep,
+  GoalBang,
+  GoalEvery,
+  GoalIf,
+  GoalWhile,
+  GoalUntil,
+  /// The std:ui and std:bridge routines: the host owns the effect, so a raw
+  /// call only acknowledges. Each carries its own label.
+  Acknowledge,
+};
+
+/// The one table of routine kinds and their labels. Acknowledge has none: its
+/// label is the caller's.
+struct RoutineRow {
+  RoutineKind kind;
+  std::string_view label;
+};
+inline constexpr std::array<RoutineRow, 21> kRoutineTable{{
+    {RoutineKind::ArrayIota, "#ARRAY_IOTA"},
+    {RoutineKind::ArrayTally, "#ARRAY_TALLY"},
+    {RoutineKind::ArrayTake, "#ARRAY_TAKE"},
+    {RoutineKind::ArrayDrop, "#ARRAY_DROP"},
+    {RoutineKind::ArrayReverse, "#ARRAY_REVERSE"},
+    {RoutineKind::ZzStep, "#ZZ_STEP"},
+    {RoutineKind::ZzInsert, "#ZZ_INSERT"},
+    {RoutineKind::ZzUnlink, "#ZZ_UNLINK"},
+    {RoutineKind::ZzLink, "#ZZ_LINK"},
+    {RoutineKind::ZzDelete, "#ZZ_DELETE"},
+    {RoutineKind::ZzCloneChain, "#ZZ_CLONE_CHAIN"},
+    {RoutineKind::ZzDuplicate, "#ZZ_DUPLICATE"},
+    {RoutineKind::NavHopHead, "#NAV_HOP_HEAD"},
+    {RoutineKind::NavHopTail, "#NAV_HOP_TAIL"},
+    {RoutineKind::NavJumpHome, "#NAV_JUMP_HOME"},
+    {RoutineKind::GcSweep, "#GC_SWEEP"},
+    {RoutineKind::GoalBang, "#GOAL_BANG"},
+    {RoutineKind::GoalEvery, "#GOAL_EVERY"},
+    {RoutineKind::GoalIf, "#GOAL_IF"},
+    {RoutineKind::GoalWhile, "#GOAL_WHILE"},
+    {RoutineKind::GoalUntil, "#GOAL_UNTIL"},
+}};
+
+/// The label a routine kind's cell is minted with; empty for Acknowledge.
+[[nodiscard]] constexpr std::string_view
+routineLabel(const RoutineKind kind) noexcept {
+  for (const auto &row : kRoutineTable)
+    if (row.kind == kind) return row.label;
+  return {};
+}
 
 class VortexStdLib {
 public:
@@ -310,6 +380,14 @@ public:
   }
   [[nodiscard]] std::size_t logicCycleBudget() const noexcept {
     return logicMaxCycles_;
+  }
+  /// The native routine a cell is, if it was minted as one. Only
+  /// registration makes a cell a routine: a cell whose label merely spells a
+  /// routine's name is not.
+  [[nodiscard]] std::optional<RoutineKind> routineOf(CellRef cell) const {
+    const auto found = routineKinds_.find(cell);
+    if (found == routineKinds_.end()) return std::nullopt;
+    return found->second;
   }
   /// Arena cells that existed when construction finished: the dimensions, the
   /// std modules and the seeded clauses. The relations over cells never
@@ -576,6 +654,14 @@ private:
     std::vector<CellRef> outputParams;
   };
   std::unordered_map<CellRef, RoutineBinding> routineBindings_;
+  /// Native routines by cell, filled by mintRoutine/mintAcknowledgement.
+  std::unordered_map<CellRef, RoutineKind> routineKinds_;
+
+  /// Mints the opcode cell of a native routine, labelled from the table, and
+  /// registers it.
+  CellRef mintRoutine(RoutineKind kind);
+  /// Mints an Acknowledge routine's cell under @p label and registers it.
+  CellRef mintAcknowledgement(std::string_view label);
 
   // std:goal's shared suspension plumbing, minted by buildGoalModule().
   CellRef goalHalt_{noCell};     ///< the produce-side Jump target

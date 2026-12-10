@@ -1184,6 +1184,9 @@ std::vector<Recipe> recipes() {
              static_cast<std::int64_t>(a.env.arena.epochOfCell(named).value()));
          a.halt({a.step(OpcodeKind::FreshnessOfCell, {named, witness})});
        }});
+  add({OpcodeKind::IsNumber, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::IsNumber, {a.text("a cell")})});
+       }});
   add({OpcodeKind::IsAbsent, [](Asm &a) {
          a.halt({a.step(OpcodeKind::IsAbsent, {a.text("a cell")})});
        }});

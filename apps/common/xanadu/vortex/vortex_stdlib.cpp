@@ -20,6 +20,7 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -40,46 +41,24 @@ std::optional<CellRef> chainCells(ArenaManifold &arena,
   return cells.empty() ? std::nullopt : std::optional<CellRef>{cells.front()};
 }
 
-std::int64_t toInt64(const CellValue &v) {
-  if (std::holds_alternative<std::int64_t>(v)) {
-    return std::get<std::int64_t>(v);
-  }
-  if (std::holds_alternative<double>(v)) {
-    return static_cast<std::int64_t>(std::get<double>(v));
-  }
-  if (std::holds_alternative<bool>(v)) {
-    return std::get<bool>(v) ? 1 : 0;
-  }
-  try {
-    return std::stoll(std::get<std::string>(v));
-  } catch (...) {
-    return 0;
-  }
-}
-
-double toDoubleVal(const CellValue &v) {
-  if (std::holds_alternative<double>(v)) {
-    return std::get<double>(v);
-  }
-  if (std::holds_alternative<std::int64_t>(v)) {
-    return static_cast<double>(std::get<std::int64_t>(v));
-  }
-  if (std::holds_alternative<bool>(v)) {
-    return std::get<bool>(v) ? 1.0 : 0.0;
-  }
-  try {
-    return std::stod(std::get<std::string>(v));
-  } catch (...) {
-    return 0.0;
-  }
-}
-
 } // namespace
 
 VortexStdLib::VortexStdLib(VortexCore &core, VortexVM &vm)
     : core_(core), vm_(vm) {
   bootstrap();
   bootstrapCells_ = core_.arena().cellCount();
+}
+
+CellRef VortexStdLib::mintRoutine(const RoutineKind kind) {
+  const CellRef cell = vm_.mintOpcode(OpcodeKind::Nop, routineLabel(kind));
+  routineKinds_.emplace(cell, kind);
+  return cell;
+}
+
+CellRef VortexStdLib::mintAcknowledgement(const std::string_view label) {
+  const CellRef cell = vm_.mintOpcode(OpcodeKind::Nop, label);
+  routineKinds_.emplace(cell, RoutineKind::Acknowledge);
+  return cell;
 }
 
 CellRef VortexStdLib::getOrCreateModule(std::string_view modulePath) {
@@ -643,7 +622,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   if (const auto kind = vm_.getOpcodeKind(fnOp);
       kind && opcodeInfo(*kind).rawCallRefusal)
     throw std::invalid_argument(std::string{*opcodeInfo(*kind).rawCallRefusal});
-  std::string opName = core_.arena().textOf(fnOp);
+  const auto routine = routineOf(fnOp);
   // A cell, and a dimension (which is a cell), arrives and leaves as a
   // CellReference; an integer that happens to equal a cell's number names
   // nothing, so an operand that is not a reference reads as absent. A routine
@@ -656,23 +635,32 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
     return nullptr == ref ? std::nullopt : std::optional<CellRef>{ref->cell};
   };
   const auto countArg = [&args](const std::size_t i) -> std::size_t {
-    return i < args.size() ? static_cast<std::size_t>(toInt64(args[i])) : 0;
+    return i < args.size() ? static_cast<std::size_t>(requireInteger(args[i]))
+                           : 0;
   };
   const auto directionArg = [&args](const std::size_t i) {
-    return i < args.size() && toInt64(args[i]) < 0 ? DimVector::NEG
-                                                   : DimVector::POS;
+    return i < args.size() && requireInteger(args[i]) < 0 ? DimVector::NEG
+                                                          : DimVector::POS;
   };
   const auto answer =
       [](const std::optional<CellRef> cell) -> std::vector<CellValue> {
     if (!cell) return {absentAnswer()};
     return {CellValue{CellReference{.cell = *cell}}};
   };
-  if (opName.starts_with("#ARRAY_")) {
-    if (opName == "#ARRAY_IOTA") {
+  // A routine is its cell: the label on the cell is display text, and a cell
+  // that merely carries a routine's spelling is no routine, so it falls
+  // through to the bindings below like any other opcode cell.
+  const auto reference =
+      [](const std::optional<CellRef> cell) -> std::vector<CellValue> {
+    if (!cell) return {};
+    return {CellValue{CellReference{.cell = *cell}}};
+  };
+  if (routine) switch (*routine) {
+    case RoutineKind::ArrayIota: {
       const auto dim = refArg(1);
       return answer(arrayIota(countArg(0), dim));
     }
-    if (opName == "#ARRAY_TALLY") {
+    case RoutineKind::ArrayTally: {
       if (args.size() < 2) {
         throw std::invalid_argument("array tally expects origin and dimension");
       }
@@ -693,27 +681,26 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       }
       return {static_cast<std::int64_t>(*tally)};
     }
-    if (opName == "#ARRAY_TAKE" || opName == "#ARRAY_DROP" ||
-        opName == "#ARRAY_REVERSE") {
+    case RoutineKind::ArrayTake:
+    case RoutineKind::ArrayDrop:
+    case RoutineKind::ArrayReverse: {
       const auto origin = refArg(0);
       const auto dim    = args.size() > 1
                               ? refArg(1)
                               : std::optional<DimRef>{core_.dims().step};
       if (!origin || !dim) return answer(std::nullopt);
-      if (opName == "#ARRAY_TAKE")
+      if (*routine == RoutineKind::ArrayTake)
         return answer(arrayTake(*origin, *dim, countArg(2)));
-      if (opName == "#ARRAY_DROP")
+      if (*routine == RoutineKind::ArrayDrop)
         return answer(arrayDrop(*origin, *dim, countArg(2)));
       return answer(arrayReverse(*origin, *dim));
     }
-  }
-  if (opName.starts_with("#ZZ_")) {
-    if (opName == "#ZZ_STEP") {
+    case RoutineKind::ZzStep: {
       const auto dim = refArg(1);
       if (!dim) return answer(std::nullopt);
       return answer(zzStep(refArg(0), *dim, directionArg(2)));
     }
-    if (opName == "#ZZ_INSERT") {
+    case RoutineKind::ZzInsert: {
       const auto cursor = refArg(0);
       const auto dim    = refArg(1);
       if (!cursor || !dim) return answer(std::nullopt);
@@ -723,73 +710,54 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
               : "";
       return answer(zzInsert(*cursor, *dim, directionArg(2), text));
     }
-    if (opName == "#ZZ_UNLINK") {
+    case RoutineKind::ZzUnlink: {
       const auto cursor = refArg(0);
       const auto dim    = refArg(1);
       if (!cursor || !dim) return answer(std::nullopt);
       return answer(zzUnlink(*cursor, *dim, directionArg(2)));
     }
-    if (opName == "#ZZ_LINK") {
+    case RoutineKind::ZzLink: {
       const auto cellA = refArg(0);
       const auto cellB = refArg(1);
       const auto dim   = refArg(2);
       if (!cellA || !cellB || !dim) return answer(std::nullopt);
       return answer(zzLink(*cellA, *cellB, *dim, directionArg(3)));
     }
-    if (opName == "#ZZ_DELETE") {
-      const auto cell = refArg(0);
+    case RoutineKind::ZzDelete:
       return answer(
-          cell.and_then([this](const CellRef c) { return zzDelete(c); }));
-    }
-    if (opName == "#ZZ_CLONE_CHAIN") {
+          refArg(0).and_then([this](const CellRef c) { return zzDelete(c); }));
+    case RoutineKind::ZzCloneChain: {
       const auto sym = refArg(0);
       const auto tgt = refArg(1);
       if (!sym || !tgt) return answer(std::nullopt);
       return answer(zzCloneToChain(*sym, *tgt));
     }
-    if (opName == "#ZZ_DUPLICATE") {
-      const auto cell = refArg(0);
-      return answer(
-          cell.and_then([this](const CellRef c) { return zzDuplicate(c); }));
-    }
-  }
-  if (opName.starts_with("#NAV_")) {
-    if (opName == "#NAV_HOP_HEAD" || opName == "#NAV_HOP_TAIL") {
+    case RoutineKind::ZzDuplicate:
+      return answer(refArg(0).and_then(
+          [this](const CellRef c) { return zzDuplicate(c); }));
+    case RoutineKind::NavHopHead:
+    case RoutineKind::NavHopTail: {
       const auto cell = refArg(0);
       const auto dim  = refArg(1);
       if (!cell || !dim) return answer(std::nullopt);
-      return answer(opName == "#NAV_HOP_HEAD" ? hopHead(*cell, *dim)
-                                              : hopTail(*cell, *dim));
+      return answer(*routine == RoutineKind::NavHopHead ? hopHead(*cell, *dim)
+                                                        : hopTail(*cell, *dim));
     }
-    if (opName == "#NAV_JUMP_HOME") {
+    case RoutineKind::NavJumpHome:
       return answer(jumpHome());
-    }
-  }
-  if (opName.starts_with("#UI_")) {
-    return {static_cast<std::int64_t>(1)};
-  }
-  if (opName.starts_with("#BRIDGE_")) {
-    return {static_cast<std::int64_t>(1)};
-  }
-  if (opName == "#GC_SWEEP") {
-    return {static_cast<std::int64_t>(gcSweep())};
-  }
-  if (opName.starts_with("#GOAL_")) {
+    case RoutineKind::Acknowledge:
+      return {static_cast<std::int64_t>(1)};
+    case RoutineKind::GcSweep:
+      return {static_cast<std::int64_t>(gcSweep())};
     // std:goal's host-driven routines: the synchronous forms of control
     // structures the vicon compiler emits inline. Operands read as the
     // routines above read them; a goal that produces nothing answers nothing.
-    const auto &optionalRefArg = refArg;
-    const auto reference =
-        [](const std::optional<CellRef> cell) -> std::vector<CellValue> {
-      if (!cell) return {};
-      return {CellValue{CellReference{.cell = *cell}}};
-    };
-    if (opName == "#GOAL_BANG") {
+    case RoutineKind::GoalBang: {
       // !x over a rank: every element as a reference in a std:collections
       // list, eagerly. The lazy one-#Choice-per-step form is the inline
       // emission.
-      const auto head  = optionalRefArg(0);
-      const DimRef dim = optionalRefArg(1).value_or(core_.dims().step);
+      const auto head  = refArg(0);
+      const DimRef dim = refArg(1).value_or(core_.dims().step);
       std::vector<CellValue> items;
       if (head && core_.arena().contains(*head)) {
         for (const CellRef cell : zigzag::rank(core_.arena(), *head, dim)) {
@@ -798,43 +766,44 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       }
       return reference(createList(items));
     }
-    if (opName == "#GOAL_EVERY") {
-      const auto entry = optionalRefArg(0);
+    case RoutineKind::GoalEvery: {
+      const auto entry = refArg(0);
       if (!entry) return {};
-      const CellRef haltOp = optionalRefArg(2).value_or(goalHalt_);
-      const auto values    = goalResults(*entry, optionalRefArg(1), haltOp);
+      const CellRef haltOp = refArg(2).value_or(goalHalt_);
+      const auto values    = goalResults(*entry, refArg(1), haltOp);
       return reference(createList(values));
     }
-    if (opName == "#GOAL_IF") {
-      const auto condEntry = optionalRefArg(0);
+    case RoutineKind::GoalIf: {
+      const auto condEntry = refArg(0);
       if (!condEntry) return {};
-      const CellRef haltOp = optionalRefArg(6).value_or(goalHalt_);
-      if (goalBoundedFirst(*condEntry, optionalRefArg(1), haltOp).has_value()) {
+      const CellRef haltOp = refArg(6).value_or(goalHalt_);
+      if (goalBoundedFirst(*condEntry, refArg(1), haltOp).has_value()) {
         // The condition produced; the if's result is the then-arm's.
-        const auto thenEntry = optionalRefArg(2);
+        const auto thenEntry = refArg(2);
         if (!thenEntry) return {};
-        if (auto v = goalBoundedFirst(*thenEntry, optionalRefArg(3), haltOp)) {
+        if (auto v = goalBoundedFirst(*thenEntry, refArg(3), haltOp)) {
           return {*v};
         }
         return {};
       }
-      const auto elseEntry = optionalRefArg(4);
+      const auto elseEntry = refArg(4);
       if (!elseEntry) {
         return {}; // no else arm: a failing condition fails the if
       }
-      if (auto v = goalBoundedFirst(*elseEntry, optionalRefArg(5), haltOp)) {
+      if (auto v = goalBoundedFirst(*elseEntry, refArg(5), haltOp)) {
         return {*v};
       }
       return {};
     }
-    if (opName == "#GOAL_WHILE" || opName == "#GOAL_UNTIL") {
-      const auto condEntry = optionalRefArg(0);
-      const auto condOut   = optionalRefArg(1);
-      const auto bodyEntry = optionalRefArg(2);
-      const auto bodyOut   = optionalRefArg(3);
+    case RoutineKind::GoalWhile:
+    case RoutineKind::GoalUntil: {
+      const auto condEntry = refArg(0);
+      const auto condOut   = refArg(1);
+      const auto bodyEntry = refArg(2);
+      const auto bodyOut   = refArg(3);
       if (!condEntry || !bodyEntry) return {};
-      const CellRef haltOp    = optionalRefArg(4).value_or(goalHalt_);
-      const bool isWhile      = opName == "#GOAL_WHILE";
+      const CellRef haltOp    = refArg(4).value_or(goalHalt_);
+      const bool isWhile      = *routine == RoutineKind::GoalWhile;
       std::int64_t iterations = 0;
       // The condition is re-entered each iteration under bounded evaluation
       // (section 5.1); the same run-cycle bound guards a `repeat` condition.
@@ -848,7 +817,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       }
       return {iterations};
     }
-  }
+    }
   auto it = routineBindings_.find(fnOp);
   if (it != routineBindings_.end()) {
     const auto &bindings = it->second;
@@ -1372,31 +1341,31 @@ CellValue VortexStdLib::mathAbs(const CellValue &x) {
   if (std::holds_alternative<double>(x)) {
     return std::abs(std::get<double>(x));
   }
-  std::int64_t v = toInt64(x);
+  std::int64_t v = requireInteger(x);
   return v < 0 ? -v : v;
 }
 
 CellValue VortexStdLib::mathMin(const CellValue &a, const CellValue &b) {
   if (std::holds_alternative<double>(a) || std::holds_alternative<double>(b)) {
-    return std::min(toDoubleVal(a), toDoubleVal(b));
+    return std::min(requireReal(a), requireReal(b));
   }
-  return std::min(toInt64(a), toInt64(b));
+  return std::min(requireInteger(a), requireInteger(b));
 }
 
 CellValue VortexStdLib::mathMax(const CellValue &a, const CellValue &b) {
   if (std::holds_alternative<double>(a) || std::holds_alternative<double>(b)) {
-    return std::max(toDoubleVal(a), toDoubleVal(b));
+    return std::max(requireReal(a), requireReal(b));
   }
-  return std::max(toInt64(a), toInt64(b));
+  return std::max(requireInteger(a), requireInteger(b));
 }
 
 CellValue VortexStdLib::mathClamp(const CellValue &x, const CellValue &lo,
                                   const CellValue &hi) {
   if (std::holds_alternative<double>(x) || std::holds_alternative<double>(lo) ||
       std::holds_alternative<double>(hi)) {
-    return std::clamp(toDoubleVal(x), toDoubleVal(lo), toDoubleVal(hi));
+    return std::clamp(requireReal(x), requireReal(lo), requireReal(hi));
   }
-  return std::clamp(toInt64(x), toInt64(lo), toInt64(hi));
+  return std::clamp(requireInteger(x), requireInteger(lo), requireInteger(hi));
 }
 
 std::int64_t VortexStdLib::mathGcd(std::int64_t a, std::int64_t b) {
@@ -2442,13 +2411,13 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
   }
 
   // Host-driven routines: the synchronous forms of the control structures
-  // the compiler emits inline, dispatched by label inside call() -- the
-  // same style as #ZZ_/#ARRAY_. Their operand cells carry entry-op and
-  // result-cell refs as CellReference values.
+  // the compiler emits inline, dispatched by routine cell inside call() --
+  // the same registry as the array and zigzag routines. Their operand cells
+  // carry entry-op and result-cell refs as CellReference values.
   const auto hostRoutine =
-      [this, mod](std::string_view symbol, std::string_view label,
+      [this, mod](std::string_view symbol, RoutineKind kind,
                   std::initializer_list<CellRef> ins, CellRef outCell) {
-        CellRef op = vm_.mintOpcode(OpcodeKind::Nop, label);
+        CellRef op = mintRoutine(kind);
         for (const CellRef in : ins) {
           core_.bindInput(op, in);
         }
@@ -2459,21 +2428,21 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
       };
 
   // every: genEntry, genOut, halt -> list of every produce.
-  hostRoutine("every", "#GOAL_EVERY", {operand(), operand(), operand()},
-              operand());
+  hostRoutine("every", RoutineKind::GoalEvery,
+              {operand(), operand(), operand()}, operand());
   // bang: !x -- head, dim -> list of element refs (eager rank walk).
-  hostRoutine("bang", "#GOAL_BANG", {operand(), operand()}, operand());
+  hostRoutine("bang", RoutineKind::GoalBang, {operand(), operand()}, operand());
   // if: condEntry, condOut, thenEntry, thenOut, elseEntry, elseOut, halt.
-  hostRoutine("if", "#GOAL_IF",
+  hostRoutine("if", RoutineKind::GoalIf,
               {operand(), operand(), operand(), operand(), operand(), operand(),
                operand()},
               operand());
   // while/until: condEntry, condOut, bodyEntry, bodyOut, halt -> iteration
   // count.
-  hostRoutine("while", "#GOAL_WHILE",
+  hostRoutine("while", RoutineKind::GoalWhile,
               {operand(), operand(), operand(), operand(), operand()},
               operand());
-  hostRoutine("until", "#GOAL_UNTIL",
+  hostRoutine("until", RoutineKind::GoalUntil,
               {operand(), operand(), operand(), operand(), operand()},
               operand());
 
@@ -2672,7 +2641,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     CellRef inN     = core_.arena().makeCell();
     CellRef inDim   = core_.arena().makeCell();
     CellRef outHead = core_.arena().makeCell();
-    CellRef op      = vm_.mintOpcode(OpcodeKind::Nop, "#ARRAY_IOTA");
+    CellRef op      = mintRoutine(RoutineKind::ArrayIota);
     core_.bindInput(op, inN);
     core_.bindInput(op, inDim);
     core_.bindOutput(op, outHead);
@@ -2701,7 +2670,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     CellRef inDim    = core_.arena().makeCell();
     CellRef inCount  = core_.arena().makeCell();
     CellRef outHead  = core_.arena().makeCell();
-    CellRef op       = vm_.mintOpcode(OpcodeKind::Nop, "#ARRAY_TAKE");
+    CellRef op       = mintRoutine(RoutineKind::ArrayTake);
     core_.bindInput(op, inOrigin);
     core_.bindInput(op, inDim);
     core_.bindInput(op, inCount);
@@ -2717,7 +2686,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     CellRef inDim    = core_.arena().makeCell();
     CellRef inCount  = core_.arena().makeCell();
     CellRef outHead  = core_.arena().makeCell();
-    CellRef op       = vm_.mintOpcode(OpcodeKind::Nop, "#ARRAY_DROP");
+    CellRef op       = mintRoutine(RoutineKind::ArrayDrop);
     core_.bindInput(op, inOrigin);
     core_.bindInput(op, inDim);
     core_.bindInput(op, inCount);
@@ -2732,7 +2701,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     CellRef inOrigin = core_.arena().makeCell();
     CellRef inDim    = core_.arena().makeCell();
     CellRef outHead  = core_.arena().makeCell();
-    CellRef op       = vm_.mintOpcode(OpcodeKind::Nop, "#ARRAY_REVERSE");
+    CellRef op       = mintRoutine(RoutineKind::ArrayReverse);
     core_.bindInput(op, inOrigin);
     core_.bindInput(op, inDim);
     core_.bindOutput(op, outHead);
@@ -2746,7 +2715,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     CellRef inOrigin = core_.arena().makeCell();
     CellRef inDim    = core_.arena().makeCell();
     CellRef outCount = core_.arena().makeCell();
-    CellRef op       = vm_.mintOpcode(OpcodeKind::Nop, "#ARRAY_TALLY");
+    CellRef op       = mintRoutine(RoutineKind::ArrayTally);
     core_.bindInput(op, inOrigin);
     core_.bindInput(op, inDim);
     core_.bindOutput(op, outCount);
@@ -3071,7 +3040,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     CellRef dim    = core_.arena().makeCell();
     CellRef dir    = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#ZZ_STEP");
+    CellRef op     = mintRoutine(RoutineKind::ZzStep);
     core_.bindInput(op, cursor);
     core_.bindInput(op, dim);
     core_.bindInput(op, dir);
@@ -3088,7 +3057,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     CellRef dir    = core_.arena().makeCell();
     CellRef text   = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#ZZ_INSERT");
+    CellRef op     = mintRoutine(RoutineKind::ZzInsert);
     core_.bindInput(op, cursor);
     core_.bindInput(op, dim);
     core_.bindInput(op, dir);
@@ -3105,7 +3074,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     CellRef dim    = core_.arena().makeCell();
     CellRef dir    = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#ZZ_UNLINK");
+    CellRef op     = mintRoutine(RoutineKind::ZzUnlink);
     core_.bindInput(op, cursor);
     core_.bindInput(op, dim);
     core_.bindInput(op, dir);
@@ -3122,7 +3091,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     CellRef dim   = core_.arena().makeCell();
     CellRef dir   = core_.arena().makeCell();
     CellRef out   = core_.arena().makeCell();
-    CellRef op    = vm_.mintOpcode(OpcodeKind::Nop, "#ZZ_LINK");
+    CellRef op    = mintRoutine(RoutineKind::ZzLink);
     core_.bindInput(op, cellA);
     core_.bindInput(op, cellB);
     core_.bindInput(op, dim);
@@ -3137,7 +3106,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
   {
     CellRef cell = core_.arena().makeCell();
     CellRef out  = core_.arena().makeCell();
-    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#ZZ_DELETE");
+    CellRef op   = mintRoutine(RoutineKind::ZzDelete);
     core_.bindInput(op, cell);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {cell}, .outputParams = {out}};
@@ -3149,7 +3118,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     CellRef sym = core_.arena().makeCell();
     CellRef tgt = core_.arena().makeCell();
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#ZZ_CLONE_CHAIN");
+    CellRef op  = mintRoutine(RoutineKind::ZzCloneChain);
     core_.bindInput(op, sym);
     core_.bindInput(op, tgt);
     core_.bindOutput(op, out);
@@ -3161,7 +3130,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
   {
     CellRef cell = core_.arena().makeCell();
     CellRef out  = core_.arena().makeCell();
-    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#ZZ_DUPLICATE");
+    CellRef op   = mintRoutine(RoutineKind::ZzDuplicate);
     core_.bindInput(op, cell);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {cell}, .outputParams = {out}};
@@ -3196,7 +3165,7 @@ void VortexStdLib::buildGCModule(CellRef mod) {
   // sweep: -> reclaimedCount
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#GC_SWEEP");
+    CellRef op  = mintRoutine(RoutineKind::GcSweep);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "sweep", op);
@@ -3210,7 +3179,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
     CellRef dimY = core_.arena().makeCell();
     CellRef dimZ = core_.arena().makeCell();
     CellRef out  = core_.arena().makeCell();
-    CellRef op   = vm_.mintOpcode(OpcodeKind::Nop, "#UI_VIEW");
+    CellRef op   = mintAcknowledgement("#UI_VIEW");
     core_.bindInput(op, dimX);
     core_.bindInput(op, dimY);
     core_.bindInput(op, dimZ);
@@ -3223,7 +3192,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // swap_axes: #UI_SWAP_AXES
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_SWAP_AXES");
+    CellRef op  = mintAcknowledgement("#UI_SWAP_AXES");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "swap_axes", op);
@@ -3232,7 +3201,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // cycle_dims_forward: #UI_CYCLE_DIMS_FORWARD
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_CYCLE_DIMS_FORWARD");
+    CellRef op  = mintAcknowledgement("#UI_CYCLE_DIMS_FORWARD");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "cycle_dims_forward", op);
@@ -3241,7 +3210,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // cycle_dims_backward: #UI_CYCLE_DIMS_BACKWARD
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_CYCLE_DIMS_BACKWARD");
+    CellRef op  = mintAcknowledgement("#UI_CYCLE_DIMS_BACKWARD");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "cycle_dims_backward", op);
@@ -3250,7 +3219,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // bundle_execution: #UI_BUNDLE_EXECUTION
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_BUNDLE_EXECUTION");
+    CellRef op  = mintAcknowledgement("#UI_BUNDLE_EXECUTION");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "bundle_execution", op);
@@ -3259,7 +3228,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // bundle_scope: #UI_BUNDLE_SCOPE
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_BUNDLE_SCOPE");
+    CellRef op  = mintAcknowledgement("#UI_BUNDLE_SCOPE");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "bundle_scope", op);
@@ -3268,7 +3237,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // bundle_contract: #UI_BUNDLE_CONTRACT
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_BUNDLE_CONTRACT");
+    CellRef op  = mintAcknowledgement("#UI_BUNDLE_CONTRACT");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "bundle_contract", op);
@@ -3277,7 +3246,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // bundle_logic: #UI_BUNDLE_LOGIC
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_BUNDLE_LOGIC");
+    CellRef op  = mintAcknowledgement("#UI_BUNDLE_LOGIC");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "bundle_logic", op);
@@ -3286,7 +3255,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   // bundle_stdlib: #UI_BUNDLE_STDLIB
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#UI_BUNDLE_STDLIB");
+    CellRef op  = mintAcknowledgement("#UI_BUNDLE_STDLIB");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "bundle_stdlib", op);
@@ -3325,7 +3294,7 @@ void VortexStdLib::buildUiModule(CellRef mod) {
   };
   for (const auto &[name, opcode] : kExtraUiActions) {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
+    CellRef op  = mintAcknowledgement(opcode);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, name, op);
@@ -3338,7 +3307,7 @@ void VortexStdLib::buildNavModule(CellRef mod) {
     CellRef cursor = core_.arena().makeCell();
     CellRef dim    = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#NAV_HOP_HEAD");
+    CellRef op     = mintRoutine(RoutineKind::NavHopHead);
     core_.bindInput(op, cursor);
     core_.bindInput(op, dim);
     core_.bindOutput(op, out);
@@ -3352,7 +3321,7 @@ void VortexStdLib::buildNavModule(CellRef mod) {
     CellRef cursor = core_.arena().makeCell();
     CellRef dim    = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#NAV_HOP_TAIL");
+    CellRef op     = mintRoutine(RoutineKind::NavHopTail);
     core_.bindInput(op, cursor);
     core_.bindInput(op, dim);
     core_.bindOutput(op, out);
@@ -3364,7 +3333,7 @@ void VortexStdLib::buildNavModule(CellRef mod) {
   // jump_home: -> home (#NAV_JUMP_HOME)
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#NAV_JUMP_HOME");
+    CellRef op  = mintRoutine(RoutineKind::NavJumpHome);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "jump_home", op);
@@ -3400,7 +3369,7 @@ void VortexStdLib::buildBridgeModule(CellRef mod) {
   // doc_text: -> text (#BRIDGE_DOC_TEXT)
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#BRIDGE_DOC_TEXT");
+    CellRef op  = mintAcknowledgement("#BRIDGE_DOC_TEXT");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "doc_text", op);
@@ -3409,7 +3378,7 @@ void VortexStdLib::buildBridgeModule(CellRef mod) {
   // store_version: -> ver (#BRIDGE_STORE_VERSION)
   {
     CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, "#BRIDGE_STORE_VERSION");
+    CellRef op  = mintAcknowledgement("#BRIDGE_STORE_VERSION");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
     exportSymbol(mod, "store_version", op);
@@ -3420,7 +3389,7 @@ void VortexStdLib::buildBridgeModule(CellRef mod) {
     CellRef inCell = core_.arena().makeCell();
     CellRef inOff  = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#BRIDGE_CELL_TO_DOC");
+    CellRef op     = mintAcknowledgement("#BRIDGE_CELL_TO_DOC");
     core_.bindInput(op, inCell);
     core_.bindInput(op, inOff);
     core_.bindOutput(op, out);
@@ -3434,7 +3403,7 @@ void VortexStdLib::buildBridgeModule(CellRef mod) {
     CellRef inOff = core_.arena().makeCell();
     CellRef inLen = core_.arena().makeCell();
     CellRef out   = core_.arena().makeCell();
-    CellRef op    = vm_.mintOpcode(OpcodeKind::Nop, "#BRIDGE_DOC_TO_CELL");
+    CellRef op    = mintAcknowledgement("#BRIDGE_DOC_TO_CELL");
     core_.bindInput(op, inOff);
     core_.bindInput(op, inLen);
     core_.bindOutput(op, out);
@@ -3447,7 +3416,7 @@ void VortexStdLib::buildBridgeModule(CellRef mod) {
   {
     CellRef inCell = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#BRIDGE_CELL_ROYALTY");
+    CellRef op     = mintAcknowledgement("#BRIDGE_CELL_ROYALTY");
     core_.bindInput(op, inCell);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {inCell}, .outputParams = {out}};
@@ -3458,7 +3427,7 @@ void VortexStdLib::buildBridgeModule(CellRef mod) {
   {
     CellRef inCell = core_.arena().makeCell();
     CellRef out    = core_.arena().makeCell();
-    CellRef op     = vm_.mintOpcode(OpcodeKind::Nop, "#BRIDGE_CELL_UNLOCK");
+    CellRef op     = mintAcknowledgement("#BRIDGE_CELL_UNLOCK");
     core_.bindInput(op, inCell);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {inCell}, .outputParams = {out}};

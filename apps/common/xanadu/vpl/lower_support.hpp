@@ -151,16 +151,13 @@ inline CellRef emitUnaryOp(LowerContext &ctx, zigzag::vortex::OpcodeKind opcode,
 }
 
 /// A Bool register: true when `value` is a number (int, double or bool) and
-/// false for text. The VM coerces text in arithmetic (`"x"` is 0, `"5"` is 5),
-/// so a value's own type is the only honest test: `x + 0` keeps a number's
-/// type and turns text into an integer, so it equals `x` only for a number;
-/// `¬¬x` is a Bool, which equals `x` only for one.
+/// false for text. The VM refuses text in arithmetic, so a value's own type is
+/// asked of IsNumber rather than by trial; `¬¬x` is a Bool, which equals `x`
+/// only for one, and IsNumber leaves Bools out.
 [[nodiscard]] inline CellRef emitIsNumeric(LowerContext &ctx, CellRef value) {
   using zigzag::vortex::OpcodeKind;
-  const auto sum =
-      emitBinaryOp(ctx, OpcodeKind::Add, "#NUM_PLUS_ZERO", value, kNoneYet);
   const auto keepsType =
-      emitBinaryOp(ctx, OpcodeKind::Eq, "#NUM_KEEPS_TYPE", value, sum);
+      emitUnaryOp(ctx, OpcodeKind::IsNumber, "#NUM_IS_NUMBER", value);
   const auto asBool =
       emitUnaryOp(ctx, OpcodeKind::Not, "#NUM_NOT_NOT",
                   emitUnaryOp(ctx, OpcodeKind::Not, "#NUM_NOT", value));
@@ -229,25 +226,32 @@ inline CellRef checkedWholeNumber(LowerContext &ctx, CellRef count,
 
 /// A Bool register: `left = right`. Two numbers compare by value, so the int 2
 /// and the double 2.0 are equal (the VM's own Eq compares the stored types);
-/// anything else falls back to Eq, so text is never read as 0.
+/// anything else is Eq, so text is never read as 0. The order comparisons run
+/// only when both are numbers: the VM refuses text against a number there, and
+/// the branch keeps `"x" = 0` an answer (false) rather than that refusal.
 [[nodiscard]] inline CellRef emitEquals(LowerContext &ctx, CellRef left,
                                         CellRef right) {
   using zigzag::vortex::OpcodeKind;
+  const auto result = ctx.core().arena().makeCell();
+  const auto plain  = ctx.emitOp(OpcodeKind::Eq, "#EQ_PLAIN");
+  ctx.emitInput(plain, left);
+  ctx.emitInput(plain, right);
+  ctx.emitOutput(plain, result);
   const auto both =
       emitBinaryOp(ctx, OpcodeKind::And, "#EQ_BOTH_NUMBERS",
                    emitIsNumeric(ctx, left), emitIsNumeric(ctx, right));
+  const auto done = emit::mintLabel(ctx, "#EQ_DONE");
+  emit::branchIfFalse(ctx, both, done, "#EQ_IF_NUMBERS");
   const auto byValue =
       emitBinaryOp(ctx, OpcodeKind::And, "#EQ_BY_VALUE",
                    emitBinaryOp(ctx, OpcodeKind::Lte, "#EQ_LTE", left, right),
                    emitBinaryOp(ctx, OpcodeKind::Gte, "#EQ_GTE", left, right));
-  const auto plain =
-      emitBinaryOp(ctx, OpcodeKind::Eq, "#EQ_PLAIN", left, right);
-  const auto numeric =
-      emitBinaryOp(ctx, OpcodeKind::And, "#EQ_NUMERIC", both, byValue);
-  const auto textual = emitBinaryOp(
-      ctx, OpcodeKind::And, "#EQ_TEXTUAL",
-      emitUnaryOp(ctx, OpcodeKind::Not, "#EQ_NOT_BOTH", both), plain);
-  return emitBinaryOp(ctx, OpcodeKind::Or, "#EQ_RESULT", numeric, textual);
+  const auto copy = ctx.emitOp(OpcodeKind::Or, "#EQ_RESULT");
+  ctx.emitInput(copy, byValue);
+  ctx.emitInput(copy, byValue);
+  ctx.emitOutput(copy, result);
+  emit::placeLabel(ctx, done);
+  return result;
 }
 
 /// `left ÷ right` on doubles: `5 ÷ 2` is 2.5, as in APL, not the VM's integer
