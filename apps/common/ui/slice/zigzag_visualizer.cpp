@@ -3770,7 +3770,8 @@ bool ZigzagVisualizer::executeCommandBar() {
     std::istringstream iss{std::string(rest)};
     std::string fnPath;
     if (!(iss >> fnPath)) {
-      commandBarFeedback_        = "Usage: :call <module/symbol> [args...]";
+      commandBarFeedback_ =
+          "Usage: :call <module/symbol> [args...] (#N is cell N)";
       commandBarFeedbackIsError_ = true;
       return false;
     }
@@ -3778,7 +3779,15 @@ bool ZigzagVisualizer::executeCommandBar() {
     std::string argStr;
     while (iss >> argStr) {
       try {
-        if (argStr.contains('.')) {
+        if (argStr.size() > 1 && argStr.front() == '#' &&
+            std::ranges::all_of(argStr.substr(1), [](const char c) {
+              return c >= '0' && c <= '9';
+            })) {
+          // `#N` names cell N, the spelling a result row prints; a bare
+          // number is data and names no cell.
+          args.emplace_back(vortex::CellReference{
+              .cell = static_cast<CellRef>(std::stoull(argStr.substr(1)))});
+        } else if (argStr.contains('.')) {
           args.emplace_back(std::stod(argStr));
         } else {
           args.emplace_back(static_cast<std::int64_t>(std::stoll(argStr)));

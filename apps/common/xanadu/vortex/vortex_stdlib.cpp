@@ -644,153 +644,125 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
       kind && opcodeInfo(*kind).rawCallRefusal)
     throw std::invalid_argument(std::string{*opcodeInfo(*kind).rawCallRefusal});
   std::string opName = core_.arena().textOf(fnOp);
+  // A cell, and a dimension (which is a cell), arrives and leaves as a
+  // CellReference; an integer that happens to equal a cell's number names
+  // nothing, so an operand that is not a reference reads as absent. A routine
+  // with no cell to answer gives the empty reference's value, false, the same
+  // absent answer Link and DimByName give (vortex_vm.cpp absentAnswer()), never
+  // a number. Counts, text and directions are data and stay numbers.
+  const auto refArg = [&args](const std::size_t i) -> std::optional<CellRef> {
+    if (i >= args.size()) return std::nullopt;
+    const auto *ref = std::get_if<CellReference>(&args[i]);
+    return nullptr == ref ? std::nullopt : std::optional<CellRef>{ref->cell};
+  };
+  const auto countArg = [&args](const std::size_t i) -> std::size_t {
+    return i < args.size() ? static_cast<std::size_t>(toInt64(args[i])) : 0;
+  };
+  const auto directionArg = [&args](const std::size_t i) {
+    return i < args.size() && toInt64(args[i]) < 0 ? DimVector::NEG
+                                                   : DimVector::POS;
+  };
+  const auto answer =
+      [](const std::optional<CellRef> cell) -> std::vector<CellValue> {
+    if (!cell) return {CellValue{false}};
+    return {CellValue{CellReference{.cell = *cell}}};
+  };
   if (opName.starts_with("#ARRAY_")) {
     if (opName == "#ARRAY_IOTA") {
-      std::size_t n =
-          args.empty() ? 0 : static_cast<std::size_t>(toInt64(args[0]));
-      std::optional<DimRef> dim;
-      if (args.size() > 1) dim = static_cast<DimRef>(toInt64(args[1]));
-      const auto res = arrayIota(n, dim);
-      return {static_cast<std::int64_t>(res.value_or(noCell))};
+      const auto dim = refArg(1);
+      return answer(arrayIota(countArg(0), dim));
     }
     if (opName == "#ARRAY_TALLY") {
       if (args.size() < 2) {
         throw std::invalid_argument("array tally expects origin and dimension");
       }
-      const CellRef origin = static_cast<CellRef>(toInt64(args[0]));
-      const DimRef dim     = static_cast<DimRef>(toInt64(args[1]));
-      // The scalar language uses noCell for an empty array, whose tally is 0.
-      // Other invalid references remain errors instead of becoming zero.
-      if (origin == noCell) return {static_cast<std::int64_t>(0)};
-      const auto tally = arrayTally(origin, dim);
+      // The empty array's origin is the absent answer (false), whose tally is
+      // 0. Any other operand that is not a reference to a cell of the arena,
+      // an integer included, is an error instead of becoming zero.
+      const auto *const empty = std::get_if<bool>(&args[0]);
+      if (empty != nullptr && !*empty) return {static_cast<std::int64_t>(0)};
+      const auto origin = refArg(0);
+      const auto dim    = refArg(1);
+      if (!origin || !dim) {
+        throw std::invalid_argument(
+            "array tally expects cell references for origin and dimension");
+      }
+      const auto tally = arrayTally(*origin, *dim);
       if (!tally) {
         throw std::invalid_argument("array tally origin is not in the arena");
       }
       return {static_cast<std::int64_t>(*tally)};
     }
-    if (opName == "#ARRAY_TAKE") {
-      CellRef origin =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      DimRef dim = args.size() > 1 ? static_cast<DimRef>(toInt64(args[1]))
-                                   : core_.dims().step;
-      std::size_t count =
-          args.size() > 2 ? static_cast<std::size_t>(toInt64(args[2])) : 0;
-      const auto res = arrayTake(origin, dim, count);
-      return {static_cast<std::int64_t>(res.value_or(noCell))};
-    }
-    if (opName == "#ARRAY_DROP") {
-      CellRef origin =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      DimRef dim = args.size() > 1 ? static_cast<DimRef>(toInt64(args[1]))
-                                   : core_.dims().step;
-      std::size_t count =
-          args.size() > 2 ? static_cast<std::size_t>(toInt64(args[2])) : 0;
-      const auto res = arrayDrop(origin, dim, count);
-      return {static_cast<std::int64_t>(res.value_or(noCell))};
-    }
-    if (opName == "#ARRAY_REVERSE") {
-      CellRef origin =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      DimRef dim     = args.size() > 1 ? static_cast<DimRef>(toInt64(args[1]))
-                                       : core_.dims().step;
-      const auto res = arrayReverse(origin, dim);
-      return {static_cast<std::int64_t>(res.value_or(noCell))};
+    if (opName == "#ARRAY_TAKE" || opName == "#ARRAY_DROP" ||
+        opName == "#ARRAY_REVERSE") {
+      const auto origin = refArg(0);
+      const auto dim    = args.size() > 1
+                              ? refArg(1)
+                              : std::optional<DimRef>{core_.dims().step};
+      if (!origin || !dim) return answer(std::nullopt);
+      if (opName == "#ARRAY_TAKE")
+        return answer(arrayTake(*origin, *dim, countArg(2)));
+      if (opName == "#ARRAY_DROP")
+        return answer(arrayDrop(*origin, *dim, countArg(2)));
+      return answer(arrayReverse(*origin, *dim));
     }
   }
   if (opName.starts_with("#ZZ_")) {
     if (opName == "#ZZ_STEP") {
-      std::optional<CellRef> cursor;
-      if (!args.empty()) {
-        const auto value = static_cast<CellRef>(toInt64(args[0]));
-        if (value != noCell) cursor = value;
-      }
-      DimRef dim =
-          args.size() > 1 ? static_cast<DimRef>(toInt64(args[1])) : noCell;
-      DimVector dir = DimVector::POS;
-      if (args.size() > 2 && toInt64(args[2]) < 0) {
-        dir = DimVector::NEG;
-      }
-      const auto next = zzStep(cursor, dim, dir);
-      return {static_cast<std::int64_t>(next.value_or(noCell))};
+      const auto dim = refArg(1);
+      if (!dim) return answer(std::nullopt);
+      return answer(zzStep(refArg(0), *dim, directionArg(2)));
     }
     if (opName == "#ZZ_INSERT") {
-      CellRef cursor =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      DimRef dim =
-          args.size() > 1 ? static_cast<DimRef>(toInt64(args[1])) : noCell;
-      DimVector dir = DimVector::POS;
-      if (args.size() > 2 && toInt64(args[2]) < 0) {
-        dir = DimVector::NEG;
-      }
+      const auto cursor = refArg(0);
+      const auto dim    = refArg(1);
+      if (!cursor || !dim) return answer(std::nullopt);
       std::string text =
           args.size() > 3 && std::holds_alternative<std::string>(args[3])
               ? std::get<std::string>(args[3])
               : "";
-      return {static_cast<std::int64_t>(
-          zzInsert(cursor, dim, dir, text).value_or(noCell))};
+      return answer(zzInsert(*cursor, *dim, directionArg(2), text));
     }
     if (opName == "#ZZ_UNLINK") {
-      CellRef cursor =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      DimRef dim =
-          args.size() > 1 ? static_cast<DimRef>(toInt64(args[1])) : noCell;
-      DimVector dir = DimVector::POS;
-      if (args.size() > 2 && toInt64(args[2]) < 0) {
-        dir = DimVector::NEG;
-      }
-      return {static_cast<std::int64_t>(
-          zzUnlink(cursor, dim, dir).value_or(noCell))};
+      const auto cursor = refArg(0);
+      const auto dim    = refArg(1);
+      if (!cursor || !dim) return answer(std::nullopt);
+      return answer(zzUnlink(*cursor, *dim, directionArg(2)));
     }
     if (opName == "#ZZ_LINK") {
-      CellRef cellA =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      CellRef cellB =
-          args.size() > 1 ? static_cast<CellRef>(toInt64(args[1])) : noCell;
-      DimRef dim =
-          args.size() > 2 ? static_cast<DimRef>(toInt64(args[2])) : noCell;
-      DimVector dir = DimVector::POS;
-      if (args.size() > 3 && toInt64(args[3]) < 0) {
-        dir = DimVector::NEG;
-      }
-      return {static_cast<std::int64_t>(
-          zzLink(cellA, cellB, dim, dir).value_or(noCell))};
+      const auto cellA = refArg(0);
+      const auto cellB = refArg(1);
+      const auto dim   = refArg(2);
+      if (!cellA || !cellB || !dim) return answer(std::nullopt);
+      return answer(zzLink(*cellA, *cellB, *dim, directionArg(3)));
     }
     if (opName == "#ZZ_DELETE") {
-      CellRef cell =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      return {static_cast<std::int64_t>(zzDelete(cell).value_or(noCell))};
+      const auto cell = refArg(0);
+      return answer(
+          cell.and_then([this](const CellRef c) { return zzDelete(c); }));
     }
     if (opName == "#ZZ_CLONE_CHAIN") {
-      CellRef sym =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      CellRef tgt =
-          args.size() > 1 ? static_cast<CellRef>(toInt64(args[1])) : noCell;
-      return {
-          static_cast<std::int64_t>(zzCloneToChain(sym, tgt).value_or(noCell))};
+      const auto sym = refArg(0);
+      const auto tgt = refArg(1);
+      if (!sym || !tgt) return answer(std::nullopt);
+      return answer(zzCloneToChain(*sym, *tgt));
     }
     if (opName == "#ZZ_DUPLICATE") {
-      CellRef cell =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      return {static_cast<std::int64_t>(zzDuplicate(cell).value_or(noCell))};
+      const auto cell = refArg(0);
+      return answer(
+          cell.and_then([this](const CellRef c) { return zzDuplicate(c); }));
     }
   }
   if (opName.starts_with("#NAV_")) {
-    if (opName == "#NAV_HOP_HEAD") {
-      CellRef cell =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      DimRef dim =
-          args.size() > 1 ? static_cast<DimRef>(toInt64(args[1])) : noCell;
-      return {static_cast<std::int64_t>(hopHead(cell, dim).value_or(noCell))};
-    }
-    if (opName == "#NAV_HOP_TAIL") {
-      CellRef cell =
-          args.empty() ? noCell : static_cast<CellRef>(toInt64(args[0]));
-      DimRef dim =
-          args.size() > 1 ? static_cast<DimRef>(toInt64(args[1])) : noCell;
-      return {static_cast<std::int64_t>(hopTail(cell, dim).value_or(noCell))};
+    if (opName == "#NAV_HOP_HEAD" || opName == "#NAV_HOP_TAIL") {
+      const auto cell = refArg(0);
+      const auto dim  = refArg(1);
+      if (!cell || !dim) return answer(std::nullopt);
+      return answer(opName == "#NAV_HOP_HEAD" ? hopHead(*cell, *dim)
+                                              : hopTail(*cell, *dim));
     }
     if (opName == "#NAV_JUMP_HOME") {
-      return {static_cast<std::int64_t>(jumpHome())};
+      return answer(jumpHome());
     }
   }
   if (opName.starts_with("#UI_")) {
@@ -804,15 +776,9 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   }
   if (opName.starts_with("#GOAL_")) {
     // std:goal's host-driven routines: the synchronous forms of control
-    // structures the vicon compiler emits inline. A cell arrives and leaves as
-    // a CellReference; an integer that happens to equal a cell's number names
-    // nothing, so an operand that is not a reference reads as absent.
-    const auto optionalRefArg =
-        [&args](const std::size_t i) -> std::optional<CellRef> {
-      if (i >= args.size()) return std::nullopt;
-      const auto *ref = std::get_if<CellReference>(&args[i]);
-      return nullptr == ref ? std::nullopt : std::optional<CellRef>{ref->cell};
-    };
+    // structures the vicon compiler emits inline. Operands read as the
+    // routines above read them; a goal that produces nothing answers nothing.
+    const auto &optionalRefArg = refArg;
     const auto reference =
         [](const std::optional<CellRef> cell) -> std::vector<CellValue> {
       if (!cell) return {};
