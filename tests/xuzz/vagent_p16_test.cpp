@@ -13,6 +13,7 @@
 // resume.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -25,6 +26,7 @@
 #include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/p16.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -426,6 +428,91 @@ TEST(VagentP16Test, LearnCheckpointResumeLearnCheckpointResume) {
                                   cycle2->context->vm, roots2);
   EXPECT_FALSE(refused.has_value())
       << "a foreign band of the same extent must refuse the bind";
+}
+
+// The replay guard keys on the clause's cell, reached through the patch
+// record's d.patch-clause reference: neither a renamed clause nor a foreign
+// clause carrying the patch's label can change the answer.
+TEST(VagentP16Test, ReplayGuardIsTheClauseCellNotItsLabel) {
+  Image f;
+  buildImage(f);
+  auto s0   = makeSession(f);
+  auto &co0 = s0.core();
+  MetaRuntime meta0(co0, s0.ctx->vm, s0.binds);
+  const auto learned =
+      meta0.learnPlan("boot", "main", f.progHeadA, f.progHeadB);
+  ASSERT_TRUE(learned.has_value()) << (learned ? "" : learned.error());
+
+  std::optional<RegenesisResult> cycle;
+  auto c1 = makeP16Ceremony([&](void) -> std::expected<void, std::string> {
+    auto c = regenesisCycle(f.store, s0.arena(), s0.agentCell, f.imageExtent);
+    if (!c) return std::unexpected(c.error());
+    cycle = std::move(*c);
+    return {};
+  });
+  ASSERT_TRUE(c1->onFlagged());
+  ASSERT_TRUE(c1->onFlaggedTurnEnd().has_value());
+  ASSERT_TRUE(cycle.has_value());
+
+  const GenesisRoots roots{
+      .programRoot = f.programRoot,
+      .agentCell   = cycle->agentCell,
+      .ownModule   = f.sysModule,
+      .imageRecord = f.imageRecord,
+      .imageExtent = f.imageExtent,
+  };
+  auto &a   = cycle->context->arena;
+  auto &co  = cycle->context->core;
+  auto out1 = runGenesis(f.store, f.store, a, co, cycle->context->vm, roots);
+  ASSERT_TRUE(out1.has_value()) << (out1 ? "" : out1.error());
+  const auto &dims   = co.dims();
+  const auto edgeDim = out1->binds.dims.patchClause;
+  std::vector<CellRef> patches;
+  for (const auto p :
+       zigzag::rankAfter(a, cycle->agentCell, out1->binds.dims.patch))
+    patches.push_back(p);
+  ASSERT_EQ(patches.size(), 1U);
+  const auto patch = patches.front();
+
+  const auto rankOf = [&] {
+    std::vector<CellRef> out;
+    for (const auto c : zigzag::rankAfter(a, f.hostSym, dims.clause))
+      out.push_back(c);
+    return out;
+  };
+  const auto installed = patchClause(a, patch, edgeDim);
+  ASSERT_TRUE(installed.has_value()) << "the patch names the clause it made";
+  ASSERT_EQ(rankOf().size(), 1U);
+  ASSERT_EQ(rankOf().front(), *installed);
+
+  // Renaming the carried clause does not make the replay install another.
+  zigzag::expectWritten(
+      a.link(*installed, dims.name, Posward, a.makeCell("renamed-by-hand")));
+  const auto renamed =
+      runGenesis(f.store, f.store, a, co, cycle->context->vm, roots);
+  ASSERT_TRUE(renamed.has_value()) << (renamed ? "" : renamed.error());
+  ASSERT_EQ(rankOf().size(), 1U) << "a renamed clause was installed twice";
+  EXPECT_EQ(rankOf().front(), *installed);
+
+  // A foreign clause bearing the patch's own label, with the real clause
+  // gone, is not the install: the replay makes the clause and repoints.
+  const auto patchLabel = a.textOf(*a.linked(patch, dims.name, Posward));
+  unlinkRank(a, *installed, dims.clause);
+  const auto impostor = a.makeCell();
+  zigzag::expectWritten(
+      a.link(impostor, dims.name, Posward, a.makeCell(patchLabel)));
+  zigzag::expectWritten(a.link(zigzag::rankTail(a, f.hostSym, dims.clause),
+                               dims.clause, Posward, impostor));
+  const auto collided =
+      runGenesis(f.store, f.store, a, co, cycle->context->vm, roots);
+  ASSERT_TRUE(collided.has_value()) << (collided ? "" : collided.error());
+  const auto after = rankOf();
+  ASSERT_EQ(after.size(), 2U) << "the label collision fooled the guard";
+  const auto remade = patchClause(a, patch, edgeDim);
+  ASSERT_TRUE(remade.has_value());
+  EXPECT_NE(*remade, impostor);
+  EXPECT_NE(*remade, *installed);
+  EXPECT_EQ(after.back(), *remade);
 }
 
 } // namespace

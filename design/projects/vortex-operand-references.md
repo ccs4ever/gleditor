@@ -1170,3 +1170,71 @@ section 16.8 is the expected figure and is not a win claimed here. Timings are w
   fact, and the list is what made export rewrite integers. Refused; deleted.
 - A `-1` or `0` for "binding without a target": a sentinel outside wire IO. A `None` record says it.
 - Dual-reading format 6 and 7: nothing is in production (R11); bump and delete.
+||||||| parent of 2b300d9b (stage4g2: replayPatch guard is the clause cell (d.patch-clause reference); serial label derived from the ordinal cell)
+minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard that
+makes the property hold. The cell-identity alternative needs the patch record to carry a reference to
+the clause it installed (a new `+d.installed`-style edge written at install and read by replay). That
+is a new record shape and a new dimension in core VAgent genesis, so it needs owner approval and is
+not made here. Refused for now: comparing clause cells directly, since the replay's output is by
+design never in the fold except through a reachable reference, which is the case the guard exists for.
+
+minted by mint-and-repoint so a serial never repeats), and 4f's experiment showed it is the guard that
+makes the property hold. The cell-identity alternative needs the patch record to carry a reference to
+the clause it installed (a new `+d.installed`-style edge written at install and read by replay). That
+is a new record shape and a new dimension in core VAgent genesis, so it needs owner approval and is
+not made here. Refused for now: comparing clause cells directly, since the replay's output is by
+design never in the fold except through a reachable reference, which is the case the guard exists for.
+
+## 22. Stage 4, card 4g2: the replay guard is the clause cell, and the serial is its own cell (2026-12-09, branch `stage4g2`)
+
+### 22.1 What `patch:<n>` was for
+
+The owner asked why the patch number lives in a `patch:<n>` text label. Read from the code:
+
+- **Where the number comes from.** `MetaRuntime::nextSerial()` draws it from the agent's `meta.serial`
+  `d.vars` counter (a scalar cell, mint-and-repoint), the same counter `reify` and `validate` draw.
+- **Who wrote the text.** `learnPlan`/`learnHandler` wrote `patch:<n>` as the clause's `+d.name` and as
+  the patch record's `+d.name`; `learnWhere`/`learnBody`/`learnMethod` wrote it as the patch's
+  `+d.name`. The caller passed the serial twice, once as the label and once as the `ordinal` argument.
+- **Who read it.** Nobody extracted the number: no `stoi` or split on `patch:` exists. The text was an
+  opaque name: genesis keyed its `fault:`/`unlearn:` tombstones on it, `unlearn` matched a plan's
+  `target` against it, and (the reason for this card) `replayPatch` recognised a carried clause by it.
+  `reservedName` and the checker's module-path rule test the `patch:` prefix as a namespace guard, so
+  no user label can collide with it.
+- **The serial already is its own cell.** `mintPatch` also writes the number as the patch's `ordinal`
+  field: a `d.vars` record whose `+d.values` is a scalar cell (`makeScalarCell`). Genesis (d) sorts on
+  that cell, never on the label. The label was a second, redundant copy of a cell that existed.
+
+So the serial is not deleted: the `ordinal` scalar cell is the one place it lives and the one thing
+genesis orders by. The label is demoted to display text derived from it (`MetaRuntime::patchLabel`,
+the single place that spells it; `mintPatch` no longer takes a label argument, so the two cannot
+drift). The one reader that used the text for identity, the replay guard, is the part that changed.
+
+### 22.2 What changed
+
+- New dimension `d.patch-clause` (the twelfth bind-set dimension, in `kDimNames`, minted by
+  `mintMetaBindSet` like the other eleven). `learnPlan`/`learnHandler` write, after minting the patch,
+  one edge `patch -> reference cell naming the installed clause` (`linkPatchClause`, mint-and-repoint).
+  `replayPatch` writes the same edge for the clause it re-installs.
+- `replayPatch`'s guard: read the patch's `d.patch-clause` reference (`patchClause`); the clause is
+  "carried" only if that cell is still a member of the host's `d.clause` rank. No text is compared.
+  When the edge is absent, or names a clause that left the rank, the replay installs a fresh clause
+  and repoints the edge.
+- Format: no layout or version change. A new dimension is data minted at bind time, like
+  `d.patch-head`; a store whose patches carry no edge installs once more and then carries one.
+
+### 22.3 Tests
+
+- `VagentP16Test.ReplayGuardIsTheClauseCellNotItsLabel`: a clause renamed by hand is still recognised
+  (one clause, same cell, after a second genesis); with the real clause off the rank and a foreign
+  clause bearing the patch's exact label on it, genesis installs a second clause and repoints the
+  patch's edge at it (the label collision does not fool the guard).
+- The existing resumed-fold assertions in `LearnCheckpointResumeLearnCheckpointResume` now run against
+  the cell-keyed guard unchanged.
+
+### 22.4 Left, with the reason
+
+The `fault:<label>`/`unlearn:<label>` tombstones and `target` fields still use the label as an opaque
+name key. They are the durable identities of an installed attachment across genesis, where the
+clause is re-minted and a cell cannot be the key; moving them to references needs a decision on
+what a tombstone is when the thing it retires is re-minted, and is a separate core change.
