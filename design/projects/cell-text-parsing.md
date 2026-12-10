@@ -100,7 +100,6 @@ from source, and no `tests/samples/vagent` fixtures exist.
 `vagent_executor_test` (a `tell` to `parent`, a declared slot written through, `await ready` on a
 predicate, each by behaviour), `vagent_adapter_test` (natives whose joined keys would collide stay
 distinct), and `vagent_lineage_test` (the var slot survives genesis/relearn on `d.var-slot`).
-||||||| 0146d608
 
 ### H1: typed faults on `ExecutionResult`; vlace runtime failures as cells
 
@@ -145,3 +144,51 @@ message is not a budget; contract views; `faultOf`/`causedBy`; arena fuel throws
 `DetailWithOldSeparatorsStaysDetail`, the emitted failure reading back code, line and column),
 `vortex_mutation_groups_test` (typed assertion beside each cycle-limit message), and the existing
 Budget-category tests in `vql_*` and `vpl_*`, which now pass only through the typed path.
+
+### H3: stdlib routines found by their cell; one numeric coercion
+
+Core change (owner approved). No change to `CompactOpNode`, the store or any on-disk format: the
+stdlib is rebuilt per VM. Findings F3 and F6. Minting inference (`makeScalarCell`, `promote`) is a
+separate owner ruling and is untouched.
+
+**What changed**
+
+| was                                                                                                                                                             | now                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VortexStdLib::call(CellRef)` read `arena.textOf(fnOp)` and branched on `starts_with("#ARRAY_")`, `"#ZZ_"`, `"#NAV_"`, `"#UI_"`, `"#BRIDGE_"`, `"#GOAL_"` and on 21 exact names | `RoutineKind` (`vortex_stdlib.hpp`) and `VortexStdLib::routineKinds_`, a map keyed by cell filled by `mintRoutine` / `mintAcknowledgement`, the shape of `VortexVM::opcodeMap_`; `call` switches on `routineOf(fnOp)`                           |
+| the label was both display text and dispatch key                                                                                                                | `kRoutineTable` is the one table of kinds and labels; the label is written on the cell and never read back. Any cell whose text spells a routine is not one and falls through to the bindings like any other opcode cell                           |
+| `#UI_*` and `#BRIDGE_*` of any spelling answered 1                                                                                                              | every cell minted by `buildUiModule` / `buildBridgeModule` is registered `Acknowledge`; the `#ZZ_*` and `#NAV_*` extras that never matched an exact name stay unregistered and keep running through their bindings, as they did                    |
+| `VortexHost::cloneSymbolToChain` minted a text cell for any path starting with `#`                                                                              | `opcodeInfoLabelled` (`opcode_table.hpp`) answers a palette entry from the opcode table, and the clone is a real opcode cell (`VortexVM::mintOpcode`) labelled with the entry; a `#` path naming no opcode is no longer a cell, it resolves as a path |
+| `toDouble`/`toInt` (VM), `toInt64`/`toDoubleVal` (stdlib), `stoll` in `mesh_evaluator.cpp` and `checkedValueIndex`: `stod`/`stoll` of a string, `0` on failure   | `numeric_coercion.hpp`: `integerOf`/`realOf` return `std::expected<T, NotNumber>`; `requireInteger`/`requireReal` throw `OperandIsNotANumber` for sites that cannot continue                                                                       |
+
+**The fault.** A string operand is a typed `Precondition` fault, the path `ReferenceIsNotANumber`
+already had: the VM catches `OperandIsNotANumber` at the opcode boundary, the result carries
+`ContractViolationKind::Precondition` and so `faultKind() == FaultKind::Contract`. No `FaultKind` was
+added: a refused operand is a refused precondition, and a second kind would split one consumer
+decision into two. The stdlib's direct calls surface it as `std::invalid_argument` (the type derives
+from it), their existing refusal. A sealed mesh artifact carrying a string operand is refused with a
+`std::runtime_error`, as its other bad operands are. `checkedValueIndex` answers `nullopt` for a
+string.
+
+**The numeric type test.** `vpl` (`emitIsNumeric`) and `vprolog` (`emitNumericTest`) asked "is this a
+number" by trial, `x + 0` equal to `x`, which only worked while the VM read text as 0. They now ask
+`IsNumber`, a new opcode appended at ordinal 110 (no layout, no persisted integer moves): Int64 or
+Double is true, a Bool is not a number, as in Prolog. This is the one addition beyond the card's
+list, forced by the fault; it is mesh-runnable and pure. `vpl`'s `=` runs its order comparisons only
+behind a branch on both operands being numbers, so `"x" = 0` stays false instead of faulting.
+
+**Behaviour that moved.** A string `CellValue` is no number at all, `"12"` included: a number is made
+a number when its cell is minted, so a string that reaches arithmetic is text that never inferred to
+a scalar. It faulted nowhere before; it read as 0, or as its leading digits. A reference given to a
+stdlib `countArg`/`directionArg` also faults now where it read as 0.
+
+**Not done, deliberately.** `compareValues` and the other string-aware comparison paths are not
+numeric coercions and are untouched. `vagent/meta.cpp`'s read-time `strtoll`/`strtod` (F17) waits on
+F11.
+
+**Tests.** `vortex_routine_registry_test`: every exported routine is found by its cell; the table's
+labels are distinct; a cell whose text spells `#ARRAY_IOTA`, `#UI_VIEW`, `#GC_SWEEP` and the like is
+not a routine and runs nothing natively; a registered routine still runs; `integerOf`/`realOf` name
+why a value is no number; stdlib math and VM `Add` refuse text instead of reading 0 (a typed
+Precondition fault, nothing written) and leave typed arithmetic alone. `opcode_roundtrip_test` (IsNumber) and `vortex_host_test`
+(`OpcodeAndSymbolCloning`) asserts the clone is an executable opcode.

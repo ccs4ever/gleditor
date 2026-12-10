@@ -21,6 +21,7 @@
 #include <gleditor/logging.hpp>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vql/contract_codec.hpp"
 #include "common/xanadu/vql/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
@@ -170,39 +171,6 @@ bool readsHostState(const OpcodeKind kind) {
   return opcodeInfo(kind).readsHostState;
 }
 
-/// Thrown by toInt/toDouble for a reference: a reference names a cell and is
-/// no number, so arithmetic, comparison and sign reads refuse it. Opcodes that
-/// mean to read a reference take it as one (resolveCell). The VM catches this
-/// at the opcode boundary and reports the ordinary typed Precondition fault.
-struct ReferenceIsNotANumber {};
-
-double toDouble(const CellValue &val) {
-  if (std::holds_alternative<double>(val)) return std::get<double>(val);
-  if (std::holds_alternative<std::int64_t>(val))
-    return static_cast<double>(std::get<std::int64_t>(val));
-  if (std::holds_alternative<bool>(val)) return std::get<bool>(val) ? 1.0 : 0.0;
-  if (std::holds_alternative<CellReference>(val)) throw ReferenceIsNotANumber{};
-  try {
-    return std::stod(std::get<std::string>(val));
-  } catch (...) {
-    return 0.0;
-  }
-}
-
-std::int64_t toInt(const CellValue &val) {
-  if (std::holds_alternative<std::int64_t>(val))
-    return std::get<std::int64_t>(val);
-  if (std::holds_alternative<double>(val))
-    return static_cast<std::int64_t>(std::get<double>(val));
-  if (std::holds_alternative<bool>(val)) return std::get<bool>(val) ? 1 : 0;
-  if (std::holds_alternative<CellReference>(val)) throw ReferenceIsNotANumber{};
-  try {
-    return std::stoll(std::get<std::string>(val));
-  } catch (...) {
-    return 0;
-  }
-}
-
 std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
   if (const auto *integer = std::get_if<std::int64_t>(&value)) return *integer;
   if (const auto *boolean = std::get_if<bool>(&value)) return *boolean ? 1 : 0;
@@ -216,14 +184,8 @@ std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
       return std::nullopt;
     return static_cast<std::int64_t>(*number);
   }
-  try {
-    const auto &text     = std::get<std::string>(value);
-    std::size_t consumed = 0;
-    const auto index     = std::stoll(text, &consumed);
-    if (consumed == text.size()) return index;
-  } catch (const std::invalid_argument &) {
-  } catch (const std::out_of_range &) {
-  }
+  // A string is no index: text that was never minted as a number is refused
+  // here as everywhere else (numeric_coercion.hpp).
   return std::nullopt;
 }
 
@@ -3289,13 +3251,12 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                             const std::optional<CellRef> cursor, bool &jumped) {
   try {
     return runOpcodeBody(kind, opcode, inputs, outputs, cursor, jumped);
-  } catch (const ReferenceIsNotANumber &) {
+  } catch (const OperandIsNotANumber &refusal) {
     return {.success           = false,
             .contractViolation = ContractViolationKind::Precondition,
             .failingClause     = opcode,
-            .errorMessage =
-                std::format("{}: a reference names a cell and is not a number",
-                            opcodeInfo(kind).identifier)};
+            .errorMessage = std::format("{}: {}", opcodeInfo(kind).identifier,
+                                        describe(refusal.why))};
   }
 }
 
@@ -3414,11 +3375,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                              std::get<std::string>(inputs[1]));
       } else if (std::holds_alternative<double>(inputs[0]) ||
                  std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(toDouble(inputs[0]) + toDouble(inputs[1]));
+        outputs.emplace_back(requireReal(inputs[0]) + requireReal(inputs[1]));
       } else {
         std::int64_t result;
-        if (__builtin_add_overflow(toInt(inputs[0]), toInt(inputs[1]),
-                                   &result)) {
+        if (__builtin_add_overflow(requireInteger(inputs[0]),
+                                   requireInteger(inputs[1]), &result)) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3432,11 +3393,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(toDouble(inputs[0]) - toDouble(inputs[1]));
+        outputs.emplace_back(requireReal(inputs[0]) - requireReal(inputs[1]));
       } else {
         std::int64_t result;
-        if (__builtin_sub_overflow(toInt(inputs[0]), toInt(inputs[1]),
-                                   &result)) {
+        if (__builtin_sub_overflow(requireInteger(inputs[0]),
+                                   requireInteger(inputs[1]), &result)) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3445,7 +3406,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<double>(inputs[0])) {
         outputs.emplace_back(-std::get<double>(inputs[0]));
       } else {
-        const auto value = toInt(inputs[0]);
+        const auto value = requireInteger(inputs[0]);
         if (value == minInt) return overflowFailure();
         outputs.emplace_back(-value);
       }
@@ -3456,11 +3417,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(toDouble(inputs[0]) * toDouble(inputs[1]));
+        outputs.emplace_back(requireReal(inputs[0]) * requireReal(inputs[1]));
       } else {
         std::int64_t result;
-        if (__builtin_mul_overflow(toInt(inputs[0]), toInt(inputs[1]),
-                                   &result)) {
+        if (__builtin_mul_overflow(requireInteger(inputs[0]),
+                                   requireInteger(inputs[1]), &result)) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3500,8 +3461,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       outputs.emplace_back(acc);
       break;
     }
-    const double base     = toDouble(inputs[0]);
-    const double exponent = toDouble(inputs[1]);
+    const double base     = requireReal(inputs[0]);
+    const double exponent = requireReal(inputs[1]);
     if (std::isnan(base) || std::isnan(exponent))
       return fail("Pow: operand is NaN");
     if (base == 0.0 && exponent < 0.0)
@@ -3599,15 +3560,15 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::Div: {
     if (inputs.size() >= 2) {
-      double b = toDouble(inputs[1]);
+      double b = requireReal(inputs[1]);
       if (b == 0.0) {
         outputs.emplace_back(0.0);
       } else if (std::holds_alternative<double>(inputs[0]) ||
                  std::holds_alternative<double>(inputs[1])) {
-        outputs.emplace_back(toDouble(inputs[0]) / b);
+        outputs.emplace_back(requireReal(inputs[0]) / b);
       } else {
-        std::int64_t ib = toInt(inputs[1]);
-        const auto a    = toInt(inputs[0]);
+        std::int64_t ib = requireInteger(inputs[1]);
+        const auto a    = requireInteger(inputs[0]);
         if (a == minInt && ib == -1) return overflowFailure();
         outputs.emplace_back(ib != 0 ? a / ib : 0);
       }
@@ -3616,8 +3577,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::DivMod: {
     if (inputs.size() >= 2) {
-      std::int64_t a = toInt(inputs[0]);
-      std::int64_t b = toInt(inputs[1]);
+      std::int64_t a = requireInteger(inputs[0]);
+      std::int64_t b = requireInteger(inputs[1]);
       if (a == minInt && b == -1) return overflowFailure();
       if (b != 0) {
         outputs.emplace_back(a / b);
@@ -3631,8 +3592,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::Mod: {
     if (inputs.size() >= 2) {
-      std::int64_t b = toInt(inputs[1]);
-      const auto a   = toInt(inputs[0]);
+      std::int64_t b = requireInteger(inputs[1]);
+      const auto a   = requireInteger(inputs[0]);
       if (a == minInt && b == -1) return overflowFailure();
       outputs.emplace_back(b != 0 ? a % b : 0);
     }
@@ -3641,9 +3602,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::Neg: {
     if (!inputs.empty()) {
       if (std::holds_alternative<double>(inputs[0])) {
-        outputs.emplace_back(-toDouble(inputs[0]));
+        outputs.emplace_back(-requireReal(inputs[0]));
       } else {
-        const auto value = toInt(inputs[0]);
+        const auto value = requireInteger(inputs[0]);
         if (value == minInt) return overflowFailure();
         outputs.emplace_back(-value);
       }
@@ -3673,7 +3634,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         outputs.emplace_back(std::get<std::int64_t>(inputs[0]) <
                              std::get<std::int64_t>(inputs[1]));
       } else {
-        outputs.emplace_back(toDouble(inputs[0]) < toDouble(inputs[1]));
+        outputs.emplace_back(requireReal(inputs[0]) < requireReal(inputs[1]));
       }
     }
     break;
@@ -3689,7 +3650,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         outputs.emplace_back(std::get<std::int64_t>(inputs[0]) <=
                              std::get<std::int64_t>(inputs[1]));
       } else {
-        outputs.emplace_back(toDouble(inputs[0]) <= toDouble(inputs[1]));
+        outputs.emplace_back(requireReal(inputs[0]) <= requireReal(inputs[1]));
       }
     }
     break;
@@ -3705,7 +3666,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         outputs.emplace_back(std::get<std::int64_t>(inputs[0]) >
                              std::get<std::int64_t>(inputs[1]));
       } else {
-        outputs.emplace_back(toDouble(inputs[0]) > toDouble(inputs[1]));
+        outputs.emplace_back(requireReal(inputs[0]) > requireReal(inputs[1]));
       }
     }
     break;
@@ -3721,7 +3682,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         outputs.emplace_back(std::get<std::int64_t>(inputs[0]) >=
                              std::get<std::int64_t>(inputs[1]));
       } else {
-        outputs.emplace_back(toDouble(inputs[0]) >= toDouble(inputs[1]));
+        outputs.emplace_back(requireReal(inputs[0]) >= requireReal(inputs[1]));
       }
     }
     break;
@@ -3753,8 +3714,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
       const auto dimension = dimensionOperand(kind, inCells);
       if (!dimension) return noDimension();
-      const DimRef d             = *dimension;
-      bool neg                   = inputs.size() >= 3 && toInt(inputs[2]) < 0;
+      const DimRef d = *dimension;
+      bool neg       = inputs.size() >= 3 && requireInteger(inputs[2]) < 0;
       std::optional<CellRef> tgt = std::nullopt;
       if (inCells.size() >= 4 || inputs.size() >= 4) {
         const auto t =
@@ -3782,7 +3743,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const auto dimension = dimensionOperand(kind, inCells);
       if (!dimension) return noDimension();
       const DimRef d = *dimension;
-      bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
+      bool neg       = inputs.size() >= 3 && requireInteger(inputs[2]) < 0;
       if (c) {
         const auto res = core_.breakLink(*c, d, neg);
         outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
@@ -3822,14 +3783,14 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       }
       const auto dimension = dimensionOperand(kind, inCells);
       if (!dimension) return noDimension();
-      const DimRef dim     = *dimension;
-      const bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
-      const bool filter    = inputs.size() >= 6;
+      const DimRef dim  = *dimension;
+      const bool neg    = inputs.size() >= 3 && requireInteger(inputs[2]) < 0;
+      const bool filter = inputs.size() >= 6;
       const auto filterOwn = filter ? dimensionOperand(kind, inCells, 1)
                                     : std::optional<DimRef>{noCell};
       if (!filterOwn) return noDimension();
       const DimRef filterDim = *filterOwn;
-      const bool filterNeg   = filter && toInt(inputs[5]) < 0;
+      const bool filterNeg   = filter && requireInteger(inputs[5]) < 0;
       if (!outCells.empty()) {
         const CellRef head = outCells.front();
         // A previous materialization is replaced: unlink the old ref-boxes.
@@ -4179,7 +4140,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const auto dimension = dimensionOperand(kind, inCells);
       if (!dimension) return noDimension();
       const DimRef d = *dimension;
-      bool neg       = inputs.size() >= 3 && toInt(inputs[2]) < 0;
+      bool neg       = inputs.size() >= 3 && requireInteger(inputs[2]) < 0;
       if (c) {
         const bool append = inputs.size() == 4 &&
                             std::holds_alternative<bool>(inputs[3]) &&
@@ -4399,7 +4360,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2 && cursor) {
       std::string varName = std::holds_alternative<std::string>(inputs[0])
                                 ? std::get<std::string>(inputs[0])
-                                : std::to_string(toInt(inputs[0]));
+                                : std::to_string(requireInteger(inputs[0]));
       CellRef varCell     = core_.arena().makeCell(varName);
       CellRef valCell     = core_.arena().makeCell();
       core_.writeValue(valCell, 0, std::nullopt, inputs[1]);
@@ -4426,7 +4387,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (!inputs.empty() && cursor) {
       std::string varName = std::holds_alternative<std::string>(inputs[0])
                                 ? std::get<std::string>(inputs[0])
-                                : std::to_string(toInt(inputs[0]));
+                                : std::to_string(requireInteger(inputs[0]));
       // The first variable in scope with this name and a value; a name
       // declared but never bound is passed over.
       const auto &arena = core_.arena();
@@ -4470,7 +4431,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<double>(inputs[0])) {
         outputs.emplace_back(std::abs(std::get<double>(inputs[0])));
       } else {
-        std::int64_t v = toInt(inputs[0]);
+        std::int64_t v = requireInteger(inputs[0]);
         if (v == minInt) return overflowFailure();
         outputs.emplace_back(v < 0 ? -v : v);
       }
@@ -4482,9 +4443,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
         outputs.emplace_back(
-            std::min(toDouble(inputs[0]), toDouble(inputs[1])));
+            std::min(requireReal(inputs[0]), requireReal(inputs[1])));
       } else {
-        outputs.emplace_back(std::min(toInt(inputs[0]), toInt(inputs[1])));
+        outputs.emplace_back(
+            std::min(requireInteger(inputs[0]), requireInteger(inputs[1])));
       }
     }
     break;
@@ -4494,9 +4456,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1])) {
         outputs.emplace_back(
-            std::max(toDouble(inputs[0]), toDouble(inputs[1])));
+            std::max(requireReal(inputs[0]), requireReal(inputs[1])));
       } else {
-        outputs.emplace_back(std::max(toInt(inputs[0]), toInt(inputs[1])));
+        outputs.emplace_back(
+            std::max(requireInteger(inputs[0]), requireInteger(inputs[1])));
       }
     }
     break;
@@ -4506,14 +4469,14 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<double>(inputs[0]) ||
           std::holds_alternative<double>(inputs[1]) ||
           std::holds_alternative<double>(inputs[2])) {
-        double v  = toDouble(inputs[0]);
-        double lo = toDouble(inputs[1]);
-        double hi = toDouble(inputs[2]);
+        double v  = requireReal(inputs[0]);
+        double lo = requireReal(inputs[1]);
+        double hi = requireReal(inputs[2]);
         outputs.emplace_back(std::clamp(v, lo, hi));
       } else {
-        std::int64_t v  = toInt(inputs[0]);
-        std::int64_t lo = toInt(inputs[1]);
-        std::int64_t hi = toInt(inputs[2]);
+        std::int64_t v  = requireInteger(inputs[0]);
+        std::int64_t lo = requireInteger(inputs[1]);
+        std::int64_t hi = requireInteger(inputs[2]);
         outputs.emplace_back(std::clamp(v, lo, hi));
       }
     }
@@ -4523,7 +4486,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (!inputs.empty()) {
       std::string s     = std::holds_alternative<std::string>(inputs[0])
                               ? std::get<std::string>(inputs[0])
-                              : std::to_string(toInt(inputs[0]));
+                              : std::to_string(requireInteger(inputs[0]));
       std::size_t start = s.find_first_not_of(" \t\n\r");
       if (start == std::string::npos) {
         outputs.emplace_back(std::string{});
@@ -4538,7 +4501,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (!inputs.empty()) {
       std::string s = std::holds_alternative<std::string>(inputs[0])
                           ? std::get<std::string>(inputs[0])
-                          : std::to_string(toInt(inputs[0]));
+                          : std::to_string(requireInteger(inputs[0]));
       for (char &c : s) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
       }
@@ -4550,7 +4513,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (!inputs.empty()) {
       std::string s = std::holds_alternative<std::string>(inputs[0])
                           ? std::get<std::string>(inputs[0])
-                          : std::to_string(toInt(inputs[0]));
+                          : std::to_string(requireInteger(inputs[0]));
       for (char &c : s) {
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
       }
@@ -4585,6 +4548,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         !resolveCell(inCells, inputs, cellReferences_, 0, core_.arena()));
     break;
   }
+  case OpcodeKind::IsNumber:
+    // The value's own type, never its text: the one test that says "not a
+    // number" without the fault arithmetic raises for it.
+    outputs.emplace_back(!inputs.empty() &&
+                         (std::holds_alternative<std::int64_t>(inputs[0]) ||
+                          std::holds_alternative<double>(inputs[0])));
+    break;
   case OpcodeKind::IsVar: {
     std::vector<CellRef> inCells = inputsOf(opcode);
     const auto c =
@@ -4617,7 +4587,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (std::holds_alternative<std::string>(inputs[0])) {
         functor = std::get<std::string>(inputs[0]);
       } else {
-        functor = std::to_string(toInt(inputs[0]));
+        functor = std::to_string(requireInteger(inputs[0]));
       }
     }
     std::vector<CellRef> inCells = inputsOf(opcode);
@@ -4720,8 +4690,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::Cut: {
     std::size_t barrier = 0;
     if (!inputs.empty()) {
-      barrier =
-          static_cast<std::size_t>(std::max<std::int64_t>(0, toInt(inputs[0])));
+      barrier = static_cast<std::size_t>(
+          std::max<std::int64_t>(0, requireInteger(inputs[0])));
     }
     cut(barrier);
     outputs.emplace_back(true);

@@ -146,6 +146,8 @@ TEST(VortexHostTest, OpcodeAndSymbolCloning) {
   const auto opCell = host.cloneSymbolToChain("#LINK", root);
   ASSERT_TRUE(opCell);
   EXPECT_EQ(arena.textOf(*opCell), "#LINK");
+  EXPECT_EQ(host.vm().getOpcodeKind(*opCell), zigzag::vortex::OpcodeKind::Link);
+  EXPECT_FALSE(host.cloneSymbolToChain("#NOT_AN_OPCODE", root));
 
   // Clone stdlib symbol
   const auto symClone = host.cloneSymbolToChain("std:zigzag/step", root);
