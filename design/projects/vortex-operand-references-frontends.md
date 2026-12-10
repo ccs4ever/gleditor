@@ -426,6 +426,23 @@ Order:
 1. G6 can fill any free slot, provided it lands before any other card adds a new
    `vql/result_text.hpp` include.
 
+### G1
+
+Result: `Link` and `DimByName` answer a missing neighbour or dimension as the empty reference, whose
+value is `false`; see §24 of [`vortex-operand-references.md`](vortex-operand-references.md) for the
+design, the refused alternatives and the A/B.
+
+- VQL: both view probes (`compile_view_steps.cpp`, `compile_dynamic_view.cpp`) negate the probe with
+  `Not` (new `VQLCompiler::emitNot`) instead of comparing with a `noCell` constant.
+- vlace: `dimensionNamed` and `linked` branch on the register itself (`BranchFalseCell`); the two
+  `Neq 0` checks are gone.
+- No other emitter or stdlib routine compared a `Link`/`DimByName` result with 0 or `noCell`; the
+  rest already branch on truthiness.
+- `resolveCell` no longer casts an `Int64` operand to a `CellRef`.
+- Left, needs separate approval: the `Linked` opcode's follow mode (`vortex_vm.cpp`, `referenced =
+  static_cast<CellRef>(toInt(inputs[0]))`) is the same cast, and `Break`, `Value`, `Deref`,
+  `ProbeLink` and `CellOfInt` still answer `Int64` `noCell`.
+
 ### G2
 
 The stable identity is the patch record's cell: it persists across geneses (replay mints no patch),

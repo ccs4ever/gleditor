@@ -295,17 +295,11 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           auto dimRefReg = c.newRegister();
           c.emitOutput(op, dimRefReg.cell);
 
-          // The VM reports an absent dimension as cell 0, which is never a
-          // cell (op index 0 is state zero), so 0 cannot be a real answer.
-          const auto isPresent = c.newRegister();
-          emit(
-              c, zigzag::vortex::OpcodeKind::Neq, "#dim_check",
-              {dimRefReg.cell,
-               c.emitConstant(zigzag::vortex::CellValue{std::int64_t{0}}).cell},
-              {isPresent.cell});
+          // The VM answers an absent dimension with the empty reference, whose
+          // truth value is false, so the register itself is the test.
           const auto elseArm = c.mintLabel("#dim_none");
           const auto done    = c.mintLabel("#dim_done");
-          c.branchIfFalse(isPresent, elseArm);
+          c.branchIfFalse(dimRefReg, elseArm);
 
           auto dimTerm =
               makeTerm(c, "Dim", {emitMakeReference(c, dimRefReg.cell)}, loc);
@@ -390,18 +384,11 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           auto neighbor = c.newRegister();
           c.emitOutput(op, neighbor.cell);
 
-          // A rank with no neighbour reads as cell 0, which is never a cell
-          // (op index 0 is state zero; arena refs carry ephemeralBit), so the
-          // comparison cannot mistake a real neighbour for absence.
-          const auto isPresent = c.newRegister();
-          emit(
-              c, zigzag::vortex::OpcodeKind::Neq, "#linked_check",
-              {neighbor.cell,
-               c.emitConstant(zigzag::vortex::CellValue{std::int64_t{0}}).cell},
-              {isPresent.cell});
+          // A rank with no neighbour answers the empty reference, whose truth
+          // value is false, so the register itself is the test.
           const auto elseArm = c.mintLabel("#linked_none");
           const auto done    = c.mintLabel("#linked_done");
-          c.branchIfFalse(isPresent, elseArm);
+          c.branchIfFalse(neighbor, elseArm);
 
           auto cellTerm =
               makeTerm(c, "Cell", {emitMakeReference(c, neighbor.cell)}, loc);

@@ -667,9 +667,12 @@ Lowered<void> lowerPatLiteral(LowerContext &ctx, const PLiteral &p,
     // A term's tag is text too: a String pattern must not match the atom `Nil`
     // or a constructor named like the string. Only a term has a `+d.grab`.
     const auto header = emitLinkRead(ctx, scrut->cell, ctx.core().dims().grab);
-    testOrMismatch(
-        ctx, emitBinary(ctx, OpcodeKind::Eq, header.cell, intConstant(ctx, 0)),
-        site);
+    // A cell with no +d.grab link reads as the empty reference, whose truth
+    // value is false, so the header's negation is "not a term".
+    const auto notTerm = ctx.newRegister();
+    emit(ctx, OpcodeKind::Not, "#vlace_not_term", {header.cell},
+         {notTerm.cell});
+    testOrMismatch(ctx, notTerm, site);
     testOrMismatch(
         ctx,
         emitBinary(ctx, OpcodeKind::Eq, scrut->cell,

@@ -578,6 +578,9 @@ private:
   zigzag::CellRef emitBinary(zigzag::vortex::OpcodeKind kind,
                              zigzag::CellRef left, zigzag::CellRef right,
                              std::string_view label);
+  /// The truth value of @p value negated: how a probe that answers the empty
+  /// reference (Link, DimByName) is asked whether it found nothing.
+  zigzag::CellRef emitNot(zigzag::CellRef value, std::string_view label);
   void emitRequire(zigzag::CellRef condition, const std::string &message);
   void emitJump(zigzag::CellRef target);
   /// What emitted steps do to a dimension: a number the program knows or a

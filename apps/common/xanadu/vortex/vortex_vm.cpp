@@ -226,6 +226,17 @@ std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
   return std::nullopt;
 }
 
+/// What Link and DimByName answer when nothing is there: the empty reference,
+/// whose value is the truth value false. A consumer branches on it with the
+/// opcodes it already has (Not, BranchFalseCell) and never compares a number,
+/// so no Int64 (0 included) means "no cell".
+CellValue absentAnswer() { return CellValue{false}; }
+
+/// The opcodes whose false output is absentAnswer(), not data.
+bool answersAbsent(const OpcodeKind kind) {
+  return kind == OpcodeKind::Link || kind == OpcodeKind::DimByName;
+}
+
 std::optional<CellRef> resolveCell(
     const std::vector<CellRef> &inCells, const std::vector<CellValue> &inputs,
     const std::unordered_map<CellRef, std::optional<CellRef>> &cellReferences,
@@ -247,10 +258,8 @@ std::optional<CellRef> resolveCell(
       return arena.contains(reference->cell)
                  ? std::optional<CellRef>{reference->cell}
                  : std::nullopt;
-    auto c = static_cast<CellRef>(toInt(inputs[idx]));
-    if (arena.contains(c)) {
-      return c;
-    }
+    // An integer is never a cell: a cell operand is a reference cell, so any
+    // other value names nothing.
   }
   return std::nullopt;
 }
@@ -736,7 +745,8 @@ void VortexVM::enableMemoization(CellRef opcode, std::string_view memoKey) {
 
 void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
                                    const std::vector<CellValue> &values,
-                                   const bool preserveTypedRegisters) {
+                                   const bool preserveTypedRegisters,
+                                   const bool falseIsAbsent) {
   for (const CellRef slot : outputSlots)
     if (isGroupsPort(slot))
       throw std::invalid_argument(
@@ -752,6 +762,14 @@ void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
       if (const auto *const reference =
               std::get_if<CellReference>(&values[i])) {
         if (core_.arena().contains(reference->cell)) target = reference->cell;
+      } else if (const auto *const truth = std::get_if<bool>(&values[i]);
+                 falseIsAbsent && truth != nullptr && !*truth) {
+        // absentAnswer() of Link or DimByName: the slot holds the empty
+        // reference, so a later operand read of it finds no cell, and its
+        // value is false. Any other opcode's false is data.
+        cellReferences_[slot] = std::nullopt;
+        core_.writeValue(slot, 0, std::nullopt, values[i]);
+        continue;
       } else if (!std::holds_alternative<std::int64_t>(values[i])) {
         // Not a cell, so not a reference to publish: a text, number or
         // boolean is written as itself, never as the absent-cell number.
@@ -872,6 +890,10 @@ CellValue VortexVM::inputValue(const CellRef input) const {
       return core_.render(*reference->second)
           .value_or(CellValue{static_cast<std::int64_t>(noCell)});
     }
+    // An empty reference that holds the false of absentAnswer() reads as it.
+    if (const auto held = core_.render(input);
+        held && std::holds_alternative<bool>(*held))
+      return *held;
     return static_cast<std::int64_t>(noCell);
   }
   return core_.render(input).value_or(
@@ -2491,7 +2513,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
          kind == OpcodeKind::Value || kind == OpcodeKind::CopyCellRefs ||
          kind == OpcodeKind::ClearCellRefs || publishesLogicReference(kind)) &&
         !outCells.empty()) {
-      writeCellReferences(outCells, outVals);
+      writeCellReferences(outCells, outVals, false, answersAbsent(kind));
     } else if (outCells.empty()) {
       if (!outVals.empty()) {
         WriteFault fault = WriteFault::None;
@@ -3523,8 +3545,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     auto dimension = arena.dimensionNamed(*name);
     if (!dimension) dimension = core_.findDimension(*name);
     if (!dimension && mint) dimension = core_.mintDimension(*name);
-    // Absent reads as the noCell Int64, as Deref and ProbeLink report it.
-    outputs.emplace_back(static_cast<std::int64_t>(dimension.value_or(noCell)));
+    // Absent is the empty reference with a false truth value (see
+    // absentAnswer): no number stands for "no dimension".
+    outputs.emplace_back(dimension
+                             ? CellValue{static_cast<std::int64_t>(*dimension)}
+                             : absentAnswer());
     break;
   }
   case OpcodeKind::Div: {
@@ -3696,9 +3721,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (c) {
         const auto res =
             tgt ? core_.setLink(*c, d, neg, *tgt) : core_.readLink(*c, d, neg);
-        outputs.emplace_back(res ? *res : noCell);
+        outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
+                                 : absentAnswer());
       } else {
-        outputs.emplace_back(noCell);
+        outputs.emplace_back(absentAnswer());
       }
     }
     break;
@@ -5398,7 +5424,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         if (kind == OpcodeKind::Link || kind == OpcodeKind::Break ||
             kind == OpcodeKind::Value || kind == OpcodeKind::CopyCellRefs ||
             kind == OpcodeKind::ClearCellRefs) {
-          writeCellReferences(outCells, newOutputs);
+          writeCellReferences(outCells, newOutputs, false, answersAbsent(kind));
         } else {
           for (std::size_t i = 0;
                i < std::min(outCells.size(), newOutputs.size()); ++i) {
@@ -5503,7 +5529,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       } else {
         writeCellReferences(outCells, newOutputs,
                             kind == OpcodeKind::CopyCellRefs ||
-                                kind == OpcodeKind::ClearCellRefs);
+                                kind == OpcodeKind::ClearCellRefs,
+                            answersAbsent(kind));
       }
     } else if (kind != OpcodeKind::New && kind != OpcodeKind::Clone &&
                kind != OpcodeKind::Linked) {

@@ -971,7 +971,8 @@ private:
   void clearTypedRegister(CellRef slot);
   void writeCellReferences(std::span<const CellRef> outputSlots,
                            const std::vector<CellValue> &values,
-                           bool preserveTypedRegisters = false);
+                           bool preserveTypedRegisters = false,
+                           bool falseIsAbsent          = false);
   /// Write one output the way its value says: a reference is published (the
   /// slot names the cell and holds a reference cell), anything else is a plain
   /// value and drops any reference the slot carried. Decided per value, not

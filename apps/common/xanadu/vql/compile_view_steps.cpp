@@ -47,6 +47,15 @@ CellRef VQLCompiler::emitBinary(const OpcodeKind kind, const CellRef left,
   return result;
 }
 
+CellRef VQLCompiler::emitNot(const CellRef value,
+                             const std::string_view label) {
+  const CellRef result = core_.arena().makeCell();
+  const auto op        = emitOp(OpcodeKind::Not, label);
+  emitInput(op, value);
+  emitOutput(op, result);
+  return result;
+}
+
 void VQLCompiler::emitRequire(const CellRef condition,
                               const std::string &message) {
   const auto require = emitOp(OpcodeKind::Assert, "#VIEW_REQUIRE");
@@ -432,19 +441,14 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
   }
 
   const ViewRoutines &routines = viewRoutines(dims);
-  // The VM answers a Link that finds no neighbour with its absent-cell
-  // reference, the one representation it has for "nothing there"; the
-  // comparison is that probe and nothing else, and no number of ours is ever
-  // given that meaning.
-  const CellRef absentCell =
-      emitConstant(CellValue(static_cast<std::int64_t>(zigzag::noCell)));
-  const CellRef falseConst = emitConstant(CellValue(false));
+  const CellRef falseConst     = emitConstant(CellValue(false));
 
   return emitMap(stream, [&](const CellRef current) {
     const CellRef out    = emitStreamClear();
     const CellRef marker = emitLinkRead(current, dims.marker);
-    const CellRef plain =
-        emitBinary(OpcodeKind::Eq, marker, absentCell, "#VIEW_IS_PLAIN");
+    // A Link that finds no neighbour answers the empty reference, whose truth
+    // value is false: a cell with no marker is a plain cell.
+    const CellRef plain       = emitNot(marker, "#VIEW_IS_PLAIN");
     const CellRef handleLabel = mintOpcode(OpcodeKind::Nop, "#VIEW_HANDLE");
     const CellRef end         = mintOpcode(OpcodeKind::Nop, "#VIEW_STEP_END");
     const auto toHandle = emitOp(OpcodeKind::BranchFalseCell, "#VIEW_DISPATCH");
