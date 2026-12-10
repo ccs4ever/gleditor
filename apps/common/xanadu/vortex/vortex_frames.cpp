@@ -91,8 +91,11 @@ void appendDescriptorRecords(VortexCore &core, const CellRef descriptor,
   const auto addRecord = [&](const std::string_view role, const CellRef target,
                              CellRef &recordTail, bool &isFirst) {
     const CellRef record = arena.makeCell(role);
+    // The record is a reference cell, so the arena relocates it by what it
+    // names.
     zigzag::expectWritten(arena.setValueBits(
-        record, xanadu::ValueKind::Int64, static_cast<std::uint64_t>(target)));
+        record, xanadu::ValueKind::OpHandle,
+        static_cast<std::uint64_t>(target)));
     zigzag::expectWritten(
         arena.link(recordTail, isFirst ? core.dims().grab : core.dims().step,
                    DimVector::POS, record));
@@ -238,14 +241,10 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
       return fail("frame descriptor contains a record cycle");
     if (!arena.contains(*record))
       return fail("frame descriptor refers to a missing record");
-    const auto targetValue = arena.asInt64(*record);
-    if (!targetValue || *targetValue < 0 ||
-        static_cast<std::uint64_t>(*targetValue) >
-            std::numeric_limits<CellRef>::max() ||
-        !arena.contains(static_cast<CellRef>(*targetValue)) ||
-        arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+    const auto named = arena.handleTarget(*record);
+    if (!named || !arena.contains(*named))
       return fail("frame descriptor record has no valid target");
-    const CellRef target = static_cast<CellRef>(*targetValue);
+    const CellRef target = *named;
     const auto label     = boundedCellText(
         arena, *record, std::string_view("ref.argument-groups").size());
     if (!label)
@@ -260,7 +259,6 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
       if (!locals.insert(target).second || getOpcodeKind(target))
         return fail("frame descriptor local record is invalid or duplicated");
       result.locals.push_back(target);
-      result.referenceCells.emplace_back(*record, target);
     } else if (role == "ref.argument-cell" || role == "ref.argument-stream" ||
                role == "ref.argument-groups") {
       if (!argumentSlots.insert(target).second)
@@ -269,21 +267,17 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
           target, role == "ref.argument-cell"     ? FramePortKind::Cell
                   : role == "ref.argument-stream" ? FramePortKind::Stream
                                                   : FramePortKind::Groups);
-      result.referenceCells.emplace_back(*record, target);
     } else if (role == "ref.result-cell" || role == "ref.result-stream") {
       if (!resultSlots.insert(target).second)
         return fail("frame descriptor result slot is duplicated");
       result.resultPorts.emplace_back(target, role == "ref.result-cell"
                                                   ? FramePortKind::Cell
                                                   : FramePortKind::Stream);
-      result.referenceCells.emplace_back(*record, target);
     } else if (role == "ref.result-groups") {
       return fail("frame result ports cannot use the private Groups kind");
     } else {
       return fail("frame descriptor contains an unknown record role");
     }
-    if (role == "ref.entry")
-      result.referenceCells.emplace_back(*record, target);
     record = arena.linked(*record, core_.dims().step, DimVector::POS);
   }
   if (!foundEntry) return fail("frame descriptor has no entry record");
@@ -883,16 +877,7 @@ ExecutionResult VortexVM::executeFrameOpcode(const OpcodeKind kind,
     programCounters.touch(cursor);
     cursorPC_[cursor] = returnOpcode;
     frameProbe_.hit();
-    if (arena.contains(cursor)) {
-      if (returnOpcode) {
-        zigzag::expectWritten(
-            arena.setValueBits(cursor, xanadu::ValueKind::Int64,
-                               static_cast<std::uint64_t>(*returnOpcode)));
-      } else {
-        zigzag::expectWritten(
-            arena.setValueBits(cursor, xanadu::ValueKind::None, 0));
-      }
-    }
+    writeCursorCell(cursor, returnOpcode);
     frameProbe_.hit();
     zigzag::expectMarkOrder(arena.discard(mark));
   } catch (const std::exception &error) {

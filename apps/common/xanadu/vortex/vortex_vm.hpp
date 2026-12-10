@@ -129,7 +129,6 @@ struct FrameDescriptor {
   std::vector<CellRef> locals;
   std::vector<FramePort> argumentPorts;
   std::vector<FramePort> resultPorts;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
 };
 
 struct FrameLimits {
@@ -183,7 +182,6 @@ struct ParsedClosureDescriptor {
   std::optional<CellRef> presenceTrue;
   std::optional<CellRef> presenceFalse;
   std::vector<ClosureFrameInput> frameInputs;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
   std::optional<std::size_t> variadicFormalIndex;
   std::optional<std::vector<std::optional<std::string>>> formalNames;
 };
@@ -199,7 +197,6 @@ struct PreparedFrameArgument {
 struct ClosureValue {
   std::optional<CellRef> descriptor;
   std::vector<std::vector<CellRef>> captures;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
 };
 
 struct LogicalClosureLimits {
@@ -411,7 +408,6 @@ struct RuntimeBindingSnapshot {
 
 struct ParsedBindingsDescriptor {
   RuntimeBindingSnapshot snapshot;
-  std::vector<std::pair<CellRef, CellRef>> referenceCells;
 };
 
 struct BindingsDescriptorError {
@@ -1009,6 +1005,9 @@ private:
   std::optional<CellRef> streamCursor_;
   std::unordered_map<CellRef, std::string> memoizedOps_;
   std::unordered_map<CellRef, std::optional<CellRef>> cursorPC_;
+  /// Restate a cursor's own cell as its program counter: a reference cell
+  /// naming the instruction, or an empty cell when the cursor has halted.
+  void writeCursorCell(CellRef cursor, std::optional<CellRef> pc);
   std::unordered_map<CellRef, ActivationStack> activationFrames_;
   GuardStackMap guardStacks_;
   PendingGuardMap pendingGuardChecks_;

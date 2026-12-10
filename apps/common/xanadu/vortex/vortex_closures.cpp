@@ -182,6 +182,21 @@ void addRecord(VortexCore &core, const CellRef root,
   tail = record;
 }
 
+/// A record that names a cell: the record is itself a reference cell, so the
+/// arena renumbers, copies out and exports it by what it names.
+void addReferenceRecord(VortexCore &core, const CellRef root,
+                        const std::string_view role, const CellRef target,
+                        std::optional<CellRef> &tail) {
+  auto &arena          = core.arena();
+  const CellRef record = arena.makeCell(role);
+  expectWritten(arena.setValueBits(record, xanadu::ValueKind::OpHandle,
+                                   static_cast<std::uint64_t>(target)));
+  expectWritten(arena.link(tail.value_or(root),
+                           tail ? core.dims().step : core.dims().grab,
+                           DimVector::POS, record));
+  tail = record;
+}
+
 bool addWithin(std::size_t &total, std::size_t amount, std::size_t limit);
 
 std::expected<void, ClosureDescriptorError>
@@ -538,15 +553,16 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
         makeClaimedRoot(core_, closureDescriptorTag, limits.maxMetadataBytes);
     std::optional<CellRef> tail;
     if (spec.frameDescriptor)
-      addRecord(core_, root, frameReferenceRole, *spec.frameDescriptor, tail);
+      addReferenceRecord(core_, root, frameReferenceRole, *spec.frameDescriptor,
+                         tail);
     addRecord(core_, root, captureCountRole,
               static_cast<std::uint64_t>(spec.captureStreamCount), tail);
     addRecord(core_, root, minFormalRole,
               static_cast<std::uint64_t>(minFormalCount), tail);
     addRecord(core_, root, maxFormalRole,
               static_cast<std::uint64_t>(spec.maxFormalCount), tail);
-    addRecord(core_, root, presenceTrueRole, trueCell, tail);
-    addRecord(core_, root, presenceFalseRole, falseCell, tail);
+    addReferenceRecord(core_, root, presenceTrueRole, trueCell, tail);
+    addReferenceRecord(core_, root, presenceFalseRole, falseCell, tail);
     if (spec.variadicFormalIndex)
       addRecord(core_, root, variadicFormalRole,
                 static_cast<std::uint64_t>(*spec.variadicFormalIndex), tail);
@@ -628,24 +644,35 @@ VortexVM::closureDescriptor(const CellRef root) const try {
       return fail("closure descriptor exceeds the descriptor-record limit");
     if (!visited.insert(*record).second)
       return fail("closure descriptor contains a record cycle");
-    if (!arena.contains(*record) ||
-        arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+    if (!arena.contains(*record))
       return fail("closure descriptor record has an invalid value type");
-    const auto value = arena.asInt64(*record);
-    if (!value || *value < 0)
-      return fail("closure descriptor record has an invalid integer");
     const auto role =
         boundedText(arena, *record, closureLimits_.maxMetadataBytes);
     if (!role) return fail("closure descriptor role exceeds its byte limit");
+    // The roles that name a cell are reference cells; every other record is a
+    // count or an index, which is data.
+    const bool namesCell = *role == frameReferenceRole ||
+                           *role == presenceTrueRole ||
+                           *role == presenceFalseRole;
+    std::optional<std::int64_t> value{0};
+    std::optional<CellRef> named;
+    if (namesCell) {
+      named = arena.handleTarget(*record);
+      if (!named) return fail("closure descriptor record has an invalid value type");
+    } else {
+      if (arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+        return fail("closure descriptor record has an invalid value type");
+      value = arena.asInt64(*record);
+      if (!value || *value < 0)
+        return fail("closure descriptor record has an invalid integer");
+    }
     if (*role == frameReferenceRole) {
-      if (parsed.frameDescriptor || static_cast<std::uint64_t>(*value) >
-                                        std::numeric_limits<CellRef>::max())
+      if (parsed.frameDescriptor)
         return fail("closure frame descriptor reference is invalid");
-      const CellRef target = static_cast<CellRef>(*value);
+      const CellRef target = *named;
       if (!arena.contains(target))
         return fail("closure frame descriptor reference is missing");
       parsed.frameDescriptor = target;
-      parsed.referenceCells.emplace_back(*record, target);
     } else if (*role == captureCountRole) {
       if (captureCount || static_cast<std::uint64_t>(*value) > SIZE_MAX)
         return fail("closure capture stream count is duplicated or invalid");
@@ -667,15 +694,13 @@ VortexVM::closureDescriptor(const CellRef root) const try {
     } else if (*role == presenceTrueRole || *role == presenceFalseRole) {
       auto &reference =
           *role == presenceTrueRole ? presenceTrue : presenceFalse;
-      if (reference || static_cast<std::uint64_t>(*value) >
-                           std::numeric_limits<CellRef>::max())
+      if (reference)
         return fail("closure presence reference is duplicated or invalid");
-      const CellRef target = static_cast<CellRef>(*value);
+      const CellRef target = *named;
       const auto boolean   = arena.asBool(target);
       if (!boolean || *boolean != (*role == presenceTrueRole))
         return fail("closure presence reference has an invalid Bool value");
       reference = target;
-      parsed.referenceCells.emplace_back(*record, target);
     } else if (const auto name = formalName(*role)) {
       if (static_cast<std::uint64_t>(*value) > SIZE_MAX)
         return fail("closure formal-name index is not representable");
@@ -812,13 +837,13 @@ std::expected<CellRef, ClosureDescriptorError> VortexVM::makeClosureValue(
     const CellRef root = makeClaimedRoot(core_, closureValueTag,
                                          closureLimits_.maxMetadataBytes);
     std::optional<CellRef> tail;
-    addRecord(core_, root, valueDescriptorRole, descriptor, tail);
+    addReferenceRecord(core_, root, valueDescriptorRole, descriptor, tail);
     for (std::size_t index = 0; index < resolvedActuals.size(); ++index) {
       addRecord(core_, root, environmentStreamRole,
                 static_cast<std::uint64_t>(index), tail);
       const auto &actual = resolvedActuals[index];
       for (const auto cell : actual)
-        addRecord(core_, root, environmentMemberRole, cell, tail);
+        addReferenceRecord(core_, root, environmentMemberRole, cell, tail);
     }
     savepoint.commit();
     ++closureValuesCreated_;
@@ -847,7 +872,6 @@ VortexVM::closureValue(const CellRef root) const try {
   std::vector<std::vector<CellRef>> environment;
   std::optional<std::size_t> currentStream;
   std::optional<ParsedClosureDescriptor> parsedClosure;
-  std::vector<std::pair<CellRef, CellRef>> references;
   std::size_t environmentRecords = 0;
   std::size_t environmentRefs    = 0;
   auto firstRecord =
@@ -861,21 +885,29 @@ VortexVM::closureValue(const CellRef root) const try {
       return fail("closure value exceeds its record limit");
     if (!visited.insert(*record).second)
       return fail("closure value contains a record cycle");
-    if (!arena.contains(*record) ||
-        arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+    if (!arena.contains(*record))
       return fail("closure value record has an invalid value type");
-    const auto value = arena.asInt64(*record);
-    if (!value || *value < 0)
-      return fail("closure value record has an invalid integer");
     const auto role =
         boundedText(arena, *record, closureLimits_.maxMetadataBytes);
     if (!role) return fail("closure value role exceeds its byte limit");
+    const bool namesCell =
+        *role == valueDescriptorRole || *role == environmentMemberRole;
+    std::optional<std::int64_t> value{0};
+    std::optional<CellRef> named;
+    if (namesCell) {
+      named = arena.handleTarget(*record);
+      if (!named)
+        return fail("closure value record has an invalid value type");
+    } else {
+      if (arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+        return fail("closure value record has an invalid value type");
+      value = arena.asInt64(*record);
+      if (!value || *value < 0)
+        return fail("closure value record has an invalid integer");
+    }
     if (*role == valueDescriptorRole) {
       if (descriptor) return fail("closure value has duplicate descriptors");
-      if (static_cast<std::uint64_t>(*value) >
-          std::numeric_limits<CellRef>::max())
-        return fail("closure descriptor reference is not representable");
-      const CellRef target = static_cast<CellRef>(*value);
+      const CellRef target = *named;
       if (!arena.contains(target))
         return fail("closure value descriptor is missing");
       const auto parsedDescriptor = closureDescriptor(target);
@@ -884,9 +916,6 @@ VortexVM::closureValue(const CellRef root) const try {
                     parsedDescriptor.error().message);
       parsedClosure = *parsedDescriptor;
       descriptor    = target;
-      references.emplace_back(*record, target);
-      for (const auto &reference : parsedDescriptor->referenceCells)
-        references.push_back(reference);
     } else if (*role == environmentStreamRole) {
       if (!descriptor)
         return fail("closure environment precedes its descriptor");
@@ -904,10 +933,7 @@ VortexVM::closureValue(const CellRef root) const try {
     } else if (*role == environmentMemberRole) {
       if (!currentStream)
         return fail("closure environment member has no stream");
-      if (static_cast<std::uint64_t>(*value) >
-          std::numeric_limits<CellRef>::max())
-        return fail("closure environment CellRef is not representable");
-      const CellRef target = static_cast<CellRef>(*value);
+      const CellRef target = *named;
       if (!arena.contains(target))
         return fail("closure environment refers to a missing cell");
       if (!addWithin(environmentRecords, 1,
@@ -918,7 +944,6 @@ VortexVM::closureValue(const CellRef root) const try {
           environment[*currentStream].size() >= closureLimits_.maxCapturedRefs)
         return fail("closure environment exceeds its reference limit");
       environment[*currentStream].push_back(target);
-      references.emplace_back(*record, target);
     } else {
       return fail("closure value contains an unknown record role");
     }
@@ -933,9 +958,8 @@ VortexVM::closureValue(const CellRef root) const try {
     return fail("closure value descriptor could not be parsed");
   if (environment.size() != parsedClosure->captureStreamCount)
     return fail("closure environment stream arity is invalid");
-  ClosureValue result{.descriptor     = descriptor,
-                      .captures       = std::move(environment),
-                      .referenceCells = std::move(references)};
+  ClosureValue result{.descriptor = descriptor,
+                      .captures   = std::move(environment)};
   return result;
 } catch (const std::exception &error) {
   return std::unexpected(closureError(error.what()));
@@ -943,10 +967,12 @@ VortexVM::closureValue(const CellRef root) const try {
 
 namespace {
 
-/// One closure record read without charging work: its role text and integer.
+/// One closure record read without charging work: its role text and what it
+/// holds, a cell it names (a reference record) or an integer (a count).
 struct UnchargedRecord {
   std::string role;
   std::uint64_t value{};
+  std::optional<CellRef> named;
 };
 
 /// The text of @p cell if it fits @p byteLimit, read without consumeWork().
@@ -993,17 +1019,24 @@ std::expected<void, ClosureDescriptorError> forEachClosureRecord(
     if (visited.size() >= recordLimit || !visited.insert(*record).second)
       return std::unexpected(
           closureError("closure records exceed their limit or cycle"));
-    if (arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
-      return std::unexpected(
-          closureError("closure record has an invalid value type"));
-    const auto value = arena.asInt64(*record);
-    const auto role  = unchargedText(arena, *record, limits.maxMetadataBytes);
-    if (!value || *value < 0 || !role)
-      return std::unexpected(closureError("closure record is malformed"));
-    if (const auto done =
-            visit({.role = *role, .value = static_cast<std::uint64_t>(*value)});
-        !done)
-      return done;
+    const auto role = unchargedText(arena, *record, limits.maxMetadataBytes);
+    if (!role) return std::unexpected(closureError("closure record is malformed"));
+    // A record that names a cell is a reference cell; any other is a count.
+    if (const auto named = arena.handleTarget(*record)) {
+      if (const auto done = visit({.role = *role, .named = named}); !done)
+        return done;
+    } else {
+      if (arena.valueKindOf(*record) != xanadu::ValueKind::Int64)
+        return std::unexpected(
+            closureError("closure record has an invalid value type"));
+      const auto value = arena.asInt64(*record);
+      if (!value || *value < 0)
+        return std::unexpected(closureError("closure record is malformed"));
+      if (const auto done = visit({.role  = *role,
+                                   .value = static_cast<std::uint64_t>(*value)});
+          !done)
+        return done;
+    }
     auto following = unchargedLink(arena, *record, core.dims().step,
                                    DimVector::POS, limits.maxMetadataRelations);
     if (!following) return std::unexpected(following.error());
@@ -1037,14 +1070,12 @@ VortexVM::closureReferences(const CellRef root) const try {
 
   std::vector<CellRef> references;
   std::unordered_set<CellRef> seen;
-  const auto add = [&](const std::uint64_t value)
+  const auto add = [&](const std::optional<CellRef> named)
       -> std::expected<CellRef, ClosureDescriptorError> {
-    if (value > std::numeric_limits<CellRef>::max() ||
-        !arena.contains(static_cast<CellRef>(value)))
+    if (!named || !arena.contains(*named))
       return std::unexpected(closureError("closure refers to a missing cell"));
-    const auto cell = static_cast<CellRef>(value);
-    if (seen.insert(cell).second) references.push_back(cell);
-    return cell;
+    if (seen.insert(*named).second) references.push_back(*named);
+    return *named;
   };
   std::optional<CellRef> descriptor;
   const auto walked = forEachClosureRecord(
@@ -1055,11 +1086,11 @@ VortexVM::closureReferences(const CellRef root) const try {
           if (descriptor)
             return std::unexpected(
                 closureError("closure value has duplicate descriptors"));
-          const auto cell = add(record.value);
+          const auto cell = add(record.named);
           if (!cell) return std::unexpected(cell.error());
           descriptor = *cell;
         } else if (record.role == environmentMemberRole) {
-          if (const auto cell = add(record.value); !cell)
+          if (const auto cell = add(record.named); !cell)
             return std::unexpected(cell.error());
         } else if (record.role != environmentStreamRole) {
           return std::unexpected(
@@ -1079,7 +1110,7 @@ VortexVM::closureReferences(const CellRef root) const try {
         if (record.role == frameReferenceRole ||
             record.role == presenceTrueRole ||
             record.role == presenceFalseRole) {
-          if (const auto cell = add(record.value); !cell)
+          if (const auto cell = add(record.named); !cell)
             return std::unexpected(cell.error());
         }
         return {};

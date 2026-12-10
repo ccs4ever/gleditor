@@ -658,11 +658,11 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
   }
 
   // An operand slot is a reference cell naming its operand, which no link
-  // reaches; Int64 numbers that name cells (descriptor records, dimension and
-  // term operands) are copied verbatim by promote(). exportProgram's walk
-  // finds what each reference cell and each such number names (and refuses, by
-  // name, what no road can carry), so the two persistence roads share one
-  // relocation map instead of each growing its own.
+  // reaches, and so is every cell that names another (descriptor records, a
+  // cursor's program counter). exportProgram's walk finds what each reference
+  // cell names (and refuses, by name, what no road can carry), so the two
+  // persistence roads share one relocation map instead of each growing its
+  // own.
   ProgramRelocations relocations;
   try {
     const std::array<CellRef, 1> entry{entryOpcode};
@@ -672,15 +672,11 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
                       refusal.what());
     return std::nullopt;
   }
-  // What an Int64 number names is reached by no link, so promote is handed it
-  // as a root. A reference cell, an operand slot among them, is vouched for
-  // instead: promote follows it to what it names when a link reaches the
-  // holder, so a program's operands and a shape's boxes travel with it and
-  // unreachable ones are left behind.
-  std::vector<CellRef> reached;
+  // A reference cell, an operand slot among them, is vouched for: promote
+  // follows it to what it names when a link reaches the holder, so a program's
+  // operands and a shape's boxes travel with it and unreachable ones are left
+  // behind.
   std::vector<CellRef> holders;
-  for (const auto &[slot, target] : relocations.references)
-    reached.push_back(target);
   for (const auto &[holder, target] : relocations.referenceHolders)
     holders.push_back(holder);
   // The opcodes find their dimensions by name on the d.dims rank, which
@@ -695,29 +691,10 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
   auto promoted =
       zigzag::promote(store, parent, primary_.arena, entryOpcode,
                       zigzag::PromotionBudget{.relocatedHandles  = holders,
-                                              .carriedDimensions = carried},
-                      reached);
+                                              .carriedDimensions = carried});
   if (!promoted || promoted->cells.empty()) {
     return std::nullopt;
   }
-  {
-    std::unordered_map<CellRef, CellRef> real;
-    for (std::size_t i = 0; i < promoted->arena.size(); ++i)
-      real.emplace(promoted->arena[i], promoted->cells[i]);
-    // A cell that was only read through the overlay is its own persistent name.
-    const auto named = [&](const CellRef cell) {
-      const auto found = real.find(cell);
-      return found != real.end() ? found->second : cell;
-    };
-    for (const auto &[slot, target] : relocations.references) {
-      if (!real.contains(slot)) continue;
-      promoted->version = store.setValue(
-          promoted->version, real.at(slot),
-          store.userPermascroll().append(primary_.arena.textOf(slot)),
-          xanadu::ValueKind::Int64, static_cast<std::uint64_t>(named(target)));
-    }
-  }
-
   if (persistentTarget != noCell && persistentTarget != zigzag::noCell) {
     auto manifold     = store.rebuildManifold(promoted->version);
     const auto attach = zigzag::DimensionRegistry::instance().getOrCreate(

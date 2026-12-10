@@ -320,7 +320,7 @@ TEST(VortexBindingRuntimeTest, EveryFuelFailureRestoresMapsCursorAndLoadQuota) {
     ++failures;
     EXPECT_EQ(h.vm.resultCells(slot), (std::vector<CellRef>{old}));
     EXPECT_EQ(h.vm.getCursorOpcode(cursor), restore);
-    EXPECT_EQ(h.arena.asInt64(cursor), static_cast<std::int64_t>(restore));
+    EXPECT_EQ(h.arena.handleTarget(cursor), restore);
     h.arena.setExecutionLimits(std::numeric_limits<std::uint32_t>::max(),
                                std::numeric_limits<std::size_t>::max(),
                                std::numeric_limits<std::size_t>::max());

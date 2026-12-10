@@ -614,13 +614,10 @@ std::optional<CellRef> VortexVM::getCursorOpcode(CellRef cursor) const {
     return it->second;
   }
   // Cursor cells can arrive through an arena snapshot rather than this VM's
-  // cache. Only representable, nonzero operation references name a program.
-  if (const auto value = core_.arena().asInt64(cursor);
-      value && *value > 0 &&
-      static_cast<std::uint64_t>(*value) <=
-          std::numeric_limits<CellRef>::max()) {
-    return static_cast<CellRef>(*value);
-  }
+  // cache; the program counter is the instruction the cell's reference names.
+  if (const auto named = core_.arena().handleTarget(cursor);
+      named && core_.arena().contains(*named))
+    return named;
   return std::nullopt;
 }
 
@@ -680,15 +677,15 @@ void VortexVM::setCursorOpcode(CellRef cursor, std::optional<CellRef> op) {
       activationFrames_.erase(found);
     }
   }
-  if (core_.arena().contains(cursor)) {
-    if (op) {
-      zigzag::expectWritten(core_.arena().setValueBits(
-          cursor, xanadu::ValueKind::Int64, static_cast<std::uint64_t>(*op)));
-    } else {
-      zigzag::expectWritten(
-          core_.arena().setValueBits(cursor, xanadu::ValueKind::None, 0));
-    }
-  }
+  writeCursorCell(cursor, op);
+}
+
+void VortexVM::writeCursorCell(const CellRef cursor,
+                               const std::optional<CellRef> pc) {
+  if (!core_.arena().contains(cursor)) return;
+  zigzag::expectWritten(core_.arena().setValueBits(
+      cursor, pc ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
+      pc ? static_cast<std::uint64_t>(*pc) : 0));
 }
 
 CellRef VortexVM::spawnCursor(CellRef entryOpcode, std::string_view name) {

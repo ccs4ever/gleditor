@@ -65,18 +65,14 @@ void refuseUntrustedShapes(const VortexCore &core) {
 }
 
 void addFrameReferences(const VortexVM &vm, const CellRef descriptor,
-                        std::map<CellRef, CellRef> &references,
                         std::vector<CellRef> &instructions) {
   const auto parsed = vm.frameDescriptor(descriptor);
   if (!parsed) throw std::runtime_error(parsed.error().message);
-  for (const auto &[record, target] : parsed->referenceCells)
-    references.emplace(record, target);
   if (parsed->entry) instructions.push_back(*parsed->entry);
 }
 
 void collectClosureReferences(const VortexCore &core, const VortexVM &vm,
                               const CellRef root,
-                              std::map<CellRef, CellRef> &references,
                               std::vector<CellRef> &instructions) {
   const auto dimension = core.dims().runtimeObjectClaim;
   if (!dimension)
@@ -101,30 +97,22 @@ void collectClosureReferences(const VortexCore &core, const VortexVM &vm,
   if (*tag == "VORTEX_CLOSURE_DESCRIPTOR/3") {
     const auto parsed = vm.closureDescriptor(root);
     if (!parsed) throw std::runtime_error(parsed.error().message);
-    for (const auto &[record, target] : parsed->referenceCells)
-      references.emplace(record, target);
     if (parsed->frameDescriptor)
-      addFrameReferences(vm, *parsed->frameDescriptor, references,
-                         instructions);
+      addFrameReferences(vm, *parsed->frameDescriptor, instructions);
     return;
   }
   if (*tag == "VORTEX_CLOSURE_VALUE/1") {
     const auto parsed = vm.closureValue(root);
     if (!parsed) throw std::runtime_error(parsed.error().message);
-    for (const auto &[record, target] : parsed->referenceCells)
-      references.emplace(record, target);
     const auto descriptor = vm.closureDescriptor(*parsed->descriptor);
     if (!descriptor) throw std::runtime_error(descriptor.error().message);
     if (descriptor->frameDescriptor)
-      addFrameReferences(vm, *descriptor->frameDescriptor, references,
-                         instructions);
+      addFrameReferences(vm, *descriptor->frameDescriptor, instructions);
     return;
   }
   if (*tag == "VORTEX_BINDINGS/1") {
     const auto parsed = vm.bindingsDescriptor(root);
     if (!parsed) throw std::runtime_error(parsed.error().message);
-    for (const auto &[record, target] : parsed->referenceCells)
-      references.emplace(record, target);
     return;
   }
   throw std::runtime_error(
@@ -167,7 +155,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   const auto &arena = core.arena();
   // Validate before appending operations.
   std::set<DimRef> dimensionOperands;
-  std::map<CellRef, CellRef> referenceOperands;
   // Every reference cell (OpHandle) of the arena and the cell it names: a
   // JumpIndirect's holder, a shape rule's dimension, a shared handle. A
   // reference is relocated by what it names, so no kind of box is declared
@@ -191,8 +178,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     if (const auto claimDimension = core.dims().runtimeObjectClaim;
         claimDimension &&
         arena.linked(cell.birthOp, *claimDimension, DimVector::POS))
-      collectClosureReferences(core, vm, cell.birthOp, referenceOperands,
-                               instructions);
+      collectClosureReferences(core, vm, cell.birthOp, instructions);
   }
   std::set<CellRef> visitedInstructions;
   std::vector<std::pair<CellRef, std::string_view>> numberOperands;
@@ -325,7 +311,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       if (inputs.empty())
         throw std::runtime_error(
             "frame or guard opcode has no descriptor operand");
-      addFrameReferences(vm, inputs.front(), referenceOperands, instructions);
+      addFrameReferences(vm, inputs.front(), instructions);
     }
     {
       const auto &row   = opcodeInfo(*kind);
@@ -433,7 +419,6 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
   return ProgramRelocations{
       .instructions      = std::vector<CellRef>(visitedInstructions.begin(),
                                                 visitedInstructions.end()),
-      .references        = std::move(referenceOperands),
       .referenceHolders  = std::move(referenceHolders),
       .dimensionHolders  = std::move(dimensionHolders),
       .dimensionOperands = std::move(dimensionOperands)};
@@ -498,10 +483,6 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
         "export of a live scoped choice requires persisted runtime state");
   const auto relocations       = collectProgramRelocations(core, vm, opcodes);
   const auto &referenceHolders = relocations.referenceHolders;
-  auto referenceOperands       = relocations.references;
-  for (const auto cursor : vm.activeCursors())
-    if (const auto target = vm.getCursorOpcode(cursor))
-      referenceOperands.emplace(cursor, *target);
   std::set<DimRef> axes;
   for (const auto &cell : arena.cells()) {
     switch (static_cast<xanadu::ValueKind>(cell.valueKind)) {
@@ -543,12 +524,9 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
       throw std::runtime_error(
           "export dimension has no local identity or name");
 
-  // Check every reference and edge before the first Store mutation. Runtime
-  // register values are explicit descriptor records; integer payloads remain
-  // ordinary data unless the graph schema declares them as references.
-  for (const auto &[source, target] : referenceOperands)
-    if (!arena.contains(source) || !arena.contains(target))
-      throw std::runtime_error("export reference has an unmapped endpoint");
+  // Check every reference and edge before the first Store mutation. Every
+  // cell that names another is a reference cell, which the relocation map
+  // already refused if it names no cell; integer payloads are ordinary data.
   for (const auto &[source, target] : bindings.cellReferences) {
     if (!arena.contains(source) || (target && !arena.contains(*target)))
       throw std::runtime_error("runtime binding has an unmapped endpoint");
@@ -639,16 +617,6 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
         store.setValue(version, cells.at(source), content,
                        static_cast<xanadu::ValueKind>(slot.valueKind), bits);
   }
-  // Cursor PCs, descriptor records and dimension operands are still Int64
-  // numbers. Relocate them only after every target has a persistent birth,
-  // including cycles; a wing slot is a reference cell and is written above.
-  for (const auto &[source, target] : referenceOperands) {
-    const auto content = store.userPermascroll().append(arena.textOf(source));
-    version            = store.setValue(version, cells.at(source), content,
-                                        xanadu::ValueKind::Int64,
-                                        static_cast<std::uint64_t>(cells.at(target)));
-  }
-
   std::optional<CellRef> persistedBindings;
   if (hasBindings) {
     const auto claimAxis = dimensions.at(*core.dims().runtimeObjectClaim);
@@ -669,35 +637,37 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
                             DimVector::POS, tagCell);
 
     std::optional<CellRef> lastRecord;
+    // Every record is a reference cell naming a persisted cell; a binding with
+    // no target is a record that names nothing, not a number standing for it.
     auto addRecord = [&](const std::string_view role,
-                         const std::int64_t value) {
+                         const std::optional<CellRef> named) {
       const auto roleText = store.userPermascroll().append(role);
       version             = store.makeCell(version, roleText);
       const auto record   = *store.cellRefOf(version);
-      version =
-          store.setValue(version, record, roleText, xanadu::ValueKind::Int64,
-                         static_cast<std::uint64_t>(value));
+      version             = store.setValue(
+          version, record, roleText,
+          named ? xanadu::ValueKind::OpHandle : xanadu::ValueKind::None,
+          named ? static_cast<std::uint64_t>(*named) : 0);
       version = store.setLink(version, lastRecord.value_or(*persistedBindings),
                               lastRecord ? stepAxis : grabAxis, DimVector::POS,
                               record);
       lastRecord = record;
     };
     for (const auto &[slot, target] : bindings.cellReferences) {
-      addRecord("ref.cell.slot", static_cast<std::int64_t>(cells.at(slot)));
+      addRecord("ref.cell.slot", cells.at(slot));
       addRecord("ref.cell.target",
-                target ? static_cast<std::int64_t>(cells.at(*target)) : -1);
+                target ? std::optional{cells.at(*target)} : std::nullopt);
     }
     for (const auto &[slot, members] : bindings.streams) {
-      addRecord("ref.stream.slot", static_cast<std::int64_t>(cells.at(slot)));
+      addRecord("ref.stream.slot", cells.at(slot));
       for (const auto member : members)
-        addRecord("ref.stream.member",
-                  static_cast<std::int64_t>(cells.at(member)));
+        addRecord("ref.stream.member", cells.at(member));
     }
     for (const auto &[slot, state] : bindings.iterators)
       addRecord(state == ClosedIteratorState::Unavailable
                     ? "ref.iterator.unavailable"
                     : "ref.iterator.exhausted",
-                static_cast<std::int64_t>(cells.at(slot)));
+                cells.at(slot));
 
     const auto emptyText     = store.userPermascroll().append("");
     version                  = store.makeCell(version, emptyText);
