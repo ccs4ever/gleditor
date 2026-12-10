@@ -3005,13 +3005,62 @@ std::expected<Reclaimed, ReclaimRefused> ArenaManifold::reclaim(
   return result;
 }
 
-std::optional<Promoted> promote(xanadu::Store &store,
-                                const xanadu::MicroversionId &parent,
-                                const ArenaManifold &from, const CellRef root,
-                                const PromotionBudget budget,
-                                const std::span<const CellRef> extraRoots) {
+std::string toString(const PromoteRefusal &refusal) {
+  const std::string cell =
+      refusal.cell ? std::format(" (cell #{})", *refusal.cell) : "";
+  const std::string target =
+      refusal.target ? std::format(" naming #{}", *refusal.target) : "";
+  std::string_view why;
+  switch (refusal.reason) {
+  case PromoteReason::RootNotInArena:
+    why = "the root or a handle's target is not a cell of the arena";
+    break;
+  case PromoteReason::BudgetExceeded:
+    why = "the reachable cells exceed the promotion budget";
+    break;
+  case PromoteReason::HandleWithoutTarget:
+    why = "an ephemeral reference names no cell";
+    break;
+  case PromoteReason::UnvouchedReference:
+    why = "an ephemeral reference to an ephemeral cell is not in "
+          "relocatedHandles";
+    break;
+  case PromoteReason::ReferenceTargetOutsideWalk:
+    why = "a vouched reference names an ephemeral cell the answer does not "
+          "reach";
+    break;
+  case PromoteReason::TargetNotInDestination:
+    why = "a reference names a stored cell the destination store lacks";
+    break;
+  case PromoteReason::ForeignTargetUnnameable:
+    why = "a foreign reference's operation has no name outside its store";
+    break;
+  case PromoteReason::QuotedBytesNotCarriable:
+    why = "quoted bytes of another store cannot be named from the destination";
+    break;
+  case PromoteReason::BaseStoreMismatch:
+    why = "commitShadowed needs the base manifold's store to be the "
+          "destination";
+    break;
+  }
+  return std::format("promote refused: {}{}{}", why, cell, target);
+}
+
+std::expected<Promoted, PromoteRefusal>
+promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
+        const ArenaManifold &from, const CellRef root,
+        const PromotionBudget budget,
+        const std::span<const CellRef> extraRoots) {
+  const auto refuse = [](const PromoteReason reason,
+                         const std::optional<CellRef> cell   = std::nullopt,
+                         const std::optional<CellRef> target = std::nullopt) {
+    const PromoteRefusal refusal{
+        .reason = reason, .cell = cell, .target = target};
+    GLEDITOR_LOG_DEBUG("zigzag.arena", "{}", toString(refusal));
+    return std::unexpected{refusal};
+  };
   if (!from.contains(root) || from.isProvenanceCell(root)) {
-    return std::nullopt;
+    return refuse(PromoteReason::RootNotInArena, root);
   }
 
   // The reachable subgraph, in discovery order. Reachability from the answer is
@@ -3051,7 +3100,9 @@ std::optional<Promoted> promote(xanadu::Store &store,
     }
     if (relocates(current)) {
       const auto target = from.handleTarget(current);
-      if (!target || !from.contains(*target)) return std::nullopt;
+      if (!target) return refuse(PromoteReason::HandleWithoutTarget, current);
+      if (!from.contains(*target))
+        return refuse(PromoteReason::RootNotInArena, current, *target);
       if (seen.insert(*target).second) order.push_back(*target);
       if (queued.insert(*target).second) frontier.push_back(*target);
     }
@@ -3076,7 +3127,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
       discover(edge.neg, true);
     }
     if (order.size() > budget.maxOps) {
-      return std::nullopt;
+      return refuse(PromoteReason::BudgetExceeded, current);
     }
   }
   // A carried dimension is a cell of the answer though no link reaches it.
@@ -3107,14 +3158,18 @@ std::optional<Promoted> promote(xanadu::Store &store,
     if (from.valueKindOf(cell) == xanadu::ValueKind::OpHandle &&
         isEphemeral(cell) && !from.isProxy(cell)) {
       const auto target = from.handleTarget(cell);
-      if (!target) return std::nullopt;
+      if (!target) return refuse(PromoteReason::HandleWithoutTarget, cell);
       if (isEphemeral(*target)) {
-        if (!relocates(cell) || !seen.contains(*target)) return std::nullopt;
+        if (!relocates(cell))
+          return refuse(PromoteReason::UnvouchedReference, cell, *target);
+        if (!seen.contains(*target))
+          return refuse(PromoteReason::ReferenceTargetOutsideWalk, cell,
+                        *target);
         deferred.push_back(cell);
         continue;
       }
       if (!standsForSourceHome(*target) && !store.getCompactOp(*target))
-        return std::nullopt;
+        return refuse(PromoteReason::TargetNotInDestination, cell, *target);
       needsHome = needsHome || standsForSourceHome(*target);
     }
     mintOrder.push_back(cell);
@@ -3137,7 +3192,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
   }
   if (order.size() > budget.maxOps ||
       cyclicHandles.size() > budget.maxOps - order.size())
-    return std::nullopt;
+    return refuse(PromoteReason::BudgetExceeded, root);
   const std::unordered_set<CellRef> delayed(cyclicHandles.begin(),
                                             cyclicHandles.end());
 
@@ -3147,7 +3202,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
   for (const CellRef arena : mintOrder) {
     if (from.valueKindOf(arena) == xanadu::ValueKind::ForeignOpHandle &&
         !xanadu::foreignOpTarget(from, arena)) {
-      return std::nullopt;
+      return refuse(PromoteReason::ForeignTargetUnnameable, arena);
     }
     if (!isEphemeral(arena) || from.isProxy(arena)) {
       continue;
@@ -3158,7 +3213,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
             quoted->spans, [&](const xanadu::PrimediaSpan &span) {
               return xanadu::canCarry(*quoted->store, store, span);
             })) {
-      return std::nullopt;
+      return refuse(PromoteReason::QuotedBytesNotCarriable, arena);
     }
   }
 
@@ -3176,7 +3231,7 @@ std::optional<Promoted> promote(xanadu::Store &store,
       GLEDITOR_LOG_WARN("zigzag.arena",
                         "promote: refusing -- base manifold's store differs "
                         "from the destination store");
-      return std::nullopt;
+      return refuse(PromoteReason::BaseStoreMismatch, root);
     }
     GLEDITOR_LOG_WARN("zigzag.arena",
                       "promote: base store != destination (latent wrong-cell "

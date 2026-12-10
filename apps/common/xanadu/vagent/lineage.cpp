@@ -121,9 +121,8 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
       lineage, lineage.latest(), arena, programRoot,
       zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
   if (!promoted) {
-    return std::unexpected(
-        "seedProgramImage: promote refused the program image "
-        "(root not an arena cell, a relocation cycle, or over budget)");
+    return std::unexpected("seedProgramImage: " +
+                           zigzag::toString(promoted.error()));
   }
   return *promoted;
 }
@@ -230,9 +229,8 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   auto promoted = zigzag::promote(lineage, lineage.latest(), arena, agentRoot,
                                   budget, durable);
   if (!promoted) {
-    return std::unexpected(
-        "regenesisCycle: promote refused the agent cell's subgraph "
-        "(root not an arena cell, a relocation cycle, or over budget)");
+    return std::unexpected("regenesisCycle: " +
+                           zigzag::toString(promoted.error()));
   }
 
   // 2. Filing BEFORE the rebuild: the sweep enumerates the still-live

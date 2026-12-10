@@ -435,8 +435,10 @@ bool VortexHost::dispatchAction(std::string_view actionName,
                           primary_.arena, *newFocusOut, budget);
       if (!promoted || promoted->cells.empty()) {
         GLEDITOR_LOG_WARN("vortex.edit",
-                          "duplicate promotion refused for arena cell {}",
-                          *newFocusOut);
+                          "duplicate promotion refused for arena cell {}: {}",
+                          *newFocusOut,
+                          promoted ? std::string{"nothing was minted"}
+                                   : zigzag::toString(promoted.error()));
         newFocusOut = std::nullopt;
         return false;
       }
@@ -649,12 +651,17 @@ xanadu::vql::CompilationResult VortexHost::compileAndAttachVQL(
   return result;
 }
 
-std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
-    CellRef entryOpcode, CellRef persistentTarget,
-    std::string_view attachDimension, DimVector dir, xanadu::Store &store,
-    const xanadu::MicroversionId &parent) {
+std::expected<zigzag::Promoted, std::string>
+VortexHost::promoteAndAttachToStore(CellRef entryOpcode,
+                                    CellRef persistentTarget,
+                                    std::string_view attachDimension,
+                                    DimVector dir, xanadu::Store &store,
+                                    const xanadu::MicroversionId &parent) {
   if (entryOpcode == noCell || !primary_.arena.contains(entryOpcode)) {
-    return std::nullopt;
+    return std::unexpected(zigzag::toString(zigzag::PromoteRefusal{
+        .reason = zigzag::PromoteReason::RootNotInArena,
+        .cell   = entryOpcode == noCell ? std::nullopt
+                                        : std::optional<CellRef>{entryOpcode}}));
   }
 
   // An operand slot is a reference cell naming its operand, which no link
@@ -670,7 +677,8 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
   } catch (const std::runtime_error &refusal) {
     GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
                       refusal.what());
-    return std::nullopt;
+    return std::unexpected(std::string{"cannot promote program: "} +
+                           refusal.what());
   }
   // A reference cell, an operand slot among them, is vouched for: promote
   // follows it to what it names when a link reaches the holder, so a program's
@@ -692,8 +700,13 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
       zigzag::promote(store, parent, primary_.arena, entryOpcode,
                       zigzag::PromotionBudget{.relocatedHandles  = holders,
                                               .carriedDimensions = carried});
-  if (!promoted || promoted->cells.empty()) {
-    return std::nullopt;
+  if (!promoted) {
+    GLEDITOR_LOG_WARN("vortex.edit", "cannot promote program: {}",
+                      zigzag::toString(promoted.error()));
+    return std::unexpected(zigzag::toString(promoted.error()));
+  }
+  if (promoted->cells.empty()) {
+    return std::unexpected("promote wrote no cell for the program");
   }
   if (persistentTarget != noCell && persistentTarget != zigzag::noCell) {
     auto manifold     = store.rebuildManifold(promoted->version);
@@ -705,7 +718,7 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
       // operation every fold would refuse.
       GLEDITOR_LOG_WARN("vortex.edit", "cannot attach promoted program: {}",
                         zigzag::toString(attach.error()));
-      return promoted;
+      return std::move(*promoted);
     }
     const DimRef dimRef = *attach;
     manifold.advanceOrRefold(store, promoted->version);
@@ -714,7 +727,7 @@ std::optional<zigzag::Promoted> VortexHost::promoteAndAttachToStore(
                                       dimRef, dir, persistentEntryOp);
   }
 
-  return promoted;
+  return std::move(*promoted);
 }
 
 VortexHost *
@@ -863,12 +876,13 @@ VortexHost::executeScript(std::string_view script,
       if (store && !res.affectedCells.empty()) {
         for (CellRef c : res.affectedCells) {
           if (zigzag::isEphemeral(c)) {
-            if (!zigzag::promote(*store, store->primaryCurrentVersion(),
-                                 primary_.arena, c)) {
-              // Past the promotion budget, or not a cell of this arena: the
-              // result stays in the arena, and the store does not have it.
+            if (const auto kept = zigzag::promote(
+                    *store, store->primaryCurrentVersion(), primary_.arena, c);
+                !kept) {
+              // The result stays in the arena, and the store does not have it.
               GLEDITOR_LOG_WARN("vortex.edit",
-                                "cell {} was not written to the store", c);
+                                "cell {} was not written to the store: {}", c,
+                                zigzag::toString(kept.error()));
             }
           }
         }
@@ -918,12 +932,13 @@ VortexHost::executeScript(std::string_view script,
     if (store && !cells.empty()) {
       for (CellRef c : cells) {
         if (zigzag::isEphemeral(c)) {
-          if (!zigzag::promote(*store, store->primaryCurrentVersion(),
-                               primary_.arena, c)) {
-            // Past the promotion budget, or not a cell of this arena: the
-            // result stays in the arena, and the store does not have it.
+          if (const auto kept = zigzag::promote(
+                  *store, store->primaryCurrentVersion(), primary_.arena, c);
+              !kept) {
+            // The result stays in the arena, and the store does not have it.
             GLEDITOR_LOG_WARN("vortex.edit",
-                              "cell {} was not written to the store", c);
+                              "cell {} was not written to the store: {}", c,
+                              zigzag::toString(kept.error()));
           }
         }
       }

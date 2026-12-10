@@ -569,10 +569,14 @@ int main(int argc, char *argv[]) {
           // Structure operations chain from the structure head: latest() names
           // the greatest text branch, which a store with documents and a slice
           // keeps on a different line of descent.
-          const auto head = store.structureHead().value_or(store.latest());
-          if (const auto promoted =
-                  zigzag::promote(store, head, arena, result)) {
+          const auto head     = store.structureHead().value_or(store.latest());
+          const auto promoted = zigzag::promote(store, head, arena, result);
+          if (promoted) {
             written += promoted->cells.size();
+          } else {
+            std::cerr << "Warning: result cell #" << result
+                      << " was not written: "
+                      << zigzag::toString(promoted.error()) << "\n";
           }
         }
       } catch (const std::exception &error) {

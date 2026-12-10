@@ -1299,3 +1299,48 @@ cell. `LearnWhereRefusesAnonymousClause` became `LearnWhereAcceptsAnonymousClaus
 
 Head names (`d.patch-head` chains) are still durable names resolved through `d.code` at replay. They are
 registrations by label, not tombstones or unlearn targets, and are not in this card.
+
+## 25. Card G4: `promote` says why it refused (2026-12-10, branch `cardG4`)
+
+`zigzag::promote` returned an empty optional for ten different reasons, and F3 lost time guessing
+which. F4 found it: an answer linked from home, in an arena that holds `VortexStdLib`, shadows the
+`d.stdlib` rank, so the walk reaches stdlib reference cells that `relocatedHandles` does not vouch
+for. It now returns `std::expected<Promoted, PromoteRefusal>`. The owner approved the core change
+(item 9).
+
+### 25.1 The reasons
+
+`PromoteReason`, each taken from a `return std::nullopt` the function had, none invented:
+
+| reason                        | refused when                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| `RootNotInArena`              | the root is not an arena cell (or is provenance), or a handle's target is not    |
+| `BudgetExceeded`              | the reachable cells, plus cyclic handles, exceed `maxOps`                        |
+| `HandleWithoutTarget`         | a vouched cell is not a reference and so names nothing                           |
+| `UnvouchedReference`          | an ephemeral reference to an ephemeral cell is not in `relocatedHandles`         |
+| `ReferenceTargetOutsideWalk`  | a vouched reference names an ephemeral cell the walk did not reach               |
+| `TargetNotInDestination`      | a reference names a stored cell the destination store has no operation for       |
+| `ForeignTargetUnnameable`     | a foreign reference's address cannot be read                                     |
+| `QuotedBytesNotCarriable`     | quoted bytes of another store cannot be named from the destination               |
+| `BaseStoreMismatch`           | `commitShadowed` is set and the base manifold's store is not the destination     |
+
+`PromoteRefusal` carries the reason, the cell that refused and, for a reference, the cell it names.
+`toString` makes the sentence. A scratch-scroll byte outside the arena and a compact or mark conflict
+are not refusals of `promote`: scratch bytes are minted as text there, and `promote` neither compacts
+nor takes a mark, so the card names neither.
+
+### 25.2 Callers
+
+Every caller names the reason: the host's `promoteAndAttachToStore` (now
+`std::expected<Promoted, std::string>`, since the entry opcode and the relocation collection refuse
+too), the duplicate and in-place result writes, the zigzag VQL palette (log, category `zigzag.view`),
+`SqlPromotion`, `exportModuleToStore` and `exportStandardLibraryToStore`, VAgent's
+`seedProgramImage` and `regenesisCycle`, the mesh value publisher and merger, and `vquery
+--in-place` (a warning on stderr). `promote` itself logs each refusal at debug on `zigzag.arena`.
+
+### 25.3 Tests
+
+`tests/xuzz/arena_promote_refusal_test.cpp` covers every reason, and
+`ShadowedHomeNamesAStdlibCellNotTheAnswer` is F4's case: the refusal is `UnvouchedReference`, its cell
+is not the answer, and it hangs off the `d.stdlib` rank. Three existing negative tests now assert the
+reason.

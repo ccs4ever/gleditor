@@ -435,3 +435,11 @@ the agent's `d.patch-fault` / `d.patch-unlearn` ranks whose `+d.ref` names the p
 where/body patch's target resolve by cell (`d.patch-over`, `d.patch-target`, `d.patch-symbol`). Nothing
 matches a tombstone or an unlearn target by label text. The `patch:` prefix guards stay as namespace
 guards. Details, refused alternatives and tests are in `vortex-operand-references.md` §23.
+
+### G4
+
+`promote` returns `std::expected<Promoted, PromoteRefusal>`; the reason is one of nine, each from a
+refusal the function already had, and the refusal names the cell. A stray scratch byte and a compact
+or mark conflict are not refusals of `promote`, so they are not reasons. Every caller names the
+reason. F4's shadowed-home case is a test: the refusal is `UnvouchedReference` on a cell of the
+`d.stdlib` rank. Details are in `vortex-operand-references.md` §25.

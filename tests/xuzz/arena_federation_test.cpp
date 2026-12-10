@@ -1347,7 +1347,11 @@ TEST(ArenaFederationTest, AQuotationAnotherPermascrollHoldsIsRefused) {
 
   const auto genesis = target->sliceGenesis(MicroversionId{});
   const auto before  = target->opCount();
-  EXPECT_FALSE(promote(*target, genesis, arena, quote).has_value());
+  const auto refused = promote(*target, genesis, arena, quote);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().reason,
+            zigzag::PromoteReason::QuotedBytesNotCarriable);
+  EXPECT_EQ(refused.error().cell, quote);
   EXPECT_EQ(target->opCount(), before);
 }
 
