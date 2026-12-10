@@ -377,8 +377,9 @@ private:
   using WatchSourceKey = std::pair<const xanadu::Store *, zigzag::CellRef>;
   struct WatchTopologyLink {
     WatchSourceKey dim;
-    WatchSourceKey pos;
-    WatchSourceKey neg;
+    /// Absent when nothing is linked on that side.
+    std::optional<WatchSourceKey> pos;
+    std::optional<WatchSourceKey> neg;
     bool operator==(const WatchTopologyLink &) const = default;
   };
   struct WatchSubscription {
