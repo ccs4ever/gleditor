@@ -43,14 +43,16 @@ struct Value {
     Float,
     Str,
     Bool,
-    Closure, ///< a function; opaque, applied only on the VM
-    Ctor,    ///< a constructed ADT value: tag + argument values (§4.2)
-    Thunk,   ///< an unforced suspended computation (§6.2)
+    Closure,   ///< a function; opaque, applied only on the VM
+    Ctor,      ///< a constructed ADT value: tag + argument values (§4.2)
+    Thunk,     ///< an unforced suspended computation (§6.2)
+    Reference, ///< a cell named as a cell, never as its number (`reference`)
   } kind{Kind::Int};
   std::int64_t i{0};
   double f{0.0};
   std::string s;
   bool b{false};
+  zigzag::vortex::CellReference reference{}; ///< when kind == Reference
   // Ctor payload.
   std::string tag;            ///< constructor name, e.g. "Cons", "Leaf"
   std::vector<ValuePtr> args; ///< constructor arguments (may be thunks)

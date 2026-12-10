@@ -270,6 +270,27 @@ std::optional<Lowered<Operand>> lowerEffectBuiltin(LowerContext &ctx,
   return std::nullopt;
 }
 
+/// The cell a `Cell` term names, or nullopt when @p term is not one. A term's
+/// field is a forwarder thunk, so the payload is forced first. What it forces
+/// to a reference, whether the host minted it (a lens result) or the program
+/// did with MakeReference; a number there is data and never names a cell.
+std::optional<zigzag::CellRef> cellOfCellTerm(Compiler &compiler,
+                                              zigzag::CellRef term) {
+  auto &core        = compiler.core();
+  const auto &arena = core.arena();
+  const auto head   = arena.linked(term, core.dims().grab, zigzag::Posward);
+  if (!head) return std::nullopt;
+  const auto slot = arena.linked(*head, core.dims().step, zigzag::Posward);
+  if (!slot) return std::nullopt;
+  auto payload      = std::make_shared<Value>();
+  payload->kind     = Value::Kind::Thunk;
+  payload->cell     = *slot;
+  const auto forced = compiler.forceValue(payload);
+  if (!forced || !*forced) return std::nullopt;
+  if ((*forced)->kind != Value::Kind::Reference) return std::nullopt;
+  return (*forced)->reference.cell;
+}
+
 std::optional<Lowered<Operand>> performEffectLeaf(IoRunContext &run,
                                                   std::string_view tag,
                                                   std::span<const Operand> args,
@@ -332,12 +353,11 @@ std::optional<Lowered<Operand>> performEffectLeaf(IoRunContext &run,
     Operand listAcc   = *nilTerm;
     const auto &roots = session->roots();
     for (auto it = roots.rbegin(); it != roots.rend(); ++it) {
-      auto op = run.lower.emitOp(zigzag::vortex::OpcodeKind::Deref,
-                                 "#vlace_root_deref");
-      run.lower.emitInput(op, *it);
-      auto rootReg = run.lower.newRegister();
-      run.lower.emitOutput(op, rootReg.cell);
-      auto cellTerm = makeTerm(run.lower, "Cell", {rootReg}, loc);
+      // The root is a cell the host holds, so it reaches the program as a
+      // reference cell; a Deref register would carry its number as data.
+      const auto rootRef = run.lower.emitConstant(
+          zigzag::vortex::CellValue{zigzag::vortex::CellReference{*it}});
+      auto cellTerm = makeTerm(run.lower, "Cell", {rootRef}, loc);
       if (!cellTerm) return cellTerm;
       auto consTerm = makeTerm(run.lower, "Cons", {*cellTerm, listAcc}, loc);
       if (!consTerm) return consTerm;
@@ -356,22 +376,21 @@ std::optional<Lowered<Operand>> performEffectLeaf(IoRunContext &run,
                     .detail = std::string(opName) + ": missing cell argument",
                     .loc    = loc});
     }
-    auto cellRefOpt         = run.compiler.vm().cellReferenceOf(args[idx].cell);
-    zigzag::CellRef cellRef = cellRefOpt ? *cellRefOpt : args[idx].cell;
-    if (run.compiler.core().arena().linked(
-            cellRef, run.compiler.core().dims().grab, zigzag::Posward)) {
-      auto head = run.compiler.core().arena().linked(
-          cellRef, run.compiler.core().dims().grab, zigzag::Posward);
-      auto slot = run.compiler.core().arena().linked(
-          *head, run.compiler.core().dims().step, zigzag::Posward);
-      if (slot) {
-        auto val = run.compiler.core().render(*slot);
-        if (val && std::holds_alternative<std::int64_t>(*val)) {
-          cellRef = static_cast<zigzag::CellRef>(std::get<std::int64_t>(*val));
-        }
-      }
+    auto thunkVal  = std::make_shared<Value>();
+    thunkVal->kind = Value::Kind::Thunk;
+    thunkVal->cell = args[idx].cell;
+    auto forced    = run.compiler.forceValue(thunkVal);
+    const auto term =
+        forced && (*forced)->cell ? *(*forced)->cell : args[idx].cell;
+    const auto cellRefOpt = cellOfCellTerm(run.compiler, term);
+    if (!cellRefOpt) {
+      return std::unexpected(
+          EvalError{.code   = CompileError::TypeMismatch,
+                    .detail = std::string(opName) + ": argument is not a Cell",
+                    .loc    = loc});
     }
-    auto *session = run.compiler.sessionFor(cellRef);
+    const zigzag::CellRef cellRef = *cellRefOpt;
+    auto *session                 = run.compiler.sessionFor(cellRef);
     if (session == nullptr) {
       return std::unexpected(EvalError{.code   = CompileError::TypeMismatch,
                                        .detail = std::string(opName) +
@@ -406,7 +425,7 @@ std::optional<Lowered<Operand>> performEffectLeaf(IoRunContext &run,
     if (!root.has_value())
       return errResult("lensMount: delegate root is not projected");
     auto rootConst = run.lower.emitConstant(
-        zigzag::vortex::CellValue{static_cast<std::int64_t>(*root)});
+        zigzag::vortex::CellValue{zigzag::vortex::CellReference{*root}});
     auto cellTerm = makeTerm(run.lower, "Cell", {rootConst}, loc);
     if (!cellTerm) return cellTerm;
     return okResult(*cellTerm);
@@ -446,7 +465,7 @@ std::optional<Lowered<Operand>> performEffectLeaf(IoRunContext &run,
     if (!cell.has_value())
       return errResult("lensNext: materialized page has no cell");
     auto cellConst = run.lower.emitConstant(
-        zigzag::vortex::CellValue{static_cast<std::int64_t>(*cell)});
+        zigzag::vortex::CellValue{zigzag::vortex::CellReference{*cell}});
     auto cellTerm = makeTerm(run.lower, "Cell", {cellConst}, loc);
     if (!cellTerm) return cellTerm;
     auto someTerm = makeTerm(run.lower, "Some", {*cellTerm}, loc);
@@ -470,7 +489,7 @@ std::optional<Lowered<Operand>> performEffectLeaf(IoRunContext &run,
     auto cell = sk->first->cellFor(*stub);
     if (!cell.has_value()) return errResult("lensStub: stub has no cell");
     auto cellConst = run.lower.emitConstant(
-        zigzag::vortex::CellValue{static_cast<std::int64_t>(*cell)});
+        zigzag::vortex::CellValue{zigzag::vortex::CellReference{*cell}});
     auto cellTerm = makeTerm(run.lower, "Cell", {cellConst}, loc);
     if (!cellTerm) return cellTerm;
     auto someTerm = makeTerm(run.lower, "Some", {*cellTerm}, loc);

@@ -11,6 +11,7 @@
 
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
+#include "common/xanadu/vql/result_text.hpp"
 #include "common/xanadu/zigzag/projection_session.hpp"
 
 namespace xanadu::vlace {
@@ -38,6 +39,8 @@ std::string Compiler::show(const ValuePtr &v) {
     return v->tag.empty() ? "<ctor>" : v->tag;
   case Value::Kind::Thunk:
     return "<thunk>";
+  case Value::Kind::Reference:
+    return vql::referenceText(v->reference);
   }
   return "<?>";
 }

@@ -88,6 +88,15 @@ Operand emitLinkRead(LowerContext &ctx, zigzag::CellRef subject,
   return out;
 }
 
+/// A reference cell naming @p cell: what a `Cell` or `Dim` term holds, so the
+/// cell reaches the VM as a reference and never as its number.
+Operand emitMakeReference(LowerContext &ctx, zigzag::CellRef cell) {
+  const auto out = ctx.newRegister();
+  emit(ctx, zigzag::vortex::OpcodeKind::MakeReference, "#vlace_make_reference",
+       {cell}, {out.cell});
+  return out;
+}
+
 Lowered<Operand> unwrapCell(LowerContext &ctx, Operand wrapped,
                             SourceLocation loc) {
   auto forced = forceOperand(ctx, wrapped, loc);
@@ -96,7 +105,8 @@ Lowered<Operand> unwrapCell(LowerContext &ctx, Operand wrapped,
   const auto slot   = emitLinkRead(ctx, header.cell, ctx.core().dims().step);
   auto slotForced   = forceOperand(ctx, slot, loc);
   if (!slotForced) return slotForced;
-  auto op = ctx.emitOp(zigzag::vortex::OpcodeKind::Value, "#vlace_unwrap_cell");
+  auto op = ctx.emitOp(zigzag::vortex::OpcodeKind::CellOfReference,
+                       "#vlace_unwrap_cell");
   ctx.emitInput(op, slotForced->cell);
   auto out = ctx.newRegister();
   ctx.emitOutput(op, out.cell);
@@ -244,7 +254,8 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           c.emitInput(op, sForced->cell);
           auto cellRefReg = c.newRegister();
           c.emitOutput(op, cellRefReg.cell);
-          return makeTerm(c, "Cell", {cellRefReg}, loc);
+          return makeTerm(c, "Cell", {emitMakeReference(c, cellRefReg.cell)},
+                          loc);
         },
         loc);
   }
@@ -262,7 +273,8 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           c.emitInput(op, c.emitConstant(zigzag::vortex::CellValue{true}).cell);
           auto dimRefReg = c.newRegister();
           c.emitOutput(op, dimRefReg.cell);
-          return makeTerm(c, "Dim", {dimRefReg}, loc);
+          return makeTerm(c, "Dim", {emitMakeReference(c, dimRefReg.cell)},
+                          loc);
         },
         loc);
   }
@@ -295,7 +307,8 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           const auto done    = c.mintLabel("#dim_done");
           c.branchIfFalse(isPresent, elseArm);
 
-          auto dimTerm = makeTerm(c, "Dim", {dimRefReg}, loc);
+          auto dimTerm =
+              makeTerm(c, "Dim", {emitMakeReference(c, dimRefReg.cell)}, loc);
           if (!dimTerm) return dimTerm;
           auto someTerm = makeTerm(c, "Some", {*dimTerm}, loc);
           if (!someTerm) return someTerm;
@@ -390,7 +403,8 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           const auto done    = c.mintLabel("#linked_done");
           c.branchIfFalse(isPresent, elseArm);
 
-          auto cellTerm = makeTerm(c, "Cell", {neighbor}, loc);
+          auto cellTerm =
+              makeTerm(c, "Cell", {emitMakeReference(c, neighbor.cell)}, loc);
           if (!cellTerm) return cellTerm;
           auto someTerm = makeTerm(c, "Some", {*cellTerm}, loc);
           if (!someTerm) return someTerm;
