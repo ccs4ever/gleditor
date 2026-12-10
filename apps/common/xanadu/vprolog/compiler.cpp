@@ -69,6 +69,16 @@ Compiler::lowerTerm(const Term &term,
     return core_.arena().makeScalarCell(num->asInt());
   }
 
+  if (const auto *ref = term.asReference()) {
+    // A typed number is only a request: it becomes a reference when the arena
+    // holds that cell, and is refused by name otherwise, never stored as an
+    // integer that merely looks like a cell.
+    if (const auto made = core_.arena().makeReference(ref->cell)) return *made;
+    throw zigzag::vortex::logic::LogicRefusal(
+        "reference #" + std::to_string(ref->cell) +
+        " names a cell the arena does not hold");
+  }
+
   if (const auto *str = term.asString()) {
     return core_.arena().makeCell(str->value);
   }

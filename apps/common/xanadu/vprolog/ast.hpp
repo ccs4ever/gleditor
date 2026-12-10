@@ -60,6 +60,14 @@ struct String {
   [[nodiscard]] bool operator==(const String &other) const = default;
 };
 
+/// A cell of the arena named by its number, `#42`. It is a reference, never an
+/// integer: the compiler turns it into a reference cell or refuses it.
+struct Reference {
+  std::uint32_t cell{0};
+
+  [[nodiscard]] bool operator==(const Reference &other) const = default;
+};
+
 struct Compound {
   std::string functor;
   std::vector<Term> args;
@@ -75,13 +83,14 @@ struct List {
 };
 
 struct Term {
-  std::variant<Var, Atom, Number, String, Compound, List> node;
+  std::variant<Var, Atom, Number, String, Reference, Compound, List> node;
 
   Term() : node(Atom{"[]"}) {}
   Term(Var v) : node(std::move(v)) {}
   Term(Atom a) : node(std::move(a)) {}
   Term(Number n) : node(n) {}
   Term(String s) : node(std::move(s)) {}
+  Term(Reference r) : node(r) {}
   Term(Compound c) : node(std::move(c)) {}
   Term(List l) : node(std::move(l)) {}
 
@@ -96,6 +105,9 @@ struct Term {
   }
   [[nodiscard]] bool isString() const noexcept {
     return std::holds_alternative<String>(node);
+  }
+  [[nodiscard]] bool isReference() const noexcept {
+    return std::holds_alternative<Reference>(node);
   }
   [[nodiscard]] bool isCompound() const noexcept {
     return std::holds_alternative<Compound>(node);
@@ -115,6 +127,9 @@ struct Term {
   }
   [[nodiscard]] const String *asString() const noexcept {
     return std::get_if<String>(&node);
+  }
+  [[nodiscard]] const Reference *asReference() const noexcept {
+    return std::get_if<Reference>(&node);
   }
   [[nodiscard]] const Compound *asCompound() const noexcept {
     return std::get_if<Compound>(&node);
