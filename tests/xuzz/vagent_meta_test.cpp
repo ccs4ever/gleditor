@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/parser.hpp"
+#include "common/xanadu/vagent/pattern_vars.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace {
@@ -137,6 +139,96 @@ Descriptor mintDescriptor(MetaHarness &h, CellRef head) {
 // ===========================================================================
 // Checker tests
 // ===========================================================================
+
+// ---------------------------------------------------------------------------
+// Pattern variables are Vlog variable cells
+// ---------------------------------------------------------------------------
+
+/// A term cell with its arguments chained flat on +d.step, the shape
+/// marshalTermExpr writes.
+CellRef mintTerm(MetaHarness &h, std::string_view functor,
+                 std::initializer_list<CellRef> args) {
+  const auto term = h.arena.makeCell(functor);
+  for (const auto arg : args)
+    zigzag::expectWritten(
+        h.arena.link(zigzag::rankTail(h.arena, term, h.core.dims().step),
+                     h.core.dims().step, Posward, arg));
+  return term;
+}
+
+TEST(VagentMetaTest, PatternVariableBindsByUnification) {
+  MetaHarness h;
+  auto vars       = PatternVars::over(h.core);
+  const auto x    = vars.make("x");
+  const auto y    = vars.make("y");
+  const auto pat  = mintTerm(h, "price", {x, y});
+  const auto fact = mintTerm(
+      h, "price",
+      {h.arena.makeCell("oil"), h.arena.makeScalarCell(std::int64_t{4})});
+  std::map<std::string, CellValue, std::less<>> env;
+  ASSERT_TRUE(h.rt().unifyCollect(pat, fact, env));
+  EXPECT_EQ(env.at("x"), CellValue{std::string{"oil"}});
+  EXPECT_EQ(env.at("y"), CellValue{std::int64_t{4}});
+  // Bindings are taken under a choice point: the shared pattern is unbound
+  // again, so the next fact binds afresh.
+  EXPECT_TRUE(vars.vlog.isUnbound(x));
+  const auto other = mintTerm(
+      h, "price",
+      {h.arena.makeCell("gas"), h.arena.makeScalarCell(std::int64_t{9})});
+  std::map<std::string, CellValue, std::less<>> env2;
+  ASSERT_TRUE(h.rt().unifyCollect(pat, other, env2));
+  EXPECT_EQ(env2.at("x"), CellValue{std::string{"gas"}});
+}
+
+TEST(VagentMetaTest, RepeatedVariableAndSeededNameConstrain) {
+  MetaHarness h;
+  auto vars    = PatternVars::over(h.core);
+  const auto a = vars.make("v");
+  const auto b = vars.make("v");
+  ASSERT_TRUE(vars.vlog.unify(a, b));
+  const auto pat  = mintTerm(h, "pair", {a, b});
+  const auto same = mintTerm(h, "pair",
+                             {h.arena.makeScalarCell(std::int64_t{1}),
+                              h.arena.makeScalarCell(std::int64_t{1})});
+  const auto diff = mintTerm(h, "pair",
+                             {h.arena.makeScalarCell(std::int64_t{1}),
+                              h.arena.makeScalarCell(std::int64_t{2})});
+  std::map<std::string, CellValue, std::less<>> env;
+  EXPECT_TRUE(h.rt().unifyCollect(pat, same, env));
+  env.clear();
+  EXPECT_FALSE(h.rt().unifyCollect(pat, diff, env));
+  env["v"] = CellValue{std::int64_t{5}};
+  EXPECT_FALSE(h.rt().unifyCollect(pat, same, env));
+}
+
+TEST(VagentMetaTest, ConstantStartingWithQuestionMarkIsNotAVariable) {
+  MetaHarness h;
+  auto vars           = PatternVars::over(h.core);
+  const auto constant = h.arena.makeCell("?x");
+  EXPECT_FALSE(vars.isVar(constant));
+  const auto pat = mintTerm(h, "p", {constant});
+  const auto oil = mintTerm(h, "p", {h.arena.makeCell("oil")});
+  const auto lit = mintTerm(h, "p", {h.arena.makeCell("?x")});
+  std::map<std::string, CellValue, std::less<>> env;
+  EXPECT_FALSE(h.rt().unifyCollect(pat, oil, env));
+  EXPECT_TRUE(h.rt().unifyCollect(pat, lit, env));
+  EXPECT_TRUE(env.empty());
+  // And a real variable captures a fact whose text begins with `?`.
+  const auto var = vars.make("q");
+  const auto vp  = mintTerm(h, "p", {var});
+  EXPECT_TRUE(h.rt().unifyCollect(vp, lit, env));
+  EXPECT_EQ(env.at("q"), CellValue{std::string{"?x"}});
+}
+
+TEST(VagentMetaTest, TextIsNotCoercedToANumberWhenRead) {
+  MetaHarness h;
+  EXPECT_EQ(h.rt().factValue(h.arena.makeCell("4")),
+            CellValue{std::string{"4"}});
+  EXPECT_EQ(h.rt().factValue(h.arena.makeCell("true")),
+            CellValue{std::string{"true"}});
+  EXPECT_EQ(h.rt().factValue(h.arena.makeScalarCell(std::int64_t{4})),
+            CellValue{std::int64_t{4}});
+}
 
 TEST(VagentMetaTest, StdMetaImportAccepted) {
   accepts(R"(

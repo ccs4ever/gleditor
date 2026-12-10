@@ -69,18 +69,15 @@ eventSymbolNamed(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   return std::nullopt;
 }
 
-/// The member's durable `pid` record — the rendered mesh pid text the
-/// adapter's noteMemberPid wrote. Empty when the member never took a
-/// wire identity (a shared-image child or an unnamed reference), which
-/// is exactly what makes it a local-delivery target.
-[[nodiscard]] std::optional<std::string>
+/// The member's durable `pid` record, read back as the mesh identity the
+/// adapter's noteMemberPid wrote. Empty when the member never took a wire
+/// identity (a shared-image child or an unnamed reference), which is exactly
+/// what makes it a local-delivery target.
+[[nodiscard]] std::optional<xanadu::identity::ActorPid>
 memberPidKey(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
              CellRef member) {
   const auto rec = varsRecord(arena, core, member, "pid", false);
-  if (!rec) return std::nullopt;
-  const auto v = arena.linked(*rec, core.dims().values, DimVector::POS);
-  if (!v) return std::nullopt;
-  return std::string{arena.textOf(*v)};
+  return rec ? readPid(arena, core, *rec) : std::nullopt;
 }
 
 /// Append @p entry to the agent's +d.seen journal and drop the oldest

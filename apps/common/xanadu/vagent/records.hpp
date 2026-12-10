@@ -6,6 +6,7 @@
 // records, patch fields, `+d.step` chains and rank tails — so the cell
 // manipulation lives once here rather than being re-implemented per TU.
 
+#include "common/xanadu/identity/identity_layout.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -114,6 +115,63 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
   zigzag::expectWritten(
       arena.link(record, of, Posward, refCell(arena, core, owner)));
   return record;
+}
+
+/// The four dims a pid's components leave along (kAgentDimensionNames files
+/// them). A pid is a cell of its own and its parts are cells on these dims, so
+/// a node named `3:x` or a cursor of digits can never be mistaken for a
+/// separator or a length: nothing is split back apart.
+inline constexpr std::string_view kPidNodeDim     = "d.pid-node";
+inline constexpr std::string_view kPidCursorDim   = "d.pid-cursor";
+inline constexpr std::string_view kPidEpochDim    = "d.pid-epoch";
+inline constexpr std::string_view kPidSequenceDim = "d.pid-sequence";
+
+/// Make a pid cell for @p pid and link it as @p record's `+d.values` value.
+/// Epoch and sequence are unsigned 64-bit; the scalar cell is signed, so the
+/// bits ride through bit_cast and read back the same way.
+inline void writePid(zigzag::ArenaManifold &arena, VortexCore &core,
+                     CellRef record, const xanadu::identity::ActorPid &pid) {
+  const auto part = [&](std::string_view dim, CellRef value, CellRef holder) {
+    zigzag::expectWritten(
+        arena.link(holder, core.findOrMintDimension(dim), Posward, value));
+  };
+  const auto holder = arena.makeCell();
+  part(kPidNodeDim, arena.makeCell(pid.node), holder);
+  part(kPidCursorDim, arena.makeCell(pid.cursor), holder);
+  part(kPidEpochDim,
+       arena.makeScalarCell(std::bit_cast<std::int64_t>(pid.epoch)), holder);
+  part(kPidSequenceDim,
+       arena.makeScalarCell(std::bit_cast<std::int64_t>(pid.spawnSequence)),
+       holder);
+  if (arena.linked(record, core.dims().values, Posward))
+    zigzag::expectWritten(arena.unlink(record, core.dims().values, Posward));
+  zigzag::expectWritten(
+      arena.link(record, core.dims().values, Posward, holder));
+}
+
+/// The pid @p record's value cell carries, when every component is present
+/// and the pid is valid.
+[[nodiscard]] inline std::optional<xanadu::identity::ActorPid>
+readPid(zigzag::ArenaManifold &arena, VortexCore &core, CellRef record) {
+  const auto holder = arena.linked(record, core.dims().values, Posward);
+  if (!holder) return std::nullopt;
+  const auto at = [&](std::string_view dim) {
+    return arena.linked(*holder, core.findOrMintDimension(dim), Posward);
+  };
+  const auto node   = at(kPidNodeDim);
+  const auto cursor = at(kPidCursorDim);
+  const auto epoch  = at(kPidEpochDim);
+  const auto seq    = at(kPidSequenceDim);
+  if (!node || !cursor || !epoch || !seq) return std::nullopt;
+  const auto epochBits = arena.asInt64(*epoch);
+  const auto seqBits   = arena.asInt64(*seq);
+  if (!epochBits || !seqBits) return std::nullopt;
+  xanadu::identity::ActorPid pid{
+      .node          = std::string{arena.textOf(*node)},
+      .cursor        = std::string{arena.textOf(*cursor)},
+      .epoch         = std::bit_cast<std::uint64_t>(*epochBits),
+      .spawnSequence = std::bit_cast<std::uint64_t>(*seqBits)};
+  return pid.isValid() ? std::optional{std::move(pid)} : std::nullopt;
 }
 
 /// Point @p from at @p to along @p dim by a fresh reference cell, minted and
