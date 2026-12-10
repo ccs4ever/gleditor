@@ -26,7 +26,8 @@ namespace zigzag::vortex::logic {
 enum class ArgKind : std::uint8_t {
   Any,     ///< no constraint (a value the relation only unifies)
   Atom,    ///< a name or text
-  Integer, ///< a cell id, step or slot index
+  Integer, ///< a step or slot index: data
+  Cell,    ///< a reference to a cell (an OpHandle), never an integer
 };
 
 /// A bound argument of the wrong type. The relation adapter turns it into the
@@ -88,31 +89,40 @@ inline void checkArguments(const VortexStdLib &stdlib,
     const auto bound = stdlib.deref(arguments[i]);
     if (!bound || stdlib.isVar(*bound)) continue;
     const bool integer = arena.valueKindOf(*bound) == xanadu::ValueKind::Int64;
+    const bool cell    = arena.handleTarget(*bound).has_value();
     const bool textual = arena.valueKindOf(*bound) == xanadu::ValueKind::None &&
                          stdlib.argumentsOf(*bound).empty();
-    if (kinds[i] == ArgKind::Integer ? integer : textual) continue;
-    throw RelationError(
-        "type error: " + key.display() + " argument " + std::to_string(i + 1) +
-        " must be " +
-        (kinds[i] == ArgKind::Integer ? "an integer" : "an atom") + ", found " +
-        stdlib.renderTerm(*bound).value_or("?"));
+    if (kinds[i] == ArgKind::Integer ? integer
+        : kinds[i] == ArgKind::Cell  ? cell
+                                     : textual)
+      continue;
+    throw RelationError("type error: " + key.display() + " argument " +
+                        std::to_string(i + 1) + " must be " +
+                        (kinds[i] == ArgKind::Integer ? "an integer"
+                         : kinds[i] == ArgKind::Cell  ? "a cell reference"
+                                                      : "an atom") +
+                        ", found " + stdlib.renderTerm(*bound).value_or("?"));
   }
 }
 
-/// Resolves an argument cell to a valid CellRef in the arena, checking that
-/// Int64 scalars are within [0, CellRef::max()] and contained in the arena.
-inline std::optional<CellRef> cellRefArgument(zigzag::ArenaManifold &arena,
-                                              const CellRef argument) {
-  if (const auto value = arena.asInt64(argument)) {
-    if (*value < 0 || static_cast<std::uint64_t>(*value) >
-                          std::numeric_limits<CellRef>::max()) {
-      return std::nullopt;
-    }
-    const auto cell = static_cast<CellRef>(*value);
-    return arena.contains(cell) ? std::optional<CellRef>{cell} : std::nullopt;
-  }
-  return arena.contains(argument) ? std::optional<CellRef>{argument}
-                                  : std::nullopt;
+/// The cell a reference argument names, when the arena holds it. An integer
+/// never names a cell: checkArguments refuses one before a provider runs, and a
+/// reference to a cell the arena has lost (an OpHandle whose target is gone)
+/// names nothing.
+inline std::optional<CellRef>
+cellRefArgument(const zigzag::ArenaManifold &arena, const CellRef argument) {
+  const auto target = arena.handleTarget(argument);
+  return target && arena.contains(*target) ? target : std::nullopt;
+}
+
+/// A fresh reference cell naming @p target, the form an answer carries a cell
+/// in. @p target is a cell the provider just read from the arena, so a refusal
+/// is a broken invariant and not a case to answer around.
+inline CellRef referenceTo(zigzag::ArenaManifold &arena, const CellRef target) {
+  const auto reference = arena.makeReference(target);
+  if (!reference)
+    throw std::logic_error("answer names a cell the arena does not hold");
+  return *reference;
 }
 
 } // namespace zigzag::vortex::logic

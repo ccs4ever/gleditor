@@ -34,8 +34,7 @@ public:
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Integer,
-                                                   ArgKind::Any};
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Cell, ArgKind::Any};
     return kKinds;
   }
 
@@ -47,6 +46,10 @@ public:
     const bool isVar0 = !bound0 || stdlib_.isVar(*bound0);
 
     const auto mintValCell = [this](CellRef target) -> CellRef {
+      // A cell that is itself a reference answers as the reference: its text
+      // is empty, so the fall-through below would hand back an atom.
+      if (const auto named = core_->arena().handleTarget(target))
+        return referenceTo(core_->arena(), *named);
       if (const auto d = core_->arena().asDouble(target); d.has_value()) {
         return core_->arena().makeScalarCell(*d);
       }
@@ -66,8 +69,7 @@ public:
       const auto target = cellRefArgument(core_->arena(), *bound0);
       if (!target) return std::nullopt;
 
-      const CellRef idCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*target));
+      const CellRef idCell  = referenceTo(core_->arena(), *target);
       const CellRef valCell = mintValCell(*target);
       return RelationAnswer{
           .nextPosition = 1,
@@ -87,8 +89,7 @@ public:
           zigzag::ArenaManifold::refOf(static_cast<std::uint32_t>(c));
       if (!core_->arena().contains(target)) continue;
 
-      const CellRef idCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(target));
+      const CellRef idCell  = referenceTo(core_->arena(), target);
       const CellRef valCell = mintValCell(target);
       return RelationAnswer{
           .nextPosition = c + 1,
@@ -122,7 +123,7 @@ public:
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
     static constexpr std::array<ArgKind, 4> kKinds{
-        ArgKind::Integer, ArgKind::Atom, ArgKind::Atom, ArgKind::Integer};
+        ArgKind::Cell, ArgKind::Atom, ArgKind::Atom, ArgKind::Cell};
     return kKinds;
   }
 
@@ -167,12 +168,10 @@ public:
 
     const auto makeAnswer = [this](const LinkEntry &l, std::size_t nextPos,
                                    std::size_t limit) -> RelationAnswer {
-      const CellRef fromRefCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(l.from));
-      const CellRef dimCell = core_->arena().makeCell(l.dimName);
-      const CellRef dirCell = core_->arena().makeCell(l.dir);
-      const CellRef toRefCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(l.to));
+      const CellRef fromRefCell = referenceTo(core_->arena(), l.from);
+      const CellRef dimCell     = core_->arena().makeCell(l.dimName);
+      const CellRef dirCell     = core_->arena().makeCell(l.dir);
+      const CellRef toRefCell   = referenceTo(core_->arena(), l.to);
       return RelationAnswer{
           .nextPosition = nextPos,
           .limit        = limit,
@@ -234,7 +233,7 @@ public:
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Integer,
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Cell,
                                                    ArgKind::Atom};
     return kKinds;
   }
@@ -265,8 +264,7 @@ public:
                                     std::to_string(spans[i].length) + "]";
         if (!matchesSpan(spanStr)) continue;
 
-        const CellRef cCell =
-            core_->arena().makeScalarCell(static_cast<std::int64_t>(*cell));
+        const CellRef cCell  = referenceTo(core_->arena(), *cell);
         const CellRef spCell = core_->arena().makeCell(spanStr);
         return RelationAnswer{
             .nextPosition = i + 1,
@@ -300,8 +298,7 @@ public:
                                     std::to_string(spans[k].length) + "]";
         if (!matchesSpan(spanStr)) continue;
 
-        const CellRef cCell =
-            core_->arena().makeScalarCell(static_cast<std::int64_t>(target));
+        const CellRef cCell       = referenceTo(core_->arena(), target);
         const CellRef spCell      = core_->arena().makeCell(spanStr);
         const std::size_t nextPos = (c << kSubBits) | (k + 1);
         return RelationAnswer{
@@ -329,8 +326,8 @@ public:
   [[nodiscard]] std::size_t arity() const noexcept override { return 2; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Integer,
-                                                   ArgKind::Integer};
+    static constexpr std::array<ArgKind, 2> kKinds{ArgKind::Cell,
+                                                   ArgKind::Cell};
     return kKinds;
   }
 
@@ -360,10 +357,8 @@ public:
         if (!docTarget || *docTarget != *docCell) return std::nullopt;
       }
 
-      const CellRef pCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*pres));
-      const CellRef dCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*docCell));
+      const CellRef pCell = referenceTo(core_->arena(), *pres);
+      const CellRef dCell = referenceTo(core_->arena(), *docCell);
       return RelationAnswer{
           .nextPosition = 1,
           .limit        = 1,
@@ -391,10 +386,8 @@ public:
         if (!docTarget || *docTarget != *docCell) continue;
       }
 
-      const CellRef pCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(presCell));
-      const CellRef dCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(*docCell));
+      const CellRef pCell = referenceTo(core_->arena(), presCell);
+      const CellRef dCell = referenceTo(core_->arena(), *docCell);
       return RelationAnswer{
           .nextPosition = c + 1,
           .limit        = limit,
@@ -421,8 +414,8 @@ public:
   [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 3> kKinds{
-        ArgKind::Integer, ArgKind::Atom, ArgKind::Integer};
+    static constexpr std::array<ArgKind, 3> kKinds{ArgKind::Cell, ArgKind::Atom,
+                                                   ArgKind::Cell};
     return kKinds;
   }
 
@@ -466,11 +459,9 @@ public:
 
     const auto makeAnswer = [this](const EdgeEntry &e, std::size_t nextPos,
                                    std::size_t limit) -> RelationAnswer {
-      const CellRef uCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(e.from));
+      const CellRef uCell = referenceTo(core_->arena(), e.from);
       const CellRef dCell = core_->arena().makeCell(e.dimName);
-      const CellRef vCell =
-          core_->arena().makeScalarCell(static_cast<std::int64_t>(e.to));
+      const CellRef vCell = referenceTo(core_->arena(), e.to);
       return RelationAnswer{
           .nextPosition = nextPos,
           .limit        = limit,
