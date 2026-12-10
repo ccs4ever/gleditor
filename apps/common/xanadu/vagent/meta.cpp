@@ -1,6 +1,7 @@
 #include "common/xanadu/vagent/meta.hpp"
 
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vagent/pattern_vars.hpp"
 #include "common/xanadu/vagent/records.hpp"
 
 #include <algorithm>
@@ -929,72 +930,73 @@ bool MetaRuntime::termEquals(CellRef a, CellRef b) const {
 }
 
 bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
-  auto &arena     = core_.arena();
-  const auto text = arena.textOf(pattern);
-  // A '?'-prefixed pattern cell marshals a logic variable: it matches
-  // anything and binds nothing — the holds check needs existence only.
-  if (!text.empty() && text.front() == '?') return true;
-  if (text != arena.textOf(fact)) return false;
-  const auto pChildren = std::ranges::to<std::vector>(
-      zigzag::rankAfter(arena, pattern, core_.dims().step));
-  const auto fChildren = std::ranges::to<std::vector>(
-      zigzag::rankAfter(arena, fact, core_.dims().step));
-  if (pChildren.size() != fChildren.size()) return false;
-  for (std::size_t i = 0; i < pChildren.size(); ++i)
-    if (!termUnifies(pChildren[i], fChildren[i])) return false;
-  return true;
+  std::map<std::string, CellValue, std::less<>> env;
+  return unifyCollect(pattern, fact, env);
 }
 
 CellValue MetaRuntime::factValue(CellRef cell) const {
   auto &arena = core_.arena();
   if (const auto target = arena.handleTarget(cell))
     return CellValue{CellReference{*target}};
+  // Typed bits only: a cell minted as text stays text. Every fact cell is
+  // minted through marshalTermExpr or makeScalarCell, so the old read-time
+  // coercion of "4" to 4 had nothing left to repair.
   if (const auto n = arena.asInt64(cell)) return CellValue{*n};
   if (const auto d = arena.asDouble(cell)) return CellValue{*d};
   if (const auto b = arena.asBool(cell)) return CellValue{*b};
   // Term args marshal flat on the +d.step chain — a leaf's own +d.step
   // edge is its *next sibling*, not a child, so "has step links" cannot
-  // mark a cell compound. What a `?name` captures at an argument slot is
+  // mark a cell compound. What a variable captures at an argument slot is
   // always the leaf value; a whole-term capture is the unification
   // caller's business (it holds the CellRef, not a CellValue).
-  const std::string text{arena.textOf(cell)};
-  if (!text.empty()) {
-    char *end    = nullptr;
-    errno        = 0;
-    const auto n = std::strtoll(text.c_str(), &end, 10);
-    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{n};
-    const auto f = std::strtod(text.c_str(), &end);
-    if (errno == 0 && end == text.c_str() + text.size()) return CellValue{f};
-  }
-  if (text == "true" || text == "false") return CellValue{text == "true"};
-  return CellValue{text};
+  return CellValue{std::string{arena.textOf(cell)}};
 }
 
 bool MetaRuntime::unifyCollect(
     CellRef pattern, CellRef fact,
     std::map<std::string, CellValue, std::less<>> &env) const {
-  auto &arena     = core_.arena();
-  const auto text = arena.textOf(pattern);
-  if (!text.empty() && text.front() == '?') {
-    const std::string_view name = std::string_view{text}.substr(1);
-    if (name == "_") return true;
-    const auto bound = env.find(name);
-    if (bound == env.end()) {
-      env.emplace(name, factValue(fact));
+  auto &arena = core_.arena();
+  // Resolved before the mark: a dimension minted under a live mark rolls
+  // back with it.
+  auto vars = PatternVars::over(core_);
+  // Pattern cells outlive the match, so bindings are taken under a choice
+  // point and always released: the pattern is shared by every fact it is
+  // tried against.
+  const auto choice = arena.mark();
+  std::vector<std::pair<std::string, CellRef>> named;
+  const std::function<bool(CellRef, CellRef)> walk = [&](CellRef p,
+                                                         CellRef f) -> bool {
+    if (vars.isVar(p)) {
+      if (!vars.vlog.unify(p, f)) return false;
+      if (const auto name = vars.nameOf(p)) named.emplace_back(*name, p);
       return true;
     }
-    // A bound name is a constraint, not a rebind: the adopted arg or
-    // an earlier conjunct's capture decides what the fact must be.
-    return bound->second == factValue(fact);
+    if (arena.textOf(p) != arena.textOf(f)) return false;
+    const auto pChildren = std::ranges::to<std::vector>(
+        zigzag::rankAfter(arena, p, core_.dims().step));
+    const auto fChildren = std::ranges::to<std::vector>(
+        zigzag::rankAfter(arena, f, core_.dims().step));
+    if (pChildren.size() != fChildren.size()) return false;
+    for (std::size_t i = 0; i < pChildren.size(); ++i)
+      if (!walk(pChildren[i], fChildren[i])) return false;
+    return true;
+  };
+  bool matched = walk(pattern, fact);
+  std::vector<std::pair<std::string, CellValue>> captured;
+  if (matched)
+    for (const auto &[name, var] : named)
+      captured.emplace_back(name, factValue(vars.vlog.deref(var)));
+  zigzag::expectMarkOrder(arena.release(choice));
+  if (!matched) return false;
+  // A name already in env is a constraint, not a rebind: the adopted arg
+  // or an earlier conjunct's capture decides what the fact must be.
+  for (const auto &[name, value] : captured) {
+    const auto bound = env.find(name);
+    if (bound == env.end())
+      env.emplace(name, value);
+    else if (!(bound->second == value))
+      return false;
   }
-  if (text != arena.textOf(fact)) return false;
-  const auto pChildren = std::ranges::to<std::vector>(
-      zigzag::rankAfter(arena, pattern, core_.dims().step));
-  const auto fChildren = std::ranges::to<std::vector>(
-      zigzag::rankAfter(arena, fact, core_.dims().step));
-  if (pChildren.size() != fChildren.size()) return false;
-  for (std::size_t i = 0; i < pChildren.size(); ++i)
-    if (!unifyCollect(pChildren[i], fChildren[i], env)) return false;
   return true;
 }
 
@@ -1129,17 +1131,17 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
     }
     return arena.makeCell(std::get<std::string>(value));
   };
-  // `?` names in first-appearance order — the DFS the lowerer took
+  // Variable names in first-appearance order — the DFS the lowerer took
   // when it wrote the head's params, so pending children land
   // positionally under the same names.
-  const auto varOrder = [&](CellRef pattern) {
+  const auto patternVars = PatternVars::over(core_);
+  const auto varOrder    = [&](CellRef pattern) {
     std::vector<std::string> order;
     const std::function<void(CellRef)> walk = [&](CellRef cell) {
-      const auto text = arena.textOf(cell);
-      if (!text.empty() && text.front() == '?') {
-        const auto var = std::string_view{text}.substr(1);
-        if (var != "_" && std::ranges::find(order, var) == order.end())
-          order.emplace_back(var);
+      if (patternVars.isVar(cell)) {
+        if (const auto var = patternVars.nameOf(cell))
+          if (std::ranges::find(order, *var) == order.end())
+            order.push_back(*var);
         return;
       }
       for (const CellRef child :

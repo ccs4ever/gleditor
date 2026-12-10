@@ -28,6 +28,7 @@
 #include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace {
 
@@ -292,6 +293,64 @@ TEST(VagentLineageTest, RegenesisPreservesSessionMutationsAcrossFolds) {
   const auto held7 = a2.linked(rec2, values2, Posward);
   ASSERT_TRUE(held7.has_value());
   EXPECT_EQ(a2.asInt64(*held7).value_or(-1), 7);
+}
+
+TEST(VagentLineageTest, PatternVariableCellsSurviveRegenesis) {
+  LineageHarness h;
+  auto &a0       = h.arena();
+  const auto dim = [](auto &arena, std::string_view name) {
+    return arena.dimensionNamed(name).value();
+  };
+  const auto agent = a0.makeCell("agent");
+  const auto vars  = dim(a0, "d.vars");
+  const auto step  = dim(a0, "d.step");
+  const auto grab  = dim(a0, "d.grab");
+  const auto clone = dim(a0, "d.clone");
+  const auto pname = dim(a0, "d.pattern-name");
+  zigzag::Vlog vlog{
+      .m = a0, .clone = clone, .grab = grab, .step = step, .vars = vars};
+  const auto var  = vlog.makeVar();
+  const auto twin = vlog.makeVar();
+  zigzag::expectWritten(a0.link(var, pname, Posward, a0.makeCell("x")));
+  ASSERT_TRUE(vlog.unify(var, twin));
+  const auto pattern = a0.makeCell("price");
+  zigzag::expectWritten(
+      a0.link(zigzag::rankTail(a0, pattern, step), step, Posward, var));
+  zigzag::expectWritten(
+      a0.link(zigzag::rankTail(a0, agent, vars), vars, Posward, pattern));
+
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1          = c1->context->arena;
+  const auto vars1  = dim(a1, "d.vars");
+  const auto step1  = dim(a1, "d.step");
+  const auto clone1 = dim(a1, "d.clone");
+  const auto pname1 = dim(a1, "d.pattern-name");
+
+  CellRef pattern1 = noCell;
+  for (const auto cell : zigzag::rankAfter(a1, c1->agentCell, vars1))
+    if (a1.textOf(cell) == "price") pattern1 = cell;
+  ASSERT_NE(pattern1, noCell);
+  const auto children =
+      std::ranges::to<std::vector>(zigzag::rankAfter(a1, pattern1, step1));
+  ASSERT_EQ(children.size(), 1U);
+  zigzag::Vlog vlog1{.m     = a1,
+                     .clone = clone1,
+                     .grab  = dim(a1, "d.grab"),
+                     .step  = step1,
+                     .vars  = vars1};
+  EXPECT_TRUE(a1.linked(children[0], vars1, Posward).has_value() ||
+              a1.linked(children[0], vars1, zigzag::Negward).has_value());
+  EXPECT_TRUE(vlog1.isUnbound(children[0]));
+  const auto name = a1.linked(children[0], pname1, Posward);
+  ASSERT_TRUE(name.has_value());
+  EXPECT_EQ(a1.textOf(*name), "x");
+  EXPECT_TRUE(a1.linked(children[0], clone1, Posward).has_value() ||
+              a1.linked(children[0], clone1, zigzag::Negward).has_value())
+      << "the shared-variable clone rank folded";
+  const auto fact = a1.makeScalarCell(std::int64_t{4});
+  ASSERT_TRUE(vlog1.unify(children[0], fact));
+  EXPECT_EQ(vlog1.deref(children[0]), fact);
 }
 
 TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {

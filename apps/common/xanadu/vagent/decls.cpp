@@ -293,11 +293,10 @@ struct Lowerer {
     return marshalTermExpr(arena, core, expr);
   }
 
-  // marshalTerm's pattern form: LogicVariable arguments marshal as
-  // '?'-prefixed text cells — MetaRuntime::termUnifies reads them as
-  // wildcards. Used for `believes`-shaped goal conditions, which the
-  // scalar emitter cannot lower and emitDeclHead would otherwise stub
-  // to a vacuous `true`.
+  // marshalTerm's pattern form: LogicVariable arguments marshal as Vlog
+  // variable cells — MetaRuntime::unifyCollect unifies them. Used for
+  // `believes`-shaped goal conditions, which the scalar emitter cannot lower
+  // and emitDeclHead would otherwise stub to a vacuous `true`.
   std::expected<CellRef, Diagnostic> marshalPattern(const Expr &expr) {
     return marshalPatternExpr(arena, core, expr);
   }
@@ -1823,7 +1822,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           behaviorDesc_ != noCell
               ? clauseTableChild(behaviorDesc_, "beliefHandlers", key)
               : clauseTableChild(image.agentCell, "beliefHandlers", key);
-      // The `?` names are the handler's parameters in first-appearance
+      // The variable names are the handler's parameters in first-appearance
       // order — the stage walk's bindings append in the same walk, and
       // `?_` stays a wildcard, never a binding. Each parameter takes
       // the type the predicate (or a record field inside the pattern)
@@ -1841,7 +1840,6 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           [&](const Expr &expr, const Type &expected) {
             if (expr.kind == ExprKind::LogicVariable) {
               std::string var{expr.text};
-              if (!var.empty() && var.front() == '?') var.erase(0, 1);
               if (var != "_" && captured.insert(var).second)
                 params.push_back(
                     Parameter{.name = std::move(var), .type = expected});
