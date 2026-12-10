@@ -648,8 +648,8 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   // CellReference; an integer that happens to equal a cell's number names
   // nothing, so an operand that is not a reference reads as absent. A routine
   // with no cell to answer gives the empty reference's value, false, the same
-  // absent answer Link and DimByName give (vortex_vm.cpp absentAnswer()), never
-  // a number. Counts, text and directions are data and stay numbers.
+  // absent answer the VM's own opcodes give (absentAnswer()), never a number.
+  // Counts, text and directions are data and stay numbers.
   const auto refArg = [&args](const std::size_t i) -> std::optional<CellRef> {
     if (i >= args.size()) return std::nullopt;
     const auto *ref = std::get_if<CellReference>(&args[i]);
@@ -664,7 +664,7 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   };
   const auto answer =
       [](const std::optional<CellRef> cell) -> std::vector<CellValue> {
-    if (!cell) return {CellValue{false}};
+    if (!cell) return {absentAnswer()};
     return {CellValue{CellReference{.cell = *cell}}};
   };
   if (opName.starts_with("#ARRAY_")) {

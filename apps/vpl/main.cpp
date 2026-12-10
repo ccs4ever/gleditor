@@ -137,14 +137,11 @@ std::vector<xanadu::ResultRow> resultRows(const VplView &view,
                                           const ArenaManifold &arena,
                                           const Executor &executor) {
   const auto sourceOf = [&](const std::span<const CellRef> dependencies) {
-    std::vector<xanadu::CellName> sources;
-    for (const auto dependency : dependencies) {
-      if (const auto foreign = arena.resolveForeign(dependency)) {
-        if (const auto named =
-                xanadu::storeCellRef(*foreign->first, foreign->second))
-          sources.emplace_back(*named);
-      }
-    }
+    // Only a stored cell is a source: one the program minted has no origin.
+    std::vector<vortex::CellReference> sources;
+    for (const auto dependency : dependencies)
+      if (arena.ownerOf(dependency))
+        sources.push_back(vortex::CellReference{dependency});
     return sources;
   };
   std::vector<xanadu::ResultRow> rows;
@@ -528,8 +525,8 @@ int main(int argc, char *argv[]) {
         streamStore = std::make_unique<xanadu::TemporaryStreamStore>();
       const auto destination =
           streamOutput ? streamStore->path() : std::filesystem::path(outStore);
-      xanadu::writeResultSlice(store,
-                               resultRows(*batchResult, arena, executor));
+      xanadu::writeResultSlice(store, resultRows(*batchResult, arena, executor),
+                               arena);
       store.save(destination.string());
       if (streamOutput) {
         std::cout.flush();
@@ -694,7 +691,7 @@ int main(int argc, char *argv[]) {
           }
           const auto rows = resultRows(lastView, arena, executor);
           xanadu::Store output(permascroll);
-          xanadu::writeResultSlice(output, rows);
+          xanadu::writeResultSlice(output, rows, arena);
           output.save(path);
           std::cout << "Saved " << rows.size() << " result rows to " << path
                     << "\n";

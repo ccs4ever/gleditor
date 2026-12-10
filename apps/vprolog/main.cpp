@@ -85,32 +85,35 @@ bool consultFile(Compiler &compiler, std::vector<Clause> &clauses,
 
 /// Where an opened fact store is and which of its cells the facts are: the
 /// result rows written from them name those cells, not a "<path>#cell=<N>".
+/// The sources are cells of the compiler's arena, so a row built from them is
+/// written while that arena and the opened stores (@ref OpenedStores) live.
 struct InputProvenance {
   std::string path;
-  std::vector<xanadu::CellName> sources;
+  std::vector<zigzag::vortex::CellReference> sources;
 };
 
+/// Every fact store opened in a session. The arena holds each as a space by
+/// pointer, so none may be released before the arena is.
+using OpenedStores = std::vector<std::shared_ptr<xanadu::Store>>;
+
 InputProvenance
-openFactStore(Compiler &compiler, std::vector<Clause> &clauses,
-              const std::string &path,
+openFactStore(Compiler &compiler, OpenedStores &opened,
+              std::vector<Clause> &clauses, const std::string &path,
               const std::shared_ptr<xanadu::UserPermascroll> &permascroll,
               const bool streamed = false) {
-  xanadu::Store input(permascroll);
-  input.load(path);
-  const auto version   = input.primaryCurrentVersion();
-  const auto rows      = xanadu::readResultSlice(input, version);
-  const auto manifold  = input.rebuildManifold(version);
-  const auto resultDim = manifold.dimensionNamed("d.result", input);
-  InputProvenance provenance{.path = streamed ? std::string{} : path};
-  const auto home = manifold.home();
-  if (resultDim && home) {
-    auto cell = manifold.linked(*home, *resultDim, DimVector::POS);
-    for (std::size_t remaining = manifold.cellCount(); cell && remaining-- > 0;
-         cell = manifold.linked(*cell, *resultDim, DimVector::POS)) {
-      if (const auto named = xanadu::storeCellRef(input, *cell))
-        provenance.sources.emplace_back(*named);
-    }
-  }
+  const auto &input =
+      *opened.emplace_back(std::make_shared<xanadu::Store>(permascroll));
+  opened.back()->load(path);
+  // The facts' own rows are the provenance of what is written next, so the
+  // input's sources, which may name stores this session never opened, are not
+  // resolved.
+  auto &arena        = compiler.core().arena();
+  const auto version = input.primaryCurrentVersion();
+  const auto rows =
+      xanadu::readResultSlice(input, version, arena, xanadu::SourceCells::Skip);
+  InputProvenance provenance{.path = streamed ? std::string{} : path,
+                             .sources =
+                                 xanadu::resultCells(arena, input, version)};
   std::vector<Clause> parsed;
   parsed.reserve(rows.size());
   for (const auto &row : rows) {
@@ -186,6 +189,7 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
   std::vector<xanadu::ResultRow> lastResults;
   bool hasQuery = false;
   InputProvenance inputProvenance;
+  OpenedStores opened;
   // The compiler's core: projected cells are cells goals can unify over.
   zigzag::LensRepl lensRepl(compiler.core());
   // :open consumes the store it loads, so meta: opens its own on first
@@ -287,7 +291,8 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
       if (line.starts_with(":open ")) {
         const auto path = line.substr(6);
         try {
-          inputProvenance = openFactStore(compiler, clauses, path, permascroll);
+          inputProvenance =
+              openFactStore(compiler, opened, clauses, path, permascroll);
         } catch (const std::exception &error) {
           std::cerr << "Open error: " << error.what() << "\n";
         }
@@ -326,7 +331,8 @@ void runREPL(Compiler &compiler, std::vector<Clause> &clauses,
             throw std::invalid_argument("result path already exists: " + path);
           }
           xanadu::Store output(permascroll);
-          xanadu::writeResultSlice(output, lastResults);
+          xanadu::writeResultSlice(output, lastResults,
+                                   compiler.core().arena());
           output.save(path);
           std::cout << "% Exported " << lastResults.size() << " solutions to "
                     << path << "\n";
@@ -581,6 +587,7 @@ int main(int argc, char *argv[]) {
 
   std::unique_ptr<xanadu::TemporaryStreamStore> stdinStore;
   InputProvenance inputProvenance;
+  OpenedStores opened;
   const auto outputStore  = program.get<std::string>("--output-store");
   const bool streamOutput = outputStore == "-";
   auto *originalOutput    = std::cout.rdbuf();
@@ -598,7 +605,7 @@ int main(int argc, char *argv[]) {
           path       = stdinStore->path().string();
         }
         if (std::filesystem::is_directory(path)) {
-          inputProvenance = openFactStore(compiler, loadedClauses, path,
+          inputProvenance = openFactStore(compiler, opened, loadedClauses, path,
                                           permascroll, file == "-");
         } else if (!consultFile(compiler, loadedClauses, path)) {
           return 1;
@@ -658,7 +665,7 @@ int main(int argc, char *argv[]) {
         destination = streamOutput ? streamStore->path()
                                    : std::filesystem::path(outputStore);
         xanadu::Store output(permascroll);
-        xanadu::writeResultSlice(output, rows);
+        xanadu::writeResultSlice(output, rows, compiler.core().arena());
         output.save(destination.string());
       }
 

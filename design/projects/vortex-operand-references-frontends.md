@@ -417,6 +417,11 @@ heading below.
   - `result_text` moves from `vql/` to `vortex/`.
   - vprolog gets a `#N` reference literal (lexer, AST, parser, compiler).
   - vicon's compiler's `noCell` defaults become `std::optional<CellRef>`.
+- **G7, the rest of the VM's numeric cells and the result rows (approved 2026-12-10).**
+  - `Linked`'s follow mode takes a reference, and `Break`, `Value`, `Deref`, `ProbeLink` and
+    `CellOfInt` answer absence as `absentAnswer()`, which the stdlib shares.
+  - `ArenaManifold` says which store owns a cell and follows a proxy's kind; `ResultRow` holds plain
+    `CellReference`s again and `CellName` is deleted.
 
 Order:
 
@@ -581,3 +586,34 @@ Front-end only; no core change.
   five fields are optionals. Dead `EmitResult` and `scanSubject_` were deleted; `emitLiteral`'s
   `lit` and `emitCall`'s `body` became lambda results. No bug surfaced: `LoopContext` is never
   pushed, so `break`/`next` are always refused as outside a loop.
+
+### G7
+
+Closes the two items G1 and G5 left open, each with the owner's approval of 2026-12-10. Detail,
+refused alternatives and tests are in `vortex-operand-references.md` §26.
+
+- **VM.** `Linked`'s follow mode reads its subject as a `CellReference`; any other value is a typed
+  `Precondition` fault ("the follow operand must be a reference"), as G1 did for `resolveCell`. `Break`,
+  `Value`, `Deref`, `ProbeLink` and `CellOfInt` answer `absentAnswer()` (the empty reference, value
+  `false`) where they answered `Int64` `noCell`. `absentAnswer()` moved to `vortex_core.hpp` next to
+  `CellValue`, so the VM and the stdlib's `answer` lambda use one definition.
+- **Owner walk.** `ArenaManifold::ownerOf(cell)` answers `std::optional<CellOwner>` (the owning
+  `Store *` and the operation in it): a proxy is walked to the foreign cell and its space's store, a base
+  cell's store is the arena's own, a minted cell has none. `valueKindOf` follows a proxy as `asInt64` and
+  its kin already did, and `handleTarget` answers the proxy of a stored reference's target
+  (`handleTargetMinting` mints it, and `VortexCore::render` uses that), so a stored `OpHandle` read through
+  a loaded store is a `CellReference`, not text.
+- **Rows.** `ResultRow::reference` and `::sources` are `CellReference`s again, cells of the arena the row
+  was produced in or read into; `CellName` and `ArenaCell` are deleted. `writeResultSlice` takes that
+  arena: a cell with an owner is written as a foreign operation handle built from `ownerOf`, one without
+  goes through `promote()`. `GlobalOpRef` appears only inside that function and in `readResultSlice`,
+  which resolves a handle against the stores the arena has attached and refuses (by name) a store it has
+  not. `attachResultStore` and `resultCells` give the cells of a result rank as arena cells.
+  `SourceCells::Skip` lets a reader that names the rows themselves as provenance (`vprolog`'s opened fact
+  stores) skip sources that name stores it never opened.
+- **Lifetimes.** A row names an arena cell, so it is written or printed while its arena lives. `vquery`
+  and `vpl` build rows and write them in the same scope. `vprolog` keeps every opened fact store alive in
+  an `OpenedStores` list, because the arena holds each as a space by pointer, and the input's rows are
+  its sources.
+- **Unnamed clauses.** `learn_where` and `learn_body` accept a clause with no `+d.name`
+  (`LearnWhereAcceptsAnonymousClauseKeyedByCell`, `LearnBodyAcceptsAnonymousClauseKeyedByCell`).

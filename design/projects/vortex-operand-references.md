@@ -1353,7 +1353,7 @@ both now branch on the register.
 ### 24.6 Left, needs approval
 
 `Linked`'s follow mode has the same cast; `Break`, `Value`, `Deref`, `ProbeLink` and `CellOfInt` still
-answer `noCell` as `Int64`.
+answer `noCell` as `Int64`. Done in §26.
 
 ## 25. Card G4: `promote` says why it refused (2026-12-10, branch `cardG4`)
 
@@ -1401,3 +1401,48 @@ is not the answer, and it hangs off the `d.stdlib` rank. Three existing negative
 reason.
 ||||||| parent of f7339fca (G1: vlace thunk and string-pattern probes branch on the empty reference)
 
+## 26. Card G7: the last numeric cells in the VM, and result rows hold arena cells (2026-12-10, branch `cardG7`)
+
+### 26.1 The VM
+
+- `Linked`'s follow mode no longer casts `toInt(inputs[0])` to a `CellRef`. The follow operand must be a
+  `CellReference`; a number is the typed `Precondition` fault "Linked: the follow operand must be a
+  reference". (Before, a reference there threw `ReferenceIsNotANumber` and a number was a cell number, so
+  the only value that worked was the one the rule forbids.)
+- `Break`, `Value`, `Deref`, `ProbeLink` and `CellOfInt` answer `absentAnswer()` where they answered
+  `Int64` `noCell`; `answersAbsent` lists all seven opcodes. `Value` is the one whose `false` can also be
+  data: a cell that holds `false` and no cell read the same to a consumer that tests truth, which is all
+  a consumer may do. Present answers are unchanged (a cell number published as a reference).
+- `absentAnswer()` is in `vortex_core.hpp`; the stdlib's `answer` lambda calls it.
+- Not touched, because the card did not name them: `Linked`'s own answer (the head cell as `Int64`, and
+  `noCell` when there is no subject), `VqlFieldProbe` and the `FindN` answer slots still spell absence
+  as `noCell`. They need a card if the owner wants them.
+
+### 26.2 Owner walk and proxy kinds
+
+`ArenaManifold::ownerOf(cell)`: a proxy goes to its foreign cell and to its space's store (the `d.stores`
+rank's cell for that space names the same store); a base cell belongs to the arena's own store, since a
+promoted or stored cell keeps its number; a minted cell has no owner until `promote()` writes it. It is
+`resolveSourceCell` with a named result. `valueKindOf` of a proxy is the foreign cell's kind (it was
+`ExternRef`, which no consumer of a proxy's value wanted: `asInt64`, `asDouble`, `asBool`, `contentOf`
+and `textOf` already read through). `handleTarget` of a proxy of a stored reference answers the proxy of
+the target; `handleTargetMinting` mints it first, and `VortexCore::render` calls that so the reference
+reads as one whether or not its target was reached before.
+
+### 26.3 Rows
+
+G5 had named a row's cell as `CellName`, a variant of an arena cell and a `GlobalOpRef`, because a stored
+reference read through a loaded store came back as text. With 26.2 that is no longer so, and the arena
+cell is enough: the store identity is derived, once, at the point a store is written
+(`writeResultSlice`). Refused alternatives: keeping `CellName` (two spellings of one fact, and a store
+identity that every producer had to build); a `CellReference` that carries its store (the owner has
+said no: a promoted cell's store is intrinsic and a proxy's is a walk).
+
+### 26.4 Tests
+
+`result_reference_test.cpp`: a stored cell written as a handle naming the right operation and read back
+as the same arena cell, a reference to a store the reading arena lacks is refused, a minted cell
+promoted, a refused promote typed, a text source refused, the VQL result through a loaded store,
+`AStoredReferenceReadThroughALoadedStoreIsAReference`, `AnArenaCellKnowsItsOwningStoreAndOperation`.
+`vagent_mutation_test.cpp`: `LearnBodyAcceptsAnonymousClauseKeyedByCell` beside the existing `learnWhere`
+case.
