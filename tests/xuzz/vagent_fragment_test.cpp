@@ -390,16 +390,11 @@ agent MetaUser {
         role = h.arena.textOf(*roleCell);
       nameRecords.emplace(h.arena.textOf(*name), role);
     } else {
-      // A REF-record's marked cell carries the relocation marker.
-      const auto marker =
-          h.arena.linked(*marked, fdims.meshRelocation, Posward);
-      ASSERT_TRUE(marker);
-      EXPECT_EQ(h.arena.textOf(*marker), "cell");
+      ADD_FAILURE() << "the inventory holds name-records only";
     }
   }
   EXPECT_TRUE(nameRecords.contains({"inner", "call"}));
   EXPECT_TRUE(nameRecords.contains({"inner", "run"}));
-  // Only a number-carried convention cell takes a REF-record now.
 
   // +d.recipe: literal members, name-keyed dim anchors and
   // +d.refFor ref-capture members — the taxonomy reify classifies on.
@@ -536,39 +531,33 @@ agent MetaUser {
   const auto copy = runtime.reify(head);
   ASSERT_TRUE(copy) << copy.error();
 
-  // The emitted head's recipe members are reference cells: no refs record and
-  // no marker stands for one. A reified copy keeps marked numbers (its
-  // referents are genesis replay products), so only the source is held to it.
-  std::size_t members = 0;
-  for (const auto record : h.chain(head, fdims.refs)) {
-    const auto marked = h.arena.linked(record, fdims.ref, Posward);
-    ASSERT_TRUE(marked.has_value());
-    EXPECT_NE(h.arena.valueKindOf(*marked), xanadu::ValueKind::OpHandle)
-        << "a refs record marks an operand slot";
-  }
-  for (const auto member : h.chain(head, fdims.recipe)) {
-    ++members;
-    EXPECT_FALSE(h.arena.linked(member, fdims.meshRelocation, Posward))
-        << "a recipe member carries the relocation marker";
-  }
-  EXPECT_GT(members, 0U);
-  for (const auto record : h.chain(*copy, fdims.refs)) {
-    const auto marked = h.arena.linked(record, fdims.ref, Posward);
-    ASSERT_TRUE(marked.has_value());
-    EXPECT_NE(h.arena.valueKindOf(*marked), xanadu::ValueKind::OpHandle);
-  }
-
-  std::size_t slots = 0;
-  for (std::size_t cell = 0; cell < h.arena.cellCount(); ++cell) {
-    const auto ref = static_cast<CellRef>(zigzag::ephemeralBit | cell);
-    if (!h.arena.holdsOwn(ref) ||
-        h.arena.valueKindOf(ref) != xanadu::ValueKind::OpHandle)
-      continue;
-    ++slots;
-    EXPECT_FALSE(h.arena.linked(ref, fdims.meshRelocation, Posward).has_value())
-        << "an operand slot carries the relocation marker";
-  }
-  EXPECT_GT(slots, 0U);
+  // Recipe members are reference cells, on the emitted head and on its
+  // reified copy: no refs record stands for one and nothing is marked. A
+  // direction and a dimension anchor are the numbers.
+  const auto checkRecipe = [&](CellRef owner) {
+    std::size_t references = 0;
+    for (const auto member : h.chain(owner, fdims.recipe)) {
+      if (h.arena.valueKindOf(member) == xanadu::ValueKind::OpHandle) {
+        ++references;
+        continue;
+      }
+      const auto number = h.arena.asInt64(member);
+      ASSERT_TRUE(number.has_value());
+      EXPECT_TRUE(*number == 1 || *number == -1 ||
+                  h.arena.linked(member, h.core.dims().name, Posward))
+          << "a recipe member is a bare position";
+    }
+    EXPECT_GT(references, 0U);
+    for (const auto record : h.chain(owner, fdims.refs)) {
+      const auto marked = h.arena.linked(record, fdims.ref, Posward);
+      ASSERT_TRUE(marked.has_value());
+      EXPECT_TRUE(
+          h.arena.linked(record, h.core.dims().name, Posward).has_value())
+          << "a refs record marks an operand slot";
+    }
+  };
+  checkRecipe(head);
+  checkRecipe(*copy);
 }
 
 // ---- refusals --------------------------------------------------------------
@@ -795,10 +784,10 @@ agent MetaUser {
   EXPECT_TRUE(label->starts_with("reify:")) << *label;
   EXPECT_NE(label->find("inc"), std::string::npos) << *label;
   // The copy is a self-describing head: own +d.entry reach, its own
-  // regenerated +d.refs and +d.recipe chains.
+  // regenerated +d.recipe chain (this body names no callee, so it has no
+  // name-record to carry over).
   const auto fdims = mintFragmentDims(h.core);
   EXPECT_TRUE(h.arena.linked(*copy, fdims.entry, Posward).has_value());
-  EXPECT_TRUE(h.arena.linked(*copy, fdims.refs, Posward).has_value());
   EXPECT_TRUE(h.arena.linked(*copy, fdims.recipe, Posward).has_value());
 
   // …and it runs: the copied body graph is a runnable fragment, not a

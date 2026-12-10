@@ -17,7 +17,7 @@
  * a store boundary is phase 6's transport seam, not this surface.
  *
  * The bind set is harness-supplied in this phase: `mintMetaBindSet` performs
- * the no-marks mint the adapter performs at genesis — the twelve apparatus
+ * the no-marks mint the adapter performs at genesis — the eleven apparatus
  * dims filed on the `d.dims` rank, the `validate` constants as data cells,
  * plus the two non-dim roots (program root, agent cell) bound by hand.
  * Resolvers never mint except through the documented session channels
@@ -67,7 +67,7 @@ using zigzag::vortex::VortexVM;
 /// +d.values → Int64` record, minted on first draw.
 inline constexpr std::string_view kMetaSerialKey = "meta.serial";
 
-/// The twelve data-minted apparatus dimensions §6.1 binds — data, never
+/// The eleven data-minted apparatus dimensions §6.1 binds — data, never
 /// `SystemDimensions` fields, minted through the V10 mechanism on the
 /// no-marks path and filed on the persistent `d.dims` rank.
 struct MetaDimensions {
@@ -82,7 +82,6 @@ struct MetaDimensions {
   DimRef ref{noCell};       ///< d.ref — record → the cell it marks
   DimRef recipe{noCell};    ///< d.recipe — head's replay template rank
   DimRef refFor{noCell};    ///< d.refFor — ref-capture record → slot
-  DimRef meshRelocation{noCell}; ///< d.mesh.relocation — "cell" marker edge
 };
 
 /// `validate`'s adapter-bound constants (§6.1: the enum's integers are
@@ -136,7 +135,7 @@ struct MetaBindSet {
   std::optional<MetaLineage> lineage;
 };
 
-/// The phase-3 harness mint: files the twelve apparatus dims (V10's
+/// The phase-3 harness mint: files the eleven apparatus dims (V10's
 /// mechanism — `findOrMintDimension` per name, which resolves a filed name
 /// and mints only the missing), then mints the three `validate` constant
 /// cells. Refused with a named error while any mark is outstanding:
@@ -436,9 +435,9 @@ public:
   // `args` chain in order and bound positionally when any of the
   // clause's heads (guard, condition tests, spine fragments) run.
   /// `argRefs`, when given, aligns with `args`: a ref arg's source
-  /// cell so the chain stores the relocation-marked position — a
-  /// structured term arg's Int64 dead-reads verbatim across a fold
-  /// otherwise. Empty means no arg is a reference.
+  /// cell so the chain stores a reference — a structured term arg's
+  /// Int64 dead-reads verbatim across a fold otherwise. Empty means no arg is a
+  /// reference.
   [[nodiscard]] std::expected<CellRef, std::string>
   adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel = 256,
             const std::vector<CellValue> &args = {},
@@ -456,10 +455,9 @@ public:
   /// in-place scalar write.
   void setIntentionField(CellRef intention, std::string_view field,
                          std::int64_t value);
-  /// The ref-valued twin: the field's Int64 names a live cell — a
-  /// delegating intention, a remote member — so it mints through
-  /// `refCell`, carrying the relocation manifest that restates the
-  /// position at its referent's persistent twin across a fold.
+  /// The ref-valued twin: the field names a live cell — a delegating
+  /// intention, a remote member — so it mints through `refCell`, a reference
+  /// that promote relocates by what it names across a fold.
   void setIntentionRef(CellRef intention, std::string_view field,
                        CellRef referent);
 
@@ -473,10 +471,10 @@ public:
   /// it as a graph primitive, and the `cap$N` re-clone append is `New` +
   /// `Link` onto the binding's `d.clone` tail). Regenerates the copy's
   /// `+d.refs` (name-records re-link to fresh verbatim name cells;
-  /// ref-records re-point at the mapped cells, each carrying a fresh
-  /// `d.mesh.relocation → "cell"` marker) and a self-describing
-  /// `+d.recipe`, and mints the copy's `reify:<src>:<serial>` label off
-  /// the agent cell's `d.vars` counter.
+  /// a nameless record is refused) and a self-describing `+d.recipe` whose
+  /// members are reference cells to the mapped cells (a direction and a
+  /// dimension anchor stay numbers), and mints the copy's
+  /// `reify:<src>:<serial>` label off the agent cell's `d.vars` counter.
   ///
   /// Refused on: operand not a `+d.entry` head; a recipe field naming a
   /// dim the arena cannot resolve (and `ensureDimension`'s name arm is
@@ -777,36 +775,19 @@ private:
 // ---------------------------------------------------------------------------
 //
 // `vagent/p16.hpp` pins the hook contract the mesh's `pumpOne` drives
-// (flag → re-kind → publish → restore, plus the every-exit-path drain);
-// p16.cpp holds the concrete object this factory hands back. The adapter
-// installs one per actor (`MeshActorRuntime::setP16Ceremony`) and drives
-// the three hooks from its `Executor` callback frame.
+// (flag → publish, plus the every-exit-path drain); p16.cpp holds the
+// concrete object this factory hands back. The adapter installs one per
+// actor (`MeshActorRuntime::setP16Ceremony`) and drives the three hooks
+// from its `Executor` callback frame.
 
 /// The publish command `onFlaggedTurnEnd` issues synchronously from the
 /// flagged turn's end-of-callback window — the mesh binds its own
 /// `publishValue` (lineage `Store`, parent id, state root, keys, origin)
-/// at install. The command runs while the marked ref cells are
-/// `OpHandle`-kind, so the checkpoint's handles name promoted positions.
+/// at install.
 using P16Publish = std::function<std::expected<void, std::string>()>;
 
-/// Construct the session-side ceremony object over one bound set.
-///
-/// The marked inventory mirrors genesis (e)'s sweep exactly: the
-/// `+d.refs` ref-record chains (records carrying no `+d.name`) of every
-/// `+d.code`-registered head on `binds.agentCell`, plus
-/// `installedCopies` — the session-side half of the set (e) draws from
-/// its replay — empty sweeps the `+d.code` rank alone. The object needs
-/// no more: `name`/`step` come from `core.dims()`, `code`/`refs`/`ref`
-/// from `binds.dims`.
-///
-/// `publish` must marshal the arena reachable state while the marked
-/// cells are `OpHandle`-kind — `onFlaggedTurnEnd` issues it *before* its
-/// `Int64(*handleTarget)` restore, so a publish that runs after the
-/// restore would ship unrestored positions.
-[[nodiscard]] std::unique_ptr<P16Ceremony>
-makeP16Ceremony(zigzag::ArenaManifold &arena, VortexCore &core,
-                const MetaBindSet &binds, P16Publish publish,
-                std::vector<CellRef> installedCopies = {});
+/// Construct the session-side ceremony object around one publish command.
+[[nodiscard]] std::unique_ptr<P16Ceremony> makeP16Ceremony(P16Publish publish);
 
 } // namespace xanadu::vagent
 

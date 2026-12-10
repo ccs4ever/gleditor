@@ -28,15 +28,14 @@ namespace xanadu::vagent {
 // Names match meta.cpp's mintMetaBindSet table exactly — both sides
 // file through findOrMintDimension, so whichever runs first files and
 // the other resolves the same DimRef. `entry`/`refs`/`ref`/`recipe`/
-// `refFor`/`meshRelocation` are the phase-3 set fragment objects use;
+// `refFor` are the phase-3 set fragment objects use;
 // the remaining apparatus dims are phase-4 surfaces.
 struct FragmentDims {
-  zigzag::DimRef entry{};          ///< d.entry — head → entry op
-  zigzag::DimRef refs{};           ///< d.refs — marking inventory rank
-  zigzag::DimRef ref{};            ///< d.ref — record → marked cell
-  zigzag::DimRef recipe{};         ///< d.recipe — replay template rank
-  zigzag::DimRef refFor{};         ///< d.refFor — ref-capture → slot
-  zigzag::DimRef meshRelocation{}; ///< d.mesh.relocation — "cell" mark
+  zigzag::DimRef entry{};  ///< d.entry — head → entry op
+  zigzag::DimRef refs{};   ///< d.refs — marking inventory rank
+  zigzag::DimRef ref{};    ///< d.ref — record → marked cell
+  zigzag::DimRef recipe{}; ///< d.recipe — replay template rank
+  zigzag::DimRef refFor{}; ///< d.refFor — ref-capture → slot
 };
 
 // The arena-resident fragment object compileFragment hangs on one
@@ -159,11 +158,12 @@ struct FragmentContext {
 //                  or recipe member cell — never +d.values, which evicts
 //                  links; a nameless operand slot has no record)
 //     +d.name    → name cell — NAME-record (label/call/run/dim);
-//                  absent → REF-record (only a reify copy writes one)
+//                  every record is a NAME-record: a cell a recipe member
+//                  or slot names is a reference cell, not an inventory entry
 //     +d.grab    → role cell ("call" | "run") — name-records only
-//     a reify copy's REF-record cells carry +d.mesh.relocation → "cell"
 //
-//   +d.recipe members (int64 positional content, +d.step chained)
+//   +d.recipe members (reference cells; a direction and a dim anchor
+//   are numbers; +d.step chained)
 //     literal member      int64 = source cell position (content copy)
 //     link tuple          four members: from pos, dim anchor
 //                         (+d.name→dim name, content Int64(DimRef)),

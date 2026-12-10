@@ -51,14 +51,14 @@ inline constexpr std::string_view kGenesisDimensionNames[] = {
     "d.stores", "d.role",     "d.store-refs",
 };
 
-/// The twelve apparatus dims §6.1's bind set carries — filed on the
+/// The eleven apparatus dims §6.1's bind set carries — filed on the
 /// persistent `d.dims` rank like every other minted name. The bind set's
 /// bound non-dim members (program root, agent cell, `validate` constants)
 /// bind at genesis (c) and never file.
 inline constexpr std::string_view kMetaDimensionNames[] = {
     "d.code",  "d.patch",      "d.weight",   "d.synapse",
     "d.entry", "d.patch-head", "d.validate", "d.refs",
-    "d.ref",   "d.recipe",     "d.refFor",   "d.mesh.relocation",
+    "d.ref",   "d.recipe",     "d.refFor",
 };
 
 /// The twenty-three `std:agent` dims the adapter `ensureDimension`-mints

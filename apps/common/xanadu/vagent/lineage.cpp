@@ -119,58 +119,6 @@ restateScopeArms(Store &lineage, xanadu::MicroversionId version,
   return version;
 }
 
-/// The one Int64 cells that still carry an arena position are the recipe
-/// members a reify copy writes (a later card converts them): each takes
-/// `+d.ref` from a `+d.refs` record and the `+d.mesh.relocation` marker. That
-/// Int64 is authored in the session arena — verbatim through promote, stale on
-/// the fold — so the publish restates every such cell at the twin of the
-/// position it names. Reference cells (operand slots, var slots, record fields)
-/// are not marked: promote relocates them by what they name.
-[[nodiscard]] xanadu::MicroversionId
-restateRefSlots(Store &lineage, xanadu::MicroversionId version,
-                ArenaManifold &arena, const zigzag::Promoted &promoted) {
-  std::unordered_map<zigzag::CellRef, zigzag::CellRef> twin;
-  twin.reserve(promoted.arena.size());
-  for (std::size_t i = 0; i < promoted.arena.size(); ++i)
-    twin.emplace(promoted.arena[i], promoted.cells[i]);
-  const auto twinOf = [&](zigzag::CellRef ref) {
-    if (!zigzag::isEphemeral(ref)) return ref;
-    const auto it = twin.find(ref);
-    return it == twin.end() ? zigzag::noCell : it->second;
-  };
-  const auto dimOf = [&](std::string_view name) {
-    for (const auto dim : arena.dimensions())
-      if (arena.textOf(dim) == name) return dim;
-    return zigzag::DimRef{zigzag::noCell};
-  };
-  const auto refsDim = dimOf("d.refs");
-  const auto refDim  = dimOf("d.ref");
-  const auto stepDim = dimOf("d.step");
-  if (refsDim == zigzag::noCell || refDim == zigzag::noCell ||
-      stepDim == zigzag::noCell)
-    return version;
-  const auto restate = [&](zigzag::CellRef slot) {
-    const auto named = zigzag::vortex::cellNumber(arena, slot);
-    if (!named) return;
-    const auto position = twinOf(*named);
-    if (position == zigzag::noCell || position == *named) return;
-    const auto foldSlot = twinOf(slot);
-    if (foldSlot == zigzag::noCell) return;
-    version = lineage.setValue(
-        version, foldSlot, xanadu::PrimediaSpan{}, xanadu::ValueKind::Int64,
-        std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(position)));
-  };
-  for (const auto head : promoted.arena) {
-    for (auto record = arena.linked(head, refsDim, zigzag::DimVector::POS);
-         record;
-         record = arena.linked(*record, stepDim, zigzag::DimVector::POS))
-      if (const auto slot =
-              arena.linked(*record, refDim, zigzag::DimVector::POS))
-        restate(*slot);
-  }
-  return version;
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -274,8 +222,6 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   if (arenaPositions.empty()) {
     promoted->version =
         restateScopeArms(lineage, promoted->version, arena, *promoted);
-    promoted->version =
-        restateRefSlots(lineage, promoted->version, arena, *promoted);
     return *promoted;
   }
 
@@ -332,8 +278,6 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
         "seedProgramImage: the promoted ops rank undercuts the authored "
         "enumeration");
   promoted->version = restateScopeArms(lineage, version, arena, *promoted);
-  promoted->version =
-      restateRefSlots(lineage, promoted->version, arena, *promoted);
   return *promoted;
 }
 
@@ -445,8 +389,6 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   }
   promoted->version =
       restateScopeArms(lineage, promoted->version, arena, *promoted);
-  promoted->version =
-      restateRefSlots(lineage, promoted->version, arena, *promoted);
 
   // 2. Filing BEFORE the rebuild: the sweep enumerates the still-live
   //    session arena — its session mints and any genesis re-mints from

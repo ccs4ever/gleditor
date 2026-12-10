@@ -36,14 +36,13 @@
  *    longer resolve drops with a `fault:<label>` `d.vars` record —
  *    the tombstone that keeps a resurrected tail-record from re-running.
  *  - `(e)` `+d.refs` rehydration last: name-records rebind by role
- *    (`call` → module `d.vars` → `+d.values` → op-or-head hop →
- *    `Int64(entryOp)`; `run`/other → the image/d.code label walk →
- *    `Int64(head)`); `+d.name`-bearing `+d.recipe` members write
- *    `Int64(ensureDimension(name))` into the `+d.refFor`-paired slot or
- *    the member itself; ordinary ref-records stay kind-guarded —
- *    `OpHandle` slots take `Int64(*handleTarget)`, `Int64` slots are
- *    emission-fixed and stay verbatim (the P16 checkpoint re-kind that
- *    makes donors arrive handle-kind is phase 6).
+ *    (`call` → module `d.vars` → `+d.values` → op-or-head hop → a reference
+ *    to the entry op; `run`/other → the image/d.code label walk → a
+ *    reference to the head); `+d.name`-bearing `+d.recipe` members rebind
+ *    their dimension by name into the `+d.refFor`-paired slot (a
+ *    reference) or the member itself (a number, the anchor). No marked
+ *    position survives to rehydrate: every other recipe member and slot is
+ *    a reference cell that promote relocates by what it names.
  *
  * Ordering is the contract: (b) precedes (c) because the bind set's
  * dims resolve through the sweep; (e) follows (d) because name-records
@@ -106,10 +105,9 @@ struct GenesisOutcome {
   std::size_t patchesReplayed{0};
   std::size_t patchesDropped{0};
   std::vector<CellRef> installedCopies;
-  // (e): the three sweep arms.
+  // (e): the two sweep arms.
   std::size_t nameRecordsRebound{0};
   std::size_t dimRecordsRebound{0};
-  std::size_t refRecordsRebound{0};
   /// Fault strings: (d) drops and (e) unwritten slots. A genesis that
   /// replays cleanly leaves this empty; faults here are records of
   /// compaction, never refusals.

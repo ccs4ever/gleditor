@@ -19,7 +19,7 @@
 namespace xanadu::vagent {
 namespace {
 
-/// The twelve apparatus dims §6.1's bind set carries, in file order.
+/// The eleven apparatus dims §6.1's bind set carries, in file order.
 constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.code", &MetaDimensions::code},
     {"d.patch", &MetaDimensions::patch},
@@ -32,7 +32,6 @@ constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.ref", &MetaDimensions::ref},
     {"d.recipe", &MetaDimensions::recipe},
     {"d.refFor", &MetaDimensions::refFor},
-    {"d.mesh.relocation", &MetaDimensions::meshRelocation},
 };
 
 /// `d.clone` — the binding dim `capture_slot_clone` appends `cap$N` cells
@@ -1445,6 +1444,7 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
   enum class Kind { Data, DimAnchor, RefCapture };
   std::vector<Kind> kinds(members.size(), Kind::Data);
   std::set<std::size_t> consumed;
+  std::set<std::size_t> directions;
   for (std::size_t i = 0; i < members.size(); ++i) {
     const auto m = members[i];
     if (arena.linked(m, binds_.dims.refFor, Posward)) {
@@ -1457,6 +1457,7 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
         return std::unexpected("reify: dim-name member has no (from, dir, to) "
                                "neighbours");
       consumed.insert({i - 1, i + 1, i + 2});
+      directions.insert(i + 1);
     }
   }
 
@@ -1481,20 +1482,12 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     fresh.emplace(source, twin);
     return twin;
   };
-  const auto writeInt = [&](CellRef cell, std::int64_t value) {
-    vagent::writeInt(arena, cell, value);
-  };
   const auto mapped = [&](CellRef source) {
     const auto found = fresh.find(source);
     return found != fresh.end() ? found->second : source;
   };
-  // A recorded position may arrive OpHandle-kind: a checkpoint-re-kinded
-  // donor's marked cells keep `*handleTarget` naming the promoted
-  // position of the cell the int64 spelled in-session (spec :2422-2428 —
-  // the donor stays re-kinded through (d), (e) rehydrating last), while
-  // palette-minted copy cells and in-session recipes stay Int64. Reading
-  // either kind through one arm keeps the replay kind-guarded the same
-  // way (e)'s ref arm is.
+  // A recipe member naming a cell is a reference cell; a tuple's direction
+  // is a number. One read covers both so the replay needs no kind guard.
   const auto posOf = [&](CellRef cell) -> std::optional<std::int64_t> {
     if (arena.valueKindOf(cell) == xanadu::ValueKind::OpHandle)
       if (const auto target = arena.handleTarget(cell))
@@ -1546,13 +1539,12 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     if (const auto nameCell = arena.linked(m, dims.name, Posward)) {
       const auto dim = resolveDimension(arena.textOf(*nameCell));
       if (!dim) return std::unexpected(dim.error());
-      writeReferent(arena, newSlot, *dim, *slot);
+      writeReferent(arena, newSlot, *dim);
     } else {
       const auto referent = posOf(*slot);
       if (!referent)
-        return std::unexpected("reify: ref-capture slot has no int64 referent");
-      writeReferent(arena, newSlot, mapped(static_cast<CellRef>(*referent)),
-                    *slot);
+        return std::unexpected("reify: ref-capture slot has no referent");
+      writeReferent(arena, newSlot, mapped(static_cast<CellRef>(*referent)));
     }
     // `cap$N` arm: a `+d.values` edge marks a capture member — the
     // slot's int64 names the binding whose `d.clone` rank takes this
@@ -1563,8 +1555,7 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     if (arena.linked(m, dims.values, Posward)) {
       const auto referent = posOf(*slot);
       if (!referent)
-        return std::unexpected(
-            "reify: capture slot has no int64 binding referent");
+        return std::unexpected("reify: capture slot has no binding referent");
       const auto binding  = mapped(static_cast<CellRef>(*referent));
       const auto cloneDim = resolveDimension(kCloneDimName);
       if (!cloneDim) return std::unexpected(cloneDim.error());
@@ -1576,9 +1567,8 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
 
   // `+d.refs` regeneration on the copy — the same chain shape the memo
   // records and the recipe use: head `+d.refs → first`, `+d.step`
-  // thereafter. Name-records re-link to fresh verbatim name cells;
-  // ref-records re-point through the map and the re-pointed cell takes
-  // a fresh `d.mesh.relocation → "cell"` marker.
+  // thereafter. Name-records re-link to fresh verbatim name cells and
+  // re-point their slot through the map.
   std::optional<CellRef> refsTail;
   const auto appendRef = [&](CellRef record) {
     if (!refsTail)
@@ -1601,6 +1591,12 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     const auto name   = arena.linked(rec, dims.name, Posward);
     if (!target)
       return std::unexpected("reify: +d.refs record has no +d.ref cell");
+    // Only a name-record is an inventory entry: every cell a recipe member or
+    // a slot names is a reference cell, which promote relocates by what it
+    // names, so nothing writes a nameless record for one.
+    if (!name)
+      return std::unexpected("reify: +d.refs record carries no +d.name — the "
+                             "inventory holds name-records only");
     // The referent: an internal cell re-points to its member twin. An
     // *external* one cannot be re-marked verbatim — `+d.ref` is a
     // single-link dim, so the copy's edge would evict the original
@@ -1618,49 +1614,42 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
     const auto copy = arena.makeCell();
     zigzag::expectWritten(
         arena.link(copy, binds_.dims.ref, Posward, markedCopy));
-    if (name) {
-      zigzag::expectWritten(arena.link(copy, dims.name, Posward,
-                                       arena.makeCell(arena.textOf(*name))));
-      if (const auto role = arena.linked(rec, dims.grab, Posward))
-        zigzag::expectWritten(arena.link(copy, dims.grab, Posward,
-                                         arena.makeCell(arena.textOf(*role))));
-    } else {
-      zigzag::expectWritten(arena.link(markedCopy, binds_.dims.meshRelocation,
-                                       Posward, arena.makeCell("cell")));
-    }
+    zigzag::expectWritten(arena.link(copy, dims.name, Posward,
+                                     arena.makeCell(arena.textOf(*name))));
+    if (const auto role = arena.linked(rec, dims.grab, Posward))
+      zigzag::expectWritten(arena.link(copy, dims.grab, Posward,
+                                       arena.makeCell(arena.textOf(*role))));
     appendRef(copy);
   }
 
   // `+d.recipe` regeneration — a self-describing copy, same taxonomy,
-  // positions rewritten through the fresh map. The copy's members stay
-  // marked numbers, not reference cells: its referents are replay products
-  // genesis re-mints from the patch record, and a reference cell would make
-  // promote carry them too, installing the clause twice. Each member joins
-  // the copy's `+d.refs` inventory with a relocation marker.
+  // positions rewritten through the fresh map. A member naming a cell is a
+  // reference cell, as the emitter's are; a tuple's direction and a dimension
+  // anchor are numbers. Carrying the copy's cells by reference is safe
+  // because the learned-clause replay recognises a carried copy (genesis
+  // `replayPatch`) instead of installing a second one.
   std::optional<CellRef> recipeTail;
   for (std::size_t i = 0; i < members.size(); ++i) {
     const auto m = members[i];
-    const auto c = arena.makeCell();
+    CellRef c    = zigzag::noCell;
     switch (kinds[i]) {
     case Kind::DimAnchor: {
       const auto nameCell = arena.linked(m, dims.name, Posward);
       const auto dim      = resolveDimension(arena.textOf(*nameCell));
       if (!dim) return std::unexpected(dim.error());
-      writeInt(c, static_cast<std::int64_t>(*dim));
+      c = arena.makeScalarCell(static_cast<std::int64_t>(*dim));
       zigzag::expectWritten(arena.link(
           c, dims.name, Posward, arena.makeCell(arena.textOf(*nameCell))));
       break;
     }
     case Kind::RefCapture: {
       const auto slot = arena.linked(m, binds_.dims.refFor, Posward);
+      c               = zigzag::vortex::makeSlot(arena, mapped(*slot));
       zigzag::expectWritten(
           arena.link(c, binds_.dims.refFor, Posward, mapped(*slot)));
       if (const auto binding = arena.linked(m, dims.values, Posward))
         zigzag::expectWritten(
             arena.link(c, dims.values, Posward, mapped(*binding)));
-      // The member is its own endpoint record: its content is its own
-      // position in the copy.
-      writeInt(c, static_cast<std::int64_t>(c));
       break;
     }
     case Kind::Data: {
@@ -1668,25 +1657,13 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
       if (!pos)
         return std::unexpected(
             "reify: unclassified recipe member on the copy pass");
-      if (consumed.contains(i)) {
-        // Tuple endpoint/direction field: endpoints remap through
-        // the map, the direction sign stays verbatim.
-        const auto source = static_cast<CellRef>(*pos);
-        writeInt(c, fresh.contains(source)
-                        ? static_cast<std::int64_t>(fresh.at(source))
-                        : *pos);
-      } else {
-        writeInt(c,
-                 static_cast<std::int64_t>(mapped(static_cast<CellRef>(*pos))));
-      }
+      if (directions.contains(i))
+        c = arena.makeScalarCell(*pos);
+      else
+        c = zigzag::vortex::makeSlot(arena, mapped(static_cast<CellRef>(*pos)));
       break;
     }
     }
-    zigzag::expectWritten(arena.link(c, binds_.dims.meshRelocation, Posward,
-                                     arena.makeCell("cell")));
-    const auto rec = arena.makeCell();
-    zigzag::expectWritten(arena.link(rec, binds_.dims.ref, Posward, c));
-    appendRef(rec);
     if (!recipeTail)
       zigzag::expectWritten(
           arena.link(newHead, binds_.dims.recipe, Posward, c));
