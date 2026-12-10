@@ -29,6 +29,8 @@ enum class NotNumber : std::uint8_t {
   Reference,
   /// A string value: text that was never minted as a number.
   Text,
+  /// Absent: there is no value to read as one.
+  Absent,
 };
 
 /// The value as an Int64, or why it is not one. A Double truncates, a Bool is
@@ -46,6 +48,8 @@ integerOf(const CellValue &value) noexcept {
           return held ? 1 : 0;
         else if constexpr (std::same_as<Held, CellReference>)
           return std::unexpected{NotNumber::Reference};
+        else if constexpr (std::same_as<Held, Absent>)
+          return std::unexpected{NotNumber::Absent};
         else
           return std::unexpected{NotNumber::Text};
       },
@@ -66,6 +70,8 @@ realOf(const CellValue &value) noexcept {
           return held ? 1.0 : 0.0;
         else if constexpr (std::same_as<Held, CellReference>)
           return std::unexpected{NotNumber::Reference};
+        else if constexpr (std::same_as<Held, Absent>)
+          return std::unexpected{NotNumber::Absent};
         else
           return std::unexpected{NotNumber::Text};
       },
@@ -74,9 +80,15 @@ realOf(const CellValue &value) noexcept {
 
 [[nodiscard]] constexpr std::string_view
 describe(const NotNumber why) noexcept {
-  return why == NotNumber::Reference ? "a reference names a cell and is not a "
-                                       "number"
-                                     : "a string value is not a number";
+  switch (why) {
+  case NotNumber::Reference:
+    return "a reference names a cell and is not a number";
+  case NotNumber::Absent:
+    return "an absent value is not a number";
+  case NotNumber::Text:
+    break;
+  }
+  return "a string value is not a number";
 }
 
 /// Thrown where a number is wanted and the operand is none. The VM catches it
@@ -86,6 +98,13 @@ struct OperandIsNotANumber : std::invalid_argument {
   explicit OperandIsNotANumber(const NotNumber reason)
       : std::invalid_argument(std::string{describe(reason)}), why(reason) {}
   NotNumber why;
+};
+
+/// Thrown where an operand must name a cell and is absent. Caught at the
+/// opcode boundary like OperandIsNotANumber, as a Precondition fault.
+struct OperandIsAbsent : std::invalid_argument {
+  OperandIsAbsent()
+      : std::invalid_argument("an absent operand names no cell") {}
 };
 
 /// integerOf for a site that cannot go on without a number.

@@ -972,15 +972,14 @@ private:
   void clearTypedRegister(CellRef slot);
   void writeCellReferences(std::span<const CellRef> outputSlots,
                            const std::vector<CellValue> &values,
-                           bool preserveTypedRegisters = false,
-                           bool falseIsAbsent          = false);
+                           bool preserveTypedRegisters = false);
   /// Write one output the way its value says: a reference is published (the
   /// slot names the cell and holds a reference cell), anything else is a plain
   /// value and drops any reference the slot carried. Decided per value, not
   /// per opcode, so an opcode that yields a cell only sometimes (Resolve) needs
   /// no table flag.
   std::optional<CellRef> writeOutput(CellRef slot, const CellValue &value,
-                                     WriteFault *fault, bool absent = false);
+                                     WriteFault *fault);
   /// The cell operand @p index of an instruction names as a reference: the
   /// target a producer published for it, or the one a reference cell holds.
   /// nullopt for an operand that is any other value.
@@ -1024,9 +1023,6 @@ private:
   std::shared_ptr<RetainedGroupsAccounting> retainedGroupsAccounting_{
       std::make_shared<RetainedGroupsAccounting>(
           frameLimits_.maxRetainedGroupsReferences)};
-  /// Whether the Find that ran last answered absence, not a member whose value
-  /// is false; the writer needs it because both are the same CellValue.
-  bool findAbsent_{false};
   bool relationProviderActive_{false};
   std::unordered_map<std::string, RelationProvider> relationProviders_;
   LogicalClosureLimits closureLimits_;

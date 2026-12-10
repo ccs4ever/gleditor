@@ -2216,6 +2216,15 @@ ArenaResult ArenaManifold::setValueBits(const CellRef cell,
   return this;
 }
 
+ArenaResult ArenaManifold::setAbsent(const CellRef cell) {
+  if (const auto set = setValueBits(cell, absentValueKind, 0); !set) return set;
+  return setContent(cell, {});
+}
+
+bool ArenaManifold::holdsAbsent(const CellRef cell) const noexcept {
+  return absentValueKind == valueKindOf(cell);
+}
+
 ArenaResult ArenaManifold::link(const CellRef from, const DimRef dim,
                                 const DimVector dir,
                                 const std::optional<CellRef> to) {
@@ -3412,7 +3421,7 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         }
       }
     }
-    const auto kind = from.valueKindOf(arena);
+    const auto kind = zigzag::persistedKindOf(from.valueKindOf(arena));
 
     // A scalar that carries text other than its own rendering is a record: the
     // text is its role (a closure descriptor's "count.min-formals") and the

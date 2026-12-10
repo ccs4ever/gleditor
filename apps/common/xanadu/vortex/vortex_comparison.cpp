@@ -80,6 +80,10 @@ ComparisonValue classify(CellValue value) {
           // is an identity, ordered by no scalar comparison.
           throw std::invalid_argument(
               "VQL comparison does not support structural handles");
+        } else if constexpr (std::same_as<T, Absent>) {
+          // Absent is no scalar and has no order, as a handle has none.
+          throw std::invalid_argument(
+              "VQL comparison does not order an absent value");
         } else {
           return std::forward<decltype(held)>(held);
         }
@@ -189,6 +193,11 @@ bool equalByValue(const CellValue &left, const CellValue &right) {
   if (std::holds_alternative<CellReference>(left) ||
       std::holds_alternative<CellReference>(right))
     return left == right;
+  // Absent equals nothing, itself included: "no cell" met "no cell" is not a
+  // fact the two share, and it is how unify treats it.
+  if (std::holds_alternative<Absent>(left) ||
+      std::holds_alternative<Absent>(right))
+    return false;
   if (std::holds_alternative<std::string>(left) &&
       std::holds_alternative<std::string>(right))
     return std::get<std::string>(left) == std::get<std::string>(right);

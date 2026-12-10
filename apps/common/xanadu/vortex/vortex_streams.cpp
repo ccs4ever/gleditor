@@ -200,8 +200,11 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
       outputs.emplace_back(static_cast<std::int64_t>(noCell));
     } else {
       clearTypedRegister(target);
+      // A source slot that names no cell copies as absent, a value, so the
+      // copy keeps what the source said instead of a number standing for it.
       outputs.emplace_back(
-          static_cast<std::int64_t>(source.scalar.value_or(noCell)));
+          source.scalar ? CellValue{static_cast<std::int64_t>(*source.scalar)}
+                        : absentAnswer());
     }
   }
   return {};

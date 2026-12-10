@@ -62,6 +62,9 @@ std::string formatCellBrief(const zigzag::ArenaManifold &manifold,
     if (val) {
       oss << ":@" << *val;
     }
+  } else if (kind == zigzag::absentValueKind) {
+    // Shown as what it is: a cell that holds false would read ":false".
+    oss << ":absent";
   } else {
     std::string text = manifold.textOf(master);
     if (!text.empty()) {
@@ -666,50 +669,53 @@ AsciiVisualizer::renderCellInspection(const zigzag::ArenaManifold &manifold,
 
   auto kind = manifold.valueKindOf(cell);
   oss << "ValueKind: ";
-  switch (kind) {
-  case xanadu::ValueKind::None:
-    oss << "None (string/untyped)\n";
-    break;
-  // valueKindOf and asDouble/asInt64/asBool both read the same cell slot's
-  // valueKind field (arena_manifold.cpp), so a case matching the kind
-  // guarantees the corresponding accessor returns a value.
-  case xanadu::ValueKind::Double: {
-    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-    const auto doubleVal = *manifold.asDouble(cell);
-    oss << "Double (" << doubleVal << ")\n";
-    break;
-  }
-  case xanadu::ValueKind::Int64: {
-    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-    const auto int64Val = *manifold.asInt64(cell);
-    oss << "Int64 (" << int64Val << ")\n";
-    break;
-  }
-  case xanadu::ValueKind::Bool: {
-    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
-    const auto boolVal = *manifold.asBool(cell);
-    oss << "Bool (" << (boolVal ? "true" : "false") << ")\n";
-    break;
-  }
-  case xanadu::ValueKind::OpHandle: {
-    const auto target = manifold.handleTarget(cell);
-    oss << "OpHandle (@" << (target ? std::to_string(*target) : "unknown")
-        << ")\n";
-    break;
-  }
-  case xanadu::ValueKind::ExternRef: {
-    oss << "ExternRef\n";
-    break;
-  }
-  case xanadu::ValueKind::ForeignOpHandle: {
-    oss << "ForeignOpHandle\n";
-    break;
-  }
-  case xanadu::ValueKind::Timestamp: {
-    oss << "Timestamp (" << manifold.textOf(cell) << ")\n";
-    break;
-  }
-  }
+  if (kind == zigzag::absentValueKind)
+    oss << "Absent (no cell, not false)\n";
+  else
+    switch (kind) {
+    case xanadu::ValueKind::None:
+      oss << "None (string/untyped)\n";
+      break;
+    // valueKindOf and asDouble/asInt64/asBool both read the same cell slot's
+    // valueKind field (arena_manifold.cpp), so a case matching the kind
+    // guarantees the corresponding accessor returns a value.
+    case xanadu::ValueKind::Double: {
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      const auto doubleVal = *manifold.asDouble(cell);
+      oss << "Double (" << doubleVal << ")\n";
+      break;
+    }
+    case xanadu::ValueKind::Int64: {
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      const auto int64Val = *manifold.asInt64(cell);
+      oss << "Int64 (" << int64Val << ")\n";
+      break;
+    }
+    case xanadu::ValueKind::Bool: {
+      // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+      const auto boolVal = *manifold.asBool(cell);
+      oss << "Bool (" << (boolVal ? "true" : "false") << ")\n";
+      break;
+    }
+    case xanadu::ValueKind::OpHandle: {
+      const auto target = manifold.handleTarget(cell);
+      oss << "OpHandle (@" << (target ? std::to_string(*target) : "unknown")
+          << ")\n";
+      break;
+    }
+    case xanadu::ValueKind::ExternRef: {
+      oss << "ExternRef\n";
+      break;
+    }
+    case xanadu::ValueKind::ForeignOpHandle: {
+      oss << "ForeignOpHandle\n";
+      break;
+    }
+    case xanadu::ValueKind::Timestamp: {
+      oss << "Timestamp (" << manifold.textOf(cell) << ")\n";
+      break;
+    }
+    }
 
   std::string text = manifold.textOf(cell);
   oss << "Text Content: \"" << text << "\" (" << text.size() << " bytes)\n";

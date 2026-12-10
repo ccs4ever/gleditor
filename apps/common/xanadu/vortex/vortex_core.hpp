@@ -41,17 +41,27 @@ struct CellReference {
                          const CellReference &) = default;
 };
 
-using CellValue =
-    std::variant<std::string, double, std::int64_t, bool, CellReference>;
+/// No cell, no number, no text: what a read that found nothing answers. A
+/// type of its own rather than std::monostate, because monostate is what a
+/// default-constructed variant holds, so an uninitialised CellValue would read
+/// as a deliberate answer. It is a value, so it survives a memo hit, a copy and
+/// every path that moves only the value.
+struct Absent {
+  friend bool operator==(const Absent &, const Absent &) = default;
+};
 
-/// What an opcode or stdlib routine answers when it has no cell to give. As a
-/// value it is the Bool false, so Not and BranchFalseCell read it as false; it
-/// becomes the empty reference only where the VM publishes it into a slot
-/// (writeCellReferences records the slot as naming no cell). The value alone
-/// cannot be told from data that is false: a consumer that must ask asks the
-/// slot with IsAbsent, and never compares a number, so no Int64 (0 included)
-/// means "no cell".
-[[nodiscard]] inline CellValue absentAnswer() { return CellValue{false}; }
+using CellValue = std::variant<std::string, double, std::int64_t, bool,
+                               CellReference, Absent>;
+
+/// How an absent value reads where a value is shown. Never "false": a person
+/// reading a result must be able to tell a cell that holds false from no cell.
+inline constexpr std::string_view absentText{"absent"};
+
+/// What an opcode or stdlib routine answers when it has no cell to give. It is
+/// false to the truth test (Not and BranchFalseCell read it so, which keeps
+/// compiled code working) and nothing else: IsAbsent alone tells it from a cell
+/// that holds false, 0 or "". No Int64 (0 included) means "no cell".
+[[nodiscard]] inline CellValue absentAnswer() { return CellValue{Absent{}}; }
 
 /// A fresh reference cell naming @p reference's cell. A reference to a cell
 /// the arena does not hold is a caller's error, told by name, not a number
@@ -67,12 +77,17 @@ inline CellRef makeReferenceCell(ArenaManifold &arena,
 }
 
 /// A fresh cell holding @p value: text as content, a number or boolean as a
-/// scalar cell, a reference as a reference cell.
+/// scalar cell, a reference as a reference cell. Absent is refused: it is the
+/// lack of a cell, so a cell minted to hold it would be the sentinel it
+/// replaces. A slot that already exists records it through writeValue.
 inline CellRef makeValueCell(ArenaManifold &arena, const CellValue &value) {
   return std::visit(
       [&arena](const auto &held) -> CellRef {
         using T = std::decay_t<decltype(held)>;
-        if constexpr (std::is_same_v<T, std::string>)
+        if constexpr (std::is_same_v<T, Absent>)
+          throw std::invalid_argument(
+              "absent names no cell, so no cell is minted to hold it");
+        else if constexpr (std::is_same_v<T, std::string>)
           return arena.makeCell(held);
         else if constexpr (std::is_same_v<T, CellReference>)
           return makeReferenceCell(arena, held);

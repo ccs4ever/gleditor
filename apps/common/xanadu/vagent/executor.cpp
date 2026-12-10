@@ -3239,6 +3239,9 @@ void VagentExecutor::injectPercept(
           } else if constexpr (std::is_same_v<T,
                                               zigzag::vortex::CellReference>) {
             return zigzag::vortex::makeReferenceCell(arena, v);
+          } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+            throw std::invalid_argument(
+                "a percept field cannot carry an absent value");
           } else if constexpr (std::is_same_v<T, bool>) {
             const auto cell =
                 arena.makeCell(v ? std::string{"true"} : std::string{"false"});

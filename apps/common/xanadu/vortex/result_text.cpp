@@ -19,6 +19,8 @@ std::string resultText(const CellValue &value) {
           return held;
         else if constexpr (std::is_same_v<T, CellReference>)
           return referenceText(held);
+        else if constexpr (std::is_same_v<T, Absent>)
+          return std::string{absentText};
         else
           return xanadu::scalarValue(held).text;
       },

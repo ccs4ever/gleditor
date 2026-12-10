@@ -180,8 +180,8 @@ TEST(VortexVMTest, LinkOutputsCarryCellIdentityIntoFollowingOperations) {
   ASSERT_TRUE(missingResult.success) << missingResult.errorMessage;
   EXPECT_FALSE(h.vm.cellReferenceOf(firstOut));
   EXPECT_FALSE(h.vm.cellReferenceOf(secondOut));
-  // Absent is the empty reference with a false value, not a number.
-  EXPECT_EQ(h.core.render(firstOut), CellValue{false});
+  // Absent is the empty reference holding the Absent value, not a number.
+  EXPECT_EQ(h.core.render(firstOut), absentAnswer());
 }
 
 TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {

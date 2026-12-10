@@ -644,3 +644,17 @@ absence of an answer's kind. Detail, the refused alternatives and the tests are 
   consumer (`term.field`) still sees `false` for a missing member, and its `Linked` answer is unread.
   Stdlib and the `.vagent` sources read none of them by truth.
 
+### G9
+
+Absence is a `CellValue` (`Absent`), where G8 kept it in VM slot state. The core change, the
+per-visitor table, the unify decision and the promote investigation are in
+`vortex-operand-references.md` §28.
+
+- **Front ends needing a case.** The compiler named every `CellValue` visitor that had no generic
+  fallback: `resultText`, vicon's driver, the vagent adapter, executor and percept codec, vlace
+  readback, the mesh evaluator and the VQL comparison. vql, vpl and vprolog read results through
+  `resultText` and `render`, so they print "absent". vpl's `persistedCellText` and `vqlResultRows`
+  keep writing `false` for an absent cell (part 1 changes no persisted record).
+- **No change needed.** The VQL view probes and vlace `linked` already ask `IsAbsent` (G8); it now
+  reads the value as well as the table. vagent's `Find` consumer (`term.field`) reads a missing
+  member as a falsy value, still true of `Absent`.

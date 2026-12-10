@@ -57,6 +57,11 @@ std::string formatCell(const ArenaManifold &arena, CellRef c) {
 }
 
 std::string persistedCellText(const ArenaManifold &arena, const CellRef cell) {
+  // Part 1 of G9 leaves what a row persists as G8 wrote it: an absent cell
+  // was the Bool false. What a result row holds for absence is the owner's
+  // to decide (vortex-operand-references.md section 28, "Promote and
+  // persistence").
+  if (arena.holdsAbsent(cell)) return xanadu::scalarValue(false).text;
   if (const auto value = arena.asInt64(cell)) {
     return xanadu::scalarValue(*value).text;
   }

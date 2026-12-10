@@ -227,7 +227,9 @@ VortexCore::writeValue(CellRef cell, const std::int64_t offset,
                        master);
     return std::nullopt;
   }
-  if (std::holds_alternative<double>(replacement)) {
+  if (std::holds_alternative<Absent>(replacement)) {
+    zigzag::expectWritten(arena_.setAbsent(master));
+  } else if (std::holds_alternative<double>(replacement)) {
     zigzag::expectWritten(arena_.setValueBits(
         master, xanadu::ValueKind::Double,
         xanadu::canonicalDoubleBits(std::get<double>(replacement))));
@@ -337,7 +339,9 @@ std::optional<CellValue> VortexCore::render(CellRef cell) const {
   }
   const CellRef master = masterOf(cell);
   const auto kind      = arena_.valueKindOf(master);
-  if (kind == xanadu::ValueKind::Double) {
+  if (kind == zigzag::absentValueKind) {
+    return absentAnswer();
+  } else if (kind == xanadu::ValueKind::Double) {
     auto d = arena_.asDouble(master);
     if (d) return *d;
   } else if (kind == xanadu::ValueKind::Int64) {
@@ -375,6 +379,7 @@ bool VortexCore::evaluateTruthiness(const CellValue &val) {
   }
   // A reference names a cell that exists, the way a non-empty value does.
   if (std::holds_alternative<CellReference>(val)) return true;
+  if (std::holds_alternative<Absent>(val)) return false;
   return xanadu::evaluateStringTruthiness(std::get<std::string>(val));
 }
 

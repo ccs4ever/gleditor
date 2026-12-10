@@ -188,6 +188,8 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
             else if constexpr (std::same_as<Value,
                                             zigzag::vortex::CellReference>)
               return "#" + std::to_string(value.cell);
+            else if constexpr (std::same_as<Value, zigzag::vortex::Absent>)
+              return std::string{zigzag::vortex::absentText};
             else
               return std::to_string(value);
           },
