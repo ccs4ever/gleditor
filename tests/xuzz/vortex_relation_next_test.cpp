@@ -333,8 +333,7 @@ TEST(VortexRelationNextTest, ExhaustionClearsAReferenceFromAnEarlierHit) {
   ASSERT_TRUE(executed.success) << executed.errorMessage;
   EXPECT_EQ(h.core.render(first.found), CellValue{false});
   EXPECT_EQ(h.answerText(first.answers[0]), "<absent>");
-  EXPECT_EQ(h.core.render(derefed),
-            CellValue{static_cast<std::int64_t>(noCell)});
+  EXPECT_EQ(h.core.render(derefed), absentAnswer());
 }
 
 TEST(VortexRelationNextTest, AHitUnderAChoiceIsUndoneByFail) {

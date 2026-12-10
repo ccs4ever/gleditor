@@ -42,6 +42,12 @@ struct CellReference {
 using CellValue =
     std::variant<std::string, double, std::int64_t, bool, CellReference>;
 
+/// What an opcode or stdlib routine answers when it has no cell to give: the
+/// empty reference, whose value is the truth value false. A consumer branches
+/// on it with the opcodes it already has (Not, BranchFalseCell) and never
+/// compares a number, so no Int64 (0 included) means "no cell".
+[[nodiscard]] inline CellValue absentAnswer() { return CellValue{false}; }
+
 /// A fresh reference cell naming @p reference's cell. A reference to a cell
 /// the arena does not hold is a caller's error, told by name, not a number
 /// stored in its place.

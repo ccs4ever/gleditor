@@ -892,7 +892,7 @@ TEST(VAgentCompilerTest, CellsVariableAnchorTraversesTheReferredCell) {
   const auto member = h.arena.makeCell("payload");
   const auto child  = h.arena.makeCell("child");
   ASSERT_TRUE(h.arena.link(member, items, zigzag::DimVector::POS, child));
-  const auto box = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const auto box = h.arena.makeReference(member).value();
   const CompilerBindings bindings{{"target", {box, Type{"Cell", {}}}}};
   auto statement = h.compile(R"(cells"$target/d.items")", bindings);
   ASSERT_TRUE(statement);
@@ -1064,7 +1064,7 @@ TEST(VAgentCompilerTest, CapAnchorsResolveOnlyOnStateSideCaptures) {
   const auto member = h.arena.makeCell("payload");
   const auto child  = h.arena.makeCell("child");
   ASSERT_TRUE(h.arena.link(member, items, zigzag::DimVector::POS, child));
-  const auto box = h.arena.makeScalarCell(static_cast<std::int64_t>(member));
+  const auto box = h.arena.makeReference(member).value();
   // A frame-bound capture has no emission-time cell to name — the
   // state-side bit is what an anchor requires. `$cap_0` is the anchor
   // spelling of the `cap$0` env alias (vql's $var charset is [alnum_]).

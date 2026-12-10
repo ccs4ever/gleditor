@@ -591,6 +591,25 @@ public:
       std::pair<const xanadu::Store *, CellRef>>
   resolveSourceCell(CellRef ref) const noexcept;
 
+  /// The store a cell belongs to and the operation that made it there.
+  struct CellOwner {
+    const xanadu::Store *store{nullptr};
+    CellRef op{noCell};
+    bool operator==(const CellOwner &) const = default;
+  };
+
+  /**
+   * @brief Which store owns @p ref, and its operation in that store.
+   *
+   * A proxy is walked to the foreign cell it stands for and through its space
+   * to that space's store; a base cell's store is the arena's own, since a
+   * promoted or stored cell keeps its number. Nothing for a cell the
+   * evaluation minted, which no store holds until promote() writes it. This is
+   * the one place an arena cell becomes a store's identity, so a writer asks
+   * here instead of carrying that identity beside the cell.
+   */
+  [[nodiscard]] std::optional<CellOwner> ownerOf(CellRef ref) const noexcept;
+
   /**
    * @brief Mint a cell quoting @p content, addressed in @p space's scrolls.
    *
@@ -846,7 +865,15 @@ public:
   [[nodiscard]] std::optional<double> asDouble(CellRef ref) const noexcept;
   [[nodiscard]] std::optional<bool> asBool(CellRef ref) const noexcept;
   [[nodiscard]] std::optional<std::int64_t> asInt64(CellRef ref) const noexcept;
+  /// The cell a reference cell names. A proxy of a stored reference answers
+  /// the proxy of its target, when that proxy exists.
   [[nodiscard]] std::optional<CellRef> handleTarget(CellRef ref) const noexcept;
+
+  /// handleTarget(), minting the target's proxy when @p ref is a proxy of a
+  /// stored reference whose target nobody has asked for yet. A read of a
+  /// loaded store's reference cell must answer a reference whether or not its
+  /// target was reached before, as linkedMinting() does for a neighbour.
+  [[nodiscard]] std::optional<CellRef> handleTargetMinting(CellRef ref);
 
   /// @p ref's content as bytes. Scratch spans are read from this arena's own
   /// buffer; any other span needs @p reader, and is skipped when it is null.
@@ -1313,6 +1340,14 @@ private:
   };
   std::vector<SpaceAdoption> spaceAdoptions_;
   std::vector<std::unordered_map<CellRef, CellRef>> spaceProxies_;
+  /// The foreign cell a proxy stands for and the manifold that holds it.
+  struct ForeignCell {
+    const Manifold *manifold{nullptr};
+    ForeignRef ref;
+  };
+  [[nodiscard]] std::optional<ForeignCell>
+  foreignCellOf(CellRef ref) const noexcept;
+
   std::vector<ProxyEntry> proxyOrder_;
   std::vector<CellRef> spaceStoreRefsTail_;
   std::vector<std::optional<DimRef>> spaceStoreRefsDimensions_;

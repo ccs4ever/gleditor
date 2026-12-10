@@ -25,6 +25,8 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 
 namespace {
@@ -360,13 +362,18 @@ TEST(ScalarTest, aResultRowQuotingAStoreTranscludesItsBytes) {
   Store output(perma);
   const auto typed = source.insert(MicroversionId{}, 0, "quoted line");
   const auto spans = source.rebuild(typed).spansFor(0, 6);
+  auto at          = source.sliceGenesis(MicroversionId{});
+  at               = source.makeCell(at, "first");
+  const auto first = source.cellRefOf(at).value();
+  zigzag::ArenaManifold arena;
+  const auto space = xanadu::attachResultStore(arena, source, at);
   const std::vector<xanadu::ResultRow> rows{
       {.text    = "quoted",
-       .sources = {xanadu::storeCellRef(source, 1).value()},
+       .sources = {zigzag::vortex::CellReference{arena.proxyFor(space, first)}},
        .quote   = xanadu::QuotedSpans{.store = &source, .spans = spans}},
   };
-  const auto version = xanadu::writeResultSlice(output, rows);
-  const auto read    = xanadu::readResultSlice(output, version);
+  const auto version = xanadu::writeResultSlice(output, rows, arena);
+  const auto read    = xanadu::readResultSlice(output, version, arena);
   ASSERT_EQ(read.size(), 1U);
   EXPECT_EQ(read[0], rows[0]);
   ASSERT_TRUE(read[0].quote.has_value());
@@ -383,31 +390,39 @@ TEST(ScalarTest, aResultRowQuotingAnUnreachableScrollIsRefused) {
            xanadu::QuotedSpans{.store = &source,
                                .spans = source.rebuild(typed).spansFor(0, 6)}},
   };
-  EXPECT_THROW(std::ignore = xanadu::writeResultSlice(output, rows),
+  zigzag::ArenaManifold arena;
+  EXPECT_THROW(std::ignore = xanadu::writeResultSlice(output, rows, arena),
                std::invalid_argument);
   EXPECT_EQ(output.opCount(), 0U);
 }
 
 TEST(ScalarTest, resultSliceKeepsRowsValuesAndSourceReferences) {
   Store source;
-  auto at = source.sliceGenesis(MicroversionId{});
-  at      = source.makeCell(at, "first");
-  at      = source.makeCell(at, "second");
+  auto at           = source.sliceGenesis(MicroversionId{});
+  at                = source.makeCell(at, "first");
+  const auto first  = source.cellRefOf(at).value();
+  at                = source.makeCell(at, "second");
+  const auto second = source.cellRefOf(at).value();
   Store store;
-  const std::vector<xanadu::ResultRow> rows{
-      {.text = "12", .sources = {xanadu::storeCellRef(source, 1).value()}},
-      {.text = "ready", .sources = {xanadu::storeCellRef(source, 2).value()}},
+  zigzag::ArenaManifold arena;
+  const auto space = xanadu::attachResultStore(arena, source, at);
+  const auto from  = [&](const zigzag::CellRef cell) {
+    return zigzag::vortex::CellReference{arena.proxyFor(space, cell)};
   };
-  const auto version = xanadu::writeResultSlice(store, rows);
-  EXPECT_EQ(xanadu::readResultSlice(store, version), rows);
+  const std::vector<xanadu::ResultRow> rows{
+      {.text = "12", .sources = {from(first)}},
+      {.text = "ready", .sources = {from(second)}},
+  };
+  const auto version = xanadu::writeResultSlice(store, rows, arena);
+  EXPECT_EQ(xanadu::readResultSlice(store, version, arena), rows);
 
   const auto manifold = store.rebuildManifold(version);
   const auto dim      = manifold.dimensionNamed("d.result", store);
   ASSERT_TRUE(dim.has_value());
-  const auto first =
+  const auto firstRow =
       manifold.linked(manifold.home().value(), *dim, DimVector::POS);
-  ASSERT_TRUE(first);
-  EXPECT_THAT(manifold.asInt64(*first), testing::Optional(std::int64_t{12}));
+  ASSERT_TRUE(firstRow);
+  EXPECT_THAT(manifold.asInt64(*firstRow), testing::Optional(std::int64_t{12}));
   EXPECT_EQ(store.primaryCurrentVersion(), version);
 }
 

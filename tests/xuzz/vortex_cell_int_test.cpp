@@ -167,8 +167,7 @@ TEST(VortexCellIntTest, AnAbsentNumberIsNoCellWithoutAFault) {
     const auto result = h.run(OpcodeKind::CellOfInt, in, out);
     ASSERT_TRUE(result.success) << result.errorMessage;
     EXPECT_FALSE(h.vm.cellReferenceOf(out));
-    EXPECT_EQ(h.arena.asInt64(out),
-              std::optional{static_cast<std::int64_t>(noCell)});
+    EXPECT_EQ(h.core.render(out), absentAnswer());
   }
 }
 
@@ -462,8 +461,7 @@ TEST(VortexCellIntTest, AHistoryChainIndexNamesNoCell) {
     ASSERT_TRUE(h.run(OpcodeKind::CellOfInt, viaChain, outChain).success);
     ASSERT_TRUE(h.run(OpcodeKind::CellOfInt, viaBirth, outBirth).success);
     EXPECT_FALSE(h.vm.cellReferenceOf(outChain));
-    EXPECT_EQ(h.arena.asInt64(outChain),
-              std::optional{static_cast<std::int64_t>(noCell)});
+    EXPECT_EQ(h.core.render(outChain), absentAnswer());
     EXPECT_EQ(h.vm.cellReferenceOf(outBirth), a);
     const auto same   = h.arena.makeCell();
     const auto sameOp = h.vm.mintOpcode(OpcodeKind::SameCell);

@@ -4,6 +4,7 @@
  *        that cell instead of quoting its number.
  */
 #include "../support/scratch_dir.hpp"
+#include "common/xanadu/foreign_op_handle.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/result_slice.hpp"
@@ -17,6 +18,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -38,16 +40,21 @@ struct Source {
   }
 };
 
+using zigzag::vortex::CellReference;
+
 TEST(ResultReferenceTest, AStoredCellIsWrittenAsAReferenceCellNamingIt) {
   Source source;
+  zigzag::ArenaManifold arena;
+  const auto space =
+      xanadu::attachResultStore(arena, source.store, source.store.latest());
+  const auto second = arena.proxyFor(space, source.second);
+  const auto first  = arena.proxyFor(space, source.first);
   Store output(std::make_shared<xanadu::UserPermascroll>());
-  const auto named = xanadu::storeCellRef(source.store, source.second).value();
   const std::vector<xanadu::ResultRow> rows{
-      {.text      = "#" + std::to_string(source.second),
-       .reference = xanadu::CellName{named},
-       .sources   = {xanadu::CellName{
-           xanadu::storeCellRef(source.store, source.first).value()}}}};
-  const auto version = xanadu::writeResultSlice(output, rows);
+      {.text      = "#" + std::to_string(second),
+       .reference = CellReference{second},
+       .sources   = {CellReference{first}}}};
+  const auto version = xanadu::writeResultSlice(output, rows, arena);
 
   const auto manifold = output.rebuildManifold(version);
   const auto result   = manifold.dimensionNamed("d.result", output).value();
@@ -56,17 +63,51 @@ TEST(ResultReferenceTest, AStoredCellIsWrittenAsAReferenceCellNamingIt) {
   ASSERT_TRUE(row);
   // A reference cell, not text that spells a number.
   EXPECT_EQ(manifold.valueKindOf(*row), xanadu::ValueKind::ForeignOpHandle);
+  // The handle is the one place a store's identity appears: it names the
+  // operation that made the cell.
+  const auto target = xanadu::foreignOpTarget(manifold, *row, output);
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(target->scroll, "store:" + source.store.documentId().str());
+  EXPECT_EQ(target->produces, source.store.segmentedOps().idOf(source.second));
 
-  const auto read = xanadu::readResultSlice(output, version);
+  const auto read = xanadu::readResultSlice(output, version, arena);
   ASSERT_EQ(read.size(), 1U);
   EXPECT_EQ(read[0], rows[0]);
   ASSERT_TRUE(read[0].reference.has_value());
-  // It names the right operation: the one that made the cell, by its store's
-  // identity.
-  const auto *op = std::get_if<xanadu::GlobalOpRef>(&*read[0].reference);
-  ASSERT_NE(op, nullptr);
-  EXPECT_EQ(op->scroll, "store:" + source.store.documentId().str());
-  EXPECT_EQ(op->produces, source.store.segmentedOps().idOf(source.second));
+  EXPECT_EQ(read[0].reference->cell, second);
+}
+
+TEST(ResultReferenceTest, AReferenceToAStoreTheArenaLacksIsRefused) {
+  Source source;
+  zigzag::ArenaManifold writer;
+  const auto space =
+      xanadu::attachResultStore(writer, source.store, source.store.latest());
+  Store output(std::make_shared<xanadu::UserPermascroll>());
+  const std::vector<xanadu::ResultRow> rows{
+      {.reference = CellReference{writer.proxyFor(space, source.second)}}};
+  const auto version = xanadu::writeResultSlice(output, rows, writer);
+  zigzag::ArenaManifold stranger;
+  EXPECT_THROW(std::ignore = xanadu::readResultSlice(output, version, stranger),
+               std::invalid_argument);
+}
+
+TEST(ResultReferenceTest, SkippedSourcesNeedNoAttachedStore) {
+  Source source;
+  zigzag::ArenaManifold writer;
+  const auto space =
+      xanadu::attachResultStore(writer, source.store, source.store.latest());
+  Store output(std::make_shared<xanadu::UserPermascroll>());
+  const std::vector<xanadu::ResultRow> rows{
+      {.text    = "fact",
+       .sources = {CellReference{writer.proxyFor(space, source.first)}}}};
+  const auto version = xanadu::writeResultSlice(output, rows, writer);
+  zigzag::ArenaManifold stranger;
+  const auto read = xanadu::readResultSlice(output, version, stranger,
+                                            xanadu::SourceCells::Skip);
+  ASSERT_EQ(read.size(), 1U);
+  EXPECT_TRUE(read[0].sources.empty());
+  EXPECT_THROW(std::ignore = xanadu::readResultSlice(output, version, stranger),
+               std::invalid_argument);
 }
 
 TEST(ResultReferenceTest, AMintedCellIsCarriedThroughPromote) {
@@ -75,9 +116,9 @@ TEST(ResultReferenceTest, AMintedCellIsCarriedThroughPromote) {
   Store output(std::make_shared<xanadu::UserPermascroll>());
   const std::vector<xanadu::ResultRow> rows{
       {.text      = "#" + std::to_string(minted),
-       .reference = xanadu::ArenaCell{.arena = &arena, .cell = minted}}};
-  const auto version = xanadu::writeResultSlice(output, rows);
-  const auto read    = xanadu::readResultSlice(output, version);
+       .reference = CellReference{minted}}};
+  const auto version = xanadu::writeResultSlice(output, rows, arena);
+  const auto read    = xanadu::readResultSlice(output, version, arena);
   ASSERT_EQ(read.size(), 1U);
   // The cell itself relocated: its content, at an address of the output store.
   EXPECT_EQ(read[0].text, "constructed by the query");
@@ -92,9 +133,9 @@ TEST(ResultReferenceTest, ARefusedPromoteReportsItsTypedReason) {
   Store output(std::make_shared<xanadu::UserPermascroll>());
   const std::vector<xanadu::ResultRow> rows{
       {.text      = "#" + std::to_string(target),
-       .reference = xanadu::ArenaCell{.arena = &arena, .cell = *handle}}};
+       .reference = CellReference{*handle}}};
   try {
-    std::ignore = xanadu::writeResultSlice(output, rows);
+    std::ignore = xanadu::writeResultSlice(output, rows, arena);
     FAIL() << "promote should have refused";
   } catch (const xanadu::ResultCellRefused &refused) {
     EXPECT_EQ(refused.refusal().reason,
@@ -118,7 +159,8 @@ TEST(ResultReferenceTest, ASourceThatIsTextIsRefusedNotParsed) {
   at                = store.makeCell(at, "/some/store#cell=42");
   const auto origin = store.cellRefOf(at).value();
   at = store.setLink(at, row, source.dim, zigzag::DimVector::POS, origin);
-  EXPECT_THROW(std::ignore = xanadu::readResultSlice(store, at),
+  zigzag::ArenaManifold arena;
+  EXPECT_THROW(std::ignore = xanadu::readResultSlice(store, at, arena),
                std::invalid_argument);
 }
 
@@ -151,18 +193,91 @@ TEST(ResultReferenceTest, AVqlResultNamingACellWritesAReferenceToIt) {
   ASSERT_EQ(rows.size(), 1U);
   EXPECT_EQ(rows[0].text, "#" + std::to_string(target));
   ASSERT_TRUE(rows[0].reference.has_value());
-  EXPECT_EQ(*rows[0].reference,
-            xanadu::CellName{xanadu::storeCellRef(*info.store, named).value()});
+  // The row holds the arena cell, whose owner is the input store.
+  EXPECT_EQ(rows[0].reference, CellReference{target});
+  EXPECT_EQ(arena.ownerOf(target),
+            (zigzag::ArenaManifold::CellOwner{info.store.get(), named}));
 
   Store output(perma);
-  const auto written = xanadu::writeResultSlice(output, rows);
-  const auto read    = xanadu::readResultSlice(output, written);
+  const auto written = xanadu::writeResultSlice(output, rows, arena);
+  const auto read    = xanadu::readResultSlice(output, written, arena);
   ASSERT_EQ(read.size(), 1U);
   EXPECT_EQ(read[0].reference, rows[0].reference);
   // After promote the reference still names the input's operation.
-  const auto *op = std::get_if<xanadu::GlobalOpRef>(&*read[0].reference);
-  ASSERT_NE(op, nullptr);
+  const auto manifold = output.rebuildManifold(written);
+  const auto result   = manifold.dimensionNamed("d.result", output).value();
+  const auto row =
+      manifold.linked(manifold.home().value(), result, zigzag::DimVector::POS);
+  ASSERT_TRUE(row);
+  const auto op = xanadu::foreignOpTarget(manifold, *row, output);
+  ASSERT_TRUE(op.has_value());
   EXPECT_EQ(op->produces, info.store->segmentedOps().idOf(named));
+}
+
+// A stored reference cell read through a loaded store is a reference: the
+// arena's kind of a proxy is the kind of the cell it stands for, and the
+// reference names the proxy of the stored target.
+TEST(ResultReferenceTest, AStoredReferenceReadThroughALoadedStoreIsAReference) {
+  const auto dir      = test_support::scratchDir("result_reference_proxy");
+  auto perma          = std::make_shared<xanadu::UserPermascroll>();
+  const auto inputDir = dir / "input";
+  zigzag::CellRef target{};
+  zigzag::CellRef holder{};
+  {
+    Store input(perma);
+    auto head = input.sliceGenesis(MicroversionId{});
+    head      = input.makeCell(head, "the target");
+    target    = input.cellRefOf(head).value();
+    head      = input.makeOpHandle(head, target);
+    holder    = input.cellRefOf(head).value();
+    input.setCurrentVersions({head});
+    input.save(inputDir.string());
+  }
+  xanadu::MultiStoreCoordinator coordinator;
+  coordinator.loadAndAddStore("input", "primary", inputDir.string(), perma);
+  const auto space = coordinator.stores().front().spaceId;
+  auto &arena      = coordinator.arena();
+  const auto proxy = arena.proxyFor(space, holder);
+
+  EXPECT_EQ(arena.valueKindOf(proxy), xanadu::ValueKind::OpHandle);
+  const auto value = coordinator.core().render(proxy);
+  ASSERT_TRUE(value.has_value());
+  const auto *named = std::get_if<CellReference>(&*value);
+  ASSERT_NE(named, nullptr) << "a stored reference rendered as text";
+  EXPECT_EQ(named->cell, arena.proxyFor(space, target));
+  EXPECT_EQ(arena.textOf(named->cell), "the target");
+}
+
+TEST(ResultReferenceTest, AnArenaCellKnowsItsOwningStoreAndOperation) {
+  const auto dir      = test_support::scratchDir("result_reference_owner");
+  auto perma          = std::make_shared<xanadu::UserPermascroll>();
+  const auto inputDir = dir / "input";
+  zigzag::CellRef named{};
+  {
+    Store input(perma);
+    auto head = input.sliceGenesis(MicroversionId{});
+    head      = input.makeCell(head, "stored");
+    named     = input.cellRefOf(head).value();
+    input.setCurrentVersions({head});
+    input.save(inputDir.string());
+  }
+  xanadu::MultiStoreCoordinator coordinator;
+  coordinator.loadAndAddStore("input", "primary", inputDir.string(), perma);
+  auto &arena      = coordinator.arena();
+  const auto store = coordinator.stores().front().store.get();
+  const auto proxy =
+      arena.proxyFor(coordinator.stores().front().spaceId, named);
+
+  // A proxy walks to the foreign cell and its space's store.
+  EXPECT_EQ(arena.ownerOf(proxy),
+            (zigzag::ArenaManifold::CellOwner{store, named}));
+  // A cell the evaluation minted has no owner until promote() writes it.
+  EXPECT_FALSE(arena.ownerOf(arena.makeCell("minted")).has_value());
+  // A cell of the arena's own base belongs to that base's store, by number.
+  const auto folded = store->rebuildManifold(store->primaryCurrentVersion());
+  const zigzag::ArenaManifold overlay(&folded, store);
+  EXPECT_EQ(overlay.ownerOf(named),
+            (zigzag::ArenaManifold::CellOwner{store, named}));
 }
 
 } // namespace

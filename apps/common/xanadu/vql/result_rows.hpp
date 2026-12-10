@@ -14,10 +14,10 @@ namespace xanadu {
 
 /**
  * @brief One row per result cell that renders. A result whose value is a cell
- *        is a reference row (the stored cell's GlobalOpRef, or the arena cell
- *        for promote() when the query minted it); its "#N" spelling is only
- *        the row's display text. Each row's source is the stored cell it came
- *        from.
+ *        is a reference row holding that arena cell; its "#N" spelling is
+ *        only the row's display text. Each row's source is the stored cell it
+ *        came from. The rows name cells of the coordinator's arena and must
+ *        be written (writeResultSlice) or printed while it lives.
  */
 [[nodiscard]] std::vector<ResultRow>
 vqlResultRows(const MultiStoreCoordinator &coordinator,

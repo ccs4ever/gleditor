@@ -560,7 +560,8 @@ int main(int argc, char *argv[]) {
       xanadu::Store outStore(permascroll);
       try {
         xanadu::writeResultSlice(
-            outStore, xanadu::vqlResultRows(coordinator, lastResults));
+            outStore, xanadu::vqlResultRows(coordinator, lastResults),
+            coordinator.arena());
       } catch (const xanadu::ResultCellRefused &refused) {
         std::cerr << "Result store not written: " << refused.what() << "\n";
         return 1;
@@ -683,7 +684,7 @@ int main(int argc, char *argv[]) {
           }
           const auto rows = xanadu::vqlResultRows(coordinator, lastResults);
           xanadu::Store output(permascroll);
-          xanadu::writeResultSlice(output, rows);
+          xanadu::writeResultSlice(output, rows, coordinator.arena());
           output.save(path);
           std::cout << "Saved " << rows.size() << " result rows to " << path
                     << "\n";

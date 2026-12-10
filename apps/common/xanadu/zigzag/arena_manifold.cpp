@@ -646,6 +646,13 @@ ArenaManifold::resolveSourceCell(const CellRef ref) const noexcept {
   return gleditor::cpp26::nullopt;
 }
 
+std::optional<ArenaManifold::CellOwner>
+ArenaManifold::ownerOf(const CellRef ref) const noexcept {
+  const auto owner = resolveSourceCell(ref);
+  if (!owner) return std::nullopt;
+  return CellOwner{.store = owner->first, .op = owner->second};
+}
+
 std::optional<DimRef> ArenaManifold::dimIn(const std::uint32_t space,
                                            const DimRef dim) const noexcept {
   if (space == 0 || space > spaces_.size() || dim == noCell) {
@@ -1796,6 +1803,10 @@ ArenaManifold::cloneMaster(const CellRef ref,
 }
 
 xanadu::ValueKind ArenaManifold::valueKindOf(const CellRef ref) const noexcept {
+  // A proxy is the foreign cell: asDouble(), asInt64() and asBool() already
+  // read through it, so the kind that says which of them applies must too.
+  if (const auto foreign = foreignCellOf(ref))
+    return foreign->manifold->valueKindOf(foreign->ref.index);
   return slot(ref)
       .transform([](const CellSlot &cell) noexcept {
         return static_cast<xanadu::ValueKind>(cell.valueKind);
@@ -1871,14 +1882,40 @@ ArenaManifold::asInt64(const CellRef ref) const noexcept {
   return std::bit_cast<std::int64_t>(cell->valueBits);
 }
 
+std::optional<ArenaManifold::ForeignCell>
+ArenaManifold::foreignCellOf(const CellRef ref) const noexcept {
+  const auto target =
+      isQuoteOccurrence(ref) ? canonicalProxyOf(ref).value() : ref;
+  if (!isProxy(target)) return std::nullopt;
+  const auto foreign = foreignOf(target);
+  if (!foreign) return std::nullopt;
+  const auto space = spaceAt(foreign->space);
+  if (!space || !space->manifold) return std::nullopt;
+  return ForeignCell{.manifold = space->manifold, .ref = *foreign};
+}
+
 std::optional<CellRef>
 ArenaManifold::handleTarget(const CellRef ref) const noexcept {
+  if (const auto foreign = foreignCellOf(ref)) {
+    const auto target = foreign->manifold->handleTarget(foreign->ref.index);
+    return target ? findExistingProxy(foreign->ref.space, *target)
+                  : std::nullopt;
+  }
   const auto cell = slot(ref);
   if (!cell || xanadu::ValueKind::OpHandle !=
                    static_cast<xanadu::ValueKind>(cell->valueKind)) {
     return std::nullopt;
   }
   return static_cast<CellRef>(cell->valueBits);
+}
+
+std::optional<CellRef> ArenaManifold::handleTargetMinting(const CellRef ref) {
+  if (const auto foreign = foreignCellOf(ref)) {
+    const auto target = foreign->manifold->handleTarget(foreign->ref.index);
+    return target ? std::optional{proxyFor(foreign->ref.space, *target)}
+                  : std::nullopt;
+  }
+  return handleTarget(ref);
 }
 
 std::string_view
