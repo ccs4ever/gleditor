@@ -1300,6 +1300,61 @@ cell. `LearnWhereRefusesAnonymousClause` became `LearnWhereAcceptsAnonymousClaus
 Head names (`d.patch-head` chains) are still durable names resolved through `d.code` at replay. They are
 registrations by label, not tombstones or unlearn targets, and are not in this card.
 
+## 24. Card G1: `Link` and `DimByName` answer absence explicitly, and `resolveCell` takes no integer (2026-12-10, branch `cardG1`)
+
+### 24.1 The absent answer
+
+Before, a missing neighbour or dimension was `Int64` 0 (`noCell`) in the output slot, and consumers
+compared it with a constant 0: a sentinel outside IO. Now the output slot holds the **empty
+reference** (`cellReferences_[slot] = nullopt`, which already made a later operand read find no cell)
+and its value is the truth value `false` (`absentAnswer()`). A present answer is unchanged and truthy.
+A consumer asks "found nothing?" with opcodes that exist: `BranchFalseCell` on the slot, or `Not`.
+`writeCellReferences` turns a `false` into the empty reference only for `Link` and `DimByName`
+(`answersAbsent`), because every other publishing opcode's `false` is data (a vlace `False` handle
+broke `ApplyClosure` when the rule was global).
+
+### 24.2 Refused alternatives
+
+- **An absent branch target on `Link`/`DimByName`.** The opcode table has `ControlTarget`, but it
+  changes the operand shape of `Link` at about 55 emit sites and needs an ops format bump, to save one
+  `BranchFalseCell` that the front ends already emit.
+- **The `None` record.** It is a vlace/Vlog term minted per read; `Link` is the VM's hottest opcode and
+  would allocate cells on every miss.
+- **A new `IsPresent` opcode.** Truthiness already carries it; a second spelling of the same test.
+- **`CellReference{noCell}`.** Puts the sentinel inside the reference type.
+- **Keep `Int64` 0.** The status quo; an integer that means "no cell" is what the rule forbids.
+
+### 24.3 Consumers
+
+VQL view probes (2), vlace `dimensionNamed`, `linked`, the thunk probe and the string-pattern term
+probe (4); no other site compared the result.
+Format: no layout or opcode-shape change, no version bump; stored programs are unchanged.
+
+### 24.4 The `Int64` to `CellRef` cast
+
+`resolveCell` fell back to `static_cast<CellRef>(toInt(inputs[idx]))` when the wing had fewer cells
+than the value list. It is deleted: that fallback was reached only by an integer operand, and the full
+`xuzz_test`, `zigzag_test` and `gleditor_test` runs are the same before and after (see 24.5). `Unify`,
+`IsVar` and the other callers now see an `Int64` as naming nothing.
+
+### 24.5 Tests and measurements
+
+`VortexAbsentAnswerTest` (a missing neighbour is the empty reference and `false`; a real neighbour is
+truthy and names its cell; a `Link` on an absent subject stays absent), the updated
+`VortexDimByNameTest.UnknownNameWithoutMintReportsAbsenceAndMintsNothing`, and the existing VQL view
+and vlace `None` tests. Measurements, interleaved three times on a loaded machine (before / after):
+`vql-rank-benchmark --rank-size 2000` median run 21.3, 22.7, 22.8 ms / 22.6, 23.0, 20.2 ms;
+`VortexLogicTest.HighThroughputResolutionBenchmark` 39, 37, 33 ms / 39, 36, 28 ms;
+`VortexBenchmarkTest.MemoizedVsUnmemoizedExecution` flaked in both builds. No difference beyond noise.
+Two more `Eq`/`Neq` 0 consumers turned up in vlace by the run, not by grep for `noCell`: the thunk
+probe (`lower_kernel.cpp`, `#vlace_is_thunk`) and the string-pattern term probe (`lower_data.cpp`);
+both now branch on the register.
+
+### 24.6 Left, needs approval
+
+`Linked`'s follow mode has the same cast; `Break`, `Value`, `Deref`, `ProbeLink` and `CellOfInt` still
+answer `noCell` as `Int64`.
+
 ## 25. Card G4: `promote` says why it refused (2026-12-10, branch `cardG4`)
 
 `zigzag::promote` returned an empty optional for ten different reasons, and F3 lost time guessing
@@ -1344,3 +1399,5 @@ too), the duplicate and in-place result writes, the zigzag VQL palette (log, cat
 `ShadowedHomeNamesAStdlibCellNotTheAnswer` is F4's case: the refusal is `UnvouchedReference`, its cell
 is not the answer, and it hangs off the `d.stdlib` rank. Three existing negative tests now assert the
 reason.
+||||||| parent of f7339fca (G1: vlace thunk and string-pattern probes branch on the empty reference)
+

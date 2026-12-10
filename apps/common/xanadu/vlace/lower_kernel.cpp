@@ -408,7 +408,6 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
   BlockSwap swap(ctx);
   const auto subject = ctx.newRegister();
   const auto result  = ctx.newRegister();
-  const auto zero    = intConstant(ctx, thunkSuspended);
   const auto two     = intConstant(ctx, thunkDone);
   const auto plain   = ctx.mintLabel("#vlace_force_plain");
   const auto notRun  = ctx.mintLabel("#vlace_force_not_running");
@@ -416,11 +415,10 @@ Lowered<CellRef> forceFrameDescriptor(LowerContext &ctx) {
   const auto compute = ctx.mintLabel("#vlace_force_compute");
   const auto ret     = ctx.mintLabel("#vlace_force_return");
 
-  const auto code    = emitLinkRead(ctx, subject.cell, thunkDim);
-  const auto isThunk = ctx.newRegister();
-  emit(ctx, OpcodeKind::Neq, "#vlace_is_thunk", {code.cell, zero},
-       {isThunk.cell});
-  ctx.branchIfFalse(isThunk, plain);
+  const auto code = emitLinkRead(ctx, subject.cell, thunkDim);
+  // A cell with no +d.thunk link reads as the empty reference, whose truth
+  // value is false: the register itself says whether this is a thunk.
+  ctx.branchIfFalse(code, plain);
 
   const auto state = ctx.newRegister();
   emit(ctx, OpcodeKind::Add, "#vlace_thunk_read", {subject.cell}, {state.cell});

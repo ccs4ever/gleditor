@@ -651,10 +651,7 @@ void VQLCompiler::rejectViewHandlesAtRunTime(
   emitOutput(begin, iterator);
   emitIteratorLoop(iterator, [&](const CellRef item) {
     const CellRef marker = emitLinkRead(item, dims->marker);
-    const CellRef absent = emitBinary(
-        OpcodeKind::Eq, marker,
-        emitConstant(CellValue(static_cast<std::int64_t>(zigzag::noCell))),
-        "#VIEW_REJECT_PLAIN");
+    const CellRef absent = emitNot(marker, "#VIEW_REJECT_PLAIN");
     emitRequire(absent, message);
   });
 }
