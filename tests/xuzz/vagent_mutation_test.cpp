@@ -686,7 +686,7 @@ TEST(VagentMutationTest, LearnWhereRepointsAndUnlearnRestoresPrior) {
   EXPECT_TRUE(registered(h).empty());
 }
 
-TEST(VagentMutationTest, LearnWhereRefusesAnonymousClause) {
+TEST(VagentMutationTest, LearnWhereAcceptsAnonymousClauseKeyedByCell) {
   MutationHarness h(true);
   const auto demo   = h.mintModule("demo");
   const auto goal   = h.mintSymbol(demo, "Guard");
@@ -695,9 +695,12 @@ TEST(VagentMutationTest, LearnWhereRefusesAnonymousClause) {
       h.arena.link(zigzag::rankTail(h.arena, goal, h.core.dims().clause),
                    h.core.dims().clause, Posward, clause));
   const auto test = mintFragmentHead(h, OpcodeKind::Return, "t", true, "Bool");
+  // The patch names the clause by cell, so a clause with no +d.name is as
+  // learnable and unlearnable as any other.
   const auto result = h.rt().learnWhere(clause, test.head);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_NE(result.error().find("+d.name"), std::string::npos);
+  ASSERT_TRUE(result.has_value()) << result.error();
+  ASSERT_TRUE(h.rt().unlearn(clause).has_value());
+  EXPECT_TRUE(patches(h).empty());
 }
 
 TEST(VagentMutationTest, LearnBodyRoundTrip) {

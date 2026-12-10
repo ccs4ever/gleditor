@@ -11,6 +11,7 @@
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cstdint>
@@ -129,23 +130,73 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
   return record;
 }
 
-/// Record that @p patch installed @p clause: a fresh reference cell on
-/// @p dim, minted and repointed (a patch re-installed at a later genesis
-/// names its new clause; the old reference cell is simply abandoned, as a
-/// serial's is). The clause's cell is the identity a replay compares, never
-/// its `+d.name` text.
+/// Point @p from at @p to along @p dim by a fresh reference cell, minted and
+/// repointed (a later write names its new referent; the old reference cell is
+/// simply abandoned, as a serial's is). The referent's cell is the identity a
+/// reader compares, never a `+d.name` text.
+inline void linkReference(zigzag::ArenaManifold &arena, VortexCore &core,
+                          DimRef dim, CellRef from, CellRef to) {
+  zigzag::expectWritten(
+      arena.link(from, dim, Posward, refCell(arena, core, to)));
+}
+
+/// The cell @p from names along @p dim, when it names one.
+[[nodiscard]] inline std::optional<CellRef>
+referenceOf(zigzag::ArenaManifold &arena, CellRef from, DimRef dim) {
+  if (const auto edge = arena.linked(from, dim, Posward))
+    return arena.handleTarget(*edge);
+  return std::nullopt;
+}
+
+/// Record that @p patch installed @p clause (`d.patch-clause`). A patch
+/// re-installed at a later genesis names its new clause.
 inline void linkPatchClause(zigzag::ArenaManifold &arena, VortexCore &core,
                             DimRef dim, CellRef patch, CellRef clause) {
-  zigzag::expectWritten(
-      arena.link(patch, dim, Posward, refCell(arena, core, clause)));
+  linkReference(arena, core, dim, patch, clause);
 }
 
 /// The clause @p patch installed, when it names one.
 [[nodiscard]] inline std::optional<CellRef>
 patchClause(zigzag::ArenaManifold &arena, CellRef patch, DimRef dim) {
-  if (const auto edge = arena.linked(patch, dim, Posward))
-    return arena.handleTarget(*edge);
-  return std::nullopt;
+  return referenceOf(arena, patch, dim);
+}
+
+/// The patches tombstoned on @p rankDim of @p agent. A tombstone is a cell on
+/// the agent's rank whose `+d.ref` names the retired patch by reference, so
+/// the patch's own cell, which every genesis finds again, is the key; a
+/// clause or symbol is re-minted at each genesis and cannot be.
+[[nodiscard]] inline std::vector<CellRef>
+retiredPatches(zigzag::ArenaManifold &arena, DimRef rankDim, DimRef refDim,
+               CellRef agent) {
+  std::vector<CellRef> out;
+  for (const auto tomb : zigzag::rankAfter(arena, agent, rankDim))
+    if (const auto patch = referenceOf(arena, tomb, refDim))
+      out.push_back(*patch);
+  return out;
+}
+
+/// Whether @p patch is tombstoned on @p rankDim.
+[[nodiscard]] inline bool patchRetired(zigzag::ArenaManifold &arena,
+                                       DimRef rankDim, DimRef refDim,
+                                       CellRef agent, CellRef patch) {
+  return std::ranges::contains(retiredPatches(arena, rankDim, refDim, agent),
+                               patch);
+}
+
+/// Tombstone @p patch on @p rankDim, with @p why as the tombstone's
+/// `+d.values` when given. Idempotent: the first tombstone stands.
+inline void retirePatch(zigzag::ArenaManifold &arena, VortexCore &core,
+                        DimRef rankDim, DimRef refDim, CellRef agent,
+                        CellRef patch, std::optional<std::string_view> why) {
+  if (patchRetired(arena, rankDim, refDim, agent, patch)) return;
+  const auto tomb = arena.makeCell();
+  zigzag::expectWritten(
+      arena.link(tomb, refDim, Posward, refCell(arena, core, patch)));
+  if (why)
+    zigzag::expectWritten(
+        arena.link(tomb, core.dims().values, Posward, arena.makeCell(*why)));
+  zigzag::expectWritten(arena.link(zigzag::rankTail(arena, agent, rankDim),
+                                   rankDim, Posward, tomb));
 }
 
 /// A patch record's field text/int: `descriptor` selects the `+d.values`

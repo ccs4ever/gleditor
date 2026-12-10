@@ -19,7 +19,7 @@
 namespace xanadu::vagent {
 namespace {
 
-/// The twelve apparatus dims §6.1's bind set carries, in file order.
+/// The seventeen apparatus dims §6.1's bind set carries, in file order.
 constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.code", &MetaDimensions::code},
     {"d.patch", &MetaDimensions::patch},
@@ -33,6 +33,11 @@ constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.recipe", &MetaDimensions::recipe},
     {"d.refFor", &MetaDimensions::refFor},
     {"d.patch-clause", &MetaDimensions::patchClause},
+    {"d.patch-symbol", &MetaDimensions::patchSymbol},
+    {"d.patch-target", &MetaDimensions::patchTarget},
+    {"d.patch-over", &MetaDimensions::patchOver},
+    {"d.patch-fault", &MetaDimensions::patchFault},
+    {"d.patch-unlearn", &MetaDimensions::patchUnlearn},
 };
 
 /// `d.clone` — the binding dim `capture_slot_clone` appends `cap$N` cells
@@ -173,15 +178,12 @@ std::optional<CellRef> MetaRuntime::symbolNamed(std::string_view owner,
     }
   }
   if (!module) return std::nullopt;
-  // The qualified `module:name` — the spelling unlearn tombstones — is what
-  // the suppression check keys on, so a resurrected learn_method symbol stays
-  // unresolvable even though its d.vars link never persisted as removed.
-  const auto moduleName = arena().textOf(*module);
+  // The retired patch that installed a symbol is what the suppression check
+  // keys on, so a resurrected learn_method symbol stays unresolvable even
+  // though its d.vars link never persisted as removed.
   for (const auto symbol :
        zigzag::rankAfter(arena(), *module, core_.dims().vars))
-    if (arena().textOf(symbol) == name &&
-        !unlearned(std::format("{}:{}", moduleName, name)))
-      return symbol;
+    if (arena().textOf(symbol) == name && !symbolRetired(symbol)) return symbol;
   return std::nullopt;
 }
 
@@ -192,8 +194,8 @@ std::vector<CellRef> MetaRuntime::clausesOf(CellRef cell) const {
     // A resurrected-but-tombstoned clause stays unresolvable: promote commits
     // the unlink only for lineages written under commitShadowed (Clears) —
     // older stores carry the shadow-drop without the clear, so rank
-    // membership alone cannot name it dead; the `unlearn:` record can.
-    if (!unlearned(labelOf(clause).value_or(""))) out.push_back(clause);
+    // membership alone cannot name it dead; the patch's tombstone can.
+    if (!clauseRetired(clause)) out.push_back(clause);
   return out;
 }
 
@@ -298,20 +300,78 @@ MetaRuntime::varsRecord(CellRef owner, std::string_view key, bool mint) const {
   return vagent::varsRecord(arena(), core_, owner, key, mint);
 }
 
-void MetaRuntime::markUnlearned(std::string_view label) const {
-  if (label.empty()) return;
-  // varsRecord dedupes on the key, so a re-tombstoned label is a no-op and
-  // a single `unlearn:patch:<n>` retires both the patch and the plan/handler
-  // clause that shares its label.
-  (void)varsRecord(binds_.agentCell, std::format("unlearn:{}", label),
-                   /*mint=*/true);
+void MetaRuntime::markUnlearned(CellRef patch) const {
+  retirePatch(arena(), core_, binds_.dims.patchUnlearn, binds_.dims.ref,
+              binds_.agentCell, patch, std::nullopt);
 }
 
-bool MetaRuntime::unlearned(std::string_view label) const {
-  return !label.empty() &&
-         varsRecord(binds_.agentCell, std::format("unlearn:{}", label),
-                    /*mint=*/false)
-             .has_value();
+void MetaRuntime::markFaulted(CellRef patch, std::string_view why) const {
+  retirePatch(arena(), core_, binds_.dims.patchFault, binds_.dims.ref,
+              binds_.agentCell, patch, why);
+}
+
+bool MetaRuntime::patchRetired(CellRef patch) const {
+  return vagent::patchRetired(arena(), binds_.dims.patchFault, binds_.dims.ref,
+                              binds_.agentCell, patch) ||
+         vagent::patchRetired(arena(), binds_.dims.patchUnlearn,
+                              binds_.dims.ref, binds_.agentCell, patch);
+}
+
+bool MetaRuntime::clauseRetired(CellRef clause) const {
+  for (const auto patch : retiredPatches(arena(), binds_.dims.patchUnlearn,
+                                         binds_.dims.ref, binds_.agentCell))
+    if (patchClause(arena(), patch, binds_.dims.patchClause) == clause)
+      return true;
+  return false;
+}
+
+bool MetaRuntime::symbolRetired(CellRef symbol) const {
+  for (const auto patch : retiredPatches(arena(), binds_.dims.patchUnlearn,
+                                         binds_.dims.ref, binds_.agentCell))
+    if (referenceOf(arena(), patch, binds_.dims.patchSymbol) == symbol)
+      return true;
+  return false;
+}
+
+bool MetaRuntime::liveClause(CellRef clause) const {
+  return arena().contains(clause) &&
+         arena().linked(clause, core_.dims().clause, Negward).has_value() &&
+         !clauseRetired(clause);
+}
+
+std::optional<CellRef> MetaRuntime::patchInstalling(CellRef clause) const {
+  const auto rank =
+      collect(zigzag::rankAfter(arena(), binds_.agentCell, binds_.dims.patch));
+  for (const auto patch : rank | std::views::reverse)
+    if (patchClause(arena(), patch, binds_.dims.patchClause) == clause)
+      return patch;
+  return std::nullopt;
+}
+
+void MetaRuntime::linkPatchTarget(CellRef patch, CellRef clause) const {
+  if (const auto installer = patchInstalling(clause))
+    linkReference(arena(), core_, binds_.dims.patchOver, patch, *installer);
+  else
+    linkReference(arena(), core_, binds_.dims.patchTarget, patch, clause);
+}
+
+std::optional<CellRef> MetaRuntime::patchTargetClause(CellRef patch) const {
+  std::optional<CellRef> clause;
+  if (const auto over = referenceOf(arena(), patch, binds_.dims.patchOver))
+    clause = patchClause(arena(), *over, binds_.dims.patchClause);
+  else
+    clause = referenceOf(arena(), patch, binds_.dims.patchTarget);
+  if (clause && liveClause(*clause)) return clause;
+  return std::nullopt;
+}
+
+bool MetaRuntime::patchConcerns(CellRef patch, CellRef cell) const {
+  if (patchClause(arena(), patch, binds_.dims.patchClause) == cell ||
+      referenceOf(arena(), patch, binds_.dims.patchSymbol) == cell)
+    return true;
+  if (const auto over = referenceOf(arena(), patch, binds_.dims.patchOver))
+    return patchClause(arena(), *over, binds_.dims.patchClause) == cell;
+  return referenceOf(arena(), patch, binds_.dims.patchTarget) == cell;
 }
 
 std::expected<std::int64_t, std::string> MetaRuntime::nextSerial() const {
@@ -2167,8 +2227,7 @@ std::vector<std::string> MetaRuntime::patchHeadNames(CellRef patch) const {
 }
 
 std::optional<std::string>
-MetaRuntime::priorAttachName(std::string_view clauseName,
-                             DimRef attachDim) const {
+MetaRuntime::priorAttachName(CellRef clause, DimRef attachDim) const {
   // Latest patch recording this clause walks back: a learn_plan /
   // learn_handler chain is [test, body], a replace chain [installed,
   // prior?] — so the prior for a grab attach is always index 0 of the
@@ -2178,7 +2237,7 @@ MetaRuntime::priorAttachName(std::string_view clauseName,
   const auto rank =
       collect(zigzag::rankAfter(arena, binds_.agentCell, binds_.dims.patch));
   for (const auto patch : rank | std::views::reverse) {
-    if (patchField(patch, "target", true).value_or("") != clauseName) continue;
+    if (!patchConcerns(patch, clause)) continue;
     const auto verb  = patchField(patch, "verb", true).value_or("");
     const auto names = patchHeadNames(patch);
     if (attachDim == core_.dims().grab) {
@@ -2354,12 +2413,7 @@ MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
 
 MetaRuntime::MetaMutation MetaRuntime::learnWhere(CellRef clause,
                                                   CellRef test) {
-  auto &arena     = core_.arena();
-  const auto name = labelOf(clause);
-  if (!name)
-    return std::unexpected(
-        "learn_where: the target clause carries no +d.name — the "
-        "durable record needs a resolvable key");
+  auto &arena = core_.arena();
   if (const auto ok = learnGate(test, true, "test"); !ok) return ok;
   if (const auto ok = matchAttach(clause, core_.dims().grab, test, "test"); !ok)
     return ok;
@@ -2370,24 +2424,21 @@ MetaRuntime::MetaMutation MetaRuntime::learnWhere(CellRef clause,
 
   const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto prior = priorAttachName(*name, core_.dims().grab);
+  const auto prior = priorAttachName(clause, core_.dims().grab);
   zigzag::expectWritten(
       arena.link(clause, core_.dims().grab, Posward, copies->installed));
   std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
   if (prior) heads.push_back(*prior);
-  const auto patch = mintPatch(*serial, "learn_where", *name, std::nullopt,
-                               std::nullopt, std::nullopt, heads);
+  const auto patch =
+      mintPatch(*serial, "learn_where", labelOf(clause).value_or(""),
+                std::nullopt, std::nullopt, std::nullopt, heads);
   if (!patch) return std::unexpected(patch.error());
+  linkPatchTarget(*patch, clause);
   return {};
 }
 
 MetaRuntime::MetaMutation MetaRuntime::learnBody(CellRef clause, CellRef body) {
-  auto &arena     = core_.arena();
-  const auto name = labelOf(clause);
-  if (!name)
-    return std::unexpected(
-        "learn_body: the target clause carries no +d.name — the "
-        "durable record needs a resolvable key");
+  auto &arena = core_.arena();
   if (const auto ok = learnGate(body, false, "body"); !ok) return ok;
   if (const auto ok = matchAttach(clause, core_.dims().spin, body, "body"); !ok)
     return ok;
@@ -2398,14 +2449,16 @@ MetaRuntime::MetaMutation MetaRuntime::learnBody(CellRef clause, CellRef body) {
 
   const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto prior = priorAttachName(*name, core_.dims().spin);
+  const auto prior = priorAttachName(clause, core_.dims().spin);
   zigzag::expectWritten(
       arena.link(clause, core_.dims().spin, Posward, copies->installed));
   std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
   if (prior) heads.push_back(*prior);
-  const auto patch = mintPatch(*serial, "learn_body", *name, std::nullopt,
-                               std::nullopt, std::nullopt, heads);
+  const auto patch =
+      mintPatch(*serial, "learn_body", labelOf(clause).value_or(""),
+                std::nullopt, std::nullopt, std::nullopt, heads);
   if (!patch) return std::unexpected(patch.error());
+  linkPatchTarget(*patch, clause);
   return {};
 }
 
@@ -2450,49 +2503,42 @@ MetaRuntime::learnMethod(std::string_view owner, std::string_view name,
                                moduleName, std::nullopt, std::nullopt,
                                {labelOf(copies->registered).value_or("")});
   if (!patch) return std::unexpected(patch.error());
+  linkReference(arena, core_, binds_.dims.patchSymbol, *patch, symbol);
   return symbol;
 }
 
 MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
-  auto &arena       = core_.arena();
-  const auto verb   = patchField(patch, "verb", true).value_or("");
-  const auto target = patchField(patch, "target", true).value_or("");
-  const auto heads  = patchHeadNames(patch);
+  auto &arena      = core_.arena();
+  const auto verb  = patchField(patch, "verb", true).value_or("");
+  const auto heads = patchHeadNames(patch);
 
   const auto dropDead = [&](std::string_view why) -> MetaMutation {
     // A patch whose install can no longer be resolved is dead — drop
     // it and leave a ConditionFault-shaped fault record on the agent,
     // the way a dropped d.patch names its own failure.
-    const auto label = labelOf(patch).value_or("");
     unlinkRank(patch, binds_.dims.patch);
-    if (const auto rec =
-            varsRecord(binds_.agentCell, std::format("fault:{}", label),
-                       /*mint=*/true))
-      zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
-                                       arena.makeCell(std::string{why})));
+    markFaulted(patch, why);
     // The unlink commits under regenesisCycle's Clears policy; the unlearn
-    // tombstone still matters — a clause sharing `patch:<n>` on an older
-    // lineage folded without clears would otherwise come back live.
-    markUnlearned(label);
+    // tombstone still matters — the clause this patch installed, on an older
+    // lineage folded without clears, would otherwise come back live.
+    markUnlearned(patch);
     return std::unexpected(
         std::format("unlearn: dead patch dropped — {}", why));
   };
 
   if (verb == "learn_plan" || verb == "learn_handler") {
-    const auto clause = planNamed(target);
-    if (!clause) return dropDead("the learned clause no longer resolves");
+    const auto clause = patchClause(arena, patch, binds_.dims.patchClause);
+    if (!clause || !liveClause(*clause))
+      return dropDead("the learned clause no longer resolves");
     unlinkRank(*clause, core_.dims().clause);
   } else if (verb == "learn_method") {
-    // Recompose module:Agent.member → symbolNamed walks the module's
-    // d.vars for the Agent.member content.
-    const auto colon = target.find(':');
-    if (colon == std::string::npos) return dropDead("malformed method target");
-    const auto symbol =
-        symbolNamed(target.substr(0, colon), target.substr(colon + 1));
-    if (!symbol) return dropDead("the learned symbol no longer resolves");
+    const auto symbol = referenceOf(arena, patch, binds_.dims.patchSymbol);
+    if (!symbol || !arena.contains(*symbol) || symbolRetired(*symbol) ||
+        !arena.linked(*symbol, core_.dims().vars, Negward).has_value())
+      return dropDead("the learned symbol no longer resolves");
     unlinkRank(*symbol, core_.dims().vars);
   } else if (verb == "learn_where" || verb == "learn_body") {
-    const auto clause = planNamed(target);
+    const auto clause = patchTargetClause(patch);
     if (!clause) return dropDead("the patched clause no longer resolves");
     const auto dim =
         verb == "learn_where" ? core_.dims().grab : core_.dims().spin;
@@ -2538,13 +2584,11 @@ MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
   // regenesisCycle's commitShadowed policy (Clears on state-side shadows)
   // now commits the unlinks above durably; the tombstone still retires the
   // names that must stay dead — for lineages folded before the clears, and
-  // as the replay-time belt-and-suspenders: the patch's own label (genesis's
-  // tombstone arm skips its replay — and for plan/handler the clause shares
-  // `patch:<n>`, so the same record retires it) and, for the method arm, the
-  // symbol's module:Agent.method. A where/body unlearn
-  // keeps its clause live — only the patch tombstone lands for it.
-  markUnlearned(labelOf(patch).value_or(""));
-  if (verb == "learn_method") markUnlearned(target);
+  // as the replay-time belt-and-suspenders: the patch's own cell (genesis's
+  // tombstone arm skips its replay, and the clause or symbol it installed
+  // is retired through the same cell). A where/body unlearn keeps its clause
+  // live — only the patch tombstone lands for it.
+  markUnlearned(patch);
   return {};
 }
 
@@ -2558,32 +2602,15 @@ MetaRuntime::MetaMutation MetaRuntime::unlearn(CellRef clauseOrSymbol) {
     return std::unexpected(
         "unlearn: a d.patch record is not a learnable attachment");
 
-  std::string name;
-  if (const auto label = labelOf(clauseOrSymbol)) {
-    name = *label;
-  } else if (arena.linked(clauseOrSymbol, core_.dims().vars, Negward)
-                 .has_value()) {
-    // The symbol arm: the rank head supplies the module: prefix.
-    const auto head =
-        zigzag::rankTail(arena, clauseOrSymbol, core_.dims().vars, Negward);
-    const auto owner = arena.textOf(head);
-    if (owner.empty() || arena.textOf(clauseOrSymbol).empty())
-      return std::unexpected(
-          "unlearn: symbol operand's rank head carries no module name");
-    name = std::format("{}:{}", owner, arena.textOf(clauseOrSymbol));
-  } else {
-    return std::unexpected(
-        "unlearn: operand names no learnable attachment — neither a "
-        "+d.name clause nor a d.vars symbol");
-  }
-
+  // The operand names the patch by cell: the clause or symbol a patch
+  // installed, or the clause a where/body patch re-attached — never a
+  // label, since a learned clause and symbol are re-minted at each genesis.
   const auto rank =
       collect(zigzag::rankAfter(arena, binds_.agentCell, binds_.dims.patch));
   for (const auto patch : rank | std::views::reverse)
-    if (patchField(patch, "target", true).value_or("") == name)
-      return undoPatch(patch);
+    if (patchConcerns(patch, clauseOrSymbol)) return undoPatch(patch);
   return std::unexpected(
-      std::format("unlearn: no d.patch records target '{}'", name));
+      "unlearn: no d.patch record concerns the operand cell");
 }
 
 MetaRuntime::MetaMutation MetaRuntime::setWeight(CellRef cell, double weight) {

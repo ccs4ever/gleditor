@@ -425,3 +425,13 @@ Order:
 1. G5 runs after G4, so that a row's reference can be promoted with a stated reason.
 1. G6 can fill any free slot, provided it lands before any other card adds a new
    `vql/result_text.hpp` include.
+
+### G2
+
+The stable identity is the patch record's cell: it persists across geneses (replay mints no patch),
+and it owns the `ordinal` and the `d.patch-clause` edge. A re-minted clause or symbol cannot be the
+key; a program-original clause is an image cell, stable within one lineage. Tombstones are cells on
+the agent's `d.patch-fault` / `d.patch-unlearn` ranks whose `+d.ref` names the patch; `unlearn` and a
+where/body patch's target resolve by cell (`d.patch-over`, `d.patch-target`, `d.patch-symbol`). Nothing
+matches a tombstone or an unlearn target by label text. The `patch:` prefix guards stay as namespace
+guards. Details, refused alternatives and tests are in `vortex-operand-references.md` §23.
