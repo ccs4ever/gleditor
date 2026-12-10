@@ -462,9 +462,9 @@ int main(int argc, char *argv[]) {
     if (!lensUri.empty()) {
       if (lensUri.starts_with("meta:")) {
         std::ostringstream buf;
-        lensRepl.run(":lens " + lensUri, buf, lensMeta);
+        const auto outcome = lensRepl.run(":lens " + lensUri, buf, lensMeta);
         std::cout << buf.str();
-        return buf.str().contains(" cells,") ? 0 : 1;
+        return outcome.exitStatus();
       }
       return zigzag::runLensRaster(lensUri, std::cout);
     }
