@@ -25,6 +25,7 @@
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
@@ -346,7 +347,7 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   auto &a0 = h.arena();
 
   // The shape storeVarRef's var.slot arm writes for `child := spawn
-  // A()`: a stable holder named "var.slot" whose value is a reference
+  // A()`: a stable holder on d.var-slot whose value is a reference
   // to the member — writeValue keeps the slot identity (fragment
   // bindings resolved it) and promote relocates the reference by what it
   // names, with no mark or manifest.
@@ -354,12 +355,11 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   const auto member  = a0.makeCell("child-member");
   const auto vars    = a0.dimensionNamed("d.vars").value();
   const auto values  = a0.dimensionNamed("d.values").value();
-  const auto nameDim = a0.dimensionNamed("d.name").value();
+  const auto slotDim = a0.dimensionNamed("d.var-slot").value();
   const auto record  = a0.makeCell("child");
   const auto holder  = a0.makeCell();
   zigzag::expectWritten(a0.link(record, values, Posward, holder));
-  zigzag::expectWritten(
-      a0.link(holder, nameDim, Posward, a0.makeCell("var.slot")));
+  zigzag::expectWritten(a0.link(holder, slotDim, Posward, a0.makeCell()));
   h.context->core.writeValue(
       holder, 0, std::nullopt,
       zigzag::vortex::CellValue{zigzag::vortex::CellReference{member}});
@@ -1378,3 +1378,55 @@ TEST(VagentLineageTest, MemberDefCallRefusesOutsideAgentScope) {
 }
 
 } // namespace
+
+TEST(VagentLineageTest, RoleMarksSurviveRegenesis) {
+  LineageHarness h;
+  auto &ctx      = *h.context;
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "predicate fact(v: Int)\n"
+                                    "agent A {\n"
+                                    "  var n: Int := 5\n"
+                                    "  on Tick { tell parent fact(1) }\n"
+                                    "}");
+  ASSERT_TRUE(artifacts.has_value());
+  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  ASSERT_TRUE(image.has_value());
+
+  auto c1 = regenesisCycle(h.lineage, ctx.arena, image->agentCell, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1         = c1->context->arena;
+  auto &core1      = c1->context->core;
+  const auto marks = StepMarks::resolve(core1);
+
+  std::optional<CellRef> fact, tickSym;
+  for (const auto module :
+       zigzag::rankAfter(a1, core1.home(), core1.dims().stdlib))
+    for (const auto sym : zigzag::rankAfter(a1, module, core1.dims().vars)) {
+      if (a1.textOf(sym) == "fact") fact = sym;
+      if (a1.textOf(sym) == "Tick") tickSym = sym;
+    }
+  ASSERT_TRUE(fact.has_value());
+  ASSERT_TRUE(tickSym.has_value());
+  EXPECT_TRUE(StepMarks::has(a1, *fact, marks.predicate));
+
+  // The host step still decodes as `tell`, with its peer still marked.
+  std::vector<CellRef> steps;
+  for (const auto clause : zigzag::rankAfter(a1, *tickSym, core1.dims().clause))
+    for (const auto member : zigzag::rankAfter(a1, clause, core1.dims().step))
+      steps.push_back(member);
+  ASSERT_EQ(steps.size(), 1U);
+  EXPECT_EQ(marks.verbOf(a1, steps[0]), std::optional{HostVerb::Tell});
+  const auto peerRec = varsRecord(a1, core1, steps[0], "peer", false);
+  ASSERT_TRUE(peerRec.has_value());
+  const auto peer = a1.linked(*peerRec, core1.dims().values, Posward);
+  ASSERT_TRUE(peer.has_value());
+  EXPECT_TRUE(StepMarks::has(a1, *peer, marks.parentPeer));
+
+  // The declared var's holder is still a slot.
+  const auto rec = varsRecord(a1, core1, c1->agentCell, "n", false);
+  ASSERT_TRUE(rec.has_value());
+  const auto holder = a1.linked(*rec, core1.dims().values, Posward);
+  ASSERT_TRUE(holder.has_value());
+  EXPECT_TRUE(StepMarks::has(a1, *holder, marks.varSlot));
+}
