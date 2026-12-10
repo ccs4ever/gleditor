@@ -103,6 +103,8 @@ struct Harness {
     const auto value = core.render(slot);
     const auto *const cell =
         value ? std::get_if<std::int64_t>(&*value) : nullptr;
+    if (value && std::holds_alternative<zigzag::vortex::Absent>(*value))
+      return "<absent>";
     if (cell == nullptr) return "<no int>";
     return arena.contains(static_cast<CellRef>(*cell))
                ? arena.textOf(static_cast<CellRef>(*cell))

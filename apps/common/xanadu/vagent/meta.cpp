@@ -1129,6 +1129,10 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
                                                *b ? std::uint64_t{1} : 0));
       return cell;
     }
+    if (!std::holds_alternative<std::string>(value))
+      throw std::invalid_argument(
+          "a binding value is text, a number or a boolean, never a reference "
+          "or an absent value");
     return arena.makeCell(std::get<std::string>(value));
   };
   // Variable names in first-appearance order — the DFS the lowerer took

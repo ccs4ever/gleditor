@@ -83,6 +83,10 @@ std::optional<Lowered<ValuePtr>> readbackScalar(Compiler &compiler,
           auto v = makeValue(Value::Kind::Str, cell);
           v->s   = held;
           return v;
+        } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+          // An absent cell is vlace's None, which readback does not rebuild
+          // from a value: the caller asks IsAbsent before it reads.
+          throw std::logic_error("vlace readback was given an absent value");
         } else {
           // A reference cell holds no number: the value is the cell it names.
           auto v       = makeValue(Value::Kind::Reference, cell);

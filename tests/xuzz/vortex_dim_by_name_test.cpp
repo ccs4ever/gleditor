@@ -76,8 +76,8 @@ TEST(VortexDimByNameTest, UnknownNameWithoutMintReportsAbsenceAndMintsNothing) {
   const auto outcome =
       h.run(h.text("d.absent"), h.arena.makeScalarCell(std::int64_t{0}));
   ASSERT_TRUE(outcome.result.success) << outcome.result.errorMessage;
-  // Absent is the empty reference with a false truth value, never a number.
-  EXPECT_EQ(h.core.render(outcome.output), CellValue{false});
+  // Absent is the empty reference holding the Absent value, never a number.
+  EXPECT_EQ(h.core.render(outcome.output), absentAnswer());
   EXPECT_EQ(h.vm.cellReferenceOf(outcome.output), std::nullopt);
   EXPECT_FALSE(h.arena.dimensionNamed("d.absent"));
   EXPECT_EQ(h.arena.dimensions().size(), before);

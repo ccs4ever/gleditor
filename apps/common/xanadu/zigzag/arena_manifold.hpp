@@ -267,6 +267,25 @@ enum class ArenaRefusal : std::uint8_t {
 
 class ArenaManifold;
 
+/// The value kind of an arena cell that holds the VM's Absent. It is one past
+/// the three bits an operation's flags give a ValueKind, so no operation can
+/// carry it and no store can hold it: it exists in an arena slot only, and
+/// promote() decides what becomes of such a cell. A distinct tag rather than a
+/// reserved Bool or Int64 payload, so no ordinary value can be mistaken for it.
+inline constexpr auto absentValueKind = static_cast<xanadu::ValueKind>(
+    (xanadu::valueKindMask >> xanadu::valueKindShift) + 1);
+static_assert(static_cast<std::uint8_t>(absentValueKind) >
+              (xanadu::valueKindMask >> xanadu::valueKindShift));
+
+/// The kind a cell of @p kind is written as when it leaves the arena for a
+/// store. An Absent cell is written as the false G8 wrote for it: part 1 of G9
+/// changes no persisted record, and what absence becomes on disk is the
+/// owner's to decide (design/projects/vortex-operand-references.md section 28).
+[[nodiscard]] constexpr xanadu::ValueKind
+persistedKindOf(const xanadu::ValueKind kind) noexcept {
+  return kind == absentValueKind ? xanadu::ValueKind::Bool : kind;
+}
+
 /// An arena write: pointer to the arena on success for fluid chaining, refusal
 /// reason if not.
 using ArenaResult = std::expected<ArenaManifold *, ArenaRefusal>;
@@ -938,6 +957,12 @@ public:
   /// Restate @p cell's typed value, leaving its content alone.
   ArenaResult setValueBits(CellRef cell, xanadu::ValueKind kind,
                            std::uint64_t bits);
+
+  /// Make @p cell hold the VM's Absent: no content, no payload.
+  ArenaResult setAbsent(CellRef cell);
+
+  /// Whether @p cell holds the VM's Absent (see absentValueKind).
+  [[nodiscard]] bool holdsAbsent(CellRef cell) const noexcept;
 
   /**
    * @brief Point @p from's @p dim-ward neighbour at @p to. noCell clears it.

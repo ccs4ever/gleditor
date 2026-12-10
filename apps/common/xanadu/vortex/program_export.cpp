@@ -485,7 +485,8 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   const auto &referenceHolders = relocations.referenceHolders;
   std::set<DimRef> axes;
   for (const auto &cell : arena.cells()) {
-    switch (static_cast<xanadu::ValueKind>(cell.valueKind)) {
+    switch (zigzag::persistedKindOf(
+        static_cast<xanadu::ValueKind>(cell.valueKind))) {
     case xanadu::ValueKind::None:
     case xanadu::ValueKind::Double:
     case xanadu::ValueKind::Bool:
@@ -613,9 +614,10 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     const auto bits = holder != referenceHolders.end()
                           ? static_cast<std::uint64_t>(cells.at(holder->second))
                           : slot.valueBits;
-    version =
-        store.setValue(version, cells.at(source), content,
-                       static_cast<xanadu::ValueKind>(slot.valueKind), bits);
+    version         = store.setValue(
+        version, cells.at(source), content,
+        zigzag::persistedKindOf(static_cast<xanadu::ValueKind>(slot.valueKind)),
+        bits);
   }
   std::optional<CellRef> persistedBindings;
   if (hasBindings) {

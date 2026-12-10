@@ -138,6 +138,10 @@ std::string VagentAdapter::stageSend(
             } else if constexpr (std::is_same_v<
                                      T, zigzag::vortex::CellReference>) {
               return zigzag::vortex::makeReferenceCell(arena, v);
+            } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+              // A percept field with no value is no term: the sender omits it.
+              throw std::invalid_argument(
+                  "a percept field cannot carry an absent value");
             } else {
               const auto c = arena.makeCell(std::format("{}", v));
               if constexpr (std::is_same_v<T, bool>) {

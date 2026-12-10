@@ -814,6 +814,8 @@ std::vector<std::vector<std::string>> VortexHost::executeVQLBatchParallel(
               return held ? "true" : "false";
             } else if constexpr (std::is_same_v<T, CellReference>) {
               return "#" + std::to_string(held.cell);
+            } else if constexpr (std::is_same_v<T, Absent>) {
+              return std::string{absentText};
             } else {
               return std::to_string(held);
             }

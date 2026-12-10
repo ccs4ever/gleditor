@@ -189,27 +189,6 @@ std::optional<std::int64_t> checkedValueIndex(const CellValue &value) {
   return std::nullopt;
 }
 
-/// The opcodes whose false output is absentAnswer(), not data. A consumer that
-/// must tell that from a cell holding false asks IsAbsent; the truth test reads
-/// both as false. Find is not here: its present answer is a rendered value that
-/// may itself be false, so it flags its absence explicitly (findAbsent_).
-bool answersAbsent(const OpcodeKind kind) {
-  switch (kind) {
-  case OpcodeKind::Link:
-  case OpcodeKind::DimByName:
-  case OpcodeKind::Break:
-  case OpcodeKind::Value:
-  case OpcodeKind::Deref:
-  case OpcodeKind::ProbeLink:
-  case OpcodeKind::CellOfInt:
-  case OpcodeKind::Linked:
-  case OpcodeKind::VqlFieldProbe:
-    return true;
-  default:
-    return false;
-  }
-}
-
 std::optional<CellRef> resolveCell(
     const std::vector<CellRef> &inCells, const std::vector<CellValue> &inputs,
     const std::unordered_map<CellRef, std::optional<CellRef>> &cellReferences,
@@ -222,7 +201,10 @@ std::optional<CellRef> resolveCell(
       }
       return *ref->second;
     }
+    // A slot that holds Absent names no cell, whether or not the table has an
+    // entry for it, so unify, link and the rest see one rule.
     if (arena.contains(c)) {
+      if (arena.holdsAbsent(c)) return std::nullopt;
       return c;
     }
   }
@@ -718,8 +700,7 @@ void VortexVM::enableMemoization(CellRef opcode, std::string_view memoKey) {
 
 void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
                                    const std::vector<CellValue> &values,
-                                   const bool preserveTypedRegisters,
-                                   const bool falseIsAbsent) {
+                                   const bool preserveTypedRegisters) {
   for (const CellRef slot : outputSlots)
     if (isGroupsPort(slot))
       throw std::invalid_argument(
@@ -735,11 +716,10 @@ void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
       if (const auto *const reference =
               std::get_if<CellReference>(&values[i])) {
         if (core_.arena().contains(reference->cell)) target = reference->cell;
-      } else if (const auto *const truth = std::get_if<bool>(&values[i]);
-                 falseIsAbsent && truth != nullptr && !*truth) {
-        // absentAnswer() of Link or DimByName: the slot holds the empty
-        // reference, so a later operand read of it finds no cell, and its
-        // value is false. Any other opcode's false is data.
+      } else if (std::holds_alternative<Absent>(values[i])) {
+        // The slot holds the empty reference, so a later operand read of it
+        // finds no cell. The slot keeps the entry as well as the value because
+        // an operand read asks the table before it reads any value.
         cellReferences_[slot] = std::nullopt;
         core_.writeValue(slot, 0, std::nullopt, values[i]);
         continue;
@@ -766,20 +746,19 @@ void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
     const bool isReference = target && i < values.size() &&
                              std::holds_alternative<CellReference>(values[i]);
     core_.writeValue(slot, 0, std::nullopt,
-                     isReference ? CellValue{CellReference{*target}}
-                                 : CellValue{static_cast<std::int64_t>(
-                                       target.value_or(noCell))});
+                     !target ? absentAnswer()
+                     : isReference
+                         ? CellValue{CellReference{*target}}
+                         : CellValue{static_cast<std::int64_t>(*target)});
   }
 }
 
 std::optional<CellRef> VortexVM::writeOutput(const CellRef slot,
                                              const CellValue &value,
-                                             WriteFault *fault,
-                                             const bool absent) {
+                                             WriteFault *fault) {
   clearTypedRegister(slot);
-  if (absent) {
-    // The empty reference: a later operand read finds no cell, and the value
-    // is the false of absentAnswer(). A present false is written plainly below.
+  if (std::holds_alternative<Absent>(value)) {
+    // The empty reference, as writeCellReferences records it.
     cellReferences_[slot] = std::nullopt;
     if (fault != nullptr) *fault = WriteFault::None;
     return core_.writeValue(slot, 0, std::nullopt, value, fault);
@@ -868,17 +847,12 @@ CellValue VortexVM::inputValue(const CellRef input) const {
   if (const auto reference = cellReferences_.find(input);
       reference != cellReferences_.end()) {
     if (reference->second && core_.arena().contains(*reference->second)) {
-      return core_.render(*reference->second)
-          .value_or(CellValue{static_cast<std::int64_t>(noCell)});
+      return core_.render(*reference->second).value_or(absentAnswer());
     }
-    // An empty reference that holds the false of absentAnswer() reads as it.
-    if (const auto held = core_.render(input);
-        held && std::holds_alternative<bool>(*held))
-      return *held;
-    return static_cast<std::int64_t>(noCell);
+    // The empty reference, or one whose cell was released: nothing there.
+    return absentAnswer();
   }
-  return core_.render(input).value_or(
-      CellValue{static_cast<std::int64_t>(noCell)});
+  return core_.render(input).value_or(absentAnswer());
 }
 
 ExecutionResult VortexVM::executeProbeLink(const CellRef opcode,
@@ -1968,8 +1942,7 @@ VortexVM::executeVqlFieldProbe(const CellRef opcode,
     const std::optional<CellRef> priorReference =
         hadPrior ? prior->second : std::nullopt;
     try {
-      writeCellReferences(slots, reference, false,
-                          answersAbsent(OpcodeKind::VqlFieldProbe));
+      writeCellReferences(slots, reference);
       outputs.emplace_back(reference.front());
     } catch (...) {
       if (hadPrior) {
@@ -2509,7 +2482,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
          kind == OpcodeKind::Value || kind == OpcodeKind::CopyCellRefs ||
          kind == OpcodeKind::ClearCellRefs || publishesLogicReference(kind)) &&
         !outCells.empty()) {
-      writeCellReferences(outCells, outVals, false, answersAbsent(kind));
+      writeCellReferences(outCells, outVals);
     } else if (outCells.empty()) {
       if (!outVals.empty()) {
         WriteFault fault = WriteFault::None;
@@ -2525,8 +2498,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
         for (std::size_t i = 0; i < std::min(outCells.size(), outVals.size());
              ++i) {
           WriteFault fault = WriteFault::None;
-          std::ignore      = writeOutput(outCells[i], outVals[i], &fault,
-                                         kind == OpcodeKind::Find && findAbsent_);
+          std::ignore      = writeOutput(outCells[i], outVals[i], &fault);
           if (fault == WriteFault::OpcodeKind) {
             return kindImmutabilityFault(*pipeOp);
           }
@@ -3251,6 +3223,12 @@ VortexVM::executeOpcodeBody(OpcodeKind kind, CellRef opcode,
                             const std::optional<CellRef> cursor, bool &jumped) {
   try {
     return runOpcodeBody(kind, opcode, inputs, outputs, cursor, jumped);
+  } catch (const OperandIsAbsent &) {
+    return {.success           = false,
+            .contractViolation = ContractViolationKind::Precondition,
+            .failingClause     = opcode,
+            .errorMessage = std::format("{}: an absent operand names no cell",
+                                        opcodeInfo(kind).identifier)};
   } catch (const OperandIsNotANumber &refusal) {
     return {.success           = false,
             .contractViolation = ContractViolationKind::Precondition,
@@ -3613,13 +3591,16 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   }
   case OpcodeKind::Eq: {
     if (inputs.size() >= 2) {
-      outputs.emplace_back(inputs[0] == inputs[1]);
+      // Absent equals nothing, itself included (equalByValue says the same).
+      outputs.emplace_back(!std::holds_alternative<Absent>(inputs[0]) &&
+                           inputs[0] == inputs[1]);
     }
     break;
   }
   case OpcodeKind::Neq: {
     if (inputs.size() >= 2) {
-      outputs.emplace_back(inputs[0] != inputs[1]);
+      outputs.emplace_back(std::holds_alternative<Absent>(inputs[0]) ||
+                           inputs[0] != inputs[1]);
     }
     break;
   }
@@ -3720,9 +3701,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       if (inCells.size() >= 4 || inputs.size() >= 4) {
         const auto t =
             resolveCell(inCells, inputs, cellReferences_, 3, core_.arena());
-        if (t) {
-          tgt = *t;
-        }
+        // A link needs both ends: without this the opcode would read the
+        // neighbour instead, and answer as though it had written.
+        if (!t) throw OperandIsAbsent{};
+        tgt = *t;
       }
       if (c) {
         const auto res =
@@ -3849,7 +3831,6 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                                      ? std::get<std::string>(inputs[1])
                                      : std::string{};
       CellValue found          = absentAnswer();
-      findAbsent_              = true;
       if (referenced) {
         const auto &dims = core_.dims();
         for (const CellRef member :
@@ -3859,8 +3840,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
               core_.arena().linked(member, dims.name, DimVector::POS);
           if (label && core_.arena().textOf(*label) == wanted) {
             if (const auto rendered = core_.render(member)) {
-              found       = *rendered;
-              findAbsent_ = false;
+              found = *rendered;
             }
             break;
           }
@@ -4540,11 +4520,13 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::IsAbsent: {
-    // Identity, not content: the slot's reference entry says whether it names
-    // a cell, where its value reads false for absence and for data alike.
+    // The value says it: Absent is a CellValue of its own, so a copy or a memo
+    // hit that moved only the value still answers true. A reference to a cell
+    // that was released names nothing either, which only the table knows.
     const auto inCells = inputsOf(opcode);
     core_.arena().consumeWork();
     outputs.emplace_back(
+        (!inputs.empty() && std::holds_alternative<Absent>(inputs[0])) ||
         !resolveCell(inCells, inputs, cellReferences_, 0, core_.arena()));
     break;
   }
@@ -5478,7 +5460,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         if (kind == OpcodeKind::Link || kind == OpcodeKind::Break ||
             kind == OpcodeKind::Value || kind == OpcodeKind::CopyCellRefs ||
             kind == OpcodeKind::ClearCellRefs) {
-          writeCellReferences(outCells, newOutputs, false, answersAbsent(kind));
+          writeCellReferences(outCells, newOutputs);
         } else {
           for (std::size_t i = 0;
                i < std::min(outCells.size(), newOutputs.size()); ++i) {
@@ -5588,16 +5570,14 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       } else {
         writeCellReferences(outCells, newOutputs,
                             kind == OpcodeKind::CopyCellRefs ||
-                                kind == OpcodeKind::ClearCellRefs,
-                            answersAbsent(kind));
+                                kind == OpcodeKind::ClearCellRefs);
       }
     } else if (kind != OpcodeKind::New && kind != OpcodeKind::Clone &&
                kind != OpcodeKind::Linked) {
       for (std::size_t i = 0; i < std::min(outCells.size(), newOutputs.size());
            ++i) {
         WriteFault fault = WriteFault::None;
-        std::ignore      = writeOutput(outCells[i], newOutputs[i], &fault,
-                                       kind == OpcodeKind::Find && findAbsent_);
+        std::ignore      = writeOutput(outCells[i], newOutputs[i], &fault);
         if (fault == WriteFault::OpcodeKind) {
           return kindImmutabilityFault(*op);
         }

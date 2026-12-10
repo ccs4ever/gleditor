@@ -1500,3 +1500,123 @@ and empty text, versus a plain Bool `false`; `Value` of no cell versus a cell ho
 `vlace_xanadu_names_test.cpp`: a neighbour with falsy text is `Some`. `opcode_roundtrip_test.cpp`: the
 new opcode.
 
+## 28. Card G9: absence is a value (2026-12-10, branch `cardG9`, part 1)
+
+### 28.1 What changed
+
+G8 spelled absence as VM slot state: `cellReferences_[slot] = nullopt` beside the value `false`.
+That state was lost on a memo hit (the cache holds rendered values), on a value copy, and on every
+path that moves only the value. `CellValue` now has an `Absent` alternative.
+
+- `struct Absent { friend bool operator==(...) = default; }`, not `std::monostate`: a
+  default-constructed `std::variant` holds its first alternative, but `monostate` is also what a
+  variant holds when nobody chose a value, so a deliberate "nothing there" would read the same as an
+  uninitialised `CellValue` in any future refactor. Its own type says what it means, and
+  `absentText` ("absent") is its one spelling.
+- `absentAnswer()` returns it. `evaluateTruthiness(Absent)` is `false`, so `Not`, `BranchFalseCell`,
+  `And` and `Or` read it as they read the old `false` and every compiled program keeps working.
+- `IsAbsent` tests the value. It is also true when the operand names a cell that was released: that
+  is a fact only the reference table knows, and it was `IsAbsent`'s answer in G8.
+- In an arena cell, `Absent` is `ValueKind` 8 (`zigzag::absentValueKind`). The three bits an
+  operation's flags give a `ValueKind` are full (0 to 7), so no operation can carry it and no store
+  can hold it: it is a tag of the in-memory `CellSlot::valueKind` byte only. It is not a new on-disk
+  kind and the ops format does not change; what leaves the arena is in 28.3. The arena has
+  `setAbsent()` and `holdsAbsent()`; `VortexCore::writeValue(Absent)` and `render()` use them, so a
+  memo entry, a copy-out and a topology copy (which move `valueKind` verbatim) all keep it.
+- Retired: `answersAbsent`, `writeCellReferences`'s `falseIsAbsent`, `writeOutput`'s `absent`
+  parameter and `findAbsent_`. They existed to turn some opcodes' `false` into the empty reference.
+  The value says it now, and a `false` an opcode answers is always data.
+- Kept: `cellReferences_[slot] = nullopt` for an absent output. Operand reads ask the reference
+  table before they read any value (`resolveCell`), and the binding snapshot persists exactly that
+  table (`ref.cell.target` with no value). `resolveCell` also treats an arena cell that holds
+  `Absent` as naming no cell, so a slot written some other way (a plain `writeValue`) is read the
+  same.
+- The last `Int64(noCell)` spellings of the VM value path are gone: `inputValue` read an empty reference as it, `writeCellReferences` wrote
+  `Int64(noCell)` into a slot whose target is empty, and `CopyCellRefs` answered `Int64(noCell)` for
+  an absent source. Both write `Absent`, so a slot-to-slot copy keeps absence.
+
+### 28.2 What each visitor does with Absent
+
+| Consumer                                                   | `Absent`                                                                                                                                                                                         |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| truth tests (`evaluateTruthiness`)                         | false                                                                                                                                                                                            |
+| `Eq`, `Neq`, `equalByValue`                                | equals nothing, itself included; `Neq` is true                                                                                                                                                   |
+| VQL comparison ordering (`classify`)                       | `invalid_argument`, as for a handle                                                                                                                                                              |
+| `integerOf`, `realOf`, every arithmetic opcode             | `NotNumber::Absent`, the Precondition fault of H3's path ("an absent value is not a number")                                                                                                     |
+| `Link` with an absent target operand                       | `OperandIsAbsent`, a Precondition fault; it used to read the neighbour and answer as if it had written                                                                                           |
+| `Unify`, `Vlog::unify`                                     | unifies with nothing; two `Absent` cells are a `ValueMismatch`. The same cell is still the same rank (`x == y`), which asserts no fact about a value                                             |
+| `resultText`, `ascii_visualizer`, vicon and host renderers | "absent", never "false"                                                                                                                                                                          |
+| percept literals (vagent adapter, executor)                | refused: a percept field with nothing in it is omitted by the sender                                                                                                                             |
+| percept render (`renderPercept`)                           | `<absent>`                                                                                                                                                                                       |
+| mesh wire (`mesh_evaluator`)                               | refused by name; a mesh program carries no absent value                                                                                                                                          |
+| vlace readback                                             | `logic_error`: vlace asks `IsAbsent` before it reads (G8)                                                                                                                                        |
+| `makeValueCell(Absent)`                                    | refused with `invalid_argument`. Absence is the lack of a cell, so a fresh cell minted to hold it would be the sentinel this removes. A slot that already exists records it through `writeValue` |
+
+Why unify refuses even `Absent` with `Absent`: unification asserts that two terms are the same term.
+Two answers of "no cell" are two failures to find something, not one thing found twice, and `Eq`
+says the same for the same reason. The alternative, absent unifying with absent, makes `X = absent`
+bind variables to a hole and a clause head that matches a missing field succeeds on data that does
+not exist. The price: code that wants "both are absent" asks `IsAbsent` of each, which is what G8
+gave it.
+
+### 28.3 Promote and persistence
+
+Part 1 changes no persisted record. Investigated read-only before any persistence code was written;
+every path funnels through `zigzag::promote` or `program_export`, except the two row writers.
+
+1. `ArenaManifold::promote` (`arena_manifold.cpp`). It reads a cell's kind, text and bits. G8: an
+   absent slot cell held `Bool false` with no content, so it minted a scalar cell `false`. G9 part
+   1: the kind is `absentValueKind`; `persistedKindOf()` maps it to `Bool`, so the same scalar cell
+   `false` is minted: byte-identical records. A link whose endpoint is absent cannot exist in the
+   arena (a link has two cells, and `link()` refuses `UnknownTarget`), so promote never meets one.
+   What can exist is an `OpHandle` cell whose target is not a cell (`HandleWithoutTarget`, refused
+   by name, G4).
+1. Frame, closure and binding records (ops format 7). They persist cells through the same promote
+   walk. The binding descriptor already persists absence as structure: a `ref.cell.target` record
+   that holds no value (`bindingsDescriptor` reads it back as `std::nullopt`, "not a number to
+   mistake for a cell"). So a reloaded frame restores `cellReferences_[slot] = nullopt` from
+   structure whatever the slot cell's own value was, and `IsAbsent` (value or table) is true after
+   reload. Nothing changed here.
+1. `writeCursorCell` writes the program counter as an `OpHandle` value, or `ValueKind::None` with
+   bits 0 for no counter: absence as a value-less cell, an existing precedent for (b) below.
+1. `program_export` (`:export-lib`). Rejected unknown kinds ("export of handle values requires
+   relocation"); an `Absent` cell would have been refused, where G8 exported `false`. Now
+   `persistedKindOf` is applied at both sites, so the export is unchanged.
+1. `promoteAndAttachToStore` calls `promote`: same as 1.
+1. `writeResultSlice` and result rows. A `ResultRow` holds text, a reference or a quote; it has no
+   absent form. `vqlResultRows` made the row text from `resultText`, which would now write "absent"
+   into a store as text: it keeps `false` for an absent value (a comment says why), as `vpl`'s
+   `persistedCellText` does. Both are lossy exactly as G8 was.
+1. vagent lineage and genesis records (`lineage.cpp`, `genesis.cpp`, `meta.cpp`) promote through
+   `promote` (1). `replayPatch` and tombstones key clauses by cell (G2), not by a value. The one new
+   refusal is a percept field that is `Absent`.
+1. `Link`, `setLink`, `linkReference` given an absent operand. `Store::setLink`, `linkReference` and
+   the arena's `link()` take cells and cannot be given one. The VM `Link` opcode could: an absent
+   fourth operand quietly became a read. It now faults (28.2).
+
+Proposal for part 2, which needs the owner (not implemented):
+
+- (a) A link with an absent endpoint cannot be built: done for the VM opcode; every other writer
+  takes a cell and needs no change.
+- (b) A VM slot or register holding `Absent` at suspend time is persisted as structure: the slot
+  cell gets no value and a link along a marker dimension (`d.absent`), which reload turns back into
+  `Absent`. No new `ValueKind` and no reserved bits, so ops format 7 does not change. The frame and
+  binding records already restore the reference-table half from structure, so the delta is the value
+  half. The code to write is in `promote`'s kind switch (`persistedKindOf` becomes "None plus an
+  `d.absent` link") and the matching read in `VortexCore::render`/`writeValue` for a cell with that
+  link. `cellReferences_` survives untouched. A scalar copy-out already keeps the arena tag.
+- (c) A result row or query value that is `Absent` promotes to no cell and no link (the row is
+  skipped). The two row writers in item 6 then drop their `false` workaround.
+- The alternative to (b), refused here: a reserved Bool bit pattern (`bits == 2`). It is a sentinel
+  in the payload, it makes `asBool` lie for the other readers of a stored cell, and Store tooling
+  (`xudu-dump`) would print it as `true`.
+
+### 28.4 Tests
+
+`vortex_absent_answer_test.cpp`: `VortexAbsentValueTest` (`IsAbsent` tells Absent from false, 0, 0.0
+and empty text; a cell holding Absent renders it, is truth-false and is overwritten cleanly; truth
+tests read it as false; it survives a memo hit and the memo table; it survives a slot-to-slot copy;
+every opcode of the old `answersAbsent` set answers it; it unifies with nothing; it is not a number,
+with the typed fault; it renders as "absent"; `Link` with an absent target faults and links
+nothing). The existing `VortexAbsentAnswerTest` expectations that rendered `false` now expect
+`Absent`.

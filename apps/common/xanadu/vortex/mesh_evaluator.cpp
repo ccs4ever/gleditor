@@ -323,6 +323,9 @@ Wire programWire(const VortexProgram &program) {
               throw std::invalid_argument(
                   "a mesh program names a cell with VortexReference, not a "
                   "reference value");
+            else if constexpr (std::same_as<Type, Absent>)
+              throw std::invalid_argument(
+                  "a mesh program carries no absent value");
             else
               return Wire::list({Wire::string("int"), Wire::integer(literal)});
           },
@@ -535,6 +538,8 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
             return std::nullopt;
           } else if constexpr (std::same_as<Type, CellReference>) {
             return static_cast<std::int64_t>(v.cell);
+          } else if constexpr (std::same_as<Type, Absent>) {
+            throw std::runtime_error("Vortex artifact absent operand");
           } else
             return static_cast<std::int64_t>(v);
         },

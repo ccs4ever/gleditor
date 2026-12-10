@@ -159,6 +159,10 @@ parsePercept(std::string_view text) {
             // A percept is journalled text: a reference is a session-local
             // identity that would name another cell on replay.
             out += "<cell>";
+          } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+            // No journal literal names it, and a field that held nothing is
+            // not one that held the text "absent".
+            out += "<absent>";
           } else {
             out += std::format("{}", v);
           }

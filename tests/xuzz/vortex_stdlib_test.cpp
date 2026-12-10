@@ -63,6 +63,8 @@ TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
             } else if constexpr (std::is_same_v<
                                      T, zigzag::vortex::CellReference>) {
               return *h.core.makeReference(scalar.cell);
+            } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+              throw std::invalid_argument("absent is held by no fresh cell");
             } else {
               return h.arena.makeScalarCell(scalar);
             }
@@ -960,7 +962,7 @@ const CellReference *answerRef(const std::vector<CellValue> &answer) {
                             : nullptr;
 }
 bool isAbsentAnswer(const std::vector<CellValue> &answer) {
-  return answer.size() == 1 && answer.front() == CellValue{false};
+  return answer.size() == 1 && answer.front() == absentAnswer();
 }
 } // namespace
 
