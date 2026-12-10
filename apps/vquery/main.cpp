@@ -35,6 +35,7 @@
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
+#include "common/xanadu/vql/result_text.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
 #include "protected_credential_prompt.hpp"
@@ -59,16 +60,7 @@ resultRows(const xanadu::MultiStoreCoordinator &coordinator,
   for (const auto cell : results) {
     const auto value = coordinator.core().render(cell);
     if (!value) continue;
-    std::string rendered;
-    if (const auto *number = std::get_if<double>(&*value)) {
-      rendered = xanadu::scalarValue(*number).text;
-    } else if (const auto *integer = std::get_if<std::int64_t>(&*value)) {
-      rendered = xanadu::scalarValue(*integer).text;
-    } else if (const auto *truth = std::get_if<bool>(&*value)) {
-      rendered = xanadu::scalarValue(*truth).text;
-    } else {
-      rendered = std::get<std::string>(*value);
-    }
+    const std::string rendered = xanadu::vql::resultText(*value);
     std::string source;
     if (const auto foreign = coordinator.arena().resolveSourceCell(
             coordinator.derefCloneMaster(cell).value_or(cell))) {
@@ -536,6 +528,9 @@ int main(int argc, char *argv[]) {
           std::cout << std::get<std::int64_t>(*val) << "\n";
         } else if (std::holds_alternative<bool>(*val)) {
           std::cout << (std::get<bool>(*val) ? "true" : "false") << "\n";
+        } else if (const auto *named =
+                       std::get_if<zigzag::vortex::CellReference>(&*val)) {
+          std::cout << xanadu::vql::referenceText(*named) << "\n";
         }
       }
     }

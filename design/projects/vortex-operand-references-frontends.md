@@ -60,6 +60,65 @@ VQL handles cells more than any other front end, and it emits code through the w
 - Done when a query result that names a cell reaches the host as a `CellReference` and survives
   `promote` to a store.
 
+### F1 survey and results (2026-12-09, branch `cardF1`)
+
+**Survey.** About 2000 `Int64`/`int64_t`/`CellRef` mentions across `vql/`, `apps/vquery`,
+`apps/vqueryc` and the two tools. After the 4a-4h work the emitter wrappers already bind operand
+slots as reference cells (`emitInput`/`emitOutput` call `bindInput`/`bindOutput`), and the
+`d.vql.dim`/`d.vql.nested` boxes are OpHandle cells with the reader in `view_cells.cpp` (the old
+`collectBoxes` is gone). Classification, by kind:
+
+| kind                                                                                                                                       | sites                                   | class                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------- | -------------------------------------------------- |
+| direction signs, counts, modes, limits, mask bits, clamp indexes (`emitInputConstant(..., int64)` in `compile_*.cpp`, `path_cells.cpp:183`) | about 60 emit sites                     | data                                               |
+| `PinHistorical`'s space ordinal (`compile_history.cpp:306`)                                                                                | 1                                       | data: an arena space id, not a cell                |
+| `LiteralCellId` anchors (`compiler.cpp:830`, `compile_projection.cpp:147,224`)                                                             | 3                                       | the query text's own `#N` notation, an IO boundary |
+| the absent-neighbour probe (`compile_view_steps.cpp:440`, `compile_dynamic_view.cpp:656`)                                                  | 2                                       | VM contract (below)                                |
+| `VqlBoxScalar` boxes (`#BOX_SCALAR`, lens record)                                                                                          | 8                                       | data                                               |
+| host consumers of a result value: `vquery/main.cpp` rows and text output                                                                  | 2                                       | cell: read a reference as text or dropped it       |
+| `vql_engine.cpp` watch topology keys, `noCell` as "no neighbour"                                                                           | 6                                       | cell: a sentinel outside IO                        |
+| `--cells` output `#N`, `ascii_visualizer.cpp` (`#N`, `@N` for an OpHandle target)                                                          | prints a cell number for a person to read | presentation, already handles OpHandle; no change  |
+| `vql-shape-probe`, `vql-rank-benchmark`                                                                                                    | 0 cell crossings                        | data (limits as scalar cells)                      |
+
+**Converted.**
+
+- `vquery` rendered a result value with `std::get<std::string>` as the fallback arm, so a result
+  cell holding a reference threw `bad_variant_access` in row mode and was silently dropped in text
+  mode. Both now go through `vql/result_text.{hpp,cpp}` (`resultText`, `referenceText`: `#N`, the
+  spelling vicon and the host already use), a single spelling for every `CellValue` alternative.
+- The watch topology's "no neighbour on this side" is `std::optional<WatchSourceKey>` instead of
+  `{nullptr, noCell}`.
+
+**Kept, with the evidence.**
+
+- The absent-neighbour probe compares a `Link` answer with the Int64 `noCell` constant because the
+  VM answers a missing neighbour that way (`vortex_vm.cpp` `writeCellReferences`). Replacing it with
+  an opcode that answers "is there a neighbour" is a core change and is proposed for owner approval,
+  not made.
+- Result rows written by `--output-store` carry text; a reference result is written as its `#N`
+  spelling. A row that is itself a reference cell needs a `ResultRow` change shared with VPL.
+
+**Deleted.** Nothing was proved dead: VQL has no remaining integer handle for a cell. The reclaim
+copy risk is closed by `VortexProgramCopyOutTest` (see section 12 of the stage 4 plan); no VQL path
+needed a change. `ascii_visualizer.cpp` already prints an OpHandle by its target (`@N`); confirmed,
+unchanged.
+
+**Tests** (`tests/xuzz/vql_cell_reference_test.cpp`): a query result holding a reference renders as
+`CellReference` and not `Int64`; every `CellValue` alternative has a spelling and a reference differs
+from the number equal to it; a reference result promoted to a store (handle vouched, target carried)
+names the promoted cell, by its text, where an integer would keep the arena's number.
+
+**Gate.** xuzz 5540 passed, the 11 baseline failures, 28 skipped; zigzag 267 passed, 1 baseline
+failure (MailDraftEnvelope); gleditor 841 passed, 1 baseline failure (ButtonFlow); format-check and
+lint pass; no scratch leaks.
+
+**Measured.** `vql-rank-benchmark`, interleaved A/B (A = base `vql_engine.*`, B = this card), 7
+pairs, median of medians: 2473.6 us to 2460.3 us (-0.5 %, noise). No regression.
+
+**Needs owner approval (not made).** An opcode answering "has this cell a neighbour on this
+dimension" would replace the Int64 `noCell` constant the view probes compare a `Link` answer with
+(`compile_view_steps.cpp:440`, `compile_dynamic_view.cpp:656`). It is a VM change.
+
 ## Card F2: VPL (`apps/common/xanadu/vpl/`)
 
 - About 15 files mention `Int64`. None use references yet.

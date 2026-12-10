@@ -442,10 +442,8 @@ VQLEngine::watchTopology(const zigzag::CellRef cell) {
         if (!pos && !neg) continue;
         topology.push_back(
             {.dim = {space->store, foreignDim},
-             .pos = pos ? watchSourceKey(*pos)
-                        : WatchSourceKey{nullptr, zigzag::noCell},
-             .neg = neg ? watchSourceKey(*neg)
-                        : WatchSourceKey{nullptr, zigzag::noCell}});
+             .pos = pos ? std::optional{watchSourceKey(*pos)} : std::nullopt,
+             .neg = neg ? std::optional{watchSourceKey(*neg)} : std::nullopt});
       }
       const auto localLinks = arena().dimensionsOf(cell);
       for (const auto &link : localLinks) {
@@ -458,10 +456,8 @@ VQLEngine::watchTopology(const zigzag::CellRef cell) {
         if (!pos && !neg) continue;
         topology.push_back(
             {.dim = watchSourceKey(link.dim),
-             .pos = pos ? watchSourceKey(*pos)
-                        : WatchSourceKey{nullptr, zigzag::noCell},
-             .neg = neg ? watchSourceKey(*neg)
-                        : WatchSourceKey{nullptr, zigzag::noCell}});
+             .pos = pos ? std::optional{watchSourceKey(*pos)} : std::nullopt,
+             .neg = neg ? std::optional{watchSourceKey(*neg)} : std::nullopt});
       }
       return topology;
     }
@@ -470,9 +466,15 @@ VQLEngine::watchTopology(const zigzag::CellRef cell) {
   std::vector<WatchTopologyLink> topology;
   topology.reserve(links.size());
   for (const auto &link : links) {
+    // The manifold's link record spells an empty side noCell; it stops here.
+    const auto side =
+        [&](const zigzag::CellRef end) -> std::optional<WatchSourceKey> {
+      if (end == zigzag::noCell) return std::nullopt;
+      return watchSourceKey(end);
+    };
     topology.push_back({.dim = watchSourceKey(link.dim),
-                        .pos = watchSourceKey(link.pos),
-                        .neg = watchSourceKey(link.neg)});
+                        .pos = side(link.pos),
+                        .neg = side(link.neg)});
   }
   return topology;
 }
