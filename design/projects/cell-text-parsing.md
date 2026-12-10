@@ -268,3 +268,41 @@ not a routine and runs nothing natively; a registered routine still runs; `integ
 why a value is no number; stdlib math and VM `Add` refuse text instead of reading 0 (a typed
 Precondition fault, nothing written) and leave typed arithmetic alone. `opcode_roundtrip_test` (IsNumber) and `vortex_host_test`
 (`OpcodeAndSymbolCloning`) asserts the clone is an executable opcode.
+||||||| 4a1b314c
+
+
+### H2: typed lens outcomes; compiler failures classified by type
+
+Front end only. No change to vortex, the VM, `ArenaManifold`, the store, any on-disk format or the
+stdlib. Finding F2's front-end half; the vpl budget part was H1's.
+
+**What changed**
+
+| was                                                                                                                                    | now                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LensRepl::run` returned `true` always; `vquery --lens meta:...` and `vpl --lens meta:...` exited `buf.str().contains(" cells,")`      | `run` returns `zigzag::LensOutcome{cellCount, refusal}` (both `std::optional`); `LensOutcome::exitStatus()` is 0 exactly when a projection was printed. The reply text is printed as before and decides nothing                                                    |
+| `LensRepl::open`/`adopt` printed their refusals and returned `bool`                                                                    | they return `LensOutcome`; each refusal site calls `refuse(message)`, which chains, and prints the same `lens: ...` line                                                                                                                                          |
+| `classifyCompilerFailure` (file-local) searched `what()` for "unknown compiled function" / "unknown VQL function" to pick `Unknown`    | public in `vql/compiler.hpp`, decides by exception type alone: `QueryRefusal` carries its category, `ParseError` is Parse, `TypeContractError` is TypeContract, any other exception is Unsupported                                                              |
+
+**Why the marker list could simply go.** No throw site contained either phrase any more: the
+unresolved-function sites already throw `QueryRefusal(QueryErrorCategory::Unknown | Unsupported)`
+through `throwUnresolvedFunction`, and the type was tested before the markers. The markers were dead
+text matching that could only misfire, for instance on a refusal echoing a user's identifier, so
+they are deleted rather than converted. The remaining untyped throw sites (about 260) refuse the
+whole query and stay Unsupported by type; annotating them is not needed for correctness.
+
+**Behaviour that moved.** An untyped exception whose message contains the old marker phrases was
+`Unknown` and is now `Unsupported`. Nothing in the tree produces one. `:lens next`, `commit`,
+`mount` and `unmount` failures are now also `refusal`s in the outcome (they only printed before);
+the one-shot `--lens` path uses `open`, so its exit status is unchanged. Idle replies (`nothing
+open`, `no deferred page`, `closed`) are not refusals and have no `cellCount`.
+
+**Not done.** `vprolog` and `vlace` ignore the outcome, as before (no `--lens` exit path there).
+`runLensRaster` already returned a typed status.
+
+**Tests.** `lens_repl_test`: `RefusalIsTypedAndExitStatusFollowsIt`, `MetaWithoutAStoreRefuses`,
+`ReplyTextContainingCellsDoesNotDecideTheOutcome` (a refused reply containing ` cells,` still exits
+1), `InformationalRepliesAreNotRefusals`, `ProjectionCountMatchesTheTreeHeader`, and the open test
+asserting the success exit status. `vql_query_error_test`:
+`CompilerFailureCategoryComesFromTheExceptionType` (every category, by type) and
+`OldMarkerWordsInAMessageDoNotReclassify`.

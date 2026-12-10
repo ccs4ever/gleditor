@@ -127,6 +127,11 @@ struct CompilationResult {
 bool compareVersionsCausally(CompOp op, const xanadu::MicroversionId &lhs,
                              const xanadu::MicroversionId &rhs);
 
+/// The category of a compile failure, decided by the exception's type alone:
+/// QueryRefusal carries its own, ParseError is Parse, TypeContractError is
+/// TypeContract, and any other exception is Unsupported. Never reads what().
+QueryErrorCategory classifyCompilerFailure(const std::exception &error);
+
 class VQLCompiler {
 public:
   VQLCompiler(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm);

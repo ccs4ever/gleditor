@@ -32,32 +32,6 @@ namespace xanadu::vql {
 
 namespace {
 
-/// Throw sites inside the compiler are not annotated with a category (there
-/// are about 260 of them), so a refusal that carries none is classified from
-/// its message. Anything unrecognised is Unsupported: every unannotated site
-/// refuses the whole query, and none of them is a caller error worth keeping
-/// std::invalid_argument for.
-QueryErrorCategory classifyCompilerFailure(const std::exception &error) {
-  if (const auto *refusal = dynamic_cast<const QueryRefusal *>(&error))
-    return refusal->category();
-  if (dynamic_cast<const ParseError *>(&error))
-    return QueryErrorCategory::Parse;
-  if (dynamic_cast<const TypeContractError *>(&error))
-    return QueryErrorCategory::TypeContract;
-  const std::string_view message = error.what();
-  constexpr std::array unknownMarkers{
-      std::string_view{"unknown compiled function"},
-      std::string_view{"unknown VQL function"},
-  };
-  for (const auto marker : unknownMarkers)
-    if (message.find(marker) != std::string_view::npos)
-      return QueryErrorCategory::Unknown;
-  // "is not compiled to Vortex yet", "require(s) Vortex graph lowering",
-  // "does not have Vortex graph lowering yet" and "require ... lowering" all
-  // fall through to the default.
-  return QueryErrorCategory::Unsupported;
-}
-
 /// Names the syntactic form of an operand for a refusal message, so the user
 /// sees which construct could not be lowered.
 std::string valueFormName(const ValueExpr &expr) {
@@ -82,6 +56,19 @@ std::string valueFormName(const ValueExpr &expr) {
 }
 
 } // namespace
+
+QueryErrorCategory classifyCompilerFailure(const std::exception &error) {
+  if (const auto *refusal = dynamic_cast<const QueryRefusal *>(&error))
+    return refusal->category();
+  if (dynamic_cast<const ParseError *>(&error))
+    return QueryErrorCategory::Parse;
+  if (dynamic_cast<const TypeContractError *>(&error))
+    return QueryErrorCategory::TypeContract;
+  // The type is the whole classification. About 260 throw sites carry no
+  // category and each refuses the whole query, so the exception's wording
+  // (which a user's identifier or literal can echo) is never consulted.
+  return QueryErrorCategory::Unsupported;
+}
 
 using zigzag::CellRef;
 using zigzag::DimRef;
