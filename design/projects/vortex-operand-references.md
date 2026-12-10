@@ -1446,3 +1446,57 @@ promoted, a refused promote typed, a text source refused, the VQL result through
 `AStoredReferenceReadThroughALoadedStoreIsAReference`, `AnArenaCellKnowsItsOwningStoreAndOperation`.
 `vagent_mutation_test.cpp`: `LearnBodyAcceptsAnonymousClauseKeyedByCell` beside the existing `learnWhere`
 case.
+
+## 27. Card G8: the last absent answers and the kind test (2026-12-10, branch `cardG8`)
+
+### 27.1 Answers
+
+`Linked`, `VqlFieldProbe` and `Find` no longer answer absence as `Int64` `noCell` (or, for `Find`, a bare
+`false`). Each answers `absentAnswer()`; a present `Linked` answers a `CellReference` to its head, a
+present `VqlFieldProbe` the neighbour as `Link` does. `Linked` publishes nothing to a slot (the slot is
+the head the caller bound), so its answer is the opcode body's output only. `Find` answers the rendered
+member as before.
+
+The card's `FindN` is `Find`: no opcode of that name exists. `Find` stays out of `answersAbsent`
+because that table turns every `false` an opcode answers into the empty reference, and a `Find` of a
+member that holds `false` must stay a `false` value. `Find` sets `findAbsent_` when it found nothing and
+`writeOutput` takes it as a parameter.
+
+### 27.2 Telling false from absent
+
+The truth test stays as it is (the empty reference holds `false`; so does a Bool cell). New opcode
+`IsAbsent` (109): one slot in, one Bool out, true iff the slot is the empty reference (or names a
+released cell), decided from the reference table and never from content. Refused alternatives:
+`FreshnessOfCell` (an existing opcode that answers `NoCell` for an absent operand) would work by
+comparing text with `"NoCell"` and needs a witness operand, which is two operations and a string to ask
+a Bool question; a change to the truth test is the owner's refusal; a sentinel Bool pair is a sentinel.
+Priced: one enumerator, one table row, one case; not mesh-runnable (the reference table has no sealed
+form), not memoized (identity, like `SameCell`).
+
+Where absence lives. `absentAnswer()` is the value `false`; the empty reference is the slot state the VM
+records when it publishes that answer (`cellReferences_[slot] = nullopt`), and `IsAbsent` reads that
+state. A cell that holds `false` is a different slot state: a present neighbour is published as a
+reference to it (a target in the table), and plain data `false` has no table entry. So `Value` of no
+cell and `Value` of a cell holding `false` are told apart (tested), and `Value` stays in
+`answersAbsent` for "no cell". Refused: a distinct `CellValue` alternative for absence. It is
+the representation the coordinator suggested, but every visitor of `CellValue` (VQL, VPL, vicon, vprolog,
+VAgent, the stdlib, mesh) gains a case, and a cell can hold any `CellValue`, so it needs a `ValueKind` on
+disk and in the scalar bits: a format change, which this card was told to stop at. Cost of what was
+chosen, stated: the distinction lives in VM state, so it does not survive a memo hit (the cached value is
+the rendered `false`) or a copy that moves only the value; a consumer that needs it asks the slot
+before the value leaves it. The doc comment of `absentAnswer()` called it an empty reference; it is
+the value `false`, fixed.
+
+Consumers that conflated them, found by reading every truth test of a `Link`/`DimByName`/probe answer:
+vlace `linked` (a neighbour holding `false`, `0` or empty text was `None`) and the VQL view marker probes.
+Both ask `IsAbsent` now.
+
+### 27.3 Tests
+
+`vortex_absent_answer_test.cpp`: `IsAbsent` of an absent `Link` versus a neighbour holding `false`, `0`
+and empty text, versus a plain Bool `false`; `Value` of no cell versus a cell holding `false`;
+`VqlFieldProbe` absent and present; `Find` of a missing member versus a member holding `false`;
+`Linked`'s answer (head reference, absent for an absent subject, through `FrameTestAccess::body`).
+`vlace_xanadu_names_test.cpp`: a neighbour with falsy text is `Some`. `opcode_roundtrip_test.cpp`: the
+new opcode.
+

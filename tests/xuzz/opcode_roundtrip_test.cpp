@@ -1184,6 +1184,9 @@ std::vector<Recipe> recipes() {
              static_cast<std::int64_t>(a.env.arena.epochOfCell(named).value()));
          a.halt({a.step(OpcodeKind::FreshnessOfCell, {named, witness})});
        }});
+  add({OpcodeKind::IsAbsent, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::IsAbsent, {a.text("a cell")})});
+       }});
   const auto termOf = [](Asm &a) {
     const auto term   = a.text("term");
     const auto member = a.text("seen");

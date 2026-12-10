@@ -369,6 +369,15 @@ enum class OpcodeKind : std::uint8_t {
   // (Fresh, NoCell, Unrecorded, NotANumber, Released). Pure read of host state;
   // not mesh-pure. Appended to preserve persisted opcode-kind integers.
   FreshnessOfCell,
+
+  // Slot -> Bool: true iff the operand is the empty reference, the answer
+  // absentAnswer() publishes (a Link, Value or Find that found nothing, a
+  // reference to a released cell). The truth test cannot say this: a present
+  // cell holding false, 0 or empty text reads false too, and so does absence.
+  // This reads the slot's kind and never its content, so a Bool slot that
+  // holds false is present. Appended to preserve persisted opcode-kind
+  // integers.
+  IsAbsent,
 };
 
 } // namespace zigzag::vortex

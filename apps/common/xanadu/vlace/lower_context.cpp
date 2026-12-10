@@ -121,6 +121,17 @@ CellRef LowerContext::branchIfFalse(Operand cond, CellRef label) {
   return branch;
 }
 
+CellRef LowerContext::branchIfAbsent(Operand slot, CellRef label) {
+  const CellRef test = emitOp(OpcodeKind::IsAbsent, "#vlace_is_absent");
+  emitInput(test, slot.cell);
+  const Operand absent = newRegister();
+  emitOutput(test, absent.cell);
+  const CellRef branch = emitOp(OpcodeKind::Branch, "#vlace_branch_absent");
+  emitInput(branch, absent.cell);
+  emitInput(branch, label);
+  return branch;
+}
+
 CellRef LowerContext::jumpTo(CellRef label) {
   return branchIfFalse(emitConstant(CellValue{false}), label);
 }

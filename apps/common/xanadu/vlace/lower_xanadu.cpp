@@ -384,11 +384,12 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           auto neighbor = c.newRegister();
           c.emitOutput(op, neighbor.cell);
 
-          // A rank with no neighbour answers the empty reference, whose truth
-          // value is false, so the register itself is the test.
+          // A rank with no neighbour answers the empty reference. Its truth
+          // value is false, but so is a neighbour that holds false, 0 or empty
+          // text, which is Some: absence is asked of the register's kind.
           const auto elseArm = c.mintLabel("#linked_none");
           const auto done    = c.mintLabel("#linked_done");
-          c.branchIfFalse(neighbor, elseArm);
+          c.branchIfAbsent(neighbor, elseArm);
 
           auto cellTerm =
               makeTerm(c, "Cell", {emitMakeReference(c, neighbor.cell)}, loc);

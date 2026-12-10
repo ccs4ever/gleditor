@@ -258,6 +258,11 @@ public:
   /// Emit a branch to @p label taken when @p cond is false
   /// (`BranchFalseCell [cond, label]`); returns the branch op.
   zigzag::CellRef branchIfFalse(Operand cond, zigzag::CellRef label);
+  /// Emit a branch to @p label taken when @p slot is the empty reference, the
+  /// answer of a read that found no cell (`IsAbsent` then `Branch`); returns
+  /// the branch op. A truth test cannot stand in for it: a neighbour holding
+  /// false, 0 or empty text reads false too, and is present.
+  zigzag::CellRef branchIfAbsent(Operand slot, zigzag::CellRef label);
   /// Emit an unconditional jump to @p label (a BranchFalseCell on a constant
   /// false, as VQL does for its join); returns the branch op.
   zigzag::CellRef jumpTo(zigzag::CellRef label);
