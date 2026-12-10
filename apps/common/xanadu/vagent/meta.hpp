@@ -425,21 +425,20 @@ public:
   /// marshaled terms outside the belief bank (the wake match's
   /// structural `await price("oil", 4)`).
   [[nodiscard]] bool termEquals(CellRef a, CellRef b) const;
-  /// Pattern matching for `believes`-style holds queries: '?'-prefixed
-  /// pattern cells (marshaled logic variables) match any fact cell.
+  /// Pattern matching for `believes`-style holds queries: Vlog variable
+  /// cells (marshaled logic variables) unify with any fact cell.
   /// Existence checking only — no substitution is recorded.
   [[nodiscard]] bool termUnifies(CellRef pattern, CellRef fact) const;
-  /// The capturing form: a '?name' cell whose name has no env entry
+  /// The capturing form: a named variable cell whose name has no env entry
   /// records the fact child's value under it; one already bound
   /// (a plan param or an earlier conjunct's capture) constrains the
-  /// match to that value. '?_' stays a pure wildcard.
+  /// match to that value. an unnamed variable stays a pure wildcard.
   [[nodiscard]] bool
   unifyCollect(CellRef pattern, CellRef fact,
                std::map<std::string, CellValue, std::less<>> &env) const;
-  /// A fact/payload cell's bound value: typed bits first, then text
-  /// coerced to a literal kind — marshalTerm's text-cells convention
-  /// makes "4" and 4 indistinguishable to a bound param without the
-  /// coerce. Under the flat +d.step sibling-chain encoding a leaf's
+  /// A fact/payload cell's bound value: its typed bits, else its text. No
+  /// text is coerced to a number or boolean — marshalTerm mints literals
+  /// with typed bits. Under the flat +d.step sibling-chain encoding a leaf's
   /// step edge is its next sibling, so step links cannot mark a cell
   /// compound — a nested term resolves to its functor's text.
   [[nodiscard]] CellValue factValue(CellRef cell) const;
@@ -463,7 +462,7 @@ public:
   /// "beliefHandlers" tables for clauses keyed `sign`+`predicate`,
   /// unify each clause's `pattern` against the fact's head, and queue
   /// a +d.pending record per match — bindings marshaled as ordered
-  /// +d.step children in the `?` names' first-appearance order. The
+  /// +d.step children in the variable names' first-appearance order. The
   /// handler runs under the settle's own drain, never inside the
   /// asserting step.
   void stageBeliefTriggers(std::string_view predicate, std::string_view sign,
