@@ -135,8 +135,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
       return false;
     };
     const auto exhausted = [&] {
-      return ExecutionResult{.success      = false,
-                             .errorMessage = std::string{maxCyclesMessage}};
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
     };
     const xanadu::vql::ShapeLimits limits{
         .maxRules = maxRules, .maxDepth = maxDepth, .maxPathSteps = maxSteps};
@@ -150,7 +149,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     for (const auto &rule : plan->mask)
       maskTable.emplace(rule.dimension, rule.keep);
     if (maskTable.size() > projectionLimits_.maxRules)
-      return fail("ApplyShape rule limit exceeded");
+      return fail("ApplyShape rule limit exceeded").spentBudget();
 
     // Everything the step writes, boxes included, is undone on any refusal.
     zigzag::ArenaSavepoint savepoint(arena);
@@ -235,9 +234,9 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     for (const CellRef subject : subjects) {
       const auto maskPlan = planMaskRemovalsFor(
           "ApplyShape", subject, plan->defaultKeep, maskTable, false);
-      if (!maskPlan) return fail(maskPlan.error());
+      if (!maskPlan) return ExecutionResult::refused(maskPlan.error(), opcode);
       if (const auto refusal = removeMaskedLinks("ApplyShape", *maskPlan))
-        return fail(*refusal);
+        return ExecutionResult::refused(*refusal, opcode);
     }
     for (std::size_t at = 0; at < subjects.size(); ++at)
       for (std::size_t index = 0; index < assignments.size(); ++index)
@@ -257,7 +256,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
         std::make_shared<std::vector<CellRef>>(std::move(subjects));
     return {};
   } catch (const std::exception &error) {
-    return fail(error.what());
+    return fail(error.what()).causedBy(error);
   }
 }
 

@@ -349,6 +349,7 @@ TEST(VortexMutationGroupsTest, PerCallCycleLimitLeavesGroupResumable) {
   const auto limited = h.vm.run(cursor, 1);
   EXPECT_FALSE(limited.success);
   EXPECT_EQ(limited.errorMessage, "Exceeded max cycles");
+  EXPECT_EQ(limited.faultKind(), zigzag::vortex::FaultKind::Budget);
   EXPECT_EQ(h.vm.getCursorOpcode(cursor),
             h.arena.linked(entry, h.core.dims().spin, DimVector::POS));
   EXPECT_EQ(h.vm.choiceDepth(), 1U);
@@ -377,12 +378,14 @@ TEST(VortexMutationGroupsTest,
   const auto beginPause = h.vm.run(cursor, 1);
   EXPECT_FALSE(beginPause.success);
   EXPECT_EQ(beginPause.errorMessage, "Exceeded max cycles");
+  EXPECT_EQ(beginPause.faultKind(), zigzag::vortex::FaultKind::Budget);
   EXPECT_EQ(h.arena.asInt64(value), 1);
   EXPECT_EQ(h.vm.choiceDepth(), 2U);
 
   const auto mutationPause = h.vm.run(cursor, 1);
   EXPECT_FALSE(mutationPause.success);
   EXPECT_EQ(mutationPause.errorMessage, "Exceeded max cycles");
+  EXPECT_EQ(mutationPause.faultKind(), zigzag::vortex::FaultKind::Budget);
   EXPECT_EQ(h.arena.asInt64(value), 2);
   EXPECT_EQ(h.vm.choiceDepth(), 2U);
 

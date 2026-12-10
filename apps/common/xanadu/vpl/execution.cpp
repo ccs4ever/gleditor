@@ -177,7 +177,7 @@ Executor::run(CompilationResult compiled, std::size_t maxCycles) {
     CursorReset reset(vm_, cursor);
     const auto execution = vm_.run(cursor, maxCycles);
     if (!execution.success) {
-      const auto stage = execution.errorMessage == "Exceeded max cycles"
+      const auto stage = execution.budgetExhausted()
                              ? ExecutionError::Stage::Budget
                              : ExecutionError::Stage::Runtime;
       return std::unexpected(

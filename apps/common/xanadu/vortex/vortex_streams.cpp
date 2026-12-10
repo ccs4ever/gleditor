@@ -241,7 +241,7 @@ ExecutionResult VortexVM::projectStream(const CellRef in,
                    core_.dims().runtimeObjectClaim, charge);
   if (!copied) {
     if (spent)
-      return {.success = false, .errorMessage = std::string{maxCyclesMessage}};
+      return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
     return invalidStreamOperation(std::string{name} +
                                   " refused: " + toString(copied.error()));
   }
@@ -521,7 +521,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     try {
       requireStreamCursor(*cursor);
     } catch (const std::exception &error) {
-      return invalidStreamOperation(error.what());
+      return invalidStreamOperation(error.what()).causedBy(error);
     }
     auto state = std::make_shared<GroupIteratorState>(
         owner, payload->second, owner->activationId, *cursor, source);
@@ -629,7 +629,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     try {
       requireStreamCursor(*cursor);
     } catch (const std::exception &error) {
-      return invalidStreamOperation(error.what());
+      return invalidStreamOperation(error.what()).causedBy(error);
     }
     if (handover) {
       streams_.swap(handover->streams);

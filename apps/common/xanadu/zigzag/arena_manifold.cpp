@@ -419,7 +419,7 @@ CellRef ArenaManifold::proxyFor(const std::uint32_t space,
                                  const CellRef owner) {
       const std::size_t amount = 1 + manifold.dimensionsOf(owner).size();
       if (amount > lookupBudget.workRemaining || !chargeLookupWork(amount)) {
-        throw std::runtime_error(
+        throw BudgetExhausted(
             "proxy collision edge probe exhausted its configured budget");
       }
       lookupBudget.workRemaining -= amount;
@@ -435,10 +435,11 @@ CellRef ArenaManifold::proxyFor(const std::uint32_t space,
           checkedDimensionMapping(sourceId, *dimStoreRefs,
                                   lookupBudget.workRemaining, chargeLookupWork);
       if (!mapping) {
-        throw std::runtime_error(
-            mapping.error() == DimensionMappingRefusal::Ambiguous
-                ? "proxy collision lookup found ambiguous dimension mapping"
-                : "proxy collision lookup exhausted its configured budget");
+        if (mapping.error() == DimensionMappingRefusal::Ambiguous)
+          throw std::runtime_error(
+              "proxy collision lookup found ambiguous dimension mapping");
+        throw BudgetExhausted(
+            "proxy collision lookup exhausted its configured budget");
       }
       if (mapping->has_value()) {
         return **mapping;
@@ -458,8 +459,8 @@ CellRef ArenaManifold::proxyFor(const std::uint32_t space,
       const auto named = sourceSpace->manifold->dimensionNamedBounded(
           "d.store-refs", *reader, lookupBudget, chargeLookupWork);
       if (!named) {
-        throw std::runtime_error("proxy collision dimension lookup refused by "
-                                 "its configured budget");
+        throw BudgetExhausted("proxy collision dimension lookup refused by "
+                              "its configured budget");
       }
       return *named;
     };
@@ -2032,7 +2033,7 @@ xanadu::PrimediaSpan ArenaManifold::intern(const std::string_view text) {
   consumeWork();
   if (scratchLimit_ && (scratch_.size() > *scratchLimit_ ||
                         text.size() > *scratchLimit_ - scratch_.size()))
-    throw std::runtime_error("Vortex evaluation byte budget exhausted");
+    throw BudgetExhausted("Vortex evaluation byte budget exhausted");
   const auto start = scratch_.size();
   scratch_ += text;
   return xanadu::PrimediaSpan{

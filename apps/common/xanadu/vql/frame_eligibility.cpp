@@ -1,6 +1,7 @@
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/closed_functor_syntax.hpp"
 #include "common/xanadu/vql/projection_syntax.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -70,16 +71,24 @@ struct ScanFailure : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+FrameEligibilityError eligibilityError(const std::exception &error) {
+  return {.message = error.what(),
+          .budgetExhausted =
+              dynamic_cast<const zigzag::BudgetExhausted *>(&error) != nullptr};
+}
+
 struct TraversalBudget {
   explicit TraversalBudget(const FrameEligibilityLimits configured)
       : limits(configured) {
     if (limits.maxNodes == 0 || limits.maxDepth == 0 || limits.maxWork == 0)
-      throw ScanFailure("frame eligibility traversal budget is zero");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility traversal budget is zero");
   }
 
   void tick(const std::size_t depth) {
     if (depth > limits.maxDepth)
-      throw ScanFailure("frame eligibility AST depth budget exhausted");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility AST depth budget exhausted");
     charge();
   }
 
@@ -87,7 +96,8 @@ struct TraversalBudget {
   // explicit-amount overload charges only the newer aggregate work budget.
   void charge() {
     if (nodes >= limits.maxNodes)
-      throw ScanFailure("frame eligibility AST node budget exhausted");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility AST node budget exhausted");
     ++nodes;
     chargeWork(1);
   }
@@ -96,7 +106,8 @@ struct TraversalBudget {
 
   void chargeWork(const std::size_t amount) {
     if (amount > limits.maxWork - work)
-      throw ScanFailure("frame eligibility metadata work budget exhausted");
+      throw zigzag::BudgetExhausted(
+          "frame eligibility metadata work budget exhausted");
     work += amount;
   }
 
@@ -2210,7 +2221,7 @@ analyzeFrameEligibility(const QueryExpression &query,
                                 closedDefaultIndices);
     validator.validateQueryNodes(query);
   } catch (const std::exception &error) {
-    return std::unexpected(FrameEligibilityError{error.what()});
+    return std::unexpected(eligibilityError(error));
   }
   return result;
 }
@@ -2225,7 +2236,7 @@ analyzeFrameClosureScope(const PathLambda &lambda,
     return DefinitionScanner(budget, definitions, closedDefaults)
         .scanClosure(lambda);
   } catch (const std::exception &error) {
-    return std::unexpected(FrameEligibilityError{error.what()});
+    return std::unexpected(eligibilityError(error));
   }
 }
 
@@ -2239,7 +2250,7 @@ analyzeFrameStaticFunctorScope(const std::span<const PathStep> steps,
     return DefinitionScanner(budget, definitions, closedDefaults)
         .scanStaticFunctor(steps);
   } catch (const std::exception &error) {
-    return std::unexpected(FrameEligibilityError{error.what()});
+    return std::unexpected(eligibilityError(error));
   }
 }
 

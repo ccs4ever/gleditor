@@ -57,10 +57,6 @@ constexpr std::size_t kLogicMaxFrameDepth = 1'000'000;
 constexpr std::size_t kLogicMaxLocalsPerFrame    = 65'536;
 constexpr std::size_t kLogicMaxDescriptorRecords = 2 * kLogicMaxLocalsPerFrame;
 
-// The VM reports a spent cycle budget only as this text (ExecutionResult has
-// no structured field for it), so the driver matches it by name here.
-constexpr std::string_view kVmCycleBudgetMessage = "Exceeded max cycles";
-
 // Standard (ISO and widely shipped) Prolog builtins that this compiler does
 // not lower. A program that calls one must be told so by name: failing like an
 // unknown user predicate turns `atom(a).` into a quiet `false.`, which reads as
@@ -940,8 +936,7 @@ DriveOutcome SolutionDriver::next() {
 
   const auto result = vm.run(impl.cursor, remaining);
   if (!result.success) {
-    if (result.errorMessage == kVmCycleBudgetMessage)
-      return DriveOutcome::BudgetSpent;
+    if (result.budgetExhausted()) return DriveOutcome::BudgetSpent;
     throw std::runtime_error("Prolog resolution failed: " +
                              result.errorMessage);
   }

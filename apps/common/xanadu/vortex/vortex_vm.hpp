@@ -351,7 +351,8 @@ struct RetainedGroupsLease {
       if (current > limit ||
           amount > std::numeric_limits<std::size_t>::max() - current ||
           amount > limit - current)
-        throw std::length_error("retained Groups reference budget exceeded");
+        throw zigzag::BudgetExhausted(
+            "retained Groups reference budget exceeded");
       if (owner->retained.compare_exchange_weak(current, current + amount,
                                                 std::memory_order_acq_rel,
                                                 std::memory_order_relaxed))
@@ -884,7 +885,7 @@ private:
     std::optional<std::uint32_t> foreignSpace;
     std::vector<MaskRemoval> removals;
   };
-  [[nodiscard]] std::expected<MaskPlan, std::string>
+  [[nodiscard]] std::expected<MaskPlan, Refusal>
   planMaskRemovals(OpcodeKind kind, const std::vector<CellRef> &inputs,
                    bool alwaysSkipStoreRefIndex);
   /// The planner proper, over an already resolved owner and rule table, so a
@@ -893,9 +894,9 @@ private:
   /// Applies @p plan's removals to its owner all-or-nothing; the refusal, by
   /// @p name, when one cannot be written. The one writer VqlMaskLinks and
   /// ApplyShape share, so the mask they apply cannot differ.
-  [[nodiscard]] std::optional<std::string>
-  removeMaskedLinks(std::string_view name, const MaskPlan &plan);
-  [[nodiscard]] std::expected<MaskPlan, std::string>
+  [[nodiscard]] std::optional<Refusal> removeMaskedLinks(std::string_view name,
+                                                         const MaskPlan &plan);
+  [[nodiscard]] std::expected<MaskPlan, Refusal>
   planMaskRemovalsFor(std::string_view name, CellRef owner, bool defaultKeep,
                       const std::unordered_map<DimRef, std::uint8_t> &rules,
                       bool alwaysSkipStoreRefIndex);

@@ -141,8 +141,8 @@ void VQLCompiler::pushContractGuard(const PreparedContractValidator &prepared,
                                     const std::string_view label) {
   const auto limits = vm_.guardLimits();
   if (diagnostic.empty() || diagnostic.size() > limits.maxDiagnosticBytes)
-    throw std::invalid_argument(
-        "guard diagnostic exceeds the configured text budget");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "guard diagnostic exceeds the configured text budget");
   const CellRef opcode = emitOp(OpcodeKind::PushGuard, label);
   emitInput(opcode, prepared.descriptor);
   emitInputConstant(opcode, std::string{diagnostic});
@@ -179,16 +179,16 @@ VQLCompiler::VQLCompiler(MultiStoreCoordinator &coordinator,
 void VQLCompiler::chargeContractEmission() {
   if (!compilingGraphContract_) return;
   if (remainingContractEmissions_ == 0)
-    throw std::invalid_argument(
-        "compiled contract graph emission budget exhausted");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "compiled contract graph emission budget exhausted");
   --remainingContractEmissions_;
 }
 
 CellRef VQLCompiler::mintOpcode(OpcodeKind kind, std::string_view label) {
   chargeContractEmission();
   if (remainingGeneratedOpcodes_ == 0)
-    throw std::invalid_argument(
-        "compiled VQL opcode emission budget exhausted");
+    throw QueryRefusal(QueryErrorCategory::Budget,
+                       "compiled VQL opcode emission budget exhausted");
   --remainingGeneratedOpcodes_;
   return vm_.mintOpcode(kind, label);
 }

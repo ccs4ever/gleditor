@@ -61,6 +61,8 @@ struct FrameEligibility {
 
 struct FrameEligibilityError {
   std::string message;
+  /// True when the traversal budget ran out, as against a form it refuses.
+  bool budgetExhausted{false};
 };
 
 /// One named call encountered while analyzing a closure body. The visible

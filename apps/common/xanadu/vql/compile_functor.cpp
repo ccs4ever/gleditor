@@ -123,7 +123,8 @@ VQLCompiler::closedFunctorArgumentSteps(const ValueExpr &argument) const {
 
 void VQLCompiler::chargeClosedFunctorTemplateWork(const std::size_t amount) {
   if (amount > remainingClosedFunctorTemplateWork_)
-    throw std::invalid_argument(
+    throw QueryRefusal(
+        QueryErrorCategory::Budget,
         "compiled VQL closed functor template work budget exhausted");
   remainingClosedFunctorTemplateWork_ -= amount;
 }

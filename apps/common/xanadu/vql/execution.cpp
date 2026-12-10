@@ -27,6 +27,7 @@
 #include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_copy_out.hpp"
+#include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include <gleditor/logging.hpp>
 
@@ -287,31 +288,14 @@ void validateSignatures(const QueryExpression &query) {
     validateFunctionSignature(definition);
 }
 
-bool budgetFailure(const std::string_view message) {
-  std::string lowered;
-  lowered.reserve(message.size());
-  std::ranges::transform(message, std::back_inserter(lowered), [](char c) {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  });
-  return lowered.find("budget") != std::string::npos ||
-         lowered.find("max cycles") != std::string::npos ||
-         lowered.find("work limit") != std::string::npos ||
-         lowered.find("activation frame depth limit") != std::string::npos ||
-         (lowered.find("scoped choice") != std::string::npos &&
-          lowered.find("limit") != std::string::npos) ||
-         (lowered.find("limit") != std::string::npos &&
-          (lowered.find("guard-scope") != std::string::npos ||
-           lowered.find("mutation-group") != std::string::npos ||
-           lowered.find("projection") != std::string::npos ||
-           lowered.find("vqlmasklinks") != std::string::npos));
-}
-
 QueryExecutionError runtimeError(const std::exception &error) {
   if (const auto *refusal = dynamic_cast<const QueryRefusal *>(&error))
     return {.category = refusal->category(), .message = error.what()};
-  return {.category = budgetFailure(error.what())
-                          ? QueryExecutionError::Category::Budget
-                          : QueryExecutionError::Category::Runtime,
+  // The type, not the words, says a budget ran out.
+  const bool spent =
+      dynamic_cast<const zigzag::BudgetExhausted *>(&error) != nullptr;
+  return {.category = spent ? QueryExecutionError::Category::Budget
+                            : QueryExecutionError::Category::Runtime,
           .message  = error.what()};
 }
 
@@ -515,7 +499,7 @@ QueryExecutor::executeVortex(const QueryExpression &query,
             execution.contractViolation ==
                     zigzag::vortex::ContractViolationKind::Postcondition
                 ? QueryExecutionError::Category::TypeContract
-                : (budgetFailure(execution.errorMessage)
+                : (execution.budgetExhausted()
                        ? QueryExecutionError::Category::Budget
                        : QueryExecutionError::Category::Runtime);
         return std::unexpected(QueryExecutionError{
