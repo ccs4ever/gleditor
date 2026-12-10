@@ -19,7 +19,7 @@
 namespace xanadu::vagent {
 namespace {
 
-/// The seventeen apparatus dims §6.1's bind set carries, in file order.
+/// The apparatus dims §6.1's bind set carries, in file order.
 constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.code", &MetaDimensions::code},
     {"d.patch", &MetaDimensions::patch},
@@ -38,6 +38,15 @@ constexpr std::pair<const char *, DimRef MetaDimensions::*> kDimNames[] = {
     {"d.patch-over", &MetaDimensions::patchOver},
     {"d.patch-fault", &MetaDimensions::patchFault},
     {"d.patch-unlearn", &MetaDimensions::patchUnlearn},
+    {"d.target-module", &MetaDimensions::targetModule},
+    {"d.apparatus", &MetaDimensions::apparatus},
+};
+
+/// The dim names of `MetaDimensions::patchVerb`, in `PatchVerb` order. They
+/// are dimension names, the one place a verb is spelled.
+constexpr std::array<const char *, 5> kPatchVerbDimNames = {
+    "d.learn-plan", "d.learn-handler", "d.learn-where",
+    "d.learn-body", "d.learn-method",
 };
 
 /// `d.clone` — the binding dim `capture_slot_clone` appends `cap$N` cells
@@ -87,6 +96,14 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       return std::unexpected(std::format(
           "meta bind mint: dimension '{}' could not be filed", name));
     binds.dims.*member = dim;
+  }
+  for (std::size_t verb = 0; verb < kPatchVerbDimNames.size(); ++verb) {
+    const auto dim = core.findOrMintDimension(kPatchVerbDimNames[verb]);
+    if (dim == noCell)
+      return std::unexpected(
+          std::format("meta bind mint: dimension '{}' could not be filed",
+                      kPatchVerbDimNames[verb]));
+    binds.dims.patchVerb[verb] = dim;
   }
 
   // §6.1: the opcode enum's integers arrive as bound data cells, not
@@ -166,23 +183,19 @@ std::optional<CellRef> MetaRuntime::moduleNamed(std::string_view path) const {
 
 std::optional<CellRef> MetaRuntime::symbolNamed(std::string_view owner,
                                                 std::string_view name) const {
-  // §6.7: a first-`:` qualifier is a module arm only when it resolves
-  // as one; otherwise the whole string is the name verbatim. The
-  // `owner` argument IS the qualifier when the caller split upstream —
-  // so also try `owner`'s own first-colon arm.
-  auto module = moduleNamed(owner);
-  if (!module) {
-    if (const auto colon = owner.find(':'); colon != std::string_view::npos) {
-      module = moduleNamed(owner.substr(0, colon));
-      if (module) name = owner.substr(colon + 1);
-    }
-  }
+  const auto module = moduleNamed(owner);
   if (!module) return std::nullopt;
+  return symbolNamed(*module, name);
+}
+
+std::optional<CellRef> MetaRuntime::symbolNamed(CellRef module,
+                                                std::string_view name) const {
+  if (!arena().contains(module)) return std::nullopt;
   // The retired patch that installed a symbol is what the suppression check
   // keys on, so a resurrected learn_method symbol stays unresolvable even
   // though its d.vars link never persisted as removed.
   for (const auto symbol :
-       zigzag::rankAfter(arena(), *module, core_.dims().vars))
+       zigzag::rankAfter(arena(), module, core_.dims().vars))
     if (arena().textOf(symbol) == name && !symbolRetired(symbol)) return symbol;
   return std::nullopt;
 }
@@ -206,19 +219,14 @@ std::optional<std::string> MetaRuntime::labelOf(CellRef cell) const {
 }
 
 std::optional<CellRef>
-MetaRuntime::planNamed(std::string_view qualified) const {
-  // First-`:` split, module arm conditional on the qualifier resolving
-  // as a module on the program root; the match itself is the clause's
-  // `+d.name` label verbatim against the *full* input spelling.
-  std::optional<CellRef> module;
-  if (const auto colon = qualified.find(':'); colon != std::string_view::npos)
-    module = moduleNamed(qualified.substr(0, colon));
-
+MetaRuntime::planNamed(std::string_view label,
+                       std::optional<CellRef> module) const {
   const auto match = [&](CellRef host) -> std::optional<CellRef> {
     for (const auto symbol :
          zigzag::rankAfter(arena(), host, core_.dims().vars))
       for (const auto clause : clausesOf(symbol))
-        if (labelOf(clause).value_or("") == qualified) return clause;
+        if (!apparatusLabelled(clause) && labelOf(clause).value_or("") == label)
+          return clause;
     return std::nullopt;
   };
   if (module) return match(*module);
@@ -1705,9 +1713,10 @@ std::expected<CellRef, std::string> MetaRuntime::reify(CellRef head) {
 
   // `reify:<src>:<serial>` off the one durable counter — the same
   // counter `patch:<n>` draws in phase 4.
-  zigzag::expectWritten(arena.link(
-      newHead, dims.name, Posward,
-      arena.makeCell(std::format("reify:{}:{}", sourceLabel, *serial))));
+  const auto reifyLabel =
+      arena.makeCell(std::format("reify:{}:{}", sourceLabel, *serial));
+  zigzag::expectWritten(arena.link(newHead, dims.name, Posward, reifyLabel));
+  markApparatus(reifyLabel);
   return newHead;
 }
 
@@ -1776,41 +1785,32 @@ std::optional<std::string> MetaRuntime::resultTypeOf(CellRef head) const {
 }
 
 std::expected<CellRef, std::string>
-MetaRuntime::clauseHost(std::string_view name) const {
-  // First-`:` split is a module arm only when the qualifier resolves;
-  // a bare name walks the agent's own module's d.vars. The host is the
-  // goal/event *symbol* — its +d.clause rank owns the attachment.
-  std::optional<CellRef> module;
-  std::string_view symbol = name;
-  if (const auto colon = name.find(':'); colon != std::string_view::npos)
-    if ((module = moduleNamed(name.substr(0, colon))))
-      symbol = name.substr(colon + 1);
-  if (!module) {
-    if (binds_.ownModule == noCell || !arena().contains(binds_.ownModule))
-      return std::unexpected(
-          std::format("graft host '{}': no own module bound for a bare "
-                      "name",
-                      name));
-    module = binds_.ownModule;
+MetaRuntime::moduleOf(const SymbolTarget &target) const {
+  if (target.module) {
+    if (const auto module = moduleNamed(*target.module)) return *module;
+    return std::unexpected(
+        std::format("module '{}' does not resolve", *target.module));
   }
+  if (binds_.ownModule == noCell || !arena().contains(binds_.ownModule))
+    return std::unexpected(
+        std::format("'{}': no own module bound for a bare name", target.name));
+  return binds_.ownModule;
+}
+
+std::expected<CellRef, std::string>
+MetaRuntime::clauseHost(const SymbolTarget &target) const {
+  // The host is the goal/event *symbol* — its +d.clause rank owns the
+  // attachment.
+  const auto module = moduleOf(target);
+  if (!module)
+    return std::unexpected(std::format("graft host: {}", module.error()));
   for (const auto candidate :
        zigzag::rankAfter(arena(), *module, core_.dims().vars))
-    if (arena().textOf(candidate) == symbol) return candidate;
+    if (arena().textOf(candidate) == target.name) return candidate;
   return std::unexpected(
       std::format("graft host '{}': no such symbol on the resolved "
                   "module",
-                  name));
-}
-
-std::expected<std::pair<CellRef, std::string>, std::string>
-MetaRuntime::agentOwner(std::string_view owner) const {
-  if (const auto colon = owner.find(':'); colon != std::string_view::npos)
-    if (const auto module = moduleNamed(owner.substr(0, colon)))
-      return std::pair{*module, std::string{owner.substr(colon + 1)}};
-  if (binds_.ownModule == noCell || !arena().contains(binds_.ownModule))
-    return std::unexpected(std::format(
-        "graft owner '{}': no own module bound for a bare name", owner));
-  return std::pair{binds_.ownModule, std::string{owner}};
+                  target.name));
 }
 
 bool MetaRuntime::installed(CellRef head) const {
@@ -1959,11 +1959,8 @@ MetaRuntime::MetaMutation MetaRuntime::graftBody(CellRef clause, CellRef body) {
 }
 
 std::expected<CellRef, std::string>
-MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
+MetaRuntime::graftPlan(const SymbolTarget &goal, std::string_view name,
                        CellRef test, CellRef body) {
-  if (reservedName(name))
-    return std::unexpected(
-        std::format("graft_plan: name '{}' is reserved", name));
   const auto host = clauseHost(goal);
   if (!host) return std::unexpected(host.error());
   if (const auto ok = graftable(test, true, "test"); !ok)
@@ -2019,11 +2016,8 @@ MetaRuntime::graftPlan(std::string_view goal, std::string_view name,
 }
 
 std::expected<CellRef, std::string>
-MetaRuntime::graftHandler(std::string_view event, std::string_view name,
+MetaRuntime::graftHandler(const SymbolTarget &event, std::string_view name,
                           CellRef guard, CellRef body, std::int64_t priority) {
-  if (reservedName(name))
-    return std::unexpected(
-        std::format("graft_handler: name '{}' is reserved", name));
   const auto host = clauseHost(event);
   if (!host) return std::unexpected(host.error());
   if (const auto ok = graftable(guard, true, "guard"); !ok)
@@ -2074,14 +2068,13 @@ MetaRuntime::graftHandler(std::string_view event, std::string_view name,
 }
 
 std::expected<CellRef, std::string>
-MetaRuntime::graftMethod(std::string_view owner, std::string_view name,
+MetaRuntime::graftMethod(const SymbolTarget &owner, std::string_view name,
                          CellRef code) {
-  if (reservedName(name))
-    return std::unexpected(
-        std::format("graft_method: name '{}' is reserved", name));
-  const auto resolved = agentOwner(owner);
-  if (!resolved) return std::unexpected(resolved.error());
-  const auto &[module, agentName] = *resolved;
+  const auto resolved = moduleOf(owner);
+  if (!resolved)
+    return std::unexpected(std::format("graft owner: {}", resolved.error()));
+  const auto module    = *resolved;
+  const auto agentName = owner.name;
   if (const auto ok = graftable(code, false, "code"); !ok)
     return std::unexpected(ok.error());
   // The declared-signature match against the host member is the
@@ -2222,6 +2215,32 @@ std::optional<std::string> MetaRuntime::patchField(CellRef patch,
   return vagent::patchField(arena(), core_, patch, key, descriptor);
 }
 
+std::optional<std::int64_t> MetaRuntime::patchInt(CellRef patch,
+                                                  std::string_view key) const {
+  return vagent::patchInt(arena(), core_, patch, key);
+}
+
+std::optional<PatchVerb> MetaRuntime::patchVerb(CellRef patch) const {
+  for (std::size_t verb = 0; verb < binds_.dims.patchVerb.size(); ++verb)
+    if (arena().linked(patch, binds_.dims.patchVerb[verb], Posward))
+      return static_cast<PatchVerb>(verb);
+  return std::nullopt;
+}
+
+std::optional<CellRef> MetaRuntime::patchModule(CellRef patch) const {
+  return referenceOf(arena(), patch, binds_.dims.targetModule);
+}
+
+void MetaRuntime::markApparatus(CellRef label) const {
+  zigzag::expectWritten(
+      arena().link(label, binds_.dims.apparatus, Posward, arena().makeCell()));
+}
+
+bool MetaRuntime::apparatusLabelled(CellRef cell) const {
+  const auto label = arena().linked(cell, core_.dims().name, Posward);
+  return label && arena().linked(*label, binds_.dims.apparatus, Posward);
+}
+
 std::vector<std::string> MetaRuntime::patchHeadNames(CellRef patch) const {
   return vagent::patchHeadNames(arena(), core_, patch, binds_.dims.patchHead);
 }
@@ -2238,30 +2257,38 @@ MetaRuntime::priorAttachName(CellRef clause, DimRef attachDim) const {
       collect(zigzag::rankAfter(arena, binds_.agentCell, binds_.dims.patch));
   for (const auto patch : rank | std::views::reverse) {
     if (!patchConcerns(patch, clause)) continue;
-    const auto verb  = patchField(patch, "verb", true).value_or("");
+    const auto verb  = patchVerb(patch);
     const auto names = patchHeadNames(patch);
+    if (!verb) continue;
+    const bool clauseArm =
+        *verb == PatchVerb::LearnPlan || *verb == PatchVerb::LearnHandler;
     if (attachDim == core_.dims().grab) {
-      if (verb == "learn_plan" || verb == "learn_handler" ||
-          verb == "learn_where")
-        if (!names.empty()) return names.front();
+      if ((clauseArm || *verb == PatchVerb::LearnWhere) && !names.empty())
+        return names.front();
     } else {
-      if ((verb == "learn_plan" || verb == "learn_handler") && names.size() > 1)
-        return names[1];
-      if (verb == "learn_body" && !names.empty()) return names[0];
+      if (clauseArm && names.size() > 1) return names[1];
+      if (*verb == PatchVerb::LearnBody && !names.empty()) return names[0];
     }
   }
   return std::nullopt;
 }
 
 std::expected<CellRef, std::string> MetaRuntime::mintPatch(
-    std::int64_t ordinal, std::string_view verb, std::string_view target,
-    std::optional<std::string_view> parent,
+    std::int64_t ordinal, PatchVerb verb, std::string_view target,
+    std::optional<std::string_view> parent, std::optional<CellRef> module,
     std::optional<std::string_view> alias, std::optional<std::int64_t> priority,
     const std::vector<std::string> &headNames) {
   auto &arena      = core_.arena();
   const auto patch = arena.makeCell();
   zigzag::expectWritten(arena.link(patch, core_.dims().name, Posward,
                                    arena.makeCell(patchLabel(ordinal))));
+  // The verb is the dim the patch leaves by; the marker it lands on carries
+  // nothing, so replay cannot read it as text.
+  zigzag::expectWritten(
+      arena.link(patch, binds_.dims.patchVerb[static_cast<std::size_t>(verb)],
+                 Posward, arena.makeCell()));
+  if (module)
+    linkReference(arena, core_, binds_.dims.targetModule, patch, *module);
   const auto descriptor = arena.makeCell();
   zigzag::expectWritten(
       arena.link(patch, core_.dims().values, Posward, descriptor));
@@ -2274,7 +2301,6 @@ std::expected<CellRef, std::string> MetaRuntime::mintPatch(
     return rec;
   };
   field(descriptor, "target", arena.makeCell(target));
-  field(descriptor, "verb", arena.makeCell(verb));
   if (parent) field(descriptor, "parent", arena.makeCell(*parent));
   field(patch, "ordinal", arena.makeScalarCell(ordinal));
   if (alias) field(patch, "alias", arena.makeCell(*alias));
@@ -2303,13 +2329,12 @@ std::expected<CellRef, std::string> MetaRuntime::mintPatch(
 }
 
 std::expected<CellRef, std::string>
-MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
+MetaRuntime::learnPlan(const SymbolTarget &goal, std::string_view alias,
                        CellRef test, CellRef body) {
-  if (reservedName(alias))
-    return std::unexpected(
-        std::format("learn_plan: alias '{}' is reserved", alias));
   const auto host = clauseHost(goal);
   if (!host) return std::unexpected(host.error());
+  const auto module = moduleOf(goal);
+  if (!module) return std::unexpected(module.error());
   if (const auto ok = learnGate(test, true, "test"); !ok)
     return std::unexpected(ok.error());
   if (const auto ok = learnGate(body, false, "body"); !ok)
@@ -2330,7 +2355,7 @@ MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
   // the patch records; learned clauses are patch:<n>-labelled and
   // unreachable by alias).
   for (const auto clause : clausesOf(*host))
-    if (labelOf(clause).value_or("") == alias)
+    if (!apparatusLabelled(clause) && labelOf(clause).value_or("") == alias)
       unlinkRank(clause, core_.dims().clause);
 
   // One serial for the pair — the clause's +d.name and the patch
@@ -2339,9 +2364,11 @@ MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
   if (!serial) return std::unexpected(serial.error());
   const auto label = patchLabel(*serial);
 
-  const auto clause = arena.makeCell();
+  const auto clause    = arena.makeCell();
+  const auto labelCell = arena.makeCell(label);
   zigzag::expectWritten(
-      arena.link(clause, core_.dims().name, Posward, arena.makeCell(label)));
+      arena.link(clause, core_.dims().name, Posward, labelCell));
+  markApparatus(labelCell);
   zigzag::expectWritten(
       arena.link(clause, core_.dims().grab, Posward, testCopies->installed));
   zigzag::expectWritten(
@@ -2350,23 +2377,22 @@ MetaRuntime::learnPlan(std::string_view goal, std::string_view alias,
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
 
-  const auto patch =
-      mintPatch(*serial, "learn_plan", label, goal, alias, std::nullopt,
-                {labelOf(testCopies->registered).value_or(""),
-                 labelOf(bodyCopies->registered).value_or("")});
+  const auto patch = mintPatch(*serial, PatchVerb::LearnPlan, label, goal.name,
+                               *module, alias, std::nullopt,
+                               {labelOf(testCopies->registered).value_or(""),
+                                labelOf(bodyCopies->registered).value_or("")});
   if (!patch) return std::unexpected(patch.error());
   linkPatchClause(arena, core_, binds_.dims.patchClause, *patch, clause);
   return clause;
 }
 
 std::expected<CellRef, std::string>
-MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
+MetaRuntime::learnHandler(const SymbolTarget &event, std::string_view alias,
                           CellRef guard, CellRef body, std::int64_t priority) {
-  if (reservedName(alias))
-    return std::unexpected(
-        std::format("learn_handler: alias '{}' is reserved", alias));
   const auto host = clauseHost(event);
   if (!host) return std::unexpected(host.error());
+  const auto module = moduleOf(event);
+  if (!module) return std::unexpected(module.error());
   if (const auto ok = learnGate(guard, true, "guard"); !ok)
     return std::unexpected(ok.error());
   if (const auto ok = learnGate(body, false, "body"); !ok)
@@ -2388,9 +2414,11 @@ MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
 
   // Additive: learn_handler carries no alias dedupe — a second
   // same-alias clause appends under its own patch:<n>.
-  const auto clause = arena.makeCell();
+  const auto clause    = arena.makeCell();
+  const auto labelCell = arena.makeCell(label);
   zigzag::expectWritten(
-      arena.link(clause, core_.dims().name, Posward, arena.makeCell(label)));
+      arena.link(clause, core_.dims().name, Posward, labelCell));
+  markApparatus(labelCell);
   zigzag::expectWritten(
       arena.link(clause, core_.dims().grab, Posward, guardCopies->installed));
   zigzag::expectWritten(
@@ -2402,10 +2430,10 @@ MetaRuntime::learnHandler(std::string_view event, std::string_view alias,
       arena.link(zigzag::rankTail(arena, *host, core_.dims().clause),
                  core_.dims().clause, Posward, clause));
 
-  const auto patch =
-      mintPatch(*serial, "learn_handler", label, event, alias, priority,
-                {labelOf(guardCopies->registered).value_or(""),
-                 labelOf(bodyCopies->registered).value_or("")});
+  const auto patch = mintPatch(*serial, PatchVerb::LearnHandler, label,
+                               event.name, *module, alias, priority,
+                               {labelOf(guardCopies->registered).value_or(""),
+                                labelOf(bodyCopies->registered).value_or("")});
   if (!patch) return std::unexpected(patch.error());
   linkPatchClause(arena, core_, binds_.dims.patchClause, *patch, clause);
   return clause;
@@ -2430,8 +2458,8 @@ MetaRuntime::MetaMutation MetaRuntime::learnWhere(CellRef clause,
   std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
   if (prior) heads.push_back(*prior);
   const auto patch =
-      mintPatch(*serial, "learn_where", labelOf(clause).value_or(""),
-                std::nullopt, std::nullopt, std::nullopt, heads);
+      mintPatch(*serial, PatchVerb::LearnWhere, labelOf(clause).value_or(""),
+                std::nullopt, std::nullopt, std::nullopt, std::nullopt, heads);
   if (!patch) return std::unexpected(patch.error());
   linkPatchTarget(*patch, clause);
   return {};
@@ -2455,22 +2483,21 @@ MetaRuntime::MetaMutation MetaRuntime::learnBody(CellRef clause, CellRef body) {
   std::vector<std::string> heads{labelOf(copies->registered).value_or("")};
   if (prior) heads.push_back(*prior);
   const auto patch =
-      mintPatch(*serial, "learn_body", labelOf(clause).value_or(""),
-                std::nullopt, std::nullopt, std::nullopt, heads);
+      mintPatch(*serial, PatchVerb::LearnBody, labelOf(clause).value_or(""),
+                std::nullopt, std::nullopt, std::nullopt, std::nullopt, heads);
   if (!patch) return std::unexpected(patch.error());
   linkPatchTarget(*patch, clause);
   return {};
 }
 
 std::expected<CellRef, std::string>
-MetaRuntime::learnMethod(std::string_view owner, std::string_view name,
+MetaRuntime::learnMethod(const SymbolTarget &owner, std::string_view name,
                          CellRef code) {
-  if (reservedName(name))
-    return std::unexpected(
-        std::format("learn_method: name '{}' is reserved", name));
-  const auto resolved = agentOwner(owner);
-  if (!resolved) return std::unexpected(resolved.error());
-  const auto &[module, agentName] = *resolved;
+  const auto resolved = moduleOf(owner);
+  if (!resolved)
+    return std::unexpected(std::format("graft owner: {}", resolved.error()));
+  const auto module    = *resolved;
+  const auto agentName = owner.name;
   if (const auto ok = learnGate(code, false, "code"); !ok)
     return std::unexpected(ok.error());
 
@@ -2493,14 +2520,12 @@ MetaRuntime::learnMethod(std::string_view owner, std::string_view name,
       arena.link(zigzag::rankTail(arena, module, core_.dims().vars),
                  core_.dims().vars, Posward, symbol));
 
-  // The record's target is the composed module:Agent.member spelling —
-  // unlearn's symbol arm recomposes it from the rank head.
-  const auto moduleName = arena.textOf(module);
-  const auto serial     = nextSerial();
+  // The record's target is the symbol's own dotted name; its module is the
+  // patch's `d.target-module` reference, so replay never joins or splits.
+  const auto serial = nextSerial();
   if (!serial) return std::unexpected(serial.error());
-  const auto patch = mintPatch(*serial, "learn_method",
-                               std::format("{}:{}", moduleName, qualified),
-                               moduleName, std::nullopt, std::nullopt,
+  const auto patch = mintPatch(*serial, PatchVerb::LearnMethod, qualified,
+                               std::nullopt, module, std::nullopt, std::nullopt,
                                {labelOf(copies->registered).value_or("")});
   if (!patch) return std::unexpected(patch.error());
   linkReference(arena, core_, binds_.dims.patchSymbol, *patch, symbol);
@@ -2509,7 +2534,7 @@ MetaRuntime::learnMethod(std::string_view owner, std::string_view name,
 
 MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
   auto &arena      = core_.arena();
-  const auto verb  = patchField(patch, "verb", true).value_or("");
+  const auto verb  = patchVerb(patch);
   const auto heads = patchHeadNames(patch);
 
   const auto dropDead = [&](std::string_view why) -> MetaMutation {
@@ -2526,22 +2551,25 @@ MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
         std::format("unlearn: dead patch dropped — {}", why));
   };
 
-  if (verb == "learn_plan" || verb == "learn_handler") {
+  if (!verb) {
+    return dropDead("patch carries no replayable verb");
+  } else if (*verb == PatchVerb::LearnPlan ||
+             *verb == PatchVerb::LearnHandler) {
     const auto clause = patchClause(arena, patch, binds_.dims.patchClause);
     if (!clause || !liveClause(*clause))
       return dropDead("the learned clause no longer resolves");
     unlinkRank(*clause, core_.dims().clause);
-  } else if (verb == "learn_method") {
+  } else if (*verb == PatchVerb::LearnMethod) {
     const auto symbol = referenceOf(arena, patch, binds_.dims.patchSymbol);
     if (!symbol || !arena.contains(*symbol) || symbolRetired(*symbol) ||
         !arena.linked(*symbol, core_.dims().vars, Negward).has_value())
       return dropDead("the learned symbol no longer resolves");
     unlinkRank(*symbol, core_.dims().vars);
-  } else if (verb == "learn_where" || verb == "learn_body") {
+  } else if (*verb == PatchVerb::LearnWhere || *verb == PatchVerb::LearnBody) {
     const auto clause = patchTargetClause(patch);
     if (!clause) return dropDead("the patched clause no longer resolves");
     const auto dim =
-        verb == "learn_where" ? core_.dims().grab : core_.dims().spin;
+        *verb == PatchVerb::LearnWhere ? core_.dims().grab : core_.dims().spin;
     if (heads.size() > 1) {
       // A recorded prior: re-point through a fresh reify of the named
       // registered head — a closed copy is safe to link state-side.
@@ -2695,19 +2723,19 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
     return imageRef(cell) || program.contains(cell);
   };
 
-  // A run/call name-record's rebind class: qualified names re-resolve
-  // through module→symbol→+d.values; labels through code_named. A
-  // resolved head (or a call record's op) is fine; a run record
-  // landing head-less is fail-forever; unresolved is
-  // fail-until-resume — the emission-fixed slot only genesis fills.
-  const auto rebindClass = [&](std::string_view name,
+  // A run/call name-record's rebind class: a record carrying a
+  // `d.target-module` reference re-resolves through module→symbol→+d.values;
+  // every other label through code_named. A resolved head (or a call
+  // record's op) is fine; a run record landing head-less is fail-forever;
+  // unresolved is fail-until-resume — the emission-fixed slot only genesis
+  // fills.
+  const auto rebindClass = [&](CellRef record, std::string_view name,
                                std::string_view role) -> std::string {
     std::optional<CellRef> target;
-    if (const auto colon = name.find(':'); colon != std::string_view::npos)
-      if (moduleNamed(name.substr(0, colon)))
-        if (const auto symbol =
-                symbolNamed(name.substr(0, colon), name.substr(colon + 1)))
-          target = arena.linked(*symbol, core_.dims().values, Posward);
+    if (const auto module =
+            referenceOf(arena, record, binds_.dims.targetModule))
+      if (const auto symbol = symbolNamed(*module, name))
+        target = arena.linked(*symbol, core_.dims().values, Posward);
     if (target && arena.contains(*target)) {
       const bool head =
           arena.linked(*target, binds_.dims.entry, Posward).has_value();
@@ -2733,7 +2761,7 @@ MetaClosedReport MetaRuntime::verifyClosed(CellRef head) const {
       const auto roleCell = arena.linked(record, core_.dims().grab, Posward);
       const auto role     = roleCell ? arena.textOf(*roleCell) : std::string{};
       if (role == "run" || role == "call") {
-        const auto kind = rebindClass(arena.textOf(*nameCell), role);
+        const auto kind = rebindClass(record, arena.textOf(*nameCell), role);
         if (!kind.empty()) {
           if (kind.ends_with("fail-forever"))
             return fail(std::format("closed violation: {}", kind));

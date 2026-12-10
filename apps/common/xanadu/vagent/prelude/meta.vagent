@@ -41,9 +41,10 @@ capacity Meta {
   def agent_cell(): Cell
 
   // The reflect family — pure reads over program structure.
-  // `symbol_named`/`plan_named` split the first `:` only when the
-  // qualifier resolves as a module; `code_named` treats its label as
-  // opaque (`demo:Forager.f` never becomes `code_named("f")` on `demo`).
+  // Labels are opaque text: nothing here splits a `:`. The runtime takes a
+  // module and a symbol name as two arguments (`SymbolTarget`), and
+  // `plan_named`/`code_named` compare the whole label (`demo:Forager.f`
+  // never becomes `code_named("f")` on `demo`).
   def module_named(path: Str): Opt<Cell>
   def symbol_named(owner: Str, name: Str): Opt<Cell>
   def clauses_of(cell: Cell): List<Cell>
@@ -77,7 +78,7 @@ capacity Meta {
 
   // The durable twins. `learn_*` re-verifies closed at accept time and
   // refuses fail-closed when no program lineage binds; a learned clause
-  // is labelled patch:<n> (the alias rides the patch record, never the
+  // is labelled by the machine, marked as such (the alias rides the patch record, never the
   // clause), a learned method's `name` is the functional lookup name
   // verbatim.
   def learn_plan(goal_name: Str, name: Str, test: Code, body: Code<()>)
