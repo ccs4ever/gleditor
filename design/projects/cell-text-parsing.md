@@ -124,6 +124,37 @@ reader and keeps answering `ContractKind`, so only that collector adapts.
 relation tests now mint their dimensions through `mintDimension` and read role answers with
 `cell_value`; every other answer is unchanged.
 
+### FB: canonical role cells; `bridge_edge` takes its dimension as a cell
+
+Front end plus the lowest shared layer (`VortexCore` genesis). No change to the VM, the store, the
+ops format or `ArenaManifold`.
+
+**What changed**
+
+| was                                                                                         | now                                                                                                                              |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `RoleCells` minted four `d.role` cells per solve, so one query's role was not another's      | `VortexCore::initGenesis` mints `SystemRole`'s four cells once, as a rank along `d.role` off home; `roleCell(role)`/`roleOf(cell)` |
+| `RelationRole`, `roleName` lived in `logic_relations_internal.hpp`                           | `SystemRole`/`roleName` live in `vortex_core.hpp`; `RelationRole` is an alias; `RoleCells` and `beginSolve` reset are deleted     |
+| `bridge_edge/3` matched its dimension by the cell's text and answered a fresh text cell       | `ArgKind::Dimension`: resolved at lowering, refused when unknown or not a dimension cell; the answer is the dimension cell       |
+
+**Why genesis.** A role has to be the same cell in every query, so it must outlive a solve's marks;
+the only layer every front end shares is the core, which already mints the system dimensions the
+same way (find by text over a base that holds them, else mint). The roles hang off home along
+`d.role` like the stdlib modules off `d.stdlib`. Genesis gains four cells, so
+`tests/samples/vortex/group_opcode_transcript.txt` is regenerated; only `cells=` and hashes move.
+
+**Existing vocabulary.** Every other `d.role` use (the lenses' `sql.row`, `git.commit`, the
+projector's `xudu_span`) hangs a text classifier cell off each subject; it names what a cell is, not
+a side of a relation, and nothing compares it by identity. Those stay as they are; folding them
+into canonical cells is a separate decision.
+
+**Tests.** `VortexCoreTest.SystemRoleCellsAreOneCanonicalGenesisRank`,
+`LogicRelationRolesTest.ARoleIsTheSameCellAcrossSolves`; the H4b `RoleAnswersAreCells` and
+`ATextCellThatSpellsARoleIsNotThatRole` still hold; `LogicRelationDimensionsTest.
+BridgeEdgeToldApartDimensionsWithOneName` and `BridgeEdgeRefusesNonDimensionArguments`.
+The relation error cases keep source names (`unknown dimension 'd.nosuch'`) distinct from runtime type
+refusals (`must be a dimension cell`).
+
 ### H7: vagent pid as cells
 
 Front end only (`apps/common/xanadu/vagent/`). No change to the VM, `ArenaManifold`, the store or

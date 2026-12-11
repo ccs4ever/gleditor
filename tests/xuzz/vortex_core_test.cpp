@@ -57,6 +57,23 @@ TEST(VortexCoreTest, SystemGenesisMintsAllDimensionsOffHome) {
             d.dims);
 }
 
+TEST(VortexCoreTest, SystemRoleCellsAreOneCanonicalGenesisRank) {
+  TestHarness h;
+  std::vector<CellRef> rank;
+  for (const CellRef cell :
+       zigzag::rankAfter(h.arena, h.core.home(), h.core.dims().role))
+    rank.push_back(cell);
+
+  ASSERT_EQ(rank.size(), kSystemRoles.size());
+  for (std::size_t i = 0; i < kSystemRoles.size(); ++i) {
+    const SystemRole role = kSystemRoles[i];
+    EXPECT_EQ(rank[i], h.core.roleCell(role));
+    EXPECT_EQ(h.arena.textOf(rank[i]), roleName(role));
+    EXPECT_EQ(h.core.roleOf(rank[i]), role);
+  }
+  EXPECT_EQ(h.core.roleOf(h.core.home()), std::nullopt);
+}
+
 TEST(VortexCoreTest, DimensionNamesRemainStableAfterHomeDirectoryIsDetached) {
   TestHarness h;
   const DimRef before    = h.core.mintDimension("d.before");

@@ -87,9 +87,10 @@ TEST(LogicRelationErrorsTest, WrongTypeArgumentsRaiseNamedTypeErrors) {
       {"cell_span(C, 2, b).", "cell_span/3"},
       {"bridge_edge(foo, D).", "bridge_edge/2"},
       {"bridge_edge(1, foo).", "bridge_edge/2"},
-      {"bridge_edge(foo, d, V).", "bridge_edge/3"},
-      {"bridge_edge(1, 2, V).", "bridge_edge/3"},
-      {"bridge_edge(1, d, foo).", "bridge_edge/3"},
+      {"bridge_edge(foo, D, V).", "bridge_edge/3"},
+      {"bridge_edge(1, D, V).", "bridge_edge/3"},
+      {"bridge_edge(U, 2, V).", "bridge_edge/3"},
+      {"bridge_edge(U, D, foo).", "bridge_edge/3"},
       {"vortex_module(1).", "vortex_module/1"},
       {"stdlib_module(f(x)).", "stdlib_module/1"},
       {"vortex_function(1).", "vortex_function/1"},
@@ -121,10 +122,10 @@ TEST(LogicRelationErrorsTest, WrongTypeArgumentsRaiseNamedTypeErrors) {
 TEST(LogicRelationErrorsTest, WellTypedArgumentsAreNotErrors) {
   for (const std::string goal :
        {"cell_value(C, V).", "cell_link(C, D, R, T).", "cell_span(C, S, L).",
-        "bridge_edge(U, D).", "bridge_edge(U, d, V).", "vortex_module(nosuch).",
-        "vortex_function(F).", "vortex_instruction(m, s, 0, L).",
-        "vortex_param(m, s, input, 1, T).", "setting(nosuch, V).",
-        "transclude(a, b, c).", "xanalink(l, t, r)."}) {
+        "bridge_edge(U, D).", "bridge_edge(U, 'd.role', V).",
+        "vortex_module(nosuch).", "vortex_function(F).",
+        "vortex_instruction(m, s, 0, L).", "vortex_param(m, s, input, 1, T).",
+        "setting(nosuch, V).", "transclude(a, b, c).", "xanalink(l, t, r)."}) {
     RelationHarness h;
     EXPECT_EQ(h.errorOf(goal), "") << goal;
   }
@@ -419,6 +420,98 @@ TEST(LogicRelationDimensionsTest, ANonDimensionArgumentIsRefused) {
   // A name that is a cell but sits off the rank is no dimension either.
   const std::string off = h.errorOf("cell_link(F, 'd.plain', 1, T).");
   EXPECT_NE(off.find("unknown dimension"), std::string::npos) << off;
+}
+
+// FB: bridge_edge takes its dimension as a cell, as cell_link does.
+TEST(LogicRelationDimensionsTest, BridgeEdgeToldApartDimensionsWithOneName) {
+  RelationHarness h;
+  auto &arena          = h.core.arena();
+  auto &stdlib         = h.compiler.stdlib();
+  const CellRef first  = h.core.mintDimension("d.dup");
+  const CellRef second = arena.makeCell("d.dup");
+  ASSERT_TRUE(
+      arena.link(rankTail(arena, h.core.dims().dims, h.core.dims().dims),
+                 h.core.dims().dims, DimVector::POS, second));
+  const CellRef a = arena.makeCell("a");
+  const CellRef b = arena.makeCell("b");
+  const CellRef c = arena.makeCell("c");
+  const CellRef d = arena.makeCell("d");
+  ASSERT_TRUE(arena.link(a, first, DimVector::POS, b));
+  ASSERT_TRUE(arena.link(c, second, DimVector::POS, d));
+
+  const auto from = [&](const CellRef dim) {
+    const auto sols = stdlib.solveQuery(stdlib.makeTerm(
+        "bridge_edge", {stdlib.makeVar("U"), arena.makeReference(dim).value(),
+                        stdlib.makeVar("V")}));
+    std::vector<std::string> out;
+    for (const auto &sol : sols) out.push_back(sol.formatted.at("U"));
+    return out;
+  };
+  EXPECT_EQ(from(first), (std::vector<std::string>{"#" + std::to_string(a)}));
+  EXPECT_EQ(from(second), (std::vector<std::string>{"#" + std::to_string(c)}));
+  // The answer's dimension is the dimension cell, not its name.
+  EXPECT_EQ(h.all("bridge_edge(U, D, V), cell_value(D, N), N = 'd.dup'.", "D"),
+            (std::vector<std::string>{"#" + std::to_string(first),
+                                      "#" + std::to_string(second)}));
+}
+
+TEST(LogicRelationDimensionsTest, BridgeEdgeRefusesNonDimensionArguments) {
+  RelationHarness h;
+  auto &arena       = h.core.arena();
+  auto &stdlib      = h.compiler.stdlib();
+  const CellRef ab  = arena.makeCell("d.plain");
+  const auto refuse = [&](const CellRef dim) {
+    try {
+      (void)stdlib.solveQuery(stdlib.makeTerm(
+          "bridge_edge", {stdlib.makeVar("U"), dim, stdlib.makeVar("V")}));
+    } catch (const std::exception &err) {
+      return std::string(err.what());
+    }
+    return std::string{};
+  };
+  for (const CellRef bad : {arena.makeReference(ab).value(),
+                            arena.makeScalarCell(std::int64_t{7})}) {
+    const std::string err = refuse(bad);
+    EXPECT_NE(err.find("dimension cell"), std::string::npos) << err;
+  }
+  // A plain text cell in this argument is a source name, so lowering refuses
+  // it before the relation runs; a runtime text value is the `late` case below.
+  const std::string source = refuse(ab);
+  EXPECT_NE(source.find("unknown dimension 'd.plain'"), std::string::npos)
+      << source;
+  const std::string unknown = h.errorOf("bridge_edge(U, 'd.nosuch', V).");
+  EXPECT_NE(unknown.find("unknown dimension 'd.nosuch'"), std::string::npos)
+      << unknown;
+  const std::string late = h.errorOf("N = 'd.role', bridge_edge(U, N, V).");
+  EXPECT_NE(late.find("dimension cell"), std::string::npos) << late;
+}
+
+// FB: a role is one canonical cell, minted at genesis, so it is the same cell
+// in every query.
+TEST(LogicRelationRolesTest, ARoleIsTheSameCellAcrossSolves) {
+  RelationHarness h;
+  auto &arena       = h.core.arena();
+  const auto first  = h.all("vortex_contract('std:math', div, K, L).", "K");
+  const auto second = h.all("vortex_param('std:math', max, K, S, T).", "K");
+  const auto third  = h.all("vortex_contract('std:math', div, K, L).", "K");
+  ASSERT_FALSE(first.empty());
+  ASSERT_FALSE(second.empty());
+  EXPECT_EQ(first, third);
+  EXPECT_EQ(first.front(),
+            "#" + std::to_string(h.core.roleCell(SystemRole::Precondition)));
+  EXPECT_EQ(second.front(),
+            "#" + std::to_string(h.core.roleCell(SystemRole::Input)));
+  EXPECT_NE(first.front(), second.front());
+  // Canonical means the cells were minted at genesis and survive every solve:
+  // a per-solve cell can only look stable when an arena release reuses its id.
+  const auto bootstrap = h.compiler.stdlib().bootstrapCellCount();
+  for (const SystemRole role : kSystemRoles) {
+    const CellRef cell = h.core.roleCell(role);
+    ASSERT_TRUE(arena.contains(cell));
+    const auto dense = arena.denseOf(cell);
+    ASSERT_TRUE(dense.has_value());
+    EXPECT_LT(*dense, bootstrap) << roleName(role);
+  }
 }
 
 // H4b: a contract kind and a parameter side are d.role cells.

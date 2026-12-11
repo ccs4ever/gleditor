@@ -679,7 +679,7 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
 
   CellRef c1 = h.core.arena().makeScalarCell(static_cast<std::int64_t>(100));
   CellRef c2 = h.core.arena().makeScalarCell(static_cast<std::int64_t>(200));
-  DimRef d1  = h.core.arena().makeCell("d.test");
+  DimRef d1  = h.core.mintDimension("d.test");
 
   EXPECT_TRUE(h.core.arena().link(c1, d1, zigzag::DimVector::POS, c2));
 
@@ -706,7 +706,7 @@ TEST(VortexLogicTest, HypermediaManifoldPredicates) {
   // 3. Query bridge_edge(U, Dim, V)
   CellRef uVar       = h.stdlib.makeVar("U");
   CellRef vVar       = h.stdlib.makeVar("V");
-  CellRef dRef       = h.core.arena().makeCell("d.test");
+  CellRef dRef       = h.core.arena().makeReference(d1).value();
   CellRef goalBridge = h.stdlib.makeTerm("bridge_edge", {uVar, dRef, vVar});
   auto bridgeSols    = h.stdlib.solveQuery(goalBridge);
   ASSERT_FALSE(bridgeSols.empty());
@@ -736,7 +736,7 @@ TEST(VortexLogicTest, HypermediaPredicatesRefuseIntegersAndStaleReferences) {
   LogicHarness h;
   const auto c1  = h.core.arena().makeScalarCell(std::int64_t{100});
   const auto c2  = h.core.arena().makeScalarCell(std::int64_t{200});
-  const auto dim = h.core.arena().makeCell("d.test");
+  const auto dim = h.core.mintDimension("d.test");
   ASSERT_TRUE(h.core.arena().link(c1, dim, zigzag::DimVector::POS, c2));
 
   const auto wrappedId =
@@ -753,7 +753,7 @@ TEST(VortexLogicTest, HypermediaPredicatesRefuseIntegersAndStaleReferences) {
   const auto target    = h.stdlib.makeVar("Target");
   const auto start     = h.stdlib.makeVar("Start");
   const auto length    = h.stdlib.makeVar("Length");
-  const auto bridgeDim = h.core.arena().makeCell("d.test");
+  const auto bridgeDim = h.core.arena().makeReference(dim).value();
   for (const auto bad : {integer, stale}) {
     const auto run = [&](const CellRef goal) {
       return h.stdlib.solveQuery(goal);

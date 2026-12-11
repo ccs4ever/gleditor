@@ -43,85 +43,12 @@ enum class ArgKind : std::uint8_t {
   Integer,   ///< a step or slot index: data
   Cell,      ///< a reference to a cell (an OpHandle), never an integer
   Dimension, ///< a reference to a cell on the d.dims rank
-  Role,      ///< a reference to one of the provider's own d.role cells
+  Role,      ///< a reference to one of the core's canonical role cells
 };
 
-/// The roles the logic relations answer in place of a word. Internal: a role
-/// is told apart by its cell, and its spelling exists only as that cell's text
-/// (roleName), the single place a query-visible name is written.
-enum class RelationRole : std::uint8_t {
-  Precondition,
-  Postcondition,
-  Input,
-  Output,
-};
-
-inline constexpr std::array<RelationRole, 4> kAllRelationRoles{
-    RelationRole::Precondition, RelationRole::Postcondition,
-    RelationRole::Input, RelationRole::Output};
-
-[[nodiscard]] constexpr std::string_view
-roleName(const RelationRole role) noexcept {
-  switch (role) {
-  case RelationRole::Precondition:
-    return "precondition";
-  case RelationRole::Postcondition:
-    return "postcondition";
-  case RelationRole::Input:
-    return "input";
-  case RelationRole::Output:
-    return "output";
-  }
-  return {};
-}
-
-/// The role cells of one solve: a rank along d.role, one cell per role, minted
-/// on first use. They are ordinary arena cells, so a role is compared by the
-/// cell it names and two cells with the same text are two roles. Minted per
-/// solve because the arena a solve's marks release takes them with it.
-class RoleCells {
-public:
-  /// Forgets the cells of an earlier solve.
-  RoleCells *reset() noexcept {
-    cells_.fill(std::nullopt);
-    return this;
-  }
-
-  [[nodiscard]] CellRef cellOf(VortexCore &core, const RelationRole role) {
-    if (!cells_[index(role)]) mintAll(core);
-    return *cells_[index(role)];
-  }
-
-  /// The role @p target is, among @p allowed, when it is one of this solve's
-  /// role cells; nullopt otherwise, including before any was minted.
-  [[nodiscard]] std::optional<RelationRole>
-  roleOf(const CellRef target,
-         const std::span<const RelationRole> allowed) const noexcept {
-    for (const RelationRole role : allowed)
-      if (cells_[index(role)] && *cells_[index(role)] == target) return role;
-    return std::nullopt;
-  }
-
-private:
-  static constexpr std::size_t index(const RelationRole role) noexcept {
-    return static_cast<std::size_t>(role);
-  }
-
-  void mintAll(VortexCore &core) {
-    auto &arena = core.arena();
-    std::optional<CellRef> previous;
-    for (const RelationRole role : kAllRelationRoles) {
-      const CellRef cell = arena.makeCell(std::string(roleName(role)));
-      if (previous)
-        zigzag::expectWritten(
-            arena.link(*previous, core.dims().role, DimVector::POS, cell));
-      cells_[index(role)] = cell;
-      previous            = cell;
-    }
-  }
-
-  std::array<std::optional<CellRef>, 4> cells_{};
-};
+/// A role answered from this registry's relations: the canonical cell of a
+/// SystemRole, so a role compares equal across queries.
+using RelationRole = SystemRole;
 
 /// A bound argument of the wrong type. The relation adapter turns it into the
 /// query's error, as the arithmetic builtins do for a non-number.

@@ -140,15 +140,12 @@ enum class ParamSide : std::uint8_t { Input, Output };
 /// relations mention it, and an atom in a query's source names that cell.
 class RoleProvider : public CoreBoundProvider {
 public:
-  RoleProvider(std::shared_ptr<RoleCells> roles,
-               std::span<const RelationRole> allowed)
-      : roles_(std::move(roles)), allowed_(allowed) {}
-
-  void beginSolve() override { roles_->reset(); }
+  explicit RoleProvider(std::span<const RelationRole> allowed)
+      : allowed_(allowed) {}
 
   [[nodiscard]] bool accepts(const ArgKind kind,
                              const CellRef target) const override {
-    return kind == ArgKind::Role ? roles_->roleOf(target, allowed_).has_value()
+    return kind == ArgKind::Role ? allowedRole(target).has_value()
                                  : CoreBoundProvider::accepts(kind, target);
   }
 
@@ -158,24 +155,32 @@ public:
       return CoreBoundProvider::resolveName(kind, name);
     for (const RelationRole role : allowed_)
       if (roleName(role) == name)
-        return core_->arena().makeReference(roles_->cellOf(*core_, role));
+        return core_->arena().makeReference(core_->roleCell(role));
     return std::nullopt;
   }
 
 protected:
   /// The reference an answer carries for @p role.
   [[nodiscard]] CellRef answerOf(const RelationRole role) {
-    return referenceTo(core_->arena(), roles_->cellOf(*core_, role));
+    return referenceTo(core_->arena(), core_->roleCell(role));
   }
 
   /// The role a bound argument names, nullopt when it names none of ours.
   [[nodiscard]] std::optional<RelationRole> wanted(const CellRef bound) const {
     const auto target = cellRefArgument(core_->arena(), bound);
-    return target ? roles_->roleOf(*target, allowed_) : std::nullopt;
+    return target ? allowedRole(*target) : std::nullopt;
   }
 
 private:
-  std::shared_ptr<RoleCells> roles_;
+  [[nodiscard]] std::optional<RelationRole>
+  allowedRole(const CellRef target) const {
+    if (!core_) return std::nullopt;
+    const auto role = core_->roleOf(target);
+    return role && std::ranges::find(allowed_, *role) != allowed_.end()
+               ? role
+               : std::nullopt;
+  }
+
   std::span<const RelationRole> allowed_;
 };
 
@@ -518,8 +523,8 @@ private:
 
 class VortexContractProvider : public RoleProvider {
 public:
-  VortexContractProvider(VortexStdLib &stdlib, std::shared_ptr<RoleCells> roles)
-      : RoleProvider(std::move(roles), kContractRoles), stdlib_(stdlib) {}
+  explicit VortexContractProvider(VortexStdLib &stdlib)
+      : RoleProvider(kContractRoles), stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
 
@@ -568,8 +573,8 @@ private:
 
 class VortexParamProvider : public RoleProvider {
 public:
-  VortexParamProvider(VortexStdLib &stdlib, std::shared_ptr<RoleCells> roles)
-      : RoleProvider(std::move(roles), kParamRoles), stdlib_(stdlib) {}
+  explicit VortexParamProvider(VortexStdLib &stdlib)
+      : RoleProvider(kParamRoles), stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 5; }
 
@@ -960,11 +965,9 @@ void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib) {
 
   registry.add("vortex_instruction",
                std::make_unique<VortexInstructionProvider>(stdlib));
-  const auto roles = std::make_shared<RoleCells>();
   registry.add("vortex_contract",
-               std::make_unique<VortexContractProvider>(stdlib, roles));
-  registry.add("vortex_param",
-               std::make_unique<VortexParamProvider>(stdlib, roles));
+               std::make_unique<VortexContractProvider>(stdlib));
+  registry.add("vortex_param", std::make_unique<VortexParamProvider>(stdlib));
 
   const auto settingsModel = std::make_shared<SettingsModelCache>();
   registry.add("setting",

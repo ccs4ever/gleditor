@@ -432,7 +432,7 @@ private:
 
 struct EdgeEntry {
   CellRef from{};
-  std::string dimName;
+  DimRef dim{};
   CellRef to{};
 };
 
@@ -443,8 +443,8 @@ public:
   [[nodiscard]] std::size_t arity() const noexcept override { return 3; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
-    static constexpr std::array<ArgKind, 3> kKinds{ArgKind::Cell, ArgKind::Atom,
-                                                   ArgKind::Cell};
+    static constexpr std::array<ArgKind, 3> kKinds{
+        ArgKind::Cell, ArgKind::Dimension, ArgKind::Cell};
     return kKinds;
   }
 
@@ -459,11 +459,14 @@ public:
     const auto bound2 = stdlib_.deref(request.arguments[2]);
     const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
 
-    const std::string reqDimName =
-        (!isVar1) ? core_->arena().textOf(*bound1) : "";
+    // Two dimensions that share a name are two dimensions: the filter is the
+    // cell the argument names.
+    const auto wantedDim =
+        isVar1 ? std::nullopt : cellRefArgument(core_->arena(), *bound1);
+    if (!isVar1 && !wantedDim) return std::nullopt;
 
     const auto matchesFilter = [&](const EdgeEntry &e) -> bool {
-      if (!reqDimName.empty() && e.dimName != reqDimName) return false;
+      if (wantedDim && *wantedDim != e.dim) return false;
       if (!isVar2) {
         const auto toTarget = cellRefArgument(core_->arena(), *bound2);
         if (!toTarget || *toTarget != e.to) return false;
@@ -472,16 +475,14 @@ public:
     };
 
     const auto edgesFrom =
-        [this, &reqDimName](CellRef from) -> std::vector<EdgeEntry> {
+        [this, &wantedDim](CellRef from) -> std::vector<EdgeEntry> {
       std::vector<EdgeEntry> entries;
       if (!core_->arena().contains(from)) return entries;
       for (const auto &dl : core_->arena().dimensionsOf(from)) {
         core_->arena().consumeWork();
         if (dl.pos == noCell) continue;
-        std::string dimName = core_->arena().textOf(dl.dim);
-        if (dimName.empty()) dimName = "d." + std::to_string(dl.dim);
-        if (!reqDimName.empty() && dimName != reqDimName) continue;
-        entries.push_back({from, dimName, dl.pos});
+        if (wantedDim && *wantedDim != dl.dim) continue;
+        entries.push_back({from, dl.dim, dl.pos});
       }
       return entries;
     };
@@ -489,7 +490,7 @@ public:
     const auto makeAnswer = [this](const EdgeEntry &e, std::size_t nextPos,
                                    std::size_t limit) -> RelationAnswer {
       const CellRef uCell = referenceTo(core_->arena(), e.from);
-      const CellRef dCell = core_->arena().makeCell(e.dimName);
+      const CellRef dCell = referenceTo(core_->arena(), e.dim);
       const CellRef vCell = referenceTo(core_->arena(), e.to);
       return RelationAnswer{
           .nextPosition = nextPos,
