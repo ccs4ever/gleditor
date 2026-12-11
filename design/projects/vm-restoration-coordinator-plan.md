@@ -383,18 +383,22 @@ semantics changed, and no opcode was added.
 
 Mint paths audited under `apps/common/xanadu/`:
 
-- VQL: `VQLCompiler::resolveDimension` (`vql/compiler.cpp`), the shape and path cells
+- VQL: `VQLCompiler::resolveDimension` (`vql/compiler.cpp`) is a delegating wrapper over
+  `VortexCore::resolveDimension`; the shape and path cells
   (`view_cells.cpp`, `shape_cells.cpp`, `path_cells.cpp`) and the run-time `#VIEW_PIVOT_DIM`
-  `DimByName` (`compile_view_steps.cpp`). All are inside `ProgramArea`'s window and now covered.
-- VPL: `VPLCompiler::resolveDimension` and its lowerings mint on the core, but the VPL executor
-  never marks or releases the arena, so nothing is dropped.
+  `DimByName` (`compile_view_steps.cpp`) resolve through that same core function. All are inside
+  `ProgramArea`'s window and now covered.
+- VPL: `VPLCompiler::resolveDimension` delegates to the core too, and the VPL executor no longer
+  constructs a compiler just to resolve a name; its lowerings mint on the core, but the VPL
+  executor never marks or releases the arena, so nothing is dropped.
 - VLace: `makeDim` lowers to `DimByName` with the mint flag (`vlace/lower_xanadu.cpp`); it runs
   under the caller's executor, so it is covered when that is VQL and unaffected otherwise.
 - VAgent: the turn's `release(m0)` (`vagent/executor.cpp`) can roll back a core mint, which is why
   its dimensions are filed at genesis and `resolveDimension` refuses an unfiled name under a live
   mark (`vagent/meta.cpp`, `vagent/genesis.cpp`). Not changed.
-- `VortexHost::resolveDimension` and `MultiStoreCoordinator::resolveDimension` mint outside any
-  program mark.
+- `VortexHost::resolveDimRef` and `MultiStoreCoordinator::resolveDimension` mint outside any
+  program mark. The latter delegates to `VortexCore::resolveDimension`, the one canonical
+  system-coordinate table plus mint-on-demand fallback.
 
 Card CTLTARGETS built (2026-12-03, `design/projects/vortex-export-relocation.md` option B, branch
 `ctltargets`): Jump, Branch, Call and Choice name their target as the opcode cell itself, as

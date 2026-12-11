@@ -20,22 +20,23 @@ namespace zigzag::vortex {
 VortexCore::VortexCore(ArenaManifold &arena) : arena_(arena) { initGenesis(); }
 
 CellRef VortexCore::mintNamedDimension(std::string_view name,
-                                       CellRef &lastDimCell) {
+                                       CellRef &lastDimCell,
+                                       const DimRef dimsDim) {
   if (const auto existing = baseDimensionNamed(name)) {
     lastDimCell = *existing;
     return *existing;
   }
   CellRef dimCell = arena_.makeCell(name);
   zigzag::expectWritten(
-      arena_.link(lastDimCell, dims_.dims, DimVector::POS, dimCell));
+      arena_.link(lastDimCell, dimsDim, DimVector::POS, dimCell));
   lastDimCell = dimCell;
   return dimCell;
 }
 
-CellRef VortexCore::mintRole(const SystemRole role) {
+CellRef VortexCore::mintRole(const SystemRole role, const DimRef roleDim) {
   const CellRef cell = arena_.makeCell(roleName(role));
-  zigzag::expectWritten(arena_.link(zigzag::rankTail(arena_, home_, dims_.role),
-                                    dims_.role, Posward, cell));
+  zigzag::expectWritten(arena_.link(zigzag::rankTail(arena_, home_, roleDim),
+                                    roleDim, Posward, cell));
   return cell;
 }
 
@@ -48,74 +49,83 @@ void VortexCore::initGenesis() {
     home_ = arena_.makeCell("home");
   }
 
-  // System Dimension Genesis off home_
+  // Mint into locals, then construct the one required SystemDimensions. No
+  // partially initialised dimension record is ever observable.
   const auto baseDims =
       arena_.base() ? arena_.base()->dimsDimension() : std::optional<DimRef>{};
-  if (baseDims) {
-    dims_.dims = *baseDims;
-  } else {
-    dims_.dims = arena_.makeCell("d.dims");
-    zigzag::expectWritten(
-        arena_.link(home_, dims_.dims, DimVector::POS, dims_.dims));
-  }
+  const DimRef dimsDim = [&] {
+    if (baseDims) return *baseDims;
+    const DimRef minted = arena_.makeCell("d.dims");
+    zigzag::expectWritten(arena_.link(home_, minted, DimVector::POS, minted));
+    return minted;
+  }();
 
-  CellRef lastDim      = dims_.dims;
-  dims_.grab           = mintNamedDimension("d.grab", lastDim);
-  dims_.step           = mintNamedDimension("d.step", lastDim);
-  dims_.spin           = mintNamedDimension("d.spin", lastDim);
-  dims_.stack          = mintNamedDimension("d.stack", lastDim);
-  dims_.contract       = mintNamedDimension("d.contract", lastDim);
-  dims_.clone          = mintNamedDimension("d.clone", lastDim);
-  dims_.cursors        = mintNamedDimension("d.cursors", lastDim);
-  dims_.cache          = mintNamedDimension("d.cache", lastDim);
-  dims_.vars           = mintNamedDimension("d.vars", lastDim);
-  dims_.symbols        = mintNamedDimension("d.symbols", lastDim);
-  dims_.values         = mintNamedDimension("d.values", lastDim);
-  dims_.pinningCursors = mintNamedDimension("d.pinning-cursors", lastDim);
-  dims_.name           = mintNamedDimension("d.name", lastDim);
-  dims_.stdlib         = mintNamedDimension("d.stdlib", lastDim);
-  dims_.clause         = mintNamedDimension("d.clause", lastDim);
+  CellRef lastDim = dimsDim;
+  const auto mint = [&](const std::string_view name) {
+    return mintNamedDimension(name, lastDim, dimsDim);
+  };
+  const DimRef grab           = mint("d.grab");
+  const DimRef step           = mint("d.step");
+  const DimRef spin           = mint("d.spin");
+  const DimRef stack          = mint("d.stack");
+  const DimRef contract       = mint("d.contract");
+  const DimRef clone          = mint("d.clone");
+  const DimRef cursors        = mint("d.cursors");
+  const DimRef cache          = mint("d.cache");
+  const DimRef vars           = mint("d.vars");
+  const DimRef symbols        = mint("d.symbols");
+  const DimRef values         = mint("d.values");
+  const DimRef pinningCursors = mint("d.pinning-cursors");
+  const DimRef name           = mint("d.name");
+  const DimRef stdlib         = mint("d.stdlib");
+  const DimRef clause         = mint("d.clause");
   // d.scan is the one dimension vicon adds: a scanning cursor is a cell on
   // it, so minting is the same MakeCell-plus-SetLink genesis every system
   // dimension gets -- data, not a name the core learns (spec section 8.1).
-  dims_.scan   = mintNamedDimension("d.scan", lastDim);
-  dims_.stores = mintNamedDimension("d.stores", lastDim);
-  dims_.role   = mintNamedDimension("d.role", lastDim);
+  const DimRef scan   = mint("d.scan");
+  const DimRef stores = mint("d.stores");
+  const DimRef role   = mint("d.role");
   // A stored cell that is absent is marked by a self-link along this one, so
   // the arena is told which dimension to read before any reload resolves a
   // value (section 28, G9 part 2).
-  dims_.absent =
-      mintNamedDimension(std::string{zigzag::absentDimensionName}, lastDim);
-  arena_.setAbsentDimension(dims_.absent);
+  const DimRef absent = mint(zigzag::absentDimensionName);
+  arena_.setAbsentDimension(absent);
   // The two dimensions Vlog's named and open terms need, minted with the rest
   // so every Vlog construction finds them rather than looking by name.
-  dims_.open    = mintNamedDimension("d.open", lastDim);
-  dims_.varName = mintNamedDimension("d.var-name", lastDim);
+  const DimRef open    = mint("d.open");
+  const DimRef varName = mint("d.var-name");
   // Fragment descriptor/image records are found by these dims, not by a
   // text key on d.vars (card FD).
-  dims_.fragmentResult   = mintNamedDimension("d.fragment-result", lastDim);
-  dims_.fragmentProduced = mintNamedDimension("d.fragment-produced", lastDim);
-  dims_.fragmentPure     = mintNamedDimension("d.fragment-pure", lastDim);
-  dims_.fragmentClosed   = mintNamedDimension("d.fragment-closed", lastDim);
-  dims_.fragmentArity    = mintNamedDimension("d.fragment-arity", lastDim);
-  dims_.fragmentParam    = mintNamedDimension("d.fragment-param", lastDim);
-  dims_.imageFloor       = mintNamedDimension("d.image-floor", lastDim);
-  dims_.imageOps         = mintNamedDimension("d.image-ops", lastDim);
-  dims_.runtimeObjectClaim =
-      mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
+  const DimRef fragmentResult   = mint("d.fragment-result");
+  const DimRef fragmentProduced = mint("d.fragment-produced");
+  const DimRef fragmentPure     = mint("d.fragment-pure");
+  const DimRef fragmentClosed   = mint("d.fragment-closed");
+  const DimRef fragmentArity    = mint("d.fragment-arity");
+  const DimRef fragmentParam    = mint("d.fragment-param");
+  const DimRef imageFloor       = mint("d.image-floor");
+  const DimRef imageOps         = mint("d.image-ops");
+  const DimRef runtimeObjectClaim =
+      mint(zigzag::runtimeObjectClaimDimensionName);
 
   // Role cells hang off home along d.role like the stdlib modules off d.stdlib:
   // found by text only here, at genesis over a base that may already hold
   // them; everywhere else a role is its cell.
-  for (const SystemRole role : kSystemRoles) {
+  for (const SystemRole systemRole : kSystemRoles) {
     const auto existing =
-        zigzag::firstOf(zigzag::rankAfter(arena_, home_, dims_.role) |
+        zigzag::firstOf(zigzag::rankAfter(arena_, home_, role) |
                         std::views::filter([&](const CellRef cell) {
-                          return arena_.textOf(cell) == roleName(role);
+                          return arena_.textOf(cell) == roleName(systemRole);
                         }));
-    const CellRef cell = existing ? *existing : mintRole(role);
-    roles_[static_cast<std::size_t>(role)] = cell;
+    const CellRef cell = existing ? *existing : mintRole(systemRole, role);
+    roles_[static_cast<std::size_t>(systemRole)] = cell;
   }
+
+  dims_.emplace(grab, step, spin, stack, contract, clone, cursors, cache, vars,
+                symbols, values, pinningCursors, name, role, dimsDim, stdlib,
+                clause, scan, stores, absent, open, varName, fragmentResult,
+                fragmentProduced, fragmentPure, fragmentClosed, fragmentArity,
+                fragmentParam, imageFloor, imageOps,
+                std::optional<DimRef>{runtimeObjectClaim});
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {
@@ -127,16 +137,56 @@ CellRef VortexCore::mintDimension(std::string_view name) {
   }
   // Projection can detach home's connector without deleting the directory.
   // Mint through the same stable rank root that name lookup uses.
-  CellRef tail = zigzag::rankTail(arena_, dims_.dims, dims_.dims);
-  return mintNamedDimension(name, tail);
+  CellRef tail = zigzag::rankTail(arena_, dims().dims, dims().dims);
+  return mintNamedDimension(name, tail, dims().dims);
 }
 
 std::optional<DimRef>
 VortexCore::findDimension(const std::string_view name) const {
-  return zigzag::firstOf(zigzag::rank(arena_, dims_.dims, dims_.dims) |
+  return zigzag::firstOf(zigzag::rank(arena_, dims().dims, dims().dims) |
                          std::views::filter([&](const DimRef dim) {
                            return arena_.textOf(dim) == name;
                          }));
+}
+
+DimRef VortexCore::resolveDimension(const std::string_view name) {
+  using DimensionMember = DimRef SystemDimensions::*;
+  static constexpr std::pair<std::string_view, DimensionMember> kFixed[] = {
+      {"d.grab", &SystemDimensions::grab},
+      {"d.step", &SystemDimensions::step},
+      {"d.spin", &SystemDimensions::spin},
+      {"d.stack", &SystemDimensions::stack},
+      {"d.contract", &SystemDimensions::contract},
+      {"d.clone", &SystemDimensions::clone},
+      {"d.cursors", &SystemDimensions::cursors},
+      {"d.cache", &SystemDimensions::cache},
+      {"d.vars", &SystemDimensions::vars},
+      {"d.symbols", &SystemDimensions::symbols},
+      {"d.values", &SystemDimensions::values},
+      {"d.pinning-cursors", &SystemDimensions::pinningCursors},
+      {"d.name", &SystemDimensions::name},
+      {"d.role", &SystemDimensions::role},
+      {"d.dims", &SystemDimensions::dims},
+      {"d.stdlib", &SystemDimensions::stdlib},
+      {"d.clause", &SystemDimensions::clause},
+      {"d.scan", &SystemDimensions::scan},
+      {"d.stores", &SystemDimensions::stores},
+      {zigzag::absentDimensionName, &SystemDimensions::absent},
+      {"d.open", &SystemDimensions::open},
+      {"d.var-name", &SystemDimensions::varName},
+      {"d.fragment-result", &SystemDimensions::fragmentResult},
+      {"d.fragment-produced", &SystemDimensions::fragmentProduced},
+      {"d.fragment-pure", &SystemDimensions::fragmentPure},
+      {"d.fragment-closed", &SystemDimensions::fragmentClosed},
+      {"d.fragment-arity", &SystemDimensions::fragmentArity},
+      {"d.fragment-param", &SystemDimensions::fragmentParam},
+      {"d.image-floor", &SystemDimensions::imageFloor},
+      {"d.image-ops", &SystemDimensions::imageOps},
+  };
+  for (const auto &[fixedName, member] : kFixed) {
+    if (name == fixedName) return dims().*member;
+  }
+  return findOrMintDimension(name);
 }
 
 DimRef VortexCore::findOrMintDimension(const std::string_view name) {
@@ -146,7 +196,7 @@ DimRef VortexCore::findOrMintDimension(const std::string_view name) {
 
 std::optional<CellRef>
 VortexCore::findModule(const std::string_view modulePath) const {
-  return zigzag::firstOf(zigzag::rankAfter(arena_, home_, dims_.stdlib) |
+  return zigzag::firstOf(zigzag::rankAfter(arena_, home_, dims().stdlib) |
                          std::views::filter([&](const CellRef mod) {
                            return arena_.textOf(mod) == modulePath;
                          }));
@@ -158,7 +208,7 @@ CellRef VortexCore::getOrCreateModule(const std::string_view modulePath) {
   }
   const CellRef modCell = arena_.makeCell(modulePath);
   zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, home_, dims_.stdlib), dims_.stdlib,
+      arena_.link(zigzag::rankTail(arena_, home_, dims().stdlib), dims().stdlib,
                   Posward, modCell));
   return modCell;
 }
@@ -167,10 +217,10 @@ void VortexCore::exportSymbol(const CellRef moduleCell,
                               const std::string_view symbolName,
                               const CellRef entryOp) {
   const CellRef symCell = arena_.makeCell(symbolName);
-  zigzag::expectWritten(arena_.link(symCell, dims_.values, Posward, entryOp));
+  zigzag::expectWritten(arena_.link(symCell, dims().values, Posward, entryOp));
   zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, moduleCell, dims_.symbols),
-                  dims_.symbols, Posward, symCell));
+      arena_.link(zigzag::rankTail(arena_, moduleCell, dims().symbols),
+                  dims().symbols, Posward, symCell));
 }
 
 std::optional<CellRef> VortexCore::readLink(const CellRef cell,
@@ -428,14 +478,14 @@ std::function<CellRef()> VortexCore::cloneGenerator(CellRef source) {
   return [this, source]() -> CellRef {
     const CellRef fresh = arena_.makeCell();
     zigzag::expectWritten(
-        arena_.link(zigzag::rankTail(arena_, source, dims_.clone), dims_.clone,
-                    DimVector::POS, fresh));
+        arena_.link(zigzag::rankTail(arena_, source, dims().clone),
+                    dims().clone, DimVector::POS, fresh));
     return fresh;
   };
 }
 
 CellRef VortexCore::masterOf(const CellRef cell) const noexcept {
-  return arena_.cloneMaster(cell, dims_.clone).value_or(cell);
+  return arena_.cloneMaster(cell, dims().clone).value_or(cell);
 }
 
 std::optional<DimRef>
@@ -482,8 +532,8 @@ std::vector<CellRef> referenceHandles(const ArenaManifold &arena) {
 zigzag::RankView<ArenaManifold>
 VortexCore::wingSlots(const CellRef opcode,
                       const DimVector side) const noexcept {
-  return zigzag::rank(arena_, arena_.linked(opcode, dims_.grab, side),
-                      std::optional<DimRef>{dims_.step});
+  return zigzag::rank(arena_, arena_.linked(opcode, dims().grab, side),
+                      std::optional<DimRef>{dims().step});
 }
 
 std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
@@ -516,14 +566,14 @@ void VortexCore::bindInput(CellRef opcode, CellRef operand) {
   const CellRef slot = makeSlot(arena_, operand);
 
   // Link slot into opcode's input wing (+d.grab, then chain on +d.step)
-  const auto first = arena_.linked(opcode, dims_.grab, DimVector::POS);
+  const auto first = arena_.linked(opcode, dims().grab, DimVector::POS);
   if (!first) {
     zigzag::expectWritten(
-        arena_.link(opcode, dims_.grab, DimVector::POS, slot));
+        arena_.link(opcode, dims().grab, DimVector::POS, slot));
     return;
   }
   zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, *first, dims_.step), dims_.step,
+      arena_.link(zigzag::rankTail(arena_, *first, dims().step), dims().step,
                   DimVector::POS, slot));
 }
 
@@ -534,14 +584,14 @@ void VortexCore::bindOutput(CellRef opcode, CellRef target) {
   const CellRef slot = makeSlot(arena_, target);
 
   // Link slot into opcode's output wing (-d.grab, then chain on +d.step)
-  const auto first = arena_.linked(opcode, dims_.grab, DimVector::NEG);
+  const auto first = arena_.linked(opcode, dims().grab, DimVector::NEG);
   if (!first) {
     zigzag::expectWritten(
-        arena_.link(opcode, dims_.grab, DimVector::NEG, slot));
+        arena_.link(opcode, dims().grab, DimVector::NEG, slot));
     return;
   }
   zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, *first, dims_.step), dims_.step,
+      arena_.link(zigzag::rankTail(arena_, *first, dims().step), dims().step,
                   DimVector::POS, slot));
 }
 
@@ -567,45 +617,45 @@ bool VortexCore::hasPipeline(CellRef paramCell) const {
   }
   // A cell inside an instruction stream has a predecessor along -d.spin;
   // a parameter cell heading a pipeline has only an outgoing +d.spin.
-  if (arena_.linked(paramCell, dims_.spin, DimVector::NEG)) {
+  if (arena_.linked(paramCell, dims().spin, DimVector::NEG)) {
     return false;
   }
-  return arena_.linked(paramCell, dims_.spin, DimVector::POS).has_value();
+  return arena_.linked(paramCell, dims().spin, DimVector::POS).has_value();
 }
 
 std::optional<CellRef> VortexCore::getPipelineHead(CellRef paramCell) const {
   if (paramCell == home_ || paramCell == noCell) {
     return std::nullopt;
   }
-  if (arena_.linked(paramCell, dims_.spin, DimVector::NEG)) {
+  if (arena_.linked(paramCell, dims().spin, DimVector::NEG)) {
     return std::nullopt;
   }
-  return arena_.linked(paramCell, dims_.spin, DimVector::POS);
+  return arena_.linked(paramCell, dims().spin, DimVector::POS);
 }
 
 void VortexCore::attachPipeline(CellRef paramCell, CellRef firstOp) {
   zigzag::expectWritten(
-      arena_.link(paramCell, dims_.spin, DimVector::POS, firstOp));
+      arena_.link(paramCell, dims().spin, DimVector::POS, firstOp));
 }
 
 std::vector<CellRef> VortexCore::contractOf(const CellRef opcode,
                                             const DimVector side) const {
-  const auto first = arena_.linked(opcode, dims_.contract, side);
+  const auto first = arena_.linked(opcode, dims().contract, side);
   if (!first) return {};
-  return zigzag::rank(arena_, *first, dims_.step) |
+  return zigzag::rank(arena_, *first, dims().step) |
          std::ranges::to<std::vector>();
 }
 
 void VortexCore::attachContract(const CellRef opcode, const DimVector side,
                                 const CellRef conditionOp) {
-  const auto first = arena_.linked(opcode, dims_.contract, side);
+  const auto first = arena_.linked(opcode, dims().contract, side);
   if (!first) {
     zigzag::expectWritten(
-        arena_.link(opcode, dims_.contract, side, conditionOp));
+        arena_.link(opcode, dims().contract, side, conditionOp));
     return;
   }
   zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, *first, dims_.step), dims_.step,
+      arena_.link(zigzag::rankTail(arena_, *first, dims().step), dims().step,
                   DimVector::POS, conditionOp));
 }
 
@@ -630,28 +680,28 @@ CellRef VortexCore::pin(std::string_view name,
   CellRef pinCursor = arena_.makeCell();
   CellRef nameCell  = arena_.makeCell(name);
   zigzag::expectWritten(
-      arena_.link(pinCursor, dims_.name, DimVector::POS, nameCell));
+      arena_.link(pinCursor, dims().name, DimVector::POS, nameCell));
   if (targetNode) {
     zigzag::expectWritten(
-        arena_.link(pinCursor, dims_.cache, DimVector::POS, *targetNode));
+        arena_.link(pinCursor, dims().cache, DimVector::POS, *targetNode));
   }
 
   // Onto the tail of home_'s +d.pinning-cursors rank.
   zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, home_, dims_.pinningCursors),
-                  dims_.pinningCursors, DimVector::POS, pinCursor));
+      arena_.link(zigzag::rankTail(arena_, home_, dims().pinningCursors),
+                  dims().pinningCursors, DimVector::POS, pinCursor));
   return pinCursor;
 }
 
 std::optional<CellRef> VortexCore::findPin(std::string_view name) const {
   const auto named = [&](const CellRef pin) {
-    return zigzag::step(arena_, pin, dims_.name)
+    return zigzag::step(arena_, pin, dims().name)
         .transform(
             [&](const CellRef label) { return arena_.textOf(label) == name; })
         .value_or(false);
   };
   return zigzag::firstOf(
-      zigzag::rankAfter(arena_, home_, dims_.pinningCursors) |
+      zigzag::rankAfter(arena_, home_, dims().pinningCursors) |
       std::views::filter(named));
 }
 
@@ -661,7 +711,7 @@ bool VortexCore::flushPin(std::string_view name) {
     return false;
   }
   zigzag::expectWritten(
-      arena_.link(*pinOpt, dims_.cache, DimVector::POS, std::nullopt));
+      arena_.link(*pinOpt, dims().cache, DimVector::POS, std::nullopt));
   return true;
 }
 
@@ -672,14 +722,14 @@ bool VortexCore::retirePin(std::string_view name) {
   }
   // A link keeps both of its ends (ArenaManifold::link), so the pin's negward
   // neighbour is the cell that points at it -- home_ for the first pin.
-  const auto prev = arena_.linked(*pin, dims_.pinningCursors, Negward);
-  const auto next = arena_.linked(*pin, dims_.pinningCursors, Posward);
+  const auto prev = arena_.linked(*pin, dims().pinningCursors, Negward);
+  const auto next = arena_.linked(*pin, dims().pinningCursors, Posward);
   if (!prev) return false;
   zigzag::expectWritten(
-      arena_.link(*prev, dims_.pinningCursors, Posward, next));
+      arena_.link(*prev, dims().pinningCursors, Posward, next));
   zigzag::expectWritten(
-      arena_.link(*pin, dims_.pinningCursors, Posward, std::nullopt));
-  zigzag::expectWritten(arena_.link(*pin, dims_.cache, Posward, std::nullopt));
+      arena_.link(*pin, dims().pinningCursors, Posward, std::nullopt));
+  zigzag::expectWritten(arena_.link(*pin, dims().cache, Posward, std::nullopt));
   return true;
 }
 
@@ -704,7 +754,7 @@ VortexCore::lookupMemo(CellRef memoPin, const std::vector<CellValue> &inputs) {
   const auto matches = [&](const CellRef entry) {
     return std::ranges::equal(inputsOf(entry) | rendered, inputs);
   };
-  return zigzag::firstOf(zigzag::rankAfter(arena_, memoPin, dims_.cache) |
+  return zigzag::firstOf(zigzag::rankAfter(arena_, memoPin, dims().cache) |
                          std::views::filter(matches))
       .transform([&](const CellRef entry) {
         return outputsOf(entry) | rendered | std::ranges::to<std::vector>();
@@ -727,12 +777,12 @@ void VortexCore::recordMemo(CellRef memoPin,
   }
 
   // Insert entry at head of memoPin's +d.cache rank
-  const auto oldHead = arena_.linked(memoPin, dims_.cache, DimVector::POS);
+  const auto oldHead = arena_.linked(memoPin, dims().cache, DimVector::POS);
   zigzag::expectWritten(
-      arena_.link(memoPin, dims_.cache, DimVector::POS, entry));
+      arena_.link(memoPin, dims().cache, DimVector::POS, entry));
   if (oldHead) {
     zigzag::expectWritten(
-        arena_.link(entry, dims_.cache, DimVector::POS, *oldHead));
+        arena_.link(entry, dims().cache, DimVector::POS, *oldHead));
   }
 }
 

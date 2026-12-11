@@ -27,6 +27,7 @@
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -72,14 +73,31 @@ using UnifyResult = std::expected<void, UnifyFailure>;
  * rank walk. A resolution engine does this a million times.
  */
 struct Vlog {
+  /// Every dimension is an argument: an omitted rank would silently disable
+  /// binding, argument walking or named-term matching. `name`, `open` and
+  /// `varName` are optional because a caller may deliberately build a Vlog
+  /// without those term features, but when present they are real dimensions.
+  Vlog(ArenaManifold &arena, DimRef cloneDim, DimRef grabDim, DimRef stepDim,
+       DimRef varsDim, std::optional<DimRef> nameDim,
+       std::optional<DimRef> openDim, std::optional<DimRef> varNameDim)
+      : m(arena), clone(cloneDim), grab(grabDim), step(stepDim), vars(varsDim),
+        name(nameDim), open(openDim), varName(varNameDim) {
+    if (clone == noCell || grab == noCell || step == noCell || vars == noCell)
+      throw std::invalid_argument(
+          "Vlog requires clone, grab, step and vars dimensions");
+    if ((name && *name == noCell) || (open && *open == noCell) ||
+        (varName && *varName == noCell))
+      throw std::invalid_argument(
+          "Vlog optional dimensions must be present or absent, not noCell");
+  }
+
   ArenaManifold &m;
-  DimRef clone{noCell}; ///< where a binding lives
-  DimRef grab{noCell};  ///< a term's first argument
-  DimRef step{noCell};  ///< its second and subsequent
-  DimRef vars{noCell};  ///< the rank that says "these cells are variables"
+  DimRef clone; ///< where a binding lives
+  DimRef grab;  ///< a term's first argument
+  DimRef step;  ///< its second and subsequent
+  DimRef vars;  ///< the rank that says "these cells are variables"
   /// A field label on an argument cell (+d.name). Unset, a Vlog treats every
-  /// argument as positional, which is what a caller that predates named
-  /// arguments gets.
+  /// argument as positional.
   std::optional<DimRef> name;
   /// The rank of open terms: a term root on it matches a subset of fields.
   /// Unset, no term is open.
@@ -89,7 +107,8 @@ struct Vlog {
   /// one dimension: its field label and its own name.
   std::optional<DimRef> varName;
 
-  /// Mint the four dimensions in @p arena and answer a Vlog over it.
+  /// Mint the seven dimensions in @p arena in their canonical order and answer
+  /// a Vlog over it.
   [[nodiscard]] static Vlog over(ArenaManifold &arena);
 
   // -- terms ------------------------------------------------------------------

@@ -377,11 +377,14 @@ TEST(VortexAbsentValueTest, AbsentUnifiesWithNothingNotEvenAbsent) {
   ASSERT_TRUE(h.core.writeValue(left, 0, std::nullopt, absentAnswer()));
   ASSERT_TRUE(h.core.writeValue(right, 0, std::nullopt, absentAnswer()));
   EXPECT_EQ(unify(left, right), CellValue{false});
-  zigzag::Vlog vlog{.m     = h.arena,
-                    .clone = h.core.dims().clone,
-                    .grab  = h.core.dims().grab,
-                    .step  = h.core.dims().step,
-                    .vars  = h.core.dims().vars};
+  zigzag::Vlog vlog{h.arena,
+                    h.core.dims().clone,
+                    h.core.dims().grab,
+                    h.core.dims().step,
+                    h.core.dims().vars,
+                    std::nullopt,
+                    std::nullopt,
+                    std::nullopt};
   EXPECT_FALSE(vlog.unify(left, right));
 }
 

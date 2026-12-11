@@ -362,11 +362,13 @@ a `CellRef` keeps the lens on the source side of the boundary; the framework res
 ### 4.3 Generic vs source-specific dimensions
 
 A query engine (VQL) and a logic runtime (Vlog) resolve a dimension by its **literal rank-name
-string** — there is no indirection layer that would let an enum tag stand in for a name
-(`MultiStoreCoordinator::resolveDimension` matches a fixed privileged set and otherwise calls
-`findOrMintDimension(name)`, [`multi_store.cpp:329`](apps/common/xanadu/multi_store.cpp)). So for
-"the same query traverses any lens" to be true, the generic names below are **the actual rank
-strings every lens mints**, not an enum decoration beside source-specific names. `GenericDim` is the
+string** — there is no indirection layer that would let an enum tag stand in for a name. Since FA,
+`VortexCore::resolveDimension` is the one implementation: its fixed system-coordinate table answers
+known names, and everything else goes through `findOrMintDimension` on the core's `d.dims` rank.
+`MultiStoreCoordinator::resolveDimension`, the VQL compiler and the VPL compiler delegate to it, as
+does the multi-store wrapper, so every front end and lens sees one name-to-rank mapping. For "the
+same query traverses any lens" to be true, the generic names below are **the actual rank strings
+every lens mints**, not an enum decoration beside source-specific names. `GenericDim` is the
 C++-side token a lens maps a dimension onto; the string in the second column is what lands in the
 manifold and what a query names. A lens that minted its own private names instead (the old
 `d.doc`/`d.link`) would make a generic query silently mint a fresh empty dimension and return
@@ -414,11 +416,12 @@ is the contract that makes the whole portability claim work, and it has two poss
   genuinely xanadoc-only ranks (`d.transclude`, `d.version`) keep their own names because no generic
   analogue exists.
 
-The pinned attribute names (`d.role`, `d.mime`) must additionally be in the query engine's
-privileged set so a predicate like `[/d.mime = 'image/png']` resolves identically across sources;
-today only `d.role` and `d.clone` are privileged
-([`multi_store.cpp:333`](apps/common/xanadu/multi_store.cpp)), so adding `d.mime` (and the generic
-structural names) to that set is a prerequisite the plan carries (§10).
+The pinned attribute names (`d.role`, `d.mime`) go through the same canonical
+`VortexCore::resolveDimension` as every other name, so a predicate like `[/d.mime = 'image/png']`
+resolves identically across sources. There is no per-front-end "privileged set" any more: only the
+system coordinates live in the core's table, and `d.mime` resolves or mints through the shared
+`d.dims` rank like any other attribute. The prerequisite is that each lens mints its canonical names
+through the same core (§10).
 
 ### 4.4 The framework: `ProjectionSession`
 
@@ -1019,12 +1022,12 @@ runtimes reach the manifold today.
 ### 9A.1 VQL traverses by rank name, so canonical names are the whole game
 
 VQL lowers a path step to a literal dimension string and resolves it through
-`MultiStoreCoordinator::resolveDimension`
-([`multi_store.cpp:329`](apps/common/xanadu/multi_store.cpp)), which privileges a fixed set
-(`d.stores`, `d.role`, `d.clone`, …) and otherwise *mints* the named dimension
-([`vql_engine.cpp:294`](apps/common/xanadu/vql/vql_engine.cpp), `traverseDimension`). There is no
-enum, no alias: a query that names `d.contains` hits the `d.contains` rank or silently mints an
-empty one. So §4.3.1 option (a) — every lens mints the canonical generic names — is what lets
+`MultiStoreCoordinator::resolveDimension`, a delegating wrapper over `VortexCore::resolveDimension`
+([`vortex_core.cpp`](apps/common/xanadu/vortex/vortex_core.cpp)). The core answers its fixed system
+coordinates from one table and otherwise *mints* the named dimension on the shared `d.dims` rank.
+There is no enum, no alias: a query that names `d.contains` hits the `d.contains` rank or silently
+mints an empty one. So §4.3.1 option (a) — every lens mints the canonical generic names — is what
+lets
 
 ```
 ##/d.contains/d.seq            -- every child of every container, in order
@@ -1033,11 +1036,11 @@ empty one. So §4.3.1 option (a) — every lens mints the canonical generic name
 ```
 
 run **identically** over a projected directory and a projected xanadoc. The prerequisites: (1)
-`XanadocLens` mints `d.contains`/`d.seq`/`d.ref` (§9.2); (2) `d.mime` joins `d.role`/`d.clone` in
-the privileged set ([`multi_store.cpp:333`](apps/common/xanadu/multi_store.cpp)) so an attribute
-predicate resolves the same rank everywhere; (3) attribute values are read by stepping onto the
-attribute cell and reading its content (`/d.role` then `value()`), which already works because the
-lens attaches `d.role`/`d.mime` posward exactly as the projector does
+`XanadocLens` mints `d.contains`/`d.seq`/`d.ref` (§9.2); (2) every lens resolves and mints through
+the one `VortexCore::resolveDimension`, which the VQL, VPL and multi-store wrappers share, so an
+attribute predicate resolves the same rank everywhere; (3) attribute values are read by stepping
+onto the attribute cell and reading its content (`/d.role` then `value()`), which already works
+because the lens attaches `d.role`/`d.mime` posward exactly as the projector does
 ([`xanadu_projector.cpp:37`](apps/common/xanadu/zigzag/xanadu_projector.cpp)). The DX hazard worth
 documenting: an unknown generic name is **not an error** — it mints an empty dimension and the query
 reads as "no data," so a lens that fails to mint a canonical name fails silently.
@@ -1105,11 +1108,12 @@ Each phase is one commit; after each, `make -j$(nproc)` builds and `make -j$(npr
    `projection_session.{hpp,cpp}` with the project loop, the identity map, and `promoteInto()` over
    a *set* of roots (§4.4). Unit-test with a trivial in-memory lens (three nodes, two edges)
    asserting the identity map and a tight arena. No source-specific code yet.
-1. **Canonical dimension names in the resolver.** Add the generic structural names and `d.mime` to
-   the privileged set in `MultiStoreCoordinator::resolveDimension`
-   ([`multi_store.cpp:329`](apps/common/xanadu/multi_store.cpp)) so a generic query resolves the
-   same rank across sources and an unknown name is not silently minted empty (§4.3.1, §9A.1). Gate:
-   a query naming a canonical generic dimension resolves without minting.
+1. **Canonical dimension names in the resolver.** Resolve generic structural names and `d.mime`
+   through `VortexCore::resolveDimension`, the one canonical table plus `d.dims` fallback that VQL,
+   VPL and `MultiStoreCoordinator` all delegate to. Ensure each lens mints its canonical names there
+   so a generic query resolves the same rank across sources and an unknown name is not silently
+   minted empty (§4.3.1, §9A.1). Gate: a query naming a canonical generic dimension resolves without
+   minting.
 1. **`XanadocLens` on the convergence translators, minting generic names.** Re-express the xanadoc
    path behind the trait, built on `sliceToStore`/`storeToSlice` (the cell-structure path), minting
    `d.contains`/`d.seq`/`d.ref` instead of `d.doc`/`d.link` (§9.2). Gate: every fixture round-trips

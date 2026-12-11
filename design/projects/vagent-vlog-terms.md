@@ -58,9 +58,10 @@ by the auto-mode check. V1b (owner-approved, see `.logs/w1/owner-rulings.md`) fi
   compiler's `SolutionDriver` and the vprolog compiler all see named and open terms. The by-name
   `findDimension("d.var-name")` lookups are gone.
 - **No sentinels.** `Vlog::name`, `open` and `varName` are `std::optional<DimRef>`; unset means
-  positional only, as `noCell` used to. `clone`, `grab`, `step` and `vars` are not converted: every
-  Vlog needs them, so an optional would only add an unreachable branch to each rank walk. Their
-  `{noCell}` default is left for a follow-up if the owner wants a constructor that refuses them.
+  positional only, as `noCell` used to. `clone`, `grab`, `step` and `vars` are not optional: every
+  Vlog needs them. FA's constructor requires all seven dimension arguments (three of them as
+  explicit optionals), rejects a `noCell` in any position, and `SystemDimensions` likewise has a
+  constructor that requires every system coordinate; neither has a default-construction path.
 - **Find and FieldSet.** `Vlog::fieldOf(term, name)` is the one definition of "the argument filling
   field X" (`argumentsOf` filtered by `fieldNameOf`), and `VortexVM::fieldMemberOf` uses it. A term
   with no `+d.grab` arguments is still read as vagent marshals it today, fields chained directly on

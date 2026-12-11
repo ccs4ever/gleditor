@@ -12,8 +12,11 @@
 #include <tuple>
 #include <vector>
 
+#include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/vpl/vpl_engine.hpp"
+#include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
@@ -51,10 +54,69 @@ TEST(VortexCoreTest, SystemGenesisMintsAllDimensionsOffHome) {
   EXPECT_NE(d.pinningCursors, noCell);
   EXPECT_NE(d.name, noCell);
   EXPECT_NE(d.stdlib, noCell);
+  EXPECT_NE(d.symbols, noCell);
+  EXPECT_NE(d.role, noCell);
+  EXPECT_NE(d.clause, noCell);
+  EXPECT_NE(d.scan, noCell);
+  EXPECT_NE(d.stores, noCell);
+  EXPECT_NE(d.absent, noCell);
+  EXPECT_NE(d.open, noCell);
+  EXPECT_NE(d.varName, noCell);
+  EXPECT_NE(d.fragmentResult, noCell);
+  EXPECT_NE(d.fragmentProduced, noCell);
+  EXPECT_NE(d.fragmentPure, noCell);
+  EXPECT_NE(d.fragmentClosed, noCell);
+  EXPECT_NE(d.fragmentArity, noCell);
+  EXPECT_NE(d.fragmentParam, noCell);
+  EXPECT_NE(d.imageFloor, noCell);
+  EXPECT_NE(d.imageOps, noCell);
+  ASSERT_TRUE(d.runtimeObjectClaim.has_value());
+  EXPECT_NE(*d.runtimeObjectClaim, noCell);
 
   // Each dimension is linked along d.dims
   EXPECT_EQ(h.core.arena().linked(h.core.home(), d.dims, DimVector::POS),
             d.dims);
+}
+
+TEST(VortexCoreTest, EveryFrontEndResolvesTheSameDimensionCells) {
+  TestHarness h;
+  xanadu::MultiStoreCoordinator coordinator(h.core);
+  xanadu::vql::VQLEngine vql(h.core);
+  xanadu::vpl::VPLEngine vpl(h.core);
+
+  for (const std::string_view name :
+       {"d.name", "d.stores", "d.clone", "d.dims", "d.absent", "d.var-name",
+        "d.fragment-result", "d.image-ops", "d.front-end-canonical"}) {
+    const DimRef canonical = h.core.resolveDimension(name);
+    EXPECT_EQ(coordinator.resolveDimension(name), canonical) << name;
+    EXPECT_EQ(vql.resolveDimension(name), canonical) << name;
+    EXPECT_EQ(vpl.resolveDimension(name), canonical) << name;
+    EXPECT_EQ(h.core.findOrMintDimension(name), canonical) << name;
+  }
+}
+
+TEST(VortexCoreTest, SystemDimensionsRequiresEveryCoordinate) {
+  TestHarness h;
+  const auto &d       = h.core.dims();
+  const auto complete = [&] {
+    return SystemDimensions(
+        d.grab, d.step, d.spin, d.stack, d.contract, d.clone, d.cursors,
+        d.cache, d.vars, d.symbols, d.values, d.pinningCursors, d.name, d.role,
+        d.dims, d.stdlib, d.clause, d.scan, d.stores, d.absent, d.open,
+        d.varName, d.fragmentResult, d.fragmentProduced, d.fragmentPure,
+        d.fragmentClosed, d.fragmentArity, d.fragmentParam, d.imageFloor,
+        d.imageOps, d.runtimeObjectClaim);
+  };
+  EXPECT_NO_THROW(complete());
+  EXPECT_THROW(
+      SystemDimensions(noCell, d.step, d.spin, d.stack, d.contract, d.clone,
+                       d.cursors, d.cache, d.vars, d.symbols, d.values,
+                       d.pinningCursors, d.name, d.role, d.dims, d.stdlib,
+                       d.clause, d.scan, d.stores, d.absent, d.open, d.varName,
+                       d.fragmentResult, d.fragmentProduced, d.fragmentPure,
+                       d.fragmentClosed, d.fragmentArity, d.fragmentParam,
+                       d.imageFloor, d.imageOps, d.runtimeObjectClaim),
+      std::invalid_argument);
 }
 
 TEST(VortexCoreTest, SystemRoleCellsAreOneCanonicalGenesisRank) {

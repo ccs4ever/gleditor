@@ -315,31 +315,7 @@ MultiStoreCoordinator::primaryStore() const noexcept {
 }
 
 DimRef MultiStoreCoordinator::resolveDimension(std::string_view name) {
-  const auto &sysDims = core_->dims();
-  if (name == "d.stores") return sysDims.stores;
-  if (name == "d.name") return sysDims.name;
-  if (name == "d.role") return sysDims.role;
-  if (name == "d.clone") return sysDims.clone;
-  if (name == "d.dims") return sysDims.dims;
-  if (name == "d.grab") return sysDims.grab;
-  if (name == "d.step") return sysDims.step;
-  if (name == "d.spin") return sysDims.spin;
-  if (name == "d.stack") return sysDims.stack;
-  if (name == "d.contract") return sysDims.contract;
-  if (name == "d.cursors") return sysDims.cursors;
-  if (name == "d.cache") return sysDims.cache;
-  if (name == "d.vars") return sysDims.vars;
-  if (name == "d.values") return sysDims.values;
-  if (name == "d.pinning-cursors") return sysDims.pinningCursors;
-  if (name == "d.stdlib") return sysDims.stdlib;
-  if (name == "d.clause") return sysDims.clause;
-
-  // Canonical generic lens dimensions (design/anything-to-zigzag-lens.md
-  // §4.3.1) -- d.contains/d.seq/d.ref/d.mime -- are not privileged ranks in
-  // core_->dims(); d.clone is the only structural generic that is (handled
-  // above). They resolve through the mint-on-demand fallthrough below, which is
-  // what projection and a query over it both call, so both name the same rank.
-  return core_->findOrMintDimension(name);
+  return core_->resolveDimension(name);
 }
 
 } // namespace xanadu

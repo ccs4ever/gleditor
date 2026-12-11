@@ -655,3 +655,36 @@ run-call reference tests (the VM's descriptor reader), `vagent_decls_test`, `vag
 versions, with the lineage store's operation count unchanged across the refusal) and the
 regenesis fixtures write the current shape before cycling. `vql_compiler_test`,
 `vpl_compiler_test`, `cell_text_h5_test` and `VortexGroupJournalTest` cover the other readers.
+### FA: one canonical `resolveDimension`; Vlog and SystemDimensions require dimensions
+
+Core (`apps/common/xanadu/vortex/vortex_core.*`, `zigzag/vlog.*`, `multi_store.*`, `vql/`, `vpl/`).
+No change to `CompactOpNode`, the store or any on-disk format. Owner follow-ups 4 and 5 from
+2026-12-11.
+
+**What changed**
+
+| was                                                                                                       | now                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| VQL, VPL and `MultiStoreCoordinator` each carried the same `if (name == "d.…")` table, then fell through to `findOrMintDimension` | `VortexCore::resolveDimension` is the one canonical resolver: one table of system-coordinate members, then the `d.dims` rank's `findOrMintDimension` fallback. The three front-end copies delegate to it. |
+| VPL's `Executor::resolveDimension` constructed a throwaway `VPLCompiler` to answer a name                 | it calls `core_.resolveDimension` directly; the VPL compiler wrapper is only for compile-time callers.                                                                                                                              |
+| `Vlog` had `clone`, `grab`, `step`, `vars` default-initialised to `noCell`, so an omitted argument was a silent rank absence | `Vlog` has a constructor taking the arena and all seven dimensions. The four required ones cannot be omitted, and `name`, `open`, `varName` are explicit `std::optional<DimRef>` arguments; `noCell` is refused. |
+| `SystemDimensions` was an aggregate of `DimRef{noCell}` fields, so it existed in a partially zeroed state during genesis | `SystemDimensions` has a required-argument constructor (all 30 coordinates plus the optional runtime-object claim) and rejects `noCell`. `VortexCore` mints into locals and `emplace`s the complete record at the end of `initGenesis`; its `dims()` accessor is never partially initialised. |
+
+**Why the `std::optional` on `dims_`.** The required-coordinate constructor cannot be called until
+the end of genesis, and the no-sentinel rule forbids a dummy default value. The optional holds the
+construction gap: during genesis the core uses local coordinates, and every public reader runs
+after `emplace`.
+
+**One table, not three.** The fixed members are resolved by a pointer-to-member table in
+`VortexCore::resolveDimension`; `findOrMintDimension` remains the lower-level operation that walks
+or extends the `d.dims` rank. Generic lens names such as `d.contains`, `d.mime` and newly minted
+query names need no entry in the fixed table: they all reach that same rank through one function.
+VAgent keeps its separate mark-aware resolver because its rule is different (it refuses to mint
+under a live mark), not because it is another copy of the system-name table.
+
+**Tests.** `VortexCoreTest.EveryFrontEndResolvesTheSameDimensionCells` (VQL, VPL, multi-store and
+the core all answer the same cell for system and custom names), `SystemDimensionsRequiresEveryCoordinate`
+(a complete construction and a `noCell` refusal), `SystemGenesisMintsAllDimensionsOffHome` (all
+required coordinates), and `VlogTest.constructionRequiresRealDimensions` (all dimensions,
+explicitly absent optionals, and `noCell` refusals). The existing Vlog aggregate test constructions
+now pass their dimensions explicitly.
