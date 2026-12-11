@@ -960,8 +960,10 @@ LogicSolution SolutionDriver::solution() const {
     sol.bindings.emplace_back(original, *value);
     sol.varMap[original] = *value;
     std::string name;
+    const auto varNameDim = ctx.core.findDimension("d.var-name");
     const auto nameCell =
-        arena.linked(original, ctx.core.dims().name, DimVector::POS);
+        varNameDim ? arena.linked(original, *varNameDim, DimVector::POS)
+                   : std::nullopt;
     if (nameCell && arena.contains(*nameCell)) {
       name = arena.textOf(*nameCell);
     } else {

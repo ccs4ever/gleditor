@@ -1,6 +1,7 @@
 #include "common/xanadu/zigzag/vlog.hpp"
 
 #include <algorithm>
+#include <unordered_set>
 #include <vector>
 
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -8,11 +9,14 @@
 namespace zigzag {
 
 Vlog Vlog::over(ArenaManifold &arena) {
-  return Vlog{.m     = arena,
-              .clone = arena.makeCell("d.clone"),
-              .grab  = arena.makeCell("d.grab"),
-              .step  = arena.makeCell("d.step"),
-              .vars  = arena.makeCell("d.vars")};
+  return Vlog{.m       = arena,
+              .clone   = arena.makeCell("d.clone"),
+              .grab    = arena.makeCell("d.grab"),
+              .step    = arena.makeCell("d.step"),
+              .vars    = arena.makeCell("d.vars"),
+              .name    = arena.makeCell("d.name"),
+              .open    = arena.makeCell("d.open"),
+              .varName = arena.makeCell("d.var-name")};
 }
 
 CellRef Vlog::endOfRank(const CellRef from, const DimRef dim,
@@ -30,14 +34,21 @@ CellRef Vlog::makeVar() {
   return var;
 }
 
-CellRef Vlog::makeTerm(const std::string_view functor,
-                       const std::span<const CellRef> args) {
-  const auto term  = m.makeCell(functor);
+std::vector<CellRef> Vlog::chainArguments(const CellRef term,
+                                          const std::span<const CellRef> args,
+                                          const bool aliasLabelled) {
   CellRef previous = noCell;
   std::vector<CellRef> seen;
   for (const CellRef arg : args) {
     CellRef actualArg = arg;
-    if (noCell != arg && (std::ranges::contains(seen, arg) ||
+    // A cell already in a chain, or already used in this one, cannot sit in
+    // two places on d.step, so the term gets a clone of it instead. A cell that
+    // already carries a field label is aliased for the same reason when the
+    // caller is about to label it: the label belongs to the position, not to
+    // the cell the position refers to.
+    const bool labelled = aliasLabelled && noCell != name &&
+                          m.linked(arg, name, DimVector::POS).has_value();
+    if (noCell != arg && (labelled || std::ranges::contains(seen, arg) ||
                           m.linked(arg, grab, DimVector::NEG).has_value() ||
                           m.linked(arg, step, DimVector::NEG).has_value() ||
                           m.linked(arg, step, DimVector::POS).has_value())) {
@@ -53,7 +64,102 @@ CellRef Vlog::makeTerm(const std::string_view functor,
     }
     previous = actualArg;
   }
+  return seen;
+}
+
+CellRef Vlog::makeTerm(const std::string_view functor,
+                       const std::span<const CellRef> args) {
+  const auto term = m.makeCell(functor);
+  chainArguments(term, args, false);
   return term;
+}
+
+std::expected<CellRef, TermRefusal>
+Vlog::makeRecord(const std::string_view functor,
+                 const std::span<const Argument> args) {
+  std::vector<std::string_view> labels;
+  for (const auto &arg : args) {
+    if (!arg.name) {
+      continue;
+    }
+    if (noCell == name) {
+      return std::unexpected{TermRefusal::MissingDimension};
+    }
+    // Refused before anything is minted: a refusal must leave the arena as it
+    // found it, since there is no undo for a cell nobody linked.
+    if (std::ranges::contains(labels, *arg.name)) {
+      return std::unexpected{TermRefusal::DuplicateField};
+    }
+    labels.push_back(*arg.name);
+  }
+  std::vector<CellRef> values;
+  values.reserve(args.size());
+  for (const auto &arg : args) {
+    values.push_back(arg.value);
+  }
+  const auto term   = m.makeCell(functor);
+  const auto actual = chainArguments(term, values, true);
+  for (const auto [arg, cell] : std::views::zip(args, actual)) {
+    if (arg.name) {
+      zigzag::expectWritten(
+          m.link(cell, name, DimVector::POS, m.makeCell(*arg.name)));
+    }
+  }
+  return term;
+}
+
+std::expected<CellRef, TermRefusal>
+Vlog::makeRecord(const std::string_view functor,
+                 const std::initializer_list<Argument> args) {
+  return makeRecord(functor,
+                    std::span<const Argument>{args.begin(), args.end()});
+}
+
+bool Vlog::onRank(const CellRef cell, const DimRef rank) const noexcept {
+  return noCell != rank && (m.linked(cell, rank, DimVector::NEG).has_value() ||
+                            m.linked(cell, rank, DimVector::POS).has_value());
+}
+
+Vlog *Vlog::markOpen(const CellRef term) {
+  if (noCell != open && !isOpen(term)) {
+    zigzag::expectWritten(m.link(endOfRank(open, open, DimVector::POS), open,
+                                 DimVector::POS, term));
+  }
+  return this;
+}
+
+bool Vlog::isOpen(const CellRef term) const noexcept {
+  return onRank(deref(term), open);
+}
+
+Vlog *Vlog::nameVar(const CellRef var, const std::string_view displayName) {
+  if (noCell != varName) {
+    zigzag::expectWritten(
+        m.link(var, varName, DimVector::POS, m.makeCell(displayName)));
+  }
+  return this;
+}
+
+std::optional<std::string> Vlog::nameOfVar(const CellRef var) const {
+  if (noCell == varName) {
+    return std::nullopt;
+  }
+  const auto label = m.linked(var, varName, DimVector::POS);
+  if (!label || !m.contains(*label)) {
+    return std::nullopt;
+  }
+  return m.textOf(*label);
+}
+
+std::optional<std::string> Vlog::fieldNameOf(const CellRef arg) const {
+  if (noCell == name) {
+    return std::nullopt;
+  }
+  const auto label = m.linked(arg, name, DimVector::POS);
+  if (!label || !m.contains(*label)) {
+    return std::nullopt;
+  }
+  return m.textOf(*label);
 }
 
 CellRef Vlog::makeTerm(const std::string_view functor,
@@ -95,6 +201,46 @@ void Vlog::bind(const CellRef v, const CellRef t) {
                                endOfRank(v, clone, DimVector::NEG)));
 }
 
+std::expected<Vlog::Shape, UnifyFailure>
+Vlog::shapeOf(const CellRef term) const {
+  Shape shape;
+  for (const auto arg : argumentsOf(term)) {
+    auto label = fieldNameOf(arg);
+    if (!label) {
+      shape.positional.push_back(arg);
+      continue;
+    }
+    if (std::ranges::contains(shape.named, *label,
+                              &std::pair<std::string, CellRef>::first)) {
+      return std::unexpected{UnifyFailure::FieldMismatch};
+    }
+    shape.named.emplace_back(std::move(*label), arg);
+  }
+  return shape;
+}
+
+void Vlog::collectVariables(const CellRef term, std::vector<CellRef> &out,
+                            std::unordered_set<CellRef> &visited) const {
+  const auto cell = deref(term);
+  if (!visited.insert(cell).second) {
+    return;
+  }
+  if (isUnbound(cell)) {
+    out.push_back(cell);
+    return;
+  }
+  for (const auto arg : argumentsOf(cell)) {
+    collectVariables(arg, out, visited);
+  }
+}
+
+std::vector<CellRef> Vlog::variablesOf(const CellRef term) const {
+  std::vector<CellRef> out;
+  std::unordered_set<CellRef> visited;
+  collectVariables(term, out, visited);
+  return out;
+}
+
 UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
   const auto x = deref(a);
   const auto y = deref(b);
@@ -132,14 +278,51 @@ UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
     return std::unexpected{UnifyFailure::FunctorMismatch};
   }
 
-  const auto left  = argumentsOf(x);
-  const auto right = argumentsOf(y);
-  if (left.size() != right.size()) {
+  const auto left = shapeOf(x);
+  if (!left) {
+    return std::unexpected{left.error()};
+  }
+  const auto right = shapeOf(y);
+  if (!right) {
+    return std::unexpected{right.error()};
+  }
+  if (left->positional.size() != right->positional.size()) {
     return std::unexpected{UnifyFailure::ArityMismatch};
   }
-  for (const auto [l, r] : std::views::zip(left, right)) {
+
+  // Settle which names must be present before binding anything, so a field
+  // mismatch leaves no partial bindings for the caller to release. A name
+  // missing from the far side is fatal unless the far side is open, which
+  // ignores what it was not asked about; two open terms therefore agree on
+  // whatever they both name.
+  const auto lookup = [](const Shape &shape, const std::string &label) {
+    return std::ranges::find(shape.named, label,
+                             &std::pair<std::string, CellRef>::first);
+  };
+  const bool xOpen = isOpen(x);
+  const bool yOpen = isOpen(y);
+  for (const auto &[label, cell] : left->named) {
+    if (right->named.end() == lookup(*right, label) && !yOpen) {
+      return std::unexpected{UnifyFailure::FieldMismatch};
+    }
+  }
+  for (const auto &[label, cell] : right->named) {
+    if (left->named.end() == lookup(*left, label) && !xOpen) {
+      return std::unexpected{UnifyFailure::FieldMismatch};
+    }
+  }
+
+  for (const auto [l, r] :
+       std::views::zip(left->positional, right->positional)) {
     if (auto unified = unify(l, r); !unified) {
       return unified;
+    }
+  }
+  for (const auto &[label, l] : left->named) {
+    if (const auto other = lookup(*right, label); right->named.end() != other) {
+      if (auto unified = unify(l, other->second); !unified) {
+        return unified;
+      }
     }
   }
   return {};

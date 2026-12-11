@@ -75,8 +75,11 @@ TEST(VPrologCompilerTest, LowerVariablesAndScoping) {
   CellRef y = h.compiler.lowerTerm(varY, varMap);
   EXPECT_NE(x1, y);
 
-  // Variable name is attached on core.dims().name
-  const auto nameCell = h.core.arena().linked(x1, h.core.dims().name, false);
+  // The display name is on d.var-name; d.name stays free for field labels.
+  const auto varNameDim = h.core.findDimension("d.var-name");
+  ASSERT_TRUE(varNameDim);
+  EXPECT_FALSE(h.core.arena().linked(x1, h.core.dims().name, false));
+  const auto nameCell = h.core.arena().linked(x1, *varNameDim, false);
   ASSERT_TRUE(nameCell);
   EXPECT_EQ(h.core.arena().textOf(*nameCell), "X");
 }

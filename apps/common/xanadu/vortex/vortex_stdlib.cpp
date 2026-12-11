@@ -2726,16 +2726,15 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
 }
 
 CellRef VortexStdLib::makeVar(std::string_view name) {
-  zigzag::Vlog v{.m     = core_.arena(),
-                 .clone = core_.dims().clone,
-                 .grab  = core_.dims().grab,
-                 .step  = core_.dims().step,
-                 .vars  = core_.dims().vars};
+  zigzag::Vlog v{.m       = core_.arena(),
+                 .clone   = core_.dims().clone,
+                 .grab    = core_.dims().grab,
+                 .step    = core_.dims().step,
+                 .vars    = core_.dims().vars,
+                 .varName = core_.mintDimension("d.var-name")};
   CellRef var = v.makeVar();
   if (!name.empty()) {
-    CellRef nameCell = core_.arena().makeCell(name);
-    zigzag::expectWritten(
-        core_.arena().link(var, core_.dims().name, false, nameCell));
+    v.nameVar(var, name);
   }
   return var;
 }
@@ -2825,11 +2824,14 @@ std::optional<std::string> VortexStdLib::renderTerm(CellRef term) const {
   const auto actual = deref(term);
   if (!actual) return std::nullopt;
   if (isVar(*actual)) {
-    const auto nameCell =
-        core_.arena().linked(*actual, core_.dims().name, false);
-    if (nameCell && core_.arena().contains(*nameCell)) {
-      std::string n = core_.arena().textOf(*nameCell);
-      if (!n.empty()) return n;
+    // d.var-name, not d.name: a variable standing as a named argument
+    // carries its field label on d.name.
+    if (const auto varNameDim = core_.findDimension("d.var-name")) {
+      const auto nameCell = core_.arena().linked(*actual, *varNameDim, false);
+      if (nameCell && core_.arena().contains(*nameCell)) {
+        std::string n = core_.arena().textOf(*nameCell);
+        if (!n.empty()) return n;
+      }
     }
     return "_G" + std::to_string(*actual);
   }
