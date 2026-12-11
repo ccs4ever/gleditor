@@ -3763,11 +3763,38 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
     }
   }
 
+  // A module is recognised by what hangs from it, not by how it is spelled: a
+  // module is the head of a symbol rank (it has +d.vars members and is itself
+  // no member), or a member of the module rank. A cell named `std:x` that holds
+  // no symbols is therefore not a module, and a module named anything else is.
+  // A library file's dimensions are cells reached through the links that use
+  // them, and need not be registered on a rank, so a dimension is met here as
+  // the cell a link names, and told apart by its name as everywhere else.
+  struct Edges {
+    bool pos{false};
+    bool neg{false};
+  };
+  const auto edgesOn = [&](const CellRef srcRef, const std::string_view dim) {
+    Edges edges;
+    for (const auto &link : srcManifold.dimensionsOf(srcRef)) {
+      if (link.dim == noCell || srcManifold.textOf(link.dim, srcStore) != dim)
+        continue;
+      edges.pos = edges.pos || link.pos != noCell;
+      edges.neg = edges.neg || link.neg != noCell;
+    }
+    return edges;
+  };
+  const auto isModuleCell = [&](const CellRef srcRef) {
+    const auto onModules = edgesOn(srcRef, "d.stdlib");
+    if (onModules.pos || onModules.neg) return true;
+    const auto onSymbols = edgesOn(srcRef, "d.vars");
+    return onSymbols.pos && !onSymbols.neg;
+  };
+
   std::optional<CellRef> firstModuleCell;
   for (const CellRef srcRef : order) {
     const CellRef dstRef = cellMapping.at(srcRef);
-    std::string text     = core_.arena().textOf(dstRef);
-    if (text.starts_with("std:") && !text.contains('/')) {
+    if (isModuleCell(srcRef)) {
       if (!firstModuleCell) {
         firstModuleCell = dstRef;
       }

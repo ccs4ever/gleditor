@@ -338,3 +338,50 @@ open`, `no deferred page`, `closed`) are not refusals and have no `cellCount`.
 asserting the success exit status. `vql_query_error_test`:
 `CompilerFailureCategoryComesFromTheExceptionType` (every category, by type) and
 `OldMarkerWordsInAMessageDoNotReclassify`.
+
+### H5: host action arguments, macro membership, module cells and mount keys
+
+Core (`apps/common/xanadu/vortex/`, `system_docs`, `vql`) with one front-end wiring change in
+`apps/xuzz/xuzz_app.cpp` and `ZigzagVisualizer`. No change to `CompactOpNode`, `ops.nodes` or
+`store.tables`; the only on-disk shape that moves is the system keymap's. Findings F8, F9, F10.
+
+**What changed**
+
+| was                                                                                                        | now                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| action `"view dx dy dz"` or `"std:ui/view dx dy dz"`, split by `find(' ')` and `istringstream` in `dispatchAction` | `VortexHost::dispatchCall(routine, args, axes)`; `view` takes exactly three argument values. The spaced string is no action and `dispatchAction` returns false for it |
+| a binding's arguments were words in the setting's name                                                     | a binding keeps them as one cell each on the new dimension `d.args` from its master cell; `KeymapConfig::arguments` carries them, `xuzz_app` registers a call with them |
+| macro iff the setting's name `starts_with("macro.")`, name = `substr(6)`                                   | macro iff the setting is a member of the keymap's top-level `macro` group (`kKeymapMacroGroup`), name = the member's own text                                           |
+| `ensureSetting` split every name on `.` into groups, so a macro called `a.b` landed in group `macro/a`    | `SettingSpec::groupPath` (optional) gives the path; the leaf is verbatim. Macros and macro key bindings use it; shipped defaults still use dotted names                   |
+| `SettingEntry::groupPath` was the name split on `.`                                                        | read off the group cells (clone on `d.vars` under its group, `d.clone` back to the master); `leafName` is the clone's text. A store with no clone cells falls back to the old reading |
+| library import took a cell for a module iff its text began `std:` and held no `/`                         | a module is a cell on the `d.stdlib` rank or the head of a `d.vars` symbol rank (has `+d.vars`, no `-d.vars`); a dimension is met as the cell a link names, by its text   |
+| session mounts filed under both `friends` and `d.friends`, unmounted by `substr(2)`                        | one entry per dimension under `vql::mountKey`; the REPL spelling is settled where a name enters or is looked up                                                         |
+
+**Left as names.** Dimension names and action names are compared for equality. The command bar's
+`:call std:ui/view a b c` and `:view ...` are user-typed command lines, a boundary, and still split
+their line; they now call the same `applyView` the keymap call does. `resolve("module/symbol")`
+parses a typed path and stays. `modalGlobalCommands` is a whitespace-separated value in
+`system_docs.cpp`'s keymap loader, outside this card, and was not touched. Mount keys are the
+`d.`-qualified name, not a `DimRef`: a mount may name a dimension that has no cell yet.
+
+**Old keymaps: refused by name.** `requireKeymapShape` throws `KeymapShapeUnreadable` for a keymap
+whose dimensions resolve but which has no `d.args`. `Session::systemStoreIndex()` catches it beside
+`OpsSegmentUnreadable`/`StoreTablesUnreadable`, moves the store to `keymap.unreadable[.n]` and writes
+the default, with the warning it already prints. Regeneration was not chosen: an old keymap may spell
+a binding's arguments in the name (`view d.a d.b d.c` split into groups on its dots), and quietly
+adding `d.args` would keep a binding that no longer dispatches. A store whose names cannot be read at
+all (another permascroll) is left alone, as the UI store is. Cost: a user's keymap customisations
+are kept aside and not carried over. A keymap with arguments allows one binding per routine, which
+is what the keymap already allowed (one setting per action name).
+
+**Default bindings.** No shipped binding changed shape and none needed a new chord; `std:ui/view`
+has no default chord because it needs three arguments a user chooses.
+
+**Tests.** `cell_text_h5_test`: `AViewActionTakesItsAxesAsSeparateArguments` (a name holding a
+space), `TheSpacedViewStringIsNoLongerAnAction`, `ACallWithTheWrongArgumentsIsRefusedNotTrimmed`,
+`BindingArgumentsRoundTripAsCells`, `AMacroIsAMemberOfTheMacroGroupNotAPrefix` (macro `a.b`; a
+binding named `macro.decoy` is no macro), `AKeymapWithoutArgumentsDimensionIsRefusedByName`,
+`ALibraryModuleIsRecognisedByItsSymbolsNotItsSpelling` (`mylib` registered, `std:decoy` not),
+`AMountIsFiledUnderOneKeyWhicheverWayItIsSpelled`. `system_ui_config_test`:
+`AnOldKeymapIsMovedAsideAndADefaultIsWritten`, `EveryDefaultBindingStillReadsBack`. `vortex_host_test`
+moved to `dispatchCall`; `VQLMacroRegistrationAndSystemStorePersistence` covers the group round trip.

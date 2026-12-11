@@ -411,8 +411,8 @@ TEST(VortexHostTest, KeymapActionDispatching) {
   EXPECT_EQ(axes.z_dimension, "d.branch");
 
   // UI action: view
-  EXPECT_TRUE(
-      host.dispatchAction("view d.foo d.bar d.baz", c1, axes, newFocus));
+  const std::array<std::string, 3> viewArgs{"d.foo", "d.bar", "d.baz"};
+  EXPECT_TRUE(host.dispatchCall("view", viewArgs, axes));
   EXPECT_EQ(axes.x_dimension, "d.foo");
   EXPECT_EQ(axes.y_dimension, "d.bar");
   EXPECT_EQ(axes.z_dimension, "d.baz");

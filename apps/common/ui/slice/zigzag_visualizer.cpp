@@ -3265,6 +3265,31 @@ bool ZigzagVisualizer::dispatchAction(std::string_view actionName) {
   return false;
 }
 
+void ZigzagVisualizer::applyView(const std::string &dimX,
+                                 const std::string &dimY,
+                                 const std::string &dimZ) {
+  if (vortex_host_ && accursed_cell_focus_) {
+    vortex_host_->setView(current_view_, dimX, dimY, dimZ);
+  } else {
+    if (!dimX.empty()) current_view_.x_dimension = dimX;
+    if (!dimY.empty()) current_view_.y_dimension = dimY;
+    if (!dimZ.empty()) current_view_.z_dimension = dimZ;
+  }
+  dimension_bundle_ = DimensionBundle::Custom;
+  rebuildActiveViewTopology();
+  invalidateAccessibility();
+}
+
+bool ZigzagVisualizer::dispatchCall(const std::string_view routine,
+                                    const std::span<const std::string> args) {
+  if (routine == "view" || routine == "std:ui/view") {
+    if (args.size() != 3) return false;
+    applyView(args[0], args[1], args[2]);
+    return true;
+  }
+  return args.empty() && dispatchAction(routine);
+}
+
 ZigzagVisualizer *ZigzagVisualizer::togglePalette() {
   setPaletteVisible(!paletteVisible_);
   return this;
@@ -3809,16 +3834,7 @@ bool ZigzagVisualizer::executeCommandBar() {
           args.size() > 2 && std::holds_alternative<std::string>(args[2])
               ? std::get<std::string>(args[2])
               : "";
-      if (vortex_host_ && accursed_cell_focus_) {
-        vortex_host_->setView(current_view_, dimX, dimY, dimZ);
-      } else {
-        if (!dimX.empty()) current_view_.x_dimension = dimX;
-        if (!dimY.empty()) current_view_.y_dimension = dimY;
-        if (!dimZ.empty()) current_view_.z_dimension = dimZ;
-      }
-      dimension_bundle_ = DimensionBundle::Custom;
-      rebuildActiveViewTopology();
-      invalidateAccessibility();
+      applyView(dimX, dimY, dimZ);
       commandBarFeedback_        = "View updated via std:ui/view";
       commandBarFeedbackIsError_ = false;
       return true;

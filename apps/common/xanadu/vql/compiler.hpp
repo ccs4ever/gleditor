@@ -68,8 +68,9 @@ struct CompilationOptions {
 
   /// A dimension a session has mounted: a walk along it that finds nothing
   /// continues from `roots` when the step's direction matches (or is both).
-  /// Both the short and the `d.`-qualified name are keys, as the oracle's
-  /// session table kept them.
+  /// One entry per dimension, keyed by `mountKey`: the REPL spelling of a
+  /// dimension (`friends` or `d.friends`) is settled once, where a name enters
+  /// the table or is looked up in it.
   struct Mount {
     zigzag::DimVector direction{zigzag::DimVector::POS};
     std::vector<zigzag::CellRef> roots;
@@ -91,6 +92,15 @@ struct CompilationOptions {
   std::size_t maxContractEmissions{65536};
   Limits limits{};
 };
+
+/// The one spelling a mounted dimension is filed under. A query may write the
+/// dimension with or without its `d.` qualifier; both name the same dimension,
+/// so the table holds it once instead of under two keys that must be kept in
+/// step.
+[[nodiscard]] inline std::string mountKey(const std::string_view dimName) {
+  return dimName.starts_with("d.") ? std::string{dimName}
+                                   : "d." + std::string{dimName};
+}
 
 struct CompilationResult {
   struct SessionBinding {

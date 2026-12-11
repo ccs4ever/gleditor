@@ -97,15 +97,15 @@ public:
     zigzag::DimVector direction{zigzag::DimVector::POS};
     std::vector<zigzag::CellRef> roots;
   };
-  /// The mount table, keyed by both the short and the `d.`-qualified name.
+  /// The mount table, keyed by `mountKey`.
   [[nodiscard]] const std::unordered_map<std::string, SessionMount> &
   compilerMounts() const noexcept {
     return sessionMounts_;
   }
-  /// Records a mount under both spellings of @p dimName. Private to this
+  /// Records a mount under `mountKey(dimName)`. Private to this
   /// session: it adds no cell to the arena.
   void publishMount(const std::string &dimName, SessionMount mount);
-  /// Removes both spellings of @p dimName.
+  /// Removes the mount of @p dimName.
   void publishUnmount(const std::string &dimName);
   void publishCompilerBindings(
       ContractBindings bindings,

@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -227,6 +228,16 @@ public:
                       std::optional<CellRef> focusCell,
                       const ViewAxisBinding &axes,
                       std::optional<CellRef> &newFocusOut);
+  /**
+   * @brief Runs a routine whose arguments are separate values, as a keymap
+   *        binding stores them (one cell each on d.args).
+   *
+   * `view` (also `std:ui/view`) takes exactly three axis names. A routine given
+   * arguments it does not take is refused, not run with them dropped; one with
+   * none is an ordinary action.
+   */
+  bool dispatchCall(std::string_view routine, std::span<const std::string> args,
+                    ViewAxisBinding &axes);
   void setView(ViewAxisBinding &axes, std::string_view dimX,
                std::string_view dimY, std::string_view dimZ);
 

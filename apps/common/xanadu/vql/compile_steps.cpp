@@ -48,7 +48,7 @@ VQLCompiler::compileWholeWalkStep(const FunctionInvocation &fn,
 std::vector<CellRef>
 VQLCompiler::emitMountFallback(const SignedDimensionStep &step,
                                std::vector<CellRef> walked) {
-  const auto mounted = mounts_.find(step.dimName);
+  const auto mounted = mounts_.find(mountKey(step.dimName));
   if (mounted == mounts_.end() || mounted->second.roots.empty() ||
       walked.empty())
     return walked;

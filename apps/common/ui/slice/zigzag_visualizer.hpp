@@ -247,6 +247,10 @@ public:
   [[nodiscard]] std::shared_ptr<vortex::VortexHost> vortexHost() noexcept;
   ZigzagVisualizer *ensureVortexHost();
   bool dispatchAction(std::string_view actionName);
+  /// A routine with its arguments as separate values, as a keymap binding
+  /// stores them; `view` takes the three axis names.
+  bool dispatchCall(std::string_view routine,
+                    std::span<const std::string> args);
 
   // -- Opcode & Library Palette HUD -----------------------------------------
   ZigzagVisualizer *togglePalette();
@@ -646,6 +650,8 @@ public:
 
 private:
   void rebuildActiveViewTopology();
+  void applyView(const std::string &dimX, const std::string &dimY,
+                 const std::string &dimZ);
   void updateCellPositions(float deltaTime);
   void invalidateAccessibility() {
     ++revision_;

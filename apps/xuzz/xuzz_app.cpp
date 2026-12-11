@@ -128,6 +128,24 @@ void applyKeymap(
       continue;
     }
 
+    // A binding with arguments is a call: the routine's name is the setting,
+    // the arguments are its d.args cells, and nothing is split out of a string.
+    if (const auto args = keymap.arguments.find(act);
+        args != keymap.arguments.end()) {
+      if (!zigzagPresentation) {
+        GLEDITOR_LOG_DEBUG("xuzz.keymap", "{}: not a command in this program",
+                           act);
+        continue;
+      }
+      commands.registerOrRebindAction(
+          act, "Keymap call: " + act,
+          [zigzagPresentation, act, callArgs = args->second] {
+            std::ignore = zigzagPresentation->dispatchCall(act, callArgs);
+          },
+          combo->first, combo->second);
+      continue;
+    }
+
     // Older default keymaps assigned the same chords to document tabs and
     // dimension bundles. Keep the tab reachable from either keyboard pane;
     // the bundle's explicit Alt binding remains available.

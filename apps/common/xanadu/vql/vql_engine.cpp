@@ -3,6 +3,7 @@
  * @brief Direct query evaluation engine for VQL v16.0.
  */
 #include "common/xanadu/vql/vql_engine.hpp"
+#include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/functor_capture.hpp"
 #include "common/xanadu/vql/invocation.hpp"
@@ -96,17 +97,11 @@ VQLEngine::compilerFunctors() const {
 }
 
 void VQLEngine::publishMount(const std::string &dimName, SessionMount mount) {
-  const std::string canonical =
-      dimName.starts_with("d.") ? dimName : "d." + dimName;
-  sessionMounts_[canonical.substr(2)] = mount;
-  sessionMounts_[canonical]           = std::move(mount);
+  sessionMounts_[mountKey(dimName)] = std::move(mount);
 }
 
 void VQLEngine::publishUnmount(const std::string &dimName) {
-  const std::string canonical =
-      dimName.starts_with("d.") ? dimName : "d." + dimName;
-  sessionMounts_.erase(canonical);
-  sessionMounts_.erase(canonical.substr(2));
+  sessionMounts_.erase(mountKey(dimName));
 }
 
 void VQLEngine::publishCompilerBindings(
