@@ -150,7 +150,12 @@ marshalPatternExpr(zigzag::ArenaManifold &arena, VortexCore &core,
       if (!arg) return arg;
       values.push_back(*arg);
     }
-    return termOf(core, expr, values);
+    auto term = termOf(core, expr, values);
+    // A record pattern names the fields it cares about and matches any fact
+    // that has them: open, so extra fields are not a mismatch. Positional
+    // terms keep their exact arity.
+    if (term && expr.kind == ExprKind::Record) core.vlog().markOpen(*term);
+    return term;
   }
   return marshalTermExpr(arena, core, expr);
 }

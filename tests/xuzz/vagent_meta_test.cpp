@@ -163,7 +163,7 @@ TEST(VagentMetaTest, PatternVariableBindsByUnification) {
       h, "price",
       {h.arena.makeCell("oil"), h.arena.makeScalarCell(std::int64_t{4})});
   std::map<std::string, CellValue, std::less<>> env;
-  ASSERT_TRUE(h.rt().unifyCollect(pat, fact, env));
+  ASSERT_TRUE(h.rt().matchInto(pat, fact, env));
   EXPECT_EQ(env.at("x"), CellValue{std::string{"oil"}});
   EXPECT_EQ(env.at("y"), CellValue{std::int64_t{4}});
   // Bindings are taken under a choice point: the shared pattern is unbound
@@ -173,7 +173,7 @@ TEST(VagentMetaTest, PatternVariableBindsByUnification) {
       h, "price",
       {h.arena.makeCell("gas"), h.arena.makeScalarCell(std::int64_t{9})});
   std::map<std::string, CellValue, std::less<>> env2;
-  ASSERT_TRUE(h.rt().unifyCollect(pat, other, env2));
+  ASSERT_TRUE(h.rt().matchInto(pat, other, env2));
   EXPECT_EQ(env2.at("x"), CellValue{std::string{"gas"}});
 }
 
@@ -191,11 +191,11 @@ TEST(VagentMetaTest, RepeatedVariableAndSeededNameConstrain) {
                              {h.arena.makeScalarCell(std::int64_t{1}),
                               h.arena.makeScalarCell(std::int64_t{2})});
   std::map<std::string, CellValue, std::less<>> env;
-  EXPECT_TRUE(h.rt().unifyCollect(pat, same, env));
+  EXPECT_TRUE(h.rt().matchInto(pat, same, env));
   env.clear();
-  EXPECT_FALSE(h.rt().unifyCollect(pat, diff, env));
+  EXPECT_FALSE(h.rt().matchInto(pat, diff, env));
   env["v"] = CellValue{std::int64_t{5}};
-  EXPECT_FALSE(h.rt().unifyCollect(pat, same, env));
+  EXPECT_FALSE(h.rt().matchInto(pat, same, env));
 }
 
 TEST(VagentMetaTest, ConstantStartingWithQuestionMarkIsNotAVariable) {
@@ -207,13 +207,13 @@ TEST(VagentMetaTest, ConstantStartingWithQuestionMarkIsNotAVariable) {
   const auto oil = mintTerm(h, "p", {h.arena.makeCell("oil")});
   const auto lit = mintTerm(h, "p", {h.arena.makeCell("?x")});
   std::map<std::string, CellValue, std::less<>> env;
-  EXPECT_FALSE(h.rt().unifyCollect(pat, oil, env));
-  EXPECT_TRUE(h.rt().unifyCollect(pat, lit, env));
+  EXPECT_FALSE(h.rt().matchInto(pat, oil, env));
+  EXPECT_TRUE(h.rt().matchInto(pat, lit, env));
   EXPECT_TRUE(env.empty());
   // And a real variable captures a fact whose text begins with `?`.
   const auto var = vars.make("q");
   const auto vp  = mintTerm(h, "p", {var});
-  EXPECT_TRUE(h.rt().unifyCollect(vp, lit, env));
+  EXPECT_TRUE(h.rt().matchInto(vp, lit, env));
   EXPECT_EQ(env.at("q"), CellValue{std::string{"?x"}});
 }
 
@@ -277,7 +277,7 @@ TEST(VagentMetaTest, NestedFactsMarshalAndMatch) {
       h.arena, h.core, *recordExpr("Outer", std::move(outer2)), vars, scope);
   ASSERT_TRUE(pattern.has_value());
   std::map<std::string, CellValue, std::less<>> env;
-  EXPECT_TRUE(h.rt().unifyCollect(*pattern, fact, env));
+  EXPECT_TRUE(h.rt().matchInto(*pattern, fact, env));
   EXPECT_EQ(env.count("q"), 1U);
 
   // The same shape with a different nested value does not match.
@@ -293,7 +293,7 @@ TEST(VagentMetaTest, NestedFactsMarshalAndMatch) {
 }
 
 // V1c: field names are part of a record's identity, so P{a:1} and P{b:1} are
-// different facts. Field order is still significant until V1d.
+// different facts; field order is not part of it (V1d).
 TEST(VagentMetaTest, RecordsWithDifferentFieldNamesAreDifferentFacts) {
   MetaHarness h;
   const auto make = [&](std::string field) {
@@ -308,7 +308,7 @@ TEST(VagentMetaTest, RecordsWithDifferentFieldNamesAreDifferentFacts) {
   EXPECT_TRUE(h.rt().believes("p", twin));
   EXPECT_FALSE(h.rt().believes("p", b));
   std::map<std::string, CellValue, std::less<>> env;
-  EXPECT_FALSE(h.rt().unifyCollect(b, a, env));
+  EXPECT_FALSE(h.rt().matchInto(b, a, env));
 }
 
 // R3: a record key is a cell with text and no value, as unlike a variable as a
@@ -1034,3 +1034,154 @@ TEST(VagentMetaTest, ReifyRefusesNonHeadOperand) {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// V1d: Vlog::unify is the one unifier
+// ---------------------------------------------------------------------------
+
+namespace v1d {
+
+CellRef record(MetaHarness &h, std::string_view functor,
+               std::vector<std::pair<std::string, CellRef>> fields) {
+  std::vector<zigzag::Argument> args;
+  for (const auto &[name, value] : fields)
+    args.push_back(zigzag::Argument{value, std::string_view{name}});
+  const auto term = h.core.vlog().makeRecord(functor, args);
+  EXPECT_TRUE(term.has_value());
+  return term.value_or(zigzag::noCell);
+}
+
+CellRef integer(MetaHarness &h, std::int64_t n) {
+  return h.arena.makeScalarCell(n);
+}
+
+} // namespace v1d
+
+TEST(VagentMetaTest, FieldOrderDoesNotMatter) {
+  MetaHarness h;
+  const auto ab = v1d::record(
+      h, "P", {{"a", v1d::integer(h, 1)}, {"b", v1d::integer(h, 2)}});
+  const auto ba = v1d::record(
+      h, "P", {{"b", v1d::integer(h, 2)}, {"a", v1d::integer(h, 1)}});
+  const auto other = v1d::record(
+      h, "P", {{"b", v1d::integer(h, 1)}, {"a", v1d::integer(h, 2)}});
+  EXPECT_TRUE(h.rt().termMatches(ab, ba));
+  EXPECT_FALSE(h.rt().termMatches(ab, other)) << "same names, other values";
+  ASSERT_TRUE(h.rt().believe("p", ab, h.arena.makeCell("peer"), 1));
+  EXPECT_TRUE(h.rt().believes("p", ba));
+  EXPECT_EQ(h.rt().forget("p", ba), 1u);
+}
+
+TEST(VagentMetaTest, AnOpenPatternMatchesASupersetOfFields) {
+  MetaHarness h;
+  auto vars          = PatternVars::over(h.core);
+  const auto q       = vars.make("q");
+  const auto pattern = v1d::record(h, "P", {{"b", q}});
+  h.core.vlog().markOpen(pattern);
+  const auto fact     = v1d::record(h, "P",
+                                    {{"a", v1d::integer(h, 1)},
+                                     {"b", v1d::integer(h, 7)},
+                                     {"c", v1d::integer(h, 3)}});
+  const auto captured = h.rt().match(pattern, fact);
+  ASSERT_TRUE(captured.has_value());
+  ASSERT_EQ(captured->size(), 1u);
+  EXPECT_EQ(captured->front().first, "q");
+  EXPECT_EQ(captured->front().second, CellValue{std::int64_t{7}});
+  // The same pattern, closed, is a different question.
+  const auto closed = v1d::record(h, "P", {{"b", vars.make("r")}});
+  EXPECT_FALSE(h.rt().termMatches(closed, fact));
+}
+
+TEST(VagentMetaTest, AnOpenPatternNamingAMissingFieldFails) {
+  MetaHarness h;
+  // P{a:1} must not match P{b:1}, open or closed: a missing field is a failed
+  // match, and nothing is captured for it.
+  const auto wantsA = v1d::record(h, "P", {{"a", v1d::integer(h, 1)}});
+  const auto hasB   = v1d::record(h, "P", {{"b", v1d::integer(h, 1)}});
+  EXPECT_FALSE(h.rt().termMatches(wantsA, hasB));
+  h.core.vlog().markOpen(wantsA);
+  EXPECT_FALSE(h.rt().termMatches(wantsA, hasB));
+  auto vars        = PatternVars::over(h.core);
+  const auto asksA = v1d::record(h, "P", {{"a", vars.make("x")}});
+  h.core.vlog().markOpen(asksA);
+  EXPECT_FALSE(h.rt().match(asksA, hasB).has_value());
+}
+
+TEST(VagentMetaTest, ANestedFactMatchesAndCapturesASubterm) {
+  MetaHarness h;
+  auto vars       = PatternVars::over(h.core);
+  const auto fact = v1d::record(
+      h, "Outer",
+      {{"loc", v1d::record(h, "Inner", {{"x", v1d::integer(h, 1)}})},
+       {"n", v1d::integer(h, 7)}});
+  const auto whole = vars.make("whole");
+  const auto pattern =
+      v1d::record(h, "Outer", {{"loc", whole}, {"n", v1d::integer(h, 7)}});
+  const auto captured = h.rt().match(pattern, fact);
+  ASSERT_TRUE(captured.has_value());
+  ASSERT_EQ(captured->size(), 1u);
+  const auto *ref =
+      std::get_if<zigzag::vortex::CellReference>(&captured->front().second);
+  ASSERT_NE(ref, nullptr) << "a subterm is captured as the term, not its text";
+  EXPECT_EQ(h.arena.textOf(ref->cell), "Inner");
+  EXPECT_FALSE(
+      std::holds_alternative<zigzag::vortex::Absent>(captured->front().second));
+}
+
+TEST(VagentMetaTest, AFailedMatchLeavesNothingBound) {
+  MetaHarness h;
+  auto vars      = PatternVars::over(h.core);
+  const auto x   = vars.make("x");
+  const auto y   = vars.make("y");
+  const auto pat = mintTerm(h, "pair", {x, y});
+  // x binds to 1 before the second argument mismatches.
+  const auto fact =
+      mintTerm(h, "pair", {v1d::integer(h, 1), v1d::integer(h, 2)});
+  const auto wrong = mintTerm(h, "pair", {v1d::integer(h, 1)});
+  EXPECT_FALSE(h.rt().match(pat, wrong).has_value());
+  EXPECT_TRUE(vars.vlog.isUnbound(x));
+  EXPECT_TRUE(vars.vlog.isUnbound(y));
+  EXPECT_EQ(h.arena.outstandingMarks(), 0u);
+  // And a success is released too: the pattern is reusable.
+  EXPECT_TRUE(h.rt().match(pat, fact).has_value());
+  EXPECT_TRUE(vars.vlog.isUnbound(x));
+  EXPECT_EQ(h.arena.outstandingMarks(), 0u);
+}
+
+// The order variablesOf reports is the order the retired varOrder walk gave,
+// because the handler's params are laid out in it: first appearance, depth
+// first, a repeated name once, a wildcard not at all.
+TEST(VagentMetaTest, CapturesComeInFirstAppearanceOrder) {
+  MetaHarness h;
+  auto vars     = PatternVars::over(h.core);
+  const auto b1 = vars.make("b");
+  const auto b2 = vars.make("b");
+  ASSERT_TRUE(vars.vlog.unify(b1, b2));
+  const auto a     = vars.make("a");
+  const auto c     = vars.make("c");
+  const auto inner = mintTerm(h, "Q", {a, b2});
+  const auto pat   = mintTerm(h, "P", {b1, inner, vars.make(""), c});
+  const auto one   = v1d::integer(h, 1);
+  const auto fact =
+      mintTerm(h, "P",
+               {one, mintTerm(h, "Q", {v1d::integer(h, 2), v1d::integer(h, 1)}),
+                v1d::integer(h, 9), v1d::integer(h, 3)});
+  std::vector<std::string> order;
+  for (const auto var : vars.vlog.variablesOf(pat))
+    if (const auto name = vars.nameOf(var)) order.push_back(*name);
+  EXPECT_EQ(order, (std::vector<std::string>{"b", "a", "c"}));
+  const auto captured = h.rt().match(pat, fact);
+  ASSERT_TRUE(captured.has_value());
+  ASSERT_EQ(captured->size(), 3u);
+  EXPECT_EQ((*captured)[0].first, "b");
+  EXPECT_EQ((*captured)[1].first, "a");
+  EXPECT_EQ((*captured)[2].first, "c");
+  EXPECT_EQ((*captured)[1].second, CellValue{std::int64_t{2}});
+}
+
+TEST(VagentMetaTest, ATypedNumberIsNotItsDecimalText) {
+  MetaHarness h;
+  const auto typed = mintTerm(h, "p", {v1d::integer(h, 4)});
+  const auto text  = mintTerm(h, "p", {h.arena.makeCell("4")});
+  EXPECT_FALSE(h.rt().termMatches(typed, text));
+}

@@ -294,7 +294,7 @@ struct Lowerer {
   }
 
   // marshalTerm's pattern form: LogicVariable arguments marshal as Vlog
-  // variable cells — MetaRuntime::unifyCollect unifies them. Used for
+  // variable cells — MetaRuntime::match unifies them. Used for
   // `believes`-shaped goal conditions, which the scalar emitter cannot lower
   // and emitDeclHead would otherwise stub to a vacuous `true`.
   std::expected<CellRef, Diagnostic> marshalPattern(const Expr &expr) {
@@ -763,7 +763,9 @@ struct Lowerer {
         field("event", arena.makeCell(expr.text));
         if (expr.binding) field("binding", arena.makeCell(*expr.binding));
       } else {
-        auto term = marshalTerm(*expr.children.front());
+        // A pattern, so a record inside the await term is open: it names the
+        // fields it waits on, and the fact or percept may carry more.
+        auto term = marshalPattern(*expr.children.front());
         if (!term) return std::unexpected(term.error());
         field("event", *term);
       }
