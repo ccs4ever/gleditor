@@ -506,3 +506,48 @@ reload, run). The existing `vortex_closure_export_test` and `vortex_frame_export
 frames and closures with a formal name through promote, reload and resume. The atomicity and stream
 contract tests build their operands from trees; their fuel figures are the tree's measured read work
 where they were the descriptor's byte count.
+
+### H11: VQL's signed dimension is grammar, not a string
+
+Front end only (`apps/common/xanadu/vql/`: parser, compiler, tests). No change to the VM, core,
+`ArenaManifold`, Vlog, the store or the ops format. Closes finding F12.
+
+**What was found.** The parser already produced `SignedDimensionStep` for `link(+d.x, ...)`, and
+every test and design example already used it. Two string forms survived underneath: `link`'s first
+argument, when a string literal, was split on its first character into a direction and a name
+(`compile_selector.cpp`), and a `PathMorphism`'s subject (`$p/+d.comment => [...]`) was the parsed
+step re-packed by `parser.cpp` into the string `"+d.comment"` that `compile_path_morphism.cpp` split
+again. The second was the real one: nothing a user wrote, a parser-to-compiler string round trip.
+
+**What changed**
+
+| was                                                                  | now                                                                                                              |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `link("-x", t)` accepted; a string's first character was the sign    | refused (`Malformed`) with a message naming `link(+d.name, target)`; no shim                                      |
+| `link`'s first argument not a path silently left the name empty      | refused: it must be one signed dimension, plain `d.name`, no `$var`, `~`, `::placement`, `%` creation or predicates |
+| `link(+edge, t)` minted a dimension called `edge`                    | refused: a dimension is spelled `d.name`                                                                         |
+| `PathMorphism::subject` held `"+d.x"` as a `ScalarLiteral`           | `PathMorphism::dimension`, an `optional<SignedDimensionStep>`; absent means `d.content`                          |
+| a modifier on the step before `=>` was dropped by the re-packing     | refused by the compiler (`+d.x%"a" => ...`, `~d.x =>`, `$lens =>`)                                              |
+
+**Decisions**
+
+- **Bare `link(d.x, t)` is the positive direction.** A bare dimension step is `POS` everywhere else
+  in VQL (`SignedDimensionStep::direction` defaults to `POS`, the parser's unsigned branch), so link
+  agrees with a bare `/d.x` rather than getting a rule of its own.
+- **An unminted `d.name` is not an error.** Every VQL step resolves a dimension by
+  `findOrMintDimension`, and a first `link` into a new dimension is how a rank begins; refusing it
+  would make `link` the one verb that could not start one. "Unknown" therefore means *not a
+  dimension name* (no `d.` prefix, empty, a `$` variable): those are compile errors.
+- **Hyphens.** The lexer takes `-` inside an identifier (`d.pin-cur-sor`), so the sign is only the
+  token in front of the name; `link(-d.pin-cur-sor, t)` is the negative direction of that dimension.
+- `VQLCompiler::resolveDimension` already returns the dimension's cell (`DimRef`); the compiler
+  keeps passing it to the `Link` opcode with a `+1`/`-1` constant, as before.
+
+**Other front ends.** Not converted; listed as follow-up candidates in the card report: VPL and
+vicon/vlace were checked for the same pattern (see the report).
+
+**Tests.** `vql_semantics_repair_test`: `LinkTakesASignedDimensionInEitherDirection`,
+`BareLinkDimensionIsThePositiveDirection`, `LinkDimensionNameMayContainHyphens`,
+`LinkStringDimensionIsRefusedNamingTheSyntax`, `LinkRefusesAnArgumentThatIsNotARealDimension`. The
+existing path-morphism tests (`vql_path_morphism_vm_regression_test`, `vql_perspective_test`,
+`vql_hooks_test`) cover the morphism subject through the parser.

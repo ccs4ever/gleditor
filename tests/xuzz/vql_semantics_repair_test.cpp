@@ -345,6 +345,88 @@ TEST_F(VQLSemanticsRepairTest,
       engine.execute("apply_shape($s, {*, +d.outer: project($s, {})})"));
 }
 
+// H11: the direction of `link` is the sign written on a real dimension, so
+// -d.x reads the same rank from the other end that the old "-x" string did.
+TEST_F(VQLSemanticsRepairTest, LinkTakesASignedDimensionInEitherDirection) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto pos = engine.resolveDimension("d.fwd");
+  const auto neg = engine.resolveDimension("d.back");
+
+  const auto forward = engine.execute("$s/link(+d.fwd, $t)!last");
+  ASSERT_EQ(forward.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, pos, DimVector::POS), forward.front());
+  EXPECT_EQ(arena.linked(forward.front(), pos, DimVector::NEG), origin);
+
+  const auto backward = engine.execute("$s/link(-d.back, $t)!last");
+  ASSERT_EQ(backward.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, neg, DimVector::NEG), backward.front());
+  EXPECT_EQ(arena.linked(backward.front(), neg, DimVector::POS), origin);
+  EXPECT_FALSE(arena.linked(origin, neg, DimVector::POS));
+}
+
+// A bare dimension steps positively everywhere else in VQL, so link does too.
+TEST_F(VQLSemanticsRepairTest, BareLinkDimensionIsThePositiveDirection) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto dim    = engine.resolveDimension("d.bare");
+  const auto result = engine.execute("$s/link(d.bare, $t)!last");
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, dim, DimVector::POS), result.front());
+}
+
+// The lexer allows '-' inside a dimension name, so the sign is only the one
+// in front of it.
+TEST_F(VQLSemanticsRepairTest, LinkDimensionNameMayContainHyphens) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto dim    = engine.resolveDimension("d.pin-cur-sor");
+  const auto result = engine.execute("$s/link(-d.pin-cur-sor, $t)!last");
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_EQ(arena.linked(origin, dim, DimVector::NEG), result.front());
+}
+
+TEST_F(VQLSemanticsRepairTest, LinkStringDimensionIsRefusedNamingTheSyntax) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto before = arena.cellCount();
+  for (const auto query : {"$s/link(\"+d.x\", $t)", "$s/link(\"-d.x\", $t)",
+                           "$s/link(\"d.x\", $t)"}) {
+    try {
+      engine.execute(query);
+      ADD_FAILURE() << query << " was accepted";
+    } catch (const std::invalid_argument &error) {
+      // Malformed requests surface as invalid_argument, not QueryRefusal.
+      EXPECT_NE(std::string(error.what()).find("link(+d.name"),
+                std::string::npos)
+          << error.what();
+    }
+  }
+  EXPECT_EQ(arena.cellCount(), before);
+}
+
+TEST_F(VQLSemanticsRepairTest, LinkRefusesAnArgumentThatIsNotARealDimension) {
+  const auto origin = arena.makeCell("origin");
+  const auto target = arena.makeCell("target");
+  engine.setVariable("s", origin);
+  engine.setVariable("t", target);
+  const auto before = arena.cellCount();
+  for (const auto query :
+       {"$s/link(+edge, $t)", "$s/link(+$t, $t)", "$s/link($t, $t)",
+        "$s/link(+d.a/+d.b, $t)", "$s/link(~d.a, $t)"}) {
+    EXPECT_THROW(engine.execute(query), std::invalid_argument) << query;
+  }
+  EXPECT_EQ(arena.cellCount(), before);
+}
+
 TEST_F(VQLSemanticsRepairTest,
        LinkTargetsAreIdentitiesAndNumericSentinelsRefuse) {
   const auto subject  = arena.makeCell("subject");

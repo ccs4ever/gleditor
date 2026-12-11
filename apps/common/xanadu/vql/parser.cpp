@@ -488,10 +488,7 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
           std::holds_alternative<SignedDimensionStep>(steps.back().selector)) {
         const auto &sd = std::get<SignedDimensionStep>(steps.back().selector);
         auto &m        = std::get<PathMorphism>(step.selector);
-        m.subject =
-            ValueExpr{.kind = ScalarLiteral{
-                          (sd.direction == zigzag::DimVector::NEG ? "-" : "+") +
-                          sd.dimName}};
+        m.dimension    = sd;
         steps.pop_back();
       }
       steps.push_back(std::move(step));
