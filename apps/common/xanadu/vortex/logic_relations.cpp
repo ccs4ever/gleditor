@@ -123,10 +123,66 @@ collectInstructions(VortexCore &core, const std::optional<std::string> &module,
 /// the spelling.
 enum class ContractKind : std::uint8_t { Precondition, Postcondition };
 
-[[nodiscard]] constexpr std::string_view
-contractKindName(const ContractKind kind) noexcept {
-  return kind == ContractKind::Precondition ? "precondition" : "postcondition";
+[[nodiscard]] constexpr RelationRole roleOf(const ContractKind kind) noexcept {
+  return kind == ContractKind::Precondition ? RelationRole::Precondition
+                                            : RelationRole::Postcondition;
 }
+
+/// Which wing of a function a parameter belongs to.
+enum class ParamSide : std::uint8_t { Input, Output };
+
+[[nodiscard]] constexpr RelationRole roleOf(const ParamSide side) noexcept {
+  return side == ParamSide::Input ? RelationRole::Input : RelationRole::Output;
+}
+
+/// A provider that answers a role as a d.role cell. The cells are shared by
+/// the providers of one registry, so a role is one cell however many
+/// relations mention it, and an atom in a query's source names that cell.
+class RoleProvider : public CoreBoundProvider {
+public:
+  RoleProvider(std::shared_ptr<RoleCells> roles,
+               std::span<const RelationRole> allowed)
+      : roles_(std::move(roles)), allowed_(allowed) {}
+
+  void beginSolve() override { roles_->reset(); }
+
+  [[nodiscard]] bool accepts(const ArgKind kind,
+                             const CellRef target) const override {
+    return kind == ArgKind::Role ? roles_->roleOf(target, allowed_).has_value()
+                                 : CoreBoundProvider::accepts(kind, target);
+  }
+
+  [[nodiscard]] std::optional<CellRef>
+  resolveName(const ArgKind kind, const std::string_view name) override {
+    if (kind != ArgKind::Role || !core_)
+      return CoreBoundProvider::resolveName(kind, name);
+    for (const RelationRole role : allowed_)
+      if (roleName(role) == name)
+        return core_->arena().makeReference(roles_->cellOf(*core_, role));
+    return std::nullopt;
+  }
+
+protected:
+  /// The reference an answer carries for @p role.
+  [[nodiscard]] CellRef answerOf(const RelationRole role) {
+    return referenceTo(core_->arena(), roles_->cellOf(*core_, role));
+  }
+
+  /// The role a bound argument names, nullopt when it names none of ours.
+  [[nodiscard]] std::optional<RelationRole> wanted(const CellRef bound) const {
+    const auto target = cellRefArgument(core_->arena(), bound);
+    return target ? roles_->roleOf(*target, allowed_) : std::nullopt;
+  }
+
+private:
+  std::shared_ptr<RoleCells> roles_;
+  std::span<const RelationRole> allowed_;
+};
+
+inline constexpr std::array<RelationRole, 2> kContractRoles{
+    RelationRole::Precondition, RelationRole::Postcondition};
+inline constexpr std::array<RelationRole, 2> kParamRoles{RelationRole::Input,
+                                                         RelationRole::Output};
 
 struct ContractItem {
   std::string module;
@@ -163,7 +219,7 @@ collectContracts(VortexCore &core, const std::optional<std::string> &module,
 struct ParamItem {
   std::string module;
   std::string symbol;
-  std::string wing;
+  ParamSide side{ParamSide::Input};
   std::int64_t slotIndex{};
   CellRef target{};
 };
@@ -177,13 +233,13 @@ std::vector<ParamItem> collectParams(VortexCore &core,
     const auto inCells = core.inputsOf(*entry.entry);
     for (std::size_t i = 0; i < inCells.size(); ++i) {
       core.arena().consumeWork();
-      items.push_back({entry.module, entry.symbol, "input",
+      items.push_back({entry.module, entry.symbol, ParamSide::Input,
                        static_cast<std::int64_t>(i), inCells[i]});
     }
     const auto outCells = core.outputsOf(*entry.entry);
     for (std::size_t i = 0; i < outCells.size(); ++i) {
       core.arena().consumeWork();
-      items.push_back({entry.module, entry.symbol, "output",
+      items.push_back({entry.module, entry.symbol, ParamSide::Output,
                        static_cast<std::int64_t>(i), outCells[i]});
     }
   }
@@ -460,15 +516,16 @@ private:
   VortexStdLib &stdlib_;
 };
 
-class VortexContractProvider : public CoreBoundProvider {
+class VortexContractProvider : public RoleProvider {
 public:
-  explicit VortexContractProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
+  VortexContractProvider(VortexStdLib &stdlib, std::shared_ptr<RoleCells> roles)
+      : RoleProvider(std::move(roles), kContractRoles), stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 4; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
     static constexpr std::array<ArgKind, 4> kKinds{
-        ArgKind::Atom, ArgKind::Atom, ArgKind::Atom, ArgKind::Atom};
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Role, ArgKind::Atom};
     return kKinds;
   }
 
@@ -480,21 +537,22 @@ public:
         boundName(stdlib_, *core_, request.arguments[1]));
     const auto limit = request.limit.value_or(items.size());
 
-    const auto kindName = boundName(stdlib_, *core_, request.arguments[2]);
-    const auto bound3   = stdlib_.deref(request.arguments[3]);
-    const bool isVar3   = !bound3 || stdlib_.isVar(*bound3);
+    const auto bound2 = stdlib_.deref(request.arguments[2]);
+    const auto wantedKind =
+        bound2 && !stdlib_.isVar(*bound2) ? wanted(*bound2) : std::nullopt;
+    const auto bound3 = stdlib_.deref(request.arguments[3]);
+    const bool isVar3 = !bound3 || stdlib_.isVar(*bound3);
 
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (kindName && *kindName != contractKindName(item.kind)) continue;
+      if (wantedKind && *wantedKind != roleOf(item.kind)) continue;
       if (!isVar3 && core_->arena().textOf(*bound3) != item.label) continue;
 
-      const CellRef mCell = core_->arena().makeCell(item.module);
-      const CellRef sCell = core_->arena().makeCell(item.symbol);
-      const CellRef typeCell =
-          core_->arena().makeCell(contractKindName(item.kind));
-      const CellRef lblCell = core_->arena().makeCell(item.label);
+      const CellRef mCell    = core_->arena().makeCell(item.module);
+      const CellRef sCell    = core_->arena().makeCell(item.symbol);
+      const CellRef typeCell = answerOf(roleOf(item.kind));
+      const CellRef lblCell  = core_->arena().makeCell(item.label);
       return RelationAnswer{
           .nextPosition = i + 1,
           .limit        = limit,
@@ -508,15 +566,16 @@ private:
   VortexStdLib &stdlib_;
 };
 
-class VortexParamProvider : public CoreBoundProvider {
+class VortexParamProvider : public RoleProvider {
 public:
-  explicit VortexParamProvider(VortexStdLib &stdlib) : stdlib_(stdlib) {}
+  VortexParamProvider(VortexStdLib &stdlib, std::shared_ptr<RoleCells> roles)
+      : RoleProvider(std::move(roles), kParamRoles), stdlib_(stdlib) {}
 
   [[nodiscard]] std::size_t arity() const noexcept override { return 5; }
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
     static constexpr std::array<ArgKind, 5> kKinds{
-        ArgKind::Atom, ArgKind::Atom, ArgKind::Atom, ArgKind::Integer,
+        ArgKind::Atom, ArgKind::Atom, ArgKind::Role, ArgKind::Integer,
         ArgKind::Cell};
     return kKinds;
   }
@@ -530,7 +589,8 @@ public:
     const auto limit = request.limit.value_or(items.size());
 
     const auto bound2 = stdlib_.deref(request.arguments[2]);
-    const bool isVar2 = !bound2 || stdlib_.isVar(*bound2);
+    const auto wantedSide =
+        bound2 && !stdlib_.isVar(*bound2) ? wanted(*bound2) : std::nullopt;
     const auto bound3 = stdlib_.deref(request.arguments[3]);
     const bool isVar3 = !bound3 || stdlib_.isVar(*bound3);
     const auto bound4 = stdlib_.deref(request.arguments[4]);
@@ -539,7 +599,7 @@ public:
     for (std::size_t i = request.position; i < limit && i < items.size(); ++i) {
       core_->arena().consumeWork();
       const auto &item = items[i];
-      if (!isVar2 && core_->arena().textOf(*bound2) != item.wing) continue;
+      if (wantedSide && *wantedSide != roleOf(item.side)) continue;
       if (!isVar3) {
         const auto slotVal = core_->arena().asInt64(*bound3);
         if (!slotVal || *slotVal != item.slotIndex) continue;
@@ -551,7 +611,7 @@ public:
 
       const CellRef mCell    = core_->arena().makeCell(item.module);
       const CellRef sCell    = core_->arena().makeCell(item.symbol);
-      const CellRef wCell    = core_->arena().makeCell(item.wing);
+      const CellRef wCell    = answerOf(roleOf(item.side));
       const CellRef idxCell  = core_->arena().makeScalarCell(item.slotIndex);
       const CellRef slotCell = referenceTo(core_->arena(), item.target);
       return RelationAnswer{
@@ -900,9 +960,11 @@ void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib) {
 
   registry.add("vortex_instruction",
                std::make_unique<VortexInstructionProvider>(stdlib));
+  const auto roles = std::make_shared<RoleCells>();
   registry.add("vortex_contract",
-               std::make_unique<VortexContractProvider>(stdlib));
-  registry.add("vortex_param", std::make_unique<VortexParamProvider>(stdlib));
+               std::make_unique<VortexContractProvider>(stdlib, roles));
+  registry.add("vortex_param",
+               std::make_unique<VortexParamProvider>(stdlib, roles));
 
   const auto settingsModel = std::make_shared<SettingsModelCache>();
   registry.add("setting",
@@ -916,6 +978,33 @@ void registerStdlibRelations(RelationRegistry &registry, VortexStdLib &stdlib) {
   registry.add("xanalink", std::make_unique<XanalinkProvider>(stdlib));
 }
 
+namespace {
+
+/// An atom written in a goal where the relation wants a dimension or a role is
+/// the name of that cell, and the name is resolved here, as the source is
+/// lowered, so the relation only ever compares cells. A name that is nothing
+/// is refused here by name, never carried on as text to fail quietly.
+CellRef namedArgument(CompileContext &ctx, CoreBoundProvider &provider,
+                      const PredicateKey &key, const std::size_t position,
+                      const ArgKind kind, const CellRef raw) {
+  if (kind != ArgKind::Dimension && kind != ArgKind::Role) return raw;
+  const auto actual = ctx.stdlib.deref(raw);
+  auto &arena       = ctx.core.arena();
+  if (!actual || ctx.stdlib.isVar(*actual) || arena.handleTarget(*actual) ||
+      arena.valueKindOf(*actual) != xanadu::ValueKind::None ||
+      !ctx.stdlib.argumentsOf(*actual).empty())
+    return raw;
+  const std::string name = arena.textOf(*actual);
+  if (const auto cell = provider.resolveName(kind, name)) return *cell;
+  throw LogicRefusal(
+      "unknown " +
+      std::string(kind == ArgKind::Dimension ? "dimension" : "role") + " '" +
+      name + "' in " + key.display() + " argument " +
+      std::to_string(position + 1));
+}
+
+} // namespace
+
 void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                       const PredicateKey &key, const CellRef goal) {
   const auto rawArgs = ctx.stdlib.argumentsOf(goal);
@@ -924,10 +1013,16 @@ void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
   }
 
   // 1. Term slots for each argument of the goal.
+  auto *bound      = dynamic_cast<CoreBoundProvider *>(ctx.relations.find(key));
+  const auto kinds = bound ? bound->signature() : std::span<const ArgKind>{};
   std::vector<CellRef> argSlots;
   argSlots.reserve(key.arity);
-  for (const CellRef rawArg : rawArgs) {
-    argSlots.push_back(emitTerm(ctx, scope, chain, rawArg));
+  for (std::size_t i = 0; i < rawArgs.size(); ++i) {
+    argSlots.push_back(
+        emitTerm(ctx, scope, chain,
+                 i < kinds.size()
+                     ? namedArgument(ctx, *bound, key, i, kinds[i], rawArgs[i])
+                     : rawArgs[i]));
   }
 
   // 2. Static constants for relation key and 0.
@@ -1031,8 +1126,8 @@ void installRelationProvider(CompileContext &ctx) {
           if (const auto *bound =
                   dynamic_cast<const CoreBoundProvider *>(provider)) {
             try {
-              checkArguments(ctx.stdlib, ctx.core.arena(), key,
-                             bound->signature(), query.arguments);
+              checkArguments(ctx.stdlib, ctx.core.arena(), key, *bound,
+                             query.arguments);
             } catch (const RelationError &err) {
               return std::unexpected(std::string(err.what()));
             }

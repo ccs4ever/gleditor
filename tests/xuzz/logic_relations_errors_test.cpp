@@ -74,13 +74,13 @@ TEST(LogicRelationErrorsTest, WrongTypeArgumentsRaiseNamedTypeErrors) {
   const std::vector<std::pair<std::string, std::string>> cases{
       {"cell_value(foo, V).", "cell_value/2"},
       {"cell_value(1, V).", "cell_value/2"},
-      {"cell_link(1, bar, pos, T).", "cell_link/4"},
+      {"cell_link(1, 7, pos, T).", "cell_link/4"},
       {"cell_value(1.5, V).", "cell_value/2"},
       {"cell_value(f(x), V).", "cell_value/2"},
       {"cell_link(foo, D, R, T).", "cell_link/4"},
       {"cell_link(1, 2, R, T).", "cell_link/4"},
-      {"cell_link(1, bar, 3, T).", "cell_link/4"},
-      {"cell_link(1, bar, pos, baz).", "cell_link/4"},
+      {"cell_link(1, 7, 3, T).", "cell_link/4"},
+      {"cell_link(1, 7, pos, baz).", "cell_link/4"},
       {"cell_span(foo, S, L).", "cell_span/3"},
       {"cell_span(1, 2, 3).", "cell_span/3"},
       {"cell_span(C, a, 3).", "cell_span/3"},
@@ -99,9 +99,9 @@ TEST(LogicRelationErrorsTest, WrongTypeArgumentsRaiseNamedTypeErrors) {
       {"vortex_instruction(m, 2, S, L).", "vortex_instruction/4"},
       {"vortex_instruction(m, s, one, L).", "vortex_instruction/4"},
       {"vortex_contract(m, s, 1, L).", "vortex_contract/4"},
-      {"vortex_param(m, s, w, slot, T).", "vortex_param/5"},
-      {"vortex_param(m, s, w, 1, target).", "vortex_param/5"},
-      {"cell_link(C, d, pos, T).", "cell_link/4"},
+      {"vortex_param(m, s, input, slot, T).", "vortex_param/5"},
+      {"vortex_param(m, s, input, 1, target).", "vortex_param/5"},
+      {"cell_link(C, D, pos, T).", "cell_link/4"},
       {"setting(1, V).", "setting/2"},
       {"setting_shape(1, V).", "setting_shape/2"},
       {"setting_default(f(x), V).", "setting_default/2"},
@@ -123,7 +123,7 @@ TEST(LogicRelationErrorsTest, WellTypedArgumentsAreNotErrors) {
        {"cell_value(C, V).", "cell_link(C, D, R, T).", "cell_span(C, S, L).",
         "bridge_edge(U, D).", "bridge_edge(U, d, V).", "vortex_module(nosuch).",
         "vortex_function(F).", "vortex_instruction(m, s, 0, L).",
-        "vortex_param(m, s, w, 1, T).", "setting(nosuch, V).",
+        "vortex_param(m, s, input, 1, T).", "setting(nosuch, V).",
         "transclude(a, b, c).", "xanalink(l, t, r)."}) {
     RelationHarness h;
     EXPECT_EQ(h.errorOf(goal), "") << goal;
@@ -150,7 +150,7 @@ TEST(LogicRelationScanTest, ScanSeesOnlyUserCellsExistingAtSolveStart) {
   auto &arena         = h.core.arena();
   const CellRef alpha = arena.makeCell("alpha");
   const CellRef seven = arena.makeScalarCell(std::int64_t{7});
-  const CellRef dim   = arena.makeCell("d.test");
+  const CellRef dim   = h.core.mintDimension("d.test");
   ASSERT_TRUE(arena.link(alpha, dim, DimVector::POS, seven));
 
   const auto compiled =
@@ -192,7 +192,7 @@ TEST(LogicRelationScanTest, LinkAndSpanScansUseTheSameRange) {
   auto &arena         = h.core.arena();
   const CellRef alpha = arena.makeCell("alpha");
   const CellRef beta  = arena.makeCell("beta");
-  const CellRef dim   = arena.makeCell("d.test");
+  const CellRef dim   = h.core.mintDimension("d.test");
   ASSERT_TRUE(arena.link(alpha, dim, DimVector::POS, beta));
 
   const auto from = h.all("cell_link(F, 'd.test', 1, T).", "F");
@@ -283,8 +283,10 @@ TEST(LogicRelationNamesTest, SlashAndCommaInNamesAreNotSeparators) {
             (std::vector<std::string>{"f,[2,3]/g"}));
   EXPECT_EQ(h.all("vortex_function(M, 'f,[2,3]/g').", "M"),
             (std::vector<std::string>{"m,1"}));
-  EXPECT_EQ(h.all("vortex_contract('m,1', 'f,[2,3]/g', K, L).", "K"),
-            (std::vector<std::string>{"precondition"}));
+  EXPECT_EQ(
+      h.all("vortex_contract('m,1', 'f,[2,3]/g', K, L), cell_value(K, N).",
+            "N"),
+      (std::vector<std::string>{"precondition"}));
   // Neither half of either spelling names anything by itself.
   EXPECT_TRUE(h.all("vortex_function(m, S).", "S").empty());
   EXPECT_TRUE(h.all("vortex_instruction(a, b, S, L).", "S").empty());
@@ -310,7 +312,7 @@ TEST(LogicRelationValuesTest, DirectionIsASignAndSpanIsTwoNumbers) {
   auto &arena         = h.core.arena();
   const CellRef alpha = arena.makeCell("alpha");
   const CellRef beta  = arena.makeCell("beta");
-  const CellRef dim   = arena.makeCell("d.test");
+  const CellRef dim   = h.core.mintDimension("d.test");
   ASSERT_TRUE(arena.link(alpha, dim, DimVector::POS, beta));
 
   EXPECT_EQ(h.all("cell_link(F, 'd.test', D, T).", "D"),
@@ -340,6 +342,140 @@ TEST(LogicRelationValuesTest, DirectionIsASignAndSpanIsTwoNumbers) {
   EXPECT_TRUE(h.all("cell_span(C, 42, 11).", "C").empty());
   EXPECT_TRUE(h.all("cell_span(C, 43, L).", "C").empty());
   EXPECT_EQ(h.all("cell_span(C, S, 10), S = 42.", "S").size(), 1U);
+}
+
+// H4b: a dimension is the cell, never its text. Two dimensions on the d.dims
+// rank may carry the same name; a reference tells them apart, and a name
+// written in a query's source resolves to a cell as the query is lowered.
+TEST(LogicRelationDimensionsTest, EqualNamesAreToldApartByCell) {
+  RelationHarness h;
+  auto &arena          = h.core.arena();
+  auto &stdlib         = h.compiler.stdlib();
+  const CellRef first  = h.core.mintDimension("d.dup");
+  const CellRef second = arena.makeCell("d.dup");
+  ASSERT_TRUE(
+      arena.link(rankTail(arena, h.core.dims().dims, h.core.dims().dims),
+                 h.core.dims().dims, DimVector::POS, second));
+  const CellRef a = arena.makeCell("a");
+  const CellRef b = arena.makeCell("b");
+  const CellRef c = arena.makeCell("c");
+  const CellRef d = arena.makeCell("d");
+  ASSERT_TRUE(arena.link(a, first, DimVector::POS, b));
+  ASSERT_TRUE(arena.link(c, second, DimVector::POS, d));
+
+  const auto from = [&](const CellRef dim) {
+    const CellRef var = stdlib.makeVar("F");
+    const CellRef dir = arena.makeScalarCell(std::int64_t{1});
+    const CellRef to  = stdlib.makeVar("T");
+    const auto sols   = stdlib.solveQuery(stdlib.makeTerm(
+        "cell_link", {var, arena.makeReference(dim).value(), dir, to}));
+    std::vector<std::string> out;
+    for (const auto &sol : sols) out.push_back(sol.formatted.at("F"));
+    return out;
+  };
+  EXPECT_EQ(from(first), (std::vector<std::string>{"#" + std::to_string(a)}));
+  EXPECT_EQ(from(second), (std::vector<std::string>{"#" + std::to_string(c)}));
+  // The name in source is the first dimension that carries it.
+  EXPECT_EQ(h.all("cell_link(F, 'd.dup', 1, T).", "F"),
+            (std::vector<std::string>{"#" + std::to_string(a)}));
+  // The dimension answer is the dimension cell itself, so the two links that
+  // share a name still answer two different cells.
+  const auto dims =
+      h.all("cell_link(F, D, 1, T), cell_value(D, N), N = 'd.dup'.", "D");
+  EXPECT_EQ(dims, (std::vector<std::string>{"#" + std::to_string(first),
+                                            "#" + std::to_string(second)}));
+}
+
+TEST(LogicRelationDimensionsTest, ANonDimensionArgumentIsRefused) {
+  RelationHarness h;
+  auto &arena        = h.core.arena();
+  auto &stdlib       = h.compiler.stdlib();
+  const CellRef ab   = arena.makeCell("d.plain"); // a cell, but not a dimension
+  const CellRef dir  = arena.makeScalarCell(std::int64_t{1});
+  const auto refused = [&](const CellRef dim) {
+    try {
+      (void)stdlib.solveQuery(stdlib.makeTerm(
+          "cell_link", {stdlib.makeVar("F"), dim, dir, stdlib.makeVar("T")}));
+    } catch (const std::exception &err) {
+      return std::string(err.what());
+    }
+    return std::string{};
+  };
+  for (const CellRef bad : {
+           arena.makeReference(ab).value(),
+           arena.makeScalarCell(std::int64_t{7}),
+       }) {
+    const std::string err = refused(bad);
+    EXPECT_NE(err.find("type error"), std::string::npos) << err;
+    EXPECT_NE(err.find("dimension cell"), std::string::npos) << err;
+  }
+  // A name bound at run time is text, not a dimension: only source is parsed.
+  const std::string late = h.errorOf("N = 'd.role', cell_link(F, N, 1, T).");
+  EXPECT_NE(late.find("dimension cell"), std::string::npos) << late;
+  // A dimension that does not exist is refused by name as the query lowers.
+  const std::string unknown = h.errorOf("cell_link(F, 'd.nosuch', 1, T).");
+  EXPECT_NE(unknown.find("unknown dimension 'd.nosuch'"), std::string::npos)
+      << unknown;
+  // A name that is a cell but sits off the rank is no dimension either.
+  const std::string off = h.errorOf("cell_link(F, 'd.plain', 1, T).");
+  EXPECT_NE(off.find("unknown dimension"), std::string::npos) << off;
+}
+
+// H4b: a contract kind and a parameter side are d.role cells.
+TEST(LogicRelationRolesTest, RoleAnswersAreCells) {
+  RelationHarness h;
+  const auto kinds = h.all("vortex_contract('std:math', div, K, L).", "K");
+  ASSERT_FALSE(kinds.empty());
+  idOf(kinds.front());
+  // The answer is a cell, readable and sitting on the d.role rank.
+  EXPECT_EQ(
+      h.all("vortex_contract('std:math', div, K, L), cell_value(K, N).", "N"),
+      (std::vector<std::string>{"precondition"}));
+  EXPECT_EQ(
+      h.all("vortex_contract('std:math', abs, K, L), cell_value(K, N).", "N"),
+      (std::vector<std::string>{"postcondition"}));
+  EXPECT_EQ(h.all("vortex_contract('std:math', div, K, L), "
+                  "vortex_contract('std:math', div, K, M).",
+                  "M"),
+            h.all("vortex_contract('std:math', div, K, L).", "L"));
+  // The same role is the same cell across relations and goals; a source atom
+  // is that cell, so it selects by identity.
+  EXPECT_EQ(h.all("vortex_contract('std:math', div, precondition, L).", "L"),
+            h.all("vortex_contract('std:math', div, K, L).", "L"));
+  EXPECT_TRUE(h.all("vortex_contract('std:math', div, postcondition, L).", "L")
+                  .empty());
+  const auto sides = h.all("vortex_param('std:math', max, W, S, T).", "W");
+  ASSERT_EQ(sides.size(), 3U);
+  EXPECT_EQ(sides[0], sides[1]);
+  EXPECT_NE(sides[0], sides[2]);
+  EXPECT_EQ(h.all("vortex_param('std:math', max, output, S, T).", "S"),
+            (std::vector<std::string>{"0"}));
+}
+
+TEST(LogicRelationRolesTest, ATextCellThatSpellsARoleIsNotThatRole) {
+  RelationHarness h;
+  auto &arena             = h.core.arena();
+  auto &stdlib            = h.compiler.stdlib();
+  const CellRef lookalike = arena.makeCell("precondition");
+  const CellRef goal      = stdlib.makeTerm(
+      "vortex_contract",
+      {arena.makeCell("std:math"), arena.makeCell("div"),
+            arena.makeReference(lookalike).value(), stdlib.makeVar("L")});
+  try {
+    (void)stdlib.solveQuery(goal);
+    FAIL() << "a cell with a role's text was taken for the role";
+  } catch (const std::exception &err) {
+    EXPECT_NE(std::string(err.what()).find("role cell"), std::string::npos)
+        << err.what();
+  }
+  // A role of the other relation is not this relation's role, and an unknown
+  // word is refused where the query is lowered.
+  EXPECT_NE(h.errorOf("vortex_contract('std:math', div, input, L).")
+                .find("unknown role 'input'"),
+            std::string::npos);
+  EXPECT_NE(h.errorOf("vortex_param('std:math', max, bogus, S, T).")
+                .find("unknown role 'bogus'"),
+            std::string::npos);
 }
 
 } // namespace

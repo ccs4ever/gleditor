@@ -110,7 +110,7 @@ private:
 
 struct LinkEntry {
   CellRef from{};
-  std::string dimName;
+  CellRef dim{};
   DimVector dir{DimVector::POS};
   CellRef to{};
 };
@@ -133,7 +133,7 @@ public:
 
   [[nodiscard]] std::span<const ArgKind> signature() const noexcept override {
     static constexpr std::array<ArgKind, 4> kKinds{
-        ArgKind::Cell, ArgKind::Atom, ArgKind::Integer, ArgKind::Cell};
+        ArgKind::Cell, ArgKind::Dimension, ArgKind::Integer, ArgKind::Cell};
     return kKinds;
   }
 
@@ -160,8 +160,14 @@ public:
                             std::to_string(static_cast<int>(DimVector::NEG)));
     }
 
+    // Two dimensions that share a name are two dimensions: the filter is the
+    // cell the argument names, and a name is never consulted.
+    const auto wantedDim =
+        isVar1 ? std::nullopt : cellRefArgument(core_->arena(), *bound1);
+    if (!isVar1 && !wantedDim) return std::nullopt;
+
     const auto matchesFilter = [&](const LinkEntry &l) -> bool {
-      if (!isVar1 && core_->arena().textOf(*bound1) != l.dimName) return false;
+      if (wantedDim && *wantedDim != l.dim) return false;
       if (wantedDirection && *wantedDirection != l.dir) return false;
       if (!isVar3) {
         const auto toTarget = cellRefArgument(core_->arena(), *bound3);
@@ -174,13 +180,11 @@ public:
       std::vector<LinkEntry> entries;
       for (const auto &dl : core_->arena().dimensionsOf(from)) {
         core_->arena().consumeWork();
-        std::string dimName = core_->arena().textOf(dl.dim);
-        if (dimName.empty()) dimName = "d." + std::to_string(dl.dim);
         if (dl.pos != noCell) {
-          entries.push_back({from, dimName, DimVector::POS, dl.pos});
+          entries.push_back({from, dl.dim, DimVector::POS, dl.pos});
         }
         if (dl.neg != noCell) {
-          entries.push_back({from, dimName, DimVector::NEG, dl.neg});
+          entries.push_back({from, dl.dim, DimVector::NEG, dl.neg});
         }
       }
       return entries;
@@ -189,7 +193,7 @@ public:
     const auto makeAnswer = [this](const LinkEntry &l, std::size_t nextPos,
                                    std::size_t limit) -> RelationAnswer {
       const CellRef fromRefCell = referenceTo(core_->arena(), l.from);
-      const CellRef dimCell     = core_->arena().makeCell(l.dimName);
+      const CellRef dimCell     = referenceTo(core_->arena(), l.dim);
       const CellRef dirCell =
           core_->arena().makeScalarCell(static_cast<std::int64_t>(l.dir));
       const CellRef toRefCell = referenceTo(core_->arena(), l.to);

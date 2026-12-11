@@ -2,6 +2,8 @@
 
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include "common/xanadu/vql/invocation.hpp"
 
@@ -9,6 +11,60 @@ namespace xanadu::vql {
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::vortex::OpcodeKind;
+
+namespace {
+
+constexpr std::string_view linkSyntax = "link(+d.name, target) or "
+                                        "link(-d.name, target)";
+
+// `link`'s first argument is a signed dimension written in the grammar. The
+// old string form ("+x") is refused by name rather than parsed, so a
+// dimension is never a value that has to be split apart at compile time.
+const SignedDimensionStep &signedLinkDimension(const ValueExpr &argument) {
+  if (std::holds_alternative<ScalarLiteral>(argument.kind)) {
+    throw QueryRefusal(
+        QueryErrorCategory::Malformed,
+        "VQL link takes a signed dimension, not a string: write " +
+            std::string(linkSyntax));
+  }
+  const auto *path =
+      std::get_if<std::shared_ptr<PathExpression>>(&argument.kind);
+  const bool single = path && *path && (*path)->steps.size() == 1 &&
+                      (*path)->anchorPredicates.empty() &&
+                      !(*path)->shapeProjection && !(*path)->cloneTail;
+  const auto *dimension =
+      single ? std::get_if<SignedDimensionStep>(&(*path)->steps[0].selector)
+             : nullptr;
+  if (!dimension) {
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       "VQL link's first argument must be one signed "
+                       "dimension: write " +
+                           std::string(linkSyntax));
+  }
+  const PathStep &step = (*path)->steps[0];
+  if (dimension->dimName.starts_with('$') || !dimension->creates.empty() ||
+      dimension->isBidir || dimension->placement != Placement::Default ||
+      !step.predicates.empty() || !step.shapePredicates.empty() ||
+      step.projectionAfter || step.capturedFunctor ||
+      step.yieldMode != YieldMode::Default) {
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       "VQL link's dimension must be a plain d.name with a "
+                       "sign and no modifiers: write " +
+                           std::string(linkSyntax));
+  }
+  // A dimension is named d.*; anything else would be minted as a new
+  // dimension called after a typo.
+  if (!dimension->dimName.starts_with("d.") || dimension->dimName.size() <= 2) {
+    throw QueryRefusal(QueryErrorCategory::Malformed,
+                       "VQL link names '" + dimension->dimName +
+                           "', which is not a dimension; dimensions are "
+                           "spelled d.name, as in " +
+                           std::string(linkSyntax));
+  }
+  return *dimension;
+}
+
+} // namespace
 
 CellRef VQLCompiler::emitExistingTargetClone(const CellRef target) {
   const auto cloneTail =
@@ -195,33 +251,9 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
       }
     } else if (fn.name == "link" && fn.args.size() >= 2) {
       // Existing-Target Fan-Out (§4.7)
-      std::string dimName;
-      zigzag::DimVector direction = zigzag::DimVector::POS;
-      if (std::holds_alternative<ScalarLiteral>(fn.args[0].kind)) {
-        const auto &lit = std::get<ScalarLiteral>(fn.args[0].kind);
-        if (std::holds_alternative<std::string>(lit.value)) {
-          std::string str = std::get<std::string>(lit.value);
-          if (!str.empty() && str[0] == '-') {
-            direction = zigzag::DimVector::NEG;
-            dimName   = str.substr(1);
-          } else if (!str.empty() && str[0] == '+') {
-            direction = zigzag::DimVector::POS;
-            dimName   = str.substr(1);
-          } else {
-            dimName = str;
-          }
-        }
-      } else if (std::holds_alternative<std::shared_ptr<PathExpression>>(
-                     fn.args[0].kind)) {
-        const auto &p =
-            *std::get<std::shared_ptr<PathExpression>>(fn.args[0].kind);
-        if (!p.steps.empty() &&
-            std::holds_alternative<SignedDimensionStep>(p.steps[0].selector)) {
-          const auto &sd = std::get<SignedDimensionStep>(p.steps[0].selector);
-          dimName        = sd.dimName;
-          direction      = sd.direction;
-        }
-      }
+      const SignedDimensionStep linkDimension = signedLinkDimension(fn.args[0]);
+      const std::string &dimName              = linkDimension.dimName;
+      const zigzag::DimVector direction       = linkDimension.direction;
 
       // A link joins two cells, so its far end is a cell identity. A literal
       // number or text would be minted into a fresh cell and linked as if the

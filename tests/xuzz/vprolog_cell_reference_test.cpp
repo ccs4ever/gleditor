@@ -114,7 +114,7 @@ TEST(VprologCellReferenceTest, ACellAnswerPrintsAsACellAndNotAsANumber) {
   Harness h;
   const CellRef alpha = h.arena.makeCell("alpha");
   const CellRef beta  = h.arena.makeCell("beta");
-  const CellRef dim   = h.arena.makeCell("d.test");
+  const CellRef dim   = h.core.mintDimension("d.test");
   ASSERT_TRUE(h.arena.link(alpha, dim, DimVector::POS, beta));
 
   const auto to = h.all("cell_link(F, 'd.test', 1, T).", "T");
@@ -130,7 +130,7 @@ TEST(VprologCellReferenceTest, AnAnswerFeedsTheNextGoalAsACell) {
   Harness h;
   const CellRef alpha = h.arena.makeCell("alpha");
   const CellRef beta  = h.arena.makeCell("beta");
-  const CellRef dim   = h.arena.makeCell("d.test");
+  const CellRef dim   = h.core.mintDimension("d.test");
   ASSERT_TRUE(h.arena.link(alpha, dim, DimVector::POS, beta));
 
   EXPECT_EQ(h.all("cell_link(F, 'd.test', 1, T), cell_value(T, V).", "V"),
@@ -193,7 +193,7 @@ TEST(VprologCellReferenceTest, AnAnswerNamingACellRelocatesWhenPromoted) {
 
   Harness h{&base};
   const CellRef alpha = h.arena.makeCell("named by the answer");
-  const CellRef test  = h.arena.makeCell("d.test");
+  const CellRef test  = h.core.mintDimension("d.test");
   const CellRef beta  = h.arena.makeCell("beta");
   ASSERT_TRUE(h.arena.link(alpha, test, DimVector::POS, beta));
 

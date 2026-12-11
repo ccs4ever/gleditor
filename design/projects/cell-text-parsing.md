@@ -69,7 +69,7 @@ store or any on-disk format. Finding F7.
 | collectors resolved `m + "/" + s` through `VortexStdLib::resolve` and `symbolsInModule`              | `symbolEntries` reads each symbol's `d.values` entry op directly, so a name holding `/` or `,` is an ordinary name                                                        |
 | contract kind was the text `"precondition"`/`"postcondition"` built at collection                    | a `ContractKind` enum; its atom is spelled once, at the answer, and a bound atom is compared against that spelling                                                        |
 
-**Left as names.** A dimension is still matched by its cell's text (`'d.test'`), and the wing of
+**Left as names (done in H4b below).** A dimension was still matched by its cell's text (`'d.test'`), and the wing of
 `vortex_param` is still `input`/`output`: a name compared for equality is the audit's own boundary.
 The `cell_link` dimension answer for an unnamed dimension still reads `d.<id>`; nothing parses it
 back. Contract kind as a `d.role` cell was not done: the kind is a closed pair, held as an enum.
@@ -84,6 +84,45 @@ joined spelling is the same `a/b/c` stay distinct, a module or symbol holding `,
 the old atom refused). The existing relation tests (`vortex_logic_test`, `vprolog_compiler_test`,
 `vprolog_e2e_test`, `lens_vprolog_gate_test`, `sql_lens_test`, `vprolog_cell_reference_test`,
 `logic_compile_core_test`) were moved to the new shapes and assert the same answers.
+
+### H4b: dimension and role arguments of the logic relations as cells
+
+Front end only (`apps/common/xanadu/vortex/logic_relations*.{hpp,cpp}`). No change to the VM, core,
+`ArenaManifold`, Vlog, the store or the ops format. Finishes what H4 left as names (finding F7).
+
+**What changed**
+
+| was                                                                                         | now                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cell_link/4` matched its dimension by the cell's text; the answer was a fresh text cell    | `ArgKind::Dimension`: a reference to a cell on the `d.dims` rank. The filter compares cells; the answer is a reference to the dimension cell itself            |
+| an unnamed dimension answered the text `d.<id>`                                             | no fallback: the answer is the cell                                                                                                                             |
+| `vortex_contract` answered the text `precondition`/`postcondition`, matched by text         | `ArgKind::Role`: the answer is a `d.role` cell; `ContractKind` stays an internal enum and maps to `RelationRole`                                                |
+| `vortex_param` answered the text `input`/`output`, matched by text                          | the same, with `ParamSide` mapping to `RelationRole`                                                                                                            |
+
+**Source names resolve once, at lowering.** `emitRelationGoal` asks the provider to resolve an atom
+written where a dimension or role is wanted (`CoreBoundProvider::resolveName`): a dimension by
+`VortexCore::findDimension`, a role from the provider's own two roles. Resolution is source parsing
+and runs as the goal is lowered; at run time a relation only compares cells. A name that is nothing
+is a `LogicRefusal` (`unknown dimension 'x'`, `unknown role 'x'`). A name bound to a variable at run
+time is text and is refused by `checkArguments` as `must be a dimension cell` / `a role cell`, as is
+an integer, a reference to a cell off the rank, or a reference to a cell that merely spells a role.
+
+**Role cells.** There was no shared role-cell mechanism for answers (the existing `d.role` uses hang
+one role cell off each subject, and a dimension gives a cell one inbound slot), and contract items
+are cells of the store that a read-only relation may not link. `RoleCells` mints, once per solve and
+on first use, a rank along `d.role` of four cells (precondition, postcondition, input, output).
+Each is an ordinary arena cell; the only spelling of a role is `roleName`, written as that cell's
+text. They are minted above the scan range, so no enumeration sees them, and `beginSolve` forgets
+them with the marks that release them. A role is told apart by cell identity, not by its text.
+
+**Interaction with H10.** H10 may change how contracts are stored; `collectContracts` is the only
+reader and keeps answering `ContractKind`, so only that collector adapts.
+
+**Tests.** `logic_relations_errors_test`: `LogicRelationDimensionsTest.EqualNamesAreToldApartByCell`
+(two rank dimensions with one name, told apart by reference), `ANonDimensionArgumentIsRefused`,
+`LogicRelationRolesTest.RoleAnswersAreCells`, `ATextCellThatSpellsARoleIsNotThatRole`. Existing
+relation tests now mint their dimensions through `mintDimension` and read role answers with
+`cell_value`; every other answer is unchanged.
 
 ### H7: vagent pid as cells
 
@@ -467,3 +506,48 @@ reload, run). The existing `vortex_closure_export_test` and `vortex_frame_export
 frames and closures with a formal name through promote, reload and resume. The atomicity and stream
 contract tests build their operands from trees; their fuel figures are the tree's measured read work
 where they were the descriptor's byte count.
+
+### H11: VQL's signed dimension is grammar, not a string
+
+Front end only (`apps/common/xanadu/vql/`: parser, compiler, tests). No change to the VM, core,
+`ArenaManifold`, Vlog, the store or the ops format. Closes finding F12.
+
+**What was found.** The parser already produced `SignedDimensionStep` for `link(+d.x, ...)`, and
+every test and design example already used it. Two string forms survived underneath: `link`'s first
+argument, when a string literal, was split on its first character into a direction and a name
+(`compile_selector.cpp`), and a `PathMorphism`'s subject (`$p/+d.comment => [...]`) was the parsed
+step re-packed by `parser.cpp` into the string `"+d.comment"` that `compile_path_morphism.cpp` split
+again. The second was the real one: nothing a user wrote, a parser-to-compiler string round trip.
+
+**What changed**
+
+| was                                                                  | now                                                                                                              |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `link("-x", t)` accepted; a string's first character was the sign    | refused (`Malformed`) with a message naming `link(+d.name, target)`; no shim                                      |
+| `link`'s first argument not a path silently left the name empty      | refused: it must be one signed dimension, plain `d.name`, no `$var`, `~`, `::placement`, `%` creation or predicates |
+| `link(+edge, t)` minted a dimension called `edge`                    | refused: a dimension is spelled `d.name`                                                                         |
+| `PathMorphism::subject` held `"+d.x"` as a `ScalarLiteral`           | `PathMorphism::dimension`, an `optional<SignedDimensionStep>`; absent means `d.content`                          |
+| a modifier on the step before `=>` was dropped by the re-packing     | refused by the compiler (`+d.x%"a" => ...`, `~d.x =>`, `$lens =>`)                                              |
+
+**Decisions**
+
+- **Bare `link(d.x, t)` is the positive direction.** A bare dimension step is `POS` everywhere else
+  in VQL (`SignedDimensionStep::direction` defaults to `POS`, the parser's unsigned branch), so link
+  agrees with a bare `/d.x` rather than getting a rule of its own.
+- **An unminted `d.name` is not an error.** Every VQL step resolves a dimension by
+  `findOrMintDimension`, and a first `link` into a new dimension is how a rank begins; refusing it
+  would make `link` the one verb that could not start one. "Unknown" therefore means *not a
+  dimension name* (no `d.` prefix, empty, a `$` variable): those are compile errors.
+- **Hyphens.** The lexer takes `-` inside an identifier (`d.pin-cur-sor`), so the sign is only the
+  token in front of the name; `link(-d.pin-cur-sor, t)` is the negative direction of that dimension.
+- `VQLCompiler::resolveDimension` already returns the dimension's cell (`DimRef`); the compiler
+  keeps passing it to the `Link` opcode with a `+1`/`-1` constant, as before.
+
+**Other front ends.** Not converted; listed as follow-up candidates in the card report: VPL and
+vicon/vlace were checked for the same pattern (see the report).
+
+**Tests.** `vql_semantics_repair_test`: `LinkTakesASignedDimensionInEitherDirection`,
+`BareLinkDimensionIsThePositiveDirection`, `LinkDimensionNameMayContainHyphens`,
+`LinkStringDimensionIsRefusedNamingTheSyntax`, `LinkRefusesAnArgumentThatIsNotARealDimension`. The
+existing path-morphism tests (`vql_path_morphism_vm_regression_test`, `vql_perspective_test`,
+`vql_hooks_test`) cover the morphism subject through the parser.

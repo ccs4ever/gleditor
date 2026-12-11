@@ -100,7 +100,11 @@ void chargeStepCopyWork(const PathStep &step, FunctorCopyCharge charge) {
     if (doc->nameFilter) chargeString(*doc->nameFilter);
   } else if (const auto *morphism = std::get_if<PathMorphism>(&step.selector)) {
     chargeString(morphism->perspective);
-    chargeValueCopyWork(morphism->subject, charge);
+    if (morphism->dimension) {
+      chargeString(morphism->dimension->dimName);
+      charge(multiplyWork(morphism->dimension->creates.size(),
+                          sizeof(CreateValue)));
+    }
     charge(multiplyWork(morphism->targets.size(), sizeof(ValueExpr)));
     for (const auto &target : morphism->targets)
       chargeValueCopyWork(target, charge);
