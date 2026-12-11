@@ -11,8 +11,7 @@
 namespace zigzag {
 namespace {
 
-constexpr std::string_view closureDescriptorTag = "VORTEX_CLOSURE_DESCRIPTOR/3";
-constexpr std::string_view closureValueTag      = "VORTEX_CLOSURE_VALUE/1";
+constexpr std::string_view closureValueTag = "VORTEX_CLOSURE_VALUE/1";
 
 struct RuntimeObjectSource {
   const Manifold *manifold{};
@@ -223,7 +222,7 @@ classifyRuntimeObjectRoot(const ArenaManifold &arena, const CellRef root,
     return RuntimeObjectClaimResult::ProbeLimitExceeded;
   if (targetTextResult == TextReadResult::Unreadable)
     return RuntimeObjectClaimResult::Unreadable;
-  if (targetText == closureDescriptorTag || targetText == closureValueTag ||
+  if (targetText == closureDescriptorKind || targetText == closureValueTag ||
       targetText == vortexBindingsDescriptorTag)
     return RuntimeObjectClaimResult::Claimed;
   return RuntimeObjectClaimResult::Unreadable;

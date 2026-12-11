@@ -24,6 +24,10 @@ enum class QueryScalarReadError {
 };
 
 inline constexpr std::string_view runtimeObjectProbeText = "<runtime-object>";
+/// What a closure descriptor's kind cell says. A word compared whole, like a
+/// view's rule kinds: the shape of the records beneath it is the ops format's
+/// to version (segmented_ops_spool.hpp), not a number spelled into this text.
+inline constexpr std::string_view closureDescriptorKind = "closure-descriptor";
 inline constexpr std::string_view vortexBindingsDescriptorTag =
     "VORTEX_BINDINGS/1";
 inline constexpr std::string_view runtimeObjectClaimDimensionName =

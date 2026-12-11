@@ -794,6 +794,37 @@ TEST(SegmentedOpsSpoolTest, aVersionSixSegmentIsRefusedNamingBothVersions) {
   EXPECT_EQ(spool.size(), 0U);
 }
 
+TEST(SegmentedOpsSpoolTest, aVersionSevenSegmentIsRefusedNamingBothVersions) {
+  // Version 7 holds a contract as VQL source text and frame and closure
+  // descriptors as text-tagged records; this build reads cell trees, so the
+  // old file must not load.
+  constexpr std::uint32_t textDescriptorsVersion = 7;
+  static_assert(textDescriptorsVersion < xanadu::opsSegmentFormatVersion);
+  const auto dir = scratchDir("textdescriptors");
+  std::vector<CompactOpNode> nodes(1);
+
+  xanadu::OpsSegmentHeader old;
+  old.signature     = xanadu::opsSegmentSignature;
+  old.formatVersion = textDescriptorsVersion;
+  old.headerBytes   = xanadu::opsSegmentHeaderBytes;
+  old.nodeSize      = sizeof(CompactOpNode);
+  old.firstOpIndex  = 1;
+  old.nodeCount     = nodes.size();
+  writeSegmentFileByHand(dir / "v7.ops", nodes, 1, old);
+
+  SegmentedOpsSpool spool;
+  try {
+    std::ignore = spool.addSealedSegment(dir / "v7.ops");
+    FAIL() << "a version 7 segment must be refused";
+  } catch (const xanadu::OpsSegmentUnreadable &e) {
+    EXPECT_THAT(std::string{e.what()},
+                testing::HasSubstr(std::to_string(textDescriptorsVersion)));
+    EXPECT_THAT(std::string{e.what()}, testing::HasSubstr(std::to_string(
+                                           xanadu::opsSegmentFormatVersion)));
+  }
+  EXPECT_EQ(spool.size(), 0U);
+}
+
 TEST(SegmentedOpsSpoolTest, aHeaderThisBuildDoesNotUnderstandIsRefused) {
   const auto dir = scratchDir("unknown");
   std::vector<CompactOpNode> nodes(1);

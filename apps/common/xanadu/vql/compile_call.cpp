@@ -9,7 +9,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vql/closed_functor_syntax.hpp"
 #include "common/xanadu/vql/closure_lambda_syntax.hpp"
-#include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/invocation.hpp"
 

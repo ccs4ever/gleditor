@@ -16,7 +16,7 @@
 namespace zigzag::vortex {
 namespace {
 
-constexpr std::string_view closureDescriptorTag = "VORTEX_CLOSURE_DESCRIPTOR/3";
+constexpr std::string_view closureDescriptorTag = zigzag::closureDescriptorKind;
 constexpr std::string_view closureValueTag      = "VORTEX_CLOSURE_VALUE/1";
 constexpr std::string_view frameReferenceRole   = "ref.frame-descriptor";
 constexpr std::string_view captureCountRole     = "count.capture-streams";
@@ -24,18 +24,19 @@ constexpr std::string_view minFormalRole        = "count.min-formals";
 constexpr std::string_view maxFormalRole        = "count.max-formals";
 constexpr std::string_view variadicFormalRole   = "index.variadic-formal";
 constexpr std::string_view formalNamesPresentRole = "flag.formal-names";
-constexpr std::string_view formalNameRolePrefix   = "name.formal:";
-constexpr std::string_view presenceTrueRole       = "ref.presence-true";
-constexpr std::string_view presenceFalseRole      = "ref.presence-false";
-constexpr std::string_view captureInputRole       = "input.capture";
-constexpr std::string_view appliedInputRole       = "input.applied";
-constexpr std::string_view contextInputRole       = "input.context";
-constexpr std::string_view presenceInputRole      = "input.applied-presence";
-constexpr std::string_view restInputRole          = "input.applied-rest";
-constexpr std::string_view restGroupsInputRole    = "input.applied-rest-groups";
-constexpr std::string_view valueDescriptorRole    = "ref.descriptor";
-constexpr std::string_view environmentStreamRole  = "env.stream";
-constexpr std::string_view environmentMemberRole  = "ref.environment-member";
+// The name is a cell on d.name off the record, not spelled into its role.
+constexpr std::string_view formalNameRole        = "name.formal";
+constexpr std::string_view presenceTrueRole      = "ref.presence-true";
+constexpr std::string_view presenceFalseRole     = "ref.presence-false";
+constexpr std::string_view captureInputRole      = "input.capture";
+constexpr std::string_view appliedInputRole      = "input.applied";
+constexpr std::string_view contextInputRole      = "input.context";
+constexpr std::string_view presenceInputRole     = "input.applied-presence";
+constexpr std::string_view restInputRole         = "input.applied-rest";
+constexpr std::string_view restGroupsInputRole   = "input.applied-rest-groups";
+constexpr std::string_view valueDescriptorRole   = "ref.descriptor";
+constexpr std::string_view environmentStreamRole = "env.stream";
+constexpr std::string_view environmentMemberRole = "ref.environment-member";
 
 ClosureDescriptorError closureError(std::string message) {
   return {.message = std::move(message)};
@@ -197,6 +198,17 @@ void addReferenceRecord(VortexCore &core, const CellRef root,
   tail = record;
 }
 
+/// A record whose value is an index and whose name is a cell of its own on
+/// d.name, so a formal's name is read as a cell and never cut out of a role.
+void addNamedRecord(VortexCore &core, const CellRef root,
+                    const std::string_view role, const std::uint64_t value,
+                    const std::string_view name, std::optional<CellRef> &tail) {
+  addRecord(core, root, role, value, tail);
+  auto &arena = core.arena();
+  expectWritten(
+      arena.link(*tail, core.dims().name, false, arena.makeCell(name)));
+}
+
 bool addWithin(std::size_t &total, std::size_t amount, std::size_t limit);
 
 std::expected<void, ClosureDescriptorError>
@@ -333,17 +345,6 @@ validateClosureSpec(const VortexVM &vm, const ClosureDescriptorSpec &spec) {
       return fail("closure presence source is mapped more than once");
   }
   return {};
-}
-
-std::string formalNameRole(const std::string_view name) {
-  return std::string(formalNameRolePrefix) + std::string(name);
-}
-
-std::optional<std::string_view> formalName(const std::string_view role) {
-  if (!role.starts_with(formalNameRolePrefix) ||
-      role.size() == formalNameRolePrefix.size())
-    return std::nullopt;
-  return role.substr(formalNameRolePrefix.size());
 }
 
 bool addWithin(std::size_t &total, const std::size_t amount,
@@ -519,19 +520,20 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
   if (roleTooLong(frameReferenceRole) || roleTooLong(captureCountRole) ||
       roleTooLong(minFormalRole) || roleTooLong(maxFormalRole) ||
       roleTooLong(variadicFormalRole) || roleTooLong(formalNamesPresentRole) ||
-      roleTooLong(presenceTrueRole) || roleTooLong(presenceFalseRole) ||
-      roleTooLong(captureInputRole) || roleTooLong(appliedInputRole) ||
-      roleTooLong(contextInputRole) || roleTooLong(presenceInputRole) ||
-      roleTooLong(restInputRole) || roleTooLong(restGroupsInputRole) ||
+      roleTooLong(formalNameRole) || roleTooLong(presenceTrueRole) ||
+      roleTooLong(presenceFalseRole) || roleTooLong(captureInputRole) ||
+      roleTooLong(appliedInputRole) || roleTooLong(contextInputRole) ||
+      roleTooLong(presenceInputRole) || roleTooLong(restInputRole) ||
+      roleTooLong(restGroupsInputRole) ||
       zigzag::runtimeObjectProbeText.size() > limits.maxMetadataBytes ||
       closureDescriptorTag.size() > limits.maxMetadataBytes)
     return std::unexpected(
         closureError("closure descriptor metadata exceeds its byte limit"));
   if (spec.formalNames)
     for (const auto &name : *spec.formalNames)
-      if (name && roleTooLong(formalNameRole(*name)))
+      if (name && name->size() > limits.maxMetadataBytes)
         return std::unexpected(
-            closureError("closure formal-name role exceeds its byte limit"));
+            closureError("closure formal name exceeds its byte limit"));
   if (spec.frameDescriptor &&
       *spec.frameDescriptor >
           static_cast<CellRef>(std::numeric_limits<std::int64_t>::max()))
@@ -572,8 +574,8 @@ VortexVM::makeClosureDescriptor(const ClosureDescriptorSpec &spec) try {
       for (std::size_t index = 0; index < spec.formalNames->size(); ++index) {
         const auto &name = (*spec.formalNames)[index];
         if (!name) continue;
-        addRecord(core_, root, formalNameRole(*name),
-                  static_cast<std::uint64_t>(index), tail);
+        addNamedRecord(core_, root, formalNameRole,
+                       static_cast<std::uint64_t>(index), *name, tail);
       }
     }
     for (const auto &input : spec.frameInputs) {
@@ -703,20 +705,28 @@ VortexVM::closureDescriptor(const CellRef root) const try {
       if (!boolean || *boolean != (*role == presenceTrueRole))
         return fail("closure presence reference has an invalid Bool value");
       reference = target;
-    } else if (const auto name = formalName(*role)) {
+    } else if (*role == formalNameRole) {
       if (static_cast<std::uint64_t>(*value) > SIZE_MAX)
         return fail("closure formal-name index is not representable");
+      const auto nameCell =
+          boundedMetadataLink(arena, *record, core_.dims().name, DimVector::POS,
+                              closureLimits_.maxMetadataRelations);
+      if (!nameCell) return fail(nameCell.error().message);
+      if (!*nameCell)
+        return fail("closure formal-name record has no name cell");
+      const auto name =
+          boundedText(arena, **nameCell, closureLimits_.maxMetadataBytes);
+      if (!name || name->empty())
+        return fail("closure formal name is empty or exceeds its byte limit");
       const auto nameIndex = static_cast<std::size_t>(*value);
-      if (name->size() > closureLimits_.maxMetadataBytes ||
-          !addWithin(formalNameBytes, name->size(),
+      if (!addWithin(formalNameBytes, name->size(),
                      closureLimits_.maxMetadataBytes) ||
           std::ranges::any_of(formalNameRecords, [&](const auto &item) {
             return item.first == nameIndex || item.second == *name;
           }))
         return fail(
             "closure formal name is duplicate or exceeds its byte limit");
-      formalNameRecords.emplace_back(static_cast<std::size_t>(*value),
-                                     std::string(*name));
+      formalNameRecords.emplace_back(nameIndex, *name);
     } else if (*role == captureInputRole || *role == appliedInputRole ||
                *role == contextInputRole || *role == presenceInputRole ||
                *role == restInputRole || *role == restGroupsInputRole) {
