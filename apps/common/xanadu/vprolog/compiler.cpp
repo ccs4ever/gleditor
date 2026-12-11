@@ -15,11 +15,15 @@
 namespace xanadu::vprolog {
 
 Compiler::Compiler(zigzag::vortex::VortexCore &core)
-    : core_(core), vm_(core), vlog_{.m     = core.arena(),
-                                    .clone = core.dims().clone,
-                                    .grab  = core.dims().grab,
-                                    .step  = core.dims().step,
-                                    .vars  = core.dims().vars},
+    : core_(core), vm_(core),
+      vlog_{.m       = core.arena(),
+            .clone   = core.dims().clone,
+            .grab    = core.dims().grab,
+            .step    = core.dims().step,
+            .vars    = core.dims().vars,
+            .name    = core.dims().name,
+            .open    = core.mintDimension("d.open"),
+            .varName = core.mintDimension("d.var-name")},
       stdlib_(core, vm_) {}
 
 zigzag::CellRef Compiler::getOrCreatePredicate(std::string_view functor,
@@ -51,9 +55,7 @@ Compiler::lowerTerm(const Term &term,
       return it->second;
     }
     zigzag::CellRef freshVar = vlog_.makeVar();
-    zigzag::CellRef nameCell = core_.arena().makeCell(var->name);
-    zigzag::expectWritten(
-        core_.arena().link(freshVar, core_.dims().name, false, nameCell));
+    vlog_.nameVar(freshVar, var->name);
     varMap[var->name] = freshVar;
     return freshVar;
   }
