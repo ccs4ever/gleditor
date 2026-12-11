@@ -172,19 +172,21 @@ TEST(VPrologE2ETest, IntrospectVortexHyperstructureE2E) {
   EXPECT_NE(resInst.output.find("S = 1, L = #CLAMP_MIN"), std::string::npos);
 
   // Contracts along +/-d.contract
-  auto resCont = runProcess(
-      bin + " --headless -e \"vortex_contract('std:math', div, T, L).\"");
+  auto resCont =
+      runProcess(bin + " --headless -e \"vortex_contract('std:math', div, T, "
+                       "L), cell_value(T, N).\"");
   EXPECT_EQ(resCont.exitCode, 0);
-  EXPECT_NE(resCont.output.find("T = precondition, L = #REQUIRE_NON_ZERO"),
+  EXPECT_NE(resCont.output.find("L = #REQUIRE_NON_ZERO, N = precondition"),
             std::string::npos);
 
   // Parameter wings
-  auto resParam = runProcess(
-      bin + " --headless -e \"vortex_param('std:math', max, W, S, T).\"");
+  auto resParam = runProcess(bin + " --headless -e \"vortex_param('std:math', "
+                                   "max, V, S, T), cell_value(V, W).\"");
   EXPECT_EQ(resParam.exitCode, 0);
-  EXPECT_NE(resParam.output.find("W = input, S = 0"), std::string::npos);
-  EXPECT_NE(resParam.output.find("W = input, S = 1"), std::string::npos);
-  EXPECT_NE(resParam.output.find("W = output, S = 0"), std::string::npos);
+  EXPECT_NE(resParam.output.find("W = input"), std::string::npos);
+  EXPECT_NE(resParam.output.find("S = 0"), std::string::npos);
+  EXPECT_NE(resParam.output.find("S = 1"), std::string::npos);
+  EXPECT_NE(resParam.output.find("W = output"), std::string::npos);
 }
 
 TEST(VPrologE2ETest, CutPruningAlternatives) {

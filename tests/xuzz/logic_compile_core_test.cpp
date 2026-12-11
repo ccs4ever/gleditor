@@ -426,7 +426,7 @@ TEST(LogicCompileCoreTest, UnloweredBuiltinsRefuseByNameButUnknownNamesFail) {
       "transclude(X, Y, Z).",
       "xanalink(X, Y, Z).",
       "cell_value(C, X).",
-      "cell_link(C, d, X, Y).",
+      "cell_link(C, D, X, Y).",
       "cell_span(C, X, Y).",
       "bridge_edge(X, Y).",
       "bridge_edge(X, Y, Z).",

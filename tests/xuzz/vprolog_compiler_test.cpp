@@ -333,23 +333,26 @@ TEST(VPrologCompilerTest, IntrospectVortexContractsAndParams) {
 
   // std:math/div has a precondition: #REQUIRE_NON_ZERO
   CompiledQuery qDiv =
-      h.compiler.compileQuery("vortex_contract('std:math', div, Type, Label)");
+      h.compiler.compileQuery("vortex_contract('std:math', div, Type, Label), "
+                              "cell_value(Type, Kind)");
   auto divSols = h.compiler.solve(qDiv);
   ASSERT_GE(divSols.size(), 1u);
-  EXPECT_EQ(divSols[0].formatted.at("Type"), "precondition");
+  EXPECT_EQ(divSols[0].formatted.at("Kind"), "precondition");
   EXPECT_EQ(divSols[0].formatted.at("Label"), "#REQUIRE_NON_ZERO");
 
   // std:math/abs has a postcondition: #REQUIRE_NON_NEGATIVE
   CompiledQuery qAbs =
-      h.compiler.compileQuery("vortex_contract('std:math', abs, Type, Label)");
+      h.compiler.compileQuery("vortex_contract('std:math', abs, Type, Label), "
+                              "cell_value(Type, Kind)");
   auto absSols = h.compiler.solve(qAbs);
   ASSERT_GE(absSols.size(), 1u);
-  EXPECT_EQ(absSols[0].formatted.at("Type"), "postcondition");
+  EXPECT_EQ(absSols[0].formatted.at("Kind"), "postcondition");
   EXPECT_EQ(absSols[0].formatted.at("Label"), "#REQUIRE_NON_NEGATIVE");
 
   // std:math/max has input and output wings introspectable via vortex_param/5
   CompiledQuery qParams = h.compiler.compileQuery(
-      "vortex_param('std:math', max, Wing, Slot, Target)");
+      "vortex_param('std:math', max, Side, Slot, Target), "
+      "cell_value(Side, Wing)");
   auto paramSols = h.compiler.solve(qParams);
   // max has 2 inputs and 1 output
   ASSERT_EQ(paramSols.size(), 3u);

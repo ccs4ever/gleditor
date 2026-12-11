@@ -1061,14 +1061,15 @@ goal would enumerate nothing. The contract this section adds:
 With that, a Prolog goal is uniform across sources:
 
 ```prolog
-cell_link(Dir, 'd.contains', 1, Child).      % children of a container
+cell_link(Dir, 'd.contains', 1, Child).      % children of a container; 'd.contains' is
+                                             % resolved to its dimension cell at lowering
 cell_link(C, 'd.role', 1, V), cell_value(V, 'dir').  % C is a directory
 cell_link(A, 'd.ref', 1, B).                 % any cross-reference, any source
 ```
 
 ### 9A.3 Canonical derived predicates and `extkey/2`
 
-The two-goal join `cell_link(C,'d.role',pos,V), cell_value(V,Role)` is correct but verbose, and it
+The two-goal join `cell_link(C,'d.role',1,V), cell_value(V,Role)` is correct but verbose, and it
 binds an opaque numeric `CellRef` the querier cannot relate to the source. Two canonical additions,
 written once in the shared stdlib (Vortex §9), not per lens:
 
