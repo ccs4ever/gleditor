@@ -188,3 +188,144 @@ match leaves nothing bound and no mark outstanding, capture order equals `varOrd
 text, and an executor test where an `await` naming one field of a nested record is satisfied by a fuller
 fact with its fields in another order and not by one with another value.
 
+
+## V1e: retraction and revision keep the old belief
+
+Owner-approved, ruling O2: retracting or revising a belief keeps the old belief; plan for the worst
+case of update frequency; consider a history dimension so bank scans never see retracted ones.
+vagent only: Vlog, the VM and the operations format are untouched.
+
+**What was there.** A belief is `agent -d.belief-> bank -d.clause-> clause -d.grab-> term`
+(`MetaRuntime::believe`, `meta.cpp`). `forget` called `unlinkRank(clause, d.clause)` and the host
+`revise` verb did the same to every clause on the bank before asserting (`executor.cpp`, the
+`HostVerb::Revise` arm), so a retracted belief was reachable from nothing and never promoted. The
+meta-level `revise` was `forget` then `believe`, and the host verb fired no `on -p` for what it
+cleared. `unlinkRank` is retired from every one of those sites: `forget`, `revise`, `untell` and the host
+`revise` verb.
+
+**Design.** Retiring a clause moves it, it does not drop it.
+
+| edge                                    | meaning                                                              |
+| --------------------------------------- | -------------------------------------------------------------------- |
+| `bank -d.belief-history-> clause`       | the retired clauses of the bank, most recently retired first         |
+| `clause -d.belief-history-> clause`     | the chain: each retired clause names the one retired before it       |
+| `clause -d.retracted-> scalar`          | the turn it was retired on, when the retiring caller had a turn      |
+| `newClause -d.supersedes-> oldClause`   | what a revise replaced; walking it is that belief's own revision log |
+
+- **The live rank is untouched in shape.** `beliefsOf` walks `bank -d.clause->` exactly as before, so
+  `believes`, the belief `await`, `holds`/`maintain` and `stageBeliefTriggers` never see a retired
+  clause. There is no filter and no flag to test: a retired clause is on another rank.
+- **O(1) retire.** The history is prepended at the bank (unlink the bank's edge, link the new head
+  to the old head, link the bank to the new head), never appended: `rankTail` walks the rank, so an
+  append would make the Nth retraction cost N. Reading `d.belief-history` walks newest first, which
+  is the order a reader wants.
+- **Retired-at.** `believe` already records the turn a belief was learned on (`d.source` ->
+  `turn`). The retirement turn is a scalar cell on its own dimension, `d.retracted`, written only
+  when the caller has a turn (the host verbs `forget`, `revise` and `untell` do; a direct
+  `MetaRuntime::forget(pred, term)` passes none and none is invented). It is a single value, so it
+  is a bare scalar rather than a `d.source`-style keyed record. Who retracted is not recorded:
+  `forget` has no peer, and `d.source` on the clause already names who asserted.
+- **Supersession.** `revise(old, new)` links the new clause to the first clause it retired. The
+  host's one-term `revise` retires the whole bank, so it links the most recently retired clause.
+  A revise that retired nothing links nothing, so `d.supersedes` never points at an invention.
+- **Dimension names** `d.belief-history`, `d.retracted` and `d.supersedes` are filed in
+  `kAgentDimensionNames` (`lineage.hpp`), or a session mint would fork the fold's resolution into a
+  twin (`lineage.hpp`, the comment above the table).
+- **New API**: `beliefHistoryOf(predicate)`, `supersededBy(clause)`, `retractedAt(clause)`,
+  `reviseBank(predicate, term, peer, turn)`; `forget` gained an optional turn.
+
+### Trigger semantics
+
+`on -p` fires **once for each live belief that leaves the live rank, at the moment it leaves**, by
+whichever verb retired it, staged against the fact as it stood (`retireClause` stages before moving).
+
+| action                                   | `on -p`                              | `on +p`           |
+| ---------------------------------------- | ------------------------------------ | ----------------- |
+| `forget p(x)`, `untell p(x)`             | once per live clause matching `p(x)` | no                |
+| `revise p(y)` (host verb, one term)      | once per live clause on the bank     | once, for `p(y)`  |
+| `MetaRuntime::revise(p, old, new)`       | once per live clause matching `old`  | once, for `new`   |
+| `forget` matching nothing                | no                                   | no                |
+| anything reading `d.belief-history`      | no (it is a read, nothing moves)     | no                |
+
+The one change from before: the host `revise` verb cleared the bank by `unlinkRank` and fired no
+`on -p` for the clauses it removed, while the meta-level `revise` did. That was an inconsistency,
+not a rule, and one definition is simpler: a retirement fires, whoever does it. The existing
+`BeliefRetractRunsTheMinusTrigger` is unchanged and still says what it said.
+
+### Worst case: a belief revised every turn
+
+A sensor reading revised once per turn is the case O2 names. Measured, not estimated (the tests
+below print the numbers):
+
+- **Live path: constant.** The live bank is one clause at any time, so `beliefsOf` returns one
+  clause after 1 revise and after 1,000. `ARevisedEveryTurnBeliefKeepsTheLiveBankAtOneClause`
+  asserts it, and asserts the cells one revise mints are the same for the 10th and the 1,000th.
+- **Cells per revise: 9** (arena cells minted by one `revise`, the same at the 10th and the
+  1,000th). The clause, the `d.source` record with its `peer` and `turn` keyed records and scalars
+  and so on are what `believe` always minted; the retirement itself adds one cell, the
+  `d.retracted` scalar, and four link writes (two when the history is empty).
+- **Operations per revise: 23** (`ARevisePromotesTheSameOperationsEveryTime`: 50, 100 and 200
+  revises promote 7,099, 8,249 and 10,549 operations over a fixed base, so 50 more revises cost
+  1,150 operations and 100 more cost 2,300, exactly linear). This is append-only growth, linear in
+  revisions, and unavoidable: each revision is a fact that happened. A 1,000-revise chain
+  promotes without recursing (`RetiredBeliefsSurviveRegenesis`).
+- **What it replaces.** Before, the retired clause was unreachable and promote never carried it, so
+  the persisted growth was zero per revise. I did not measure that on the old build; it follows
+  from promote's reachability rule, and it is exactly the loss O2 rules out.
+- **At one revise per turn** the history grows by that many operations per turn per revised belief,
+  for ever. It is never walked on the live path, so it costs storage and promote time (promote
+  carries what is reachable from the agent, and the history is reachable), not matching time.
+
+**Chosen: the history is a chain nothing on the live path touches, with no summary and no ceiling.**
+Its price is the linear growth above, paid in the lineage store only.
+
+### Alternatives refused
+
+- **A flag on the clause (`d.retracted` filtered by `beliefsOf`)**. Every scan would walk every
+  retired clause to skip it, so the live path would cost O(revisions). This is the shape the owner
+  asked us to avoid ("bank scans never see retracted ones").
+- **A per-belief summary or compaction policy with a system setting** (keep the last N, summarise
+  the rest). It needs a tunable and a number, and the number is a ceiling a user has to work around:
+  an agent that wants its full history must raise it and one that does not pays to keep it. It also
+  rewrites what happened. Append-only already keeps the superseded operations in the store's
+  hypertime, so a bound would only hide history from the live arena, not reclaim anything. No
+  setting is added, so there is no `defaultSettingSpecs()` entry. If someone later needs a bound,
+  it is a reader's view over this chain (stop walking after N), not a deletion.
+- **Promotion only at turn boundaries.** Promote already runs at the settle; delaying it would
+  not reduce what is minted, and would leave a revision a crash could lose.
+- **A separate history bank cell per predicate.** One more cell per predicate to allocate and
+  find, for a rank the bank cell already carries on its own dimension.
+- **Appending to the history.** Costs a rank walk per retirement (see above).
+- **Linking the history only through `d.supersedes`.** A plain `forget` has no successor, so a
+  retracted belief that was never revised would hang off nothing and be lost: the bank needs its
+  own rank.
+
+### Lineage
+
+Retired beliefs are reachable from their bank, which hangs off the agent, and `regenesisCycle`
+promotes everything reachable from the agent root. **The history therefore survives genesis and
+relearn, by decision**, not by accident: a history that vanished at the first checkpoint would make
+O2 a promise kept only until the next restart. The `.vagent` source mints initial beliefs at genesis
+through `believe` (`decls.cpp`), which writes no history, so source-minted beliefs start with none.
+
+The persisted shape changes (three new dimensions, and a store of the old shape does not name them),
+so `kLineageShapeVersion` is **3** (`records.hpp`). A store at 2 is refused by number
+(`StoreOfAnOlderLineageShapeIsRefusedNamingBoth` takes version-1 programmatically;
+`AStoreOfLineageShapeTwoIsRefused` pins the literal 2), by the check V1c added.
+
+A retirement made on a persisted belief also crosses the next fold: the clause leaves the live rank
+and joins the history, and both reach the next arena (`ARetirementOnAPersistedBeliefReachesTheNextFold`).
+That is the case `regenesisCycle`'s comment warns about (a removed base edge does not cross), and
+the test is what shows it holds here; the mechanism was not traced further.
+
+### Also closed here (V1d's two open items)
+
+- **A seeded compound compares structurally.** `matchInto` compared a captured `CellValue` with
+  `==`, which for a compound capture (a `CellReference`) is cell identity: an adopted argument
+  holding `Inner(1)` and a fact holding another cell for the same term did not agree. `sameValue`
+  now compares two references by identity and, failing that, by `termMatches` (`Vlog::unify` under
+  a released mark). Test: `ASeededCompoundCaptureComparesByStructure`.
+- **The open marking is load-bearing.** With the `markOpen` call at `marshal.hpp:157` replaced by a
+  no-op and the tree rebuilt, `AwaitOnAFieldSubsetWakesOnAFullerFact` fails (the outbox holds 0
+  answers where 1 was expected); with it restored the test passes. The change was reverted and is
+  not in this commit.

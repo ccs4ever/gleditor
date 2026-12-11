@@ -24,6 +24,7 @@
 #include "common/xanadu/vagent/executor.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
+#include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -1529,4 +1530,128 @@ TEST(VagentLineageTest, RoleMarksSurviveRegenesis) {
   const auto holder = a1.linked(*rec, core1.dims().values, Posward);
   ASSERT_TRUE(holder.has_value());
   EXPECT_TRUE(StepMarks::has(a1, *holder, marks.varSlot));
+}
+
+// V1e: retired beliefs are reachable from their bank, so the promote that
+// carries the live belief carries them too. They survive genesis, and what
+// they cost in operations is the same for the Nth revise as for the first.
+namespace {
+
+struct BeliefChain {
+  std::size_t live{0};
+  std::size_t history{0};
+  std::optional<std::int64_t> newestRetractedAt;
+};
+
+BeliefChain readBank(ArenaManifold &arena, CellRef agent) {
+  BeliefChain out;
+  const auto beliefDim  = arena.dimensionNamed("d.belief").value();
+  const auto clauseDim  = arena.dimensionNamed("d.clause").value();
+  const auto historyDim = arena.dimensionNamed("d.belief-history").value();
+  const auto retiredDim = arena.dimensionNamed("d.retracted").value();
+  for (const auto bank : zigzag::rankAfter(arena, agent, beliefDim)) {
+    if (arena.textOf(bank) != "reading") continue;
+    out.live = std::ranges::distance(zigzag::rankAfter(arena, bank, clauseDim));
+    for (const auto clause : zigzag::rankAfter(arena, bank, historyDim)) {
+      if (out.history++ == 0)
+        if (const auto at = arena.linked(clause, retiredDim, Posward))
+          out.newestRetractedAt = arena.asInt64(*at);
+    }
+  }
+  return out;
+}
+
+/// Revise one reading @p revises times in a fresh agent, then run one
+/// regenesis cycle. Returns the operations the cycle appended.
+std::size_t opsForRevises(int revises, BeliefChain *after = nullptr) {
+  LineageHarness h;
+  auto &ctx      = *h.context;
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "agent A { on Tick { } }");
+  EXPECT_TRUE(artifacts.has_value());
+  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  EXPECT_TRUE(image.has_value());
+  auto binds =
+      mintMetaBindSet(ctx.arena, ctx.core, ctx.core.home(), image->agentCell);
+  EXPECT_TRUE(binds.has_value());
+  MetaRuntime meta(ctx.core, ctx.vm, *binds);
+  const auto peer = ctx.arena.makeCell("peer");
+  const auto term = [&](std::int64_t n) {
+    return ctx.core.vlog().makeTerm("reading", {ctx.arena.makeScalarCell(n)});
+  };
+  EXPECT_TRUE(meta.believe("reading", term(0), peer, 0).has_value());
+  for (int i = 1; i <= revises; ++i)
+    EXPECT_TRUE(
+        meta.revise("reading", term(i - 1), term(i), peer, i).has_value());
+  const auto before = h.lineage.opCount();
+  auto c1           = regenesisCycle(h.lineage, ctx.arena, image->agentCell, 0);
+  EXPECT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  if (c1 && after) *after = readBank(c1->context->arena, c1->agentCell);
+  return h.lineage.opCount() - before;
+}
+
+} // namespace
+
+TEST(VagentLineageTest, RetiredBeliefsSurviveRegenesis) {
+  // A thousand: the chain is a rank, and promote must not recurse down it.
+  BeliefChain chain;
+  (void)opsForRevises(1000, &chain);
+  EXPECT_EQ(chain.live, 1u);
+  EXPECT_EQ(chain.history, 1000u)
+      << "genesis keeps the history; it is not dropped";
+  EXPECT_EQ(chain.newestRetractedAt, std::optional<std::int64_t>{1000});
+}
+
+TEST(VagentLineageTest, ARevisePromotesTheSameOperationsEveryTime) {
+  const auto at50  = opsForRevises(50);
+  const auto at100 = opsForRevises(100);
+  const auto at200 = opsForRevises(200);
+  std::fprintf(stderr,
+               "V1e: promoted ops: 50 revises %zu, 100 revises %zu, 200 "
+               "revises %zu (%.1f per revise)\n",
+               at50, at100, at200, static_cast<double>(at200 - at100) / 100.0);
+  // Linear: the second hundred costs what the first hundred did.
+  EXPECT_EQ(at200 - at100, (at100 - at50) * 2);
+}
+
+// What a second cycle does with a retirement made on a persisted belief: the
+// live clause leaves the live rank and joins the history, and both facts
+// reach the next fold.
+TEST(VagentLineageTest, ARetirementOnAPersistedBeliefReachesTheNextFold) {
+  LineageHarness h;
+  auto &ctx      = *h.context;
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "agent A { on Tick { } }");
+  ASSERT_TRUE(artifacts.has_value());
+  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  ASSERT_TRUE(image.has_value());
+  auto binds =
+      mintMetaBindSet(ctx.arena, ctx.core, ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds.has_value());
+  MetaRuntime meta(ctx.core, ctx.vm, *binds);
+  const auto peer = ctx.arena.makeCell("peer");
+  const auto term = ctx.core.vlog().makeTerm(
+      "reading", {ctx.arena.makeScalarCell(std::int64_t{1})});
+  ASSERT_TRUE(meta.believe("reading", term, peer, 1).has_value());
+  auto c1 = regenesisCycle(h.lineage, ctx.arena, image->agentCell, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1    = c1->context->arena;
+  auto &core1 = c1->context->core;
+  EXPECT_EQ(readBank(a1, c1->agentCell).live, 1u);
+
+  auto binds1 = mintMetaBindSet(a1, core1, core1.home(), c1->agentCell);
+  ASSERT_TRUE(binds1.has_value());
+  MetaRuntime meta1(core1, c1->context->vm, *binds1);
+  const auto again =
+      core1.vlog().makeTerm("reading", {a1.makeScalarCell(std::int64_t{1})});
+  ASSERT_EQ(meta1.forget("reading", again, 2), 1u);
+  EXPECT_EQ(readBank(a1, c1->agentCell).live, 0u);
+
+  auto c2 = regenesisCycle(h.lineage, a1, c1->agentCell, 0);
+  ASSERT_TRUE(c2.has_value()) << (c2 ? "" : c2.error());
+  const auto after = readBank(c2->context->arena, c2->agentCell);
+  EXPECT_EQ(after.live, 0u);
+  EXPECT_EQ(after.history, 1u);
 }

@@ -83,6 +83,11 @@ inline constexpr std::string_view kAgentDimensionNames[] = {
     "d.subgoal",
     "d.outbox",
     "d.belief",
+    // O2: a retired belief moves here, off the live rank, with the turn it
+    // left on and the clause a revise replaced.
+    "d.belief-history",
+    "d.retracted",
+    "d.supersedes",
     "d.pending",
     "d.source",
     "d.extends",
