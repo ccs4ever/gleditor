@@ -405,7 +405,7 @@ std::vector<CellRef> VQLCompiler::emitViewStep(
       refusal = "VQL a placement modifier on a step through a dynamic view is "
                 "not compiled to Vortex; only dimension steps, then value() or "
                 "count(), follow a view";
-    else if (mounts_.contains(dimension->dimName))
+    else if (mounts_.contains(mountKey(dimension->dimName)))
       refusal = "VQL mounted dimension '" + dimension->dimName +
                 "' on a step through a dynamic view is not compiled to Vortex";
   }

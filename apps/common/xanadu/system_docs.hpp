@@ -9,8 +9,10 @@
 #include <filesystem>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -122,6 +124,15 @@ inline constexpr std::string_view kDimOverlayClaims  = "d.overlay-claims";
 inline constexpr std::string_view kDimSchemas        = "d.schemas";
 inline constexpr std::string_view kDimAlternates     = "d.alternates";
 inline constexpr std::string_view kDimDefault        = "d.default";
+/// A setting's call arguments, a rank hung posward from its master cell: each
+/// cell is one argument, so a binding such as "view with these three axes" is
+/// cells and not words in the setting's name. Its presence is also what marks a
+/// keymap store as the shape this build reads (see requireKeymapShape).
+inline constexpr std::string_view kDimArgs = "d.args";
+
+/// The top-level group of system://keymap whose members are user macros. A
+/// macro is a member of this group; its name is never a prefix.
+inline constexpr std::string_view kKeymapMacroGroup = "macro";
 
 namespace palette {
 // WCAG AAA OkLCH Palette constants
@@ -882,7 +893,13 @@ struct SettingValue {
 
 struct SettingEntry {
   std::string name;
+  /// Where the setting hangs in the group tree, read from the group cells.
   std::vector<std::string> groupPath;
+  /// The setting's own name inside its group (its clone's text), without the
+  /// path that `name` carries for dotted settings.
+  std::string leafName;
+  /// Call arguments, in rank order along d.args; empty for most settings.
+  std::vector<std::string> args;
   std::string notes;
   SettingSchema schema;
   SettingValue value;
@@ -903,6 +920,13 @@ struct SettingSpec {
   std::string name;
   std::string notes;
   std::vector<SettingSchemaShape> schemas;
+  /// When set, the setting lives in exactly this group path (empty: outside
+  /// every group) and `name` is its leaf taken verbatim; a `.` in it is a
+  /// character of the name, not a group separator. When unset, `name` is split
+  /// on `.` into groups, as the shipped defaults are written.
+  std::optional<std::vector<std::string>> groupPath;
+  /// Call arguments, minted as cells on d.args from the setting.
+  std::vector<std::string> args;
 };
 
 class SystemStoreModel {
@@ -932,6 +956,11 @@ public:
   }
   [[nodiscard]] gleditor::cpp26::optional<const SettingEntry &>
   find(std::string_view name) const noexcept;
+  /// The setting @p leaf inside exactly @p groupPath; unlike find() it cannot
+  /// be fooled by a name that spells the same as another setting's path.
+  [[nodiscard]] gleditor::cpp26::optional<const SettingEntry &>
+  findIn(std::span<const std::string> groupPath,
+         std::string_view leaf) const noexcept;
 
   // Generic value queries
   [[nodiscard]] double getDouble(std::string_view name,
@@ -963,6 +992,10 @@ public:
                                       std::string_view name,
                                       std::span<const CellValue> values);
 
+  static MicroversionId updateEntry(Store &store, MicroversionId version,
+                                    const SettingEntry &entry,
+                                    std::span<const CellValue> values);
+
   static MicroversionId resetToDefault(Store &store,
                                        std::optional<MicroversionId> parent,
                                        std::string_view name);
@@ -990,6 +1023,11 @@ MicroversionId setSetting(Store &store, std::optional<MicroversionId> parent,
   (vals.emplace_back(std::forward<Args>(args)), ...);
   return setSetting(store, parent, name, std::span<const CellValue>{vals});
 }
+
+/// setSetting for the setting @p leaf of exactly @p groupPath.
+MicroversionId setSettingIn(Store &store, std::optional<MicroversionId> parent,
+                            std::span<const std::string> groupPath,
+                            std::string_view leaf, const CellValue &value);
 
 MicroversionId resetSettingToDefault(Store &store,
                                      std::optional<MicroversionId> parent,
@@ -1035,9 +1073,31 @@ inline constexpr std::string_view kModalGlobalCommands =
     "input.modalGlobalCommands";
 }
 
+/**
+ * @class KeymapShapeUnreadable
+ * @brief Thrown for a keymap store written before call arguments were cells.
+ *
+ * Refused by name like the other store formats: an old keymap may spell a
+ * binding's arguments inside its name, and reading that as a plain action
+ * would bind a key to something that no longer dispatches.
+ */
+class KeymapShapeUnreadable : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
+
+/// Throws KeymapShapeUnreadable when @p store is a keymap whose dimensions
+/// resolve but which has no d.args. A store whose names cannot be read at all
+/// (another permascroll) is left alone: that is not an old shape.
+void requireKeymapShape(const Store &store);
+
 struct KeymapConfig {
   std::vector<std::string> modalGlobalCommands{"std:xuzz/quit"};
+  /// Action name and key combination. Macros are not here: they are the
+  /// members of the keymap's `macro` group, loaded by the Vortex host.
   std::vector<std::pair<std::string, std::string>> bindings;
+  /// The arguments of the bindings that have any, by action name.
+  std::unordered_map<std::string, std::vector<std::string>> arguments;
   [[nodiscard]] std::optional<std::string>
   bindingFor(std::string_view action) const;
 

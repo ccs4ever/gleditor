@@ -363,9 +363,9 @@ file `make lint` rejects; `tools/check-config-harmony.sh` (run by both targets) 
   plus canonical bits in `value`. Canonicalisation is for equality, never addresses. Signalling NaN
   refused. `makeScalarCell()` is deliberately not a `makeCell()` overload.
 - `system_docs.hpp/.cpp` — the five system xanadocs (`system://keymap|settings|layout|ui|pouches`)
-  as configuration-as-structure over ten dimensions (`d.dims`, `d.vars`, `d.values`, `d.groups`,
-  `d.subgroups`, `d.clone`, `d.notes`, `d.schemas`, `d.alternates`, `d.default`), with schema
-  validation and defaults; the heaviest emitter of Structure operations in the tree. Adding a
+  as configuration-as-structure over eleven dimensions (`d.dims`, `d.vars`, `d.values`, `d.groups`,
+  `d.subgroups`, `d.clone`, `d.notes`, `d.schemas`, `d.alternates`, `d.default`, `d.args`), with
+  schema validation and defaults; the heaviest emitter of Structure operations in the tree. Adding a
   setting means adding a `defaultSettingSpecs()` entry, which is easy to skip.
 - `multi_store.hpp` — many stores composed in **one arena** via a `d.stores` rank; foreign cells are
   attached and proxied in the composite arena.
@@ -482,7 +482,7 @@ Rules:
   built enfilade (spanfilade, chronofilade, holefilade, layoutfilade, arrayfilade).
 - [`osmic-microversioning-and-dag.md`](design/osmic-microversioning-and-dag.md) — hypertime naming.
 - [`system-xanadocs-customization-and-metasystem.md`](design/system-xanadocs-customization-and-metasystem.md)
-  — the settings model; §6.2 is the live ten-dimension geometry, §4.1 preset sharing is unbuilt.
+  — the settings model; §6.2 is the live eleven-dimension geometry, §4.1 preset sharing is unbuilt.
 - [`xudu-zigzag-unified-hypermedia-bridge.md`](design/xudu-zigzag-unified-hypermedia-bridge.md) and
   [`xudu-zigzag-hypermedia-bridge-next-stage.md`](design/xudu-zigzag-hypermedia-bridge-next-stage.md)
   — the bridge (`UniversalLinkEnd`, `BridgeCoordinator`, Spanfilade as canonical discovery); the

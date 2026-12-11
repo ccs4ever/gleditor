@@ -451,23 +451,6 @@ bool VortexHost::dispatchAction(std::string_view actionName,
     return true;
   }
 
-  // UI actions
-  if (actionName.starts_with("view ") ||
-      actionName.starts_with("std:ui/view ") ||
-      canonical.starts_with("std:ui/view ")) {
-    std::string_view target = actionName;
-    if (!target.starts_with("view ") && !target.starts_with("std:ui/view ")) {
-      target = canonical;
-    }
-    std::string_view rest = target.substr(target.find(' ') + 1);
-    std::istringstream iss{std::string(rest)};
-    std::string dx;
-    std::string dy;
-    std::string dz;
-    iss >> dx >> dy >> dz;
-    setView(axes, dx, dy, dz);
-    return true;
-  }
   if (actionName == "swap-xy" || canonical == "std:ui/swap_axes") {
     primary_.stdlib.swapAxes(axes);
     return true;
@@ -537,6 +520,17 @@ bool VortexHost::dispatchAction(std::string_view actionName,
   }
 
   return false;
+}
+
+bool VortexHost::dispatchCall(const std::string_view routine,
+                              const std::span<const std::string> args,
+                              ViewAxisBinding &axes) {
+  if (routine == "view" || routine == "std:ui/view") {
+    if (args.size() != 3) return false;
+    setView(axes, args[0], args[1], args[2]);
+    return true;
+  }
+  return args.empty() && dispatchAction(routine);
 }
 
 void VortexHost::setView(ViewAxisBinding &axes, std::string_view dimX,
@@ -1132,6 +1126,27 @@ VortexHost::solveLogicBatchParallel(const std::vector<std::string> &goalQueries,
   return results;
 }
 
+namespace {
+/// Files a macro as a member of the keymap's `macro` group. The group path is
+/// given, not parsed out of the name, so a macro called "a.b" is one macro.
+xanadu::MicroversionId persistMacro(xanadu::Store &store,
+                                    const xanadu::MicroversionId parent,
+                                    const std::string_view name,
+                                    const std::string_view vqlExpr) {
+  xanadu::SettingSpec spec{
+      .name    = std::string(name),
+      .notes   = "User macro: " + std::string(name),
+      .schemas = {{.expectedTypes = {"string"},
+                   .defaultValues = {std::string{vqlExpr}}}},
+      .groupPath =
+          std::vector<std::string>{std::string{xanadu::kKeymapMacroGroup}}};
+  auto version = xanadu::ensureSetting(store, parent, spec);
+  const std::array group{std::string{xanadu::kKeymapMacroGroup}};
+  return xanadu::setSettingIn(store, version, group, name,
+                              std::string(vqlExpr));
+}
+} // namespace
+
 bool VortexHost::defineMacro(std::string_view name, std::string_view vqlExpr,
                              xanadu::Store *persistStore) {
   macroRegistry_[std::string(name)] = std::string(vqlExpr);
@@ -1148,15 +1163,7 @@ bool VortexHost::defineMacro(std::string_view name, std::string_view vqlExpr,
               *persistStore, xanadu::SystemDocKind::Keymap, parent);
         }
       }
-      xanadu::SettingSpec spec{
-          .name    = "macro." + std::string(name),
-          .notes   = "User macro: " + std::string(name),
-          .schemas = {{.expectedTypes = {"string"},
-                       .defaultValues = {std::string{vqlExpr}}}}};
-      parent = xanadu::ensureSetting(*persistStore, parent, spec);
-      parent = xanadu::setSetting(*persistStore, parent,
-                                  "macro." + std::string(name),
-                                  std::string(vqlExpr));
+      parent = persistMacro(*persistStore, parent, name, vqlExpr);
       persistStore->repointCurrentVersion(parent);
       return true;
     } catch (const std::exception &err) {
@@ -1174,9 +1181,10 @@ void VortexHost::loadMacrosFromStore(const xanadu::Store &keymapStore) {
   }
   const auto model = xanadu::SystemStoreModel::fromStore(keymapStore);
   for (const auto &s : model.settings()) {
-    if (s.name.starts_with("macro.")) {
-      std::string macroName     = s.name.substr(6);
-      macroRegistry_[macroName] = s.value.asString(0);
+    // Membership is the group cell the setting hangs from, not its spelling.
+    if (s.groupPath.size() == 1 &&
+        s.groupPath.front() == xanadu::kKeymapMacroGroup) {
+      macroRegistry_[s.leafName] = s.value.asString(0);
     }
   }
 }
@@ -1195,24 +1203,19 @@ xanadu::MicroversionId VortexHost::saveMacroToStore(
           keymapStore, xanadu::SystemDocKind::Keymap, parent);
     }
   }
-  xanadu::SettingSpec spec{
-      .name    = "macro." + std::string(macroName),
-      .notes   = "User macro: " + std::string(macroName),
-      .schemas = {{.expectedTypes = {"string"},
-                   .defaultValues = {std::string{vqlExpr}}}}};
-  parent = xanadu::ensureSetting(keymapStore, parent, spec);
-  parent =
-      xanadu::setSetting(keymapStore, parent, "macro." + std::string(macroName),
-                         std::string(vqlExpr));
+  parent = persistMacro(keymapStore, parent, macroName, vqlExpr);
   if (!keyBinding.empty()) {
+    // Outside every group and taken verbatim, so a macro whose name happens to
+    // read like a group path ("macro.x") is still one binding, not a macro.
     xanadu::SettingSpec bindSpec{
-        .name    = std::string(macroName),
-        .notes   = "Key binding for macro " + std::string(macroName),
-        .schemas = {{.expectedTypes = {"string"},
-                     .defaultValues = {std::string{keyBinding}}}}};
+        .name      = std::string(macroName),
+        .notes     = "Key binding for macro " + std::string(macroName),
+        .schemas   = {{.expectedTypes = {"string"},
+                       .defaultValues = {std::string{keyBinding}}}},
+        .groupPath = std::vector<std::string>{}};
     parent = xanadu::ensureSetting(keymapStore, parent, bindSpec);
-    parent = xanadu::setSetting(keymapStore, parent, macroName,
-                                std::string(keyBinding));
+    parent = xanadu::setSettingIn(keymapStore, parent, {}, macroName,
+                                  std::string(keyBinding));
   }
   keymapStore.repointCurrentVersion(parent);
   return parent;

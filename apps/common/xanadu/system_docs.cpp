@@ -6,6 +6,7 @@
 #include "common/xanadu/vql/shape_limits.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
@@ -55,6 +56,12 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "maps an application action identifier to a key combination "
            "string.\n\n"
            "Schema:\n"
+           "A binding is a setting named for its action, whose value is the "
+           "key combination. An action that takes arguments (view takes the "
+           "three axis names) keeps them as one cell each along d.args from "
+           "the setting; no argument is ever written into the name. User "
+           "macros are the members of the macro group, whose value is the "
+           "macro's query; they are bound by a setting of the macro's name.\n"
            "new-doc: Action shortcut to create a new sovereign document. "
            "Default is Ctrl+N.\n"
            "open-doc: Action shortcut to open an existing xanadoc from "
@@ -2095,6 +2102,7 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
   const auto schemasDim = getOrMakeDim(store, cur, manifold, kDimSchemas);
   getOrMakeDim(store, cur, manifold, kDimAlternates);
   getOrMakeDim(store, cur, manifold, kDimDefault);
+  getOrMakeDim(store, cur, manifold, kDimArgs);
 
   // Set home cell description of dimensions in use
   constexpr std::string_view kHomeDesc =
@@ -2114,7 +2122,8 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
       "expected type clones\n"
       "- d.alternates: alternative schema shape choices (posward between blank "
       "cells)\n"
-      "- d.default: default value cell (posward from each schema type clone)";
+      "- d.default: default value cell (posward from each schema type clone)\n"
+      "- d.args: call arguments, one cell each (posward from the setting)";
   cur      = store.setCellText(cur, home, kHomeDesc);
   manifold = store.rebuildManifold(cur);
 
@@ -2195,6 +2204,7 @@ MicroversionId ensureSetting(Store &store,
   const auto schemasDim     = getOrMakeDim(store, cur, localM, kDimSchemas);
   const auto altsDim        = getOrMakeDim(store, cur, localM, kDimAlternates);
   const auto defaultDim     = getOrMakeDim(store, cur, localM, kDimDefault);
+  const auto argsDim        = getOrMakeDim(store, cur, localM, kDimArgs);
   folded                    = localM;
   const zigzag::Manifold *m = &folded.value();
   const auto &reader        = static_cast<const SpanReader &>(store);
@@ -2203,14 +2213,28 @@ MicroversionId ensureSetting(Store &store,
     throw std::logic_error("system settings version has no home cell");
   }
 
-  // A master setting cell already on d.vars means there is nothing to mint.
-  if (cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m, spec.name, reader)) {
+  // A dotted name is its own identity: its master cell is on d.vars already.
+  // An explicit path is checked in its group below, because the same leaf may
+  // legitimately exist in another group.
+  if (!spec.groupPath &&
+      cellNamed(zigzag::rankAfter(*m, *home, varsDim), *m, spec.name, reader)) {
     return cur;
   }
   const auto lastMasterVar = zigzag::rankTail(*m, *home, varsDim);
 
-  // Parse group hierarchy tokens
-  const auto tokens = splitTokens(spec.name, '.');
+  // Parse group hierarchy tokens, or take the path as given.
+  auto tokens = spec.groupPath ? *spec.groupPath : splitTokens(spec.name, '.');
+  if (spec.groupPath) {
+    tokens.push_back(spec.name);
+  }
+  const std::string masterName = spec.groupPath ? [&] {
+    std::string joined;
+    for (const auto &token : tokens) {
+      joined += (joined.empty() ? "" : ".") + token;
+    }
+    return joined;
+  }()
+                                                : spec.name;
   const auto emptyGroupCell =
       m->linked(*home, groupsDim, zigzag::DimVector::POS);
 
@@ -2273,8 +2297,14 @@ MicroversionId ensureSetting(Store &store,
     targetGroupCell = currentGroup;
   }
 
+  if (spec.groupPath &&
+      cellNamed(zigzag::rankAfter(*m, targetGroupCell, varsDim), *m,
+                tokens.back(), reader)) {
+    return cur;
+  }
+
   // Mint master setting cell on d.vars from home
-  cur                   = store.makeCell(cur, spec.name);
+  cur                   = store.makeCell(cur, masterName);
   const auto masterCell = store.cellRefOf(cur).value();
   folded                = store.rebuildManifold(cur);
   m                     = &folded.value();
@@ -2310,6 +2340,17 @@ MicroversionId ensureSetting(Store &store,
                            noteRef);
     folded = store.rebuildManifold(cur);
     m      = &folded.value();
+  }
+
+  // Call arguments: one cell each along d.args from the master.
+  auto prevArg = masterCell;
+  for (const auto &arg : spec.args) {
+    cur                = store.makeCell(cur, arg);
+    const auto argCell = store.cellRefOf(cur).value();
+    cur = store.setLink(cur, prevArg, argsDim, zigzag::DimVector::POS, argCell);
+    folded  = store.rebuildManifold(cur);
+    m       = &folded.value();
+    prevArg = argCell;
   }
 
   // Schemas and defaults
@@ -2572,6 +2613,8 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
   const auto schemasDim   = dim(kDimSchemas);
   const auto altsDim      = dim(kDimAlternates);
   const auto defaultDim   = dim(kDimDefault);
+  const auto cloneDim     = dim(kDimClone);
+  const auto argsDim      = dim(kDimArgs);
 
   const auto text = [&](const zigzag::CellRef cell) {
     return manifold.textOf(cell, *reader);
@@ -2612,6 +2655,38 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
                   std::views::transform(readGroupNode) |
                   std::ranges::to<std::vector>();
 
+  // Where each master setting hangs, read off the group cells: a master's
+  // clone sits on d.vars under its group and d.clone leads back to the master.
+  // The path is therefore what the store holds, not a reading of the name.
+  struct Placement {
+    std::vector<std::string> path;
+    std::string leaf;
+  };
+  std::unordered_map<zigzag::CellRef, Placement> placements;
+  if (cloneDim) {
+    std::function<void(const zigzag::CellRef, std::vector<std::string>)> place =
+        [&](const zigzag::CellRef gCell, std::vector<std::string> path) {
+          for (const auto clone : zigzag::rankAfter(manifold, gCell, varsDim)) {
+            if (const auto master =
+                    manifold.linked(clone, *cloneDim, zigzag::DimVector::NEG)) {
+              placements.emplace(*master, Placement{path, text(clone)});
+            }
+          }
+          if (const auto head = zigzag::step(manifold, gCell, subgroupsDim)) {
+            for (const auto sub : zigzag::rank(manifold, *head, groupsDim)) {
+              auto below = path;
+              below.push_back(text(sub));
+              place(sub, std::move(below));
+            }
+          }
+        };
+    for (const auto top : zigzag::rankAfter(manifold, homeCell, groupsDim)) {
+      std::vector<std::string> path;
+      if (const auto name = text(top); !name.empty()) path.push_back(name);
+      place(top, std::move(path));
+    }
+  }
+
   // One alternative schema: the type clones on d.schemas after its blank
   // cell, each with its default on d.default when it has one.
   const auto shapeOf = [&](const zigzag::CellRef blank) {
@@ -2629,11 +2704,23 @@ SystemStoreModel::fromManifold(const ManifoldT &manifold,
   // Read master settings along d.vars
   for (const auto setCell : zigzag::rankAfter(manifold, homeCell, varsDim)) {
     SettingEntry entry;
-    entry.nameCell  = setCell;
-    entry.name      = text(setCell);
-    entry.groupPath = splitTokens(entry.name, '.');
-    if (!entry.groupPath.empty()) {
-      entry.groupPath.pop_back();
+    entry.nameCell = setCell;
+    entry.name     = text(setCell);
+    if (const auto placed = placements.find(setCell);
+        placed != placements.end()) {
+      entry.groupPath = placed->second.path;
+      entry.leafName  = placed->second.leaf;
+    } else {
+      // A store with no clone cells for this setting: the name is all there is.
+      entry.groupPath = splitTokens(entry.name, '.');
+      if (!entry.groupPath.empty()) {
+        entry.leafName = entry.groupPath.back();
+        entry.groupPath.pop_back();
+      }
+    }
+    if (argsDim) {
+      entry.args = zigzag::rankAfter(manifold, setCell, *argsDim) |
+                   std::views::transform(text) | std::ranges::to<std::vector>();
     }
     entry.notes = noteOf(setCell).value_or(std::string{});
 
@@ -2686,6 +2773,14 @@ gleditor::cpp26::optional<const SettingEntry &>
 SystemStoreModel::find(const std::string_view name) const noexcept {
   return gleditor::findRef(
       settings_, [name](const SettingEntry &s) { return s.name == name; });
+}
+
+gleditor::cpp26::optional<const SettingEntry &>
+SystemStoreModel::findIn(const std::span<const std::string> groupPath,
+                         const std::string_view leaf) const noexcept {
+  return gleditor::findRef(settings_, [&](const SettingEntry &s) {
+    return s.leafName == leaf && std::ranges::equal(s.groupPath, groupPath);
+  });
 }
 
 namespace {
@@ -2905,6 +3000,15 @@ MicroversionId SystemStoreModel::updateSetting(
                                 "' not found in store");
   }
 
+  return updateEntry(store, curVer, *entry, values);
+}
+
+MicroversionId
+SystemStoreModel::updateEntry(Store &store, const MicroversionId curVer,
+                              const SettingEntry &entry_,
+                              const std::span<const CellValue> values) {
+  const auto *entry           = &entry_;
+  const std::string_view name = entry_.name;
   std::string err;
   if (!validate(entry->schema, values, &err)) {
     throw std::invalid_argument("Schema violation for setting '" +
@@ -2991,6 +3095,39 @@ MicroversionId setSetting(Store &store,
                           const std::string_view name,
                           const std::span<const CellValue> values) {
   return SystemStoreModel::updateSetting(store, parent, name, values);
+}
+
+MicroversionId setSettingIn(Store &store,
+                            const std::optional<MicroversionId> parent,
+                            const std::span<const std::string> groupPath,
+                            const std::string_view leaf,
+                            const CellValue &value) {
+  const auto version = parent.value_or(store.primaryCurrentVersion());
+  const auto model   = SystemStoreModel::fromStore(store, version);
+  const auto entry   = model.findIn(groupPath, leaf);
+  if (!entry) {
+    throw std::invalid_argument("Setting '" + std::string(leaf) +
+                                "' not found in its group");
+  }
+  return SystemStoreModel::updateEntry(store, version, *entry,
+                                       std::span<const CellValue>{&value, 1});
+}
+
+void requireKeymapShape(const Store &store) {
+  if (store.opCount() == 0 || !store.homeCell()) return;
+  const auto manifold = store.rebuildManifold(store.primaryCurrentVersion());
+  const auto resolves = [&](const std::string_view name) {
+    return manifold.dimensionNamed(name, store).has_value();
+  };
+  const bool readable = std::ranges::all_of(
+      std::array{kDimVars, kDimValues, kDimGroups, kDimSubgroups, kDimClone},
+      resolves);
+  if (readable && !resolves(kDimArgs)) {
+    throw KeymapShapeUnreadable(
+        "the keymap has no d.args dimension: it was written before a "
+        "binding's call arguments were cells, and it may name them in the "
+        "binding's own name");
+  }
 }
 
 MicroversionId resetSettingToDefault(Store &store,
@@ -3260,8 +3397,15 @@ KeymapConfig KeymapConfig::fromStore(const Store &store) {
       for (std::string command; commands >> command;) {
         cfg.modalGlobalCommands.push_back(std::move(command));
       }
+    } else if (s.groupPath.size() == 1 &&
+               s.groupPath.front() == kKeymapMacroGroup) {
+      // A macro's value is a query, not a key combination; the host loads it.
+      continue;
     } else {
       cfg.bindings.emplace_back(s.name, s.value.asString(0));
+      if (!s.args.empty()) {
+        cfg.arguments.emplace(s.name, s.args);
+      }
     }
   }
   return cfg;
