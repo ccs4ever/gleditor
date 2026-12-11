@@ -279,7 +279,8 @@ struct PathMorphism {
   enum class Op : std::uint8_t { Arrow, Transclude };
   Op op{Op::Arrow};
   std::string perspective; ///< optional "@persp:"
-  ValueExpr subject;       ///< StringLiteral, SignedDimension, VariableRef
+  /// The `+d.x` / `-d.x` step written before `=>`; absent means d.content.
+  std::optional<SignedDimensionStep> dimension;
   std::vector<ValueExpr> targets; ///< Sprout list or single ValueExpr
   bool isSproutList{false};
 };
