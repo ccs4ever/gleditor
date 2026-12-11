@@ -124,10 +124,12 @@ inline constexpr std::string_view kDimOverlayClaims  = "d.overlay-claims";
 inline constexpr std::string_view kDimSchemas        = "d.schemas";
 inline constexpr std::string_view kDimAlternates     = "d.alternates";
 inline constexpr std::string_view kDimDefault        = "d.default";
-/// A setting's call arguments, a rank hung posward from its master cell: each
-/// cell is one argument, so a binding such as "view with these three axes" is
-/// cells and not words in the setting's name. Its presence is also what marks a
-/// keymap store as the shape this build reads (see requireKeymapShape).
+/// A setting's ordered cell arguments, hung posward from its master cell:
+/// each cell is one argument. A keymap binding keeps a routine's call
+/// arguments here, and input.modalGlobalCommands keeps one allowed command
+/// per cell, so neither is words in the setting's value. Its presence is also
+/// what marks a keymap store as the shape this build reads (see
+/// requireKeymapShape).
 inline constexpr std::string_view kDimArgs = "d.args";
 
 /// The top-level group of system://keymap whose members are user macros. A
@@ -898,7 +900,7 @@ struct SettingEntry {
   /// The setting's own name inside its group (its clone's text), without the
   /// path that `name` carries for dotted settings.
   std::string leafName;
-  /// Call arguments, in rank order along d.args; empty for most settings.
+  /// Cell arguments, in rank order along d.args; empty for most settings.
   std::vector<std::string> args;
   std::string notes;
   SettingSchema schema;
@@ -925,7 +927,7 @@ struct SettingSpec {
   /// character of the name, not a group separator. When unset, `name` is split
   /// on `.` into groups, as the shipped defaults are written.
   std::optional<std::vector<std::string>> groupPath;
-  /// Call arguments, minted as cells on d.args from the setting.
+  /// Cell arguments, minted as cells on d.args from the setting.
   std::vector<std::string> args;
 };
 

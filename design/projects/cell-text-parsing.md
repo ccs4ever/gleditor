@@ -60,19 +60,20 @@ store or any on-disk format. Finding F7.
 
 **What changed**
 
-| was                                                                                                  | now                                                                                                                                                                       |
-| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cell_link/4` direction was the atom `pos`/`neg`, compared by text                                   | an `Int64` sign, the value `DimVector` already is (`1`, `-1`), as the `#ZZ_*` operands carry it; any other bound value is a `RelationError` naming `cell_link/4`            |
-| `cell_span/2` answered the text `"[start,len]"`, matched by text equality                            | `cell_span/3`: the cell, the start and the length as two `Int64` scalar cells, each compared as a number                                                                  |
-| `vortex_instruction/3`, `vortex_contract/3`, `vortex_param/4` took `'module/symbol'`, re-split      | `vortex_instruction/4`, `vortex_contract/4`, `vortex_param/5` take the module and the symbol as two arguments; `symbolEntries` walks `d.stdlib` then `d.vars` by cells    |
-| `vortex_function/3` (and `stdlib_function/3`) answered the joined path                               | removed; `/1` and `/2` already answer module and symbol                                                                                                                   |
-| collectors resolved `m + "/" + s` through `VortexStdLib::resolve` and `symbolsInModule`              | `symbolEntries` reads each symbol's `d.values` entry op directly, so a name holding `/` or `,` is an ordinary name                                                        |
-| contract kind was the text `"precondition"`/`"postcondition"` built at collection                    | a `ContractKind` enum; its atom is spelled once, at the answer, and a bound atom is compared against that spelling                                                        |
+| was                                                                                            | now                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cell_link/4` direction was the atom `pos`/`neg`, compared by text                             | an `Int64` sign, the value `DimVector` already is (`1`, `-1`), as the `#ZZ_*` operands carry it; any other bound value is a `RelationError` naming `cell_link/4`       |
+| `cell_span/2` answered the text `"[start,len]"`, matched by text equality                      | `cell_span/3`: the cell, the start and the length as two `Int64` scalar cells, each compared as a number                                                               |
+| `vortex_instruction/3`, `vortex_contract/3`, `vortex_param/4` took `'module/symbol'`, re-split | `vortex_instruction/4`, `vortex_contract/4`, `vortex_param/5` take the module and the symbol as two arguments; `symbolEntries` walks `d.stdlib` then `d.vars` by cells |
+| `vortex_function/3` (and `stdlib_function/3`) answered the joined path                         | removed; `/1` and `/2` already answer module and symbol                                                                                                                |
+| collectors resolved `m + "/" + s` through `VortexStdLib::resolve` and `symbolsInModule`        | `symbolEntries` reads each symbol's `d.values` entry op directly, so a name holding `/` or `,` is an ordinary name                                                     |
+| contract kind was the text `"precondition"`/`"postcondition"` built at collection              | a `ContractKind` enum; its atom is spelled once, at the answer, and a bound atom is compared against that spelling                                                     |
 
-**Left as names (done in H4b below).** A dimension was still matched by its cell's text (`'d.test'`), and the wing of
-`vortex_param` is still `input`/`output`: a name compared for equality is the audit's own boundary.
-The `cell_link` dimension answer for an unnamed dimension still reads `d.<id>`; nothing parses it
-back. Contract kind as a `d.role` cell was not done: the kind is a closed pair, held as an enum.
+**Left as names (done in H4b below).** A dimension was still matched by its cell's text
+(`'d.test'`), and the wing of `vortex_param` is still `input`/`output`: a name compared for equality
+is the audit's own boundary. The `cell_link` dimension answer for an unnamed dimension still reads
+`d.<id>`; nothing parses it back. Contract kind as a `d.role` cell was not done: the kind is a
+closed pair, held as an enum.
 
 **Consequence for queries.** The old spellings are refused loudly: `cell_link(F, D, pos, T)` is a
 type error, and the old arities fall to the wrong-arity refusal that names the arities that exist.
@@ -92,12 +93,12 @@ Front end only (`apps/common/xanadu/vortex/logic_relations*.{hpp,cpp}`). No chan
 
 **What changed**
 
-| was                                                                                         | now                                                                                                                                                             |
-| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cell_link/4` matched its dimension by the cell's text; the answer was a fresh text cell    | `ArgKind::Dimension`: a reference to a cell on the `d.dims` rank. The filter compares cells; the answer is a reference to the dimension cell itself            |
-| an unnamed dimension answered the text `d.<id>`                                             | no fallback: the answer is the cell                                                                                                                             |
-| `vortex_contract` answered the text `precondition`/`postcondition`, matched by text         | `ArgKind::Role`: the answer is a `d.role` cell; `ContractKind` stays an internal enum and maps to `RelationRole`                                                |
-| `vortex_param` answered the text `input`/`output`, matched by text                          | the same, with `ParamSide` mapping to `RelationRole`                                                                                                            |
+| was                                                                                      | now                                                                                                                                                 |
+| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cell_link/4` matched its dimension by the cell's text; the answer was a fresh text cell | `ArgKind::Dimension`: a reference to a cell on the `d.dims` rank. The filter compares cells; the answer is a reference to the dimension cell itself |
+| an unnamed dimension answered the text `d.<id>`                                          | no fallback: the answer is the cell                                                                                                                 |
+| `vortex_contract` answered the text `precondition`/`postcondition`, matched by text      | `ArgKind::Role`: the answer is a `d.role` cell; `ContractKind` stays an internal enum and maps to `RelationRole`                                    |
+| `vortex_param` answered the text `input`/`output`, matched by text                       | the same, with `ParamSide` mapping to `RelationRole`                                                                                                |
 
 **Source names resolve once, at lowering.** `emitRelationGoal` asks the provider to resolve an atom
 written where a dimension or role is wanted (`CoreBoundProvider::resolveName`): a dimension by
@@ -110,10 +111,10 @@ an integer, a reference to a cell off the rank, or a reference to a cell that me
 **Role cells.** There was no shared role-cell mechanism for answers (the existing `d.role` uses hang
 one role cell off each subject, and a dimension gives a cell one inbound slot), and contract items
 are cells of the store that a read-only relation may not link. `RoleCells` mints, once per solve and
-on first use, a rank along `d.role` of four cells (precondition, postcondition, input, output).
-Each is an ordinary arena cell; the only spelling of a role is `roleName`, written as that cell's
-text. They are minted above the scan range, so no enumeration sees them, and `beginSolve` forgets
-them with the marks that release them. A role is told apart by cell identity, not by its text.
+on first use, a rank along `d.role` of four cells (precondition, postcondition, input, output). Each
+is an ordinary arena cell; the only spelling of a role is `roleName`, written as that cell's text.
+They are minted above the scan range, so no enumeration sees them, and `beginSolve` forgets them
+with the marks that release them. A role is told apart by cell identity, not by its text.
 
 **Interaction with H10.** H10 may change how contracts are stored; `collectContracts` is the only
 reader and keeps answering `ContractKind`, so only that collector adapts.
@@ -131,11 +132,11 @@ ops format or `ArenaManifold`.
 
 **What changed**
 
-| was                                                                                         | now                                                                                                                              |
-| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `RoleCells` minted four `d.role` cells per solve, so one query's role was not another's      | `VortexCore::initGenesis` mints `SystemRole`'s four cells once, as a rank along `d.role` off home; `roleCell(role)`/`roleOf(cell)` |
-| `RelationRole`, `roleName` lived in `logic_relations_internal.hpp`                           | `SystemRole`/`roleName` live in `vortex_core.hpp`; `RelationRole` is an alias; `RoleCells` and `beginSolve` reset are deleted     |
-| `bridge_edge/3` matched its dimension by the cell's text and answered a fresh text cell       | `ArgKind::Dimension`: resolved at lowering, refused when unknown or not a dimension cell; the answer is the dimension cell       |
+| was                                                                                     | now                                                                                                                                |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `RoleCells` minted four `d.role` cells per solve, so one query's role was not another's | `VortexCore::initGenesis` mints `SystemRole`'s four cells once, as a rank along `d.role` off home; `roleCell(role)`/`roleOf(cell)` |
+| `RelationRole`, `roleName` lived in `logic_relations_internal.hpp`                      | `SystemRole`/`roleName` live in `vortex_core.hpp`; `RelationRole` is an alias; `RoleCells` and `beginSolve` reset are deleted      |
+| `bridge_edge/3` matched its dimension by the cell's text and answered a fresh text cell | `ArgKind::Dimension`: resolved at lowering, refused when unknown or not a dimension cell; the answer is the dimension cell         |
 
 **Why genesis.** A role has to be the same cell in every query, so it must outlive a solve's marks;
 the only layer every front end shares is the core, which already mints the system dimensions the
@@ -145,15 +146,15 @@ same way (find by text over a base that holds them, else mint). The roles hang o
 
 **Existing vocabulary.** Every other `d.role` use (the lenses' `sql.row`, `git.commit`, the
 projector's `xudu_span`) hangs a text classifier cell off each subject; it names what a cell is, not
-a side of a relation, and nothing compares it by identity. Those stay as they are; folding them
-into canonical cells is a separate decision.
+a side of a relation, and nothing compares it by identity. Those stay as they are; folding them into
+canonical cells is a separate decision.
 
 **Tests.** `VortexCoreTest.SystemRoleCellsAreOneCanonicalGenesisRank`,
 `LogicRelationRolesTest.ARoleIsTheSameCellAcrossSolves`; the H4b `RoleAnswersAreCells` and
-`ATextCellThatSpellsARoleIsNotThatRole` still hold; `LogicRelationDimensionsTest.
-BridgeEdgeToldApartDimensionsWithOneName` and `BridgeEdgeRefusesNonDimensionArguments`.
-The relation error cases keep source names (`unknown dimension 'd.nosuch'`) distinct from runtime type
-refusals (`must be a dimension cell`).
+`ATextCellThatSpellsARoleIsNotThatRole` still hold;
+`LogicRelationDimensionsTest. BridgeEdgeToldApartDimensionsWithOneName` and
+`BridgeEdgeRefusesNonDimensionArguments`. The relation error cases keep source names
+(`unknown dimension 'd.nosuch'`) distinct from runtime type refusals (`must be a dimension cell`).
 
 ### H7: vagent pid as cells
 
@@ -162,18 +163,17 @@ the ops format. Finding F13 (the pid part).
 
 **What changed**
 
-| was                                                                                                                                         | now                                                                                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| the `pid` and `$parentPid` records held `<nlen>:<node><clen>:<cursor>:<epoch>:<seq>` text, split back with `find(':')` and `std::stoull`    | the record's value is a pid cell; node and cursor are text cells on `d.pid-node` and `d.pid-cursor`, epoch and sequence are scalar cells on `d.pid-epoch` and `d.pid-sequence`; nothing is split |
-| members were found by comparing two rendered strings (`memberForPid`, the stop-from-parent check, the `Moved` rebind, the drain's remote test) | the same lookups compare `ActorPid` values read from the cells (`readPid` / `writePid` in `records.hpp`, shared by the adapter and the executor)                                              |
-| `renderPid` / `parsePid` in the adapter, a private copy of `MeshActorRuntime::pidKey`                                                       | deleted; `wireRequestSuffix` renders the pid into a wire `requestId` at the send boundary, written once and never read back                                                                    |
+| was                                                                                                                                            | now                                                                                                                                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| the `pid` and `$parentPid` records held `<nlen>:<node><clen>:<cursor>:<epoch>:<seq>` text, split back with `find(':')` and `std::stoull`       | the record's value is a pid cell; node and cursor are text cells on `d.pid-node` and `d.pid-cursor`, epoch and sequence are scalar cells on `d.pid-epoch` and `d.pid-sequence`; nothing is split |
+| members were found by comparing two rendered strings (`memberForPid`, the stop-from-parent check, the `Moved` rebind, the drain's remote test) | the same lookups compare `ActorPid` values read from the cells (`readPid` / `writePid` in `records.hpp`, shared by the adapter and the executor)                                                 |
+| `renderPid` / `parsePid` in the adapter, a private copy of `MeshActorRuntime::pidKey`                                                          | deleted; `wireRequestSuffix` renders the pid into a wire `requestId` at the send boundary, written once and never read back                                                                      |
 
 **Why dims per component.** The old form needed a length prefix because a node or cursor could
 contain the separator; a cell holds its text whole, so a node named `a1:b` or a cursor `1:b:c` can
-no longer be mistaken for a boundary (two different pids used to be able to render alike). The
-four dims are filed in `kAgentDimensionNames` with the other role dims. Epoch and sequence are
-`uint64`; the scalar cell is signed, so the bits cross by `bit_cast` both ways and the full range
-round-trips.
+no longer be mistaken for a boundary (two different pids used to be able to render alike). The four
+dims are filed in `kAgentDimensionNames` with the other role dims. Epoch and sequence are `uint64`;
+the scalar cell is signed, so the bits cross by `bit_cast` both ways and the full range round-trips.
 
 **The wire.** `ActorMessage` already carries `ActorPid` as a structure, not text, so nothing about
 the pid is parsed on receipt. The only text the pid still produces is the `requestId` dedupe suffix
@@ -197,14 +197,14 @@ store or the ops format. Findings F11 and F17.
 
 **What changed**
 
-| was                                                                                                     | now                                                                                                                                                              |
-| ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `marshalPatternExpr` minted a `?name` text cell per variable                                            | a `Vlog` variable cell (a bare cell on the `d.vars` rank, via `Vlog::makeVar`); its name is a display cell on the new `d.pattern-name` dim, `_` has no name      |
-| `termUnifies`, `unifyCollect`, `varOrder` tested `text.front() == '?'` and stripped it with `substr(1)` | `PatternVars::isVar` asks rank membership; `nameOf` reads the display name only to key the capture map and order the handler's parameters                        |
+| was                                                                                                     | now                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `marshalPatternExpr` minted a `?name` text cell per variable                                            | a `Vlog` variable cell (a bare cell on the `d.vars` rank, via `Vlog::makeVar`); its name is a display cell on the new `d.pattern-name` dim, `_` has no name           |
+| `termUnifies`, `unifyCollect`, `varOrder` tested `text.front() == '?'` and stripped it with `substr(1)` | `PatternVars::isVar` asks rank membership; `nameOf` reads the display name only to key the capture map and order the handler's parameters                             |
 | `unifyCollect` compared and captured by hand                                                            | variables are bound with `Vlog::unify` under an `ArenaManifold` mark that is always released, then the env is read off `deref(var)`; a name already in env constrains |
-| a repeated `?x` was two cells sharing a spelling                                                        | the later cell is unified with the first at marshal time, so one name is one clone rank                                                                          |
-| `factValue` parsed text with `strtoll`/`strtod` and mapped `"true"`/`"false"`                           | deleted: typed bits, else the text. Every fact cell is minted typed (`marshalTermExpr`, `makeScalarCell`)                                                         |
-| `decls.cpp` stripped a leading `?` from `LogicVariable` text                                            | removed; the lexer never includes the `?` in the name                                                                                                            |
+| a repeated `?x` was two cells sharing a spelling                                                        | the later cell is unified with the first at marshal time, so one name is one clone rank                                                                               |
+| `factValue` parsed text with `strtoll`/`strtod` and mapped `"true"`/`"false"`                           | deleted: typed bits, else the text. Every fact cell is minted typed (`marshalTermExpr`, `makeScalarCell`)                                                             |
+| `decls.cpp` stripped a leading `?` from `LogicVariable` text                                            | removed; the lexer never includes the `?` in the name                                                                                                                 |
 
 The `?x` that a user writes in vagent source is still parsed by the lexer and parser into a
 `LogicVariable` node; that is source parsing and stays. What is gone is any later reading of a
@@ -222,8 +222,9 @@ values are copied out first.
 structural walk (functor text, arity, children) stays in vagent and only variable nodes go through
 `Vlog::unify`. Nested compound captures still compare by functor text, as before.
 
-**Old stores.** The shape is the cells, so there is no tag to bump. An old pattern cell with the text
-`?x` is now an ordinary constant and will not capture; programs regenerate from `.vagent` source.
+**Old stores.** The shape is the cells, so there is no tag to bump. An old pattern cell with the
+text `?x` is now an ordinary constant and will not capture; programs regenerate from `.vagent`
+source.
 
 **Tests.** `vagent_meta_test` (`PatternVariableBindsByUnification`,
 `RepeatedVariableAndSeededNameConstrain`, `ConstantStartingWithQuestionMarkIsNotAVariable`,
@@ -331,34 +332,34 @@ separate owner ruling and is untouched.
 
 **What changed**
 
-| was                                                                                                                                                             | now                                                                                                                                                                                                                                                |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VortexStdLib::call(CellRef)` read `arena.textOf(fnOp)` and branched on `starts_with("#ARRAY_")`, `"#ZZ_"`, `"#NAV_"`, `"#UI_"`, `"#BRIDGE_"`, `"#GOAL_"` and on 21 exact names | `RoutineKind` (`vortex_stdlib.hpp`) and `VortexStdLib::routineKinds_`, a map keyed by cell filled by `mintRoutine` / `mintAcknowledgement`, the shape of `VortexVM::opcodeMap_`; `call` switches on `routineOf(fnOp)`                           |
-| the label was both display text and dispatch key                                                                                                                | `kRoutineTable` is the one table of kinds and labels; the label is written on the cell and never read back. Any cell whose text spells a routine is not one and falls through to the bindings like any other opcode cell                           |
-| `#UI_*` and `#BRIDGE_*` of any spelling answered 1                                                                                                              | every cell minted by `buildUiModule` / `buildBridgeModule` is registered `Acknowledge`; the `#ZZ_*` and `#NAV_*` extras that never matched an exact name stay unregistered and keep running through their bindings, as they did                    |
-| `VortexHost::cloneSymbolToChain` minted a text cell for any path starting with `#`                                                                              | `opcodeInfoLabelled` (`opcode_table.hpp`) answers a palette entry from the opcode table, and the clone is a real opcode cell (`VortexVM::mintOpcode`) labelled with the entry; a `#` path naming no opcode is no longer a cell, it resolves as a path |
-| `toDouble`/`toInt` (VM), `toInt64`/`toDoubleVal` (stdlib), `stoll` in `mesh_evaluator.cpp` and `checkedValueIndex`: `stod`/`stoll` of a string, `0` on failure   | `numeric_coercion.hpp`: `integerOf`/`realOf` return `std::expected<T, NotNumber>`; `requireInteger`/`requireReal` throw `OperandIsNotANumber` for sites that cannot continue                                                                       |
+| was                                                                                                                                                                             | now                                                                                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VortexStdLib::call(CellRef)` read `arena.textOf(fnOp)` and branched on `starts_with("#ARRAY_")`, `"#ZZ_"`, `"#NAV_"`, `"#UI_"`, `"#BRIDGE_"`, `"#GOAL_"` and on 21 exact names | `RoutineKind` (`vortex_stdlib.hpp`) and `VortexStdLib::routineKinds_`, a map keyed by cell filled by `mintRoutine` / `mintAcknowledgement`, the shape of `VortexVM::opcodeMap_`; `call` switches on `routineOf(fnOp)`                                 |
+| the label was both display text and dispatch key                                                                                                                                | `kRoutineTable` is the one table of kinds and labels; the label is written on the cell and never read back. Any cell whose text spells a routine is not one and falls through to the bindings like any other opcode cell                              |
+| `#UI_*` and `#BRIDGE_*` of any spelling answered 1                                                                                                                              | every cell minted by `buildUiModule` / `buildBridgeModule` is registered `Acknowledge`; the `#ZZ_*` and `#NAV_*` extras that never matched an exact name stay unregistered and keep running through their bindings, as they did                       |
+| `VortexHost::cloneSymbolToChain` minted a text cell for any path starting with `#`                                                                                              | `opcodeInfoLabelled` (`opcode_table.hpp`) answers a palette entry from the opcode table, and the clone is a real opcode cell (`VortexVM::mintOpcode`) labelled with the entry; a `#` path naming no opcode is no longer a cell, it resolves as a path |
+| `toDouble`/`toInt` (VM), `toInt64`/`toDoubleVal` (stdlib), `stoll` in `mesh_evaluator.cpp` and `checkedValueIndex`: `stod`/`stoll` of a string, `0` on failure                  | `numeric_coercion.hpp`: `integerOf`/`realOf` return `std::expected<T, NotNumber>`; `requireInteger`/`requireReal` throw `OperandIsNotANumber` for sites that cannot continue                                                                          |
 
 **The fault.** A string operand is a typed `Precondition` fault, the path `ReferenceIsNotANumber`
 already had: the VM catches `OperandIsNotANumber` at the opcode boundary, the result carries
-`ContractViolationKind::Precondition` and so `faultKind() == FaultKind::Contract`. No `FaultKind` was
-added: a refused operand is a refused precondition, and a second kind would split one consumer
+`ContractViolationKind::Precondition` and so `faultKind() == FaultKind::Contract`. No `FaultKind`
+was added: a refused operand is a refused precondition, and a second kind would split one consumer
 decision into two. The stdlib's direct calls surface it as `std::invalid_argument` (the type derives
 from it), their existing refusal. A sealed mesh artifact carrying a string operand is refused with a
 `std::runtime_error`, as its other bad operands are. `checkedValueIndex` answers `nullopt` for a
 string.
 
-**The numeric type test.** `vpl` (`emitIsNumeric`) and `vprolog` (`emitNumericTest`) asked "is this a
-number" by trial, `x + 0` equal to `x`, which only worked while the VM read text as 0. They now ask
-`IsNumber`, a new opcode appended at ordinal 110 (no layout, no persisted integer moves): Int64 or
-Double is true, a Bool is not a number, as in Prolog. This is the one addition beyond the card's
+**The numeric type test.** `vpl` (`emitIsNumeric`) and `vprolog` (`emitNumericTest`) asked "is this
+a number" by trial, `x + 0` equal to `x`, which only worked while the VM read text as 0. They now
+ask `IsNumber`, a new opcode appended at ordinal 110 (no layout, no persisted integer moves): Int64
+or Double is true, a Bool is not a number, as in Prolog. This is the one addition beyond the card's
 list, forced by the fault; it is mesh-runnable and pure. `vpl`'s `=` runs its order comparisons only
 behind a branch on both operands being numbers, so `"x" = 0` stays false instead of faulting.
 
-**Behaviour that moved.** A string `CellValue` is no number at all, `"12"` included: a number is made
-a number when its cell is minted, so a string that reaches arithmetic is text that never inferred to
-a scalar. It faulted nowhere before; it read as 0, or as its leading digits. A reference given to a
-stdlib `countArg`/`directionArg` also faults now where it read as 0.
+**Behaviour that moved.** A string `CellValue` is no number at all, `"12"` included: a number is
+made a number when its cell is minted, so a string that reaches arithmetic is text that never
+inferred to a scalar. It faulted nowhere before; it read as 0, or as its leading digits. A reference
+given to a stdlib `countArg`/`directionArg` also faults now where it read as 0.
 
 **Not done, deliberately.** `compareValues` and the other string-aware comparison paths are not
 numeric coercions and are untouched. `vagent/meta.cpp`'s read-time `strtoll`/`strtod` (F17) waits on
@@ -368,10 +369,9 @@ F11.
 labels are distinct; a cell whose text spells `#ARRAY_IOTA`, `#UI_VIEW`, `#GC_SWEEP` and the like is
 not a routine and runs nothing natively; a registered routine still runs; `integerOf`/`realOf` name
 why a value is no number; stdlib math and VM `Add` refuse text instead of reading 0 (a typed
-Precondition fault, nothing written) and leave typed arithmetic alone. `opcode_roundtrip_test` (IsNumber) and `vortex_host_test`
-(`OpcodeAndSymbolCloning`) asserts the clone is an executable opcode.
-||||||| 4a1b314c
-
+Precondition fault, nothing written) and leave typed arithmetic alone. `opcode_roundtrip_test`
+(IsNumber) and `vortex_host_test` (`OpcodeAndSymbolCloning`) asserts the clone is an executable
+opcode. ||||||| 4a1b314c
 
 ### H2: typed lens outcomes; compiler failures classified by type
 
@@ -380,11 +380,11 @@ stdlib. Finding F2's front-end half; the vpl budget part was H1's.
 
 **What changed**
 
-| was                                                                                                                                    | now                                                                                                                                                                                                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LensRepl::run` returned `true` always; `vquery --lens meta:...` and `vpl --lens meta:...` exited `buf.str().contains(" cells,")`      | `run` returns `zigzag::LensOutcome{cellCount, refusal}` (both `std::optional`); `LensOutcome::exitStatus()` is 0 exactly when a projection was printed. The reply text is printed as before and decides nothing                                                    |
-| `LensRepl::open`/`adopt` printed their refusals and returned `bool`                                                                    | they return `LensOutcome`; each refusal site calls `refuse(message)`, which chains, and prints the same `lens: ...` line                                                                                                                                          |
-| `classifyCompilerFailure` (file-local) searched `what()` for "unknown compiled function" / "unknown VQL function" to pick `Unknown`    | public in `vql/compiler.hpp`, decides by exception type alone: `QueryRefusal` carries its category, `ParseError` is Parse, `TypeContractError` is TypeContract, any other exception is Unsupported                                                              |
+| was                                                                                                                                 | now                                                                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LensRepl::run` returned `true` always; `vquery --lens meta:...` and `vpl --lens meta:...` exited `buf.str().contains(" cells,")`   | `run` returns `zigzag::LensOutcome{cellCount, refusal}` (both `std::optional`); `LensOutcome::exitStatus()` is 0 exactly when a projection was printed. The reply text is printed as before and decides nothing |
+| `LensRepl::open`/`adopt` printed their refusals and returned `bool`                                                                 | they return `LensOutcome`; each refusal site calls `refuse(message)`, which chains, and prints the same `lens: ...` line                                                                                        |
+| `classifyCompilerFailure` (file-local) searched `what()` for "unknown compiled function" / "unknown VQL function" to pick `Unknown` | public in `vql/compiler.hpp`, decides by exception type alone: `QueryRefusal` carries its category, `ParseError` is Parse, `TypeContractError` is TypeContract, any other exception is Unsupported              |
 
 **Why the marker list could simply go.** No throw site contained either phrase any more: the
 unresolved-function sites already throw `QueryRefusal(QueryErrorCategory::Unknown | Unsupported)`
@@ -396,8 +396,8 @@ whole query and stay Unsupported by type; annotating them is not needed for corr
 **Behaviour that moved.** An untyped exception whose message contains the old marker phrases was
 `Unknown` and is now `Unsupported`. Nothing in the tree produces one. `:lens next`, `commit`,
 `mount` and `unmount` failures are now also `refusal`s in the outcome (they only printed before);
-the one-shot `--lens` path uses `open`, so its exit status is unchanged. Idle replies (`nothing
-open`, `no deferred page`, `closed`) are not refusals and have no `cellCount`.
+the one-shot `--lens` path uses `open`, so its exit status is unchanged. Idle replies
+(`nothing open`, `no deferred page`, `closed`) are not refusals and have no `cellCount`.
 
 **Not done.** `vprolog` and `vlace` ignore the outcome, as before (no `--lens` exit path there).
 `runLensRaster` already returned a typed status.
@@ -417,32 +417,32 @@ Core (`apps/common/xanadu/vortex/`, `system_docs`, `vql`) with one front-end wir
 
 **What changed**
 
-| was                                                                                                        | now                                                                                                                                                                     |
-| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| action `"view dx dy dz"` or `"std:ui/view dx dy dz"`, split by `find(' ')` and `istringstream` in `dispatchAction` | `VortexHost::dispatchCall(routine, args, axes)`; `view` takes exactly three argument values. The spaced string is no action and `dispatchAction` returns false for it |
-| a binding's arguments were words in the setting's name                                                     | a binding keeps them as one cell each on the new dimension `d.args` from its master cell; `KeymapConfig::arguments` carries them, `xuzz_app` registers a call with them |
-| macro iff the setting's name `starts_with("macro.")`, name = `substr(6)`                                   | macro iff the setting is a member of the keymap's top-level `macro` group (`kKeymapMacroGroup`), name = the member's own text                                           |
-| `ensureSetting` split every name on `.` into groups, so a macro called `a.b` landed in group `macro/a`    | `SettingSpec::groupPath` (optional) gives the path; the leaf is verbatim. Macros and macro key bindings use it; shipped defaults still use dotted names                   |
-| `SettingEntry::groupPath` was the name split on `.`                                                        | read off the group cells (clone on `d.vars` under its group, `d.clone` back to the master); `leafName` is the clone's text. A store with no clone cells falls back to the old reading |
-| library import took a cell for a module iff its text began `std:` and held no `/`                         | a module is a cell on the `d.stdlib` rank or the head of a `d.vars` symbol rank (has `+d.vars`, no `-d.vars`); a dimension is met as the cell a link names, by its text   |
-| session mounts filed under both `friends` and `d.friends`, unmounted by `substr(2)`                        | one entry per dimension under `vql::mountKey`; the REPL spelling is settled where a name enters or is looked up                                                         |
+| was                                                                                                                | now                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| action `"view dx dy dz"` or `"std:ui/view dx dy dz"`, split by `find(' ')` and `istringstream` in `dispatchAction` | `VortexHost::dispatchCall(routine, args, axes)`; `view` takes exactly three argument values. The spaced string is no action and `dispatchAction` returns false for it                 |
+| a binding's arguments were words in the setting's name                                                             | a binding keeps them as one cell each on the new dimension `d.args` from its master cell; `KeymapConfig::arguments` carries them, `xuzz_app` registers a call with them               |
+| macro iff the setting's name `starts_with("macro.")`, name = `substr(6)`                                           | macro iff the setting is a member of the keymap's top-level `macro` group (`kKeymapMacroGroup`), name = the member's own text                                                         |
+| `ensureSetting` split every name on `.` into groups, so a macro called `a.b` landed in group `macro/a`             | `SettingSpec::groupPath` (optional) gives the path; the leaf is verbatim. Macros and macro key bindings use it; shipped defaults still use dotted names                               |
+| `SettingEntry::groupPath` was the name split on `.`                                                                | read off the group cells (clone on `d.vars` under its group, `d.clone` back to the master); `leafName` is the clone's text. A store with no clone cells falls back to the old reading |
+| library import took a cell for a module iff its text began `std:` and held no `/`                                  | a module is a cell on the `d.stdlib` rank or the head of a `d.vars` symbol rank (has `+d.vars`, no `-d.vars`); a dimension is met as the cell a link names, by its text               |
+| session mounts filed under both `friends` and `d.friends`, unmounted by `substr(2)`                                | one entry per dimension under `vql::mountKey`; the REPL spelling is settled where a name enters or is looked up                                                                       |
 
 **Left as names.** Dimension names and action names are compared for equality. The command bar's
 `:call std:ui/view a b c` and `:view ...` are user-typed command lines, a boundary, and still split
 their line; they now call the same `applyView` the keymap call does. `resolve("module/symbol")`
-parses a typed path and stays. `modalGlobalCommands` is a whitespace-separated value in
-`system_docs.cpp`'s keymap loader, outside this card, and was not touched. Mount keys are the
-`d.`-qualified name, not a `DimRef`: a mount may name a dimension that has no cell yet.
+parses a typed path and stays. `modalGlobalCommands`, which is a whitespace-separated value in
+`system_docs.cpp`'s keymap loader, was outside this card; FC below models it as cells. Mount keys
+are the `d.`-qualified name, not a `DimRef`: a mount may name a dimension that has no cell yet.
 
 **Old keymaps: refused by name.** `requireKeymapShape` throws `KeymapShapeUnreadable` for a keymap
 whose dimensions resolve but which has no `d.args`. `Session::systemStoreIndex()` catches it beside
-`OpsSegmentUnreadable`/`StoreTablesUnreadable`, moves the store to `keymap.unreadable[.n]` and writes
-the default, with the warning it already prints. Regeneration was not chosen: an old keymap may spell
-a binding's arguments in the name (`view d.a d.b d.c` split into groups on its dots), and quietly
-adding `d.args` would keep a binding that no longer dispatches. A store whose names cannot be read at
-all (another permascroll) is left alone, as the UI store is. Cost: a user's keymap customisations
-are kept aside and not carried over. A keymap with arguments allows one binding per routine, which
-is what the keymap already allowed (one setting per action name).
+`OpsSegmentUnreadable`/`StoreTablesUnreadable`, moves the store to `keymap.unreadable[.n]` and
+writes the default, with the warning it already prints. Regeneration was not chosen: an old keymap
+may spell a binding's arguments in the name (`view d.a d.b d.c` split into groups on its dots), and
+quietly adding `d.args` would keep a binding that no longer dispatches. A store whose names cannot
+be read at all (another permascroll) is left alone, as the UI store is. Cost: a user's keymap
+customisations are kept aside and not carried over. A keymap with arguments allows one binding per
+routine, which is what the keymap already allowed (one setting per action name).
 
 **Default bindings.** No shipped binding changed shape and none needed a new chord; `std:ui/view`
 has no default chord because it needs three arguments a user chooses.
@@ -453,40 +453,41 @@ space), `TheSpacedViewStringIsNoLongerAnAction`, `ACallWithTheWrongArgumentsIsRe
 binding named `macro.decoy` is no macro), `AKeymapWithoutArgumentsDimensionIsRefusedByName`,
 `ALibraryModuleIsRecognisedByItsSymbolsNotItsSpelling` (`mylib` registered, `std:decoy` not),
 `AMountIsFiledUnderOneKeyWhicheverWayItIsSpelled`. `system_ui_config_test`:
-`AnOldKeymapIsMovedAsideAndADefaultIsWritten`, `EveryDefaultBindingStillReadsBack`. `vortex_host_test`
-moved to `dispatchCall`; `VQLMacroRegistrationAndSystemStorePersistence` covers the group round trip.
+`AnOldKeymapIsMovedAsideAndADefaultIsWritten`, `EveryDefaultBindingStillReadsBack`.
+`vortex_host_test` moved to `dispatchCall`; `VQLMacroRegistrationAndSystemStorePersistence` covers
+the group round trip.
 
 ### H10: contracts, frame descriptors and closure descriptors as cell trees
 
 Core (`apps/common/xanadu/vql/contract_cells.*`, `vortex/vortex_contracts.cpp`, `vortex_frames.cpp`,
-`vortex_closures.cpp`, `zigzag/query_scalar.*`). `CompactOpNode` and `store.tables` are untouched; the
-ops format moves from 7 to 8. Findings F4 and F5.
+`vortex_closures.cpp`, `zigzag/query_scalar.*`). `CompactOpNode` and `store.tables` are untouched;
+the ops format moves from 7 to 8. Findings F4 and F5.
 
 **What changed**
 
-| was                                                                                              | now                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| contract operand: a constant cell holding `VQL_CONTRACT/4\n<VQL type syntax>`, parsed by the VM | a cell tree the compiler writes (`mintContractCells`) and the VM reads (`readContractCells`); no parser, no text                                                                        |
-| `vortex_contracts.cpp` and `vortex_vm.cpp` included `vql/contract_codec.hpp`, hence the parser   | `contract_codec.*` deleted; neither file includes a parser or lexer, and `vortex_host.cpp`'s unused `vql/parser.hpp` include went with them                                              |
-| frame descriptor: root text `VORTEX_FRAME/2`, reserved root text `VORTEX_FRAME/RESERVED/2`       | root with a one-cell closed rank on `d.vortex.frame` (the `d.vql.shape` marker idiom); finished is a second such rank on `d.vortex.frame.sealed`; reserved is the marker alone         |
-| port roles `ref.argument-cell`, `ref.result-stream`, ... (direction and kind in one string)      | role `ref.argument` or `ref.result`, and the port's kind as a cell (`cell`, `stream`, `groups`) on the edge `d.vortex.port-kind` from the record                                         |
-| closure descriptor kind text `VORTEX_CLOSURE_DESCRIPTOR/3`                                       | kind word `closure-descriptor` (`zigzag::closureDescriptorKind`, one definition for the VM, the classifier and export)                                                                   |
-| formal name spelled into the role: `name.formal:<name>`                                          | role `name.formal`, value the formal's index, and the name a text cell on `d.name` from the record (`d.name` is the existing naming rank)                                               |
+| was                                                                                             | now                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| contract operand: a constant cell holding `VQL_CONTRACT/4\n<VQL type syntax>`, parsed by the VM | a cell tree the compiler writes (`mintContractCells`) and the VM reads (`readContractCells`); no parser, no text                                                               |
+| `vortex_contracts.cpp` and `vortex_vm.cpp` included `vql/contract_codec.hpp`, hence the parser  | `contract_codec.*` deleted; neither file includes a parser or lexer, and `vortex_host.cpp`'s unused `vql/parser.hpp` include went with them                                    |
+| frame descriptor: root text `VORTEX_FRAME/2`, reserved root text `VORTEX_FRAME/RESERVED/2`      | root with a one-cell closed rank on `d.vortex.frame` (the `d.vql.shape` marker idiom); finished is a second such rank on `d.vortex.frame.sealed`; reserved is the marker alone |
+| port roles `ref.argument-cell`, `ref.result-stream`, ... (direction and kind in one string)     | role `ref.argument` or `ref.result`, and the port's kind as a cell (`cell`, `stream`, `groups`) on the edge `d.vortex.port-kind` from the record                               |
+| closure descriptor kind text `VORTEX_CLOSURE_DESCRIPTOR/3`                                      | kind word `closure-descriptor` (`zigzag::closureDescriptorKind`, one definition for the VM, the classifier and export)                                                         |
+| formal name spelled into the role: `name.formal:<name>`                                         | role `name.formal`, value the formal's index, and the name a text cell on `d.name` from the record (`d.name` is the existing naming rank)                                      |
 
-**The contract tree.** It reuses the shape vocabulary where a field is a rule: a field cell's text is
-its dimension, `d.vql.kind` says `dim` or `context`, `d.vql.dir` and `d.vql.bidir` are scalar cells,
-`d.vql.to` holds the variable it binds, and fields are a rank on `d.vql.rule` (as a shape's rules are).
-`d.vql.nested` carries a parenthesised type. New dimensions, because shapes have no type of their
-own: `d.vql.contract` (marker, a self-link on every type root), `d.vql.member` (the union members, in
-order), `d.vql.arg` (a generic's arguments, each a type root), `d.vql.refine` (the `Cell { ... }`
-shape), `d.vql.optional` (a member linked to itself is `?`), `d.vql.type` (a field's type root),
-`d.vql.default` (a typed scalar cell) and `d.vql.alias` (the name of a captured variable). A default
-is exactly one of the last two, so a string literal and a variable name cannot be mistaken for one
-another. A member's `d.vql.kind` is `basic`, `contextual`, `generic`, `shape` or `nested`; a basic
-member's own text is the type's spelling and is compared whole, as every dimension name is.
-`ContractMatcher` still takes the `TypeExpr` AST: the VM reads the tree into one (bounded by node
-count and nesting, both refused by name), so the matching rules were not rewritten and a type read
-back is the type written (tested over every kind of type, and by matching both).
+**The contract tree.** It reuses the shape vocabulary where a field is a rule: a field cell's text
+is its dimension, `d.vql.kind` says `dim` or `context`, `d.vql.dir` and `d.vql.bidir` are scalar
+cells, `d.vql.to` holds the variable it binds, and fields are a rank on `d.vql.rule` (as a shape's
+rules are). `d.vql.nested` carries a parenthesised type. New dimensions, because shapes have no type
+of their own: `d.vql.contract` (marker, a self-link on every type root), `d.vql.member` (the union
+members, in order), `d.vql.arg` (a generic's arguments, each a type root), `d.vql.refine` (the
+`Cell { ... }` shape), `d.vql.optional` (a member linked to itself is `?`), `d.vql.type` (a field's
+type root), `d.vql.default` (a typed scalar cell) and `d.vql.alias` (the name of a captured
+variable). A default is exactly one of the last two, so a string literal and a variable name cannot
+be mistaken for one another. A member's `d.vql.kind` is `basic`, `contextual`, `generic`, `shape` or
+`nested`; a basic member's own text is the type's spelling and is compared whole, as every dimension
+name is. `ContractMatcher` still takes the `TypeExpr` AST: the VM reads the tree into one (bounded
+by node count and nesting, both refused by name), so the matching rules were not rewritten and a
+type read back is the type written (tested over every kind of type, and by matching both).
 
 **Text is not a contract.** The reader requires the marker on every type root. A cell whose text
 spells a type (`Int`, `Cell { +d.title: String }`), or the members of a real contract copied onto an
@@ -494,19 +495,19 @@ unmarked cell, is refused. The retired `VQL_CONTRACT/4` text is recognised only 
 refusal.
 
 **Format decision: bump the ops format, 7 to 8.** The node layout did not change, but a version 7
-segment holds contracts as VQL source text and descriptors as text-tagged records that this build does
-not read; the project's own precedent for exactly this (versions 4 to 7 each changed what a Structure
-operation's cells mean, not the node) is to bump and refuse by number, and AGENTS.md says not to carry
-a reader for the old shape. The tags carried a version in their text (`/3`, `/2`); that version is now
-the ops format's, so no text carries one. Every `ops.nodes` header in `tests/samples/` was regenerated
-in this commit (`create-sample-xanadocs.sh`, `create-floating-image-sample.sh`). `xudu-dump
---section=ops` over all 18 fixtures is byte-identical before and after (none holds a contract, frame
-or closure; the dumps were taken with the same tool before and after regenerating), and
-`--section=header` shows `format=8`. A version 7 segment is refused naming both numbers
-(`aVersionSevenSegmentIsRefusedNamingBothVersions`). A bare old record met in a loaded arena is
-refused by name too: `VORTEX_FRAME/2` ("the retired text-tagged form"), a closure descriptor kind
-`VORTEX_CLOSURE_DESCRIPTOR/3` or a role `name.formal:payload` ("unknown record role"), a
-`VQL_CONTRACT/4` operand.
+segment holds contracts as VQL source text and descriptors as text-tagged records that this build
+does not read; the project's own precedent for exactly this (versions 4 to 7 each changed what a
+Structure operation's cells mean, not the node) is to bump and refuse by number, and AGENTS.md says
+not to carry a reader for the old shape. The tags carried a version in their text (`/3`, `/2`); that
+version is now the ops format's, so no text carries one. Every `ops.nodes` header in
+`tests/samples/` was regenerated in this commit (`create-sample-xanadocs.sh`,
+`create-floating-image-sample.sh`). `xudu-dump --section=ops` over all 18 fixtures is byte-identical
+before and after (none holds a contract, frame or closure; the dumps were taken with the same tool
+before and after regenerating), and `--section=header` shows `format=8`. A version 7 segment is
+refused naming both numbers (`aVersionSevenSegmentIsRefusedNamingBothVersions`). A bare old record
+met in a loaded arena is refused by name too: `VORTEX_FRAME/2` ("the retired text-tagged form"), a
+closure descriptor kind `VORTEX_CLOSURE_DESCRIPTOR/3` or a role `name.formal:payload` ("unknown
+record role"), a `VQL_CONTRACT/4` operand.
 
 **Coordination with G9 part 2 (not implemented).** Part 2 would persist an absent slot value as a
 valueless cell plus a `d.absent` link on the slot cell. None of these trees holds a slot's value:
@@ -518,13 +519,14 @@ thing to watch is that the reader of `d.vortex.port-kind` and the future `d.abse
 different dimensions and different cells, so neither sees the other's link.
 
 **Left as it was.** The runtime-object probe text `<runtime-object>`, `VORTEX_CLOSURE_VALUE/1` and
-`VORTEX_BINDINGS/1` tags, and the plain role words of closure records (`count.min-formals`, `input.capture`,
-...) are not composite and not in this card. `vortex/` still includes other `vql/` headers
-(`vortex_host.hpp`: `compiler`, `execution`, `vql_engine`; `held_closure`, `program_export`,
-`vortex_apply_shape`, `vortex_shape_project`, `vortex_streams`: `path_cells`, `shape_*`, `view_cells`;
-`vortex_vm.cpp`: `shape_holds`; `vortex_contracts.cpp`: `contracts.hpp`, the matcher;
+`VORTEX_BINDINGS/1` tags, and the plain role words of closure records (`count.min-formals`,
+`input.capture`, ...) are not composite and not in this card. `vortex/` still includes other `vql/`
+headers (`vortex_host.hpp`: `compiler`, `execution`, `vql_engine`; `held_closure`, `program_export`,
+`vortex_apply_shape`, `vortex_shape_project`, `vortex_streams`: `path_cells`, `shape_*`,
+`view_cells`; `vortex_vm.cpp`: `shape_holds`; `vortex_contracts.cpp`: `contracts.hpp`, the matcher;
 `mesh_evaluator.cpp`: `vql/lexer.hpp`, by design, for source that arrives over the mesh wire). None
-is a parser on the contract path; moving the matcher below the parser-free line would be its own card.
+is a parser on the contract path; moving the matcher below the parser-free line would be its own
+card.
 
 **Tests.** `vql_contract_cells_test`: `EveryKindOfTypeReadsBackAsItself` (twenty contracts, every
 basic type, union, optional, generic, parenthesised, shape, refinement, context field, every default
@@ -552,13 +554,13 @@ again. The second was the real one: nothing a user wrote, a parser-to-compiler s
 
 **What changed**
 
-| was                                                                  | now                                                                                                              |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `link("-x", t)` accepted; a string's first character was the sign    | refused (`Malformed`) with a message naming `link(+d.name, target)`; no shim                                      |
-| `link`'s first argument not a path silently left the name empty      | refused: it must be one signed dimension, plain `d.name`, no `$var`, `~`, `::placement`, `%` creation or predicates |
-| `link(+edge, t)` minted a dimension called `edge`                    | refused: a dimension is spelled `d.name`                                                                         |
-| `PathMorphism::subject` held `"+d.x"` as a `ScalarLiteral`           | `PathMorphism::dimension`, an `optional<SignedDimensionStep>`; absent means `d.content`                          |
-| a modifier on the step before `=>` was dropped by the re-packing     | refused by the compiler (`+d.x%"a" => ...`, `~d.x =>`, `$lens =>`)                                              |
+| was                                                               | now                                                                                                                 |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `link("-x", t)` accepted; a string's first character was the sign | refused (`Malformed`) with a message naming `link(+d.name, target)`; no shim                                        |
+| `link`'s first argument not a path silently left the name empty   | refused: it must be one signed dimension, plain `d.name`, no `$var`, `~`, `::placement`, `%` creation or predicates |
+| `link(+edge, t)` minted a dimension called `edge`                 | refused: a dimension is spelled `d.name`                                                                            |
+| `PathMorphism::subject` held `"+d.x"` as a `ScalarLiteral`        | `PathMorphism::dimension`, an `optional<SignedDimensionStep>`; absent means `d.content`                             |
+| a modifier on the step before `=>` was dropped by the re-packing  | refused by the compiler (`+d.x%"a" => ...`, `~d.x =>`, `$lens =>`)                                                  |
 
 **Decisions**
 
@@ -582,3 +584,33 @@ vicon/vlace were checked for the same pattern (see the report).
 `LinkStringDimensionIsRefusedNamingTheSyntax`, `LinkRefusesAnArgumentThatIsNotARealDimension`. The
 existing path-morphism tests (`vql_path_morphism_vm_regression_test`, `vql_perspective_test`,
 `vql_hooks_test`) cover the morphism subject through the parser.
+
+### FC: `modalGlobalCommands` as cells
+
+Front end only (`apps/common/xanadu/system_docs.*`, the keymap loader). No change to the VM, the
+store, `ArenaManifold`, `CompactOpNode` or any on-disk format. This is owner-approved follow-up 1
+from 2026-12-11, the H5 leftover.
+
+**What changed**
+
+| was                                                                                                | now                                                                                                                   |
+| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `input.modalGlobalCommands` had one string value; `KeymapConfig::fromStore` split it on whitespace | the setting's `d.args` rank holds one allowed command per cell; the loader assigns `s.args` and never reads the value |
+| the default was the value `"std:xuzz/quit"`                                                        | the default is one `d.args` cell, `std:xuzz/quit`; the setting's value is an empty string                             |
+| an empty string value disabled modal globals                                                       | an empty `d.args` rank disables them; a whitespace-containing cell is one command, not several                        |
+
+**Why `d.args`.** It is already the system model's ordered, cell-valued rank for information that
+belongs to a setting but is not its scalar value. H5 uses it for a binding's call arguments. A
+command list has the same shape, and putting it there avoids changing the fixed-shape value schema
+or the ops format. `SettingEntry::args` is the one read path for both.
+
+The setting's value is deliberately inert for this name. A store that still has the old
+whitespace-separated value gets no commands from it; none of the old separators is interpreted. The
+current default writes no command text in `d.values`, so a fresh keymap shows the representation in
+the model rather than only in the loader.
+
+**Tests.** `SystemDocsTest.ModalCommandsAreKeymapDataAndNotBindings` (the default is an args cell
+and not a binding), `ModalCommandsAreOneCellEachAndEmptyRankDisables` (a command containing spaces
+is one cell; a setting value that spells the old list is ignored; an empty rank disables), and the
+existing keymap default/shape tests, with the chord-uniqueness check skipping this non-binding
+setting.

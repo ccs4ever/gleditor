@@ -92,30 +92,60 @@ normalisedChord(const std::string &chord) {
   return {parts, key};
 }
 
-// Two actions on one chord in one scope means one of them can never run from
-// the keyboard; the UX audit found eight. Different scopes are the point of
-// scopes: ZigZag's arrows step cells only while it has the keyboard.
+void initializeKeymapWithModalSetting(Store &store, std::string value,
+                                      std::vector<std::string> commands) {
+  store.setSystem(true);
+  auto version = xanadu::initializeSystemStoreGenesis(
+      store, SystemDocKind::Keymap, std::nullopt);
+  const xanadu::SettingSpec spec{
+      .name      = std::string(xanadu::settings::kModalGlobalCommands),
+      .schemas   = {{.expectedTypes = {"string"},
+                     .defaultValues = {std::move(value)}}},
+      .groupPath = std::vector<std::string>{},
+      .args      = std::move(commands)};
+  version = xanadu::ensureSetting(store, version, spec);
+  store.repointCurrentVersion(version);
+}
+
 TEST(SystemDocsTest, ModalCommandsAreKeymapDataAndNotBindings) {
   Store store;
   store.setSystem(true);
   xanadu::initializeSystemStore(store, SystemDocKind::Keymap);
   auto config = KeymapConfig::fromStore(store);
-  EXPECT_EQ(config.modalGlobalCommands,
-            std::vector<std::string>{"std:xuzz/quit"});
+  EXPECT_THAT(config.modalGlobalCommands,
+              testing::ElementsAre("std:xuzz/quit"));
   EXPECT_FALSE(config.bindingFor(xanadu::settings::kModalGlobalCommands));
-  const auto head =
-      xanadu::setSetting(store, store.primaryCurrentVersion(),
-                         xanadu::settings::kModalGlobalCommands, std::string{});
-  store.repointCurrentVersion(head);
-  EXPECT_TRUE(KeymapConfig::fromStore(store).modalGlobalCommands.empty());
+
+  const auto model = xanadu::SystemStoreModel::fromStore(store);
+  const auto entry = model.find(xanadu::settings::kModalGlobalCommands);
+  ASSERT_TRUE(entry.has_value());
+  EXPECT_THAT(entry->args, testing::ElementsAre("std:xuzz/quit"));
+  EXPECT_EQ(entry->value.asString(0), "");
 }
 
+TEST(SystemDocsTest, ModalCommandsAreOneCellEachAndEmptyRankDisables) {
+  Store cellwise;
+  initializeKeymapWithModalSetting(
+      cellwise, "", {"std:xuzz/quit std:xuzz/save", "std:xuzz/close"});
+  EXPECT_THAT(
+      KeymapConfig::fromStore(cellwise).modalGlobalCommands,
+      testing::ElementsAre("std:xuzz/quit std:xuzz/save", "std:xuzz/close"));
+
+  Store disabled;
+  initializeKeymapWithModalSetting(disabled, "std:xuzz/quit std:xuzz/save", {});
+  EXPECT_TRUE(KeymapConfig::fromStore(disabled).modalGlobalCommands.empty());
+}
+
+// Two actions on one chord in one scope means one of them can never run from
+// the keyboard; the UX audit found eight. Different scopes are the point of
+// scopes: ZigZag's arrows step cells only while it has the keyboard.
 TEST(SystemDocsTest, DefaultKeymapGivesEachChordOneActionPerScope) {
   std::map<
       std::pair<std::string, std::pair<std::vector<std::string>, std::string>>,
       std::string>
       seen;
   for (const auto &spec : xanadu::defaultSettingSpecs(SystemDocKind::Keymap)) {
+    if (spec.name == xanadu::settings::kModalGlobalCommands) continue;
     ASSERT_FALSE(spec.schemas.empty()) << spec.name;
     const auto &chord =
         std::get<std::string>(spec.schemas.front().defaultValues.front());

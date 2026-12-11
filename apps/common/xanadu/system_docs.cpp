@@ -12,7 +12,6 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -61,7 +60,9 @@ std::string defaultSystemDocSchema(const SystemDocKind kind) {
            "three axis names) keeps them as one cell each along d.args from "
            "the setting; no argument is ever written into the name. User "
            "macros are the members of the macro group, whose value is the "
-           "macro's query; they are bound by a setting of the macro's name.\n"
+           "macro's query; they are bound by a setting of the macro's name. "
+           "input.modalGlobalCommands holds one allowed command per d.args "
+           "cell; an empty rank disables global commands in modal scopes.\n"
            "new-doc: Action shortcut to create a new sovereign document. "
            "Default is Ctrl+N.\n"
            "open-doc: Action shortcut to open an existing xanadoc from "
@@ -1264,12 +1265,13 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
 
   case SystemDocKind::Keymap:
     specs = {
-        {.name = std::string(settings::kModalGlobalCommands),
-         .notes =
-             "Space-separated global commands allowed by modal scopes. "
-             "An empty string disables global commands while a modal is open.",
+        {.name    = std::string(settings::kModalGlobalCommands),
+         .notes   = "Global commands allowed by modal scopes, one command per "
+                    "d.args cell. An empty d.args rank disables global commands "
+                    "while a modal is open.",
          .schemas = {{.expectedTypes = {"string"},
-                      .defaultValues = {std::string{"std:xuzz/quit"}}}}},
+                      .defaultValues = {std::string{}}}},
+         .args    = {"std:xuzz/quit"}},
         // Xuzz Core Actions
         {.name    = std::string(settings::kKeymapQuit),
          .notes   = "Shortcut to save and close the application",
@@ -2123,7 +2125,7 @@ initializeSystemStoreGenesis(Store &store, const SystemDocKind kind,
       "- d.alternates: alternative schema shape choices (posward between blank "
       "cells)\n"
       "- d.default: default value cell (posward from each schema type clone)\n"
-      "- d.args: call arguments, one cell each (posward from the setting)";
+      "- d.args: cell arguments, one cell each (posward from the setting)";
   cur      = store.setCellText(cur, home, kHomeDesc);
   manifold = store.rebuildManifold(cur);
 
@@ -2342,7 +2344,7 @@ MicroversionId ensureSetting(Store &store,
     m      = &folded.value();
   }
 
-  // Call arguments: one cell each along d.args from the master.
+  // Cell arguments: one cell each along d.args from the master.
   auto prevArg = masterCell;
   for (const auto &arg : spec.args) {
     cur                = store.makeCell(cur, arg);
@@ -3392,11 +3394,7 @@ KeymapConfig KeymapConfig::fromStore(const Store &store) {
   const auto model = SystemStoreModel::fromStore(store);
   for (const auto &s : model.settings()) {
     if (s.name == settings::kModalGlobalCommands) {
-      cfg.modalGlobalCommands.clear();
-      std::istringstream commands(s.value.asString(0));
-      for (std::string command; commands >> command;) {
-        cfg.modalGlobalCommands.push_back(std::move(command));
-      }
+      cfg.modalGlobalCommands = s.args;
     } else if (s.groupPath.size() == 1 &&
                s.groupPath.front() == kKeymapMacroGroup) {
       // A macro's value is a query, not a key combination; the host loads it.
