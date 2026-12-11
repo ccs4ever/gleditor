@@ -869,26 +869,6 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 // The belief store — §3.1 predicate banks, §3.8 host-routine verbs
 // ---------------------------------------------------------------------------
 
-namespace {
-
-/// Ground-term equality: identical content, then the same arguments pairwise
-/// under the same labels, atoms and functor trees alike. Retired in V1d, which
-/// replaces this walk with Vlog::unify; until then it reads the Vlog shape and
-/// is order-sensitive over a record's fields.
-bool beliefTermEquals(VortexCore &core, CellRef a, CellRef b) {
-  if (core.arena().textOf(a) != core.arena().textOf(b)) return false;
-  const auto aArgs = termArgs(core, a);
-  const auto bArgs = termArgs(core, b);
-  if (aArgs.size() != bArgs.size()) return false;
-  for (std::size_t i = 0; i < aArgs.size(); ++i)
-    if (aArgs[i].name != bArgs[i].name ||
-        !beliefTermEquals(core, aArgs[i].value, bArgs[i].value))
-      return false;
-  return true;
-}
-
-} // namespace
-
 std::optional<CellRef> MetaRuntime::beliefBank(std::string_view predicate,
                                                bool mint) {
   if (binds_.agentCell == noCell) return std::nullopt;
@@ -917,18 +897,21 @@ bool MetaRuntime::believes(std::string_view predicate, CellRef term) const {
   const auto grab = core_.dims().grab;
   for (const auto clause : beliefsOf(predicate)) {
     const auto head = arena.linked(clause, grab, Posward);
-    if (head.has_value() && beliefTermEquals(core_, *head, term)) return true;
+    if (head.has_value() && termMatches(*head, term)) return true;
   }
   return false;
 }
 
-bool MetaRuntime::termEquals(CellRef a, CellRef b) const {
-  return beliefTermEquals(core_, a, b);
-}
-
-bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
-  std::map<std::string, CellValue, std::less<>> env;
-  return unifyCollect(pattern, fact, env);
+bool MetaRuntime::termMatches(CellRef a, CellRef b) const {
+  auto &arena = core_.arena();
+  auto vlog   = core_.vlog();
+  // Bindings are taken under a choice point and always released, so the
+  // terms compared are exactly as they were: a pattern is shared by every
+  // fact it is tried against.
+  const auto choice  = arena.mark();
+  const bool unified = vlog.unify(a, b).has_value();
+  zigzag::expectMarkOrder(arena.release(choice));
+  return unified;
 }
 
 CellValue MetaRuntime::factValue(CellRef cell) const {
@@ -941,55 +924,45 @@ CellValue MetaRuntime::factValue(CellRef cell) const {
   if (const auto n = arena.asInt64(cell)) return CellValue{*n};
   if (const auto d = arena.asDouble(cell)) return CellValue{*d};
   if (const auto b = arena.asBool(cell)) return CellValue{*b};
-  // A compound capture reads as its functor text here; V1d makes a subterm
-  // capture the cell itself. The unification caller holds the CellRef, not a
-  // CellValue.
+  // A compound is captured as the term itself: its functor text would lose
+  // the arguments the pattern matched against.
+  if (isCompound(core_, cell)) return CellValue{CellReference{cell}};
   return CellValue{std::string{arena.textOf(cell)}};
 }
 
-// Retired in V1d: Vlog::unify is the one unifier. Until then this reads the
-// Vlog term shape and pairs arguments by position, labels included.
-bool MetaRuntime::unifyCollect(
-    CellRef pattern, CellRef fact,
-    std::map<std::string, CellValue, std::less<>> &env) const {
+std::optional<MetaRuntime::Captures> MetaRuntime::match(CellRef pattern,
+                                                        CellRef fact) const {
   auto &arena = core_.arena();
-  // Resolved before the mark: a dimension minted under a live mark rolls
-  // back with it.
-  auto vars = PatternVars::over(core_);
-  // Pattern cells outlive the match, so bindings are taken under a choice
-  // point and always released: the pattern is shared by every fact it is
-  // tried against.
-  const auto choice = arena.mark();
-  std::vector<std::pair<std::string, CellRef>> named;
-  const std::function<bool(CellRef, CellRef)> walk = [&](CellRef p,
-                                                         CellRef f) -> bool {
-    if (vars.isVar(p)) {
-      if (!vars.vlog.unify(p, f)) return false;
-      if (const auto name = vars.nameOf(p)) named.emplace_back(*name, p);
-      return true;
+  auto vlog   = core_.vlog();
+  // Taken before the mark, and before any binding: variablesOf reports only
+  // what is still unbound, in first-appearance order, which is the order the
+  // lowerer gave a handler's params.
+  const auto variables = vlog.variablesOf(pattern);
+  const auto choice    = arena.mark();
+  const bool unified   = vlog.unify(pattern, fact).has_value();
+  Captures captured;
+  if (unified)
+    for (const auto var : variables) {
+      const auto name = vlog.nameOfVar(var);
+      if (!name) continue;
+      // Read off the dereferenced variable. A variable the match left unbound
+      // captures nothing: it is no value, and Absent is never produced here.
+      const auto value = vlog.deref(var);
+      if (vlog.isUnbound(value)) continue;
+      captured.emplace_back(*name, factValue(value));
     }
-    if (arena.textOf(p) != arena.textOf(f)) return false;
-    const auto pArgs = termArgs(core_, p);
-    const auto fArgs = termArgs(core_, f);
-    if (pArgs.size() != fArgs.size()) return false;
-    for (std::size_t i = 0; i < pArgs.size(); ++i) {
-      if (pArgs[i].name != fArgs[i].name) return false;
-      // The pattern side is walked by position: a bound variable's value is
-      // the fact cell it was bound to, which would stop it being a variable.
-      if (!walk(pArgs[i].position, fArgs[i].value)) return false;
-    }
-    return true;
-  };
-  bool matched = walk(pattern, fact);
-  std::vector<std::pair<std::string, CellValue>> captured;
-  if (matched)
-    for (const auto &[name, var] : named)
-      captured.emplace_back(name, factValue(vars.vlog.deref(var)));
   zigzag::expectMarkOrder(arena.release(choice));
-  if (!matched) return false;
+  if (!unified) return std::nullopt;
+  return captured;
+}
+
+bool MetaRuntime::matchInto(CellRef pattern, CellRef fact,
+                            CaptureEnv &env) const {
+  const auto captured = match(pattern, fact);
+  if (!captured) return false;
   // A name already in env is a constraint, not a rebind: the adopted arg
   // or an earlier conjunct's capture decides what the fact must be.
-  for (const auto &[name, value] : captured) {
+  for (const auto &[name, value] : *captured) {
     const auto bound = env.find(name);
     if (bound == env.end())
       env.emplace(name, value);
@@ -1055,7 +1028,7 @@ std::size_t MetaRuntime::forget(std::string_view predicate, CellRef term) {
   std::size_t removed = 0;
   for (const auto clause : beliefsOf(predicate)) {
     const auto head = arena.linked(clause, grab, Posward);
-    if (head.has_value() && beliefTermEquals(core_, *head, term)) {
+    if (head.has_value() && termMatches(*head, term)) {
       // Retraction fires `on -p` against the fact being removed —
       // stage before the unlink; the clause's cells persist, so the
       // pending's grab stays readable either way.
@@ -1127,30 +1100,13 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
                                                *b ? std::uint64_t{1} : 0));
       return cell;
     }
+    if (const auto *ref = std::get_if<CellReference>(&value))
+      return zigzag::vortex::makeReferenceCell(arena, *ref);
     if (!std::holds_alternative<std::string>(value))
       throw std::invalid_argument(
-          "a binding value is text, a number or a boolean, never a reference "
-          "or an absent value");
+          "a binding value is text, a number, a boolean or a term, never an "
+          "absent value");
     return arena.makeCell(std::get<std::string>(value));
-  };
-  // Variable names in first-appearance order — the DFS the lowerer took
-  // when it wrote the head's params, so pending children land
-  // positionally under the same names.
-  const auto patternVars = PatternVars::over(core_);
-  // Retired in V1d: Vlog::variablesOf is the traversal.
-  const auto varOrder = [&](CellRef pattern) {
-    std::vector<std::string> order;
-    const std::function<void(CellRef)> walk = [&](CellRef cell) {
-      if (patternVars.isVar(cell)) {
-        if (const auto var = patternVars.nameOf(cell))
-          if (std::ranges::find(order, *var) == order.end())
-            order.push_back(*var);
-        return;
-      }
-      for (const auto &arg : termArgs(core_, cell)) walk(arg.position);
-    };
-    walk(pattern);
-    return order;
   };
   const auto priorityOf = [&](CellRef clause) -> std::int64_t {
     if (const auto rec = varsRecord(clause, "priority", /*mint=*/false))
@@ -1171,10 +1127,10 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
         if (const auto v = arena.linked(*rec, core_.dims().values, Posward))
           if (const auto ref = referentOf(arena, *v)) pattern = *ref;
       if (pattern == noCell) continue;
-      std::map<std::string, CellValue, std::less<>> env;
-      if (!unifyCollect(pattern, *factHead, env)) continue;
+      const auto captured = match(pattern, *factHead);
+      if (!captured) continue;
       Match m{.clause = clause, .owner = owner};
-      for (const auto &var : varOrder(pattern)) m.bindings.push_back(env[var]);
+      for (const auto &[name, value] : *captured) m.bindings.push_back(value);
       matched.push_back(std::move(m));
     }
   // §3.5's merged order on the staged records too — priority first,

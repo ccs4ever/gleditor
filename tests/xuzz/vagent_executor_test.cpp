@@ -789,6 +789,56 @@ TEST(VagentExecutorTest, AwaitGuardFiltersTheWakePercept) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+// V1d: an await names the fields it waits on. A record inside the await term
+// is an open pattern, so a fact that carries more fields, in another order,
+// satisfies it, and one with a different value does not.
+TEST(VagentExecutorTest, AwaitOnAFieldSubsetWakesOnAFullerFact) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent Done\n"
+              "record Loc { x: Int }\npredicate seen(at: Cell)\n"
+              "goal Work() perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Work() }\n"
+              "  plan w for Work { await seen(Loc{x: 9}) within 9s;"
+              " emit Done{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena      = h.ctx.arena;
+  const auto iDim  = h.ctx.core.findOrMintDimension("d.intention");
+  const auto typed = [&](std::int64_t n) { return arena.makeScalarCell(n); };
+  // Loc is declared with x alone; the delivered fact carries a y as well,
+  // first.
+  const auto tell = [&](std::int64_t x) {
+    const auto where =
+        recordOf(h.ctx, "Loc", {{"y", typed(3)}, {"x", typed(x)}});
+    exec.deliver(arena, h.ctx.core,
+                 Delivery{.agent       = image->agentCell,
+                          .kind        = "tell",
+                          .payloadCell = termOf(h.ctx, "seen", {where}),
+                          .sender      = image->agentCell});
+    ASSERT_TRUE(exec(h.execution(std::nullopt), h.ctx));
+  };
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto parked = [&] {
+    return (zigzag::rankAfter(arena, image->agentCell, iDim) |
+            std::ranges::to<std::vector>())
+        .size();
+  };
+  ASSERT_EQ(parked(), 1u);
+
+  tell(2);
+  EXPECT_EQ(parked(), 1u) << "a different value must not wake it";
+  tell(9);
+  EXPECT_EQ(parked(), 0u);
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "Done");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, FaultBackoffRetriesThenDropWhenCancels) {
   ExecutorHarness h;
   // backoff=0 turns the park into a next-turn retry; the cap of two
@@ -1263,9 +1313,10 @@ TEST(VagentExecutorTest, BeliefAwaitTestsTheBankAndWakesOnTheFact) {
   // A price("oil", 5) fact doesn't satisfy the structural match —
   // the marshal's own tell-term minting makes the delivered cell.
   const auto tell = [&](std::string_view qty) {
-    const auto term =
-        termOf(h.ctx, "price",
-               {arena.makeCell("oil"), arena.makeCell(std::string{qty})});
+    const auto term = termOf(
+        h.ctx, "price",
+        {arena.makeCell("oil"), arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{qty})))});
     exec.deliver(arena, h.ctx.core,
                  Delivery{.agent       = image->agentCell,
                           .kind        = "tell",
@@ -1343,8 +1394,10 @@ TEST(VagentExecutorTest, MaintainMonitorsHoldsAndFiresARestorer) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    return meta.believes(
-        "level", termOf(h.ctx, "level", {arena.makeCell(std::string{value})}));
+    return meta.believes("level",
+                         termOf(h.ctx, "level",
+                                {arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{value})))}));
   };
 
   // The monitor mints on Tick; the same settle sees the empty bank
@@ -1406,8 +1459,10 @@ TEST(VagentExecutorTest, MaintainStaysDormantWhileHoldsIsTrue) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    return meta.believes(
-        "level", termOf(h.ctx, "level", {arena.makeCell(std::string{value})}));
+    return meta.believes("level",
+                         termOf(h.ctx, "level",
+                                {arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{value})))}));
   };
   EXPECT_TRUE(levelHolds("9"));
   EXPECT_FALSE(levelHolds("0"));
@@ -1437,8 +1492,10 @@ TEST(VagentExecutorTest, MaintainHoldsConjunctsAndTheScalarHalf) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    return meta.believes(
-        "level", termOf(h.ctx, "level", {arena.makeCell(std::string{value})}));
+    return meta.believes("level",
+                         termOf(h.ctx, "level",
+                                {arena.makeScalarCell(static_cast<std::int64_t>(
+                                    std::stoll(std::string{value})))}));
   };
 
   // level(9) already held at adoption: Passes's `& 3 > 2` remainder

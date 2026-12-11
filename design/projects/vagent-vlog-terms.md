@@ -131,3 +131,60 @@ record survives re-genesis, percept duplicate-field refusal and round trip, R3, 
 fixtures that hand-built the flat shape or `d.vars` keyed records now use `makeTerm`, `TermBuilder`
 and `recordKeyDim`; `FindAndFieldSetStillReadTheFlatStepShape` became
 `AFlatStepChainIsNoLongerReadAsFields`, since the fallback it pinned is deleted.
+
+## V1d: Vlog::unify is the only unifier
+
+Owner-approved. vagent only: Vlog and the VM are untouched, no operations format changed, and
+retraction stays destructive (V1e is the next card).
+
+**Retired.** `unifyCollect`, `termUnifies`, `beliefTermEquals`, `termEquals` and the `varOrder`
+lambda are gone. Three `MetaRuntime` functions replace them, each over `Vlog::unify` under an
+`ArenaManifold` mark that is always released:
+
+| function         | what it is for                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| `termMatches`    | the yes/no question: `believes`, `forget`, the belief `await`, the event wake       |
+| `match`          | the capturing form: named variables in first-appearance order, or no match            |
+| `matchInto`      | `match` merged into an environment, where a name already bound is a constraint        |
+
+**Sites.** `stageBeliefTriggers` and `factValue` (meta.cpp), and in executor.cpp the belief-form
+`await`, the event wake, the `holds`/`maintain` solver, `forget`, `revise`, `tell` and `untell`.
+`revise` still clears the bank and `forget` still unlinks: V1e changes that.
+
+**Captures.** `match` takes `Vlog::variablesOf(pattern)` before unifying (it reports only what is
+still unbound) and reads each name's value off `deref`. `variablesOf` gives first-appearance order, a
+repeated name once, so the order is the one `varOrder` produced and the one the handler's params are
+laid out in. A wildcard captures nothing. A variable left unbound captures nothing either, and a
+field the fact lacks fails the match first, so a capture is never `Absent`. A compound subterm is
+captured as `CellReference` to the term itself, where `factValue` used to return its functor text;
+the pending record's `bindingCell` mints a reference cell for it.
+
+**Open patterns.** Where a pattern names only some fields it is marked open (`Vlog::markOpen`), and
+so matches a record with extra fields. A record in a pattern is marked at marshal time
+(`marshalPatternExpr`), which covers `holds` and handler patterns, and an `await` term is now
+marshalled as a pattern for the same reason (`await seen(Loc{x: 9})` waits on `x` only; the grammar
+takes a term, `name(...)`, so the root is positional and only records inside it are open). Positional
+terms stay closed, so arity still counts. Owner ruling O1 holds: there
+are no rest variables. A pattern naming a field the fact lacks does not match, open or closed.
+
+**Field order** no longer matters: named arguments unify by name, so `P{a:1, b:2}` and
+`P{b:2, a:1}` are the same fact; `P{a:1}` and `P{b:1}` are still different ones.
+
+**Behaviour changes, intended.** A typed `4` no longer equals the text `"4"` (Vlog compares kind and
+bits), so the fixtures that minted `price("oil", "4")` and `level("9")` as text cells to compare
+with a typed literal now mint typed cells, as `believe` does. A capture
+seeded into an environment by an adopted argument compares a compound capture by cell identity.
+
+**The guard.** `tests/xuzz/vagent_unifier_guard_test.cpp` scans `apps/common/xanadu/vagent/` with
+comments stripped: no retired walker name; `.unify(` only in `meta.cpp` (twice) and `marshal.hpp`
+(once, sharing a repeated variable name); `termArgs(`, `argumentsOf(` and `fieldNameOf(` only at
+the listed reader sites and counts; no `std::function<bool|void(CellRef, CellRef)>` two-cell walker.
+Comparing two cells' names, or reading one term's arguments to build a value, is not a unifier and is
+not flagged. A new reader site is a deliberate edit of the table in the test.
+
+**Tests.** Added: field order irrelevant, open pattern matches a superset and captures, a missing
+field fails (open and closed), nested fact matches and captures its subterm as a term, a failed
+match leaves nothing bound and no mark outstanding, capture order equals `varOrder`'s, typed versus
+text, and an executor test where an `await` naming one field of a nested record is satisfied by a fuller
+fact with its fields in another order and not by one with another value.
+

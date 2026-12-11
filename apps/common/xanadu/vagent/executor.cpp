@@ -2291,7 +2291,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           for (const CellRef clause : meta.beliefsOf(arena.textOf(awaitTerm)))
             if (const auto head =
                     arena.linked(clause, core.dims().grab, DimVector::POS);
-                head && meta.termEquals(awaitTerm, *head)) {
+                head && meta.termMatches(awaitTerm, *head)) {
               if (!guardPasses(clause)) continue;
               zigzag::expectWritten(
                   arena.link(intention, dims.evidence, DimVector::POS, clause));
@@ -2315,7 +2315,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               if (const auto v =
                       arena.linked(*rec, core.dims().values, DimVector::POS))
                 if (const auto r = referentOf(arena, *v)) delivered = *r;
-            if (awaitTerm != noCell && !meta.termEquals(awaitTerm, delivered))
+            if (awaitTerm != noCell && !meta.termMatches(awaitTerm, delivered))
               continue;
             if (!corr.empty()) {
               bool same = false;
@@ -2614,7 +2614,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             if (const auto fact =
                     arena.linked(clause, core.dims().grab, DimVector::POS)) {
               auto attempt = env;
-              if (meta.unifyCollect(pattern, *fact, attempt) &&
+              if (meta.matchInto(pattern, *fact, attempt) &&
                   solve(i + 1, attempt))
                 return true;
             }

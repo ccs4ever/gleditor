@@ -421,26 +421,28 @@ public:
   /// children, recursively); unification of variable-bearing patterns is
   /// the fragment-lowering path's job (§3.8's inlined clause walk).
   [[nodiscard]] bool believes(std::string_view predicate, CellRef term) const;
-  /// The same structural equality `believes` uses, for callers matching
-  /// marshaled terms outside the belief bank (the wake match's
-  /// structural `await price("oil", 4)`).
-  [[nodiscard]] bool termEquals(CellRef a, CellRef b) const;
-  /// Pattern matching for `believes`-style holds queries: Vlog variable
-  /// cells (marshaled logic variables) unify with any fact cell.
-  /// Existence checking only — no substitution is recorded.
-  [[nodiscard]] bool termUnifies(CellRef pattern, CellRef fact) const;
-  /// The capturing form: a named variable cell whose name has no env entry
-  /// records the fact child's value under it; one already bound
-  /// (a plan param or an earlier conjunct's capture) constrains the
-  /// match to that value. an unnamed variable stays a pure wildcard.
-  [[nodiscard]] bool
-  unifyCollect(CellRef pattern, CellRef fact,
-               std::map<std::string, CellValue, std::less<>> &env) const;
-  /// A fact/payload cell's bound value: its typed bits, else its text. No
-  /// text is coerced to a number or boolean — marshalTerm mints literals
-  /// with typed bits. Under the flat +d.step sibling-chain encoding a leaf's
-  /// step edge is its next sibling, so step links cannot mark a cell
-  /// compound — a nested term resolves to its functor's text.
+  /// Whether @p a and @p b unify, by Vlog::unify under a choice point that
+  /// is always released: nothing stays bound. Symmetric, so either side may
+  /// be an open pattern (Vlog::markOpen) naming a subset of the other's
+  /// fields. Replaces the structural equality, existence check and
+  /// capturing walk vagent used to carry.
+  [[nodiscard]] bool termMatches(CellRef a, CellRef b) const;
+  /// Named variables' captured values, in first-appearance order.
+  using Captures   = std::vector<std::pair<std::string, CellValue>>;
+  using CaptureEnv = std::map<std::string, CellValue, std::less<>>;
+  /// The capturing form: what each named variable of @p pattern became, read
+  /// off its dereference, or nullopt when the terms do not unify. A
+  /// wildcard captures nothing; a field the fact lacks is a failed match,
+  /// never a capture.
+  [[nodiscard]] std::optional<Captures> match(CellRef pattern,
+                                              CellRef fact) const;
+  /// match() merged into @p env: a name already there is a constraint (a
+  /// plan param or an earlier conjunct's capture) and must agree.
+  [[nodiscard]] bool matchInto(CellRef pattern, CellRef fact,
+                               CaptureEnv &env) const;
+  /// A fact/payload cell's bound value: its typed bits, a reference for a
+  /// compound term (the cell itself, so nothing the pattern matched is
+  /// lost), else its text. No text is coerced to a number or boolean.
   [[nodiscard]] CellValue factValue(CellRef cell) const;
   /// `believe`: append the fact clause — `+d.grab → term`, `+d.source →`
   /// a `{peer, turn}` record, `+d.evidence →` the journaled percept when
