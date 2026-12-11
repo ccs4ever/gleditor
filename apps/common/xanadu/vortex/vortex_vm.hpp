@@ -568,7 +568,11 @@ public:
   void pruneCursors(CellRef keep);
 
   // -- Opt-In Memoization -----------------------------------------------------
-  void enableMemoization(CellRef opcode, std::string_view memoKey);
+  /// Opt @p opcode into memoization under @p memoKey. Only an opcode whose
+  /// table row is memoizable may be opted in; the refusal names the opcode.
+  /// The return is this VM, so the setter chains like the other VM mutators.
+  [[nodiscard]] std::expected<VortexVM *, std::string>
+  enableMemoization(CellRef opcode, std::string_view memoKey);
   [[nodiscard]] bool isMemoized(CellRef opcode) const;
   [[nodiscard]] std::optional<std::string> getMemoKey(CellRef opcode) const;
 

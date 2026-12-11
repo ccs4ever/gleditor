@@ -150,7 +150,7 @@ TEST(VortexBenchmarkTest, MemoizedVsUnmemoizedExecution) {
   CellRef outTarget = arena.makeCell();
   core.bindOutput(mulOp, outTarget);
 
-  vm.enableMemoization(mulOp, "bench:mul");
+  ASSERT_TRUE(vm.enableMemoization(mulOp, "bench:mul"));
 
   // First run primes the cache
   CellRef c0 = vm.spawnCursor(mulOp, "prime");

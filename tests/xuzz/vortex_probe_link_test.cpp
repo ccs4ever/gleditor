@@ -129,7 +129,7 @@ TEST(VortexProbeLinkTest, ProbeSpendsWorkAndCanRecoverAfterBudgetReset) {
 }
 
 TEST(VortexProbeLinkTest, UnsupportedCompositionRefusesBeforeProbing) {
-  for (int mode = 0; mode < 4; ++mode) {
+  for (int mode = 0; mode < 3; ++mode) {
     Harness h;
     const auto anchor = h.arena.makeCell("anchor");
     const auto output = h.arena.makeScalarCell(true);
@@ -139,10 +139,8 @@ TEST(VortexProbeLinkTest, UnsupportedCompositionRefusesBeforeProbing) {
       h.core.attachPipeline(output, side);
     else if (mode == 1)
       h.core.attachPrecondition(opcode, side);
-    else if (mode == 2)
-      h.core.attachPostcondition(opcode, side);
     else
-      h.vm.enableMemoization(opcode, "probe-link");
+      h.core.attachPostcondition(opcode, side);
     const auto cursor = h.vm.spawnCursor(opcode);
     const auto before = h.arena.cellCount();
     EXPECT_FALSE(h.vm.step(cursor).success);
@@ -150,6 +148,24 @@ TEST(VortexProbeLinkTest, UnsupportedCompositionRefusesBeforeProbing) {
     EXPECT_EQ(h.arena.asBool(output), std::optional{true});
     EXPECT_EQ(h.arena.cellCount(), before);
   }
+}
+
+TEST(VortexProbeLinkTest, MemoizationIsRefusedBeforeProbing) {
+  Harness h;
+  const auto anchor = h.arena.makeCell("anchor");
+  const auto output = h.arena.makeScalarCell(true);
+  const auto opcode = h.probe(anchor, 1, output);
+  const auto before = h.arena.cellCount();
+
+  const auto refusal = h.vm.enableMemoization(opcode, "probe-link");
+
+  ASSERT_FALSE(refusal);
+  EXPECT_NE(refusal.error().find("ProbeLink cannot be memoized"),
+            std::string::npos)
+      << refusal.error();
+  EXPECT_FALSE(h.vm.isMemoized(opcode));
+  EXPECT_FALSE(h.core.findPin("probe-link"));
+  EXPECT_EQ(h.arena.cellCount(), before);
 }
 TEST(VortexProbeLinkTest,
      ProbeAsAnotherOpcodeConditionRefusesBeforeItsEffects) {

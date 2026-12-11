@@ -251,7 +251,15 @@ TEST(VortexResumeStateTest,
     if (condition) {
       h.core.attachPrecondition(init, h.vm.mintOpcode(OpcodeKind::Nop));
     }
-    if (memoized) h.vm.enableMemoization(init, "resume-init");
+    if (memoized) {
+      const auto refusal = h.vm.enableMemoization(init, "resume-init");
+      ASSERT_FALSE(refusal);
+      EXPECT_NE(refusal.error().find("ResumeInit cannot be memoized"),
+                std::string::npos)
+          << refusal.error();
+      EXPECT_FALSE(h.vm.isMemoized(init));
+      return;
+    }
 
     const auto cursor = h.vm.spawnCursor(init, "resume-refusal");
     const auto result = h.vm.step(cursor);
@@ -286,7 +294,15 @@ TEST(VortexResumeStateTest, ResumeSetRefusesPipelinesConditionsAndMemoization) {
     if (condition) {
       h.core.attachPrecondition(set, h.vm.mintOpcode(OpcodeKind::Nop));
     }
-    if (memoized) h.vm.enableMemoization(set, "resume-set");
+    if (memoized) {
+      const auto refusal = h.vm.enableMemoization(set, "resume-set");
+      ASSERT_FALSE(refusal);
+      EXPECT_NE(refusal.error().find("ResumeSet cannot be memoized"),
+                std::string::npos)
+          << refusal.error();
+      EXPECT_FALSE(h.vm.isMemoized(set));
+      return;
+    }
 
     const auto cursor = h.vm.spawnCursor(init, "resume-set-refusal");
     ASSERT_TRUE(h.vm.step(cursor).success);

@@ -191,8 +191,11 @@ public:
   std::vector<CellValue> call(CellRef fnOp, const std::vector<CellValue> &args);
 
   // -- Module 1: std:memoize --------------------------------------------------
-  CellRef memoize(CellRef op, std::string_view cacheKey,
-                  std::size_t capacity = 100);
+  /// Opt @p op into memoization under @p cacheKey and answer its memo pin.
+  /// An opcode whose row is not memoizable is refused by name before any pin
+  /// is minted or arena state changes.
+  [[nodiscard]] std::expected<CellRef, std::string>
+  memoize(CellRef op, std::string_view cacheKey, std::size_t capacity = 100);
   bool flushMemo(std::string_view cacheKey);
   bool retireMemo(std::string_view cacheKey);
   [[nodiscard]] std::size_t memoEntryCount(std::string_view cacheKey) const;

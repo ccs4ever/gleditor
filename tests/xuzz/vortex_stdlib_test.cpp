@@ -350,8 +350,9 @@ TEST(VortexStdLibTest, MemoizeModuleTopologicalLifecycle) {
 
   // Setup memoization via stdlib
   std::string_view cacheKey = "std:memo/square";
-  CellRef pin               = h.stdlib.memoize(op, cacheKey);
-  EXPECT_NE(pin, noCell);
+  const auto pin            = h.stdlib.memoize(op, cacheKey);
+  ASSERT_TRUE(pin);
+  EXPECT_NE(*pin, noCell);
 
   // Execute 1: Miss
   CellRef c1 = h.vm.spawnCursor(op, "c1");

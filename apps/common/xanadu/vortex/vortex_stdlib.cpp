@@ -858,9 +858,11 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
 }
 
 // -- Module 1: std:memoize ----------------------------------------------------
-CellRef VortexStdLib::memoize(CellRef op, std::string_view cacheKey,
-                              std::size_t /*capacity*/) {
-  vm_.enableMemoization(op, cacheKey);
+std::expected<CellRef, std::string>
+VortexStdLib::memoize(CellRef op, std::string_view cacheKey,
+                      std::size_t /*capacity*/) {
+  auto enabled = vm_.enableMemoization(op, cacheKey);
+  if (!enabled) return std::unexpected(std::move(enabled.error()));
   return core_.getOrCreateMemoPin(cacheKey);
 }
 

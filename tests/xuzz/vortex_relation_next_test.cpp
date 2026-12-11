@@ -284,11 +284,15 @@ TEST(VortexRelationNextTest, IsNeverMemoized) {
   h.registerEdge();
   const auto call =
       h.emit("edge", h.integer(0), h.integer(0), {h.wildcard(), h.wildcard()});
-  h.vm.enableMemoization(call.op, "relation-next");
+  const auto refusal = h.vm.enableMemoization(call.op, "relation-next");
+  ASSERT_FALSE(refusal);
+  EXPECT_NE(refusal.error().find("RelationNext cannot be memoized"),
+            std::string::npos)
+      << refusal.error();
+  EXPECT_FALSE(h.vm.isMemoized(call.op));
+  EXPECT_FALSE(h.core.findPin("relation-next"));
   const auto executed = h.run();
-  EXPECT_FALSE(executed.success);
-  EXPECT_NE(executed.errorMessage.find("cannot be memoized"),
-            std::string::npos);
+  EXPECT_TRUE(executed.success) << executed.errorMessage;
 }
 
 TEST(VortexRelationNextTest, CannotRunAsACondition) {

@@ -58,6 +58,62 @@ constexpr bool namesAreUnique() {
 static_assert(namesAreUnique(),
               "two opcodes share a mnemonic: a disassembly would be ambiguous");
 
+// Memoization is opt-in per row. This is the reviewed allowlist, repeated here
+// so a row that acquires `.memoizable = true` without review fails this test,
+// and a pure row that loses it is noticed too. Every other row is false by
+// default; there is no second eligibility predicate in the VM.
+constexpr bool expectedMemoizable(const OpcodeKind kind) {
+  switch (kind) {
+  case OpcodeKind::Add:
+  case OpcodeKind::Sub:
+  case OpcodeKind::Mul:
+  case OpcodeKind::Div:
+  case OpcodeKind::DivMod:
+  case OpcodeKind::Mod:
+  case OpcodeKind::Neg:
+  case OpcodeKind::Eq:
+  case OpcodeKind::Neq:
+  case OpcodeKind::Lt:
+  case OpcodeKind::Lte:
+  case OpcodeKind::Gt:
+  case OpcodeKind::Gte:
+  case OpcodeKind::And:
+  case OpcodeKind::Or:
+  case OpcodeKind::Not:
+  case OpcodeKind::Abs:
+  case OpcodeKind::Min:
+  case OpcodeKind::Max:
+  case OpcodeKind::Clamp:
+  case OpcodeKind::Trim:
+  case OpcodeKind::ToLower:
+  case OpcodeKind::ToUpper:
+  case OpcodeKind::Pow:
+  case OpcodeKind::IsNumber:
+    return true;
+  default:
+    return false;
+  }
+}
+static_assert(!OpcodeInfo{}.memoizable,
+              "memoization eligibility must default to false");
+static_assert(
+    [] {
+      for (const auto &row : opcodeTable)
+        if (row.memoizable != expectedMemoizable(row.kind)) return false;
+      return true;
+    }(),
+    "an opcode row's memoization decision differs from the reviewed "
+    "allowlist");
+
+TEST(OpcodeTablesAgreeTest, MemoizationIsExplicitOptInForEveryRow) {
+  std::size_t eligible = 0;
+  for (const auto &row : opcodeTable) {
+    EXPECT_EQ(row.memoizable, expectedMemoizable(row.kind)) << row.identifier;
+    if (row.memoizable) ++eligible;
+  }
+  EXPECT_EQ(eligible, 25U);
+}
+
 // The canonical spelling: UPPER_SNAKE_CASE, words separated by one underscore.
 constexpr bool spelledCanonically(const std::string_view name) {
   if (name.empty() || name.front() == '_' || name.back() == '_') return false;

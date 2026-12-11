@@ -278,27 +278,23 @@ TEST(VortexAbsentValueTest, AbsentSurvivesAMemoHit) {
   Harness h;
   const auto anchor = h.arena.makeCell("anchor");
   const auto dim    = h.core.findOrMintDimension("d.absent-value");
-  const auto link   = h.vm.mintOpcode(OpcodeKind::Link);
-  h.vm.enableMemoization(link, "absent-memo");
-  const auto first  = h.arena.makeCell("first");
-  const auto second = h.arena.makeCell("second");
-  const auto bind   = [&](const CellRef out) {
-    h.core.bindInput(link, anchor);
-    h.core.bindInput(link, dim);
-    h.core.bindInput(link, h.arena.makeScalarCell(std::int64_t{1}));
-    h.core.bindOutput(link, out);
+  const auto none   = h.linkRead(anchor, dim);
+  ASSERT_TRUE(h.isAbsent(none));
+
+  const auto copy = [&](const CellRef out) {
+    const auto op = h.vm.mintOpcode(OpcodeKind::Add);
+    h.core.bindInput(op, none);
+    h.core.bindOutput(op, out);
+    ASSERT_TRUE(h.vm.enableMemoization(op, "absent-memo"));
+    ASSERT_TRUE(h.vm.step(h.vm.spawnCursor(op)).success);
   };
-  bind(first);
-  ASSERT_TRUE(h.vm.step(h.vm.spawnCursor(link)).success);
+
+  const auto first = h.arena.makeCell("first copy");
+  copy(first);
   EXPECT_TRUE(h.isAbsent(first));
-  // The same opcode again: the answer comes from the cache, not the walk.
-  const auto replay = h.vm.mintOpcode(OpcodeKind::Link);
-  h.vm.enableMemoization(replay, "absent-memo");
-  h.core.bindInput(replay, anchor);
-  h.core.bindInput(replay, dim);
-  h.core.bindInput(replay, h.arena.makeScalarCell(std::int64_t{1}));
-  h.core.bindOutput(replay, second);
-  ASSERT_TRUE(h.vm.step(h.vm.spawnCursor(replay)).success);
+  // The same key again: the answer comes from the cache, not the body.
+  const auto second = h.arena.makeCell("second copy");
+  copy(second);
   EXPECT_EQ(h.core.render(second), absentAnswer());
   EXPECT_TRUE(h.isAbsent(second));
   EXPECT_EQ(h.vm.cellReferenceOf(second), std::nullopt);

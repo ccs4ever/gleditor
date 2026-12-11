@@ -556,10 +556,12 @@ Other VM state follows the same split. `cursorPC_` is the *authoritative* PC —
 first, the cursor cell's bits are the persistence backing (`vortex_vm.cpp:116-128`) — and it is
 **not** trailed: backtracking restores the PC because `backtrack` calls `setCursorOpcode` explicitly
 (`vortex_vm.cpp:238-243`, relinking the stack top too), not because the write was trailed.
-`memoizedOps_` is VM-only and opt-in: `enableMemoization` is the only writer
-(`vortex_vm.cpp:169-171`), and nothing in the fragment machinery opts in — §7.3 records the rule
-that mutable graphs must not be memoized. The §1 "transactional mutation" row is thereby qualified:
-the trail covers *arena* state, not these side channels.
+`memoizedOps_` is VM-only and opt-in: `enableMemoization` is the only writer, and it now returns
+`std::expected` and refuses every opcode whose table row is not `memoizable` (OA-M), so control,
+state and identity opcodes cannot be cached by the public API (`vortex_vm.cpp`). Nothing in the
+fragment machinery opts in — §7.3 records the rule that mutable graphs must not be memoized. The §1
+"transactional mutation" row is thereby qualified: the trail covers *arena* state, not these side
+channels.
 
 ### 4.3 The trail makes program mutation transactional
 

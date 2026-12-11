@@ -6,7 +6,8 @@
  * the VM's decode ceiling and operand-count checks, the mesh decode and its
  * purity allowlist, the export and stdlib raw-call refusals, vagent's arity,
  * variadic and impure tables, the stream-register and host-state predicates,
- * and the mnemonic VQL and VPL print when they disassemble. Before this file
+ * memoization eligibility, and the mnemonic VQL and VPL print when they
+ * disassemble. Before this file
  * each of those kept its own list, and a new opcode that one list missed was
  * decoded by one layer and called unknown by the next.
  *
@@ -125,6 +126,12 @@ struct OpcodeInfo {
   bool impure{false};
   /// Whether vagent's validate accepts it (a row in its arity table).
   bool vagentValidates{false};
+  /// Whether memoization may bypass the opcode body. False by default: a row
+  /// opts in only when its outputs and effects are fully determined by the
+  /// recorded input values. Control transfer, mutation, identity, host state
+  /// and cursor/choice/frame/stream state stay false even when their current
+  /// executor also refuses a memo hit.
+  bool memoizable{false};
   /// Stream, iterator and group-iterator register opcodes: they carry state in
   /// registers, so they cannot run in a parameter pipeline or be memoized.
   bool stream{false};
@@ -286,7 +293,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Sub: // 1
     return OpcodeInfo{.kind            = OpcodeKind::Sub,
                       .identifier      = "Sub",
@@ -294,7 +302,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Mul: // 2
     return OpcodeInfo{.kind            = OpcodeKind::Mul,
                       .identifier      = "Mul",
@@ -302,7 +311,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Div: // 3
     return OpcodeInfo{.kind            = OpcodeKind::Div,
                       .identifier      = "Div",
@@ -310,7 +320,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::DivMod: // 4
     return OpcodeInfo{.kind            = OpcodeKind::DivMod,
                       .identifier      = "DivMod",
@@ -318,7 +329,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(2),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Mod: // 5
     return OpcodeInfo{.kind            = OpcodeKind::Mod,
                       .identifier      = "Mod",
@@ -326,7 +338,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Neg: // 6
     return OpcodeInfo{.kind            = OpcodeKind::Neg,
                       .identifier      = "Neg",
@@ -334,7 +347,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(1),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Eq: // 7
     return OpcodeInfo{.kind            = OpcodeKind::Eq,
                       .identifier      = "Eq",
@@ -342,7 +356,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Neq: // 8
     return OpcodeInfo{.kind            = OpcodeKind::Neq,
                       .identifier      = "Neq",
@@ -350,7 +365,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Lt: // 9
     return OpcodeInfo{.kind            = OpcodeKind::Lt,
                       .identifier      = "Lt",
@@ -358,7 +374,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Lte: // 10
     return OpcodeInfo{.kind            = OpcodeKind::Lte,
                       .identifier      = "Lte",
@@ -366,7 +383,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Gt: // 11
     return OpcodeInfo{.kind            = OpcodeKind::Gt,
                       .identifier      = "Gt",
@@ -374,7 +392,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Gte: // 12
     return OpcodeInfo{.kind            = OpcodeKind::Gte,
                       .identifier      = "Gte",
@@ -382,7 +401,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::And: // 13
     return OpcodeInfo{.kind            = OpcodeKind::And,
                       .identifier      = "And",
@@ -390,7 +410,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Or: // 14
     return OpcodeInfo{.kind            = OpcodeKind::Or,
                       .identifier      = "Or",
@@ -398,7 +419,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Not: // 15
     return OpcodeInfo{.kind            = OpcodeKind::Not,
                       .identifier      = "Not",
@@ -406,7 +428,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(1),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Link: // 16
     return OpcodeInfo{.kind               = OpcodeKind::Link,
                       .identifier         = "Link",
@@ -554,7 +577,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(1),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Min: // 32
     return OpcodeInfo{.kind            = OpcodeKind::Min,
                       .identifier      = "Min",
@@ -562,7 +586,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Max: // 33
     return OpcodeInfo{.kind            = OpcodeKind::Max,
                       .identifier      = "Max",
@@ -570,7 +595,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(2),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Clamp: // 34
     return OpcodeInfo{.kind            = OpcodeKind::Clamp,
                       .identifier      = "Clamp",
@@ -578,7 +604,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(3),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Trim: // 35
     return OpcodeInfo{.kind            = OpcodeKind::Trim,
                       .identifier      = "Trim",
@@ -586,7 +613,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(1),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::ToLower: // 36
     return OpcodeInfo{.kind            = OpcodeKind::ToLower,
                       .identifier      = "ToLower",
@@ -594,7 +622,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(1),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::ToUpper: // 37
     return OpcodeInfo{.kind            = OpcodeKind::ToUpper,
                       .identifier      = "ToUpper",
@@ -602,7 +631,8 @@ describe(const OpcodeKind kind) noexcept {
                       .in              = exactly(1),
                       .out             = exactly(1),
                       .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .vagentValidates = true,
+                      .memoizable      = true};
   case OpcodeKind::Unify: // 38
     return OpcodeInfo{.kind            = OpcodeKind::Unify,
                       .identifier      = "Unify",
@@ -1042,7 +1072,8 @@ describe(const OpcodeKind kind) noexcept {
                       .name         = "POW",
                       .in           = exactly(2),
                       .out          = exactly(1),
-                      .meshRunnable = true};
+                      .meshRunnable = true,
+                      .memoizable   = true};
   case OpcodeKind::SameCell: // 90
     return OpcodeInfo{.kind         = OpcodeKind::SameCell,
                       .identifier   = "SameCell",
@@ -1259,7 +1290,8 @@ describe(const OpcodeKind kind) noexcept {
                       .name         = "IS_NUMBER",
                       .in           = exactly(1),
                       .out          = exactly(1),
-                      .meshRunnable = true};
+                      .meshRunnable = true,
+                      .memoizable   = true};
   }
   return std::nullopt;
 }

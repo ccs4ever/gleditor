@@ -132,7 +132,15 @@ TEST(VortexScopedChoiceRoutesTest, UnsupportedRoutesRefuseBeforeWrites) {
     const auto ordinary = h.add(output);
     CellRef entry       = scoped;
     if (mode == 0) h.core.attachPrecondition(scoped, h.op(OpcodeKind::Nop));
-    if (mode == 1) h.vm.enableMemoization(scoped, "scope-rejected");
+    if (mode == 1) {
+      const auto refusal = h.vm.enableMemoization(scoped, "scope-rejected");
+      ASSERT_FALSE(refusal);
+      EXPECT_NE(refusal.error().find("ScopedChoice cannot be memoized"),
+                std::string::npos)
+          << refusal.error();
+      EXPECT_FALSE(h.vm.isMemoized(scoped));
+      continue;
+    }
     if (mode == 2) {
       h.core.attachPostcondition(ordinary, scoped);
       entry = ordinary;

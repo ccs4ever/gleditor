@@ -216,8 +216,13 @@ TEST(VortexMaskProbeTest, MalformedOperandsAreNamedFailures) {
   expectRefusal(noOutput, "VqlMaskProbe expects owner, default");
 
   const auto memoized = h.probe(h.owner, false, {});
-  h.vm.enableMemoization(memoized, "probe");
-  expectRefusal(memoized, "VqlMaskProbe cannot be memoized");
+  const auto refusal  = h.vm.enableMemoization(memoized, "probe");
+  ASSERT_FALSE(refusal);
+  EXPECT_NE(refusal.error().find("VqlMaskProbe cannot be memoized"),
+            std::string::npos)
+      << refusal.error();
+  EXPECT_FALSE(h.vm.isMemoized(memoized));
+  EXPECT_FALSE(h.core.findPin("probe"));
 }
 
 TEST(VortexMaskProbeTest, ProbingWritesNoLinkOrCell) {

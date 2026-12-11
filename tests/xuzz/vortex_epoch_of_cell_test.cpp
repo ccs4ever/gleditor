@@ -293,14 +293,17 @@ TEST(VortexEpochOfCellTest, UnsupportedCompositionIsRefused) {
   }
   {
     Harness h;
-    const auto in     = h.arena.makeScalarCell(std::int64_t{1});
-    const auto opcode = h.convert(kind, in, h.arena.makeCell());
-    h.vm.enableMemoization(opcode, "k");
-    const auto result = h.vm.step(h.vm.spawnCursor(opcode));
-    EXPECT_FALSE(result.success);
-    EXPECT_NE(result.errorMessage.find("EpochOfCell cannot be memoized"),
+    const auto in      = h.arena.makeScalarCell(std::int64_t{1});
+    const auto opcode  = h.convert(kind, in, h.arena.makeCell());
+    const auto before  = h.arena.cellCount();
+    const auto refusal = h.vm.enableMemoization(opcode, "k");
+    ASSERT_FALSE(refusal);
+    EXPECT_NE(refusal.error().find("EpochOfCell cannot be memoized"),
               std::string::npos)
-        << result.errorMessage;
+        << refusal.error();
+    EXPECT_FALSE(h.vm.isMemoized(opcode));
+    EXPECT_FALSE(h.core.findPin("k"));
+    EXPECT_EQ(h.arena.cellCount(), before);
   }
   {
     Harness h;
