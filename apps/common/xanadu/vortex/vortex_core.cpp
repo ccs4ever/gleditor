@@ -32,6 +32,13 @@ CellRef VortexCore::mintNamedDimension(std::string_view name,
   return dimCell;
 }
 
+CellRef VortexCore::mintRole(const SystemRole role) {
+  const CellRef cell = arena_.makeCell(roleName(role));
+  zigzag::expectWritten(arena_.link(zigzag::rankTail(arena_, home_, dims_.role),
+                                    dims_.role, Posward, cell));
+  return cell;
+}
+
 void VortexCore::initGenesis() {
   const auto baseHome =
       arena_.base() ? arena_.base()->home() : std::optional<CellRef>{};
@@ -85,6 +92,19 @@ void VortexCore::initGenesis() {
   dims_.varName = mintNamedDimension("d.var-name", lastDim);
   dims_.runtimeObjectClaim =
       mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
+
+  // Role cells hang off home along d.role like the stdlib modules off d.stdlib:
+  // found by text only here, at genesis over a base that may already hold
+  // them; everywhere else a role is its cell.
+  for (const SystemRole role : kSystemRoles) {
+    const auto existing =
+        zigzag::firstOf(zigzag::rankAfter(arena_, home_, dims_.role) |
+                        std::views::filter([&](const CellRef cell) {
+                          return arena_.textOf(cell) == roleName(role);
+                        }));
+    const CellRef cell = existing ? *existing : mintRole(role);
+    roles_[static_cast<std::size_t>(role)] = cell;
+  }
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {

@@ -12,6 +12,7 @@
 #define COMMON_XANADU_VORTEX_CORE_HPP
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -131,6 +132,36 @@ struct SystemDimensions {
                           ///< from d.name which labels a term's fields
   std::optional<DimRef> runtimeObjectClaim;
 };
+
+/// The roles a relation answers in place of a word. A role is told apart by
+/// its cell (VortexCore::roleCell), minted once at genesis, so two queries'
+/// answers compare equal; its spelling exists only as that cell's text.
+enum class SystemRole : std::uint8_t {
+  Precondition,
+  Postcondition,
+  Input,
+  Output,
+};
+
+inline constexpr std::array<SystemRole, 4> kSystemRoles{
+    SystemRole::Precondition, SystemRole::Postcondition, SystemRole::Input,
+    SystemRole::Output};
+
+/// The one place a role's name is written.
+[[nodiscard]] constexpr std::string_view
+roleName(const SystemRole role) noexcept {
+  switch (role) {
+  case SystemRole::Precondition:
+    return "precondition";
+  case SystemRole::Postcondition:
+    return "postcondition";
+  case SystemRole::Input:
+    return "input";
+  case SystemRole::Output:
+    return "output";
+  }
+  return {};
+}
 
 enum class ContractViolationKind : std::uint8_t {
   None,
@@ -318,6 +349,19 @@ public:
   // -- System Genesis ---------------------------------------------------------
   [[nodiscard]] CellRef home() const noexcept { return home_; }
   [[nodiscard]] const SystemDimensions &dims() const noexcept { return dims_; }
+
+  /// The canonical cell of @p role: a rank along d.role off home, minted with
+  /// the system dimensions so it is the same cell for every query on a core.
+  [[nodiscard]] CellRef roleCell(const SystemRole role) const noexcept {
+    return roles_[static_cast<std::size_t>(role)];
+  }
+  /// The role @p cell is, when it is one of the canonical role cells.
+  [[nodiscard]] std::optional<SystemRole>
+  roleOf(const CellRef cell) const noexcept {
+    for (const SystemRole role : kSystemRoles)
+      if (roleCell(role) == cell) return role;
+    return std::nullopt;
+  }
 
   /// A Vlog over this core's arena with every dimension genesis minted, so the
   /// VM, the stdlib and the front ends all construct terms of one shape: named
@@ -549,12 +593,14 @@ private:
   void attachContract(CellRef opcode, DimVector side, CellRef conditionOp);
 
   void initGenesis();
+  CellRef mintRole(SystemRole role);
   [[nodiscard]] CellRef mintNamedDimension(std::string_view name,
                                            CellRef &lastDimCell);
 
   ArenaManifold &arena_;
   CellRef home_{noCell};
   SystemDimensions dims_{};
+  std::array<CellRef, kSystemRoles.size()> roles_{};
   /// P15's installed predicate (spec §6.5/M10): consulted on the
   /// resolved clone master inside writeValue — empty while no VortexVM
   /// over this core has installed one.
