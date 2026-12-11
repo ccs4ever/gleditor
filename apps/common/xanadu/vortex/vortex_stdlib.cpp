@@ -2726,12 +2726,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
 }
 
 CellRef VortexStdLib::makeVar(std::string_view name) {
-  zigzag::Vlog v{.m       = core_.arena(),
-                 .clone   = core_.dims().clone,
-                 .grab    = core_.dims().grab,
-                 .step    = core_.dims().step,
-                 .vars    = core_.dims().vars,
-                 .varName = core_.mintDimension("d.var-name")};
+  auto v      = core_.vlog();
   CellRef var = v.makeVar();
   if (!name.empty()) {
     v.nameVar(var, name);
@@ -2741,21 +2736,13 @@ CellRef VortexStdLib::makeVar(std::string_view name) {
 
 CellRef VortexStdLib::makeTerm(std::string_view functor,
                                std::initializer_list<CellRef> args) {
-  zigzag::Vlog v{.m     = core_.arena(),
-                 .clone = core_.dims().clone,
-                 .grab  = core_.dims().grab,
-                 .step  = core_.dims().step,
-                 .vars  = core_.dims().vars};
+  auto v = core_.vlog();
   return v.makeTerm(functor, args);
 }
 
 CellRef VortexStdLib::makeTerm(std::string_view functor,
                                std::span<const CellRef> args) {
-  zigzag::Vlog v{.m     = core_.arena(),
-                 .clone = core_.dims().clone,
-                 .grab  = core_.dims().grab,
-                 .step  = core_.dims().step,
-                 .vars  = core_.dims().vars};
+  auto v = core_.vlog();
   return v.makeTerm(functor, args);
 }
 
@@ -2776,41 +2763,25 @@ CellRef VortexStdLib::makeList(std::span<const CellRef> elements) {
 }
 
 bool VortexStdLib::isVar(CellRef cell) const {
-  zigzag::Vlog v{.m     = core_.arena(),
-                 .clone = core_.dims().clone,
-                 .grab  = core_.dims().grab,
-                 .step  = core_.dims().step,
-                 .vars  = core_.dims().vars};
+  auto v = core_.vlog();
   return v.isUnbound(cell);
 }
 
 std::optional<CellRef> VortexStdLib::deref(CellRef cell) const {
   if (!core_.arena().contains(cell)) return std::nullopt;
-  zigzag::Vlog v{.m     = core_.arena(),
-                 .clone = core_.dims().clone,
-                 .grab  = core_.dims().grab,
-                 .step  = core_.dims().step,
-                 .vars  = core_.dims().vars};
+  auto v                 = core_.vlog();
   const CellRef resolved = v.deref(cell);
   if (!core_.arena().contains(resolved)) return std::nullopt;
   return resolved;
 }
 
 zigzag::UnifyResult VortexStdLib::unify(CellRef a, CellRef b) {
-  zigzag::Vlog v{.m     = core_.arena(),
-                 .clone = core_.dims().clone,
-                 .grab  = core_.dims().grab,
-                 .step  = core_.dims().step,
-                 .vars  = core_.dims().vars};
+  auto v = core_.vlog();
   return v.unify(a, b);
 }
 
 std::vector<CellRef> VortexStdLib::argumentsOf(CellRef term) const {
-  zigzag::Vlog v{.m     = core_.arena(),
-                 .clone = core_.dims().clone,
-                 .grab  = core_.dims().grab,
-                 .step  = core_.dims().step,
-                 .vars  = core_.dims().vars};
+  auto v = core_.vlog();
   return v.argumentsOf(term);
 }
 
@@ -2826,12 +2797,9 @@ std::optional<std::string> VortexStdLib::renderTerm(CellRef term) const {
   if (isVar(*actual)) {
     // d.var-name, not d.name: a variable standing as a named argument
     // carries its field label on d.name.
-    if (const auto varNameDim = core_.findDimension("d.var-name")) {
-      const auto nameCell = core_.arena().linked(*actual, *varNameDim, false);
-      if (nameCell && core_.arena().contains(*nameCell)) {
-        std::string n = core_.arena().textOf(*nameCell);
-        if (!n.empty()) return n;
-      }
+    if (const auto display = core_.vlog().nameOfVar(*actual);
+        display && !display->empty()) {
+      return *display;
     }
     return "_G" + std::to_string(*actual);
   }

@@ -44,3 +44,29 @@ refused by a lineage-shape version cell), R3 (`varsRecord` keys off the `d.vars`
   constructions still leave them unset, so the Unify opcode is positional until V1b gives them the
   dimensions.
 - **No operation, ops-format or opcode change.** Everything is cells and links in the arena.
+
+## V1b: the VM builds and reads Vlog terms of one shape
+
+V1a left the VM's own Vlog constructions positional-only, because the bulk `vortex/` edit was denied
+by the auto-mode check. V1b (owner-approved, see `.logs/w1/owner-rulings.md`) finishes it.
+
+- **Genesis.** `SystemDimensions` gains `open` and `varName`, minted after `d.absent` as `d.open` and
+  `d.var-name`, and both are in `kGenesisDimensionNames` (`vagent/lineage.hpp`), the table that
+  filed `d.absent` in G9 part 2. `VortexCore::vlog()` is the one place a Vlog is assembled from the
+  core, with every dimension, so the Unify, IsVar, MakeVar, MakeTerm and Deref opcodes, the stdlib
+  (`makeVar`, `makeTerm`, `isVar`, `deref`, `unify`, `argumentsOf`, `renderTerm`), the logic
+  compiler's `SolutionDriver` and the vprolog compiler all see named and open terms. The by-name
+  `findDimension("d.var-name")` lookups are gone.
+- **No sentinels.** `Vlog::name`, `open` and `varName` are `std::optional<DimRef>`; unset means
+  positional only, as `noCell` used to. `clone`, `grab`, `step` and `vars` are not converted: every
+  Vlog needs them, so an optional would only add an unreachable branch to each rank walk. Their
+  `{noCell}` default is left for a follow-up if the owner wants a constructor that refuses them.
+- **Find and FieldSet.** `Vlog::fieldOf(term, name)` is the one definition of "the argument filling
+  field X" (`argumentsOf` filtered by `fieldNameOf`), and `VortexVM::fieldMemberOf` uses it. A term
+  with no `+d.grab` arguments is still read as vagent marshals it today, fields chained directly on
+  `+d.step`, label by `fieldNameOf`; V1c deletes that fallback when marshal emits the Vlog shape.
+  Missing member: `Absent`. Member holding false: `false`.
+- **Users of Find and FieldSet.** Only vagent's compiler emits them (`findOp`, the owner-relative
+  field write); VQL, VPL, vlace, vicon, vprolog and the vagent adapter emit neither (VQL's
+  `#FIND_*` are labels on unrelated ops; vlace's `find` is a type-table entry). Their behaviour is
+  unchanged.

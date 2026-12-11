@@ -79,6 +79,10 @@ void VortexCore::initGenesis() {
   dims_.absent =
       mintNamedDimension(std::string{zigzag::absentDimensionName}, lastDim);
   arena_.setAbsentDimension(dims_.absent);
+  // The two dimensions Vlog's named and open terms need, minted with the rest
+  // so every Vlog construction finds them rather than looking by name.
+  dims_.open    = mintNamedDimension("d.open", lastDim);
+  dims_.varName = mintNamedDimension("d.var-name", lastDim);
   dims_.runtimeObjectClaim =
       mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
 }

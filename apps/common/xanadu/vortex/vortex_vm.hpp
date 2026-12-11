@@ -992,6 +992,13 @@ private:
   [[nodiscard]] std::optional<CellRef>
   referenceOperand(const std::vector<CellRef> &operands,
                    std::size_t index) const;
+  /// The member of @p term that fills field @p field, for Find and FieldSet.
+  /// Names are read through Vlog::fieldNameOf, so there is one definition of a
+  /// field. A term built by Vlog (arguments off +d.grab) is read as Vlog reads
+  /// it; one whose fields are chained straight on +d.step (the shape vagent
+  /// marshals until V1c moves it) is read member by member.
+  [[nodiscard]] std::optional<CellRef> fieldMemberOf(CellRef term,
+                                                     std::string_view field);
   [[nodiscard]] CellValue inputValue(CellRef input) const;
   /// The instruction @p kind's control-target operand names: the operand
   /// itself, or the instruction a JumpIndirect's reference cell names. Nothing
