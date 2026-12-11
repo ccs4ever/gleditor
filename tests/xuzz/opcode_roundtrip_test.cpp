@@ -1339,8 +1339,8 @@ std::vector<Recipe> recipes() {
          },
          text});
   };
-  refused(OpcodeKind::MatchContract, 2, 1, "contract descriptor format");
-  refused(OpcodeKind::RequireContract, 3, 0, "contract descriptor format");
+  refused(OpcodeKind::MatchContract, 2, 1, "contract cell tree");
+  refused(OpcodeKind::RequireContract, 3, 0, "contract cell tree");
   refused(OpcodeKind::PinHistorical, 2, 1, "does not name a valid attached");
   refused(OpcodeKind::GroupBegin, 1, 1, "is not a Groups port");
   refused(OpcodeKind::GroupNext, 1, 2, "is not a group iterator");

@@ -22,7 +22,6 @@
 
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
-#include "common/xanadu/vql/contract_codec.hpp"
 #include "common/xanadu/vql/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -1906,14 +1905,15 @@ VortexVM::executeVqlFieldProbe(const CellRef opcode,
     if (!direction || (*direction != 1 && *direction != -1))
       return fail("VqlFieldProbe direction must be exactly +1 or -1");
 
-    const xanadu::vql::ContractDescriptorLimits limits{};
-    const auto fragments = core_.arena().contentOf(inputs[1]);
-    if (fragments.size() > limits.maxBytes)
+    // A dimension name is bounded like any other contract text.
+    constexpr std::size_t maxNameBytes = 64 * 1024;
+    const auto fragments               = core_.arena().contentOf(inputs[1]);
+    if (fragments.size() > maxNameBytes)
       return fail("VqlFieldProbe dimension name has too many text fragments");
     std::size_t nameBytes = 0;
     for (const auto &fragment : fragments) {
       core_.arena().consumeWork();
-      if (fragment.length > limits.maxBytes - nameBytes)
+      if (fragment.length > maxNameBytes - nameBytes)
         return fail("VqlFieldProbe dimension name exceeds the text limit");
       nameBytes += static_cast<std::size_t>(fragment.length);
     }

@@ -94,7 +94,7 @@ void collectClosureReferences(const VortexCore &core, const VortexVM &vm,
                            : std::nullopt;
   if (!tag)
     throw std::runtime_error("export found an unreadable runtime-object tag");
-  if (*tag == "VORTEX_CLOSURE_DESCRIPTOR/3") {
+  if (*tag == zigzag::closureDescriptorKind) {
     const auto parsed = vm.closureDescriptor(root);
     if (!parsed) throw std::runtime_error(parsed.error().message);
     if (parsed->frameDescriptor)
@@ -515,6 +515,13 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     (void)holder;
     axes.insert(axis);
   }
+  // Every dimension the program named maps to the store's dimension of that
+  // name. The rank is copied over the store's below, so one left out would be
+  // minted afresh as an empty twin and hide the store's own from a lookup by
+  // name; a contract tree names its dimensions as text and links along none.
+  for (const auto named :
+       zigzag::rank(arena, core.dims().dims, core.dims().dims))
+    axes.insert(named);
   axes.insert(core.dims().grab);
   axes.insert(core.dims().step);
   axes.insert(core.dims().spin);
