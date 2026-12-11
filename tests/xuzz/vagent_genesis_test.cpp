@@ -1403,3 +1403,18 @@ TEST(VagentGenesisTest, StoreOfAnOlderLineageShapeIsRefusedNamingBoth) {
             std::string::npos)
       << outcome.error();
 }
+
+// V1e bumped the shape to 3 (the belief history dims). The version V1c wrote
+// is refused by its number, not read as if it knew the history.
+TEST(VagentGenesisTest, AStoreOfLineageShapeTwoIsRefused) {
+  DurableProgram f;
+  f.shapeVersion = 2;
+  buildDurableProgram(f);
+  auto gc      = freshContext(f.store, f);
+  auto outcome = runGenesis(f.store, f.store, gc.context->arena,
+                            gc.context->core, gc.context->vm, gc.roots);
+  ASSERT_FALSE(outcome.has_value());
+  EXPECT_NE(outcome.error().find("version 2 is not the supported version 3"),
+            std::string::npos)
+      << outcome.error();
+}

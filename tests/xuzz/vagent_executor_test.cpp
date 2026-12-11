@@ -4015,6 +4015,48 @@ TEST(VagentExecutorTest, BeliefRetractRunsTheMinusTrigger) {
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
+// V1e: `on -p` fires once for each live belief that leaves the live rank, by
+// whichever verb moved it, at the moment it moves; the history rank never
+// fires anything, and a forget that matches nothing fires nothing.
+TEST(VagentExecutorTest, RetractTriggerFiresOncePerRetiredBelief) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "predicate pos(v: Int)\n"
+                             "agent A {\n"
+                             "  var gone : Int := 0\n"
+                             "  var came : Int := 0\n"
+                             "  on -pos(?v) { gone := gone + 1 }\n"
+                             "  on +pos(?v) { came := came + 1 }\n"
+                             "  on Tick { believe pos(7); revise pos(8); "
+                             "revise pos(9); forget pos(1) }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto field = [&](std::string_view name) {
+    const auto rec =
+        varsRecord(arena, h.ctx.core, image->agentCell, name, false);
+    if (!rec) return std::int64_t{-1};
+    const auto v = arena.linked(*rec, h.ctx.core.dims().values, DimVector::POS);
+    return v ? arena.asInt64(*v).value_or(-1) : -1;
+  };
+  EXPECT_EQ(field("came"), 3) << "three beliefs were asserted";
+  EXPECT_EQ(field("gone"), 2)
+      << "two left the live rank; the forget of an absent fact fired nothing";
+
+  auto binds =
+      mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
+  ASSERT_TRUE(binds) << binds.error();
+  MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
+  EXPECT_EQ(meta.beliefsOf("pos").size(), 1u);
+  const auto history = meta.beliefHistoryOf("pos");
+  ASSERT_EQ(history.size(), 2u);
+  EXPECT_TRUE(meta.retractedAt(history.front()).has_value())
+      << "the host verbs pass the turn they ran on";
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
 TEST(VagentExecutorTest, BeliefPatternUnifiesNestedAndRepeatedAndWildcard) {
   ExecutorHarness h;
   VagentExecutor exec;

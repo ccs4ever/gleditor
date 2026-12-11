@@ -134,11 +134,12 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
 
 /// The lineage shape: which term shape and record layout an agent's store was
 /// written in. 1 is the flat +d.step terms and d.vars-keyed records that
-/// carried no version at all; 2 is Vlog terms with records on d.record-key.
+/// carried no version at all; 2 is Vlog terms with records on d.record-key;
+/// 3 adds the belief history (d.belief-history, d.retracted, d.supersedes).
 /// Agents regenerate from `.vagent` source, so an older store is refused by
 /// number rather than read in a shape the matchers no longer know: a belief of
 /// the old shape would match nothing, silently.
-inline constexpr std::int64_t kLineageShapeVersion = 2;
+inline constexpr std::int64_t kLineageShapeVersion = 3;
 inline constexpr std::string_view kLineageShapeKey = "$lineageShape";
 
 /// An agent store whose shape version is missing or is not the current one.

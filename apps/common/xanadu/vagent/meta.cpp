@@ -956,6 +956,16 @@ std::optional<MetaRuntime::Captures> MetaRuntime::match(CellRef pattern,
   return captured;
 }
 
+bool MetaRuntime::sameValue(const CellValue &a, const CellValue &b) const {
+  // Two captures of a compound are two cells even when they are the same
+  // term, so identity would reject a fact the seeded argument equals.
+  const auto *ra = std::get_if<CellReference>(&a);
+  const auto *rb = std::get_if<CellReference>(&b);
+  if (ra != nullptr && rb != nullptr)
+    return ra->cell == rb->cell || termMatches(ra->cell, rb->cell);
+  return a == b;
+}
+
 bool MetaRuntime::matchInto(CellRef pattern, CellRef fact,
                             CaptureEnv &env) const {
   const auto captured = match(pattern, fact);
@@ -966,7 +976,7 @@ bool MetaRuntime::matchInto(CellRef pattern, CellRef fact,
     const auto bound = env.find(name);
     if (bound == env.end())
       env.emplace(name, value);
-    else if (!(bound->second == value))
+    else if (!sameValue(bound->second, value))
       return false;
   }
   return true;
@@ -1017,35 +1027,97 @@ MetaRuntime::believe(std::string_view predicate, CellRef term, CellRef peer,
   return clause;
 }
 
-std::size_t MetaRuntime::forget(std::string_view predicate, CellRef term) {
+void MetaRuntime::retireClause(std::string_view predicate, CellRef bank,
+                               CellRef clause,
+                               std::optional<std::int64_t> turn) {
+  auto &arena        = core_.arena();
+  const auto history = core_.findOrMintDimension("d.belief-history");
+  // `on -p` fires against the fact as it still stood; the clause's cells
+  // persist, so the pending's grab stays readable after the move.
+  stageBeliefTriggers(predicate, "-", clause);
+  unlinkRank(clause, core_.dims().clause);
+  // Prepend, never rankTail: the history only grows, so a walk to its end
+  // would make the Nth retraction cost N. The head moves first because a
+  // cell's backlink slot holds one edge.
+  if (const auto newest = arena.linked(bank, history, Posward)) {
+    zigzag::expectWritten(arena.unlink(bank, history, Posward));
+    zigzag::expectWritten(arena.link(clause, history, Posward, *newest));
+  }
+  zigzag::expectWritten(arena.link(bank, history, Posward, clause));
+  if (turn.has_value())
+    zigzag::expectWritten(arena.link(clause,
+                                     core_.findOrMintDimension("d.retracted"),
+                                     Posward, arena.makeScalarCell(*turn)));
+}
+
+std::vector<CellRef>
+MetaRuntime::retireMatching(std::string_view predicate,
+                            std::optional<CellRef> term,
+                            std::optional<std::int64_t> turn) {
   auto &arena     = core_.arena();
   const auto grab = core_.dims().grab;
   const auto bank = beliefBank(predicate);
-  if (!bank.has_value()) return 0;
-  // The member snapshot precedes unlinking — unlinkRank repairs
-  // predecessor/successor pairings as it goes, which a live walk would
-  // read mid-mutation.
-  std::size_t removed = 0;
+  if (!bank.has_value()) return {};
+  // The snapshot precedes the moves: retiring repairs the live rank's
+  // pairings as it goes, which a live walk would read mid-mutation.
+  std::vector<CellRef> retired;
   for (const auto clause : beliefsOf(predicate)) {
     const auto head = arena.linked(clause, grab, Posward);
-    if (head.has_value() && termMatches(*head, term)) {
-      // Retraction fires `on -p` against the fact being removed —
-      // stage before the unlink; the clause's cells persist, so the
-      // pending's grab stays readable either way.
-      stageBeliefTriggers(predicate, "-", clause);
-      unlinkRank(clause, core_.dims().clause);
-      ++removed;
-    }
+    if (term.has_value() && !(head.has_value() && termMatches(*head, *term)))
+      continue;
+    retireClause(predicate, *bank, clause, turn);
+    retired.push_back(clause);
   }
-  return removed;
+  return retired;
+}
+
+std::size_t MetaRuntime::forget(std::string_view predicate, CellRef term,
+                                std::optional<std::int64_t> turn) {
+  return retireMatching(predicate, term, turn).size();
 }
 
 std::expected<CellRef, std::string>
 MetaRuntime::revise(std::string_view predicate, CellRef oldTerm,
                     CellRef newTerm, CellRef peer, std::int64_t turn,
                     std::optional<CellRef> evidence) {
-  (void)forget(predicate, oldTerm);
-  return believe(predicate, newTerm, peer, turn, evidence);
+  const auto retired = retireMatching(predicate, oldTerm, turn);
+  auto clause        = believe(predicate, newTerm, peer, turn, evidence);
+  if (clause && !retired.empty())
+    zigzag::expectWritten(
+        arena().link(*clause, core_.findOrMintDimension("d.supersedes"),
+                     Posward, retired.front()));
+  return clause;
+}
+
+std::expected<CellRef, std::string>
+MetaRuntime::reviseBank(std::string_view predicate, CellRef newTerm,
+                        CellRef peer, std::int64_t turn) {
+  const auto retired = retireMatching(predicate, std::nullopt, turn);
+  auto clause        = believe(predicate, newTerm, peer, turn);
+  if (clause && !retired.empty())
+    zigzag::expectWritten(
+        arena().link(*clause, core_.findOrMintDimension("d.supersedes"),
+                     Posward, retired.back()));
+  return clause;
+}
+
+std::vector<CellRef>
+MetaRuntime::beliefHistoryOf(std::string_view predicate) const {
+  const auto bank = const_cast<MetaRuntime *>(this)->beliefBank(predicate);
+  if (!bank.has_value()) return {};
+  return std::ranges::to<std::vector>(zigzag::rankAfter(
+      core_.arena(), *bank, core_.findOrMintDimension("d.belief-history")));
+}
+
+std::optional<CellRef> MetaRuntime::supersededBy(CellRef clause) const {
+  return core_.arena().linked(clause, core_.findOrMintDimension("d.supersedes"),
+                              Posward);
+}
+
+std::optional<std::int64_t> MetaRuntime::retractedAt(CellRef clause) const {
+  const auto at = core_.arena().linked(
+      clause, core_.findOrMintDimension("d.retracted"), Posward);
+  return at ? core_.arena().asInt64(*at) : std::nullopt;
 }
 
 void MetaRuntime::stageBeliefTriggers(std::string_view predicate,

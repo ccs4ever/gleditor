@@ -451,15 +451,37 @@ public:
   [[nodiscard]] std::expected<CellRef, std::string>
   believe(std::string_view predicate, CellRef term, CellRef peer,
           std::int64_t turn, std::optional<CellRef> evidence = std::nullopt);
-  /// `forget`: unlink every fact clause whose `+d.grab` term equals
-  /// @p term; the unlinked count comes back.
-  [[nodiscard]] std::size_t forget(std::string_view predicate, CellRef term);
-  /// `revise`: forget the old term, believe the new — same clause
-  /// contract, one call.
+  /// `forget`: retire every live fact clause whose `+d.grab` term matches
+  /// @p term; the retired count comes back. Retiring moves a clause off the
+  /// live `+d.clause` rank onto the bank's `+d.belief-history` rank (O2): it
+  /// is never unlinked into nothing, and no live-path reader sees it again.
+  /// @p turn, when the caller has one, is written on the clause as
+  /// `+d.retracted`.
+  [[nodiscard]] std::size_t
+  forget(std::string_view predicate, CellRef term,
+         std::optional<std::int64_t> turn = std::nullopt);
+  /// `revise`: retire the old term, believe the new — same clause contract,
+  /// one call. The new clause names the clause it replaced on `+d.supersedes`
+  /// (the first one retired, when @p oldTerm matched several).
   [[nodiscard]] std::expected<CellRef, std::string>
   revise(std::string_view predicate, CellRef oldTerm, CellRef newTerm,
          CellRef peer, std::int64_t turn,
          std::optional<CellRef> evidence = std::nullopt);
+  /// The host verb's one-term `revise`: the bank becomes exactly @p newTerm.
+  /// Every live clause is retired (each fires its `on -p`), then the term is
+  /// believed and names the most recently retired clause on `+d.supersedes`.
+  [[nodiscard]] std::expected<CellRef, std::string>
+  reviseBank(std::string_view predicate, CellRef newTerm, CellRef peer,
+             std::int64_t turn);
+  /// The retired clauses on @p predicate's bank, most recently retired first.
+  /// Nothing but this reads them; scans, `believes`, `await`, `holds` and the
+  /// triggers walk the live rank alone.
+  [[nodiscard]] std::vector<CellRef>
+  beliefHistoryOf(std::string_view predicate) const;
+  /// The clause @p clause replaced, when it was written by a revise.
+  [[nodiscard]] std::optional<CellRef> supersededBy(CellRef clause) const;
+  /// The turn @p clause was retired on, when the retiring caller had one.
+  [[nodiscard]] std::optional<std::int64_t> retractedAt(CellRef clause) const;
   /// §belief-trigger staging: walk the agent's and mounted behaviors'
   /// "beliefHandlers" tables for clauses keyed `sign`+`predicate`,
   /// unify each clause's `pattern` against the fact's head, and queue
@@ -789,6 +811,16 @@ private:
   /// Unlink @p cell off a same-dim rank with predecessor→successor
   /// repair (the `prune`/`unlearn` unlink idiom).
   void unlinkRank(CellRef cell, DimRef dim) const;
+  [[nodiscard]] bool sameValue(const CellValue &a, const CellValue &b) const;
+  /// Retire @p clause off @p bank's live rank onto its history rank, firing
+  /// `on -p` first.
+  void retireClause(std::string_view predicate, CellRef bank, CellRef clause,
+                    std::optional<std::int64_t> turn);
+  /// Retire every live clause matching @p term (all when absent), oldest
+  /// first; the retired clauses come back in that order.
+  [[nodiscard]] std::vector<CellRef>
+  retireMatching(std::string_view predicate, std::optional<CellRef> term,
+                 std::optional<std::int64_t> turn);
   /// The display name a serial is minted under: the patch record's and a
   /// plan/handler clause's `+d.name`. Written once, never parsed — the
   /// serial's own cell is the patch's `ordinal` field, and a clause is

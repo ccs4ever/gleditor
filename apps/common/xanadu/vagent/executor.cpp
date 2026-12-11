@@ -1191,14 +1191,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         return meta.believe(pred, term, agent, turn).has_value();
       if (verb == HostVerb::Forget) {
         // forget is infallible — zero matches is a legal no-op.
-        (void)meta.forget(pred, term);
+        (void)meta.forget(pred, term, turn);
         return true;
       }
       // The language's revise takes one term: the predicate's bank
-      // becomes exactly that fact — clear then assert.
-      for (const CellRef clause : meta.beliefsOf(pred))
-        unlinkRank(arena, clause, core.dims().clause);
-      return meta.believe(pred, term, agent, turn).has_value();
+      // becomes exactly that fact — retire what was there, then assert.
+      return meta.reviseBank(pred, term, agent, turn).has_value();
     }
     if (verb == HostVerb::EffectCall) {
       // V6: an effect never runs inside the turn — the staged entry is
@@ -2040,7 +2038,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         continue;
       }
       if (k == "untell") {
-        (void)meta.forget(pred, term);
+        (void)meta.forget(pred, term, turn);
       } else if (!meta.believe(pred, term, sender, turn)) {
         return failTurn();
       }

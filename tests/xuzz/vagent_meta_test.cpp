@@ -1185,3 +1185,141 @@ TEST(VagentMetaTest, ATypedNumberIsNotItsDecimalText) {
   const auto text  = mintTerm(h, "p", {h.arena.makeCell("4")});
   EXPECT_FALSE(h.rt().termMatches(typed, text));
 }
+
+// ---------------------------------------------------------------------------
+// V1e: retraction and revision keep the old belief (O2)
+// ---------------------------------------------------------------------------
+
+namespace v1e {
+
+CellRef reading(MetaHarness &h, std::int64_t value) {
+  return mintTerm(h, "reading", {v1d::integer(h, value)});
+}
+
+} // namespace v1e
+
+TEST(VagentMetaTest, ARetractedBeliefIsInvisibleToScansButOnHistory) {
+  MetaHarness h;
+  const auto peer   = h.arena.makeCell("peer");
+  const auto term   = v1e::reading(h, 5);
+  const auto clause = h.rt().believe("reading", term, peer, 3);
+  ASSERT_TRUE(clause.has_value());
+  EXPECT_EQ(h.rt().forget("reading", v1e::reading(h, 5), 4), 1u);
+
+  EXPECT_FALSE(h.rt().believes("reading", term));
+  EXPECT_TRUE(h.rt().beliefsOf("reading").empty());
+  const auto history = h.rt().beliefHistoryOf("reading");
+  ASSERT_EQ(history.size(), 1u);
+  EXPECT_EQ(history.front(), *clause);
+  // The retired clause is whole: its term and the turn it left on.
+  EXPECT_EQ(h.arena.linked(*clause, h.core.dims().grab, Posward),
+            std::optional{term});
+  EXPECT_EQ(h.rt().retractedAt(*clause), std::optional<std::int64_t>{4});
+  EXPECT_FALSE(h.rt().supersededBy(*clause).has_value());
+
+  // A caller with no turn writes none; nothing is invented.
+  const auto second = h.rt().believe("reading", term, peer, 5);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_EQ(h.rt().forget("reading", term), 1u);
+  EXPECT_FALSE(h.rt().retractedAt(*second).has_value());
+  EXPECT_EQ(h.rt().beliefHistoryOf("reading").size(), 2u);
+  EXPECT_EQ(h.rt().beliefHistoryOf("reading").front(), *second)
+      << "most recently retired first";
+}
+
+TEST(VagentMetaTest, ReviseLinksItsPredecessor) {
+  MetaHarness h;
+  const auto peer = h.arena.makeCell("peer");
+  const auto c1   = h.rt().believe("reading", v1e::reading(h, 1), peer, 1);
+  ASSERT_TRUE(c1.has_value());
+  const auto c2 =
+      h.rt().revise("reading", v1e::reading(h, 1), v1e::reading(h, 2), peer, 2);
+  ASSERT_TRUE(c2.has_value());
+  const auto c3 =
+      h.rt().revise("reading", v1e::reading(h, 2), v1e::reading(h, 3), peer, 3);
+  ASSERT_TRUE(c3.has_value());
+
+  EXPECT_EQ(h.rt().beliefsOf("reading"), (std::vector<CellRef>{*c3}));
+  EXPECT_EQ(h.rt().beliefHistoryOf("reading"),
+            (std::vector<CellRef>{*c2, *c1}));
+  EXPECT_EQ(h.rt().supersededBy(*c3), std::optional{*c2});
+  EXPECT_EQ(h.rt().supersededBy(*c2), std::optional{*c1});
+  EXPECT_FALSE(h.rt().supersededBy(*c1).has_value());
+  EXPECT_EQ(h.rt().retractedAt(*c1), std::optional<std::int64_t>{2});
+  EXPECT_EQ(h.rt().retractedAt(*c2), std::optional<std::int64_t>{3});
+  EXPECT_FALSE(h.rt().retractedAt(*c3).has_value()) << "still live";
+
+  // A revise of nothing is a plain believe: there is no predecessor to name.
+  const auto fresh =
+      h.rt().revise("other", v1e::reading(h, 9), v1e::reading(h, 8), peer, 4);
+  ASSERT_TRUE(fresh.has_value());
+  EXPECT_FALSE(h.rt().supersededBy(*fresh).has_value());
+}
+
+TEST(VagentMetaTest, ReviseBankRetiresEverythingAndNamesTheLastRetired) {
+  MetaHarness h;
+  const auto peer = h.arena.makeCell("peer");
+  const auto a    = h.rt().believe("reading", v1e::reading(h, 1), peer, 1);
+  const auto b    = h.rt().believe("reading", v1e::reading(h, 2), peer, 1);
+  ASSERT_TRUE(a.has_value() && b.has_value());
+  const auto c = h.rt().reviseBank("reading", v1e::reading(h, 3), peer, 2);
+  ASSERT_TRUE(c.has_value());
+  EXPECT_EQ(h.rt().beliefsOf("reading"), (std::vector<CellRef>{*c}));
+  EXPECT_EQ(h.rt().beliefHistoryOf("reading"), (std::vector<CellRef>{*b, *a}));
+  EXPECT_EQ(h.rt().supersededBy(*c), std::optional{*b});
+}
+
+// The worst case the owner named: a sensor revised every turn. The live bank
+// stays one clause, the history is a chain the scans never touch, and what a
+// revise mints does not depend on how many came before it.
+TEST(VagentMetaTest, ARevisedEveryTurnBeliefKeepsTheLiveBankAtOneClause) {
+  MetaHarness h;
+  const auto peer        = h.arena.makeCell("peer");
+  constexpr int kRevises = 1000;
+  ASSERT_TRUE(
+      h.rt().believe("reading", v1e::reading(h, 0), peer, 0).has_value());
+  std::size_t earlyCells = 0, lateCells = 0;
+  for (int i = 1; i <= kRevises; ++i) {
+    // The terms are minted outside the measure: what a revise itself costs is
+    // the question, not what the caller's literal costs.
+    const auto oldTerm = v1e::reading(h, i - 1);
+    const auto newTerm = v1e::reading(h, i);
+    const auto before  = h.arena.cellCount();
+    ASSERT_TRUE(
+        h.rt().revise("reading", oldTerm, newTerm, peer, i).has_value());
+    const auto cells = h.arena.cellCount() - before;
+    if (i == 10) earlyCells = cells;
+    if (i == kRevises) lateCells = cells;
+    EXPECT_EQ(h.rt().beliefsOf("reading").size(), 1u);
+  }
+  EXPECT_EQ(earlyCells, lateCells)
+      << "the Nth revise mints what the 10th did: no cost grows with history";
+  std::fprintf(stderr, "V1e: cells minted per revise: %zu\n", lateCells);
+  EXPECT_EQ(h.rt().beliefHistoryOf("reading").size(),
+            static_cast<std::size_t>(kRevises));
+  EXPECT_TRUE(h.rt().believes("reading", v1e::reading(h, kRevises)));
+  EXPECT_FALSE(h.rt().believes("reading", v1e::reading(h, 1)))
+      << "a retired reading is never believed again";
+  EXPECT_EQ(h.arena.outstandingMarks(), 0u);
+}
+
+// V1d's open item: a compound capture seeded into an environment by an
+// adopted argument is a different cell from the fact's, and equal to it.
+TEST(VagentMetaTest, ASeededCompoundCaptureComparesByStructure) {
+  MetaHarness h;
+  auto vars        = PatternVars::over(h.core);
+  const auto inner = [&](std::int64_t n) {
+    return mintTerm(h, "Inner", {v1d::integer(h, n)});
+  };
+  const auto fact    = mintTerm(h, "Outer", {inner(1)});
+  const auto pattern = mintTerm(h, "Outer", {vars.make("w")});
+
+  MetaRuntime::CaptureEnv same;
+  same.emplace("w", CellValue{zigzag::vortex::CellReference{inner(1)}});
+  EXPECT_TRUE(h.rt().matchInto(pattern, fact, same))
+      << "the same term in another cell is the same term";
+  MetaRuntime::CaptureEnv other;
+  other.emplace("w", CellValue{zigzag::vortex::CellReference{inner(2)}});
+  EXPECT_FALSE(h.rt().matchInto(pattern, fact, other));
+  EXPECT_EQ(h.arena.outstandingMarks(), 0u);
+}
