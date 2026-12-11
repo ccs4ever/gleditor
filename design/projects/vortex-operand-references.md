@@ -1620,3 +1620,62 @@ every opcode of the old `answersAbsent` set answers it; it unifies with nothing;
 with the typed fault; it renders as "absent"; `Link` with an absent target faults and links
 nothing). The existing `VortexAbsentAnswerTest` expectations that rendered `false` now expect
 `Absent`.
+
+### 28.5 G9 part 2: persisted absence (2026-12-10, branch `cardG9p2`)
+
+The owner approved (b) and (c) of 28.3.
+
+**(b) The shape.** A VM slot or register that holds `Absent` when its state is persisted is written
+as a cell with no value (`ValueKind::None`, no content) and a self-link along the new system
+dimension `d.absent`. On reload `ArenaManifold::holdsAbsent` is true for such a cell: the in-memory
+tag (`absentValueKind`) or the structure, and only when all three marks hold (no value, no content,
+the self-link), so a user's text cell that happens to sit on the dimension is not read as absence.
+`VortexCore::render`, the ascii visualizer and `Vlog::unify` ask `holdsAbsent`, not the kind. The
+VM tells the arena which dimension to read (`setAbsentDimension`, a chained setter) at genesis.
+
+Why a self-link and not a shared marker cell: a link gives a cell one neighbour per direction, so a
+marker shared by many absent cells would have to be a rank, and a rank orders its members instead
+of marking them; the first absent cell would own the marker's posward edge. A self-link makes each
+cell carry its own absence, with no ordering between cells, no head to find at promote time, and
+no cell that a second promotion could mint twice. The price is a one-cell ring, which no rank walk
+visits because nothing walks `d.absent` as a rank. `d.absent` is minted in `VortexCore` genesis
+(`SystemDimensions::absent`) and listed in the canonical `kGenesisDimensionNames`; the front ends'
+`resolveDimension` copies are not extended, since `mintDimension` finds it by name.
+
+Where it is written: `promote` (`persistedKindOf` is deleted; an absent-tag cell is minted
+valueless and its self-link written with the other links, along the arena's `d.absent` when the walk
+reached it, otherwise the destination's, minted by `makeDimension` if missing; a destination with no
+`d.dims` rank, a fresh store a mesh result is promoted into, gets a plain cell named `d.absent`
+instead, because refusing would turn a result holding an absent slot into an error, which G8 and
+part 1 never did; such a store does not resolve the dimension by name until it has a rank); and
+`program_export` (the `:export-lib` path; frame, closure and binding records reach it through the
+slot cells they name, so they need no change of their own). The `d.absent` axis joins an export only
+when it holds an absent cell, so existing exports are byte-identical. `promoteAndAttachToStore`
+calls `promote`. `cellReferences_[slot] = nullopt` is untouched: the binding record still carries
+the reference half, the marker carries the value half.
+
+**(c) Result rows.** An `Absent` result promotes to no cell and no link: `vqlResultRows` and vpl's
+`persistedCellText` skip it. Part 1's stopgaps writing "false" are gone.
+
+**Format decision: no bump, ops format stays 8.** `CompactOpNode` is unchanged, no `ValueKind` is
+added, no bits are reserved, and a `SetLink` of a cell to itself along a named dimension is an
+ordinary operation every version-8 reader folds. An 8 reader that predates this card reads an
+absent slot as an empty cell with a self-link, which is what the structure says; nothing refuses
+and no existing record changes meaning, so there is no old shape to refuse by number (AGENTS.md:
+bump when a Structure operation's cells *mean* something else). Fixtures are unchanged: none holds a
+VM slot. `xudu-dump --section=ops` over `tests/samples/` is unaffected because no fixture is
+regenerated.
+
+**Fixture and test changes.** `VortexCore` genesis gains one cell, so the captured group-opcode
+transcript (`tests/samples/vortex/group_opcode_transcript.txt`) was regenerated: every `cells=` and
+state hash moved, and the operation sequence is identical. `VortexDimByNameTest` probed `d.absent` as
+its unknown name and now probes `d.nothing-here`.
+
+**Left alone.** A foreign cell read through a proxy in a multi-store arena resolves `d.absent` to
+the coordinator's own dimension, not the loaded store's, so a loaded store's absent cell reads as an
+empty cell there; resume loads a store as the arena's base, which is the path covered.
+
+**Tests** (`vortex_absent_persist_test.cpp`): a binding record keeps an absent slot absent and a
+false slot false; a frame local holding `Absent` survives `:export-lib`; the marker cell has no
+value; `promote` writes the marker and a second promotion adds no second one; an `Absent` row is
+skipped in a saved vquery result store; `persistedCellText` is nullopt for an absent vpl cell.

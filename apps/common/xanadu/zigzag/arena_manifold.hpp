@@ -277,14 +277,9 @@ inline constexpr auto absentValueKind = static_cast<xanadu::ValueKind>(
 static_assert(static_cast<std::uint8_t>(absentValueKind) >
               (xanadu::valueKindMask >> xanadu::valueKindShift));
 
-/// The kind a cell of @p kind is written as when it leaves the arena for a
-/// store. An Absent cell is written as the false G8 wrote for it: part 1 of G9
-/// changes no persisted record, and what absence becomes on disk is the
-/// owner's to decide (design/projects/vortex-operand-references.md section 28).
-[[nodiscard]] constexpr xanadu::ValueKind
-persistedKindOf(const xanadu::ValueKind kind) noexcept {
-  return kind == absentValueKind ? xanadu::ValueKind::Bool : kind;
-}
+/// The name of the dimension an absent stored cell links to itself along. One
+/// spelling, shared with VortexCore's genesis and the lineage filing table.
+inline constexpr std::string_view absentDimensionName = "d.absent";
 
 /// An arena write: pointer to the arena on success for fluid chaining, refusal
 /// reason if not.
@@ -961,8 +956,23 @@ public:
   /// Make @p cell hold the VM's Absent: no content, no payload.
   ArenaResult setAbsent(CellRef cell);
 
-  /// Whether @p cell holds the VM's Absent (see absentValueKind).
+  /// Whether @p cell holds the VM's Absent: the in-memory tag
+  /// (absentValueKind), or a stored cell that carries no value and links to
+  /// itself along the absent dimension (setAbsentDimension), which is how
+  /// absence is persisted (design/projects/vortex-operand-references.md
+  /// section 28, G9 part 2).
   [[nodiscard]] bool holdsAbsent(CellRef cell) const noexcept;
+
+  /// Name the dimension whose self-link marks a stored cell as absent. The
+  /// arena cannot look it up by name on every read, so the VM, which owns the
+  /// system dimensions, hands it over once. Chains.
+  ArenaManifold *setAbsentDimension(DimRef dim) noexcept {
+    absentDimension_ = dim;
+    return this;
+  }
+  [[nodiscard]] std::optional<DimRef> absentDimension() const noexcept {
+    return absentDimension_;
+  }
 
   /**
    * @brief Point @p from's @p dim-ward neighbour at @p to. noCell clears it.
@@ -1279,6 +1289,7 @@ private:
   const Manifold *base_{nullptr};
   const xanadu::Store *store_{nullptr};
   std::optional<CellRef> authorshipRoot_;
+  std::optional<DimRef> absentDimension_;
   std::unordered_set<CellRef> provenanceCells_;
   std::unordered_map<std::string, DimRef> arenaDims_;
   struct DimensionEntry {

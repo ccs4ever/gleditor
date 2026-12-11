@@ -123,6 +123,8 @@ struct SystemDimensions {
                          ///< content is &pos, its +d.grab &subject (vicon
                          ///< std:goal, spec section 6.1)
   DimRef stores{noCell}; ///< Multi-store connection rank off home
+  DimRef absent{noCell}; ///< A stored cell that links to itself along it holds
+                         ///< Absent: no value, no new on-disk ValueKind
   std::optional<DimRef> runtimeObjectClaim;
 };
 

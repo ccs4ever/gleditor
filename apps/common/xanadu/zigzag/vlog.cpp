@@ -263,7 +263,7 @@ UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
   const auto kind = m.valueKindOf(x);
   // Absent is the lack of a value, so two of them share nothing to agree on:
   // unifying them would assert a fact about two cells that do not exist.
-  if (absentValueKind == kind || absentValueKind == m.valueKindOf(y))
+  if (m.holdsAbsent(x) || m.holdsAbsent(y))
     return std::unexpected{UnifyFailure::ValueMismatch};
   if (xanadu::ValueKind::None != kind ||
       xanadu::ValueKind::None != m.valueKindOf(y)) {

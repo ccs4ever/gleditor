@@ -2222,7 +2222,16 @@ ArenaResult ArenaManifold::setAbsent(const CellRef cell) {
 }
 
 bool ArenaManifold::holdsAbsent(const CellRef cell) const noexcept {
-  return absentValueKind == valueKindOf(cell);
+  const auto kind = valueKindOf(cell);
+  if (absentValueKind == kind) return true;
+  // A stored cell is absent only by structure: no value, no content, and the
+  // marker link. Requiring all three keeps a user's text cell that happens to
+  // sit on the dimension from reading as absence.
+  if (!absentDimension_ || xanadu::ValueKind::None != kind || !contains(cell) ||
+      !contentOf(cell).empty())
+    return false;
+  const auto marker = linked(cell, *absentDimension_, DimVector::POS);
+  return marker && *marker == cell;
 }
 
 ArenaResult ArenaManifold::link(const CellRef from, const DimRef dim,
@@ -3264,6 +3273,14 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
     }
   }
 
+  // An absent cell's marker link needs the dimension it runs along. It is the
+  // arena's own d.absent when the walk reaches it, else the destination's.
+  std::vector<CellRef> absentCells;
+  for (const CellRef arena : mintOrder)
+    if (isEphemeral(arena) && !from.isProxy(arena) &&
+        from.valueKindOf(arena) == absentValueKind)
+      absentCells.push_back(arena);
+
   // Cross-store guard (delta-completeness §4.5): when a caller opts into
   // committing shadowed-cell diffs, a base store that differs from the
   // destination is a wrong-cell write -- setLink resolves refs in the
@@ -3421,7 +3438,12 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
         }
       }
     }
-    const auto kind = zigzag::persistedKindOf(from.valueKindOf(arena));
+    // An absent cell is persisted as structure (a cell with no value plus a
+    // marker link, written with the links below), never as a value kind: the
+    // three bits a ValueKind has are all spoken for.
+    const bool holdsAbsentTag = from.valueKindOf(arena) == absentValueKind;
+    const auto kind =
+        holdsAbsentTag ? xanadu::ValueKind::None : from.valueKindOf(arena);
 
     // A scalar that carries text other than its own rendering is a record: the
     // text is its role (a closure descriptor's "count.min-formals") and the
@@ -3572,6 +3594,60 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       budget.carriedDimensions.begin(), budget.carriedDimensions.end());
   for (const CellRef dim : carriedHere)
     if (isEphemeral(dim) && real.contains(dim)) usedDimensions.insert(dim);
+  // The marker link of an absent cell, a self-link so that each cell carries
+  // its own absence: a shared marker would be a rank, and a rank gives a cell
+  // one neighbour, not a membership. Written first so a cell's other links
+  // read the fold that already holds it.
+  if (!absentCells.empty()) {
+    std::optional<CellRef> marker;
+    if (const auto own = from.absentDimension(); own && real.contains(*own)) {
+      marker = real.at(*own);
+      if (isEphemeral(*own)) usedDimensions.insert(*own);
+    }
+    if (!marker && store.dimsDimension() && store.homeCell() &&
+        known.contains(*store.homeCell())) {
+      const auto filed = zigzag::firstOf(
+          zigzag::rank(known, *store.homeCell(), *store.dimsDimension()) |
+          std::views::filter([&](const CellRef dim) {
+            return known.textOf(dim, store) == absentDimensionName;
+          }));
+      if (filed) {
+        marker = *filed;
+      } else {
+        const auto minted =
+            store.makeDimension(out.version, absentDimensionName);
+        out.version = minted.version;
+        marker      = minted.dim;
+        // makeDimension is two operations (the cell and its rank link), which
+        // one advance() step cannot fold.
+        known = store.rebuildManifold(out.version);
+      }
+    }
+    if (!marker) {
+      // A destination with no dimension rank (a fresh store a value is being
+      // promoted into) cannot file one; the dimension is then a cell named
+      // d.absent, as every dimension is, and a store given a rank later does
+      // not see it by name. Refusing would turn a result that holds an absent
+      // slot into an error, which G8 and part 1 never did.
+      out.version = store.makeCell(out.version, absentDimensionName);
+      marker      = *store.cellRefOf(out.version);
+      known       = store.rebuildManifold(out.version);
+    }
+    {
+      for (const CellRef arena : absentCells) {
+        const auto born = real.at(arena);
+        // A reloaded absent cell already carries the link among its edges.
+        if (known.linked(born, *marker, DimVector::POS) == born) continue;
+        out.version = store.setLink(out.version, born, *marker, false, born);
+        if (const auto stepped = known.advance(store, out.version); !stepped)
+          GLEDITOR_LOG_WARN("zigzag.arena",
+                            "promote: the fold refused an absent marker "
+                            "(kind {}, {})",
+                            static_cast<int>(stepped.error().kind),
+                            toString(stepped.error().refusal));
+      }
+    }
+  }
   for (const CellRef arena : order) {
     const bool ownStoreProxy = ownStoreCell(arena).has_value();
     if (!from.holdsOwn(arena) || (from.isProxy(arena) && !ownStoreProxy)) {

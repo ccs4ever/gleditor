@@ -73,6 +73,12 @@ void VortexCore::initGenesis() {
   dims_.scan   = mintNamedDimension("d.scan", lastDim);
   dims_.stores = mintNamedDimension("d.stores", lastDim);
   dims_.role   = mintNamedDimension("d.role", lastDim);
+  // A stored cell that is absent is marked by a self-link along this one, so
+  // the arena is told which dimension to read before any reload resolves a
+  // value (section 28, G9 part 2).
+  dims_.absent =
+      mintNamedDimension(std::string{zigzag::absentDimensionName}, lastDim);
+  arena_.setAbsentDimension(dims_.absent);
   dims_.runtimeObjectClaim =
       mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
 }
@@ -339,7 +345,7 @@ std::optional<CellValue> VortexCore::render(CellRef cell) const {
   }
   const CellRef master = masterOf(cell);
   const auto kind      = arena_.valueKindOf(master);
-  if (kind == zigzag::absentValueKind) {
+  if (arena_.holdsAbsent(master)) {
     return absentAnswer();
   } else if (kind == xanadu::ValueKind::Double) {
     auto d = arena_.asDouble(master);
