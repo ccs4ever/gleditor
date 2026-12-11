@@ -55,6 +55,7 @@ ______________________________________________________________________
   - [4.2 Variable-to-variable aliasing is why the clone rank is the right mechanism][toc-04]
   - [4.3 Union is splicing two ranks; find is deliberately not compressed][toc-05]
   - [4.4 Rational trees are the default, and the occurs check is the opt-in][toc-06]
+  - [4.5 Named arguments and open terms](#45-named-arguments-and-open-terms)
 - [5. Backtracking is already implemented, twice, at two scales][toc-07]
   - [5.1 Persistent: a choice point is a microversion][toc-08]
   - [5.2 Arena: a choice point is a pair of high-water marks][toc-09]
@@ -319,6 +320,57 @@ to refuse to build it.
 The one thing that is *not* optional is that every traversal written for this engine must be
 cycle-bounded, the way `cloneMaster()` is. A resolution engine over rational trees will meet cycles
 in ordinary operation, not only in pathological programs.
+
+### 4.5 Named arguments and open terms
+
+The term shape is unchanged: `f -grab-> a1 -step-> a2`. What §4.1 does not say is that an argument
+cell may also carry a **field label**, a `+d.name` link to a cell whose text is the field. Nothing
+else about the term moves, so a term with no labels unifies exactly as before.
+
+**One name, two dimensions.** A variable's display name used to sit on `d.name`. A variable standing
+as a named argument would then carry two meanings on one dimension, so the display name moves to
+`d.var-name` and `d.name` on an argument cell means a field label and nothing else.
+
+**Closed terms.** Arguments split into two address spaces: those with a label (matched by name, in
+any order) and those without (matched by position, as before). The positional counts must agree
+(`ArityMismatch`), and the name sets must be equal (`FieldMismatch`). Mixed terms are therefore
+keyword-argument style: `f(1, a: X)` and `f(a: 2, 1)` unify, where in the chain a labelled argument
+sits is irrelevant, and a positional argument never stands in for a named one. The other candidate,
+refusing a mixed term, was rejected because it would forbid a functor with a leading positional head
+and keyword options, which costs nothing to support here.
+
+**Open terms.** A term root that is a member of the `d.open` rank is open, by rank membership as
+variablehood is (§3.2), not by a flag. Open applies to named fields only; positional arity stays
+exact.
+
+| left   | right  | rule                                                                      |
+| ------ | ------ | ------------------------------------------------------------------------- |
+| closed | closed | equal name sets                                                           |
+| open   | closed | every name on the open side exists on the closed side; extras are ignored |
+| closed | open   | the same, mirrored                                                        |
+| open   | open   | the names both sides carry unify; a name on only one side is ignored      |
+
+The open-open rule is symmetric on purpose. Two partial descriptions of one record are compatible if
+they agree where both speak, and requiring either to cover the other would make `unify(a, b)` and
+`unify(b, a)` disagree. The price is that two open terms with disjoint names agree vacuously.
+
+There is **no rest variable** (owner ruling O1): an open term cannot bind the fields it ignored. A
+row variable needs a value that is a set of fields, which is another cell kind, and nothing asks for
+it yet. A field the open side names and the other side lacks fails the match; `Absent` (G9) never
+reaches the unifier as a captured value, because a missing field is a failed match and not a
+binding.
+
+**Order of work.** Name sets are settled before any argument is unified, so a field mismatch binds
+nothing. A failure inside an argument leaves partial bindings, as in §4.1, and `mark`/`release`
+undoes bindings made through named and open terms exactly as it does positional ones: a binding is
+still one clone splice.
+
+**Refusals.** `makeRecord` refuses a term that names a field twice (`TermRefusal::DuplicateField`),
+before minting anything. A term assembled by hand with the same defect is refused by `unify` as
+`FieldMismatch`, since no match could say which copy was meant.
+
+**Traversal.** `Vlog::variablesOf(term)` answers the unbound variables in order of first appearance,
+once each, following bindings and bounded on cycles.
 
 ______________________________________________________________________
 
@@ -789,6 +841,7 @@ Editorial changes that alter no normative text bump neither component.
 
 | version | commit    | date       | change                                                                                                                                                                                                                                  |
 | ------- | --------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4.1     | cardV1a   | 2026-12-10 | §4.5: named arguments on `+d.name`, open terms on `d.open`, `FieldMismatch`, `variablesOf`, and variable display names moved to `d.var-name`. No operation, format or opcode change.                                                    |
 | 4.0     | `1e810ad` | 2026-09-11 | §4 built: `Vlog::unify()`, binding as a clone splice, rational terms by default, undo by `release()`. No primitive was added, which was §2's bet.                                                                                       |
 | 3.1     | `50b3f0f` | 2026-09-11 | The overlay: an arena over a base `Manifold` reads through and shadows on write, so §6's clause database can live in a document. Step 21 done.                                                                                          |
 | 3.0     | `c28240c` | 2026-09-11 | `ArenaManifold` implemented, and §5.2/§5.3 corrected by it: a `Mark` is seven lengths, a trail entry is a saved `CellSlot` at 40 bytes, trailing copies a cell's runs above the mark, and compaction is forbidden while a mark is held. |

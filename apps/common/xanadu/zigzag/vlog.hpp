@@ -24,8 +24,14 @@
 
 #include <cstdint>
 #include <expected>
+#include <initializer_list>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -36,13 +42,30 @@ namespace zigzag {
 enum class UnifyFailure : std::uint8_t {
   ValueMismatch,   ///< both carry typed values, and the kinds or bits differ
   FunctorMismatch, ///< different functors, or different atoms
-  ArityMismatch,   ///< same functor, different argument counts
+  ArityMismatch,   ///< same functor, different positional argument counts
+  /// Named arguments disagree: a name one side requires is missing from the
+  /// other, a closed term's name sets differ, or a term names a field twice
+  /// (which no unification can make sense of, so it is refused rather than
+  /// matched against whichever copy came first).
+  FieldMismatch,
+};
+
+/// Why a term could not be built.
+enum class TermRefusal : std::uint8_t {
+  DuplicateField,   ///< two arguments of one term carry the same field name
+  MissingDimension, ///< this Vlog has no d.name dimension to label with
+};
+
+/// One argument of a record: a value and, optionally, the field it fills.
+struct Argument {
+  CellRef value;
+  std::optional<std::string_view> name; ///< unset for a positional argument
 };
 
 using UnifyResult = std::expected<void, UnifyFailure>;
 
 /**
- * @brief The four dimensions unification walks, and the arena it walks in.
+ * @brief The dimensions unification walks, and the arena it walks in.
  *
  * Held rather than looked up per call: a dimension is an ordinary cell (R2),
  * so there is no compiled-in ordinal to reach for and finding one by name is a
@@ -54,6 +77,16 @@ struct Vlog {
   DimRef grab{noCell};  ///< a term's first argument
   DimRef step{noCell};  ///< its second and subsequent
   DimRef vars{noCell};  ///< the rank that says "these cells are variables"
+  /// A field label on an argument cell (+d.name). Left at noCell, a Vlog
+  /// treats every argument as positional, which is what a caller that predates
+  /// named arguments gets.
+  DimRef name{noCell};
+  /// The rank of open terms: a term root on it matches a subset of fields.
+  DimRef open{noCell};
+  /// A variable's display name (+d.var-name). Apart from `name` because an
+  /// argument cell that is a variable would otherwise carry two meanings on
+  /// one dimension: its field label and its own name.
+  DimRef varName{noCell};
 
   /// Mint the four dimensions in @p arena and answer a Vlog over it.
   [[nodiscard]] static Vlog over(ArenaManifold &arena);
@@ -69,8 +102,36 @@ struct Vlog {
                    std::initializer_list<CellRef> args);
   CellRef makeTerm(std::string_view functor, std::span<const CellRef> args);
 
+  /// A term whose arguments may be named. A named argument is an argument
+  /// cell carrying a +d.name link to a cell reading the field; the shape of
+  /// the term (grab, then step) is exactly makeTerm's. Refused, building
+  /// nothing, when two arguments carry one name.
+  std::expected<CellRef, TermRefusal>
+  makeRecord(std::string_view functor, std::span<const Argument> args);
+  std::expected<CellRef, TermRefusal>
+  makeRecord(std::string_view functor, std::initializer_list<Argument> args);
+
+  /// Put @p term on the d.open rank, so it matches by the names it lists
+  /// and ignores the other side's extras. Chains. Openness is membership of a
+  /// rank, as variablehood is, so it is something the manifold can be asked.
+  Vlog *markOpen(CellRef term);
+  [[nodiscard]] bool isOpen(CellRef term) const noexcept;
+
+  /// Give @p var its display name, on d.var-name. Chains.
+  Vlog *nameVar(CellRef var, std::string_view displayName);
+  /// The display name @p var carries, if it carries one.
+  [[nodiscard]] std::optional<std::string> nameOfVar(CellRef var) const;
+
   /// @p ref's arguments, in order. Empty for an atom or a number.
   [[nodiscard]] std::vector<CellRef> argumentsOf(CellRef ref) const;
+
+  /// The field name argument cell @p arg carries, if it carries one.
+  [[nodiscard]] std::optional<std::string> fieldNameOf(CellRef arg) const;
+
+  /// The unbound variables of @p term in order of first appearance, each
+  /// once. Bound variables are followed, not reported; a cyclic term is
+  /// walked once.
+  [[nodiscard]] std::vector<CellRef> variablesOf(CellRef term) const;
 
   // -- the two questions §3 turns on -----------------------------------------
 
@@ -100,6 +161,12 @@ struct Vlog {
    * is cheaper than unwinding one binding at a time and is the entire reason
    * §5.2 exists.
    *
+   * Named arguments (§4.6 of design/vlog-logic-extension.md): arguments
+   * that carry a field name match by name, in any order, and the rest match
+   * by position. A closed term needs the same names on both sides; an open
+   * one needs only its own names present on the other. Names are settled
+   * before any argument is unified, so a field mismatch binds nothing.
+   *
    * Rational trees by default (§4.4): X = f(X) builds a cycle rather than
    * being refused, because a zzstructure is happy with one and cloneMaster()
    * already guards the walk.
@@ -123,6 +190,20 @@ struct Vlog {
                                   bool negward) const noexcept {
     return endOfRank(from, dim, fromNegward(negward));
   }
+
+private:
+  /// Arguments split into the two address spaces unify matches in.
+  struct Shape {
+    std::vector<CellRef> positional;
+    std::vector<std::pair<std::string, CellRef>> named;
+  };
+  [[nodiscard]] std::expected<Shape, UnifyFailure> shapeOf(CellRef term) const;
+  std::vector<CellRef> chainArguments(CellRef term,
+                                      std::span<const CellRef> args,
+                                      bool aliasLabelled);
+  [[nodiscard]] bool onRank(CellRef cell, DimRef rank) const noexcept;
+  void collectVariables(CellRef term, std::vector<CellRef> &out,
+                        std::unordered_set<CellRef> &visited) const;
 };
 
 } // namespace zigzag
