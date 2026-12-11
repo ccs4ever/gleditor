@@ -20,7 +20,7 @@
 #include <utility>
 
 #include "common/xanadu/vql/closure_lambda_syntax.hpp"
-#include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
 #include "common/xanadu/vql/lexer.hpp"

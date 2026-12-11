@@ -16,8 +16,44 @@
 namespace zigzag::vortex {
 namespace {
 
-constexpr std::string_view descriptorTag         = "VORTEX_FRAME/2";
-constexpr std::string_view reservedDescriptorTag = "VORTEX_FRAME/RESERVED/2";
+/// A frame descriptor is told from a plain cell by a one-cell closed rank on
+/// this dimension, as a shape handle is (d.vql.shape). Whether it is finished
+/// is a second such rank: reserved and finalized are two arrangements of cells,
+/// not two spellings of one text. The shape of the records beneath is the ops
+/// format's to version, so no version is spelled into either name.
+constexpr std::string_view frameMarkerDimension = "d.vortex.frame";
+constexpr std::string_view frameSealedDimension = "d.vortex.frame.sealed";
+/// A port record's kind, a cell beside its direction: the record's role says
+/// argument or result, this edge says Cell, Stream or Groups.
+constexpr std::string_view portKindDimension = "d.vortex.port-kind";
+
+constexpr std::string_view entryRole    = "ref.entry";
+constexpr std::string_view localRole    = "ref.local";
+constexpr std::string_view argumentRole = "ref.argument";
+constexpr std::string_view resultRole   = "ref.result";
+constexpr std::size_t maxRoleBytes      = 16;
+
+constexpr std::string_view portKindWord(const FramePortKind kind) {
+  switch (kind) {
+  case FramePortKind::Cell:
+    return "cell";
+  case FramePortKind::Stream:
+    return "stream";
+  case FramePortKind::Groups:
+    return "groups";
+  }
+  return {};
+}
+
+std::optional<FramePortKind> portKindOf(const std::string_view word) {
+  for (const auto kind :
+       {FramePortKind::Cell, FramePortKind::Stream, FramePortKind::Groups})
+    if (word == portKindWord(kind)) return kind;
+  return std::nullopt;
+}
+
+/// The retired text tag, kept only so an old descriptor is refused by name.
+constexpr std::string_view retiredTagPrefix = "VORTEX_FRAME/";
 
 FrameDescriptorError descriptorError(std::string message) {
   return {.message = std::move(message)};
@@ -88,8 +124,9 @@ void appendDescriptorRecords(VortexCore &core, const CellRef descriptor,
   auto &arena          = core.arena();
   CellRef tail         = descriptor;
   bool first           = true;
+  const auto kindDim   = core.findOrMintDimension(portKindDimension);
   const auto addRecord = [&](const std::string_view role, const CellRef target,
-                             CellRef &recordTail, bool &isFirst) {
+                             const std::optional<FramePortKind> kind) {
     const CellRef record = arena.makeCell(role);
     // The record is a reference cell, so the arena relocates it by what it
     // names.
@@ -97,23 +134,43 @@ void appendDescriptorRecords(VortexCore &core, const CellRef descriptor,
         arena.setValueBits(record, xanadu::ValueKind::OpHandle,
                            static_cast<std::uint64_t>(target)));
     zigzag::expectWritten(
-        arena.link(recordTail, isFirst ? core.dims().grab : core.dims().step,
+        arena.link(tail, first ? core.dims().grab : core.dims().step,
                    DimVector::POS, record));
-    isFirst    = false;
-    recordTail = record;
+    if (kind)
+      zigzag::expectWritten(
+          arena.link(record, kindDim, false,
+                     arena.makeCell(std::string{portKindWord(*kind)})));
+    first = false;
+    tail  = record;
   };
-  addRecord("ref.entry", *spec.entry, tail, first);
+  addRecord(entryRole, *spec.entry, std::nullopt);
   for (const auto local : spec.locals)
-    addRecord("ref.local", local, tail, first);
+    addRecord(localRole, local, std::nullopt);
   for (const auto &port : spec.argumentPorts)
-    addRecord(port.kind == FramePortKind::Cell     ? "ref.argument-cell"
-              : port.kind == FramePortKind::Stream ? "ref.argument-stream"
-                                                   : "ref.argument-groups",
-              port.slot, tail, first);
+    addRecord(argumentRole, port.slot, port.kind);
   for (const auto &port : spec.resultPorts)
-    addRecord(port.kind == FramePortKind::Cell ? "ref.result-cell"
-                                               : "ref.result-stream",
-              port.slot, tail, first);
+    addRecord(resultRole, port.slot, port.kind);
+}
+
+/// A program reloaded over a base manifold has no reader for the d.dims rank's
+/// text, so the arena's own name table answers where the rank cannot.
+std::optional<DimRef> namedDimension(const VortexCore &core,
+                                     const std::string_view name) {
+  return core.findDimension(name).or_else(
+      [&] { return core.arena().dimensionNamed(name); });
+}
+
+/// Marks @p cell as the frame descriptor it is, or as finished.
+void linkSelf(VortexCore &core, const CellRef cell,
+              const std::string_view dimension) {
+  zigzag::expectWritten(core.arena().link(
+      cell, core.findOrMintDimension(dimension), DimVector::POS, cell));
+}
+
+bool linksSelf(const VortexCore &core, const CellRef cell,
+               const std::string_view dimension) {
+  const auto dim = namedDimension(core, dimension);
+  return dim && core.arena().linked(cell, *dim, DimVector::POS) == cell;
 }
 
 std::optional<std::string> boundedCellText(const zigzag::ArenaManifold &arena,
@@ -133,6 +190,12 @@ std::optional<std::string> boundedCellText(const zigzag::ArenaManifold &arena,
 }
 
 } // namespace
+
+void ensureFrameDimensions(VortexCore &core) {
+  for (const auto name :
+       {frameMarkerDimension, frameSealedDimension, portKindDimension})
+    (void)core.findOrMintDimension(name);
+}
 
 VortexVM *VortexVM::setFrameLimits(const FrameLimits limits) {
   frameLimits_ = limits;
@@ -157,11 +220,10 @@ VortexVM::makeFrameDescriptor(const FrameDescriptorSpec &spec) {
 
   try {
     zigzag::ArenaSavepoint savepoint(core_.arena());
-    const CellRef descriptor = arena.makeCell(reservedDescriptorTag);
+    const CellRef descriptor = arena.makeCell();
+    linkSelf(core_, descriptor, frameMarkerDimension);
     appendDescriptorRecords(core_, descriptor, spec);
-    const auto header = arena.intern(descriptorTag);
-    zigzag::expectWritten(arena.setContent(
-        descriptor, std::span<const xanadu::PrimediaSpan>{&header, 1}));
+    linkSelf(core_, descriptor, frameSealedDimension);
     savepoint.commit();
     return descriptor;
   } catch (const std::exception &error) {
@@ -175,7 +237,8 @@ std::expected<CellRef, FrameDescriptorError>
 VortexVM::reserveFrameDescriptor() {
   try {
     zigzag::ArenaSavepoint savepoint(core_.arena());
-    const CellRef descriptor = core_.arena().makeCell(reservedDescriptorTag);
+    const CellRef descriptor = core_.arena().makeCell();
+    linkSelf(core_, descriptor, frameMarkerDimension);
     savepoint.commit();
     return descriptor;
   } catch (const std::exception &error) {
@@ -193,9 +256,8 @@ VortexVM::finalizeFrameDescriptor(const CellRef reserved,
   };
   if (!arena.contains(reserved))
     return fail("frame descriptor root is not reserved or was finalized");
-  const auto header =
-      boundedCellText(arena, reserved, reservedDescriptorTag.size());
-  if (!header || *header != reservedDescriptorTag ||
+  if (!linksSelf(core_, reserved, frameMarkerDimension) ||
+      linksSelf(core_, reserved, frameSealedDimension) ||
       arena.linked(reserved, core_.dims().grab, DimVector::POS))
     return fail("frame descriptor root is not reserved or was finalized");
   if (const auto valid = validateFrameSpec(*this, spec); !valid)
@@ -205,9 +267,7 @@ VortexVM::finalizeFrameDescriptor(const CellRef reserved,
   try {
     zigzag::ArenaSavepoint savepoint(arena);
     appendDescriptorRecords(core_, reserved, spec);
-    const auto header = arena.intern(descriptorTag);
-    zigzag::expectWritten(arena.setContent(
-        reserved, std::span<const xanadu::PrimediaSpan>{&header, 1}));
+    linkSelf(core_, reserved, frameSealedDimension);
     savepoint.commit();
     return this;
   } catch (const std::exception &error) {
@@ -226,9 +286,18 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
   };
   if (!arena.contains(descriptor))
     return fail("invalid Vortex frame descriptor header or version");
-  const auto header = boundedCellText(arena, descriptor, descriptorTag.size());
-  if (!header || *header != descriptorTag)
+  if (!linksSelf(core_, descriptor, frameMarkerDimension)) {
+    if (const auto old =
+            boundedCellText(arena, descriptor, retiredTagPrefix.size() + 16);
+        old && old->starts_with(retiredTagPrefix))
+      return fail("invalid Vortex frame descriptor header or version: " +
+                  old->substr(0, old->find('\n')) +
+                  " is the retired text-tagged form");
     return fail("invalid Vortex frame descriptor header or version");
+  }
+  if (!linksSelf(core_, descriptor, frameSealedDimension))
+    return fail("Vortex frame descriptor is reserved and not finalized");
+  const auto kindDim = namedDimension(core_, portKindDimension);
 
   FrameDescriptor result;
   std::unordered_set<CellRef> records;
@@ -249,36 +318,40 @@ VortexVM::frameDescriptor(const CellRef descriptor) const {
     if (!named || !arena.contains(*named))
       return fail("frame descriptor record has no valid target");
     const CellRef target = *named;
-    const auto label     = boundedCellText(
-        arena, *record, std::string_view("ref.argument-groups").size());
+    const auto label     = boundedCellText(arena, *record, maxRoleBytes);
     if (!label)
       return fail("frame descriptor record label exceeds its byte limit");
-    const auto &role = *label;
-    if (role == "ref.entry") {
+    const auto &role    = *label;
+    const auto portKind = [&]() -> std::optional<FramePortKind> {
+      if (!kindDim) return std::nullopt;
+      const auto kindCell = arena.linked(*record, *kindDim, DimVector::POS);
+      if (!kindCell) return std::nullopt;
+      const auto word = boundedCellText(arena, *kindCell, maxRoleBytes);
+      return word ? portKindOf(*word) : std::nullopt;
+    };
+    if (role == entryRole) {
       if (foundEntry || !getOpcodeKind(target))
         return fail("frame descriptor entry record is invalid");
       result.entry = target;
       foundEntry   = true;
-    } else if (role == "ref.local") {
+    } else if (role == localRole) {
       if (!locals.insert(target).second || getOpcodeKind(target))
         return fail("frame descriptor local record is invalid or duplicated");
       result.locals.push_back(target);
-    } else if (role == "ref.argument-cell" || role == "ref.argument-stream" ||
-               role == "ref.argument-groups") {
+    } else if (role == argumentRole) {
+      const auto kind = portKind();
+      if (!kind) return fail("frame descriptor port has no valid kind");
       if (!argumentSlots.insert(target).second)
         return fail("frame descriptor argument slot is duplicated");
-      result.argumentPorts.emplace_back(
-          target, role == "ref.argument-cell"     ? FramePortKind::Cell
-                  : role == "ref.argument-stream" ? FramePortKind::Stream
-                                                  : FramePortKind::Groups);
-    } else if (role == "ref.result-cell" || role == "ref.result-stream") {
+      result.argumentPorts.emplace_back(target, *kind);
+    } else if (role == resultRole) {
+      const auto kind = portKind();
+      if (!kind) return fail("frame descriptor port has no valid kind");
+      if (*kind == FramePortKind::Groups)
+        return fail("frame result ports cannot use the private Groups kind");
       if (!resultSlots.insert(target).second)
         return fail("frame descriptor result slot is duplicated");
-      result.resultPorts.emplace_back(target, role == "ref.result-cell"
-                                                  ? FramePortKind::Cell
-                                                  : FramePortKind::Stream);
-    } else if (role == "ref.result-groups") {
-      return fail("frame result ports cannot use the private Groups kind");
+      result.resultPorts.emplace_back(target, *kind);
     } else {
       return fail("frame descriptor contains an unknown record role");
     }

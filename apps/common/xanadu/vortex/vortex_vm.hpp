@@ -117,6 +117,12 @@ struct FramePort {
       : slot(cell), kind(portKind) {}
 };
 
+/// Names the dimensions a frame descriptor is made of, minting those not yet
+/// there. A front end that compiles frames calls it when its engine is made, so
+/// the first descriptor does not mint a dimension under a program's mark (which
+/// release() would un-name) or in a query that is then refused.
+void ensureFrameDimensions(VortexCore &core);
+
 struct FrameDescriptorSpec {
   std::optional<CellRef> entry;
   std::vector<CellRef> locals;

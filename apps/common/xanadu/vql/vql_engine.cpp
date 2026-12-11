@@ -4,6 +4,7 @@
  */
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/vql/compiler.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/functor_capture.hpp"
 #include "common/xanadu/vql/invocation.hpp"
@@ -37,6 +38,8 @@ using zigzag::DimVector;
 VQLEngine::VQLEngine(MultiStoreCoordinator &coordinator)
     : coordinator_(coordinator), core_(&coordinator.core()) {
   (void)ensureShapeDimensions(*core_);
+  ensureContractDimensions(*core_);
+  zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
 }
 
@@ -44,6 +47,8 @@ VQLEngine::VQLEngine(zigzag::vortex::VortexCore &core)
     : ownedCoordinator_(std::make_unique<MultiStoreCoordinator>(core)),
       coordinator_(*ownedCoordinator_), core_(&core) {
   (void)ensureShapeDimensions(*core_);
+  ensureContractDimensions(*core_);
+  zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
 }
 
@@ -52,6 +57,8 @@ VQLEngine::VQLEngine(zigzag::ArenaManifold &arena)
       ownedCoordinator_(std::make_unique<MultiStoreCoordinator>(*ownedCore_)),
       coordinator_(*ownedCoordinator_), core_(ownedCore_.get()) {
   (void)ensureShapeDimensions(*core_);
+  ensureContractDimensions(*core_);
+  zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
 }
 

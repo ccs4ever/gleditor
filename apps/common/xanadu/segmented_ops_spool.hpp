@@ -85,7 +85,16 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// rewrote. The node layout did not change, but a version 6 segment holds each
 /// of them as a number, and reading one as a reference would find no
 /// reference at all (R11: refuse, do not carry a reader for the old shape).
-inline constexpr std::uint32_t opsSegmentFormatVersion = 7;
+///
+/// Version 8: a type contract is a tree of cells on d.vql.contract, a frame
+/// descriptor is a cell on d.vortex.frame with its port kinds as edges, and a
+/// closure descriptor's kind and a formal's name are cells, where version 7
+/// held a contract as VQL source text and the other two as text-tagged records
+/// (VQL_CONTRACT/4, VORTEX_FRAME/2, VORTEX_CLOSURE_DESCRIPTOR/3, and a role
+/// "name.formal:<name>"). The node layout did not change, but a version 7
+/// segment holds them as text that the new readers do not parse, so it is
+/// refused by number (R11: refuse, do not carry a reader for the old shape).
+inline constexpr std::uint32_t opsSegmentFormatVersion = 8;
 
 /**
  * @brief Bytes from the start of the file to the first node. 65,536.

@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 
@@ -66,15 +66,9 @@ ExecutionResult VortexVM::executeTypeContract(OpcodeKind kind, CellRef opcode,
     if (inputs.size() <= subjectCountIndex) {
       throw xanadu::vql::TypeContractError("invalid contract operands");
     }
-    const auto descriptor = inputValue(inputs[0]);
-    if (!std::holds_alternative<std::string>(descriptor))
-      throw xanadu::vql::TypeContractError("contract descriptor must be text");
-    for (const auto byte : std::get<std::string>(descriptor)) {
-      (void)byte;
-      core_.arena().consumeWork();
-    }
-    auto type =
-        xanadu::vql::decodeTypeDescriptor(std::get<std::string>(descriptor));
+    // The operand is the contract's own root cell: the compiler wrote the
+    // type as cells, so the VM neither parses nor depends on the VQL parser.
+    auto type        = xanadu::vql::readContractCells(core_, inputs[0]);
     const auto names = xanadu::vql::ContractMatcher::contractCaptureNames(type);
     if (!required && slots.size() != names.size() + 1) {
       throw xanadu::vql::TypeContractError("contract capture slots disagree");

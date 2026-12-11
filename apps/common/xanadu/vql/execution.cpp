@@ -3,6 +3,7 @@
  * @brief Frontend-neutral VQL execution and error normalization.
  */
 #include "common/xanadu/vql/execution.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/prose_hits.hpp"
 
 #include <algorithm>
@@ -331,7 +332,13 @@ QueryExecutor::QueryExecutor(MultiStoreCoordinator &coordinator,
                              QueryExecutionOptions options,
                              ContractBindings bindings)
     : coordinator_(coordinator), bindings_(std::move(bindings)), vm_(vm),
-      options_(options) {}
+      options_(options) {
+  // Named here, not by the first contract or frame the compiler writes: that
+  // would mint a dimension under the run's mark, and a program that did is
+  // kept whole (see VQLEngine's constructors, which do the same).
+  ensureContractDimensions(coordinator_.core());
+  zigzag::vortex::ensureFrameDimensions(coordinator_.core());
+}
 
 QueryExecutor::QueryExecutor(VQLEngine &session, zigzag::vortex::VortexVM &vm,
                              QueryExecutionOptions options)

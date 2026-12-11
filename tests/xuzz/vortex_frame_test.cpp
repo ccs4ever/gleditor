@@ -586,8 +586,15 @@ TEST(VortexFrameTest, DescriptorLabelsRefuseOversizedTextBeforeReadingPayload) {
   Harness h;
   const auto oversized = h.arena.makeCell(std::string(128, 'x'));
   EXPECT_FALSE(h.vm.frameDescriptor(oversized));
-  const auto descriptor = h.arena.makeCell("VORTEX_FRAME/2");
-  const auto target     = h.op(OpcodeKind::ReturnFrame);
+  // A finished descriptor made by hand: the marker and the sealed rank, then
+  // one record whose label is too long.
+  const auto made = h.vm.reserveFrameDescriptor();
+  ASSERT_TRUE(made);
+  const auto descriptor = *made;
+  zigzag::expectWritten(h.arena.link(
+      descriptor, h.core.findOrMintDimension("d.vortex.frame.sealed"),
+      DimVector::POS, descriptor));
+  const auto target = h.op(OpcodeKind::ReturnFrame);
   zigzag::expectWritten(
       h.arena.setValueBits(oversized, xanadu::ValueKind::OpHandle, target));
   zigzag::expectWritten(

@@ -424,3 +424,85 @@ binding named `macro.decoy` is no macro), `AKeymapWithoutArgumentsDimensionIsRef
 `AMountIsFiledUnderOneKeyWhicheverWayItIsSpelled`. `system_ui_config_test`:
 `AnOldKeymapIsMovedAsideAndADefaultIsWritten`, `EveryDefaultBindingStillReadsBack`. `vortex_host_test`
 moved to `dispatchCall`; `VQLMacroRegistrationAndSystemStorePersistence` covers the group round trip.
+
+### H10: contracts, frame descriptors and closure descriptors as cell trees
+
+Core (`apps/common/xanadu/vql/contract_cells.*`, `vortex/vortex_contracts.cpp`, `vortex_frames.cpp`,
+`vortex_closures.cpp`, `zigzag/query_scalar.*`). `CompactOpNode` and `store.tables` are untouched; the
+ops format moves from 7 to 8. Findings F4 and F5.
+
+**What changed**
+
+| was                                                                                              | now                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| contract operand: a constant cell holding `VQL_CONTRACT/4\n<VQL type syntax>`, parsed by the VM | a cell tree the compiler writes (`mintContractCells`) and the VM reads (`readContractCells`); no parser, no text                                                                        |
+| `vortex_contracts.cpp` and `vortex_vm.cpp` included `vql/contract_codec.hpp`, hence the parser   | `contract_codec.*` deleted; neither file includes a parser or lexer, and `vortex_host.cpp`'s unused `vql/parser.hpp` include went with them                                              |
+| frame descriptor: root text `VORTEX_FRAME/2`, reserved root text `VORTEX_FRAME/RESERVED/2`       | root with a one-cell closed rank on `d.vortex.frame` (the `d.vql.shape` marker idiom); finished is a second such rank on `d.vortex.frame.sealed`; reserved is the marker alone         |
+| port roles `ref.argument-cell`, `ref.result-stream`, ... (direction and kind in one string)      | role `ref.argument` or `ref.result`, and the port's kind as a cell (`cell`, `stream`, `groups`) on the edge `d.vortex.port-kind` from the record                                         |
+| closure descriptor kind text `VORTEX_CLOSURE_DESCRIPTOR/3`                                       | kind word `closure-descriptor` (`zigzag::closureDescriptorKind`, one definition for the VM, the classifier and export)                                                                   |
+| formal name spelled into the role: `name.formal:<name>`                                          | role `name.formal`, value the formal's index, and the name a text cell on `d.name` from the record (`d.name` is the existing naming rank)                                               |
+
+**The contract tree.** It reuses the shape vocabulary where a field is a rule: a field cell's text is
+its dimension, `d.vql.kind` says `dim` or `context`, `d.vql.dir` and `d.vql.bidir` are scalar cells,
+`d.vql.to` holds the variable it binds, and fields are a rank on `d.vql.rule` (as a shape's rules are).
+`d.vql.nested` carries a parenthesised type. New dimensions, because shapes have no type of their
+own: `d.vql.contract` (marker, a self-link on every type root), `d.vql.member` (the union members, in
+order), `d.vql.arg` (a generic's arguments, each a type root), `d.vql.refine` (the `Cell { ... }`
+shape), `d.vql.optional` (a member linked to itself is `?`), `d.vql.type` (a field's type root),
+`d.vql.default` (a typed scalar cell) and `d.vql.alias` (the name of a captured variable). A default
+is exactly one of the last two, so a string literal and a variable name cannot be mistaken for one
+another. A member's `d.vql.kind` is `basic`, `contextual`, `generic`, `shape` or `nested`; a basic
+member's own text is the type's spelling and is compared whole, as every dimension name is.
+`ContractMatcher` still takes the `TypeExpr` AST: the VM reads the tree into one (bounded by node
+count and nesting, both refused by name), so the matching rules were not rewritten and a type read
+back is the type written (tested over every kind of type, and by matching both).
+
+**Text is not a contract.** The reader requires the marker on every type root. A cell whose text
+spells a type (`Int`, `Cell { +d.title: String }`), or the members of a real contract copied onto an
+unmarked cell, is refused. The retired `VQL_CONTRACT/4` text is recognised only to be named in the
+refusal.
+
+**Format decision: bump the ops format, 7 to 8.** The node layout did not change, but a version 7
+segment holds contracts as VQL source text and descriptors as text-tagged records that this build does
+not read; the project's own precedent for exactly this (versions 4 to 7 each changed what a Structure
+operation's cells mean, not the node) is to bump and refuse by number, and AGENTS.md says not to carry
+a reader for the old shape. The tags carried a version in their text (`/3`, `/2`); that version is now
+the ops format's, so no text carries one. Every `ops.nodes` header in `tests/samples/` was regenerated
+in this commit (`create-sample-xanadocs.sh`, `create-floating-image-sample.sh`). `xudu-dump
+--section=ops` over all 18 fixtures is byte-identical before and after (none holds a contract, frame
+or closure; the dumps were taken with the same tool before and after regenerating), and
+`--section=header` shows `format=8`. A version 7 segment is refused naming both numbers
+(`aVersionSevenSegmentIsRefusedNamingBothVersions`). A bare old record met in a loaded arena is
+refused by name too: `VORTEX_FRAME/2` ("the retired text-tagged form"), a closure descriptor kind
+`VORTEX_CLOSURE_DESCRIPTOR/3` or a role `name.formal:payload` ("unknown record role"), a
+`VQL_CONTRACT/4` operand.
+
+**Coordination with G9 part 2 (not implemented).** Part 2 would persist an absent slot value as a
+valueless cell plus a `d.absent` link on the slot cell. None of these trees holds a slot's value:
+frame records name slots by reference (`OpHandle`), port kinds are cells on a different edge, and a
+contract's defaults are scalar cells that cannot be absent (`ScalarLiteral` has no absent form). So
+absence lands on the slot cell, which is the thing a frame record points at, and no record or tree
+changes shape; part 2 is a change to `promote`'s kind switch and `VortexCore::render` only. The one
+thing to watch is that the reader of `d.vortex.port-kind` and the future `d.absent` reader are on
+different dimensions and different cells, so neither sees the other's link.
+
+**Left as it was.** The runtime-object probe text `<runtime-object>`, `VORTEX_CLOSURE_VALUE/1` and
+`VORTEX_BINDINGS/1` tags, and the plain role words of closure records (`count.min-formals`, `input.capture`,
+...) are not composite and not in this card. `vortex/` still includes other `vql/` headers
+(`vortex_host.hpp`: `compiler`, `execution`, `vql_engine`; `held_closure`, `program_export`,
+`vortex_apply_shape`, `vortex_shape_project`, `vortex_streams`: `path_cells`, `shape_*`, `view_cells`;
+`vortex_vm.cpp`: `shape_holds`; `vortex_contracts.cpp`: `contracts.hpp`, the matcher;
+`mesh_evaluator.cpp`: `vql/lexer.hpp`, by design, for source that arrives over the mesh wire). None
+is a parser on the contract path; moving the matcher below the parser-free line would be its own card.
+
+**Tests.** `vql_contract_cells_test`: `EveryKindOfTypeReadsBackAsItself` (twenty contracts, every
+basic type, union, optional, generic, parenthesised, shape, refinement, context field, every default
+kind), `TheTreeMatchesAsTheTypeDoes`, `TextThatSpellsAContractIsNotOne`,
+`ACellWithTheShapeButNoMarkerIsNotAContract`, depth and size bounds, a hand-made cycle,
+`UnencodableTypesAreRefusedWhenMade`, and `VortexIncludesNoVqlParser` (scans `vortex/`).
+`vortex_descriptor_cells_test`: frame and closure descriptors are cells, a reserved frame reads only
+once finalized, the retired texts are refused, `ContractsRunFromTheirTreesAfterReload` (export,
+reload, run). The existing `vortex_closure_export_test` and `vortex_frame_export_test` round-trip
+frames and closures with a formal name through promote, reload and resume. The atomicity and stream
+contract tests build their operands from trees; their fuel figures are the tree's measured read work
+where they were the descriptor's byte count.

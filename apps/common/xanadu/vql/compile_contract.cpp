@@ -17,7 +17,7 @@
 #include <variant>
 #include <vector>
 
-#include "common/xanadu/vql/contract_codec.hpp"
+#include "common/xanadu/vql/contract_cells.hpp"
 #include "common/xanadu/vql/contract_driver.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 
@@ -440,8 +440,7 @@ public:
                   Continuation failure) {
     TypeExpr leaf{.unionType =
                       UnionType{.members = {PrimaryType{.kind = type}}}};
-    const CellRef descriptor =
-        compiler_.emitConstant(encodeTypeDescriptor(leaf));
+    const CellRef descriptor = mintContractCells(compiler_.core_, leaf);
     const CellRef match =
         compiler_.emitOp(OpcodeKind::MatchContract, "#CONTRACT_BASIC");
     compiler_.emitInput(match, descriptor);
@@ -509,7 +508,7 @@ CellRef VQLCompiler::emitContractMatch(const TypeExpr &type,
 
   if (!hasComputedDefault(type)) {
     const auto defaults      = emitContractDefaultSlots(type);
-    const CellRef descriptor = emitConstant(encodeTypeDescriptor(type));
+    const CellRef descriptor = mintContractCells(core_, type);
     const CellRef match = emitOp(OpcodeKind::MatchContract, "#MATCH_CONTRACT");
     emitInput(match, descriptor);
     emitInputConstant(match, static_cast<std::int64_t>(subjects.size()));
@@ -625,7 +624,7 @@ void VQLCompiler::emitRequiredContractMatch(
     const std::string_view functionName) {
   if (!hasComputedDefault(type)) {
     const auto defaults      = emitContractDefaultSlots(type);
-    const CellRef descriptor = emitConstant(encodeTypeDescriptor(type));
+    const CellRef descriptor = mintContractCells(core_, type);
     const CellRef require = emitOp(OpcodeKind::RequireContract, "#RETURN_TYPE");
     emitInput(require, descriptor);
     emitInputConstant(require, std::string{functionName});
@@ -668,7 +667,7 @@ void VQLCompiler::emitRequiredContractMatch(
                        .kind = BasicType{.kind = BasicType::Kind::Any}}}}};
   const CellRef fallback =
       emitOp(OpcodeKind::RequireContract, "#RETURN_CONTRACT_REQUIRED");
-  emitInput(fallback, emitConstant(encodeTypeDescriptor(any)));
+  emitInput(fallback, mintContractCells(core_, any));
   emitInputConstant(fallback, std::string{functionName});
   emitInputConstant(fallback, std::int64_t{0});
   appendOpcode(done);

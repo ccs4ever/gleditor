@@ -7,6 +7,7 @@
 
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "contract_cells_test_support.hpp"
 
 namespace {
 
@@ -221,8 +222,8 @@ TEST(VortexStreamTest, ContractBudgetChargesBeforeCopyAndCanRecover) {
   zigzag::expectWritten(
       h.arena.link(second, title, DimVector::POS, secondTitle));
   const CellRef stream     = h.arena.makeCell();
-  const CellRef descriptor = h.arena.makeCell(
-      "VQL_CONTRACT/4\nStream<Cell { +d.title: $title: String }>");
+  const CellRef descriptor = contract_test::cellsOf(
+      h.core, "Stream<Cell { +d.title: $title: String }>");
   const CellRef matched      = h.arena.makeCell();
   const CellRef clear        = h.vm.mintOpcode(OpcodeKind::StreamClear);
   const CellRef appendFirst  = h.vm.mintOpcode(OpcodeKind::StreamAppend);
@@ -246,10 +247,8 @@ TEST(VortexStreamTest, ContractBudgetChargesBeforeCopyAndCanRecover) {
   EXPECT_FALSE(h.vm.run(cursor, 3).success);
   EXPECT_EQ(h.vm.resultCells(stream), (std::vector<CellRef>{first, second}));
 
-  constexpr std::size_t descriptorWork =
-      std::string_view(
-          "VQL_CONTRACT/4\nStream<Cell { +d.title: $title: String }>")
-          .size();
+  const std::size_t descriptorWork =
+      contract_test::readWork(h.arena, h.core, descriptor);
   h.arena.setExecutionLimits(100'000, descriptorWork + 2, 100'000);
   const auto failed = h.vm.run(cursor, 1);
   EXPECT_FALSE(failed.success);
@@ -268,7 +267,7 @@ TEST(VortexStreamTest, ContractRejectsMalformedSubjectCounts) {
   for (const auto count :
        {std::int64_t{-1}, std::int64_t{0}, std::int64_t{2}}) {
     Harness h;
-    const auto descriptor = h.arena.makeCell("VQL_CONTRACT/4\nCell");
+    const auto descriptor = contract_test::cellsOf(h.core, "Cell");
     const auto contract   = h.vm.mintOpcode(OpcodeKind::MatchContract);
     const auto halt       = h.vm.mintOpcode(OpcodeKind::Halt);
     const CellRef code[]{contract, halt};
@@ -287,7 +286,7 @@ TEST(VortexStreamTest, ContractRejectsMalformedSubjectCounts) {
 TEST(VortexStreamTest, ContractRejectsCaptureLayoutBeforeAllocatingDefaults) {
   Harness h;
   const auto descriptor =
-      h.arena.makeCell("VQL_CONTRACT/4\nCell { +d.missing: $value: Int := 7 }");
+      contract_test::cellsOf(h.core, "Cell { +d.missing: $value: Int := 7 }");
   const auto contract = h.vm.mintOpcode(OpcodeKind::MatchContract);
   const auto halt     = h.vm.mintOpcode(OpcodeKind::Halt);
   const CellRef code[]{contract, halt};
