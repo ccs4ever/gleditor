@@ -7,6 +7,7 @@
 // records, +d.recipe member taxonomy and the cap$N clone-rank slots.
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -85,18 +86,26 @@ struct FragmentHarness {
     return arena.asBool(statement.produced).value_or(false);
   }
 
-  // A descriptor's +d.vars record whose content is `key` verbatim —
-  // the same walk the sibling's descriptorField performs.
-  std::optional<CellRef> fieldRecord(CellRef descriptor, std::string_view key) {
-    for (const auto record :
-         zigzag::rankAfter(arena, descriptor, core.dims().vars))
-      if (arena.textOf(record) == key) return record;
-    return std::nullopt;
+  // A descriptor/image field record along its own dimension — the
+  // dimension is the field's identity, no key text is read.
+  std::optional<CellRef> fieldRecord(CellRef owner, DimRef fieldDim) {
+    return arena.linked(owner, fieldDim, Posward);
   }
-  std::optional<CellRef> fieldValue(CellRef descriptor, std::string_view key) {
-    const auto record = fieldRecord(descriptor, key);
+  std::optional<CellRef> fieldValue(CellRef owner, DimRef fieldDim) {
+    const auto record = fieldRecord(owner, fieldDim);
     return record ? arena.linked(*record, core.dims().values, Posward)
                   : std::nullopt;
+  }
+  // A parameter-type record is found by its +d.name on the
+  // d.fragment-param rank.
+  std::optional<CellRef> paramValue(CellRef descriptor, std::string_view name) {
+    for (const auto record :
+         zigzag::rankAfter(arena, descriptor, core.dims().fragmentParam)) {
+      const auto label = arena.linked(record, core.dims().name, Posward);
+      if (label && arena.textOf(*label) == name)
+        return arena.linked(record, core.dims().values, Posward);
+    }
+    return std::nullopt;
   }
 
   // `host +firstDim → c1 +d.step → c2 …` — the chain shape +d.refs,
@@ -269,24 +278,24 @@ agent MetaUser {
   const auto descriptor = h.arena.linked(head, dims.values, Posward);
   ASSERT_TRUE(descriptor);
   // result record + its +d.name result-type channel.
-  const auto resultRecord = h.fieldRecord(*descriptor, "result");
+  const auto resultRecord = h.fieldRecord(*descriptor, dims.fragmentResult);
   ASSERT_TRUE(resultRecord);
   EXPECT_TRUE(h.arena.linked(*resultRecord, dims.values, Posward).has_value());
   const auto resultType = h.arena.linked(*resultRecord, dims.name, Posward);
   ASSERT_TRUE(resultType);
   EXPECT_EQ(h.arena.textOf(*resultType), "Int");
-  EXPECT_TRUE(h.fieldValue(*descriptor, "produced").has_value());
-  const auto pure = h.fieldValue(*descriptor, "pure");
+  EXPECT_TRUE(h.fieldValue(*descriptor, dims.fragmentProduced).has_value());
+  const auto pure = h.fieldValue(*descriptor, dims.fragmentPure);
   ASSERT_TRUE(pure);
   EXPECT_EQ(h.arena.asBool(*pure).value_or(false), true);
-  const auto closed = h.fieldValue(*descriptor, "closed");
+  const auto closed = h.fieldValue(*descriptor, dims.fragmentClosed);
   ASSERT_TRUE(closed);
   EXPECT_EQ(h.arena.asBool(*closed).value_or(false), true);
-  const auto arity = h.fieldValue(*descriptor, "arity");
+  const auto arity = h.fieldValue(*descriptor, dims.fragmentArity);
   ASSERT_TRUE(arity);
   EXPECT_EQ(h.arena.asInt64(*arity).value_or(-1), 1);
-  // The per-parameter +d.vars field: name → type name.
-  const auto paramField = h.fieldValue(*descriptor, "w");
+  // The per-parameter d.fragment-param record: +d.name → type name.
+  const auto paramField = h.paramValue(*descriptor, "w");
   ASSERT_TRUE(paramField);
   EXPECT_EQ(h.arena.textOf(*paramField), "Int");
 
@@ -301,6 +310,10 @@ agent MetaUser {
   ASSERT_TRUE(paramType);
   EXPECT_EQ(h.arena.textOf(*paramType), "Int");
   EXPECT_FALSE(h.arena.linked(*param, dims.step, Posward).has_value());
+  // The fields are dimensions, not keyed records on the variable rank.
+  EXPECT_EQ(
+      std::ranges::distance(zigzag::rankAfter(h.arena, *descriptor, dims.vars)),
+      0);
 }
 
 TEST(VagentFragmentTest, UnlabelledHeadCarriesTheSrcPositionLabel) {
@@ -659,12 +672,15 @@ agent MetaUser {
 
   const auto record = finalizeProgramImage(h.compiler);
   ASSERT_TRUE(record.has_value());
-  const auto floor = h.fieldValue(*record, "floor");
+  const auto floor = h.fieldValue(*record, h.core.dims().imageFloor);
   ASSERT_TRUE(floor);
   EXPECT_EQ(h.arena.asInt64(*floor).value_or(-1),
             static_cast<std::int64_t>(h.compiler.imageFloor()));
-  const auto opsHead = h.fieldValue(*record, "ops");
+  const auto opsHead = h.fieldValue(*record, h.core.dims().imageOps);
   ASSERT_TRUE(opsHead);
+  EXPECT_EQ(std::ranges::distance(
+                zigzag::rankAfter(h.arena, *record, h.core.dims().vars)),
+            0);
   std::vector<CellRef> positions;
   for (const auto cell :
        zigzag::rankAfter(h.arena, *opsHead, h.core.dims().step)) {

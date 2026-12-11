@@ -67,7 +67,7 @@ capacity Meta {
   // graft_plan/graft_handler append a named clause at rank tail;
   // graft_where/graft_body re-point a clause's +d.grab/+d.spin;
   // graft_method unlinks a same-named symbol first, then installs
-  // `owner.name` on the resolved module's d.vars.
+  // `owner.name` on the resolved module's d.symbols.
   def graft_plan(goal_name: Str, name: Str, test: Code, body: Code<()>)
   def graft_handler(event_name: Str, name: Str, guard: Code, body: Code<()>,
                     priority: Int)

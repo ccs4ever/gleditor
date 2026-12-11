@@ -86,11 +86,11 @@ CellRef mintModule(MetaHarness &h, std::string_view name) {
 }
 
 /// A symbol cell whose *content* is `name` — §6.1's "symbols are cell
-/// content" — on the module's +d.vars rank.
+/// content" — on the module's +d.symbols rank.
 CellRef mintSymbol(MetaHarness &h, CellRef module, std::string_view name) {
   const auto symbol = h.arena.makeCell(name);
   zigzag::expectWritten(
-      h.arena.link(module, h.core.dims().vars, Posward, symbol));
+      h.arena.link(module, h.core.dims().symbols, Posward, symbol));
   return symbol;
 }
 
@@ -115,7 +115,7 @@ CellRef mintHead(MetaHarness &h, CellRef entry, std::string_view label) {
   return head;
 }
 
-/// A descriptor cell with `result`/`produced` records on +d.vars.
+/// A descriptor cell with `result`/`produced` records on their dimensions.
 struct Descriptor {
   CellRef cell;
   CellRef result;
@@ -126,16 +126,16 @@ Descriptor mintDescriptor(MetaHarness &h, CellRef head) {
   zigzag::expectWritten(
       h.arena.link(head, h.core.dims().values, Posward, descriptor));
   Descriptor out{descriptor, h.arena.makeCell(), h.arena.makeScalarCell(false)};
-  const auto record = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  const auto record = [&](DimRef fieldDim, CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(
         h.arena.link(rec, h.core.dims().values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, h.core.dims().vars),
-                     h.core.dims().vars, Posward, rec));
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
   };
-  record("result", out.result);
-  record("produced", out.produced);
+  record(h.core.dims().fragmentResult, out.result);
+  record(h.core.dims().fragmentProduced, out.produced);
   return out;
 }
 

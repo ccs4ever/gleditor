@@ -113,7 +113,10 @@ struct SystemDimensions {
   DimRef clone{noCell};          ///< Clone rank (shared identity)
   DimRef cursors{noCell};        ///< Process scheduler manifold
   DimRef cache{noCell};          ///< Memoization cache rank on pinned islands
-  DimRef vars{noCell};           ///< Scope variable names
+  DimRef vars{noCell};           ///< Scope variable names (Vlog variables)
+  DimRef symbols{noCell};        ///< Module symbol rank: a module's exported
+                                 ///< symbols hang here, never on the variable
+                                 ///< rank
   DimRef values{noCell};         ///< Scope bound values
   DimRef pinningCursors{noCell}; ///< Pinned subgraph root set rank
   DimRef name{noCell};           ///< Thread, pin, and store naming rank
@@ -130,6 +133,18 @@ struct SystemDimensions {
   DimRef open{noCell};    ///< Rank of open terms: they match a subset of fields
   DimRef varName{noCell}; ///< A logic variable's display name (Vlog), apart
                           ///< from d.name which labels a term's fields
+  // VM fragment records: the descriptor and image fields vagent's
+  // fragment.cpp writes and the VM reads. Each role is a dimension, not a
+  // text key on d.vars, so a fragment record is not a variable and a field
+  // is found by cell identity rather than by reading a key back.
+  DimRef fragmentResult{noCell};   ///< descriptor → result record
+  DimRef fragmentProduced{noCell}; ///< descriptor → produced record
+  DimRef fragmentPure{noCell};     ///< descriptor → purity record
+  DimRef fragmentClosed{noCell};   ///< descriptor → closed record
+  DimRef fragmentArity{noCell};    ///< descriptor → arity record
+  DimRef fragmentParam{noCell};    ///< descriptor → parameter-type records
+  DimRef imageFloor{noCell};       ///< image record → floor record
+  DimRef imageOps{noCell};         ///< image record → ops-rank record
   std::optional<DimRef> runtimeObjectClaim;
 };
 
@@ -514,7 +529,7 @@ public:
   /// findModule(), minting the module onto the rank's tail when absent.
   CellRef getOrCreateModule(std::string_view modulePath);
   /// Export @p entryOp as @p symbolName under @p moduleCell: a symbol cell on
-  /// the module's +d.vars rank, with the op on the symbol's +d.values.
+  /// the module's +d.symbols rank, with the op on the symbol's +d.values.
   void exportSymbol(CellRef moduleCell, std::string_view symbolName,
                     CellRef entryOp);
 

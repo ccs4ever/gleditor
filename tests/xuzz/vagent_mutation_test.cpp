@@ -92,12 +92,12 @@ struct MutationHarness {
         arena.link(programRoot, core.dims().stdlib, Posward, module));
     return module;
   }
-  /// A symbol cell (content = name) on a module's +d.vars tail.
+  /// A symbol cell (content = name) on a module's +d.symbols tail.
   CellRef mintSymbol(CellRef module, std::string_view name) {
     const auto symbol = arena.makeCell(name);
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, module, core.dims().vars),
-                   core.dims().vars, Posward, symbol));
+        arena.link(zigzag::rankTail(arena, module, core.dims().symbols),
+                   core.dims().symbols, Posward, symbol));
     return symbol;
   }
   /// A clause labelled `label` appended on `host`'s +d.clause rank.
@@ -133,28 +133,29 @@ mintFragmentHead(MutationHarness &h, OpcodeKind op, std::string_view label,
   zigzag::expectWritten(
       h.arena.link(head, h.core.dims().name, Posward, h.arena.makeCell(shown)));
 
-  // Descriptor — the emission shape: head +d.values → descriptor;
-  // +d.vars records content-keyed with +d.values values; the result
-  // record's +d.name carries the type spelling; params ordered on
+  // Descriptor — the emission shape: head +d.values → descriptor; each
+  // field hangs off the descriptor along its own d.fragment-* dimension
+  // as an empty record cell with a +d.values value; the result record's
+  // +d.name carries the type spelling; params ordered on
   // +d.grab → +d.step.
   const auto &dims      = h.core.dims();
   const auto descriptor = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(head, dims.values, Posward, descriptor));
-  const auto field = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  const auto field = [&](DimRef fieldDim, CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(h.arena.link(rec, dims.values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, dims.vars),
-                     dims.vars, Posward, rec));
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
     return rec;
   };
-  const auto resultRecord = field("result", h.arena.makeCell());
+  const auto resultRecord = field(dims.fragmentResult, h.arena.makeCell());
   zigzag::expectWritten(h.arena.link(resultRecord, dims.name, Posward,
                                      h.arena.makeCell(resultType)));
-  field("produced", h.arena.makeCell());
-  field("pure", h.arena.makeScalarCell(pure));
-  field("closed", h.arena.makeScalarCell(true));
-  field("arity",
+  field(dims.fragmentProduced, h.arena.makeCell());
+  field(dims.fragmentPure, h.arena.makeScalarCell(pure));
+  field(dims.fragmentClosed, h.arena.makeScalarCell(true));
+  field(dims.fragmentArity,
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
   CellRef tail = zigzag::noCell;
   for (const auto &[pname, ptype] : params) {
@@ -480,7 +481,8 @@ TEST(VagentMutationTest, GraftMethodUnlinksThenInstalls) {
   const auto symbol2 = h.rt().graftMethod({"demo", "Forager"}, "f", code2.head);
   ASSERT_TRUE(symbol2.has_value());
   std::vector<CellRef> named;
-  for (const auto cell : zigzag::rankAfter(h.arena, demo, h.core.dims().vars))
+  for (const auto cell :
+       zigzag::rankAfter(h.arena, demo, h.core.dims().symbols))
     if (h.arena.textOf(cell) == "Forager.f") named.push_back(cell);
   ASSERT_EQ(named.size(), 1U);
   EXPECT_EQ(named.front(), *symbol2);
@@ -831,8 +833,9 @@ TEST(VagentMutationTest, LearnMethodRoundTrip) {
   ASSERT_EQ(patches(h).size(), 1U);
 
   ASSERT_TRUE(h.rt().unlearn(*symbol).has_value());
-  // The symbol leaves the module's d.vars and the registration follows.
-  for (const auto cell : zigzag::rankAfter(h.arena, demo, h.core.dims().vars))
+  // The symbol leaves the module's d.symbols and the registration follows.
+  for (const auto cell :
+       zigzag::rankAfter(h.arena, demo, h.core.dims().symbols))
     EXPECT_NE(h.arena.textOf(cell), "Forager.f");
   EXPECT_TRUE(patches(h).empty());
   EXPECT_TRUE(registered(h).empty());

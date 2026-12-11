@@ -91,10 +91,14 @@ TEST_F(VPLCompilerTest, CompileLibraryStore) {
   ASSERT_TRUE(modCell);
   EXPECT_EQ(core->arena().textOf(*modCell), "vpl:math");
 
-  // Symbol should be linked along +d.vars off module cell
-  const auto symCell = core->arena().linked(*modCell, core->dims().vars, false);
+  // Symbol should be linked along +d.symbols off module cell
+  const auto symCell =
+      core->arena().linked(*modCell, core->dims().symbols, false);
   ASSERT_TRUE(symCell);
   EXPECT_EQ(core->arena().textOf(*symCell), "add_nums");
+  // The symbol is not also left on the variable rank.
+  EXPECT_FALSE(
+      core->arena().linked(*modCell, core->dims().vars, false).has_value());
 
   // Symbol's +d.values should point to entryOpcode
   const auto fnEntry =

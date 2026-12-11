@@ -195,9 +195,9 @@ std::optional<CellRef> MetaRuntime::symbolNamed(CellRef module,
   if (!arena().contains(module)) return std::nullopt;
   // The retired patch that installed a symbol is what the suppression check
   // keys on, so a resurrected learn_method symbol stays unresolvable even
-  // though its d.vars link never persisted as removed.
+  // though its d.symbols link never persisted as removed.
   for (const auto symbol :
-       zigzag::rankAfter(arena(), module, core_.dims().vars))
+       zigzag::rankAfter(arena(), module, core_.dims().symbols))
     if (arena().textOf(symbol) == name && !symbolRetired(symbol)) return symbol;
   return std::nullopt;
 }
@@ -225,7 +225,7 @@ MetaRuntime::planNamed(std::string_view label,
                        std::optional<CellRef> module) const {
   const auto match = [&](CellRef host) -> std::optional<CellRef> {
     for (const auto symbol :
-         zigzag::rankAfter(arena(), host, core_.dims().vars))
+         zigzag::rankAfter(arena(), host, core_.dims().symbols))
       for (const auto clause : clausesOf(symbol))
         if (!apparatusLabelled(clause) && labelOf(clause).value_or("") == label)
           return clause;
@@ -251,9 +251,9 @@ std::optional<CellRef> MetaRuntime::codeNamed(std::string_view label) const {
   // (carries `+d.entry`) whose `+d.name` text is the label wins.
   const auto &dims          = core_.dims();
   std::vector<DimRef> vocab = {
-      dims.stdlib,       dims.vars,        dims.clause,       dims.values,
-      binds_.dims.entry, dims.grab,        dims.spin,         dims.step,
-      dims.contract,     binds_.dims.refs, binds_.dims.recipe};
+      dims.stdlib, dims.symbols,      dims.vars,        dims.clause,
+      dims.values, binds_.dims.entry, dims.grab,        dims.spin,
+      dims.step,   dims.contract,     binds_.dims.refs, binds_.dims.recipe};
   if (const auto extends = arena().dimensionNamed("d.extends"))
     vocab.push_back(*extends);
   std::set<CellRef> seen{binds_.programRoot};
@@ -710,12 +710,9 @@ std::int64_t MetaRuntime::nextRand(CellRef seed) const {
 // run
 // ---------------------------------------------------------------------------
 
-std::optional<CellRef>
-MetaRuntime::descriptorField(CellRef descriptor, std::string_view key) const {
-  for (const auto record :
-       zigzag::rankAfter(arena(), descriptor, core_.dims().vars))
-    if (arena().textOf(record) == key) return record;
-  return std::nullopt;
+std::optional<CellRef> MetaRuntime::descriptorField(CellRef descriptor,
+                                                    DimRef fieldDim) const {
+  return arena().linked(descriptor, fieldDim, Posward);
 }
 
 std::vector<CellRef> MetaRuntime::parameterCells(CellRef descriptor) const {
@@ -755,8 +752,9 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
     return {MetaRunOutcome::Refusal::NoDescriptor, false, std::nullopt,
             "fragment head carries no +d.values descriptor"};
 
-  const auto resultRecord   = descriptorField(*descriptor, "result");
-  const auto producedRecord = descriptorField(*descriptor, "produced");
+  const auto resultRecord = descriptorField(*descriptor, dims.fragmentResult);
+  const auto producedRecord =
+      descriptorField(*descriptor, dims.fragmentProduced);
   const auto resultCell =
       resultRecord ? arena.linked(*resultRecord, dims.values, Posward)
                    : std::nullopt;
@@ -768,7 +766,7 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
             "descriptor lacks result/produced cells"};
 
   const auto params = parameterCells(*descriptor);
-  if (const auto arityRecord = descriptorField(*descriptor, "arity"))
+  if (const auto arityRecord = descriptorField(*descriptor, dims.fragmentArity))
     if (const auto arityCell = arena.linked(*arityRecord, dims.values, Posward))
       if (const auto declared = arena.asInt64(*arityCell);
           declared && *declared != static_cast<std::int64_t>(params.size()))
@@ -1769,10 +1767,11 @@ namespace {
 programVocabulary(const xanadu::vagent::MetaBindSet &binds,
                   const zigzag::vortex::VortexCore &core) {
   const auto &dims = core.dims();
-  std::vector<DimRef> vocab{
-      dims.stdlib,   dims.vars,        dims.clause,     dims.values,
-      dims.name,     dims.grab,        dims.spin,       dims.step,
-      dims.contract, binds.dims.entry, binds.dims.refs, binds.dims.recipe};
+  std::vector<DimRef> vocab{dims.stdlib,      dims.symbols,     dims.vars,
+                            dims.clause,      dims.values,      dims.name,
+                            dims.grab,        dims.spin,        dims.step,
+                            dims.contract,    binds.dims.entry, binds.dims.refs,
+                            binds.dims.recipe};
   if (const auto extends = core.arena().dimensionNamed("d.extends"))
     vocab.push_back(*extends);
   return vocab;
@@ -1791,11 +1790,13 @@ MetaRuntime::MetaSignature MetaRuntime::signatureOf(CellRef head) const {
     sig.params.emplace_back(name.value_or(""),
                             type ? arena().textOf(*type) : std::string{});
   }
-  if (const auto result = descriptorField(*descriptor, "result")) {
+  if (const auto result =
+          descriptorField(*descriptor, core_.dims().fragmentResult)) {
     const auto type = arena().linked(*result, core_.dims().name, Posward);
     if (type) sig.resultType = arena().textOf(*type);
   }
-  if (const auto pure = descriptorField(*descriptor, "pure")) {
+  if (const auto pure =
+          descriptorField(*descriptor, core_.dims().fragmentPure)) {
     const auto flag = arena().linked(*pure, core_.dims().values, Posward);
     if (flag)
       sig.pure = arena().asBool(*flag).value_or(false) ||
@@ -1831,7 +1832,7 @@ MetaRuntime::clauseHost(const SymbolTarget &target) const {
   if (!module)
     return std::unexpected(std::format("graft host: {}", module.error()));
   for (const auto candidate :
-       zigzag::rankAfter(arena(), *module, core_.dims().vars))
+       zigzag::rankAfter(arena(), *module, core_.dims().symbols))
     if (arena().textOf(candidate) == target.name) return candidate;
   return std::unexpected(
       std::format("graft host '{}': no such symbol on the resolved "
@@ -2114,17 +2115,18 @@ MetaRuntime::graftMethod(const SymbolTarget &owner, std::string_view name,
   const auto qualified = std::format("{}.{}", agentName, name);
   // Redefinition is replacement: symbol lookup is first-match-wins, so
   // any existing same-named symbol unlinks first.
-  for (const auto symbol : zigzag::rankAfter(arena, module, core_.dims().vars))
+  for (const auto symbol :
+       zigzag::rankAfter(arena, module, core_.dims().symbols))
     if (arena.textOf(symbol) == qualified) {
-      unlinkRank(symbol, core_.dims().vars);
+      unlinkRank(symbol, core_.dims().symbols);
       break;
     }
   const auto symbol = arena.makeCell(qualified);
   zigzag::expectWritten(
       arena.link(symbol, core_.dims().values, Posward, *head));
   zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, module, core_.dims().vars),
-                 core_.dims().vars, Posward, symbol));
+      arena.link(zigzag::rankTail(arena, module, core_.dims().symbols),
+                 core_.dims().symbols, Posward, symbol));
   return symbol;
 }
 
@@ -2534,17 +2536,18 @@ MetaRuntime::learnMethod(const SymbolTarget &owner, std::string_view name,
 
   auto &arena          = core_.arena();
   const auto qualified = std::format("{}.{}", agentName, name);
-  for (const auto symbol : zigzag::rankAfter(arena, module, core_.dims().vars))
+  for (const auto symbol :
+       zigzag::rankAfter(arena, module, core_.dims().symbols))
     if (arena.textOf(symbol) == qualified) {
-      unlinkRank(symbol, core_.dims().vars);
+      unlinkRank(symbol, core_.dims().symbols);
       break;
     }
   const auto symbol = arena.makeCell(qualified);
   zigzag::expectWritten(
       arena.link(symbol, core_.dims().values, Posward, copies->installed));
   zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, module, core_.dims().vars),
-                 core_.dims().vars, Posward, symbol));
+      arena.link(zigzag::rankTail(arena, module, core_.dims().symbols),
+                 core_.dims().symbols, Posward, symbol));
 
   // The record's target is the symbol's own dotted name; its module is the
   // patch's `d.target-module` reference, so replay never joins or splits.
@@ -2588,9 +2591,9 @@ MetaRuntime::MetaMutation MetaRuntime::undoPatch(CellRef patch) {
   } else if (*verb == PatchVerb::LearnMethod) {
     const auto symbol = referenceOf(arena, patch, binds_.dims.patchSymbol);
     if (!symbol || !arena.contains(*symbol) || symbolRetired(*symbol) ||
-        !arena.linked(*symbol, core_.dims().vars, Negward).has_value())
+        !arena.linked(*symbol, core_.dims().symbols, Negward).has_value())
       return dropDead("the learned symbol no longer resolves");
-    unlinkRank(*symbol, core_.dims().vars);
+    unlinkRank(*symbol, core_.dims().symbols);
   } else if (*verb == PatchVerb::LearnWhere || *verb == PatchVerb::LearnBody) {
     const auto clause = patchTargetClause(patch);
     if (!clause) return dropDead("the patched clause no longer resolves");

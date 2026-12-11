@@ -125,13 +125,17 @@ TEST(VagentDeclsTest, AgentImageAssembles) {
   EXPECT_THAT(h.rank(image->directory, agents),
               ::testing::ElementsAre(image->agentCell));
 
-  // Declared symbols on the module's +d.vars rank.
-  const auto reach = h.named(image->ownModule, dims.vars, "Reach");
-  const auto tick  = h.named(image->ownModule, dims.vars, "Tick");
-  const auto value = h.named(image->ownModule, dims.vars, "value");
+  // Declared symbols on the module's +d.symbols rank, not the
+  // variable rank.
+  const auto reach = h.named(image->ownModule, dims.symbols, "Reach");
+  const auto tick  = h.named(image->ownModule, dims.symbols, "Tick");
+  const auto value = h.named(image->ownModule, dims.symbols, "value");
   ASSERT_TRUE(reach.has_value());
   ASSERT_TRUE(tick.has_value());
   ASSERT_TRUE(value.has_value());
+  EXPECT_FALSE(h.named(image->ownModule, dims.vars, "Reach").has_value());
+  EXPECT_FALSE(h.named(image->ownModule, dims.vars, "Tick").has_value());
+  EXPECT_FALSE(h.named(image->ownModule, dims.vars, "value").has_value());
 
   // Goal/event symbols carry +d.holder → a reference cell naming the
   // agent (one link per cell per dim means the agent's
@@ -197,9 +201,9 @@ TEST(VagentDeclsTest, StubKindsMintSymbolsAndRecord) {
   // lowers for its field schema. Nothing here defers to a stub.
   EXPECT_THAT(image->stubbed, ::testing::Not(::testing::Contains("q")));
   EXPECT_THAT(image->stubbed, ::testing::Not(::testing::Contains("S")));
-  EXPECT_TRUE(h.named(image->ownModule, dims.vars, "S").has_value());
-  EXPECT_TRUE(h.named(image->ownModule, dims.vars, "q").has_value());
-  EXPECT_TRUE(h.named(image->ownModule, dims.vars, "reading").has_value());
+  EXPECT_TRUE(h.named(image->ownModule, dims.symbols, "S").has_value());
+  EXPECT_TRUE(h.named(image->ownModule, dims.symbols, "q").has_value());
+  EXPECT_TRUE(h.named(image->ownModule, dims.symbols, "reading").has_value());
 }
 
 TEST(VagentDeclsTest, BeliefMembersMintCreationFactsIntoTheBank) {
@@ -280,7 +284,7 @@ TEST(VagentDeclsTest, RefusedBodiesStillMintNamedHeads) {
   ASSERT_TRUE(image.has_value());
   if (!image) return;
   const auto &dims = h.core.dims();
-  const auto tick  = h.named(image->ownModule, dims.vars, "Tick");
+  const auto tick  = h.named(image->ownModule, dims.symbols, "Tick");
   ASSERT_TRUE(tick.has_value());
   const auto clauses = h.rank(*tick, dims.clause);
   ASSERT_EQ(clauses.size(), 1U);
@@ -407,7 +411,7 @@ std::vector<CellRef> spineMembers(const DeclHarness &h) {
   for (const auto module :
        zigzag::rankAfter(h.arena, h.core.home(), h.core.dims().stdlib))
     for (const auto sym :
-         zigzag::rankAfter(h.arena, module, h.core.dims().vars))
+         zigzag::rankAfter(h.arena, module, h.core.dims().symbols))
       for (const auto clause :
            zigzag::rankAfter(h.arena, sym, h.core.dims().clause))
         for (const auto member :
@@ -421,7 +425,7 @@ std::optional<CellRef> symbolNamed(const DeclHarness &h,
   for (const auto module :
        zigzag::rankAfter(h.arena, h.core.home(), h.core.dims().stdlib))
     for (const auto sym :
-         zigzag::rankAfter(h.arena, module, h.core.dims().vars))
+         zigzag::rankAfter(h.arena, module, h.core.dims().symbols))
       if (h.arena.textOf(sym) == name) return sym;
   return std::nullopt;
 }

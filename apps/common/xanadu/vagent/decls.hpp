@@ -1,7 +1,7 @@
 // M0 declaration lowering (design/vagent-actor-executor.md §8): the
 // walk that turns a checked Program's Decl tree into the program
 // image. Module cells live on programRoot's +d.stdlib rank;
-// agent/event/goal/predicate symbols on the module's +d.vars
+// agent/event/goal/predicate symbols on the module's +d.symbols
 // (exportSymbol shape); each plan/on/def/method becomes a clause or
 // symbol cell whose heads are compileFragment-shaped with declared
 // body-head names (§3.5's resume identity). The agent cell hangs from

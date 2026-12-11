@@ -270,7 +270,7 @@ public:
   /// program root's `+d.stdlib` rank (the `findModule` shape), or absent.
   [[nodiscard]] std::optional<CellRef> moduleNamed(std::string_view path) const;
 
-  /// `symbol_named(owner, name)`: the `d.vars` symbol cell on the module
+  /// `symbol_named(owner, name)`: the `d.symbols` symbol cell on the module
   /// @p owner names whose content is @p name verbatim (the `exportSymbol`
   /// shape — the name lives as cell content, not a `+d.name` edge).
   [[nodiscard]] std::optional<CellRef> symbolNamed(std::string_view owner,
@@ -632,7 +632,7 @@ public:
   [[nodiscard]] MetaMutation graftBody(CellRef clause, CellRef body);
 
   /// `graft_method(owner, name, code)`: unlink any existing
-  /// `owner.name` symbol on the resolved module's `d.vars` (redefinition
+  /// `owner.name` symbol on the resolved module's `d.symbols` (redefinition
   /// is replacement — symbol lookup is first-match-wins), then mint a
   /// symbol cell whose content is the dotted `Agent.member` spelling and
   /// whose `+d.values` names the head.
@@ -680,7 +680,7 @@ public:
 
   /// `unlearn(clause_or_symbol)`: undo the latest `d.patch` whose
   /// recorded target is the argument's name — a `+d.name`-bearing cell
-  /// reads as a clause key, a `d.vars` symbol composes `module:content`
+  /// reads as a clause key, a `d.symbols` symbol composes `module:content`
   /// off its rank head. Refuses a `d.patch` record argument by its
   /// `-d.patch` backlink. Clause arms unlink the learned clause or
   /// symbol; replace arms re-point through a reified prior head (a
@@ -735,7 +735,7 @@ private:
   [[nodiscard]] std::expected<CellRef, std::string>
   moduleOf(const SymbolTarget &target) const;
   /// Resolve a `goal`/`event` target to its clause-rank host: the symbol
-  /// named on the target's module's `d.vars`.
+  /// named on the target's module's `d.symbols`.
   [[nodiscard]] std::expected<CellRef, std::string>
   clauseHost(const SymbolTarget &target) const;
   /// The shared fragment-head shape gate: the operand must be an arena
@@ -855,9 +855,11 @@ private:
   /// a reified prior or detach, then the patch drops and un-named
   /// `d.code` registrations follow.
   [[nodiscard]] MetaMutation undoPatch(CellRef patch);
-  /// A descriptor's `+d.vars` record whose content is @p key verbatim.
-  [[nodiscard]] std::optional<CellRef>
-  descriptorField(CellRef descriptor, std::string_view key) const;
+  /// The descriptor's field record along @p fieldDim (d.fragment-result,
+  /// d.fragment-produced, d.fragment-arity, d.fragment-pure, ...). The
+  /// dimension is the field's identity; no key text is read.
+  [[nodiscard]] std::optional<CellRef> descriptorField(CellRef descriptor,
+                                                       DimRef fieldDim) const;
   /// The descriptor's parameter cells — `+d.step` chain off `+d.grab` in
   /// declaration order — each `+d.name`-labelled, `+d.values`-typed.
   [[nodiscard]] std::vector<CellRef> parameterCells(CellRef descriptor) const;

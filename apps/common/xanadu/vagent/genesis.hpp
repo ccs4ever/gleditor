@@ -42,7 +42,7 @@
  *    that survives the clause and symbol being re-minted, so a resurrected
  *    tail-record never re-runs.
  *  - `(e)` `+d.refs` rehydration last: name-records rebind by role
- *    (`call` → module `d.vars` → `+d.values` → op-or-head hop → a reference
+ *    (`call` → module `d.symbols` → `+d.values` → op-or-head hop → a reference
  *    to the entry op; `run`/other → the image/d.code label walk → a
  *    reference to the head); `+d.name`-bearing `+d.recipe` members rebind
  *    their dimension by name into the `+d.refFor`-paired slot (a
@@ -83,7 +83,7 @@ using zigzag::vortex::VortexVM;
 /// lineage record's `programRef` (≤ `imageExtent`), `agentCell` the
 /// durable-state root whose ranks carry `d.code`/`d.patch`/`d.vars`,
 /// `ownModule` the agent's own module, `imageRecord` the phase-3
-/// `finalizeProgramImage` cell whose `"ops"` record enumerates the
+/// `finalizeProgramImage` cell whose `d.image-ops` record enumerates the
 /// program's instruction positions for (b).
 struct GenesisRoots {
   CellRef programRoot{noCell};

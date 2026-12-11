@@ -50,7 +50,7 @@ struct FragmentObject {
   zigzag::CellRef produced{};
 };
 
-// A member `def`'s callsite target: the module `+d.vars` symbol the
+// A member `def`'s callsite target: the module `+d.symbols` symbol the
 // call resolves through — its `+d.values → head` edge lands when the
 // method's own walk finishes, so a caller lowered before its callee
 // still resolves at run — and the declared result type the callsite
@@ -132,18 +132,21 @@ struct FragmentContext {
 //     +d.recipe  → first recipe member; +d.step chains the rest
 //
 //   descriptor
-//     +d.vars    → rank of field records; each record's *content* is
-//                  the key verbatim, its +d.values edge the value:
-//                  "result" → the body's published result cell
-//                    (+d.name on the same record → result type name)
-//                  "produced" → the body's published produced cell
-//                  "pure" → bool cell (checker FragmentInfo.pure)
-//                  "closed" → bool cell (FragmentInfo.closed)
-//                  "arity" → int64 cell (declared parameter count)
-//                  one per declared parameter: [param name] → typeName
+//     +d.fragment-result → result record: +d.values → the body's
+//                  published result cell, +d.name → result type name
+//     +d.fragment-produced → produced record (+d.values)
+//     +d.fragment-pure → purity record (+d.values, bool)
+//     +d.fragment-closed → closed record (+d.values, bool)
+//     +d.fragment-arity → arity record (+d.values, int64)
+//     +d.fragment-param → parameter-type records in declaration order;
+//                  each +d.name→name and +d.values→type name
 //     +d.grab    → first parameter cell, +d.step chains declaration
 //                  order; each parameter cell +d.name→name and
-//                  +d.values→typeName cell
+//                  +d.values→typeName cell (the executable signature)
+//
+//   Every field record is a cell linked along its own dimension: the
+//   dimension says what the field is, and no key is read back. Records
+//   are not on d.vars, which is the Vlog variable rank.
 //
 //   The descriptor apparatus is itself recipe-covered: literal members
 //   twin head/descriptor/param/record cells and link tuples replay
@@ -236,9 +239,11 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 [[nodiscard]] FragmentDims mintFragmentDims(zigzag::vortex::VortexCore &core);
 
 // The program-image record §6.6's programRef bind record carries: a
-// cell whose +d.vars records are "floor" → int64(imageFloor) and
-// "ops" → a +d.step-chained rank of reference cells naming the ops in mint
-// order (the post-fold enumeration genesis' setOpcodeKind pass replays).
+// cell whose +d.image-floor record holds int64(imageFloor) and whose
+// +d.image-ops record holds a +d.step-chained rank of reference cells
+// naming the ops in mint order (the post-fold enumeration genesis'
+// setOpcodeKind pass replays). Both fields are dimensions; the records
+// carry no key text and are not on d.vars.
 // Returns absent when nothing was emitted.
 [[nodiscard]] std::optional<zigzag::CellRef>
 finalizeProgramImage(const Compiler &compiler);

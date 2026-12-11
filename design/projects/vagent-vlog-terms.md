@@ -110,9 +110,9 @@ and `P{b:1}` are different facts already (tested); record argument order is stil
 **R3.** vagent's keyed records moved to their own dimension, `d.record-key`
 (`kRecordKeyDimName`, `recordKeyDim`), and the dimension is in the lineage name table. A record key
 is no longer on `d.vars`, so `PatternVars::isVar` (rank membership) cannot take it for a variable
-(`RecordKeyIsNotAVariable`). Still on `d.vars`: module symbols, and the fragment-descriptor records
-(`produced`, `result`, the image record's `ops`) that the VM's `fragment.cpp` writes; moving those is
-a VM change and none of them is reachable from a pattern.
+(`RecordKeyIsNotAVariable`). Module symbols and the VM's fragment-descriptor records (`produced`,
+`result`, the image record's `ops`) were still on `d.vars` at this point; FD, below, moves them to
+`d.symbols` and their own field dimensions.
 
 **R4.** Confirmed first, against the old code: `argValuesOf` called an argument compound when
 `rankAfter(arg, step)` was non-empty, which is true of every non-last sibling in a flat chain, so a
@@ -309,9 +309,10 @@ O2 a promise kept only until the next restart. The `.vagent` source mints initia
 through `believe` (`decls.cpp`), which writes no history, so source-minted beliefs start with none.
 
 The persisted shape changes (three new dimensions, and a store of the old shape does not name them),
-so `kLineageShapeVersion` is **3** (`records.hpp`). A store at 2 is refused by number
+so `kLineageShapeVersion` became **3** (`records.hpp`). A store at 2 is refused by number
 (`StoreOfAnOlderLineageShapeIsRefusedNamingBoth` takes version-1 programmatically;
-`AStoreOfLineageShapeTwoIsRefused` pins the literal 2), by the check V1c added.
+`AStoreOfLineageShapeTwoIsRefused` pins the literal 2), by the check V1c added. FD later raised the
+version to **4** and also put the check on the re-genesis path; see below.
 
 A retirement made on a persisted belief also crosses the next fold: the clause leaves the live rank
 and joins the history, and both reach the next arena (`ARetirementOnAPersistedBeliefReachesTheNextFold`).
@@ -329,3 +330,40 @@ the test is what shows it holds here; the mechanism was not traced further.
   no-op and the tree rebuilt, `AwaitOnAFieldSubsetWakesOnAFullerFact` fails (the outbox holds 0
   answers where 1 was expected); with it restored the test passes. The change was reverted and is
   not in this commit.
+## FD: the last two record classes off `d.vars`, and the re-genesis shape check
+
+Owner follow-ups 6 and 7 (2026-12-11). The ops format and `CompactOpNode` are unchanged.
+
+**Module symbols.** `d.symbols` is a system dimension minted by `VortexCore::initGenesis`. A
+module's exported symbols hang there, not on the Vlog variable rank. `VortexCore::exportSymbol`,
+`VortexStdLib::resolve`/`symbolsInModule`/`importModuleFromStore`, the logic relations' symbol
+collector, and vagent's declaration, replay and metadata walks all use it. A module is still
+recognised structurally, by its symbol rank or its place on `d.stdlib`, never by its spelling.
+
+**VM fragment records.** A fragment descriptor's fields are dimensions on the descriptor, one
+record per field, value on `+d.values`: `d.fragment-result`, `d.fragment-produced`,
+`d.fragment-pure`, `d.fragment-closed`, `d.fragment-arity`, and the parameter-type records on
+`d.fragment-param` (name on `+d.name`). The program-image record uses `d.image-floor` and
+`d.image-ops`. `VortexVM::registerProgramImage` reads the op enumeration through `d.image-ops`;
+the VM's fragment runner and `MetaRuntime` read result/produced/arity/purity through their
+dimensions. No field key is read back, and none of these records is on `d.vars`.
+
+**Why the lineage version moves to 4.** The cells are the persisted shape: an agent stored by the
+old code has symbols on `d.vars` and field records with text keys, and the new readers must not
+mistake that for the new shape. `kLineageShapeVersion` is **4**, so such a store is refused by
+number and regenerated from source. The nine new dimensions join `kGenesisDimensionNames`; the
+Vortex group transcript is regenerated for the higher genesis cell count, with only `cells=` and
+hashes changing.
+
+**Re-genesis.** `runGenesis` already checked the version before reading a received store.
+`regenesisCycle`, the promote → file → fresh-context path, now checks the same version before it
+promotes anything, using a read-only no-`VortexCore` overload: an old or unversioned agent root is
+refused before its records can fold into the next lineage. The overload resolves dimensions by
+name without minting, so the check has no side effect on an old store.
+
+**Tests.** `RegenesisChecksTheLineageShapeBeforePromoting` covers a missing version and an old
+version, and checks that the lineage store's operation count does not move across either refusal.
+The existing regenesis fixtures write the current shape before cycling; the symbol and fragment
+fixtures move to `d.symbols` and the field dimensions (`vagent_fragment_test`,
+`run_call_reference_test`, `cell_text_h5_test`, the vagent suites, the VQL/VPL compiler tests, and
+the regenerated `group_opcode_transcript.txt`).

@@ -146,7 +146,7 @@ TEST(CellTextH5Test, ALibraryModuleIsRecognisedByItsSymbolsNotItsSpelling) {
   const CellRef symbol = source.makeCell("f");
   const CellRef decoy  = source.makeCell("std:decoy");
   ASSERT_TRUE(
-      source.link(real, sourceCore.dims().vars, DimVector::POS, symbol));
+      source.link(real, sourceCore.dims().symbols, DimVector::POS, symbol));
   ASSERT_TRUE(source.link(real, sourceCore.dims().step, DimVector::POS, decoy));
 
   // A library written beside a home of its own, as the program writes one: a

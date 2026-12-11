@@ -209,7 +209,7 @@ TEST(VagentExecutorTest, HostVerbStatementRunsThroughTheSegmentSpine) {
     for (const CellRef module :
          zigzag::rankAfter(arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
       for (const CellRef sym :
-           zigzag::rankAfter(arena, module, h.ctx.core.dims().vars))
+           zigzag::rankAfter(arena, module, h.ctx.core.dims().symbols))
         if (arena.textOf(sym) == "Tick")
           return *zigzag::rankAfter(arena, sym, h.ctx.core.dims().clause)
                       .begin();
@@ -255,7 +255,7 @@ struct SelectorFixture {
     for (const CellRef module : zigzag::rankAfter(
              h.ctx.arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
       for (const CellRef sym :
-           zigzag::rankAfter(h.ctx.arena, module, h.ctx.core.dims().vars))
+           zigzag::rankAfter(h.ctx.arena, module, h.ctx.core.dims().symbols))
         if (h.ctx.arena.textOf(sym) == name) return sym;
     return zigzag::noCell;
   }

@@ -312,19 +312,17 @@ VortexVM::registerProgramImage(CellRef imageRecord) {
         "registerProgramImage: image record is not an arena cell");
   }
   const auto &dims = core_.dims();
-  // The "ops" +d.vars record — fragment.cpp's varsRecord shape: record
-  // content is the key verbatim, +d.values the rank head.
-  std::optional<CellRef> opsHead;
-  for (const auto record :
-       zigzag::rankAfter(core_.arena(), imageRecord, dims.vars)) {
-    if (core_.arena().textOf(record) == "ops") {
-      opsHead = core_.arena().linked(record, dims.values, DimVector::POS);
-      break;
-    }
-  }
+  // The image record names its op-enumeration rank along d.image-ops;
+  // the record's +d.values edge is the +d.step rank head. No key text
+  // is read: the dimension is the field.
+  const auto opsRecord =
+      core_.arena().linked(imageRecord, dims.imageOps, zigzag::Posward);
+  const auto opsHead =
+      opsRecord ? core_.arena().linked(*opsRecord, dims.values, zigzag::Posward)
+                : std::nullopt;
   if (!opsHead) {
     return std::unexpected(
-        "registerProgramImage: image record carries no \"ops\" rank");
+        "registerProgramImage: image record carries no ops rank");
   }
   std::vector<CellRef> enumeration;
   for (const auto member :
@@ -4047,9 +4045,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
   case OpcodeKind::RunResume: {
     // #RUNRESUME head failTarget → out: the frame successor a RunCall
     // pushes. Read the head's descriptor produced/result cells — the
-    // descriptor's +d.vars records textOf-keyed — produced writes the
-    // result into the bound output and spins on; unproduced lands on
-    // the fail target — §6.2's post-Return gate. Head and fail target are
+    // descriptor's d.fragment-produced/d.fragment-result records — produced
+    // writes the result into the bound output and spins on; unproduced lands
+    // on the fail target — §6.2's post-Return gate. Head and fail target are
     // cells, as RunCall's are.
     if (inputs.size() >= 2 && cursor) {
       const auto &dims    = core_.dims();
@@ -4067,33 +4065,31 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       CellValue result{false};
       // The box may name a member-`def` *symbol*: its +d.values lands
       // on the head, and only the head's own +d.values is the
-      // descriptor. Hop the chain — the first cell whose +d.vars
-      // carries produced/result records is the descriptor.
+      // descriptor. Hop the chain — the first cell whose +d.values
+      // carries the produced/result records is the descriptor. The
+      // fields are dimensions, not text keys on d.vars.
       auto at = head;
       for (std::size_t hops = 0; hops < 2 && !produced; ++hops) {
         if (!core_.arena().contains(at)) break;
         const auto descriptor =
             core_.arena().linked(at, dims.values, zigzag::Posward);
         if (!descriptor || !core_.arena().contains(*descriptor)) break;
-        CellRef producedCell{noCell}, resultCell{noCell};
-        for (const CellRef record :
-             zigzag::rankAfter(core_.arena(), *descriptor, dims.vars)) {
-          core_.arena().consumeWork();
-          const auto key = core_.arena().textOf(record);
-          if (key == "produced")
-            producedCell = core_.arena()
-                               .linked(record, dims.values, zigzag::Posward)
-                               .value_or(noCell);
-          else if (key == "result")
-            resultCell = core_.arena()
-                             .linked(record, dims.values, zigzag::Posward)
-                             .value_or(noCell);
-        }
-        if (core_.arena().contains(producedCell) &&
-            core_.arena().contains(resultCell)) {
+        const auto producedRecord = core_.arena().linked(
+            *descriptor, dims.fragmentProduced, zigzag::Posward);
+        const auto resultRecord = core_.arena().linked(
+            *descriptor, dims.fragmentResult, zigzag::Posward);
+        const auto producedCell =
+            producedRecord ? core_.arena().linked(*producedRecord, dims.values,
+                                                  zigzag::Posward)
+                           : std::nullopt;
+        const auto resultCell =
+            resultRecord ? core_.arena().linked(*resultRecord, dims.values,
+                                                zigzag::Posward)
+                         : std::nullopt;
+        if (producedCell && resultCell) {
           produced = VortexCore::evaluateTruthiness(
-              core_.render(producedCell).value_or(CellValue{false}));
-          result = core_.render(resultCell).value_or(CellValue{false});
+              core_.render(*producedCell).value_or(CellValue{false}));
+          result = core_.render(*resultCell).value_or(CellValue{false});
         } else {
           at = *descriptor;
         }

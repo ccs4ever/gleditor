@@ -100,12 +100,12 @@ struct PlasticityHarness {
         arena.link(programRoot, core.dims().stdlib, Posward, module));
     return module;
   }
-  /// A symbol cell (content = name) on a module's +d.vars tail.
+  /// A symbol cell (content = name) on a module's +d.symbols tail.
   CellRef mintSymbol(CellRef module, std::string_view name) {
     const auto symbol = arena.makeCell(name);
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, module, core.dims().vars),
-                   core.dims().vars, Posward, symbol));
+        arena.link(zigzag::rankTail(arena, module, core.dims().symbols),
+                   core.dims().symbols, Posward, symbol));
     return symbol;
   }
 };
@@ -132,21 +132,21 @@ mintFragmentHead(PlasticityHarness &h, OpcodeKind op, std::string_view label,
   const auto &dims      = h.core.dims();
   const auto descriptor = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(head, dims.values, Posward, descriptor));
-  const auto field = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  const auto field = [&](DimRef fieldDim, CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(h.arena.link(rec, dims.values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, dims.vars),
-                     dims.vars, Posward, rec));
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
     return rec;
   };
-  const auto resultRecord = field("result", h.arena.makeCell());
+  const auto resultRecord = field(dims.fragmentResult, h.arena.makeCell());
   zigzag::expectWritten(h.arena.link(resultRecord, dims.name, Posward,
                                      h.arena.makeCell(resultType)));
-  field("produced", h.arena.makeCell());
-  field("pure", h.arena.makeScalarCell(pure));
-  field("closed", h.arena.makeScalarCell(true));
-  field("arity",
+  field(dims.fragmentProduced, h.arena.makeCell());
+  field(dims.fragmentPure, h.arena.makeScalarCell(pure));
+  field(dims.fragmentClosed, h.arena.makeScalarCell(true));
+  field(dims.fragmentArity,
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
   CellRef tail = noCell;
   for (const auto &[pname, ptype] : params) {
@@ -202,25 +202,33 @@ FixtureHead mintSelfDescribingHead(
 
   const auto descriptor = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(head, dims.values, Posward, descriptor));
-  std::vector<std::pair<CellRef, CellRef>> records; // {record, value}
-  const auto field = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  struct FieldRec {
+    CellRef rec;
+    CellRef value;
+    DimRef dim;
+    std::string name;
+  };
+  std::vector<FieldRec> records;
+  const auto field = [&](DimRef fieldDim, std::string_view dimName,
+                         CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(h.arena.link(rec, dims.values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, dims.vars),
-                     dims.vars, Posward, rec));
-    records.emplace_back(rec, value);
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
+    records.push_back({rec, value, fieldDim, std::string{dimName}});
     return rec;
   };
   const auto resultVal   = h.arena.makeCell();
   const auto resultType_ = h.arena.makeCell(resultType);
-  const auto resultRec   = field("result", resultVal);
+  const auto resultRec =
+      field(dims.fragmentResult, "d.fragment-result", resultVal);
   zigzag::expectWritten(
       h.arena.link(resultRec, dims.name, Posward, resultType_));
-  field("produced", h.arena.makeCell());
-  field("pure", h.arena.makeScalarCell(pure));
-  field("closed", h.arena.makeScalarCell(true));
-  field("arity",
+  field(dims.fragmentProduced, "d.fragment-produced", h.arena.makeCell());
+  field(dims.fragmentPure, "d.fragment-pure", h.arena.makeScalarCell(pure));
+  field(dims.fragmentClosed, "d.fragment-closed", h.arena.makeScalarCell(true));
+  field(dims.fragmentArity, "d.fragment-arity",
         h.arena.makeScalarCell(static_cast<std::int64_t>(params.size())));
 
   struct ParamCells {
@@ -268,9 +276,9 @@ FixtureHead mintSelfDescribingHead(
   member(labelCell);
   member(entry);
   member(descriptor);
-  for (const auto &[rec, val] : records) {
-    member(rec);
-    member(val);
+  for (const auto &f : records) {
+    member(f.rec);
+    member(f.value);
   }
   member(resultType_);
   for (const auto &pc : paramCells) {
@@ -281,14 +289,13 @@ FixtureHead mintSelfDescribingHead(
   edge(head, dims.name, "d.name", labelCell);
   edge(head, h.binds.dims.entry, "d.entry", entry);
   edge(head, dims.values, "d.values", descriptor);
-  // The d.vars chain links record-tail to record-tail: descriptor's one
-  // posward edge names the first record only.
-  CellRef recPrev = descriptor;
-  for (const auto &[rec, val] : records) {
-    edge(recPrev, dims.vars, "d.vars", rec);
-    edge(rec, dims.values, "d.values", val);
-    if (rec == resultRec) edge(rec, dims.name, "d.name", resultType_);
-    recPrev = rec;
+  // Each field hangs off the descriptor along its own dimension, so the
+  // recipe records one (descriptor, dim, record) tuple per field; the
+  // record's +d.values edge carries the value.
+  for (const auto &f : records) {
+    edge(descriptor, f.dim, f.name, f.rec);
+    edge(f.rec, dims.values, "d.values", f.value);
+    if (f.rec == resultRec) edge(f.rec, dims.name, "d.name", resultType_);
   }
   for (std::size_t i = 0; i < paramCells.size(); ++i) {
     const auto &pc = paramCells[i];
@@ -401,17 +408,17 @@ FixtureHead mintFitnessHead(PlasticityHarness &h, double score,
       h.arena.link(head, dims.name, Posward, h.arena.makeCell(label)));
   const auto descriptor = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(head, dims.values, Posward, descriptor));
-  const auto field = [&](std::string_view key, CellRef value) {
-    const auto rec = h.arena.makeCell(key);
+  const auto field = [&](DimRef fieldDim, CellRef value) {
+    const auto rec = h.arena.makeCell();
     zigzag::expectWritten(h.arena.link(rec, dims.values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, descriptor, dims.vars),
-                     dims.vars, Posward, rec));
+        h.arena.link(zigzag::rankTail(h.arena, descriptor, fieldDim), fieldDim,
+                     Posward, rec));
     return rec;
   };
-  field("result", result);
-  field("produced", produced);
-  field("arity", h.arena.makeScalarCell(std::int64_t{1}));
+  field(dims.fragmentResult, result);
+  field(dims.fragmentProduced, produced);
+  field(dims.fragmentArity, h.arena.makeScalarCell(std::int64_t{1}));
   const auto param = h.arena.makeCell();
   zigzag::expectWritten(
       h.arena.link(param, dims.name, Posward, h.arena.makeCell("c")));
@@ -969,9 +976,9 @@ void buildImage(Image &f) {
   a.link(f.sysModule, dimAt(f, "d.stdlib"), f.libModule, f.at);
   a.link(f.libModule, dimAt(f, "d.stdlib"), f.demoModule, f.at);
   f.hostSym = a.cell("boot", f.at);
-  a.link(f.sysModule, dimAt(f, "d.vars"), f.hostSym, f.at);
+  a.link(f.sysModule, dimAt(f, "d.symbols"), f.hostSym, f.at);
   f.goalSym = a.cell("Feed", f.at);
-  a.link(f.demoModule, dimAt(f, "d.vars"), f.goalSym, f.at);
+  a.link(f.demoModule, dimAt(f, "d.symbols"), f.goalSym, f.at);
 
   f.opA = a.scalar(static_cast<std::int64_t>(OpcodeKind::Nop), f.at);
   f.opB = a.scalar(static_cast<std::int64_t>(OpcodeKind::Return), f.at);
@@ -983,14 +990,12 @@ void buildImage(Image &f) {
     a.link(head, dimAt(f, "d.name"), a.cell(label, f.at), f.at);
     const auto desc = a.cell("", f.at);
     a.link(head, dimAt(f, "d.values"), desc, f.at);
-    CellRef tail    = desc;
     const auto pure = a.cell("pure", f.at);
     a.link(pure, dimAt(f, "d.values"), a.scalar(1, f.at), f.at);
-    a.link(tail, dimAt(f, "d.vars"), pure, f.at);
-    tail              = pure;
+    a.link(desc, dimAt(f, "d.fragment-pure"), pure, f.at);
     const auto result = a.cell("result", f.at);
     a.link(result, dimAt(f, "d.name"), a.cell("()", f.at), f.at);
-    a.link(tail, dimAt(f, "d.vars"), result, f.at);
+    a.link(desc, dimAt(f, "d.fragment-result"), result, f.at);
     const auto mH = a.scalar(static_cast<std::int64_t>(head), f.at);
     const auto mO = a.scalar(static_cast<std::int64_t>(op), f.at);
     const auto mF = a.scalar(static_cast<std::int64_t>(head), f.at);
@@ -1010,11 +1015,10 @@ void buildImage(Image &f) {
   f.progHeadB = progHead("frag-b", f.opB);
 
   f.imageRecord      = a.cell("image-record", f.at);
-  CellRef imgVars    = f.imageRecord;
   const auto opsRec  = a.cell("ops", f.at);
   const auto opsHead = a.cell("", f.at);
   a.link(opsRec, dimAt(f, "d.values"), opsHead, f.at);
-  a.link(imgVars, dimAt(f, "d.vars"), opsRec, f.at);
+  a.link(f.imageRecord, dimAt(f, "d.image-ops"), opsRec, f.at);
   CellRef tail = opsHead;
   for (const auto op : {f.opA, f.opB}) {
     const auto m = a.opHandle(op, f.at);
