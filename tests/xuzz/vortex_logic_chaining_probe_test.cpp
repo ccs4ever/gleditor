@@ -325,29 +325,26 @@ TEST(VortexLogicChainingProbe, MakeVarUnderChoiceIsUndoneByFail) {
   EXPECT_EQ(p.arena.cellCount(), cells);
 }
 
-TEST(VortexLogicChainingProbe, MemoizedMakeVarAfterFailYieldsALiveCell) {
+TEST(VortexLogicChainingProbe, MakeVarMemoizationIsRefused) {
   Probe p;
-  const auto choice = p.vm.mintOpcode(OpcodeKind::Choice);
   const auto first  = p.vm.mintOpcode(OpcodeKind::MakeVar);
-  const auto fail   = p.vm.mintOpcode(OpcodeKind::Fail);
   const auto second = p.vm.mintOpcode(OpcodeKind::MakeVar);
-  const auto halt   = p.vm.mintOpcode(OpcodeKind::Halt);
-  const auto slotA  = p.slot("first slot");
-  const auto slotB  = p.slot("second slot");
-  p.core.bindInput(choice, second);
-  p.core.bindOutput(first, slotA);
-  p.core.bindOutput(second, slotB);
-  p.vm.enableMemoization(first, "var");
-  p.vm.enableMemoization(second, "var");
-  ASSERT_TRUE(p.arena.link(choice, p.core.dims().spin, DimVector::POS, first));
-  ASSERT_TRUE(p.arena.link(first, p.core.dims().spin, DimVector::POS, fail));
-  ASSERT_TRUE(p.arena.link(second, p.core.dims().spin, DimVector::POS, halt));
-  const auto executed = p.vm.run(p.vm.spawnCursor(choice, "memo"), 20);
-  ASSERT_TRUE(executed.success) << executed.errorMessage;
-  const auto cell = p.boxed(slotB);
-  ASSERT_TRUE(cell);
-  EXPECT_TRUE(p.arena.contains(*cell));
-  EXPECT_TRUE(p.stdlib.isVar(*cell));
+  const auto before = p.arena.cellCount();
+
+  const auto firstRefusal  = p.vm.enableMemoization(first, "var");
+  const auto secondRefusal = p.vm.enableMemoization(second, "var");
+
+  ASSERT_FALSE(firstRefusal);
+  ASSERT_FALSE(secondRefusal);
+  EXPECT_NE(firstRefusal.error().find("MakeVar cannot be memoized"),
+            std::string::npos)
+      << firstRefusal.error();
+  EXPECT_NE(secondRefusal.error().find("MakeVar cannot be memoized"),
+            std::string::npos)
+      << secondRefusal.error();
+  EXPECT_FALSE(p.vm.isMemoized(first));
+  EXPECT_FALSE(p.vm.isMemoized(second));
+  EXPECT_EQ(p.arena.cellCount(), before);
 }
 
 TEST(VortexLogicChainingProbe, DerefPublishesVariableOrValueItself) {

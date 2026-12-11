@@ -333,11 +333,11 @@ TEST(VortexLogicTest, BacktrackStopsAtForeignCursorChoicePoint) {
 
 TEST(VortexLogicTest, MemoKeyLookupDistinguishesEmptyKeyFromMiss) {
   LogicHarness h;
-  const auto unregistered = h.vm.mintOpcode(OpcodeKind::Nop);
-  const auto emptyKeyOp   = h.vm.mintOpcode(OpcodeKind::Nop);
+  const auto unregistered = h.vm.mintOpcode(OpcodeKind::Add);
+  const auto emptyKeyOp   = h.vm.mintOpcode(OpcodeKind::Add);
 
   EXPECT_FALSE(h.vm.getMemoKey(unregistered));
-  h.vm.enableMemoization(emptyKeyOp, "");
+  ASSERT_TRUE(h.vm.enableMemoization(emptyKeyOp, ""));
   ASSERT_TRUE(h.vm.getMemoKey(emptyKeyOp));
   EXPECT_TRUE(h.vm.getMemoKey(emptyKeyOp)->empty());
 }

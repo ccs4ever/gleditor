@@ -263,7 +263,7 @@ TEST(VortexVMTest, LinkOutputsCarryCellIdentityIntoFollowingOperations) {
   EXPECT_EQ(h.core.render(firstOut), absentAnswer());
 }
 
-TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {
+TEST(VortexVMTest, LinkMemoizationIsRefusedAndTopologyStaysFresh) {
   TestHarness h;
   const CellRef source = h.arena.makeCell("source");
   const CellRef first  = h.arena.makeCell("first");
@@ -280,7 +280,11 @@ TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {
   zigzag::expectWritten(
       h.arena.link(read, h.core.dims().spin, DimVector::POS, halt));
   const CellRef cursor = h.vm.spawnCursor(read, "memo-link-test");
-  h.vm.enableMemoization(read, "memo:link");
+  const auto refused   = h.vm.enableMemoization(read, "memo:link");
+  ASSERT_FALSE(refused);
+  EXPECT_THAT(refused.error(), ::testing::HasSubstr("Link cannot be memoized"));
+  EXPECT_FALSE(h.vm.isMemoized(read));
+  EXPECT_FALSE(h.core.findPin("memo:link"));
 
   ASSERT_TRUE(h.vm.run(cursor, 10).success);
   EXPECT_EQ(h.vm.cellReferenceOf(output), first);
@@ -290,6 +294,7 @@ TEST(VortexVMTest, LinkMemoizationDoesNotReuseStaleTopology) {
   h.vm.setCursorOpcode(cursor, read);
   ASSERT_TRUE(h.vm.run(cursor, 10).success);
   EXPECT_EQ(h.vm.cellReferenceOf(output), second);
+  EXPECT_FALSE(h.core.findPin("memo:link"));
 }
 
 TEST(VortexCoreTest, ValuePrimitiveReadWholeSliceAndSplice) {
@@ -550,7 +555,7 @@ TEST(VortexCoreTest, VortexNativeMemoizationLifecycle) {
   h.core.bindOutput(op, outTarget);
 
   // Opt-in to memoization with key "memo:square"
-  h.vm.enableMemoization(op, "memo:square");
+  ASSERT_TRUE(h.vm.enableMemoization(op, "memo:square"));
   EXPECT_TRUE(h.vm.isMemoized(op));
 
   // First execution: Cache Miss -> evaluates and records to d.cache

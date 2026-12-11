@@ -702,8 +702,17 @@ void VortexVM::pruneCursors(CellRef keep) {
   }
 }
 
-void VortexVM::enableMemoization(CellRef opcode, std::string_view memoKey) {
+std::expected<VortexVM *, std::string>
+VortexVM::enableMemoization(CellRef opcode, std::string_view memoKey) {
+  const auto kind = getOpcodeKind(opcode);
+  if (!kind)
+    return std::unexpected(std::format(
+        "opcode cell {} has no opcode kind and cannot be memoized", opcode));
+  if (!opcodeInfo(*kind).memoizable)
+    return std::unexpected(
+        std::format("{} cannot be memoized", opcodeInfo(*kind).identifier));
   memoizedOps_[opcode] = std::string(memoKey);
+  return this;
 }
 
 void VortexVM::writeCellReferences(const std::span<const CellRef> outputSlots,
@@ -5407,20 +5416,11 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                              "refused (kind immutability)"};
   };
 
-  // These operations return cell identities. Content-only memo keys cannot
-  // preserve the identity of a current neighbor or an ephemeral value slice.
-  const bool memoizable =
-      kind != OpcodeKind::Link && kind != OpcodeKind::Break &&
-      kind != OpcodeKind::Value && kind != OpcodeKind::MatchContract &&
-      kind != OpcodeKind::RequireContract && kind != OpcodeKind::CopyCellRefs &&
-      kind != OpcodeKind::ClearCellRefs &&
-      kind != OpcodeKind::BranchFalseCell && kind != OpcodeKind::VqlCompare &&
-      opcodeInfo(kind).family != Family::VqlScalar &&
-      // Identity, not content: equal content must not share a memo entry.
-      kind != OpcodeKind::SameCell && kind != OpcodeKind::ScopedChoice &&
-      kind != OpcodeKind::ResumeInit && kind != OpcodeKind::ResumeSet &&
-      opcodeInfo(kind).family != Family::Probe && !readsHostState(kind) &&
-      !publishesLogicReference(kind) && !stateful;
+  // The descriptor is the whole eligibility rule. Rows default to false and
+  // only opt in when the recorded inputs determine every output and effect,
+  // so a hit may skip the opcode body. The old negative list here admitted
+  // control transfer, mutation, state and identity opcodes by default.
+  const bool memoizable = opcodeInfo(kind).memoizable;
   if (memoizable && isMemoized(*op)) {
     if (const auto key = getMemoKey(*op)) {
       CellRef pin = core_.getOrCreateMemoPin(*key);

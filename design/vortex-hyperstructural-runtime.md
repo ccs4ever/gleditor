@@ -909,6 +909,25 @@ graph TD
 
 ### 6.2 Opt-In Memoization Protocol
 
+Memoization is opt-in twice over: a caller must ask for it, and the opcode's row in
+`vortex/opcode_table.hpp` must allow it. `OpcodeInfo::memoizable` is **false by default**. A row
+opts in only when its result and every effect are a function of the recorded input values: the pure
+arithmetic, comparison, boolean, scalar/string and numeric-kind rows. Control transfer, structural
+mutation, cell identity, host state, streams, cursors, choices, frames, guards and VQL scalar leaves
+stay false. There is no second eligibility predicate in the VM; the row is the whole rule, and
+`opcode_tables_agree_test.cpp` checks every row against the reviewed allowlist.
+
+`VortexVM::enableMemoization` returns `std::expected<VortexVM *, std::string>` and refuses an
+unknown opcode cell or an ineligible row by name, without changing VM state. `VortexStdLib::memoize`
+returns `std::expected<CellRef, std::string>` and refuses before creating the cache pin. This closes
+the old permissive default, under which a memo hit could skip a `Jump`, an output-less `New`, a
+`Linked`, a `Unify` or a `FieldSet` and lose the control, state or identity effect.
+
+The declared `std:memoize/memoize` export is presently only a `Nop` wrapper with parameter bindings;
+it does not reach the C++ `memoize` method and no front end emits it. It is therefore not an
+alternative route around the eligibility check. If that wrapper is made functional, it must go
+through `VortexStdLib::memoize` so the same refusal applies.
+
 Operations opt in to memoization through a standardized Vortex wrapper:
 
 1. **Cache Lookup**: When the operation is invoked with input operands $I_1, I_2, \dots$:

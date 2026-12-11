@@ -119,7 +119,7 @@ TEST(VagentP15Test, MemoHitWritebackRefusesARegisteredOpCell) {
   h.core.bindInput(op, in2);
   // Pre-populate the memo entry so the run takes the memo-hit
   // writeback arm rather than the body-execution arm.
-  h.vm.enableMemoization(op, "p15-memo");
+  ASSERT_TRUE(h.vm.enableMemoization(op, "p15-memo"));
   const CellRef pin = h.core.getOrCreateMemoPin("p15-memo");
   h.core.recordMemo(pin,
                     {CellValue(std::int64_t{1}), CellValue(std::int64_t{2})},
