@@ -194,6 +194,7 @@ Session makeSession(Image &f) {
       f.store.rebuildManifold(f.store.latest()));
   s.ctx       = std::make_unique<WorkerContext>(s.fold.get(), &f.store);
   s.agentCell = s.ctx->arena.makeCell("agent");
+  writeLineageShape(s.ctx->arena, s.ctx->core, s.agentCell);
   auto binds =
       mintMetaBindSet(s.ctx->arena, s.ctx->core, f.programRoot, s.agentCell);
   EXPECT_TRUE(binds.has_value()) << (binds ? "" : binds.error());

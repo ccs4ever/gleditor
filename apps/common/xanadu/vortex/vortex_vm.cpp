@@ -596,23 +596,12 @@ VortexVM::cellReferenceOf(const CellRef outputSlot) const {
 
 std::optional<CellRef> VortexVM::fieldMemberOf(const CellRef term,
                                                const std::string_view field) {
+  // One definition of "the argument filling field X", shared with unify().
+  // The position carries the label; the value a Vlog clone stands for is
+  // what Find reads and FieldSet writes.
   const auto vlog = core_.vlog();
-  if (const auto member = vlog.fieldOf(term, field)) {
-    return member;
-  }
-  // The flat shape is walked only when the term has no Vlog arguments, so a
-  // Vlog term that lacks the field answers absent rather than being searched
-  // under a shape it does not have.
-  if (!vlog.argumentsOf(term).empty()) {
-    return std::nullopt;
-  }
-  for (const CellRef member :
-       zigzag::rankAfter(core_.arena(), term, core_.dims().step)) {
-    core_.arena().consumeWork();
-    if (const auto label = vlog.fieldNameOf(member); label && *label == field) {
-      return member;
-    }
-  }
+  if (const auto position = vlog.fieldOf(term, field))
+    return vlog.deref(*position);
   return std::nullopt;
 }
 

@@ -103,14 +103,14 @@ struct Author {
   }
 };
 
-/// One `+d.vars → key-record → +d.values → value` field, tail-chained
+/// One `+d.record-key → key-record → +d.values → value` field, tail-chained
 /// the way rankTail appends.
 void storeField(Author &a, CellRef &varsTail, std::string_view key,
                 CellRef value, MicroversionId &at,
                 const std::map<std::string, DimRef> &dim) {
   const auto record = a.cell(key, at);
   a.link(record, dim.at("d.values"), value, at);
-  a.link(varsTail, dim.at("d.vars"), record, at);
+  a.link(varsTail, dim.at("d.record-key"), record, at);
   varsTail = record;
 }
 
@@ -139,6 +139,9 @@ struct PatchSpec {
 
 struct DurableProgram {
   Store store;
+  /// The version the fixture's agent records; nullopt writes none, the way a
+  /// store from before the Vlog-term shape has none.
+  std::optional<std::int64_t> shapeVersion{kLineageShapeVersion};
   MicroversionId at;
   std::map<std::string, DimRef> dim;
 
@@ -401,6 +404,9 @@ void buildDurableProgram(DurableProgram &f) {
   // ---- the durable counter and the patch EDL -------------------------
   f.authoredSerial = 9;
   CellRef ownVars  = f.agentCell;
+  if (f.shapeVersion)
+    storeField(a, ownVars, "$lineageShape", a.scalar(*f.shapeVersion, f.at),
+               f.at, f.dim);
   storeField(a, ownVars, "meta.serial", a.scalar(f.authoredSerial, f.at), f.at,
              f.dim);
 
@@ -492,7 +498,7 @@ void buildDurableProgram(DurableProgram &f) {
   const auto opsRecord = a.cell("ops", f.at);
   const auto opsHead   = a.cell("", f.at);
   a.link(opsRecord, dimAt(f, "d.values"), opsHead, f.at);
-  a.link(imgVars, dimAt(f, "d.vars"), opsRecord, f.at);
+  a.link(f.imageRecord, dimAt(f, "d.vars"), opsRecord, f.at);
   const std::vector<CellRef> programOps = {
       f.progTestOp,
       f.progBodyOp,
@@ -650,7 +656,8 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
       clauseLabelled(ar, f.hostSym, dims.clause, name, "patch:3");
   ASSERT_NE(patch3, noCell);
   bool foundPriority = false;
-  for (const auto rec : zigzag::rankAfter(ar, patch3, dims.vars)) {
+  for (const auto rec :
+       zigzag::rankAfter(ar, patch3, *ar.dimensionNamed("d.record-key"))) {
     if (ar.textOf(rec) == "priority") {
       const auto v = ar.linked(rec, dims.values, Posward);
       ASSERT_TRUE(v.has_value());
@@ -746,7 +753,8 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
   // authoredSerial=9 plus six reify draws leaves the arena-visible
   // counter at 15 — the durable counter never restarts.
   const auto serialRec = [&] {
-    for (const auto rec : zigzag::rankAfter(ar, f.agentCell, dims.vars))
+    for (const auto rec :
+         zigzag::rankAfter(ar, f.agentCell, recordKeyDim(gc.context->core)))
       if (ar.textOf(rec) == "meta.serial") return rec;
     return noCell;
   }();
@@ -951,6 +959,7 @@ TEST(VagentGenesisTest, SessionLearnRegenesisLearnCycles) {
   auto ctx0            = std::make_unique<WorkerContext>(fold0.get(), &f.store);
   auto &a0             = ctx0->arena;
   const auto agentCell = a0.makeCell("agent");
+  writeLineageShape(a0, ctx0->core, agentCell);
   auto binds0 = mintMetaBindSet(a0, ctx0->core, f.programRoot, agentCell);
   ASSERT_TRUE(binds0.has_value()) << (binds0 ? "" : binds0.error());
   binds0->ownModule = f.sysModule;
@@ -1082,6 +1091,7 @@ TEST(VagentGenesisTest, PatchRecordStructureReplaysAcrossGenesis) {
   auto ctx0            = std::make_unique<WorkerContext>(fold0.get(), &f.store);
   auto &a0             = ctx0->arena;
   const auto agentCell = a0.makeCell("agent");
+  writeLineageShape(a0, ctx0->core, agentCell);
   auto binds0 = mintMetaBindSet(a0, ctx0->core, f.programRoot, agentCell);
   ASSERT_TRUE(binds0.has_value()) << (binds0 ? "" : binds0.error());
   binds0->ownModule = f.sysModule;
@@ -1219,8 +1229,9 @@ TEST(VagentGenesisTest, MetaSerialStaysMonotoneAcrossCycles) {
 
   auto fold = std::make_unique<zigzag::Manifold>(
       f.store.rebuildManifold(f.store.latest()));
-  auto ctx          = std::make_unique<WorkerContext>(fold.get(), &f.store);
-  CellRef agent     = ctx->arena.makeCell("agent");
+  auto ctx      = std::make_unique<WorkerContext>(fold.get(), &f.store);
+  CellRef agent = ctx->arena.makeCell("agent");
+  writeLineageShape(ctx->arena, ctx->core, agent);
   std::int64_t last = -1;
   for (std::size_t round = 0; round < 3; ++round) {
     auto &arena = ctx->arena;
@@ -1278,6 +1289,7 @@ TEST(VagentGenesisTest, UnlearnedPatchStaysOutOfReplay) {
   auto ctx0            = std::make_unique<WorkerContext>(fold0.get(), &f.store);
   auto &a0             = ctx0->arena;
   const auto agentCell = a0.makeCell("agent");
+  writeLineageShape(a0, ctx0->core, agentCell);
   auto binds0 = mintMetaBindSet(a0, ctx0->core, f.programRoot, agentCell);
   ASSERT_TRUE(binds0.has_value()) << (binds0 ? "" : binds0.error());
   binds0->ownModule = f.sysModule;
@@ -1354,3 +1366,40 @@ TEST(VagentGenesisTest, UnlearnedPatchStaysOutOfReplay) {
 }
 
 } // namespace
+
+// O3: a store whose lineage-shape version is missing or old is refused by
+// number, naming both versions, before dims, binds or replay run.
+TEST(VagentGenesisTest, StoreWithoutLineageShapeVersionIsRefused) {
+  DurableProgram f;
+  f.shapeVersion = std::nullopt;
+  buildDurableProgram(f);
+  auto gc = freshContext(f.store, f);
+  const auto verdict =
+      checkLineageShape(gc.context->arena, gc.context->core, f.agentCell);
+  ASSERT_FALSE(verdict.has_value());
+  EXPECT_FALSE(verdict.error().found.has_value());
+  EXPECT_EQ(verdict.error().expected, kLineageShapeVersion);
+  auto outcome = runGenesis(f.store, f.store, gc.context->arena,
+                            gc.context->core, gc.context->vm, gc.roots);
+  ASSERT_FALSE(outcome.has_value());
+  EXPECT_NE(outcome.error().find("no lineage shape version"), std::string::npos)
+      << outcome.error();
+  EXPECT_NE(outcome.error().find(std::to_string(kLineageShapeVersion)),
+            std::string::npos);
+}
+
+TEST(VagentGenesisTest, StoreOfAnOlderLineageShapeIsRefusedNamingBoth) {
+  DurableProgram f;
+  f.shapeVersion = kLineageShapeVersion - 1;
+  buildDurableProgram(f);
+  auto gc      = freshContext(f.store, f);
+  auto outcome = runGenesis(f.store, f.store, gc.context->arena,
+                            gc.context->core, gc.context->vm, gc.roots);
+  ASSERT_FALSE(outcome.has_value());
+  EXPECT_NE(outcome.error().find(std::format("version {} is not the supported "
+                                             "version {}",
+                                             kLineageShapeVersion - 1,
+                                             kLineageShapeVersion)),
+            std::string::npos)
+      << outcome.error();
+}

@@ -6,6 +6,7 @@
 #include "meta.hpp"
 #include "records.hpp"
 #include "step_marks.hpp"
+#include "term_args.hpp"
 
 namespace xanadu::vagent {
 namespace {
@@ -91,18 +92,6 @@ void journalAppend(zigzag::ArenaManifold &arena, CellRef agent, CellRef entry,
       zigzag::rankAfter(arena, agent, seen) | std::ranges::to<std::vector>();
   const std::size_t excess = members.size() - std::min(bound, members.size());
   for (std::size_t i = 0; i < excess; ++i) unlinkRank(arena, members[i], seen);
-}
-
-/// The +d.step/+d.name field envelope the raise path mints —
-/// `occurrence.<name>` on the handler reads these children back.
-void perceptField(zigzag::ArenaManifold &arena,
-                  zigzag::vortex::VortexCore &core, CellRef payload,
-                  std::string_view name, CellRef value) {
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, payload, core.dims().step),
-                 core.dims().step, DimVector::POS, value));
-  zigzag::expectWritten(arena.link(value, core.dims().name, DimVector::POS,
-                                   arena.makeCell(name)));
 }
 
 /// The journal+pending tail every adapter-side raise shares: the seen
@@ -418,15 +407,13 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     return cell != noCell &&
            varsRecord(arena, core, cell, "pid", false).has_value();
   };
-  // The +d.step/+d.name field envelope's read half — the wire
-  // payload's `status`/`cause` children (perceptField's write shape).
+  // A payload term's labelled argument — the wire payload's
+  // `status`/`cause` fields.
   const auto fieldText = [&](CellRef holder,
                              std::string_view name) -> std::string {
     if (holder == noCell) return {};
-    for (const CellRef child :
-         zigzag::rankAfter(arena, holder, core.dims().step))
-      if (const auto n = arena.linked(child, core.dims().name, DimVector::POS))
-        if (arena.textOf(*n) == name) return std::string{arena.textOf(child)};
+    if (const auto field = termField(core, holder, name))
+      return std::string{arena.textOf(*field)};
     return {};
   };
   // The parked wait a remote reply answers: a `by peer` achieve
@@ -460,12 +447,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     const auto delegator = static_cast<CellRef>(
         meta.intentionField(intention, "delegator").value_or(0));
     if (!remoteMemberRef(delegator)) return;
-    const auto payload = arena.makeCell("outcome");
-    perceptField(arena, core, payload, "status",
-                 arena.makeCell(std::string{status}));
+    TermBuilder outcome{core, "outcome"};
+    outcome.field("status", arena.makeCell(std::string{status}));
     if (!cause.empty())
-      perceptField(arena, core, payload, "cause",
-                   arena.makeCell(std::string{cause}));
+      outcome.field("cause", arena.makeCell(std::string{cause}));
+    const auto payload = outcome.build();
     std::string targetName;
     if (const auto n =
             arena.linked(delegator, core.dims().name, DimVector::POS))
@@ -529,18 +515,21 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     return parentOf(agent);
   };
 
-  // A marshaled term's +d.step children → positional CellValues for
-  // runFragment: scalar cells keep their literal type, a structured
-  // child (one carrying +d.step of its own) passes as its ref — the
-  // CellRef-as-int64 convention a fragment reads off the param's
-  // declared type. Bare text children are strings.
+  // A marshaled term's arguments → positional CellValues for runFragment:
+  // scalar cells keep their literal type, a structured argument (one that is
+  // a term with arguments of its own) passes as its ref — the
+  // CellRef-as-int64 convention a fragment reads off the param's declared
+  // type. Bare text arguments are strings. "Compound" is the argument's own
+  // arguments, never its following siblings: those exist for every argument
+  // but the last, which made a text argument in any non-final position pass
+  // as a ref.
   const auto argValuesOf = [&](CellRef term,
                                std::vector<CellRef> *refs =
                                    nullptr) -> std::vector<CellValue> {
     std::vector<CellValue> out;
     if (refs) refs->clear();
     if (term == noCell) return out;
-    for (const CellRef arg : zigzag::rankAfter(arena, term, core.dims().step)) {
+    for (const auto &[position, arg, label] : termArgs(core, term)) {
       if (const auto target = arena.handleTarget(arg)) {
         // A reference cell passes as its referent's number — the stored
         // args chain re-describes its refs this way.
@@ -563,7 +552,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (refs) refs->push_back(noCell);
         continue;
       }
-      if (!zigzag::rankAfter(arena, arg, core.dims().step).empty()) {
+      if (isCompound(core, arg)) {
         out.emplace_back(static_cast<std::int64_t>(arg));
         if (refs) refs->push_back(arg);
         continue;
@@ -653,20 +642,15 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // settle-phase raise waits for the next turn's drain; one raised
   // during percept dispatch drains right after the dispatch, still
   // clear of the intention walk.
-  // Fields marshal as +d.step children labelled +d.name —
-  // the event-payload shape emit and `term.field` already read.
+  // Fields marshal as labelled arguments — the event-payload shape
+  // emit and `term.field` already read.
   const auto raiseOn =
       [&](CellRef target, std::string_view name,
           std::initializer_list<std::pair<std::string_view, CellRef>> fields) {
-        const auto payload = arena.makeCell(name);
-        for (const auto &[key, value] : fields) {
-          zigzag::expectWritten(
-              arena.link(zigzag::rankTail(arena, payload, core.dims().step),
-                         core.dims().step, DimVector::POS, value));
-          zigzag::expectWritten(arena.link(
-              value, core.dims().name, DimVector::POS, arena.makeCell(key)));
-        }
-        const auto seen = arena.makeCell(name);
+        TermBuilder payloadTerm{core, name};
+        for (const auto &[key, value] : fields) payloadTerm.field(key, value);
+        const auto payload = payloadTerm.build();
+        const auto seen    = arena.makeCell(name);
         journalAppend(
             arena, target, seen, dims.seen,
             static_cast<std::size_t>(setting("vagent.journal_size", 64)));
@@ -1065,8 +1049,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // edge-linked it. The name goes as a text copy; a term with
       // +d.step children (AwaitTerm) also parks its ref so the wake
       // match can compare fields structurally.
-      const auto structured =
-          !zigzag::rankAfter(arena, event, core.dims().step).empty();
+      const auto structured = isCompound(core, event);
       // `await ready(x)` on a predicate is the belief form — it tests
       // what the bank already holds, and a satisfied fact means no
       // suspension at all (the guide's "tests what is already
@@ -1418,11 +1401,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // against the mount/install arguments and lands on the owner's
       // vars — frames and behavior instances seed the same way.
       // The holder is the §5.8 shape: rec +d.values → holder, owner
-      // +d.step → holder, holder +d.name → field name — so a member
-      // body's #FIND/#FIELD_SET hop reaches it through the owner ref, while
-      // the vars record keeps the spec's inspectable layout. Init
-      // heads take the trailing $owner too (a later field may read
-      // an earlier one), so the args gain the owner ref.
+      // holds it as a labelled Vlog field (holder +d.name → field name) — so a
+      // member body's #FIND/#FIELD_SET hop reaches it through the owner ref,
+      // while the vars record keeps the spec's inspectable layout. Init heads
+      // take the trailing $owner too (a later field may read an earlier one),
+      // so the args gain the owner ref.
       const auto seedFields = [&](CellRef owner, CellRef descriptor,
                                   std::vector<CellValue> args) {
         args.push_back(CellValue{CellReference{owner}});
@@ -1438,12 +1421,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               const auto holder = arena.makeCell();
               zigzag::expectWritten(arena.link(*frec, core.dims().values,
                                                DimVector::POS, holder));
-              zigzag::expectWritten(
-                  arena.link(zigzag::rankTail(arena, owner, core.dims().step),
-                             core.dims().step, DimVector::POS, holder));
-              zigzag::expectWritten(arena.link(holder, core.dims().name,
-                                               DimVector::POS,
-                                               arena.makeCell(fieldName)));
+              appendField(core, owner, holder, fieldName);
               const auto head =
                   arena.linked(slot, core.dims().values, DimVector::POS);
               if (!head) continue;
@@ -1605,17 +1583,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           args.push_back(CellValue{CellReference{owner}});
           continue;
         }
-        CellRef field{noCell};
-        for (const CellRef child :
-             zigzag::rankAfter(arena, payload, core.dims().step))
-          if (const auto cn =
-                  arena.linked(child, core.dims().name, DimVector::POS);
-              cn && arena.textOf(*cn) == arena.textOf(*pname)) {
-            field = child;
-            break;
-          }
-        if (field != noCell) {
-          args.push_back(boundValue(field));
+        if (const auto field = termField(core, payload, arena.textOf(*pname))) {
+          args.push_back(boundValue(*field));
           continue;
         }
         // No payload field by that name: a Cell-typed param is the
@@ -1798,9 +1767,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (const auto r = referentOf(arena, *v)) beliefClause = *r;
     if (beliefClause != noCell) {
       std::vector<CellValue> args;
-      for (const CellRef child :
-           zigzag::rankAfter(arena, *head, core.dims().step))
-        args.push_back(meta.factValue(child));
+      for (const auto &arg : termArgs(core, *head))
+        args.push_back(meta.factValue(arg.value));
       if (const auto rec = varsRecord(arena, core, *head, "owner", false))
         if (const auto v =
                 arena.linked(*rec, core.dims().values, DimVector::POS))
@@ -2418,8 +2386,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 } else if (const auto b = arena.asBool(bound)) {
                   storeVar(*dst, CellValue{*b});
                   stored = true;
-                } else if (zigzag::rankAfter(arena, bound, core.dims().step)
-                               .empty()) {
+                } else if (!isCompound(core, bound)) {
                   storeVar(*dst, CellValue{std::string{arena.textOf(bound)}});
                   stored = true;
                 }
@@ -2606,11 +2573,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         std::map<std::string, CellValue, std::less<>> seededEnv;
         for (std::size_t i = 0; i < stored.size() && i < pnames.size(); ++i)
           seededEnv.emplace(pnames[i], stored[i]);
-        // holdsBelief is a container whose +d.grab rank carries one
-        // unification pattern per `believes` conjunct (+d.grab
-        // membership, not +d.step: a pattern's own +d.step args ride
-        // the same chain). `holds` is existential over bindings: the
-        // scalar half may reject a captured env, so the walk
+        // holdsBelief is a container whose +d.step rank carries one
+        // unification pattern per `believes` conjunct (+d.step
+        // membership, not +d.grab: a pattern's own arguments start on
+        // its +d.grab, which would join this rank). `holds` is existential over
+        // bindings: the scalar half may reject a captured env, so the walk
         // backtracks each pattern through the bank until the whole
         // conjunction — every belief matched AND the peeled
         // remainder true — succeeds on one env. A captured `?name`
@@ -2622,7 +2589,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (const auto container =
                   arena.linked(*rec, core.dims().values, DimVector::POS))
             patterns = std::ranges::to<std::vector>(
-                zigzag::rankAfter(arena, *container, core.dims().grab));
+                zigzag::rankAfter(arena, *container, core.dims().step));
         const auto scalarHolds = [&](const auto &env) {
           if (holdsHead == noCell) return true;
           auto args = stored;
@@ -3065,11 +3032,11 @@ void VagentExecutor::deliveryFailed(zigzag::ArenaManifold &arena,
   // The event payload rides the +d.step/+d.name envelope the raise
   // path mints — `occurrence.to` resolves no member for an unknown
   // name, so the target text is the honest Agent-typed value.
-  const auto payload = arena.makeCell("DeliveryFailed");
-  perceptField(arena, core, payload, "to", arena.makeCell(entry.target));
-  perceptField(arena, core, payload, "kind", arena.makeCell(entry.kind));
-  perceptField(arena, core, payload, "cause",
-               arena.makeCell(deliveryCauseName(cause)));
+  TermBuilder failed{core, "DeliveryFailed"};
+  failed.field("to", arena.makeCell(entry.target))
+      ->field("kind", arena.makeCell(entry.kind))
+      ->field("cause", arena.makeCell(deliveryCauseName(cause)));
+  const auto payload = failed.build();
   queueAdapterPercept(
       arena, core, entry.sender, "DeliveryFailed", payload,
       static_cast<std::size_t>(setting("vagent.journal_size", 64)));
@@ -3090,8 +3057,9 @@ void VagentExecutor::childDown(zigzag::ArenaManifold &arena,
   // cause — "down" is what the else ladder reports for a member the
   // mesh reported lost.
   markPeerWaits(arena, core, agent, child, "down");
-  const auto payload = arena.makeCell("ChildDown");
-  perceptField(arena, core, payload, "child", refCell(arena, core, child));
+  const auto payload = TermBuilder{core, "ChildDown"}
+                           .field("child", refCell(arena, core, child))
+                           ->build();
   queueAdapterPercept(
       arena, core, agent, "ChildDown", payload,
       static_cast<std::size_t>(setting("vagent.journal_size", 64)));
@@ -3123,9 +3091,10 @@ void VagentExecutor::childStopping(zigzag::ArenaManifold &arena,
       arena, core, member, "Destroy", arena.makeCell("Destroy"),
       static_cast<std::size_t>(setting("vagent.journal_size", 64)));
   markPeerWaits(arena, core, agent, member, cause);
-  const auto payload = arena.makeCell("ChildStopping");
-  perceptField(arena, core, payload, "child", refCell(arena, core, member));
-  perceptField(arena, core, payload, "cause", arena.makeCell(cause));
+  TermBuilder stopping{core, "ChildStopping"};
+  stopping.field("child", refCell(arena, core, member))
+      ->field("cause", arena.makeCell(cause));
+  const auto payload = stopping.build();
   queueAdapterPercept(
       arena, core, agent, "ChildStopping", payload,
       static_cast<std::size_t>(setting("vagent.journal_size", 64)));
@@ -3148,8 +3117,9 @@ void VagentExecutor::spawnFailed(zigzag::ArenaManifold &arena,
     for (const auto &entry : drainOutbox(arena, core, agent))
       if (entry.target == refusedName)
         deliveryFailed(arena, core, entry, DeliveryCause::SpawnRefused);
-  const auto payload = arena.makeCell("SpawnFailed");
-  perceptField(arena, core, payload, "child", refCell(arena, core, child));
+  const auto payload = TermBuilder{core, "SpawnFailed"}
+                           .field("child", refCell(arena, core, child))
+                           ->build();
   queueAdapterPercept(
       arena, core, agent, "SpawnFailed", payload,
       static_cast<std::size_t>(setting("vagent.journal_size", 64)));
@@ -3190,7 +3160,7 @@ void VagentExecutor::moved(zigzag::ArenaManifold &arena,
     name = std::string{arena.textOf(*n)};
   if (!name.empty())
     for (const CellRef rec :
-         zigzag::rankAfter(arena, agent, core.dims().vars)) {
+         zigzag::rankAfter(arena, agent, recordKeyDim(core))) {
       const auto v = arena.linked(rec, core.dims().values, DimVector::POS);
       if (!v) continue;
       const auto ref = referentOf(arena, *v);
@@ -3213,8 +3183,9 @@ void VagentExecutor::moved(zigzag::ArenaManifold &arena,
         writeInt(arena, *v, static_cast<std::int64_t>(member));
       }
     }
-  const auto payload = arena.makeCell("Moved");
-  perceptField(arena, core, payload, "name", refCell(arena, core, member));
+  const auto payload = TermBuilder{core, "Moved"}
+                           .field("name", refCell(arena, core, member))
+                           ->build();
   queueAdapterPercept(
       arena, core, agent, "Moved", payload,
       static_cast<std::size_t>(setting("vagent.journal_size", 64)));
@@ -3228,45 +3199,8 @@ void VagentExecutor::injectPercept(
     std::string_view id, std::string_view kind, std::string_view correlation,
     zigzag::CellRef sender) const {
   if (agent == noCell || name.empty()) return;
-  // marshalTermExpr's literal shape: dual channels — the typed bits
-  // boundValue reads first, the text belief-term equality walks.
-  const auto literal = [&](const zigzag::vortex::CellValue &value) {
-    return std::visit(
-        [&](const auto &v) -> CellRef {
-          using T = std::decay_t<decltype(v)>;
-          if constexpr (std::is_same_v<T, std::string>) {
-            return arena.makeCell(v);
-          } else if constexpr (std::is_same_v<T,
-                                              zigzag::vortex::CellReference>) {
-            return zigzag::vortex::makeReferenceCell(arena, v);
-          } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
-            throw std::invalid_argument(
-                "a percept field cannot carry an absent value");
-          } else if constexpr (std::is_same_v<T, bool>) {
-            const auto cell =
-                arena.makeCell(v ? std::string{"true"} : std::string{"false"});
-            zigzag::expectWritten(arena.setValueBits(
-                cell, xanadu::ValueKind::Bool, static_cast<std::uint64_t>(v)));
-            return cell;
-          } else if constexpr (std::is_same_v<T, std::int64_t>) {
-            const auto cell = arena.makeCell(std::format("{}", v));
-            zigzag::expectWritten(
-                arena.setValueBits(cell, xanadu::ValueKind::Int64,
-                                   std::bit_cast<std::uint64_t>(v)));
-            return cell;
-          } else {
-            const auto cell = arena.makeCell(std::format("{}", v));
-            zigzag::expectWritten(
-                arena.setValueBits(cell, xanadu::ValueKind::Double,
-                                   xanadu::canonicalDoubleBits(v)));
-            return cell;
-          }
-        },
-        value);
-  };
-  const auto payload = arena.makeCell(name);
-  for (const auto &[field, value] : fields)
-    perceptField(arena, core, payload, field, literal(value));
+  // The same two channels marshalTermExpr gives a literal (valueCell).
+  const auto payload = marshalFields(core, name, fields);
   deliver(arena, core,
           Delivery{.agent       = agent,
                    .percept     = std::string{name},

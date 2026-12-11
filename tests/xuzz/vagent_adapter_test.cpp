@@ -2080,13 +2080,9 @@ TEST(VagentAdapterTest, UnmarshalableRemotePayloadFaultsHonestly) {
   field("kind", arena.makeCell("emit"));
   field("target", arena.makeCell("Peer"));
   field("id", arena.makeCell("e-marshal"));
-  const auto payload = arena.makeCell("Ping");
-  const auto refArg  = refCell(arena, h.ctx.core, image->agentCell);
-  zigzag::expectWritten(arena.link(refArg, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("who")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, payload, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, refArg));
+  const auto refArg = refCell(arena, h.ctx.core, image->agentCell);
+  const auto payload =
+      TermBuilder{h.ctx.core, "Ping"}.field("who", refArg)->build();
   field("payload", refCell(arena, h.ctx.core, payload));
 
   auto turn = h.execution();
@@ -2100,11 +2096,10 @@ TEST(VagentAdapterTest, UnmarshalableRemotePayloadFaultsHonestly) {
 }
 
 TEST(VagentAdapterTest, NestedPayloadFaultsHonestly) {
-  // A compound field marshals through marshalTermExpr with the
-  // `+d.marshal` mark — +d.step is one rank, so a nested term's args
-  // splice in as apparent siblings and only the mark keeps the flat
-  // codec honest. The remote arm must refuse the send rather than
-  // render `Outer{loc: "Inner", x: 1}`.
+  // A compound field marshals through marshalTermExpr as a term with
+  // arguments of its own. The flat codec has no spelling for it, and the
+  // remote arm must refuse the send rather than render
+  // `Outer{loc: "Inner", x: 1}`.
   AdapterHarness h;
   const auto image = h.lower("module demo\nagent A { }");
   ASSERT_TRUE(image);
@@ -2121,8 +2116,7 @@ TEST(VagentAdapterTest, NestedPayloadFaultsHonestly) {
   mintRemoteMember(h, image->agentCell, "Peer", peerPid);
   h.adapter.noteMemberPid(h.ctx, image->agentCell, selfPid);
 
-  // Outer{loc: Inner{x: 1}} — the nested head's own arg splices into
-  // Outer's step rank at marshal time.
+  // Outer{loc: Inner{x: 1}}
   auto one     = std::make_unique<Expr>();
   one->kind    = ExprKind::Integer;
   one->text    = "1";
@@ -2249,4 +2243,25 @@ TEST(VagentAdapterTest, NativesWhoseJoinedNamesCollideStayDistinct) {
   ASSERT_TRUE(h.adapter(h.execution(h.send("Tick")), h.ctx));
   EXPECT_EQ(real, 1);
   EXPECT_EQ(decoy, 0);
+}
+
+TEST(VagentPerceptCodecTest, DuplicateFieldNameIsRefused) {
+  // A record names each field once, as Vlog's makeRecord insists, so the wire
+  // text that repeats one cannot be read back as a record.
+  EXPECT_FALSE(parsePercept("P{a: 1, a: 2}").has_value());
+  const auto ok = parsePercept("P{a: 1, b: 2}");
+  ASSERT_TRUE(ok.has_value());
+  EXPECT_EQ(ok->fields.size(), 2U);
+}
+
+TEST(VagentPerceptCodecTest, RecordRoundTripsThroughText) {
+  const auto text =
+      renderPercept("P", {{"a", zigzag::vortex::CellValue{std::int64_t{1}}},
+                          {"b", zigzag::vortex::CellValue{std::string{"x"}}}});
+  const auto back = parsePercept(text);
+  ASSERT_TRUE(back.has_value());
+  EXPECT_EQ(back->name, "P");
+  ASSERT_EQ(back->fields.size(), 2U);
+  EXPECT_EQ(back->fields[0].first, "a");
+  EXPECT_EQ(back->fields[1].first, "b");
 }
