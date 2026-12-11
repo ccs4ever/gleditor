@@ -123,7 +123,7 @@ void buildImage(Image &f) {
   a.link(f.programRoot, dimAt(f, "d.stdlib"), f.sysModule, f.at);
   a.link(f.sysModule, dimAt(f, "d.stdlib"), f.libModule, f.at);
   f.hostSym = a.cell("boot", f.at);
-  a.link(f.sysModule, dimAt(f, "d.vars"), f.hostSym, f.at);
+  a.link(f.sysModule, dimAt(f, "d.symbols"), f.hostSym, f.at);
 
   f.opA = a.scalar(static_cast<std::int64_t>(OpcodeKind::Nop), f.at);
   f.opB = a.scalar(static_cast<std::int64_t>(OpcodeKind::Return), f.at);
@@ -135,14 +135,12 @@ void buildImage(Image &f) {
     a.link(head, dimAt(f, "d.name"), a.cell(label, f.at), f.at);
     const auto desc = a.cell("", f.at);
     a.link(head, dimAt(f, "d.values"), desc, f.at);
-    CellRef tail    = desc;
     const auto pure = a.cell("pure", f.at);
     a.link(pure, dimAt(f, "d.values"), a.scalar(1, f.at), f.at);
-    a.link(tail, dimAt(f, "d.vars"), pure, f.at);
-    tail              = pure;
+    a.link(desc, dimAt(f, "d.fragment-pure"), pure, f.at);
     const auto result = a.cell("result", f.at);
     a.link(result, dimAt(f, "d.name"), a.cell("()", f.at), f.at);
-    a.link(tail, dimAt(f, "d.vars"), result, f.at);
+    a.link(desc, dimAt(f, "d.fragment-result"), result, f.at);
     const auto mH = a.scalar(static_cast<std::int64_t>(head), f.at);
     const auto mO = a.scalar(static_cast<std::int64_t>(op), f.at);
     const auto mF = a.scalar(static_cast<std::int64_t>(head), f.at);
@@ -162,11 +160,10 @@ void buildImage(Image &f) {
   f.progHeadB = progHead("frag-b", f.opB);
 
   f.imageRecord      = a.cell("image-record", f.at);
-  CellRef imgVars    = f.imageRecord;
   const auto opsRec  = a.cell("ops", f.at);
   const auto opsHead = a.cell("", f.at);
   a.link(opsRec, dimAt(f, "d.values"), opsHead, f.at);
-  a.link(imgVars, dimAt(f, "d.vars"), opsRec, f.at);
+  a.link(f.imageRecord, dimAt(f, "d.image-ops"), opsRec, f.at);
   CellRef tail = opsHead;
   for (const auto op : {f.opA, f.opB}) {
     const auto m = a.opHandle(op, f.at);

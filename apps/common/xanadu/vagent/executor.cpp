@@ -59,13 +59,14 @@ agentCellOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
 
 /// The event symbol carrying @p name as its cell content — the
 /// exportSymbol shape (name as content, never a +d.name edge) — across
-/// every module's +d.vars rank.
+/// every module's +d.symbols rank.
 [[nodiscard]] std::optional<CellRef>
 eventSymbolNamed(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                  CellRef programRoot, std::string_view name) {
   for (const CellRef module :
        zigzag::rankAfter(arena, programRoot, core.dims().stdlib))
-    for (const CellRef sym : zigzag::rankAfter(arena, module, core.dims().vars))
+    for (const CellRef sym :
+         zigzag::rankAfter(arena, module, core.dims().symbols))
       if (arena.textOf(sym) == name) return sym;
   return std::nullopt;
 }

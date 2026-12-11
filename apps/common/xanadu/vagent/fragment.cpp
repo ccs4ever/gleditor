@@ -33,18 +33,18 @@ using zigzag::vortex::VortexCore;
   throw Diagnostic{code, std::move(detail), literal.loc};
 }
 
-// The +d.vars record shape the descriptor and the program-image
-// record share: a cell whose content is the key verbatim, one
-// +d.values edge to the value, appended to the owner's +d.vars rank.
-CellRef varsRecord(zigzag::ArenaManifold &arena, CellRef owner,
-                   zigzag::DimRef varsDim, zigzag::DimRef valuesDim,
-                   std::string_view key, CellRef value) {
-  const auto record = arena.makeCell(key);
+// A descriptor/image field record: an empty cell whose +d.values edge is
+// the value, appended to the owner's rank along the field's own dimension.
+// The dimension is the field's identity, so nothing reads a key back and
+// the record is not on the d.vars variable rank.
+CellRef recordOn(zigzag::ArenaManifold &arena, CellRef owner, DimRef fieldDim,
+                 zigzag::DimRef valuesDim, CellRef value) {
+  const auto record = arena.makeCell();
   zigzag::expectWritten(
       arena.link(record, valuesDim, zigzag::DimVector::POS, value));
-  const auto tail = zigzag::rankTail(arena, owner, varsDim);
+  const auto tail = zigzag::rankTail(arena, owner, fieldDim);
   zigzag::expectWritten(
-      arena.link(tail, varsDim, zigzag::DimVector::POS, record));
+      arena.link(tail, fieldDim, zigzag::DimVector::POS, record));
   return record;
 }
 
@@ -245,14 +245,14 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         arena.link(head, dims.name, DimVector::POS, arena.makeCell(label)));
 
     // ---- Descriptor --------------------------------------------------------
-    // head +d.values → descriptor; fields as +d.vars records whose
-    // content is the key and whose +d.values edge is the value — the
-    // shape the sibling's descriptorField reads. The result record's
-    // own +d.name carries the result type name (§6.1's head layout).
-    // Every apparatus cell and link lands in `apparatusCells`/
-    // `apparatusLinks` so the recipe below twins the descriptor on
-    // reified copies — a copy must be runnable, so its head needs its
-    // own +d.values descriptor, not a delegation.
+    // head +d.values → descriptor. Each field hangs off the descriptor
+    // along its own dimension as an empty record cell with a +d.values
+    // value (the result record also carries +d.name → result type). The
+    // dimension says what the field is; no key is read back. Every
+    // apparatus cell and link lands in `apparatusCells`/`apparatusLinks`
+    // so the recipe below twins the descriptor on reified copies — a
+    // copy must be runnable, so its head needs its own +d.values
+    // descriptor, not a delegation.
     std::vector<CellRef> apparatusCells;
     struct ApparatusLink {
       CellRef from;
@@ -274,26 +274,39 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 
     const auto descriptor = aCell(arena.makeCell());
     aLink(head, dims.values, descriptor, "d.values");
-    const auto field = [&](std::string_view key, CellRef value) {
-      const auto rec = aCell(arena.makeCell(key));
+    const auto field = [&](DimRef fieldDim, CellRef value,
+                           std::string_view dimName) {
+      const auto rec = aCell(arena.makeCell());
       aLink(rec, dims.values, value, "d.values");
-      // +d.vars records chain tail-to-tail — a cell's one posward edge
-      // per dim makes descriptor +d.vars → the first record only.
-      aLink(zigzag::rankTail(arena, descriptor, dims.vars), dims.vars, rec,
-            "d.vars");
+      // One posward edge per dim, so a field's records chain
+      // tail-to-tail on that dim; rankTail appends at the end.
+      aLink(zigzag::rankTail(arena, descriptor, fieldDim), fieldDim, rec,
+            dimName);
       return rec;
     };
-    const auto resultRecord = field("result", body->result);
+    const auto resultRecord =
+        field(dims.fragmentResult, body->result, "d.fragment-result");
     const auto resultType =
         aCell(arena.makeCell(typeName(info->second.result)));
     aLink(resultRecord, dims.name, resultType, "d.name");
-    field("produced", body->produced);
-    field("pure", aCell(arena.makeScalarCell(info->second.pure)));
-    field("closed", aCell(arena.makeScalarCell(info->second.closed)));
-    field("arity", aCell(arena.makeScalarCell(
-                       static_cast<std::int64_t>(effectiveParams.size()))));
-    for (const auto &parameter : effectiveParams)
-      field(parameter.name, aCell(arena.makeCell(typeName(parameter.type))));
+    field(dims.fragmentProduced, body->produced, "d.fragment-produced");
+    field(dims.fragmentPure, aCell(arena.makeScalarCell(info->second.pure)),
+          "d.fragment-pure");
+    field(dims.fragmentClosed, aCell(arena.makeScalarCell(info->second.closed)),
+          "d.fragment-closed");
+    field(dims.fragmentArity,
+          aCell(arena.makeScalarCell(
+              static_cast<std::int64_t>(effectiveParams.size()))),
+          "d.fragment-arity");
+    for (const auto &parameter : effectiveParams) {
+      // The parameter's name is a cell on the record's +d.name; the
+      // record's +d.values is the type name. The dim says "parameter
+      // type", the name cell says which one.
+      const auto rec = field(dims.fragmentParam,
+                             aCell(arena.makeCell(typeName(parameter.type))),
+                             "d.fragment-param");
+      aLink(rec, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
+    }
 
     // Ordered parameter signature on the descriptor's +d.grab →
     // +d.step chain, each +d.name→name and +d.values→type — the shape
@@ -422,8 +435,8 @@ std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
   auto &arena      = compiler.core().arena();
   const auto &dims = compiler.core().dims();
   const auto image = arena.makeCell();
-  varsRecord(
-      arena, image, dims.vars, dims.values, "floor",
+  recordOn(
+      arena, image, dims.imageFloor, dims.values,
       arena.makeScalarCell(static_cast<std::int64_t>(compiler.imageFloor())));
   const auto opsHead = arena.makeCell();
   CellRef tail       = zigzag::noCell;
@@ -437,7 +450,7 @@ std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
       zigzag::expectWritten(arena.link(tail, dims.step, DimVector::POS, cell));
     tail = cell;
   }
-  varsRecord(arena, image, dims.vars, dims.values, "ops", opsHead);
+  recordOn(arena, image, dims.imageOps, dims.values, opsHead);
   return image;
 }
 

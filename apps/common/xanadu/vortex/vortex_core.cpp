@@ -69,6 +69,7 @@ void VortexCore::initGenesis() {
   dims_.cursors        = mintNamedDimension("d.cursors", lastDim);
   dims_.cache          = mintNamedDimension("d.cache", lastDim);
   dims_.vars           = mintNamedDimension("d.vars", lastDim);
+  dims_.symbols        = mintNamedDimension("d.symbols", lastDim);
   dims_.values         = mintNamedDimension("d.values", lastDim);
   dims_.pinningCursors = mintNamedDimension("d.pinning-cursors", lastDim);
   dims_.name           = mintNamedDimension("d.name", lastDim);
@@ -90,6 +91,16 @@ void VortexCore::initGenesis() {
   // so every Vlog construction finds them rather than looking by name.
   dims_.open    = mintNamedDimension("d.open", lastDim);
   dims_.varName = mintNamedDimension("d.var-name", lastDim);
+  // Fragment descriptor/image records are found by these dims, not by a
+  // text key on d.vars (card FD).
+  dims_.fragmentResult   = mintNamedDimension("d.fragment-result", lastDim);
+  dims_.fragmentProduced = mintNamedDimension("d.fragment-produced", lastDim);
+  dims_.fragmentPure     = mintNamedDimension("d.fragment-pure", lastDim);
+  dims_.fragmentClosed   = mintNamedDimension("d.fragment-closed", lastDim);
+  dims_.fragmentArity    = mintNamedDimension("d.fragment-arity", lastDim);
+  dims_.fragmentParam    = mintNamedDimension("d.fragment-param", lastDim);
+  dims_.imageFloor       = mintNamedDimension("d.image-floor", lastDim);
+  dims_.imageOps         = mintNamedDimension("d.image-ops", lastDim);
   dims_.runtimeObjectClaim =
       mintNamedDimension(zigzag::runtimeObjectClaimDimensionName, lastDim);
 
@@ -158,8 +169,8 @@ void VortexCore::exportSymbol(const CellRef moduleCell,
   const CellRef symCell = arena_.makeCell(symbolName);
   zigzag::expectWritten(arena_.link(symCell, dims_.values, Posward, entryOp));
   zigzag::expectWritten(
-      arena_.link(zigzag::rankTail(arena_, moduleCell, dims_.vars), dims_.vars,
-                  Posward, symCell));
+      arena_.link(zigzag::rankTail(arena_, moduleCell, dims_.symbols),
+                  dims_.symbols, Posward, symCell));
 }
 
 std::optional<CellRef> VortexCore::readLink(const CellRef cell,

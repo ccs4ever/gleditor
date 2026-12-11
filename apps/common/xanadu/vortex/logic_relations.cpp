@@ -61,8 +61,8 @@ struct SymbolEntry {
 };
 
 /// Every symbol of every module, narrowed by the given names. Walks the
-/// module rank off home and each module's d.vars rank directly: going through
-/// VortexStdLib::resolve would join the two names and split them again.
+/// module rank off home and each module's d.symbols rank directly: going
+/// through VortexStdLib::resolve would join the two names and split them again.
 std::vector<SymbolEntry>
 symbolEntries(VortexCore &core, const std::optional<std::string> &module,
               const std::optional<std::string> &symbol) {
@@ -72,7 +72,7 @@ symbolEntries(VortexCore &core, const std::optional<std::string> &module,
     arena.consumeWork();
     std::string moduleName = arena.textOf(mod);
     if (module && *module != moduleName) continue;
-    for (const CellRef sym : rankAfter(arena, mod, core.dims().vars)) {
+    for (const CellRef sym : rankAfter(arena, mod, core.dims().symbols)) {
       arena.consumeWork();
       std::string symbolName = arena.textOf(sym);
       if (symbol && *symbol != symbolName) continue;

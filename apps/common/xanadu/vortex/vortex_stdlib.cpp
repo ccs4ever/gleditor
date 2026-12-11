@@ -568,12 +568,12 @@ std::optional<CellRef> VortexStdLib::resolve(std::string_view path) const {
   if (slashPos == std::string_view::npos) {
     return module;
   }
-  // A symbol is a cell on its module's d.vars rank; its entry op hangs off it
-  // on d.values.
+  // A symbol is a cell on its module's d.symbols rank; its entry op hangs off
+  // it on d.values.
   const auto symName = path.substr(slashPos + 1);
   return module
       .and_then([&](const CellRef mod) {
-        return firstOf(rankAfter(core_.arena(), mod, core_.dims().vars) |
+        return firstOf(rankAfter(core_.arena(), mod, core_.dims().symbols) |
                        std::views::filter([&](const CellRef sym) {
                          return core_.arena().textOf(sym) == symName;
                        }));
@@ -593,7 +593,7 @@ std::vector<std::string>
 VortexStdLib::symbolsInModule(std::string_view modulePath) const {
   return resolve(modulePath)
       .transform([this](const CellRef mod) {
-        return namesAfter(mod, core_.dims().vars);
+        return namesAfter(mod, core_.dims().symbols);
       })
       .value_or(std::vector<std::string>{});
 }
@@ -3734,12 +3734,13 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   }
 
   // A module is recognised by what hangs from it, not by how it is spelled: a
-  // module is the head of a symbol rank (it has +d.vars members and is itself
-  // no member), or a member of the module rank. A cell named `std:x` that holds
-  // no symbols is therefore not a module, and a module named anything else is.
-  // A library file's dimensions are cells reached through the links that use
-  // them, and need not be registered on a rank, so a dimension is met here as
-  // the cell a link names, and told apart by its name as everywhere else.
+  // module is the head of a symbol rank (it has +d.symbols members and is
+  // itself no member), or a member of the module rank. A cell named `std:x`
+  // that holds no symbols is therefore not a module, and a module named
+  // anything else is. A library file's dimensions are cells reached through the
+  // links that use them, and need not be registered on a rank, so a dimension
+  // is met here as the cell a link names, and told apart by its name as
+  // everywhere else.
   struct Edges {
     bool pos{false};
     bool neg{false};
@@ -3757,7 +3758,7 @@ VortexStdLib::importModuleFromStore(const xanadu::Store &srcStore) {
   const auto isModuleCell = [&](const CellRef srcRef) {
     const auto onModules = edgesOn(srcRef, "d.stdlib");
     if (onModules.pos || onModules.neg) return true;
-    const auto onSymbols = edgesOn(srcRef, "d.vars");
+    const auto onSymbols = edgesOn(srcRef, "d.symbols");
     return onSymbols.pos && !onSymbols.neg;
   };
 

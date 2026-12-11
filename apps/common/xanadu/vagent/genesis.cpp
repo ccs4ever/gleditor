@@ -189,7 +189,7 @@ sweepDimensionVocabulary(zigzag::ArenaManifold &arena, VortexCore &core,
 // (d) — the ordinal d.patch replay
 // ---------------------------------------------------------------------------
 
-/// The goal/event symbol a patch hung its clause on: @p module's `d.vars`
+/// The goal/event symbol a patch hung its clause on: @p module's `d.symbols`
 /// symbol whose text is @p symbol. The module is the patch's own
 /// `d.target-module` reference, so nothing is split out of a spelling.
 [[nodiscard]] std::expected<CellRef, std::string>
@@ -200,7 +200,7 @@ clauseHost(MetaRuntime &meta, zigzag::ArenaManifold &arena,
         "replay host '{}': the patch names no module that still resolves",
         symbol));
   for (const auto candidate :
-       zigzag::rankAfter(arena, *module, meta.core().dims().vars))
+       zigzag::rankAfter(arena, *module, meta.core().dims().symbols))
     if (arena.textOf(candidate) == symbol) return candidate;
   return std::unexpected(std::format(
       "replay host '{}': no such symbol on the resolved module", symbol));
@@ -341,9 +341,9 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     // graft_method's unlink-first rides the same verb: a folded symbol
     // carrying the qualified spelling leaves the rank before the fresh
     // one appends.
-    for (const auto symbol : zigzag::rankAfter(arena, *module, dims.vars))
+    for (const auto symbol : zigzag::rankAfter(arena, *module, dims.symbols))
       if (arena.textOf(symbol) == qualified) {
-        unlinkRank(arena, symbol, dims.vars);
+        unlinkRank(arena, symbol, dims.symbols);
         break;
       }
     const auto copy = reifyNamed(0);
@@ -351,7 +351,7 @@ replayPatch(MetaRuntime &meta, zigzag::ArenaManifold &arena,
     const auto symbol = arena.makeCell(qualified);
     zigzag::expectWritten(arena.link(symbol, dims.values, Posward, *copy));
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, *module, dims.vars), dims.vars,
+        arena.link(zigzag::rankTail(arena, *module, dims.symbols), dims.symbols,
                    Posward, symbol));
     linkReference(arena, meta.core(), binds.dims.patchSymbol, patch, symbol);
     return {};
@@ -416,7 +416,7 @@ rebindRefs(MetaRuntime &meta, zigzag::ArenaManifold &arena, CellRef head,
       const auto role     = roleCell ? arena.textOf(*roleCell) : std::string{};
       std::optional<CellRef> endpoint;
       if (role == "call") {
-        // module reference + Owner.name → module d.vars → +d.values → the
+        // module reference + Owner.name → module d.symbols → +d.values → the
         // op-or-head hop: a rebind that only resolves *after* (d)'s
         // installs, which is why (e) runs last.
         if (const auto module =

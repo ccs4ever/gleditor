@@ -25,6 +25,12 @@
 
 namespace xanadu::vagent {
 
+using zigzag::CellRef;
+using zigzag::DimRef;
+using zigzag::Negward;
+using zigzag::Posward;
+using zigzag::vortex::VortexCore;
+
 /// The `+d.step`-linked chain that follows a single lead edge — the
 /// `d.refs`/`d.recipe`/`d.patch-head` shape.
 [[nodiscard]] inline std::vector<CellRef>
@@ -89,9 +95,9 @@ optionalRefCell(zigzag::ArenaManifold &arena, CellRef ref) {
 /// to ride +d.vars, which is also the rank Vlog reads as "these cells are
 /// variables": a record key is a cell with text and no value, and anything
 /// that asked a pattern's cells "are you a variable" by rank membership
-/// alone (PatternVars::isVar) would have said yes to one. Module symbols and
-/// the VM's own fragment-descriptor records still use +d.vars, but a pattern
-/// never reaches them.
+/// alone (PatternVars::isVar) would have said yes to one. Module symbols live
+/// on d.symbols and the VM's fragment-descriptor records on their own field
+/// dimensions, so they are not on the variable rank either.
 inline constexpr std::string_view kRecordKeyDimName = "d.record-key";
 
 [[nodiscard]] inline DimRef recordKeyDim(VortexCore &core) {
@@ -135,11 +141,13 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
 /// The lineage shape: which term shape and record layout an agent's store was
 /// written in. 1 is the flat +d.step terms and d.vars-keyed records that
 /// carried no version at all; 2 is Vlog terms with records on d.record-key;
-/// 3 adds the belief history (d.belief-history, d.retracted, d.supersedes).
-/// Agents regenerate from `.vagent` source, so an older store is refused by
-/// number rather than read in a shape the matchers no longer know: a belief of
-/// the old shape would match nothing, silently.
-inline constexpr std::int64_t kLineageShapeVersion = 3;
+/// 3 adds the belief history (d.belief-history, d.retracted, d.supersedes);
+/// 4 moves module symbols to d.symbols and the VM fragment/image records
+/// off d.vars onto their own dimensions. Agents regenerate from `.vagent`
+/// source, so an older store is refused by number rather than read in a
+/// shape the matchers no longer know: a belief of the old shape would match
+/// nothing, silently.
+inline constexpr std::int64_t kLineageShapeVersion = 4;
 inline constexpr std::string_view kLineageShapeKey = "$lineageShape";
 
 /// An agent store whose shape version is missing or is not the current one.
@@ -240,6 +248,35 @@ checkLineageShape(zigzag::ArenaManifold &arena, VortexCore &core,
             varsRecord(arena, core, agent, kLineageShapeKey, false))
       if (const auto value = arena.linked(*record, core.dims().values, Posward))
         found = arena.asInt64(*value);
+  if (found == kLineageShapeVersion) return {};
+  return std::unexpected(LineageShapeRefusal{.found = found});
+}
+
+/// The same check without a VortexCore, for the re-genesis path, which runs
+/// before a fresh context exists. It resolves the two dimensions read-only,
+/// so a store that never filed d.record-key reports "no version" rather than
+/// minting one.
+[[nodiscard]] inline std::expected<void, LineageShapeRefusal>
+checkLineageShape(zigzag::ArenaManifold &arena, CellRef agent) {
+  std::optional<std::int64_t> found;
+  const auto recordKey = arena.dimensionNamed(kRecordKeyDimName);
+  const auto values    = arena.dimensionNamed("d.values");
+  const auto owner     = arena.dimensionNamed("d.owner");
+  if (recordKey && values) {
+    for (const auto record : zigzag::rankAfter(arena, agent, *recordKey)) {
+      if (arena.textOf(record) != kLineageShapeKey) continue;
+      if (owner) {
+        const auto scope = arena.linked(record, *owner, Posward);
+        // Unscoped records (test fixtures, pre-scope writes) match any
+        // owner; a scoped record must name this agent.
+        if (scope && arena.handleTarget(*scope) != std::optional{agent})
+          continue;
+      }
+      if (const auto value = arena.linked(record, *values, Posward))
+        found = arena.asInt64(*value);
+      break;
+    }
+  }
   if (found == kLineageShapeVersion) return {};
   return std::unexpected(LineageShapeRefusal{.found = found});
 }

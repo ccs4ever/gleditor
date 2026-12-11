@@ -57,15 +57,15 @@ struct P15Harness {
     core.bindInput(op, replacement);
   }
 
-  // The +d.vars record shape fragment.cpp's varsRecord mints — used to
-  // hand-build the malformed-record refusal arms.
-  CellRef varsRecord(CellRef owner, std::string_view key, CellRef value) {
-    const auto record = arena.makeCell(key);
+  // The image record's d.image-ops record shape — used to hand-build
+  // the malformed-record refusal arm.
+  CellRef imageOpsRecord(CellRef owner, CellRef value) {
+    const auto record = arena.makeCell();
     zigzag::expectWritten(
         arena.link(record, core.dims().values, Posward, value));
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, owner, core.dims().vars),
-                   core.dims().vars, Posward, record));
+        arena.link(zigzag::rankTail(arena, owner, core.dims().imageOps),
+                   core.dims().imageOps, Posward, record));
     return record;
   }
 };
@@ -400,7 +400,7 @@ TEST(VagentP15Test, RegisterProgramImageNamesMalformedRecords) {
   const CellRef opsHead = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(opsHead, h.core.dims().step, Posward,
                                      h.arena.makeCell("text, not a position")));
-  h.varsRecord(image, "ops", opsHead);
+  h.imageOpsRecord(image, opsHead);
   EXPECT_FALSE(fresh.registerProgramImage(image).has_value());
 }
 

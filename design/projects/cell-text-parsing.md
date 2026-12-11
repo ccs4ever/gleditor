@@ -64,7 +64,7 @@ store or any on-disk format. Finding F7.
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cell_link/4` direction was the atom `pos`/`neg`, compared by text                             | an `Int64` sign, the value `DimVector` already is (`1`, `-1`), as the `#ZZ_*` operands carry it; any other bound value is a `RelationError` naming `cell_link/4`       |
 | `cell_span/2` answered the text `"[start,len]"`, matched by text equality                      | `cell_span/3`: the cell, the start and the length as two `Int64` scalar cells, each compared as a number                                                               |
-| `vortex_instruction/3`, `vortex_contract/3`, `vortex_param/4` took `'module/symbol'`, re-split | `vortex_instruction/4`, `vortex_contract/4`, `vortex_param/5` take the module and the symbol as two arguments; `symbolEntries` walks `d.stdlib` then `d.vars` by cells |
+| `vortex_instruction/3`, `vortex_contract/3`, `vortex_param/4` took `'module/symbol'`, re-split | `vortex_instruction/4`, `vortex_contract/4`, `vortex_param/5` take the module and the symbol as two arguments; `symbolEntries` walks `d.stdlib` then `d.symbols` by cells |
 | `vortex_function/3` (and `stdlib_function/3`) answered the joined path                         | removed; `/1` and `/2` already answer module and symbol                                                                                                                |
 | collectors resolved `m + "/" + s` through `VortexStdLib::resolve` and `symbolsInModule`        | `symbolEntries` reads each symbol's `d.values` entry op directly, so a name holding `/` or `,` is an ordinary name                                                     |
 | contract kind was the text `"precondition"`/`"postcondition"` built at collection              | a `ContractKind` enum; its atom is spelled once, at the answer, and a bound atom is compared against that spelling                                                     |
@@ -424,7 +424,7 @@ Core (`apps/common/xanadu/vortex/`, `system_docs`, `vql`) with one front-end wir
 | macro iff the setting's name `starts_with("macro.")`, name = `substr(6)`                                           | macro iff the setting is a member of the keymap's top-level `macro` group (`kKeymapMacroGroup`), name = the member's own text                                                         |
 | `ensureSetting` split every name on `.` into groups, so a macro called `a.b` landed in group `macro/a`             | `SettingSpec::groupPath` (optional) gives the path; the leaf is verbatim. Macros and macro key bindings use it; shipped defaults still use dotted names                               |
 | `SettingEntry::groupPath` was the name split on `.`                                                                | read off the group cells (clone on `d.vars` under its group, `d.clone` back to the master); `leafName` is the clone's text. A store with no clone cells falls back to the old reading |
-| library import took a cell for a module iff its text began `std:` and held no `/`                                  | a module is a cell on the `d.stdlib` rank or the head of a `d.vars` symbol rank (has `+d.vars`, no `-d.vars`); a dimension is met as the cell a link names, by its text               |
+| library import took a cell for a module iff its text began `std:` and held no `/`                                  | a module is a cell on the `d.stdlib` rank or the head of a `d.symbols` symbol rank (has `+d.symbols`, no `-d.symbols`); a dimension is met as the cell a link names, by its text               |
 | session mounts filed under both `friends` and `d.friends`, unmounted by `substr(2)`                                | one entry per dimension under `vql::mountKey`; the REPL spelling is settled where a name enters or is looked up                                                                       |
 
 **Left as names.** Dimension names and action names are compared for equality. The command bar's
@@ -614,3 +614,44 @@ and not a binding), `ModalCommandsAreOneCellEachAndEmptyRankDisables` (a command
 is one cell; a setting value that spells the old list is ignored; an empty rank disables), and the
 existing keymap default/shape tests, with the chord-uniqueness check skipping this non-binding
 setting.
+### FD: module symbols and VM fragment records off `d.vars`; re-genesis checks the shape
+
+Core (`apps/common/xanadu/vortex/`, `apps/common/xanadu/vagent/`). No change to
+`CompactOpNode`, `store.tables`, the ops format or the store's on-disk shape. Owner follow-ups 6 and
+7 from 2026-12-11. This is the last piece of the overload V1c's R3 named: `d.vars` is the Vlog
+variable rank and the cursor's name-keyed binding channel, not a general record rank.
+
+**What changed**
+
+| was                                                                                                                              | now                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| an exported module symbol hung on the module's `+d.vars`; `VortexStdLib::resolve`, `symbolsInModule`, `importModuleFromStore`, the logic relations' `symbolEntries`, and vagent's declaration, metadata and genesis walks all read that rank | `d.symbols`: `VortexCore::exportSymbol` writes the module's symbol rank there and every reader walks it. `d.vars` keeps Vlog variables and cursor bindings. `importModuleFromStore` recognises a module by a `+d.symbols` rank, as it already did by `+d.stdlib` |
+| a fragment descriptor's `produced`, `result`, `pure`, `closed`, `arity` and per-parameter type records were keyed by text on `+d.vars` | each field has its own dimension on the descriptor: `d.fragment-result`, `d.fragment-produced`, `d.fragment-pure`, `d.fragment-closed`, `d.fragment-arity`, `d.fragment-param`. A parameter record carries its name on `+d.name`; every record's value is on `+d.values`. The dimension says what the field is, so no key is read back |
+| the program-image record's `floor` and `ops` records were keyed by text on `+d.vars`                                              | `d.image-floor` and `d.image-ops` on the image record; `VortexVM::registerProgramImage` reads the op enumeration through `d.image-ops`                                                                                              |
+| vagent's lineage shape version was 3                                                                                             | version 4: an old store's symbol and fragment records have the old shape, and the matchers do not read them. The version is written at lowering and refused by number, as before                                                     |
+| `checkLineageShape` ran on the first-genesis/resume path only                                                                     | `regenesisCycle` checks it too, before it promotes or files anything. The no-core overload resolves `d.record-key`, `d.values` and `d.owner` read-only, so the check itself mints nothing                                             |
+
+**Why dimensions, not role cells.** H6 and H9 use one dimension per role when a dimension gives the
+subject one outbound slot. A descriptor's fields are exactly that shape: the descriptor is one
+subject, and each field has one record. A shared role cell would need a reference cell per field and
+an anchor to live on, as H6 already found for patch verbs. `d.symbols` is the same choice at the
+module: the symbol is a member of one rank, and the rank's name is its role.
+
+**What stays on `d.vars`.** Cursor arguments and locals (`#BIND`/`#RESOLVE`, `runFragment`), Vlog
+variables, and the vagent keyed records that were deliberately moved to `d.record-key` by V1c are
+unaffected. A parameter cell on the descriptor's `+d.grab` signature chain is still the executable
+signature; `d.fragment-param` is its type-record twin, with the name on `+d.name`.
+
+**Genesis and fixtures.** The nine new system dimensions are minted by `VortexCore::initGenesis`
+and filed in `kGenesisDimensionNames`, so they exist in every context and `dimensionVocabulary`
+files them. That changes the genesis cell count, so
+`tests/samples/vortex/group_opcode_transcript.txt` is regenerated; only `cells=` and the hashes
+move. No fixture under `tests/samples/xudu` changes: no `CompactOpNode` or ops format changed.
+
+**Tests.** `vagent_fragment_test` (descriptor fields and the image record by dimension), the
+run-call reference tests (the VM's descriptor reader), `vagent_decls_test`, `vagent_meta_test`,
+`vagent_mutation_test`, `vagent_genesis_test` and `vagent_lineage_test` moved to the new shapes.
+`vagent_lineage_test` adds `RegenesisChecksTheLineageShapeBeforePromoting` (missing and old
+versions, with the lineage store's operation count unchanged across the refusal) and the
+regenesis fixtures write the current shape before cycling. `vql_compiler_test`,
+`vpl_compiler_test`, `cell_text_h5_test` and `VortexGroupJournalTest` cover the other readers.

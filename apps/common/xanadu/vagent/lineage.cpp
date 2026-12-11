@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "common/xanadu/publication.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
@@ -189,6 +190,13 @@ fileDimensionNames(Store &lineage, MicroversionId head,
 std::expected<RegenesisResult, std::string>
 regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
                const std::uint32_t imageExtent) {
+  // The store's shape before anything is promoted: an agent written in an
+  // older shape must not have its old-shape records carried into the next
+  // fold and only then refused. runGenesis checks the same version on the
+  // first-genesis/resume path.
+  if (const auto shape = checkLineageShape(arena, agentRoot); !shape) {
+    return std::unexpected("regenesisCycle: " + shape.error().describe());
+  }
   // The promote destination is arena.base()->store() by contract — a
   // lineage mix would silently graft one document's state onto another,
   // so a base that names a different store is a refusal, not a warning.

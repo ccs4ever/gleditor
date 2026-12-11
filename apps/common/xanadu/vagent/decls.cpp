@@ -113,13 +113,13 @@ struct Lowerer {
                                 std::string{what}, decl.loc});
   }
 
-  // A symbol cell on the module's +d.vars rank — the exportSymbol
+  // A symbol cell on the module's +d.symbols rank — the exportSymbol
   // shape minus the entry edge, which only callable heads carry.
   CellRef mintSymbol(std::string_view name) {
     const auto sym = arena.makeCell(std::string{name});
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, image.ownModule, dims().vars),
-                   dims().vars, DimVector::POS, sym));
+        arena.link(zigzag::rankTail(arena, image.ownModule, dims().symbols),
+                   dims().symbols, DimVector::POS, sym));
     symbols.emplace(name, sym);
     image.symbols.push_back(sym);
     return sym;

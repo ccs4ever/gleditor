@@ -6,8 +6,8 @@
  * Compiles VQL queries into Vortex opcodes chained along +d.spin with dual-wing
  * parameter binding (+d.grab inputs, -d.grab outputs, chained on +d.step).
  * Supports emitting executable stores (home/d.spin ending in Halt) and library
- * stores (home/d.stdlib with exported symbols along +d.vars/+d.values ending in
- * Return).
+ * stores (home/d.stdlib with exported symbols along +d.symbols/+d.values ending
+ * in Return).
  */
 #ifndef COMMON_XANADU_VQL_COMPILER_HPP
 #define COMMON_XANADU_VQL_COMPILER_HPP

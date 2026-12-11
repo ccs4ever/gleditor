@@ -138,16 +138,15 @@ Built build(G &g, const Naming naming, const Faults faults = {}) {
   g.link(built.head, entryDim, ret);
   const auto descriptor = g.arena.makeCell();
   g.link(built.head, dims.values, descriptor);
-  const auto producedCell = g.arena.makeScalarCell(produced);
-  const auto resultCell   = g.num(kAnswer);
-  CellRef tail            = descriptor;
-  for (const auto &[key, cell] :
-       {std::pair{"produced", producedCell}, std::pair{"result", resultCell}}) {
-    const auto record = g.arena.makeCell(key);
-    g.link(record, dims.values, cell);
-    g.link(tail, dims.vars, record);
-    tail = record;
-  }
+  const auto producedCell  = g.arena.makeScalarCell(produced);
+  const auto resultCell    = g.num(kAnswer);
+  const auto fragmentField = [&](const DimRef fieldDim, const CellRef value) {
+    const auto record = g.arena.makeCell();
+    g.link(record, dims.values, value);
+    g.link(descriptor, fieldDim, record);
+  };
+  fragmentField(dims.fragmentProduced, producedCell);
+  fragmentField(dims.fragmentResult, resultCell);
 
   built.failAnswer = g.num(kFailed);
   built.failHalt   = g.op(OpcodeKind::Halt);

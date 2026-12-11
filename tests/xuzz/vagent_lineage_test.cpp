@@ -245,7 +245,8 @@ TEST(VagentLineageTest, RegenesisPreservesSessionMutationsAcrossFolds) {
   // Session mutations in the promote-visible class: a fresh ephemeral
   // agent cell, and a d.vars record whose +d.values names a fresh
   // scalar — the d.vars serial counter's mint-and-repoint form.
-  const auto agent   = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto vars    = a0.dimensionNamed("d.vars").value();
   const auto values  = a0.dimensionNamed("d.values").value();
   const auto record  = a0.makeCell("meta.serial");
@@ -295,6 +296,36 @@ TEST(VagentLineageTest, RegenesisPreservesSessionMutationsAcrossFolds) {
   ASSERT_TRUE(held7.has_value());
   EXPECT_EQ(a2.asInt64(*held7).value_or(-1), 7);
 }
+TEST(VagentLineageTest, RegenesisChecksTheLineageShapeBeforePromoting) {
+  LineageHarness h;
+  auto &a0             = h.arena();
+  const auto opsBefore = h.lineage.segmentedOps().size();
+
+  // A root with no version at all: the old shape, which predates the
+  // version cell. Nothing may be promoted before the refusal.
+  const auto missing = a0.makeCell("agent-without-shape");
+  auto refused       = regenesisCycle(h.lineage, a0, missing, 0);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_NE(refused.error().find("no lineage shape version"), std::string::npos)
+      << refused.error();
+  EXPECT_EQ(h.lineage.segmentedOps().size(), opsBefore);
+
+  // A root explicitly written at an older version names both numbers.
+  const auto old = a0.makeCell("agent-old-shape");
+  const auto record =
+      varsRecord(a0, h.context->core, old, kLineageShapeKey, true);
+  ASSERT_TRUE(record.has_value());
+  zigzag::expectWritten(a0.link(*record, h.context->core.dims().values, Posward,
+                                a0.makeScalarCell(kLineageShapeVersion - 1)));
+  refused = regenesisCycle(h.lineage, a0, old, 0);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_NE(refused.error().find(
+                std::format("version {} is not the supported version {}",
+                            kLineageShapeVersion - 1, kLineageShapeVersion)),
+            std::string::npos)
+      << refused.error();
+  EXPECT_EQ(h.lineage.segmentedOps().size(), opsBefore);
+}
 
 TEST(VagentLineageTest, PatternVariableCellsSurviveRegenesis) {
   LineageHarness h;
@@ -303,9 +334,10 @@ TEST(VagentLineageTest, PatternVariableCellsSurviveRegenesis) {
     return arena.dimensionNamed(name).value();
   };
   const auto agent = a0.makeCell("agent");
-  auto vlog        = h.context->core.vlog();
-  const auto var   = vlog.makeVar();
-  const auto twin  = vlog.makeVar();
+  writeLineageShape(a0, h.context->core, agent);
+  auto vlog       = h.context->core.vlog();
+  const auto var  = vlog.makeVar();
+  const auto twin = vlog.makeVar();
   vlog.nameVar(var, "x");
   ASSERT_TRUE(vlog.unify(var, twin));
   const auto pattern = vlog.makeTerm("price", {var});
@@ -385,7 +417,8 @@ TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {
   // edge inbound from the agent — the harvest is the only thing that
   // reaches it. Pre-mark this Int64 went verbatim through promote and
   // the rebuilt arena read a dead position.
-  const auto agent  = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto member = a0.makeCell("child-member");
   const auto vars   = a0.dimensionNamed("d.vars").value();
   const auto values = a0.dimensionNamed("d.values").value();
@@ -433,7 +466,8 @@ TEST(VagentLineageTest, VarSlotMemberRefRestatesThroughRegenesis) {
   // to the member — writeValue keeps the slot identity (fragment
   // bindings resolved it) and promote relocates the reference by what it
   // names, with no mark or manifest.
-  const auto agent   = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto member  = a0.makeCell("child-member");
   const auto vars    = a0.dimensionNamed("d.vars").value();
   const auto values  = a0.dimensionNamed("d.values").value();
@@ -474,6 +508,7 @@ TEST(VagentLineageTest, PidCellsSurviveRegenesis) {
   auto &a0         = h.arena();
   auto &core0      = h.context->core;
   const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, core0, agent);
   const xanadu::identity::ActorPid pid{"n1:2", "3:c", 7, 9};
   const auto rec = varsRecord(a0, core0, agent, "pid", true);
   ASSERT_TRUE(rec);
@@ -492,6 +527,7 @@ TEST(VagentLineageTest, SessionMintFilesOnceWithNoVisibleTwin) {
   LineageHarness h;
   auto &a0         = h.arena();
   const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
 
   auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
@@ -548,7 +584,8 @@ TEST(VagentLineageTest, LearnedClauseCallsLearnedMethodAcrossFolds) {
   // +d.values naming its entry body (exportSymbol's shape,
   // vortex_core.cpp:121-129). Every cell starts ephemeral; the whole
   // graph is what promote folds.
-  const auto agent  = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto patch  = a0.dimensionNamed("d.patch").value();
   const auto code   = a0.dimensionNamed("d.code").value();
   const auto ref    = a0.dimensionNamed("d.ref").value();
@@ -633,7 +670,8 @@ TEST(VagentLineageTest, DimensionFieldRecipeReadsFiledDimRefAfterFold) {
   // cells, never the integer's bits — so the session mint files in
   // cycle one, and the recipe records the persistent ref the name
   // resolved to after it.
-  const auto agent  = a0.makeCell("agent");
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
   const auto minted = a0.ensureDimension("d.recipe-target");
   const auto marker = a0.makeCell("marker");
   zigzag::expectWritten(a0.link(agent, minted, Posward, marker));
@@ -1503,7 +1541,7 @@ TEST(VagentLineageTest, RoleMarksSurviveRegenesis) {
   std::optional<CellRef> fact, tickSym;
   for (const auto module :
        zigzag::rankAfter(a1, core1.home(), core1.dims().stdlib))
-    for (const auto sym : zigzag::rankAfter(a1, module, core1.dims().vars)) {
+    for (const auto sym : zigzag::rankAfter(a1, module, core1.dims().symbols)) {
       if (a1.textOf(sym) == "fact") fact = sym;
       if (a1.textOf(sym) == "Tick") tickSym = sym;
     }
