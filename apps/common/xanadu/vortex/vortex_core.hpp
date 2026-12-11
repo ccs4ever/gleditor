@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <optional>
@@ -103,48 +104,113 @@ inline CellRef makeValueCell(ArenaManifold &arena, const CellValue &value) {
  * @brief System dimension coordinates minted deterministically off home.
  */
 struct SystemDimensions {
-  DimRef grab{
-      noCell}; ///< Parameter wings (-d.grab = outputs, +d.grab = inputs)
-  DimRef step{noCell};           ///< Parameter chaining along rank
-  DimRef spin{noCell};           ///< Process instruction stream
-  DimRef stack{noCell};          ///< Call frame stack
-  DimRef contract{noCell};       ///< Design by Contract (-d.contract = require,
-                                 ///< +d.contract = ensure)
-  DimRef clone{noCell};          ///< Clone rank (shared identity)
-  DimRef cursors{noCell};        ///< Process scheduler manifold
-  DimRef cache{noCell};          ///< Memoization cache rank on pinned islands
-  DimRef vars{noCell};           ///< Scope variable names (Vlog variables)
-  DimRef symbols{noCell};        ///< Module symbol rank: a module's exported
-                                 ///< symbols hang here, never on the variable
-                                 ///< rank
-  DimRef values{noCell};         ///< Scope bound values
-  DimRef pinningCursors{noCell}; ///< Pinned subgraph root set rank
-  DimRef name{noCell};           ///< Thread, pin, and store naming rank
-  DimRef role{noCell};           ///< Store and cell role classification rank
-  DimRef dims{noCell};           ///< Dimension directory rank off home
-  DimRef stdlib{noCell};  ///< Standard library module directory rank off home
-  DimRef clause{noCell};  ///< Clause database rank off predicate cells (Vlog)
-  DimRef scan{noCell};    ///< String-scanning cursor rank off home; a cursor's
-                          ///< content is &pos, its +d.grab &subject (vicon
-                          ///< std:goal, spec section 6.1)
-  DimRef stores{noCell};  ///< Multi-store connection rank off home
-  DimRef absent{noCell};  ///< A stored cell that links to itself along it holds
-                          ///< Absent: no value, no new on-disk ValueKind
-  DimRef open{noCell};    ///< Rank of open terms: they match a subset of fields
-  DimRef varName{noCell}; ///< A logic variable's display name (Vlog), apart
-                          ///< from d.name which labels a term's fields
+  /// Every system coordinate is required. `runtimeObjectClaim` is optional
+  /// because a caller may deliberately have no runtime-object claim, not
+  /// because its absence is a noCell sentinel.
+  SystemDimensions(DimRef grabDim, DimRef stepDim, DimRef spinDim,
+                   DimRef stackDim, DimRef contractDim, DimRef cloneDim,
+                   DimRef cursorsDim, DimRef cacheDim, DimRef varsDim,
+                   DimRef symbolsDim, DimRef valuesDim,
+                   DimRef pinningCursorsDim, DimRef nameDim, DimRef roleDim,
+                   DimRef dimsDim, DimRef stdlibDim, DimRef clauseDim,
+                   DimRef scanDim, DimRef storesDim, DimRef absentDim,
+                   DimRef openDim, DimRef varNameDim, DimRef fragmentResultDim,
+                   DimRef fragmentProducedDim, DimRef fragmentPureDim,
+                   DimRef fragmentClosedDim, DimRef fragmentArityDim,
+                   DimRef fragmentParamDim, DimRef imageFloorDim,
+                   DimRef imageOpsDim,
+                   std::optional<DimRef> runtimeObjectClaimDim)
+      : grab(grabDim), step(stepDim), spin(spinDim), stack(stackDim),
+        contract(contractDim), clone(cloneDim), cursors(cursorsDim),
+        cache(cacheDim), vars(varsDim), symbols(symbolsDim), values(valuesDim),
+        pinningCursors(pinningCursorsDim), name(nameDim), role(roleDim),
+        dims(dimsDim), stdlib(stdlibDim), clause(clauseDim), scan(scanDim),
+        stores(storesDim), absent(absentDim), open(openDim),
+        varName(varNameDim), fragmentResult(fragmentResultDim),
+        fragmentProduced(fragmentProducedDim), fragmentPure(fragmentPureDim),
+        fragmentClosed(fragmentClosedDim), fragmentArity(fragmentArityDim),
+        fragmentParam(fragmentParamDim), imageFloor(imageFloorDim),
+        imageOps(imageOpsDim), runtimeObjectClaim(runtimeObjectClaimDim) {
+    const auto require = [](const DimRef dim, const char *name) {
+      if (dim == noCell)
+        throw std::invalid_argument(std::string("SystemDimensions requires ") +
+                                    name);
+    };
+    require(grab, "d.grab");
+    require(step, "d.step");
+    require(spin, "d.spin");
+    require(stack, "d.stack");
+    require(contract, "d.contract");
+    require(clone, "d.clone");
+    require(cursors, "d.cursors");
+    require(cache, "d.cache");
+    require(vars, "d.vars");
+    require(symbols, "d.symbols");
+    require(values, "d.values");
+    require(pinningCursors, "d.pinning-cursors");
+    require(name, "d.name");
+    require(role, "d.role");
+    require(dims, "d.dims");
+    require(stdlib, "d.stdlib");
+    require(clause, "d.clause");
+    require(scan, "d.scan");
+    require(stores, "d.stores");
+    require(absent, "d.absent");
+    require(open, "d.open");
+    require(varName, "d.var-name");
+    require(fragmentResult, "d.fragment-result");
+    require(fragmentProduced, "d.fragment-produced");
+    require(fragmentPure, "d.fragment-pure");
+    require(fragmentClosed, "d.fragment-closed");
+    require(fragmentArity, "d.fragment-arity");
+    require(fragmentParam, "d.fragment-param");
+    require(imageFloor, "d.image-floor");
+    require(imageOps, "d.image-ops");
+    if (runtimeObjectClaim && *runtimeObjectClaim == noCell)
+      throw std::invalid_argument(
+          "SystemDimensions runtimeObjectClaim must be present or absent");
+  }
+
+  DimRef grab;     ///< Parameter wings (-d.grab = outputs, +d.grab = inputs)
+  DimRef step;     ///< Parameter chaining along rank
+  DimRef spin;     ///< Process instruction stream
+  DimRef stack;    ///< Call frame stack
+  DimRef contract; ///< Design by Contract (-d.contract = require,
+                   ///< +d.contract = ensure)
+  DimRef clone;    ///< Clone rank (shared identity)
+  DimRef cursors;  ///< Process scheduler manifold
+  DimRef cache;    ///< Memoization cache rank on pinned islands
+  DimRef vars;     ///< Scope variable names (Vlog variables)
+  DimRef symbols;  ///< Module symbol rank: a module's exported
+                   ///< symbols hang here, never on the variable rank
+  DimRef values;   ///< Scope bound values
+  DimRef pinningCursors; ///< Pinned subgraph root set rank
+  DimRef name;           ///< Thread, pin, and store naming rank
+  DimRef role;           ///< Store and cell role classification rank
+  DimRef dims;           ///< Dimension directory rank off home
+  DimRef stdlib;         ///< Standard library module directory rank off home
+  DimRef clause;         ///< Clause database rank off predicate cells (Vlog)
+  DimRef scan;           ///< String-scanning cursor rank off home; a cursor's
+                         ///< content is &pos, its +d.grab &subject (vicon
+                         ///< std:goal, spec section 6.1)
+  DimRef stores;         ///< Multi-store connection rank off home
+  DimRef absent;         ///< A stored cell that links to itself along it holds
+                         ///< Absent: no value, no new on-disk ValueKind
+  DimRef open;           ///< Rank of open terms: they match a subset of fields
+  DimRef varName;        ///< A logic variable's display name (Vlog), apart
+                         ///< from d.name which labels a term's fields
   // VM fragment records: the descriptor and image fields vagent's
   // fragment.cpp writes and the VM reads. Each role is a dimension, not a
   // text key on d.vars, so a fragment record is not a variable and a field
   // is found by cell identity rather than by reading a key back.
-  DimRef fragmentResult{noCell};   ///< descriptor → result record
-  DimRef fragmentProduced{noCell}; ///< descriptor → produced record
-  DimRef fragmentPure{noCell};     ///< descriptor → purity record
-  DimRef fragmentClosed{noCell};   ///< descriptor → closed record
-  DimRef fragmentArity{noCell};    ///< descriptor → arity record
-  DimRef fragmentParam{noCell};    ///< descriptor → parameter-type records
-  DimRef imageFloor{noCell};       ///< image record → floor record
-  DimRef imageOps{noCell};         ///< image record → ops-rank record
+  DimRef fragmentResult;   ///< descriptor → result record
+  DimRef fragmentProduced; ///< descriptor → produced record
+  DimRef fragmentPure;     ///< descriptor → purity record
+  DimRef fragmentClosed;   ///< descriptor → closed record
+  DimRef fragmentArity;    ///< descriptor → arity record
+  DimRef fragmentParam;    ///< descriptor → parameter-type records
+  DimRef imageFloor;       ///< image record → floor record
+  DimRef imageOps;         ///< image record → ops-rank record
   std::optional<DimRef> runtimeObjectClaim;
 };
 
@@ -363,7 +429,11 @@ public:
 
   // -- System Genesis ---------------------------------------------------------
   [[nodiscard]] CellRef home() const noexcept { return home_; }
-  [[nodiscard]] const SystemDimensions &dims() const noexcept { return dims_; }
+  [[nodiscard]] const SystemDimensions &dims() const noexcept {
+    if (!dims_) std::abort();
+    // The explicit check above is the construction invariant.
+    return *dims_; // NOLINT(bugprone-unchecked-optional-access)
+  }
 
   /// The canonical cell of @p role: a rank along d.role off home, minted with
   /// the system dimensions so it is the same cell for every query on a core.
@@ -381,15 +451,10 @@ public:
   /// A Vlog over this core's arena with every dimension genesis minted, so the
   /// VM, the stdlib and the front ends all construct terms of one shape: named
   /// and open terms included. Built here so no caller can leave one out.
-  [[nodiscard]] zigzag::Vlog vlog() noexcept {
-    return zigzag::Vlog{.m       = arena_,
-                        .clone   = dims_.clone,
-                        .grab    = dims_.grab,
-                        .step    = dims_.step,
-                        .vars    = dims_.vars,
-                        .name    = dims_.name,
-                        .open    = dims_.open,
-                        .varName = dims_.varName};
+  [[nodiscard]] zigzag::Vlog vlog() {
+    const auto &d = dims();
+    return zigzag::Vlog{arena_, d.clone, d.grab, d.step,
+                        d.vars, d.name,  d.open, d.varName};
   }
   [[nodiscard]] ArenaManifold &arena() noexcept { return arena_; }
   [[nodiscard]] const ArenaManifold &arena() const noexcept { return arena_; }
@@ -508,6 +573,11 @@ public:
                                std::int64_t length,
                                WriteFault *fault = nullptr);
 
+  /// The canonical dimension lookup used by every front end: the fixed system
+  /// coordinates when @p name is one of theirs, otherwise the d.dims rank,
+  /// minting on demand. Front ends must not keep their own name tables.
+  DimRef resolveDimension(std::string_view name);
+
   /// Mints a new named dimension and links it to the d.dims rank tail.
   CellRef mintDimension(std::string_view name);
 
@@ -608,13 +678,14 @@ private:
   void attachContract(CellRef opcode, DimVector side, CellRef conditionOp);
 
   void initGenesis();
-  CellRef mintRole(SystemRole role);
+  CellRef mintRole(SystemRole role, DimRef roleDim);
   [[nodiscard]] CellRef mintNamedDimension(std::string_view name,
-                                           CellRef &lastDimCell);
+                                           CellRef &lastDimCell,
+                                           DimRef dimsDim);
 
   ArenaManifold &arena_;
   CellRef home_{noCell};
-  SystemDimensions dims_{};
+  std::optional<SystemDimensions> dims_;
   std::array<CellRef, kSystemRoles.size()> roles_{};
   /// P15's installed predicate (spec §6.5/M10): consulted on the
   /// resolved clone master inside writeValue — empty while no VortexVM

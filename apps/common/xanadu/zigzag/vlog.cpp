@@ -9,14 +9,14 @@
 namespace zigzag {
 
 Vlog Vlog::over(ArenaManifold &arena) {
-  return Vlog{.m       = arena,
-              .clone   = arena.makeCell("d.clone"),
-              .grab    = arena.makeCell("d.grab"),
-              .step    = arena.makeCell("d.step"),
-              .vars    = arena.makeCell("d.vars"),
-              .name    = arena.makeCell("d.name"),
-              .open    = arena.makeCell("d.open"),
-              .varName = arena.makeCell("d.var-name")};
+  const DimRef clone   = arena.makeCell("d.clone");
+  const DimRef grab    = arena.makeCell("d.grab");
+  const DimRef step    = arena.makeCell("d.step");
+  const DimRef vars    = arena.makeCell("d.vars");
+  const DimRef name    = arena.makeCell("d.name");
+  const DimRef open    = arena.makeCell("d.open");
+  const DimRef varName = arena.makeCell("d.var-name");
+  return Vlog{arena, clone, grab, step, vars, name, open, varName};
 }
 
 CellRef Vlog::endOfRank(const CellRef from, const DimRef dim,

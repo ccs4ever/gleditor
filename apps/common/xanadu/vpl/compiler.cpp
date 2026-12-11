@@ -297,26 +297,7 @@ CellRef VPLCompiler::emitInputConstant(CellRef op, const CellValue &val) {
 }
 
 DimRef VPLCompiler::resolveDimension(std::string_view name) {
-  const auto &dims = core_.dims();
-  if (name == "d.stores") return dims.stores;
-  if (name == "d.name") return dims.name;
-  if (name == "d.role") return dims.role;
-  if (name == "d.clone") return dims.clone;
-  if (name == "d.dims") return dims.dims;
-  if (name == "d.grab") return dims.grab;
-  if (name == "d.step") return dims.step;
-  if (name == "d.spin") return dims.spin;
-  if (name == "d.stack") return dims.stack;
-  if (name == "d.contract") return dims.contract;
-  if (name == "d.cursors") return dims.cursors;
-  if (name == "d.cache") return dims.cache;
-  if (name == "d.vars") return dims.vars;
-  if (name == "d.values") return dims.values;
-  if (name == "d.pinning-cursors") return dims.pinningCursors;
-  if (name == "d.stdlib") return dims.stdlib;
-  if (name == "d.clause") return dims.clause;
-
-  return core_.findOrMintDimension(name);
+  return core_.resolveDimension(name);
 }
 
 std::optional<CellValue>

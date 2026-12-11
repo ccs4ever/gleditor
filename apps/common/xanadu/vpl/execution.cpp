@@ -322,8 +322,7 @@ std::optional<VplView> Executor::getVariable(std::string_view name) const {
 }
 
 zigzag::DimRef Executor::resolveDimension(std::string_view name) {
-  VPLCompiler compiler(core_, vm_);
-  return compiler.resolveDimension(name);
+  return core_.resolveDimension(name);
 }
 
 std::span<const zigzag::CellRef>

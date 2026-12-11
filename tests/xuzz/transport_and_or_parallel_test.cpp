@@ -603,13 +603,14 @@ TEST(TransportAndOrParallelTest,
 
   // Depth 1: Parent creates a Vlog logic variable X and binds X =
   // "ancestor_bound"
-  zigzag::Vlog parentVlog{
-      .m     = parentArena,
-      .clone = parentCore.dims().clone,
-      .grab  = parentCore.dims().grab,
-      .step  = parentCore.dims().step,
-      .vars  = parentCore.dims().vars,
-  };
+  zigzag::Vlog parentVlog{parentArena,
+                          parentCore.dims().clone,
+                          parentCore.dims().grab,
+                          parentCore.dims().step,
+                          parentCore.dims().vars,
+                          std::nullopt,
+                          std::nullopt,
+                          std::nullopt};
   const CellRef logicVarX      = parentVlog.makeVar();
   const CellRef ancestorAtom   = parentArena.makeCell("ancestor_bound");
   const CellRef firstChoiceAlt = parentVm.mintOpcode(OpcodeKind::Halt, "alt1");

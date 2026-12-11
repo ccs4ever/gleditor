@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -31,6 +32,21 @@ struct Engine {
   ArenaManifold arena;
   Vlog v = Vlog::over(arena);
 };
+
+TEST(VlogTest, constructionRequiresRealDimensions) {
+  Engine e;
+  EXPECT_NO_THROW(Vlog(e.arena, e.v.clone, e.v.grab, e.v.step, e.v.vars,
+                       e.v.name, e.v.open, e.v.varName));
+  EXPECT_NO_THROW(Vlog(e.arena, e.v.clone, e.v.grab, e.v.step, e.v.vars,
+                       std::nullopt, std::nullopt, std::nullopt));
+  EXPECT_THROW(Vlog(e.arena, noCell, e.v.grab, e.v.step, e.v.vars, e.v.name,
+                    e.v.open, e.v.varName),
+               std::invalid_argument);
+  EXPECT_THROW(Vlog(e.arena, e.v.clone, e.v.grab, e.v.step, e.v.vars,
+                    std::optional<zigzag::DimRef>{noCell}, e.v.open,
+                    e.v.varName),
+               std::invalid_argument);
+}
 
 TEST(VlogTest, aFreshVariableIsUnboundAndAnAtomIsNot) {
   Engine e;
