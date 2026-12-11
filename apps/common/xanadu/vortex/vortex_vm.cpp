@@ -594,6 +594,28 @@ VortexVM::cellReferenceOf(const CellRef outputSlot) const {
   return found->second;
 }
 
+std::optional<CellRef> VortexVM::fieldMemberOf(const CellRef term,
+                                               const std::string_view field) {
+  const auto vlog = core_.vlog();
+  if (const auto member = vlog.fieldOf(term, field)) {
+    return member;
+  }
+  // The flat shape is walked only when the term has no Vlog arguments, so a
+  // Vlog term that lacks the field answers absent rather than being searched
+  // under a shape it does not have.
+  if (!vlog.argumentsOf(term).empty()) {
+    return std::nullopt;
+  }
+  for (const CellRef member :
+       zigzag::rankAfter(core_.arena(), term, core_.dims().step)) {
+    core_.arena().consumeWork();
+    if (const auto label = vlog.fieldNameOf(member); label && *label == field) {
+      return member;
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<CellRef> VortexVM::resultCell(const CellRef slot) const {
   if (isGroupsPort(slot))
     throw std::invalid_argument("private Groups port cannot be read as a cell");
@@ -3832,17 +3854,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                                      : std::string{};
       CellValue found          = absentAnswer();
       if (referenced) {
-        const auto &dims = core_.dims();
-        for (const CellRef member :
-             zigzag::rankAfter(core_.arena(), *referenced, dims.step)) {
-          core_.arena().consumeWork();
-          const auto label =
-              core_.arena().linked(member, dims.name, DimVector::POS);
-          if (label && core_.arena().textOf(*label) == wanted) {
-            if (const auto rendered = core_.render(member)) {
-              found = *rendered;
-            }
-            break;
+        if (const auto member = fieldMemberOf(*referenced, wanted)) {
+          if (const auto rendered = core_.render(*member)) {
+            found = *rendered;
           }
         }
       }
@@ -3863,20 +3877,12 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                                      : std::string{};
       bool wrote               = false;
       if (referenced) {
-        const auto &dims = core_.dims();
-        for (const CellRef member :
-             zigzag::rankAfter(core_.arena(), *referenced, dims.step)) {
-          core_.arena().consumeWork();
-          const auto label =
-              core_.arena().linked(member, dims.name, DimVector::POS);
-          if (label && core_.arena().textOf(*label) == wanted) {
-            WriteFault fault = WriteFault::None;
-            const auto res =
-                core_.writeValue(member, 0, std::nullopt, inputs[2], &fault);
-            if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
-            wrote = res.has_value();
-            break;
-          }
+        if (const auto member = fieldMemberOf(*referenced, wanted)) {
+          WriteFault fault = WriteFault::None;
+          const auto res =
+              core_.writeValue(*member, 0, std::nullopt, inputs[2], &fault);
+          if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
+          wrote = res.has_value();
         }
       }
       outputs.push_back(wrote);
@@ -4508,11 +4514,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     const auto b =
         resolveCell(inCells, inputs, cellReferences_, 1, core_.arena());
     if (a && b) {
-      zigzag::Vlog vlog{.m     = core_.arena(),
-                        .clone = core_.dims().clone,
-                        .grab  = core_.dims().grab,
-                        .step  = core_.dims().step,
-                        .vars  = core_.dims().vars};
+      auto vlog = core_.vlog();
       outputs.emplace_back(vlog.unify(*a, *b).has_value());
     } else {
       outputs.emplace_back(false);
@@ -4542,11 +4544,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     const auto c =
         resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
     if (c) {
-      zigzag::Vlog vlog{.m     = core_.arena(),
-                        .clone = core_.dims().clone,
-                        .grab  = core_.dims().grab,
-                        .step  = core_.dims().step,
-                        .vars  = core_.dims().vars};
+      auto vlog = core_.vlog();
       outputs.emplace_back(vlog.isUnbound(*c));
     } else {
       outputs.emplace_back(false);
@@ -4554,11 +4552,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::MakeVar: {
-    zigzag::Vlog vlog{.m     = core_.arena(),
-                      .clone = core_.dims().clone,
-                      .grab  = core_.dims().grab,
-                      .step  = core_.dims().step,
-                      .vars  = core_.dims().vars};
+    auto vlog   = core_.vlog();
     CellRef var = vlog.makeVar();
     outputs.emplace_back(static_cast<std::int64_t>(var));
     break;
@@ -4585,11 +4579,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     // Vlog::makeTerm aliases an argument that is already in another term's
     // chain or repeated here, so f(X, X) and a shared sub-term neither steal
     // the cell nor trip the link refusal.
-    zigzag::Vlog vlog{.m     = core_.arena(),
-                      .clone = core_.dims().clone,
-                      .grab  = core_.dims().grab,
-                      .step  = core_.dims().step,
-                      .vars  = core_.dims().vars};
+    auto vlog          = core_.vlog();
     const CellRef term = vlog.makeTerm(functor, args);
     outputs.emplace_back(static_cast<std::int64_t>(term));
     break;
@@ -4599,11 +4589,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     const auto c =
         resolveCell(inCells, inputs, cellReferences_, 0, core_.arena());
     if (c) {
-      zigzag::Vlog vlog{.m     = core_.arena(),
-                        .clone = core_.dims().clone,
-                        .grab  = core_.dims().grab,
-                        .step  = core_.dims().step,
-                        .vars  = core_.dims().vars};
+      auto vlog = core_.vlog();
       outputs.emplace_back(static_cast<std::int64_t>(vlog.deref(*c)));
     } else {
       outputs.emplace_back(absentAnswer());

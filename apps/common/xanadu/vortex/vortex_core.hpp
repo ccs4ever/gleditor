@@ -28,6 +28,7 @@
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace zigzag::vortex {
 
@@ -117,14 +118,17 @@ struct SystemDimensions {
   DimRef name{noCell};           ///< Thread, pin, and store naming rank
   DimRef role{noCell};           ///< Store and cell role classification rank
   DimRef dims{noCell};           ///< Dimension directory rank off home
-  DimRef stdlib{noCell}; ///< Standard library module directory rank off home
-  DimRef clause{noCell}; ///< Clause database rank off predicate cells (Vlog)
-  DimRef scan{noCell};   ///< String-scanning cursor rank off home; a cursor's
-                         ///< content is &pos, its +d.grab &subject (vicon
-                         ///< std:goal, spec section 6.1)
-  DimRef stores{noCell}; ///< Multi-store connection rank off home
-  DimRef absent{noCell}; ///< A stored cell that links to itself along it holds
-                         ///< Absent: no value, no new on-disk ValueKind
+  DimRef stdlib{noCell};  ///< Standard library module directory rank off home
+  DimRef clause{noCell};  ///< Clause database rank off predicate cells (Vlog)
+  DimRef scan{noCell};    ///< String-scanning cursor rank off home; a cursor's
+                          ///< content is &pos, its +d.grab &subject (vicon
+                          ///< std:goal, spec section 6.1)
+  DimRef stores{noCell};  ///< Multi-store connection rank off home
+  DimRef absent{noCell};  ///< A stored cell that links to itself along it holds
+                          ///< Absent: no value, no new on-disk ValueKind
+  DimRef open{noCell};    ///< Rank of open terms: they match a subset of fields
+  DimRef varName{noCell}; ///< A logic variable's display name (Vlog), apart
+                          ///< from d.name which labels a term's fields
   std::optional<DimRef> runtimeObjectClaim;
 };
 
@@ -314,6 +318,20 @@ public:
   // -- System Genesis ---------------------------------------------------------
   [[nodiscard]] CellRef home() const noexcept { return home_; }
   [[nodiscard]] const SystemDimensions &dims() const noexcept { return dims_; }
+
+  /// A Vlog over this core's arena with every dimension genesis minted, so the
+  /// VM, the stdlib and the front ends all construct terms of one shape: named
+  /// and open terms included. Built here so no caller can leave one out.
+  [[nodiscard]] zigzag::Vlog vlog() noexcept {
+    return zigzag::Vlog{.m       = arena_,
+                        .clone   = dims_.clone,
+                        .grab    = dims_.grab,
+                        .step    = dims_.step,
+                        .vars    = dims_.vars,
+                        .name    = dims_.name,
+                        .open    = dims_.open,
+                        .varName = dims_.varName};
+  }
   [[nodiscard]] ArenaManifold &arena() noexcept { return arena_; }
   [[nodiscard]] const ArenaManifold &arena() const noexcept { return arena_; }
 

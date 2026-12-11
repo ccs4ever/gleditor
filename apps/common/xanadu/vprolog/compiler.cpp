@@ -15,16 +15,7 @@
 namespace xanadu::vprolog {
 
 Compiler::Compiler(zigzag::vortex::VortexCore &core)
-    : core_(core), vm_(core),
-      vlog_{.m       = core.arena(),
-            .clone   = core.dims().clone,
-            .grab    = core.dims().grab,
-            .step    = core.dims().step,
-            .vars    = core.dims().vars,
-            .name    = core.dims().name,
-            .open    = core.mintDimension("d.open"),
-            .varName = core.mintDimension("d.var-name")},
-      stdlib_(core, vm_) {}
+    : core_(core), vm_(core), vlog_(core.vlog()), stdlib_(core, vm_) {}
 
 zigzag::CellRef Compiler::getOrCreatePredicate(std::string_view functor,
                                                std::size_t /* arity */) {

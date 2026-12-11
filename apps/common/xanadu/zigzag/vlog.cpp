@@ -46,8 +46,8 @@ std::vector<CellRef> Vlog::chainArguments(const CellRef term,
     // already carries a field label is aliased for the same reason when the
     // caller is about to label it: the label belongs to the position, not to
     // the cell the position refers to.
-    const bool labelled = aliasLabelled && noCell != name &&
-                          m.linked(arg, name, DimVector::POS).has_value();
+    const bool labelled = aliasLabelled && name &&
+                          m.linked(arg, *name, DimVector::POS).has_value();
     if (noCell != arg && (labelled || std::ranges::contains(seen, arg) ||
                           m.linked(arg, grab, DimVector::NEG).has_value() ||
                           m.linked(arg, step, DimVector::NEG).has_value() ||
@@ -82,7 +82,7 @@ Vlog::makeRecord(const std::string_view functor,
     if (!arg.name) {
       continue;
     }
-    if (noCell == name) {
+    if (!name) {
       return std::unexpected{TermRefusal::MissingDimension};
     }
     // Refused before anything is minted: a refusal must leave the arena as it
@@ -102,7 +102,7 @@ Vlog::makeRecord(const std::string_view functor,
   for (const auto [arg, cell] : std::views::zip(args, actual)) {
     if (arg.name) {
       zigzag::expectWritten(
-          m.link(cell, name, DimVector::POS, m.makeCell(*arg.name)));
+          m.link(cell, *name, DimVector::POS, m.makeCell(*arg.name)));
     }
   }
   return term;
@@ -115,14 +115,15 @@ Vlog::makeRecord(const std::string_view functor,
                     std::span<const Argument>{args.begin(), args.end()});
 }
 
-bool Vlog::onRank(const CellRef cell, const DimRef rank) const noexcept {
-  return noCell != rank && (m.linked(cell, rank, DimVector::NEG).has_value() ||
-                            m.linked(cell, rank, DimVector::POS).has_value());
+bool Vlog::onRank(const CellRef cell,
+                  const std::optional<DimRef> rank) const noexcept {
+  return rank && (m.linked(cell, *rank, DimVector::NEG).has_value() ||
+                  m.linked(cell, *rank, DimVector::POS).has_value());
 }
 
 Vlog *Vlog::markOpen(const CellRef term) {
-  if (noCell != open && !isOpen(term)) {
-    zigzag::expectWritten(m.link(endOfRank(open, open, DimVector::POS), open,
+  if (open && !isOpen(term)) {
+    zigzag::expectWritten(m.link(endOfRank(*open, *open, DimVector::POS), *open,
                                  DimVector::POS, term));
   }
   return this;
@@ -133,18 +134,18 @@ bool Vlog::isOpen(const CellRef term) const noexcept {
 }
 
 Vlog *Vlog::nameVar(const CellRef var, const std::string_view displayName) {
-  if (noCell != varName) {
+  if (varName) {
     zigzag::expectWritten(
-        m.link(var, varName, DimVector::POS, m.makeCell(displayName)));
+        m.link(var, *varName, DimVector::POS, m.makeCell(displayName)));
   }
   return this;
 }
 
 std::optional<std::string> Vlog::nameOfVar(const CellRef var) const {
-  if (noCell == varName) {
+  if (!varName) {
     return std::nullopt;
   }
-  const auto label = m.linked(var, varName, DimVector::POS);
+  const auto label = m.linked(var, *varName, DimVector::POS);
   if (!label || !m.contains(*label)) {
     return std::nullopt;
   }
@@ -152,10 +153,10 @@ std::optional<std::string> Vlog::nameOfVar(const CellRef var) const {
 }
 
 std::optional<std::string> Vlog::fieldNameOf(const CellRef arg) const {
-  if (noCell == name) {
+  if (!name) {
     return std::nullopt;
   }
-  const auto label = m.linked(arg, name, DimVector::POS);
+  const auto label = m.linked(arg, *name, DimVector::POS);
   if (!label || !m.contains(*label)) {
     return std::nullopt;
   }
@@ -181,6 +182,16 @@ std::vector<CellRef> Vlog::argumentsOf(const CellRef ref) const {
     }
   }
   return args;
+}
+
+std::optional<CellRef> Vlog::fieldOf(const CellRef term,
+                                     const std::string_view field) const {
+  for (const auto arg : argumentsOf(term)) {
+    if (const auto label = fieldNameOf(arg); label && *label == field) {
+      return arg;
+    }
+  }
+  return std::nullopt;
 }
 
 bool Vlog::isUnbound(const CellRef ref) const noexcept {

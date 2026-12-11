@@ -329,7 +329,7 @@ TEST(VlogNamedTest, aDuplicateFieldIsRefused) {
   const auto term = e.v.makeTerm("P", {atom(e, "1"), atom(e, "2")});
   for (const auto arg : e.v.argumentsOf(term)) {
     ASSERT_TRUE(
-        e.arena.link(arg, e.v.name, zigzag::DimVector::POS, atom(e, "dup")));
+        e.arena.link(arg, *e.v.name, zigzag::DimVector::POS, atom(e, "dup")));
   }
   EXPECT_EQ(failureOf(e.v.unify(term, record(e, "P", {{atom(e, "1"), "dup"}}))),
             UnifyFailure::FieldMismatch);
@@ -467,7 +467,7 @@ TEST(VlogVariablesTest, aVariableNameLivesOnVarNameAndLeavesNameFree) {
   const auto x = e.v.makeVar();
   e.v.nameVar(x, "Count");
   EXPECT_EQ(e.v.nameOfVar(x), "Count");
-  EXPECT_FALSE(e.arena.linked(x, e.v.name, zigzag::DimVector::POS));
+  EXPECT_FALSE(e.arena.linked(x, *e.v.name, zigzag::DimVector::POS));
   EXPECT_FALSE(e.v.fieldNameOf(x));
 
   // The same cell can now stand as a named field value: its field label is

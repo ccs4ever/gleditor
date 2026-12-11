@@ -77,16 +77,17 @@ struct Vlog {
   DimRef grab{noCell};  ///< a term's first argument
   DimRef step{noCell};  ///< its second and subsequent
   DimRef vars{noCell};  ///< the rank that says "these cells are variables"
-  /// A field label on an argument cell (+d.name). Left at noCell, a Vlog
-  /// treats every argument as positional, which is what a caller that predates
-  /// named arguments gets.
-  DimRef name{noCell};
+  /// A field label on an argument cell (+d.name). Unset, a Vlog treats every
+  /// argument as positional, which is what a caller that predates named
+  /// arguments gets.
+  std::optional<DimRef> name;
   /// The rank of open terms: a term root on it matches a subset of fields.
-  DimRef open{noCell};
+  /// Unset, no term is open.
+  std::optional<DimRef> open;
   /// A variable's display name (+d.var-name). Apart from `name` because an
   /// argument cell that is a variable would otherwise carry two meanings on
   /// one dimension: its field label and its own name.
-  DimRef varName{noCell};
+  std::optional<DimRef> varName;
 
   /// Mint the four dimensions in @p arena and answer a Vlog over it.
   [[nodiscard]] static Vlog over(ArenaManifold &arena);
@@ -127,6 +128,12 @@ struct Vlog {
 
   /// The field name argument cell @p arg carries, if it carries one.
   [[nodiscard]] std::optional<std::string> fieldNameOf(CellRef arg) const;
+
+  /// The argument of @p term that fills field @p field, if it has one. The one
+  /// definition of "a term's field named X": argumentsOf() filtered by
+  /// fieldNameOf(), so a reader and unify() agree on what a name selects.
+  [[nodiscard]] std::optional<CellRef> fieldOf(CellRef term,
+                                               std::string_view field) const;
 
   /// The unbound variables of @p term in order of first appearance, each
   /// once. Bound variables are followed, not reported; a cyclic term is
@@ -201,7 +208,8 @@ private:
   std::vector<CellRef> chainArguments(CellRef term,
                                       std::span<const CellRef> args,
                                       bool aliasLabelled);
-  [[nodiscard]] bool onRank(CellRef cell, DimRef rank) const noexcept;
+  [[nodiscard]] bool onRank(CellRef cell,
+                            std::optional<DimRef> rank) const noexcept;
   void collectVariables(CellRef term, std::vector<CellRef> &out,
                         std::unordered_set<CellRef> &visited) const;
 };

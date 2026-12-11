@@ -958,17 +958,11 @@ LogicSolution SolutionDriver::solution() const {
     const auto value = ctx.stdlib.deref(original);
     if (!value) continue;
     sol.bindings.emplace_back(original, *value);
-    sol.varMap[original] = *value;
-    std::string name;
-    const auto varNameDim = ctx.core.findDimension("d.var-name");
-    const auto nameCell =
-        varNameDim ? arena.linked(original, *varNameDim, DimVector::POS)
-                   : std::nullopt;
-    if (nameCell && arena.contains(*nameCell)) {
-      name = arena.textOf(*nameCell);
-    } else {
-      name = "_G" + std::to_string(original);
-    }
+    sol.varMap[original]   = *value;
+    const auto display     = ctx.core.vlog().nameOfVar(original);
+    const std::string name = display && !display->empty()
+                                 ? *display
+                                 : "_G" + std::to_string(original);
     std::unordered_set<CellRef> path;
     std::unordered_set<CellRef> cleared;
     if (isCyclic(ctx.stdlib, original, path, cleared)) {
