@@ -484,9 +484,16 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   const auto relocations       = collectProgramRelocations(core, vm, opcodes);
   const auto &referenceHolders = relocations.referenceHolders;
   std::set<DimRef> axes;
+  bool anyAbsent = false;
   for (const auto &cell : arena.cells()) {
-    switch (zigzag::persistedKindOf(
-        static_cast<xanadu::ValueKind>(cell.valueKind))) {
+    // An absent cell is written valueless and marked by a link below, so its
+    // dimension is an axis of the export.
+    if (static_cast<xanadu::ValueKind>(cell.valueKind) ==
+        zigzag::absentValueKind) {
+      anyAbsent = true;
+      continue;
+    }
+    switch (static_cast<xanadu::ValueKind>(cell.valueKind)) {
     case xanadu::ValueKind::None:
     case xanadu::ValueKind::Double:
     case xanadu::ValueKind::Bool:
@@ -525,6 +532,7 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
   axes.insert(core.dims().grab);
   axes.insert(core.dims().step);
   axes.insert(core.dims().spin);
+  if (anyAbsent) axes.insert(core.dims().absent);
   if (core.dims().runtimeObjectClaim)
     axes.insert(*core.dims().runtimeObjectClaim);
   for (const auto axis : axes)
@@ -618,13 +626,28 @@ exportProgram(const VortexCore &core, const VortexVM &vm,
     const auto holder  = referenceHolders.find(source);
     // A reference cell's bits name an arena cell; the persisted one names its
     // birth, so it is the mapped cell that is written.
-    const auto bits = holder != referenceHolders.end()
-                          ? static_cast<std::uint64_t>(cells.at(holder->second))
-                          : slot.valueBits;
-    version         = store.setValue(
-        version, cells.at(source), content,
-        zigzag::persistedKindOf(static_cast<xanadu::ValueKind>(slot.valueKind)),
-        bits);
+    const auto bits   = holder != referenceHolders.end()
+                            ? static_cast<std::uint64_t>(cells.at(holder->second))
+                            : slot.valueBits;
+    const bool absent = static_cast<xanadu::ValueKind>(slot.valueKind) ==
+                        zigzag::absentValueKind;
+    version =
+        absent ? store.setValue(version, cells.at(source), content,
+                                xanadu::ValueKind::None, 0)
+               : store.setValue(version, cells.at(source), content,
+                                static_cast<xanadu::ValueKind>(slot.valueKind),
+                                bits);
+  }
+  // The marker that makes a valueless cell read back as Absent: a self-link
+  // along d.absent, per cell, because a shared marker would be a rank and a
+  // rank gives a cell one neighbour, not a membership.
+  for (const auto &slot : arena.cells()) {
+    if (static_cast<xanadu::ValueKind>(slot.valueKind) !=
+        zigzag::absentValueKind)
+      continue;
+    const auto born = cells.at(slot.birthOp);
+    version = store.setLink(version, born, dimensions.at(core.dims().absent),
+                            DimVector::POS, born);
   }
   std::optional<CellRef> persistedBindings;
   if (hasBindings) {

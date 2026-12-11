@@ -31,6 +31,7 @@
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/execution.hpp"
 #include "common/xanadu/vpl/parser.hpp"
+#include "common/xanadu/vpl/persisted_text.hpp"
 #include "common/xanadu/vpl/view.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -54,24 +55,6 @@ std::string formatCell(const ArenaManifold &arena, CellRef c) {
   std::string txt = arena.textOf(c);
   if (!txt.empty()) return txt;
   return "c#" + std::to_string(c);
-}
-
-std::string persistedCellText(const ArenaManifold &arena, const CellRef cell) {
-  // Part 1 of G9 leaves what a row persists as G8 wrote it: an absent cell
-  // was the Bool false. What a result row holds for absence is the owner's
-  // to decide (vortex-operand-references.md section 28, "Promote and
-  // persistence").
-  if (arena.holdsAbsent(cell)) return xanadu::scalarValue(false).text;
-  if (const auto value = arena.asInt64(cell)) {
-    return xanadu::scalarValue(*value).text;
-  }
-  if (const auto value = arena.asDouble(cell)) {
-    return xanadu::scalarValue(*value).text;
-  }
-  if (const auto value = arena.asBool(cell)) {
-    return xanadu::scalarValue(*value).text;
-  }
-  return arena.textOf(cell);
 }
 
 std::string formatView(const VplView &view, const ArenaManifold &arena);
@@ -163,7 +146,10 @@ std::vector<xanadu::ResultRow> resultRows(const VplView &view,
       quote = xanadu::QuotedSpans{.store = quoted->store,
                                   .spans = std::move(quoted->spans)};
     }
-    rows.push_back({.text    = persistedCellText(arena, cell),
+    // An absent cell is the lack of a value, so it is no row.
+    auto text = xanadu::vpl::persistedCellText(arena, cell);
+    if (!text) continue;
+    rows.push_back({.text    = std::move(*text),
                     .sources = sourceOf(executor.dependenciesOf(cell)),
                     .quote   = std::move(quote)});
   }

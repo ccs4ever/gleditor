@@ -658,3 +658,15 @@ per-visitor table, the unify decision and the promote investigation are in
 - **No change needed.** The VQL view probes and vlace `linked` already ask `IsAbsent` (G8); it now
   reads the value as well as the table. vagent's `Find` consumer (`term.field`) reads a missing
   member as a falsy value, still true of `Absent`.
+
+#### G9 part 2
+
+- **vquery.** `vqlResultRows` skips an `Absent` result: no row, so a saved result store holds no
+  "false" for it. A query that returns only absent values writes an empty slice.
+- **vpl.** `persistedCellText` moved to `common/xanadu/vpl/persisted_text` and answers
+  `std::optional<std::string>`; `resultRows` skips a cell for which it answers nullopt. vpl's own
+  scalar-view path is unchanged (a scalar view is never absent).
+- **vprolog, vicon, vlace, vagent.** Nothing persists absence through them except via `promote`
+  and `program_export`, which now write the marker (see §28.5). The front ends need no dimension
+  table entry: they find `d.absent` by name like any other dimension, and the canonical list is
+  `kGenesisDimensionNames`.

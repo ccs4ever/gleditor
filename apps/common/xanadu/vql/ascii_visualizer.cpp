@@ -62,7 +62,7 @@ std::string formatCellBrief(const zigzag::ArenaManifold &manifold,
     if (val) {
       oss << ":@" << *val;
     }
-  } else if (kind == zigzag::absentValueKind) {
+  } else if (manifold.holdsAbsent(master)) {
     // Shown as what it is: a cell that holds false would read ":false".
     oss << ":absent";
   } else {
@@ -669,7 +669,7 @@ AsciiVisualizer::renderCellInspection(const zigzag::ArenaManifold &manifold,
 
   auto kind = manifold.valueKindOf(cell);
   oss << "ValueKind: ";
-  if (kind == zigzag::absentValueKind)
+  if (manifold.holdsAbsent(cell))
     oss << "Absent (no cell, not false)\n";
   else
     switch (kind) {
