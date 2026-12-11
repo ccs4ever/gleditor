@@ -11,6 +11,7 @@
 #include "../../apps/common/xanadu/vagent/meta.hpp"
 #include "../../apps/common/xanadu/vagent/records.hpp"
 #include "../../apps/common/xanadu/vagent/step_marks.hpp"
+#include "../../apps/common/xanadu/vagent/term_args.hpp"
 
 namespace {
 
@@ -72,6 +73,21 @@ struct ExecutorHarness {
     return value ? ctx.arena.asInt64(*value) : std::nullopt;
   }
 };
+
+// A term in the shape the matchers read: Vlog's, functor then arguments.
+static CellRef termOf(WorkerContext &ctx, std::string_view functor,
+                      std::initializer_list<CellRef> args = {}) {
+  return ctx.core.vlog().makeTerm(functor, args);
+}
+
+// A record literal's shape: the same term with each argument labelled.
+static CellRef
+recordOf(WorkerContext &ctx, std::string_view functor,
+         std::initializer_list<std::pair<std::string_view, CellRef>> fields) {
+  TermBuilder builder{ctx.core, functor};
+  for (const auto &[name, value] : fields) builder.field(name, value);
+  return builder.build();
+}
 
 // A var.slot's holder is a reference cell now, so a bound handle reads back
 // through the reference and not as a number.
@@ -223,10 +239,9 @@ TEST(VagentExecutorTest, HostVerbStatementRunsThroughTheSegmentSpine) {
       arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
   ASSERT_TRUE(grab.has_value());
   EXPECT_EQ(arena.textOf(*grab), "weather");
-  const auto arg =
-      zigzag::rankAfter(arena, *grab, step) | std::ranges::to<std::vector>();
+  const auto arg = termArgs(h.ctx.core, *grab);
   ASSERT_EQ(arg.size(), 1u);
-  EXPECT_EQ(arena.textOf(arg[0]), "cloudy");
+  EXPECT_EQ(arena.textOf(arg[0].value), "cloudy");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -378,15 +393,10 @@ TEST(VagentExecutorTest, EmitMarshalsRecordFieldsOntoThePayload) {
   ASSERT_TRUE(payloadRef.has_value());
   const auto payload = *payloadRef;
   EXPECT_EQ(arena.textOf(payload), "Seen");
-  const auto fields =
-      zigzag::rankAfter(arena, payload, h.ctx.core.dims().step) |
-      std::ranges::to<std::vector>();
+  const auto fields = termArgs(h.ctx.core, payload);
   ASSERT_EQ(fields.size(), 1u);
-  const auto fname =
-      arena.linked(fields[0], h.ctx.core.dims().name, DimVector::POS);
-  ASSERT_TRUE(fname.has_value());
-  EXPECT_EQ(arena.textOf(*fname), "v");
-  EXPECT_EQ(arena.textOf(fields[0]), "1");
+  EXPECT_EQ(fields[0].name, std::optional<std::string>{"v"});
+  EXPECT_EQ(arena.textOf(fields[0].value), "1");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -433,13 +443,7 @@ TEST(VagentExecutorTest, OnHandlerGuardArityBindsFromTheDeliveredPayload) {
       << "name-only Ping can't bind the declared field — handler "
          "skips, not faults";
 
-  const auto term  = arena.makeCell("Ping");
-  const auto field = arena.makeCell("5");
-  zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                   DimVector::POS, arena.makeCell("n")));
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                 h.ctx.core.dims().step, DimVector::POS, field));
+  const auto term = recordOf(h.ctx, "Ping", {{"n", arena.makeCell("5")}});
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
                         .percept     = "Ping",
@@ -465,17 +469,10 @@ TEST(VagentExecutorTest, OnHandlerFieldAccessReadsTheDeliveredPayload) {
   auto &arena = h.ctx.arena;
 
   const auto alarm = [&](std::string_view text, std::int64_t bits) {
-    const auto term  = arena.makeCell(text);
     const auto field = arena.makeCell(text);
     zigzag::expectWritten(arena.setValueBits(
         field, xanadu::ValueKind::Int64, std::bit_cast<std::uint64_t>(bits)));
-    zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                     DimVector::POS,
-                                     arena.makeCell("severity")));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS, field));
-    return term;
+    return recordOf(h.ctx, text, {{"severity", field}});
   };
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
@@ -673,12 +670,8 @@ TEST(VagentExecutorTest, AdoptMintsAnIntentionAndRunsItsSpine) {
       mintMetaBindSet(arena, h.ctx.core, h.ctx.core.home(), image->agentCell);
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
-  EXPECT_TRUE(meta.believes("weather", [&] {
-    const auto t = arena.makeCell("weather");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell("fog")));
-    return t;
-  }()));
+  EXPECT_TRUE(meta.believes("weather",
+                            termOf(h.ctx, "weather", {arena.makeCell("fog")})));
   const auto intentDim = h.ctx.core.findOrMintDimension("d.intention");
   EXPECT_TRUE(zigzag::rankAfter(arena, image->agentCell, intentDim).empty());
   EXPECT_EQ(arena.outstandingMarks(), 0u);
@@ -756,16 +749,10 @@ TEST(VagentExecutorTest, AwaitGuardFiltersTheWakePercept) {
   const auto iDim = h.ctx.core.findOrMintDimension("d.intention");
 
   const auto grant = [&](std::int64_t ok) {
-    const auto term  = arena.makeCell("Grant");
     const auto field = arena.makeCell(std::to_string(ok));
     zigzag::expectWritten(arena.setValueBits(field, xanadu::ValueKind::Int64,
                                              std::bit_cast<std::uint64_t>(ok)));
-    zigzag::expectWritten(arena.link(field, h.ctx.core.dims().name,
-                                     DimVector::POS, arena.makeCell("ok")));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS, field));
-    return term;
+    return recordOf(h.ctx, "Grant", {{"ok", field}});
   };
 
   ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
@@ -994,11 +981,10 @@ TEST(VagentExecutorTest, ToldFactAssertsInTheReceiversOwnTurn) {
       arena.linked(facts[0], h.ctx.core.dims().grab, DimVector::POS);
   ASSERT_TRUE(grab.has_value());
   EXPECT_EQ(arena.textOf(*grab), "reading");
-  const auto args = zigzag::rankAfter(arena, *grab, h.ctx.core.dims().step) |
-                    std::ranges::to<std::vector>();
+  const auto args = termArgs(h.ctx.core, *grab);
   ASSERT_EQ(args.size(), 2u);
-  EXPECT_EQ(arena.textOf(args[0]), "left");
-  EXPECT_EQ(arena.textOf(args[1]), "4");
+  EXPECT_EQ(arena.textOf(args[0].value), "left");
+  EXPECT_EQ(arena.textOf(args[1].value), "4");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -1277,14 +1263,9 @@ TEST(VagentExecutorTest, BeliefAwaitTestsTheBankAndWakesOnTheFact) {
   // A price("oil", 5) fact doesn't satisfy the structural match —
   // the marshal's own tell-term minting makes the delivered cell.
   const auto tell = [&](std::string_view qty) {
-    const auto term = arena.makeCell("price");
-    zigzag::expectWritten(arena.link(
-        zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-        h.ctx.core.dims().step, DimVector::POS, arena.makeCell("oil")));
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, term, h.ctx.core.dims().step),
-                   h.ctx.core.dims().step, DimVector::POS,
-                   arena.makeCell(std::string{qty})));
+    const auto term =
+        termOf(h.ctx, "price",
+               {arena.makeCell("oil"), arena.makeCell(std::string{qty})});
     exec.deliver(arena, h.ctx.core,
                  Delivery{.agent       = image->agentCell,
                           .kind        = "tell",
@@ -1362,10 +1343,8 @@ TEST(VagentExecutorTest, MaintainMonitorsHoldsAndFiresARestorer) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    const auto t = arena.makeCell("level");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell(std::string{value})));
-    return meta.believes("level", t);
+    return meta.believes(
+        "level", termOf(h.ctx, "level", {arena.makeCell(std::string{value})}));
   };
 
   // The monitor mints on Tick; the same settle sees the empty bank
@@ -1427,10 +1406,8 @@ TEST(VagentExecutorTest, MaintainStaysDormantWhileHoldsIsTrue) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    const auto t = arena.makeCell("level");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell(std::string{value})));
-    return meta.believes("level", t);
+    return meta.believes(
+        "level", termOf(h.ctx, "level", {arena.makeCell(std::string{value})}));
   };
   EXPECT_TRUE(levelHolds("9"));
   EXPECT_FALSE(levelHolds("0"));
@@ -1460,10 +1437,8 @@ TEST(VagentExecutorTest, MaintainHoldsConjunctsAndTheScalarHalf) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
   const auto levelHolds = [&](std::string_view value) {
-    const auto t = arena.makeCell("level");
-    zigzag::expectWritten(arena.link(t, h.ctx.core.dims().step, DimVector::POS,
-                                     arena.makeCell(std::string{value})));
-    return meta.believes("level", t);
+    return meta.believes(
+        "level", termOf(h.ctx, "level", {arena.makeCell(std::string{value})}));
   };
 
   // level(9) already held at adoption: Passes's `& 3 > 2` remainder
@@ -2015,6 +1990,30 @@ TEST(VagentExecutorTest, AdoptArgsBindPositionallyIntoTheWhereGuard) {
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
   ASSERT_EQ(outbox.size(), 1u);
   EXPECT_EQ(outbox[0].payload, "High");
+  EXPECT_EQ(arena.outstandingMarks(), 0u);
+}
+
+// R4: argValuesOf judged a goal-call argument compound when it had following
+// siblings on the arguments rank, which is true of every argument but the last.
+// A text argument that is not last must still bind as its text.
+TEST(VagentExecutorTest, AdoptBindsNonLastTextArgsAsText) {
+  ExecutorHarness h;
+  VagentExecutor exec;
+  const auto image =
+      h.lower("module demo\nevent Tick\nevent Hit\nevent Miss\n"
+              "goal Work(a: Str, b: Str, c: Str) perform\n"
+              "agent A {\n"
+              "  on Tick { adopt Work(\"x\", \"y\", \"z\") }\n"
+              "  plan p for Work(a, b, c) where a == \"x\" { emit Hit{} }\n"
+              "  plan q for Work(a, b, c) where a != \"x\" { emit Miss{} }\n"
+              "}");
+  ASSERT_TRUE(image);
+  auto &arena = h.ctx.arena;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto outbox =
+      VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
+  ASSERT_EQ(outbox.size(), 1u);
+  EXPECT_EQ(outbox[0].payload, "Hit");
   EXPECT_EQ(arena.outstandingMarks(), 0u);
 }
 
@@ -2647,11 +2646,8 @@ TEST(VagentExecutorTest, AskWithAMalformedTermAnswersRemoteFault) {
       VagentExecutor::drainOutbox(arena, h.ctx.core, image->agentCell);
   ASSERT_EQ(outbox.size(), 1u);
   // A two-arg `stock` term: one arg over the declared arity.
-  const auto bad = arena.makeCell("stock");
-  for (const auto arg : {"a", "b"})
-    zigzag::expectWritten(arena.link(
-        zigzag::rankTail(arena, bad, h.ctx.core.dims().step),
-        h.ctx.core.dims().step, DimVector::POS, arena.makeCell(arg)));
+  const auto bad =
+      termOf(h.ctx, "stock", {arena.makeCell("a"), arena.makeCell("b")});
   exec.deliver(arena, h.ctx.core,
                Delivery{.agent       = image->agentCell,
                         .id          = outbox[0].id,
@@ -2856,24 +2852,15 @@ TEST(VagentBeliefTest, CompoundTermsMatchStructurallyNotByIdentity) {
   ASSERT_TRUE(binds) << binds.error();
   MetaRuntime meta(h.ctx.core, h.ctx.vm, *binds);
 
-  auto &arena     = h.ctx.arena;
-  const auto step = h.ctx.core.dims().step;
+  auto &arena = h.ctx.arena;
   // Two distinct cells encoding the same functor tree threat(fang).
   const auto makeTerm = [&]() {
-    const auto t = arena.makeCell("threat");
-    zigzag::expectWritten(
-        arena.link(t, step, DimVector::POS, arena.makeCell("fang")));
-    return t;
+    return termOf(h.ctx, "threat", {arena.makeCell("fang")});
   };
   const auto first = makeTerm();
   const auto twin  = makeTerm();
-  const auto other = [&]() {
-    const auto t = arena.makeCell("threat");
-    zigzag::expectWritten(
-        arena.link(t, step, DimVector::POS, arena.makeCell("swarm")));
-    return t;
-  }();
-  const auto peer = arena.makeCell("peer-a");
+  const auto other = termOf(h.ctx, "threat", {arena.makeCell("swarm")});
+  const auto peer  = arena.makeCell("peer-a");
 
   ASSERT_TRUE(meta.believe("alert", first, peer, 1));
   EXPECT_TRUE(meta.believes("alert", twin));

@@ -2,15 +2,18 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "common/xanadu/vagent/checker.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
+#include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/vagent/pattern_vars.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 
 namespace {
@@ -144,16 +147,10 @@ Descriptor mintDescriptor(MetaHarness &h, CellRef head) {
 // Pattern variables are Vlog variable cells
 // ---------------------------------------------------------------------------
 
-/// A term cell with its arguments chained flat on +d.step, the shape
-/// marshalTermExpr writes.
+/// A term cell in the shape marshalTermExpr writes: Vlog's.
 CellRef mintTerm(MetaHarness &h, std::string_view functor,
                  std::initializer_list<CellRef> args) {
-  const auto term = h.arena.makeCell(functor);
-  for (const auto arg : args)
-    zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, term, h.core.dims().step),
-                     h.core.dims().step, Posward, arg));
-  return term;
+  return h.core.vlog().makeTerm(functor, args);
 }
 
 TEST(VagentMetaTest, PatternVariableBindsByUnification) {
@@ -218,6 +215,118 @@ TEST(VagentMetaTest, ConstantStartingWithQuestionMarkIsNotAVariable) {
   const auto vp  = mintTerm(h, "p", {var});
   EXPECT_TRUE(h.rt().unifyCollect(vp, lit, env));
   EXPECT_EQ(env.at("q"), CellValue{std::string{"?x"}});
+}
+
+std::unique_ptr<Expr> intExpr(std::string text) {
+  auto e  = std::make_unique<Expr>();
+  e->kind = ExprKind::Integer;
+  e->text = std::move(text);
+  return e;
+}
+
+std::unique_ptr<Expr>
+recordExpr(std::string functor,
+           std::vector<std::pair<std::string, std::unique_ptr<Expr>>> fields) {
+  auto e  = std::make_unique<Expr>();
+  e->kind = ExprKind::Record;
+  e->text = std::move(functor);
+  for (auto &[name, value] : fields) {
+    e->names.push_back(std::move(name));
+    e->children.push_back(std::move(value));
+  }
+  return e;
+}
+
+CellRef marshalled(MetaHarness &h, const Expr &expr) {
+  const auto cell = marshalTermExpr(h.arena, h.core, expr);
+  EXPECT_TRUE(cell.has_value());
+  return cell.value_or(zigzag::noCell);
+}
+
+// V1c: a nested compound keeps its own arguments instead of splicing them into
+// the enclosing term's rank (the old shape needed a mark for that).
+TEST(VagentMetaTest, NestedFactsMarshalAndMatch) {
+  MetaHarness h;
+  std::vector<std::pair<std::string, std::unique_ptr<Expr>>> inner1, outer1;
+  inner1.emplace_back("x", intExpr("1"));
+  outer1.emplace_back("loc", recordExpr("Inner", std::move(inner1)));
+  outer1.emplace_back("n", intExpr("7"));
+  const auto fact = marshalled(h, *recordExpr("Outer", std::move(outer1)));
+
+  auto vlog         = h.core.vlog();
+  const auto fields = vlog.argumentsOf(fact);
+  ASSERT_EQ(fields.size(), 2U) << "Inner's argument must not join Outer's";
+  const auto loc = vlog.fieldOf(fact, "loc");
+  ASSERT_TRUE(loc.has_value());
+  EXPECT_EQ(h.arena.textOf(vlog.deref(*loc)), "Inner");
+  EXPECT_EQ(vlog.argumentsOf(vlog.deref(*loc)).size(), 1U);
+
+  // A pattern with a variable inside the nested record captures through it.
+  auto vars = PatternVars::over(h.core);
+  PatternScope scope;
+  auto innerPattern = recordExpr("Inner", {});
+  auto var          = std::make_unique<Expr>();
+  var->kind         = ExprKind::LogicVariable;
+  var->text         = "q";
+  innerPattern->names.push_back("x");
+  innerPattern->children.push_back(std::move(var));
+  std::vector<std::pair<std::string, std::unique_ptr<Expr>>> outer2;
+  outer2.emplace_back("loc", std::move(innerPattern));
+  outer2.emplace_back("n", intExpr("7"));
+  const auto pattern = marshalPatternExpr(
+      h.arena, h.core, *recordExpr("Outer", std::move(outer2)), vars, scope);
+  ASSERT_TRUE(pattern.has_value());
+  std::map<std::string, CellValue, std::less<>> env;
+  EXPECT_TRUE(h.rt().unifyCollect(*pattern, fact, env));
+  EXPECT_EQ(env.count("q"), 1U);
+
+  // The same shape with a different nested value does not match.
+  std::vector<std::pair<std::string, std::unique_ptr<Expr>>> inner3, outer3;
+  inner3.emplace_back("x", intExpr("2"));
+  outer3.emplace_back("loc", recordExpr("Inner", std::move(inner3)));
+  outer3.emplace_back("n", intExpr("7"));
+  const auto other = marshalled(h, *recordExpr("Outer", std::move(outer3)));
+  EXPECT_FALSE(h.rt().believes("o", other));
+  ASSERT_TRUE(h.rt().believe("o", fact, h.arena.makeCell("peer"), 1));
+  EXPECT_TRUE(h.rt().believes("o", fact));
+  EXPECT_FALSE(h.rt().believes("o", other));
+}
+
+// V1c: field names are part of a record's identity, so P{a:1} and P{b:1} are
+// different facts. Field order is still significant until V1d.
+TEST(VagentMetaTest, RecordsWithDifferentFieldNamesAreDifferentFacts) {
+  MetaHarness h;
+  const auto make = [&](std::string field) {
+    std::vector<std::pair<std::string, std::unique_ptr<Expr>>> f;
+    f.emplace_back(std::move(field), intExpr("1"));
+    return marshalled(h, *recordExpr("P", std::move(f)));
+  };
+  const auto a    = make("a");
+  const auto b    = make("b");
+  const auto twin = make("a");
+  ASSERT_TRUE(h.rt().believe("p", a, h.arena.makeCell("peer"), 1));
+  EXPECT_TRUE(h.rt().believes("p", twin));
+  EXPECT_FALSE(h.rt().believes("p", b));
+  std::map<std::string, CellValue, std::less<>> env;
+  EXPECT_FALSE(h.rt().unifyCollect(b, a, env));
+}
+
+// R3: a record key is a cell with text and no value, as unlike a variable as a
+// cell gets, but it used to sit on the same d.vars rank Vlog reads as "these
+// are variables", so a rank-membership test took it for one.
+TEST(VagentMetaTest, RecordKeyIsNotAVariable) {
+  MetaHarness h;
+  auto vars = PatternVars::over(h.core);
+  const auto record =
+      varsRecord(h.arena, h.core, h.agentCell, "priority", true);
+  ASSERT_TRUE(record.has_value());
+  EXPECT_FALSE(vars.isVar(*record));
+  EXPECT_FALSE(vars.vlog.isUnbound(*record));
+  EXPECT_NE(recordKeyDim(h.core), h.core.dims().vars);
+  EXPECT_TRUE(h.arena.linked(h.agentCell, recordKeyDim(h.core), Posward));
+  EXPECT_FALSE(h.arena.linked(h.agentCell, h.core.dims().vars, Posward));
+  // And a real variable still is one.
+  EXPECT_TRUE(vars.isVar(vars.make("v")));
 }
 
 TEST(VagentMetaTest, TextIsNotCoercedToANumberWhenRead) {
@@ -710,7 +819,7 @@ TEST(VagentMetaTest, WeightValueLabelAndNextRand) {
                                      h.arena.makeScalarCell(0.75)));
   EXPECT_EQ(h.rt().weightOf(junction), 0.75);
 
-  // Labelled arm: the agent's d.vars record keyed by the label.
+  // Labelled arm: the agent's keyed record for the label.
   const auto named = h.arena.makeCell();
   zigzag::expectWritten(h.arena.link(named, h.core.dims().name, Posward,
                                      h.arena.makeCell("syn:key")));
@@ -718,8 +827,8 @@ TEST(VagentMetaTest, WeightValueLabelAndNextRand) {
   zigzag::expectWritten(h.arena.link(record, h.core.dims().values, Posward,
                                      h.arena.makeScalarCell(1.25)));
   zigzag::expectWritten(
-      h.arena.link(zigzag::rankTail(h.arena, h.agentCell, h.core.dims().vars),
-                   h.core.dims().vars, Posward, record));
+      h.arena.link(zigzag::rankTail(h.arena, h.agentCell, recordKeyDim(h.core)),
+                   recordKeyDim(h.core), Posward, record));
   EXPECT_EQ(h.rt().weightOf(named), 1.25);
 
   // value_of is the rendered content; label_of the +d.name text.

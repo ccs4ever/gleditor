@@ -168,15 +168,14 @@ TEST(VortexAbsentAnswerTest, VqlFieldProbeAnswersAbsentOrTheNeighbour) {
 
 TEST(VortexAbsentAnswerTest, FindAbsentIsToldFromAMemberHoldingFalse) {
   Harness h;
-  const auto term   = h.arena.makeCell("term");
-  const auto member = h.arena.makeScalarCell(false);
-  const auto label  = h.arena.makeCell("field");
-  ASSERT_TRUE(h.arena.link(term, h.core.dims().step, DimVector::POS, member));
-  ASSERT_TRUE(h.arena.link(member, h.core.dims().name, DimVector::POS, label));
+  auto vlog       = h.core.vlog();
+  const auto term = vlog.makeRecord(
+      "term", {zigzag::Argument{h.arena.makeScalarCell(false), "field"}});
+  ASSERT_TRUE(term.has_value());
   const auto find = [&](const std::string_view name) {
     const auto op   = h.vm.mintOpcode(OpcodeKind::Find);
     const auto slot = h.arena.makeCell("find-answer");
-    h.core.bindInput(op, h.core.makeReference(term).value());
+    h.core.bindInput(op, h.core.makeReference(*term).value());
     h.core.bindInput(op, h.arena.makeCell(name));
     h.core.bindOutput(op, slot);
     const auto result = h.vm.step(h.vm.spawnCursor(op));

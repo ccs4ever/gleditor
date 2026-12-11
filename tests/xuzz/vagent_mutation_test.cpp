@@ -500,7 +500,7 @@ TEST(VagentMutationTest, GraftHandlerAppendsWithPriority) {
   ASSERT_TRUE(clause.has_value()) << clause.error();
   EXPECT_EQ(h.rt().clausesOf(event).back(), *clause);
   EXPECT_EQ(h.rt().labelOf(*clause), "watch");
-  const auto record = h.arena.linked(*clause, h.core.dims().vars, Posward);
+  const auto record = h.arena.linked(*clause, recordKeyDim(h.core), Posward);
   ASSERT_TRUE(record.has_value());
   EXPECT_EQ(h.arena.textOf(*record), "priority");
   EXPECT_EQ(
@@ -950,7 +950,7 @@ TEST(VagentMutationTest, SproutSynapseShape) {
   for (const auto &[key, want] : fields) {
     bool seen = false;
     for (const auto rec :
-         zigzag::rankAfter(h.arena, *junction, h.core.dims().vars))
+         zigzag::rankAfter(h.arena, *junction, recordKeyDim(h.core)))
       if (h.arena.textOf(rec) == key) {
         seen = true;
         EXPECT_EQ(
@@ -1016,8 +1016,8 @@ TEST(VagentMutationTest, PatchIntReadsScalarCellsNotText) {
     zigzag::expectWritten(
         h.arena.link(rec, h.core.dims().values, Posward, value));
     zigzag::expectWritten(
-        h.arena.link(zigzag::rankTail(h.arena, patch, h.core.dims().vars),
-                     h.core.dims().vars, Posward, rec));
+        h.arena.link(zigzag::rankTail(h.arena, patch, recordKeyDim(h.core)),
+                     recordKeyDim(h.core), Posward, rec));
   };
   field("ordinal", h.arena.makeScalarCell(std::int64_t{-7}));
   field("priority", h.arena.makeCell("12"));

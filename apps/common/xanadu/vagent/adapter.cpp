@@ -6,6 +6,7 @@
 #include "meta.hpp"
 #include "percept_codec.hpp"
 #include "records.hpp"
+#include "term_args.hpp"
 
 #include <bit>
 #include <format>
@@ -68,19 +69,6 @@ memberPidOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   return r ? *r : noCell;
 }
 
-/// The +d.step/+d.name field envelope a fault payload carries —
-/// `occurrence.<name>` on an `on EffectFailed` handler reads these
-/// children back. The executor's own raise path mints the same shape.
-void replyField(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
-                CellRef payload, std::string_view name, std::string_view text) {
-  const auto value = arena.makeCell(text);
-  zigzag::expectWritten(
-      arena.link(zigzag::rankTail(arena, payload, core.dims().step),
-                 core.dims().step, DimVector::POS, value));
-  zigzag::expectWritten(arena.link(value, core.dims().name, DimVector::POS,
-                                   arena.makeCell(name)));
-}
-
 } // namespace
 
 VagentAdapter::VagentAdapter(VagentExecutor executor)
@@ -126,46 +114,7 @@ std::string VagentAdapter::stageSend(
   outField("percept", arena.makeCell(std::string{percept}));
   outField("targetMember", refCell(arena, core, targetMember));
   if (!fields.empty()) {
-    const auto payload = arena.makeCell(percept);
-    for (const auto &[field, value] : fields) {
-      // marshalTermExpr's dual channels: typed bits for bound-value
-      // reads, text for the wire render and term equality.
-      const auto cell = std::visit(
-          [&](const auto &v) -> CellRef {
-            using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, std::string>) {
-              return arena.makeCell(v);
-            } else if constexpr (std::is_same_v<
-                                     T, zigzag::vortex::CellReference>) {
-              return zigzag::vortex::makeReferenceCell(arena, v);
-            } else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
-              // A percept field with no value is no term: the sender omits it.
-              throw std::invalid_argument(
-                  "a percept field cannot carry an absent value");
-            } else {
-              const auto c = arena.makeCell(std::format("{}", v));
-              if constexpr (std::is_same_v<T, bool>) {
-                zigzag::expectWritten(arena.setValueBits(
-                    c, xanadu::ValueKind::Bool, static_cast<std::uint64_t>(v)));
-              } else if constexpr (std::is_same_v<T, std::int64_t>) {
-                zigzag::expectWritten(
-                    arena.setValueBits(c, xanadu::ValueKind::Int64,
-                                       std::bit_cast<std::uint64_t>(v)));
-              } else {
-                zigzag::expectWritten(
-                    arena.setValueBits(c, xanadu::ValueKind::Double,
-                                       xanadu::canonicalDoubleBits(v)));
-              }
-              return c;
-            }
-          },
-          value);
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, payload, core.dims().step),
-                     core.dims().step, DimVector::POS, cell));
-      zigzag::expectWritten(arena.link(cell, core.dims().name, DimVector::POS,
-                                       arena.makeCell(field)));
-    }
+    const auto payload = marshalFields(core, percept, fields);
     outField("payload", refCell(arena, core, payload));
   }
   const auto requestId = std::string{id};
@@ -524,41 +473,31 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
     PerceptSpec spec{.name = percept};
     if (entry.payloadCell != noCell) {
       // The flat Name{f: v} codec admits only named scalar fields.
-      // An unnamed child would silently drop off the arg list, a
-      // +d.marshal-marked compound head leaks its own args into the
-      // rank as apparent siblings — +d.step is one dimension, so the
-      // marshal's mark is the only surviving signal — and a
-      // reference cell is a live arena position that means
-      // nothing off-node. Any of them renders a corrupt percept —
-      // refuse the send honestly instead, the same deliveryFailed
-      // arm transport faults take.
-      const auto marshal = core.findOrMintDimension("d.marshal");
-      for (const CellRef child :
-           zigzag::rankAfter(arena, entry.payloadCell, core.dims().step)) {
-        const auto refMarked = [&] {
-          return arena.handleTarget(child).has_value();
-        };
-        if (!arena.linked(child, core.dims().name) ||
-            arena.linked(child, marshal, DimVector::POS) || refMarked()) {
+      // An unnamed argument would silently drop off the field list, a
+      // nested term has no scalar spelling, and a reference cell is a
+      // live arena position that means nothing off-node. Any of them
+      // renders a corrupt percept — refuse the send honestly instead,
+      // the same deliveryFailed arm transport faults take.
+      const auto args = termArgs(core, entry.payloadCell);
+      for (const auto &arg : args) {
+        if (!arg.name || isCompound(core, arg.value) ||
+            arena.handleTarget(arg.value).has_value()) {
           executor_.deliveryFailed(arena, core, entry,
                                    DeliveryCause::Unmarshalable);
           return;
         }
       }
-      for (const CellRef child :
-           zigzag::rankAfter(arena, entry.payloadCell, core.dims().step)) {
-        const auto n = arena.linked(child, core.dims().name);
-        if (!n) continue;
+      for (const auto &arg : args) {
         zigzag::vortex::CellValue v;
-        if (const auto i = arena.asInt64(child))
+        if (const auto i = arena.asInt64(arg.value))
           v = *i;
-        else if (const auto d = arena.asDouble(child))
+        else if (const auto d = arena.asDouble(arg.value))
           v = *d;
-        else if (const auto b = arena.asBool(child))
+        else if (const auto b = arena.asBool(arg.value))
           v = *b;
         else
-          v = std::string{arena.textOf(child)};
-        spec.fields.emplace_back(std::string{arena.textOf(*n)}, v);
+          v = std::string{arena.textOf(arg.value)};
+        spec.fields.emplace_back(*arg.name, v);
       }
     }
     // Only the kinds `deliver` routes into +d.inbox change what the
@@ -652,11 +591,11 @@ void VagentAdapter::drain(zigzag::vortex::WorkerContext &ctx,
         // Handlers read occurrence.capacity/method/cause — the
         // fielded record — while the parked wait takes the same
         // cause off the journal's fault record into its else ladder.
-        const auto payload = arena.makeCell("EffectFailed");
-        replyField(arena, core, payload, "capacity", entry.capacity);
-        replyField(arena, core, payload, "method", entry.payload);
-        replyField(arena, core, payload, "cause", fault);
-        reply.payloadCell = payload;
+        TermBuilder payload{core, "EffectFailed"};
+        payload.field("capacity", arena.makeCell(entry.capacity))
+            ->field("method", arena.makeCell(entry.payload))
+            ->field("cause", arena.makeCell(fault));
+        reply.payloadCell = payload.build();
       }
       executor_.deliver(arena, core, reply);
       continue;

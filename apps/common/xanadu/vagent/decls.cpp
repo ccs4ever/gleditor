@@ -325,15 +325,13 @@ struct Lowerer {
         return std::unexpected(
             Diagnostic{DiagnosticCode::InvalidPosition,
                        "goal-call argument is not a named call", expr.loc});
-      const auto cell = arena.makeCell(expr.children.front()->text);
+      std::vector<CellRef> args;
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
         auto arg = marshalArg(*expr.children[i]);
         if (!arg) return arg;
-        zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, cell, dims().step), dims().step,
-                       DimVector::POS, *arg));
+        args.push_back(*arg);
       }
-      return cell;
+      return core.vlog().makeTerm(expr.children.front()->text, args);
     }
     default:
       return std::unexpected(
@@ -364,15 +362,13 @@ struct Lowerer {
           std::format("goal '{}' takes {} argument(s), call carries {}", name,
                       it->second.size(), arity),
           call.loc});
-    const auto cell = arena.makeCell(name);
+    std::vector<CellRef> args;
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       auto arg = marshalArg(*call.children[i]);
       if (!arg) return std::unexpected(arg.error());
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, cell, dims().step), dims().step,
-                     DimVector::POS, *arg));
+      args.push_back(*arg);
     }
-    return cell;
+    return core.vlog().makeTerm(name, args);
   }
 
   // The host-step cell: +d.verb names the MetaRuntime entry point, the
@@ -394,8 +390,8 @@ struct Lowerer {
                     std::format("{}:else", label(clauseName)), Type{"<any>"});
   }
 
-  // A named call `F(a1, a2)` → a term cell named F whose +d.step
-  // children are the marshaled args — the payload shape the
+  // A named call `F(a1, a2)` → a term cell named F whose Vlog
+  // arguments are the marshaled args — the payload shape the
   // install/mount verbs and creation members all marshal to.
   std::expected<CellRef, Diagnostic> marshalCallPayload(const Expr &call) {
     if (call.children.empty() ||
@@ -403,15 +399,13 @@ struct Lowerer {
       return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
                                         "operand is not a named call",
                                         call.loc});
-    auto payload = arena.makeCell(call.children.front()->text);
+    std::vector<CellRef> args;
     for (std::size_t i = 1; i < call.children.size(); ++i) {
       auto arg = marshalArg(*call.children[i]);
       if (!arg) return std::unexpected(arg.error());
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, payload, dims().step), dims().step,
-                     DimVector::POS, *arg));
+      args.push_back(*arg);
     }
-    return payload;
+    return core.vlog().makeTerm(call.children.front()->text, args);
   }
 
   std::expected<CellRef, Diagnostic>
@@ -438,15 +432,13 @@ struct Lowerer {
       // Args marshal on a term cell named by the method — the
       // executor's argValuesOf reads its +d.step children like every
       // other staged payload.
-      const auto payload = arena.makeCell(callee.text);
+      std::vector<CellRef> payloadArgs;
       for (std::size_t i = 1; i < expr.children.size(); ++i) {
         auto arg = marshalArg(*expr.children[i]);
         if (!arg) return std::unexpected(arg.error());
-        zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, payload, dims().step),
-                       dims().step, DimVector::POS, *arg));
+        payloadArgs.push_back(*arg);
       }
-      field("payload", payload);
+      field("payload", core.vlog().makeTerm(callee.text, payloadArgs));
       if (fx != effectSigs_.end()) {
         // V6: the signature's `within` is the park's deadline — the
         // binding's turn-clock is turns, like every other wait. `else`
@@ -585,15 +577,14 @@ struct Lowerer {
         return std::unexpected(Diagnostic{DiagnosticCode::InvalidPosition,
                                           "ask's peer is not a name",
                                           expr.loc});
-      auto payload = arena.makeCell(callee.text);
+      std::vector<CellRef> payloadArgs;
       for (std::size_t i = 1; i < call.children.size(); ++i) {
         auto arg = marshalTerm(*call.children[i]);
         if (!arg) return std::unexpected(arg.error());
-        zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, payload, dims().step),
-                       dims().step, DimVector::POS, *arg));
+        payloadArgs.push_back(*arg);
       }
-      const auto step = arena.makeCell();
+      const auto payload = core.vlog().makeTerm(callee.text, payloadArgs);
+      const auto step    = arena.makeCell();
       marks().markVerb(arena, step, verb);
       const auto field = [&](std::string_view name, CellRef value) {
         if (const auto rec = varsRecord(arena, core, step, name, true))
@@ -840,7 +831,7 @@ struct Lowerer {
                                           "emit's operand is not an event "
                                           "value",
                                           expr.loc});
-      // Field-carrying payload: values marshal as +d.step children
+      // Field-carrying payload: values marshal as Vlog arguments
       // (the term-cell convention), each labeled +d.name with its
       // record field name — textOf(payload) still reads the event
       // name for drain and await matching.
@@ -1215,6 +1206,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, image.directory, agents), agents,
                    DimVector::POS, image.agentCell));
+    writeLineageShape(arena, core, image.agentCell);
     // $-reserved seeds — the names the turn runtime binds
     // ($turn/$step/$stats) are claimed in the image so user minting
     // collides at reservedName instead of at runtime.
@@ -1340,7 +1332,7 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // scalar condition — emitHead cannot lower it and the stub
         // fallback would mint a vacuous `true`. Top-level `&`
         // conjuncts split: belief conjuncts marshal as unification
-        // patterns on a holdsBelief container's +d.grab, the scalar
+        // patterns on a holdsBelief container's +d.step, the scalar
         // remainder lowers as holdsTest, and the monitor rung ANDs
         // the two under one substitution env. A `?name` the patterns
         // capture becomes a holdsTest parameter, so the remainder
@@ -1393,12 +1385,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
                 errors.push_back(pattern.error());
                 return;
               }
-              // +d.grab is the membership dim — the patterns'
-              // +d.step args share its chain, so +d.step itself
-              // cannot separate sibling patterns.
+              // +d.step is the membership dim. A pattern's own arguments
+              // hang off its +d.grab, so +d.grab would splice them into
+              // the container's rank as apparent sibling patterns.
               zigzag::expectWritten(
-                  arena.link(zigzag::rankTail(arena, container, dims().grab),
-                             dims().grab, DimVector::POS, *pattern));
+                  arena.link(zigzag::rankTail(arena, container, dims().step),
+                             dims().step, DimVector::POS, *pattern));
             }
             if (const auto rec =
                     varsRecord(arena, core, sym, "holdsBelief", true))

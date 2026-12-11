@@ -494,6 +494,11 @@ runGenesis(const xanadu::Store &lineage, const xanadu::Store &received,
     return std::unexpected(ok.error());
   if (const auto ok = requireRoot(roots.imageRecord, "image record"); !ok)
     return std::unexpected(ok.error());
+  // The store's shape before anything is read in it: an agent written in an
+  // older term shape would bind and then match nothing.
+  if (const auto shape = checkLineageShape(arena, core, roots.agentCell);
+      !shape)
+    return std::unexpected("genesis: " + shape.error().describe());
   // programRef is an image-side ref: a persistent position inside the
   // band — an ephemeral ref or one past the extent is no lineage.
   if (zigzag::isEphemeral(roots.programRoot) ||

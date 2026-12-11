@@ -3,6 +3,7 @@
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/vagent/pattern_vars.hpp"
 #include "common/xanadu/vagent/records.hpp"
+#include "common/xanadu/vagent/term_args.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -870,20 +871,18 @@ MetaRunOutcome MetaRuntime::runFragment(CellRef head,
 
 namespace {
 
-/// `d.grab`-term equality: identical content plus pairwise `+d.step`
-/// children — atoms and functor trees alike. Unification over
-/// variable-bearing patterns is the inlined clause-walk's job (§3.8);
-/// the host verb stays on the decidable fragment.
-bool beliefTermEquals(zigzag::ArenaManifold &arena, DimRef step, CellRef a,
-                      CellRef b) {
-  if (arena.textOf(a) != arena.textOf(b)) return false;
-  const auto aChildren =
-      std::ranges::to<std::vector>(zigzag::rankAfter(arena, a, step));
-  const auto bChildren =
-      std::ranges::to<std::vector>(zigzag::rankAfter(arena, b, step));
-  if (aChildren.size() != bChildren.size()) return false;
-  for (std::size_t i = 0; i < aChildren.size(); ++i)
-    if (!beliefTermEquals(arena, step, aChildren[i], bChildren[i]))
+/// Ground-term equality: identical content, then the same arguments pairwise
+/// under the same labels, atoms and functor trees alike. Retired in V1d, which
+/// replaces this walk with Vlog::unify; until then it reads the Vlog shape and
+/// is order-sensitive over a record's fields.
+bool beliefTermEquals(VortexCore &core, CellRef a, CellRef b) {
+  if (core.arena().textOf(a) != core.arena().textOf(b)) return false;
+  const auto aArgs = termArgs(core, a);
+  const auto bArgs = termArgs(core, b);
+  if (aArgs.size() != bArgs.size()) return false;
+  for (std::size_t i = 0; i < aArgs.size(); ++i)
+    if (aArgs[i].name != bArgs[i].name ||
+        !beliefTermEquals(core, aArgs[i].value, bArgs[i].value))
       return false;
   return true;
 }
@@ -916,17 +915,15 @@ std::vector<CellRef> MetaRuntime::beliefsOf(std::string_view predicate) const {
 bool MetaRuntime::believes(std::string_view predicate, CellRef term) const {
   auto &arena     = core_.arena();
   const auto grab = core_.dims().grab;
-  const auto step = core_.dims().step;
   for (const auto clause : beliefsOf(predicate)) {
     const auto head = arena.linked(clause, grab, Posward);
-    if (head.has_value() && beliefTermEquals(arena, step, *head, term))
-      return true;
+    if (head.has_value() && beliefTermEquals(core_, *head, term)) return true;
   }
   return false;
 }
 
 bool MetaRuntime::termEquals(CellRef a, CellRef b) const {
-  return beliefTermEquals(core_.arena(), core_.dims().step, a, b);
+  return beliefTermEquals(core_, a, b);
 }
 
 bool MetaRuntime::termUnifies(CellRef pattern, CellRef fact) const {
@@ -944,14 +941,14 @@ CellValue MetaRuntime::factValue(CellRef cell) const {
   if (const auto n = arena.asInt64(cell)) return CellValue{*n};
   if (const auto d = arena.asDouble(cell)) return CellValue{*d};
   if (const auto b = arena.asBool(cell)) return CellValue{*b};
-  // Term args marshal flat on the +d.step chain — a leaf's own +d.step
-  // edge is its *next sibling*, not a child, so "has step links" cannot
-  // mark a cell compound. What a variable captures at an argument slot is
-  // always the leaf value; a whole-term capture is the unification
-  // caller's business (it holds the CellRef, not a CellValue).
+  // A compound capture reads as its functor text here; V1d makes a subterm
+  // capture the cell itself. The unification caller holds the CellRef, not a
+  // CellValue.
   return CellValue{std::string{arena.textOf(cell)}};
 }
 
+// Retired in V1d: Vlog::unify is the one unifier. Until then this reads the
+// Vlog term shape and pairs arguments by position, labels included.
 bool MetaRuntime::unifyCollect(
     CellRef pattern, CellRef fact,
     std::map<std::string, CellValue, std::less<>> &env) const {
@@ -972,13 +969,15 @@ bool MetaRuntime::unifyCollect(
       return true;
     }
     if (arena.textOf(p) != arena.textOf(f)) return false;
-    const auto pChildren = std::ranges::to<std::vector>(
-        zigzag::rankAfter(arena, p, core_.dims().step));
-    const auto fChildren = std::ranges::to<std::vector>(
-        zigzag::rankAfter(arena, f, core_.dims().step));
-    if (pChildren.size() != fChildren.size()) return false;
-    for (std::size_t i = 0; i < pChildren.size(); ++i)
-      if (!walk(pChildren[i], fChildren[i])) return false;
+    const auto pArgs = termArgs(core_, p);
+    const auto fArgs = termArgs(core_, f);
+    if (pArgs.size() != fArgs.size()) return false;
+    for (std::size_t i = 0; i < pArgs.size(); ++i) {
+      if (pArgs[i].name != fArgs[i].name) return false;
+      // The pattern side is walked by position: a bound variable's value is
+      // the fact cell it was bound to, which would stop it being a variable.
+      if (!walk(pArgs[i].position, fArgs[i].value)) return false;
+    }
     return true;
   };
   bool matched = walk(pattern, fact);
@@ -1048,7 +1047,6 @@ MetaRuntime::believe(std::string_view predicate, CellRef term, CellRef peer,
 std::size_t MetaRuntime::forget(std::string_view predicate, CellRef term) {
   auto &arena     = core_.arena();
   const auto grab = core_.dims().grab;
-  const auto step = core_.dims().step;
   const auto bank = beliefBank(predicate);
   if (!bank.has_value()) return 0;
   // The member snapshot precedes unlinking — unlinkRank repairs
@@ -1057,7 +1055,7 @@ std::size_t MetaRuntime::forget(std::string_view predicate, CellRef term) {
   std::size_t removed = 0;
   for (const auto clause : beliefsOf(predicate)) {
     const auto head = arena.linked(clause, grab, Posward);
-    if (head.has_value() && beliefTermEquals(arena, step, *head, term)) {
+    if (head.has_value() && beliefTermEquals(core_, *head, term)) {
       // Retraction fires `on -p` against the fact being removed —
       // stage before the unlink; the clause's cells persist, so the
       // pending's grab stays readable either way.
@@ -1139,7 +1137,8 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
   // when it wrote the head's params, so pending children land
   // positionally under the same names.
   const auto patternVars = PatternVars::over(core_);
-  const auto varOrder    = [&](CellRef pattern) {
+  // Retired in V1d: Vlog::variablesOf is the traversal.
+  const auto varOrder = [&](CellRef pattern) {
     std::vector<std::string> order;
     const std::function<void(CellRef)> walk = [&](CellRef cell) {
       if (patternVars.isVar(cell)) {
@@ -1148,9 +1147,7 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
             order.push_back(*var);
         return;
       }
-      for (const CellRef child :
-           zigzag::rankAfter(arena, cell, core_.dims().step))
-        walk(child);
+      for (const auto &arg : termArgs(core_, cell)) walk(arg.position);
     };
     walk(pattern);
     return order;
@@ -1188,7 +1185,12 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
                    });
   const auto pending = core_.findOrMintDimension("d.pending");
   for (const auto &m : matched) {
-    const auto pend = arena.makeCell(key);
+    // The bindings are the pending record's arguments, a term named for the
+    // trigger like every other term the executor reads positionally.
+    std::vector<CellRef> bindingCells;
+    for (const auto &value : m.bindings)
+      bindingCells.push_back(bindingCell(value));
+    const auto pend = core_.vlog().makeTerm(key, bindingCells);
     const auto ref  = [&](std::string_view name, CellRef cell) {
       if (const auto rec = varsRecord(pend, name, /*mint=*/true))
         zigzag::expectWritten(arena.link(*rec, core_.dims().values, Posward,
@@ -1197,10 +1199,6 @@ void MetaRuntime::stageBeliefTriggers(std::string_view predicate,
     ref("beliefClause", m.clause);
     ref("grab", factClause);
     if (m.owner != noCell) ref("owner", m.owner);
-    for (const auto &value : m.bindings)
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, pend, core_.dims().step),
-                     core_.dims().step, Posward, bindingCell(value)));
     zigzag::expectWritten(
         arena.link(zigzag::rankTail(arena, binds_.agentCell, pending), pending,
                    Posward, pend));
@@ -1414,24 +1412,18 @@ MetaRuntime::adoptGoal(CellRef goal, std::int64_t turn, std::size_t whereFuel,
   // position is the contract, not the name). Value cells are fresh
   // mints: the caller's arg cells are shared marshal state.
   if (!args.empty()) {
-    const auto chain = arena.makeCell();
+    std::vector<CellRef> cells;
     for (std::size_t i = 0; i < args.size(); ++i) {
-      const auto &arg = args[i];
       // A ref arg stores the marked position of its source cell — a
       // bare Int64 dead-reads across the fold. argRefs shorter than
       // args means the tail args are plain values.
-      if (i < argRefs.size() && argRefs[i] != noCell) {
-        const auto cell = refCell(arena, core_, argRefs[i]);
-        zigzag::expectWritten(
-            arena.link(zigzag::rankTail(arena, chain, core_.dims().step),
-                       core_.dims().step, Posward, cell));
-        continue;
-      }
-      const auto cell = zigzag::vortex::makeValueCell(arena, arg);
-      zigzag::expectWritten(
-          arena.link(zigzag::rankTail(arena, chain, core_.dims().step),
-                     core_.dims().step, Posward, cell));
+      if (i < argRefs.size() && argRefs[i] != noCell)
+        cells.push_back(refCell(arena, core_, argRefs[i]));
+      else
+        cells.push_back(zigzag::vortex::makeValueCell(arena, args[i]));
     }
+    // A term with no functor: the arguments are the point.
+    const auto chain = core_.vlog().makeTerm("", cells);
     field("args", chain);
   }
   return intention;
@@ -2302,8 +2294,8 @@ std::expected<CellRef, std::string> MetaRuntime::mintPatch(
     const auto rec = arena.makeCell(key);
     zigzag::expectWritten(arena.link(rec, core_.dims().values, Posward, value));
     zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, owner, core_.dims().vars),
-                   core_.dims().vars, Posward, rec));
+        arena.link(zigzag::rankTail(arena, owner, recordKeyDim(core_)),
+                   recordKeyDim(core_), Posward, rec));
     return rec;
   };
   field(descriptor, "target", arena.makeCell(target));

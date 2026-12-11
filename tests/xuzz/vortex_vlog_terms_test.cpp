@@ -141,20 +141,19 @@ TEST(VortexVlogTermsTest, FindReadsAVlogRecordByFieldName) {
   EXPECT_EQ(h.find(term, "nothing"), absentAnswer());
 }
 
-TEST(VortexVlogTermsTest, FindAndFieldSetStillReadTheFlatStepShape) {
+// V1c retired the transitional reader: vagent marshals Vlog terms now, so a
+// member chained straight on +d.step (the old flat shape) is no field of
+// anything and Find and FieldSet go through Vlog::fieldOf alone.
+TEST(VortexVlogTermsTest, AFlatStepChainIsNoLongerReadAsFields) {
   Harness h;
   const auto term   = h.arena.makeCell("term");
   const auto member = h.arena.makeScalarCell(std::int64_t{3});
   ASSERT_TRUE(h.arena.link(term, h.core.dims().step, DimVector::POS, member));
   ASSERT_TRUE(h.arena.link(member, h.core.dims().name, DimVector::POS,
                            h.arena.makeCell("field")));
-  EXPECT_EQ(h.find(term, "field"), CellValue{std::int64_t{3}});
-  EXPECT_EQ(h.find(term, "other"), absentAnswer());
-  EXPECT_TRUE(
-      h.fieldSet(term, "field", h.arena.makeScalarCell(std::int64_t{9})));
-  EXPECT_EQ(h.find(term, "field"), CellValue{std::int64_t{9}});
+  EXPECT_EQ(h.find(term, "field"), absentAnswer());
   EXPECT_FALSE(
-      h.fieldSet(term, "other", h.arena.makeScalarCell(std::int64_t{1})));
+      h.fieldSet(term, "field", h.arena.makeScalarCell(std::int64_t{9})));
 }
 
 TEST(VortexVlogTermsTest, FieldSetWritesAVlogRecordMember) {

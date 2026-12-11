@@ -122,8 +122,8 @@ inline constexpr std::string_view kAgentDimensionNames[] = {
     "d.var-slot",
     "d.predicate-symbol",
     "d.parent-peer",
-    // A pattern variable's display name (pattern_vars.hpp).
-    "d.pattern-name",
+    // The rank vagent's keyed records hang off (records.hpp).
+    "d.record-key",
     // A pid's components (records.hpp writePid): node, cursor, epoch, sequence.
     "d.pid-node",
     "d.pid-cursor",

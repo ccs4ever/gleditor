@@ -16,6 +16,7 @@
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
+#include "common/xanadu/vagent/term_args.hpp"
 
 namespace {
 
@@ -229,9 +230,9 @@ TEST(VagentDeclsTest, BeliefMembersMintCreationFactsIntoTheBank) {
   const auto term = h.arena.linked(clauses.front(), dims.grab, Posward);
   ASSERT_TRUE(term.has_value());
   EXPECT_EQ(h.arena.textOf(*term), "level");
-  const auto arg = h.arena.linked(*term, dims.step, Posward);
-  ASSERT_TRUE(arg.has_value());
-  EXPECT_EQ(h.arena.textOf(*arg), "5");
+  const auto args = termArgs(h.core, *term);
+  ASSERT_EQ(args.size(), 1u);
+  EXPECT_EQ(h.arena.textOf(args[0].value), "5");
 
   // +d.source records creation provenance: peer=self, turn=0.
   const auto source = h.arena.linked(

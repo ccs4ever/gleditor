@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <expected>
+#include <format>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -83,9 +85,22 @@ optionalRefCell(zigzag::ArenaManifold &arena, CellRef ref) {
   throw std::logic_error("refCell: the referent is not a cell of the arena");
 }
 
-/// Mint or find the `+d.vars` record keyed @p key on @p owner.
+/// The rank vagent's keyed records hang off, on their own dimension. They used
+/// to ride +d.vars, which is also the rank Vlog reads as "these cells are
+/// variables": a record key is a cell with text and no value, and anything
+/// that asked a pattern's cells "are you a variable" by rank membership
+/// alone (PatternVars::isVar) would have said yes to one. Module symbols and
+/// the VM's own fragment-descriptor records still use +d.vars, but a pattern
+/// never reaches them.
+inline constexpr std::string_view kRecordKeyDimName = "d.record-key";
+
+[[nodiscard]] inline DimRef recordKeyDim(VortexCore &core) {
+  return core.findOrMintDimension(kRecordKeyDimName);
+}
+
+/// Mint or find the record keyed @p key on @p owner.
 ///
-/// +d.vars is a shared rank — module symbols and their records ride
+/// The key rank is shared — module symbols' and their records' keys ride
 /// the same chain, so a member's text alone cannot scope a key to its
 /// owner (a symbol missing 'holdsTest' would find the next symbol's).
 /// The record's +d.owner arm is the scope, as a *reference cell* the way
@@ -97,7 +112,7 @@ optionalRefCell(zigzag::ArenaManifold &arena, CellRef ref) {
 [[nodiscard]] inline std::optional<CellRef>
 varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
            std::string_view key, bool mint) {
-  const auto vars = core.dims().vars;
+  const auto vars = recordKeyDim(core);
   const auto of   = core.findOrMintDimension("d.owner");
   const auto owns = [&](CellRef record) {
     const auto v = arena.linked(record, of, Posward);
@@ -116,6 +131,32 @@ varsRecord(zigzag::ArenaManifold &arena, VortexCore &core, CellRef owner,
       arena.link(record, of, Posward, refCell(arena, core, owner)));
   return record;
 }
+
+/// The lineage shape: which term shape and record layout an agent's store was
+/// written in. 1 is the flat +d.step terms and d.vars-keyed records that
+/// carried no version at all; 2 is Vlog terms with records on d.record-key.
+/// Agents regenerate from `.vagent` source, so an older store is refused by
+/// number rather than read in a shape the matchers no longer know: a belief of
+/// the old shape would match nothing, silently.
+inline constexpr std::int64_t kLineageShapeVersion = 2;
+inline constexpr std::string_view kLineageShapeKey = "$lineageShape";
+
+/// An agent store whose shape version is missing or is not the current one.
+struct LineageShapeRefusal {
+  std::optional<std::int64_t> found; ///< nullopt: the store carries no version
+  std::int64_t expected{kLineageShapeVersion};
+
+  [[nodiscard]] std::string describe() const {
+    return found ? std::format("lineage shape version {} is not the supported "
+                               "version {}; regenerate the agent from its "
+                               ".vagent source",
+                               *found, expected)
+                 : std::format("the store carries no lineage shape version "
+                               "(supported version {}); regenerate the agent "
+                               "from its .vagent source",
+                               expected);
+  }
+};
 
 /// The four dims a pid's components leave along (kAgentDimensionNames files
 /// them). A pid is a cell of its own and its parts are cells on these dims, so
@@ -172,6 +213,34 @@ readPid(zigzag::ArenaManifold &arena, VortexCore &core, CellRef record) {
       .epoch         = std::bit_cast<std::uint64_t>(*epochBits),
       .spawnSequence = std::bit_cast<std::uint64_t>(*seqBits)};
   return pid.isValid() ? std::optional{std::move(pid)} : std::nullopt;
+}
+
+/// Write the current shape version on @p agent. Genesis from source calls this
+/// once, when the agent cell is minted.
+inline void writeLineageShape(zigzag::ArenaManifold &arena, VortexCore &core,
+                              CellRef agent) {
+  if (const auto record =
+          varsRecord(arena, core, agent, kLineageShapeKey, true))
+    zigzag::expectWritten(
+        arena.link(*record, core.dims().values, Posward,
+                   arena.makeScalarCell(kLineageShapeVersion)));
+}
+
+/// Whether @p agent's store was written in the current shape. Reads without
+/// minting: a store of the old shape never filed the record-key dimension, and
+/// the check must not create one to look in.
+[[nodiscard]] inline std::expected<void, LineageShapeRefusal>
+checkLineageShape(zigzag::ArenaManifold &arena, VortexCore &core,
+                  CellRef agent) {
+  std::optional<std::int64_t> found;
+  if (core.findDimension(kRecordKeyDimName) ||
+      arena.dimensionNamed(kRecordKeyDimName))
+    if (const auto record =
+            varsRecord(arena, core, agent, kLineageShapeKey, false))
+      if (const auto value = arena.linked(*record, core.dims().values, Posward))
+        found = arena.asInt64(*value);
+  if (found == kLineageShapeVersion) return {};
+  return std::unexpected(LineageShapeRefusal{.found = found});
 }
 
 /// Point @p from at @p to along @p dim by a fresh reference cell, minted and
@@ -253,7 +322,8 @@ patchField(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
                          ? arena.linked(patch, core.dims().values, Posward)
                          : std::optional{patch};
   if (!owner || !arena.contains(*owner)) return std::nullopt;
-  for (const auto record : zigzag::rankAfter(arena, *owner, core.dims().vars)) {
+  for (const auto record :
+       zigzag::rankAfter(arena, *owner, recordKeyDim(core))) {
     if (arena.textOf(record) == key) {
       const auto value = arena.linked(record, core.dims().values, Posward);
       if (!value) return std::nullopt;
@@ -269,7 +339,7 @@ patchField(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
 patchInt(zigzag::ArenaManifold &arena, VortexCore &core, CellRef patch,
          std::string_view key) {
   if (!arena.contains(patch)) return std::nullopt;
-  for (const auto record : zigzag::rankAfter(arena, patch, core.dims().vars))
+  for (const auto record : zigzag::rankAfter(arena, patch, recordKeyDim(core)))
     if (arena.textOf(record) == key)
       if (const auto value = arena.linked(record, core.dims().values, Posward))
         return arena.asInt64(*value);

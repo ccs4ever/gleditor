@@ -302,55 +302,77 @@ TEST(VagentLineageTest, PatternVariableCellsSurviveRegenesis) {
     return arena.dimensionNamed(name).value();
   };
   const auto agent = a0.makeCell("agent");
-  const auto vars  = dim(a0, "d.vars");
-  const auto step  = dim(a0, "d.step");
-  const auto grab  = dim(a0, "d.grab");
-  const auto clone = dim(a0, "d.clone");
-  const auto pname = dim(a0, "d.pattern-name");
-  zigzag::Vlog vlog{
-      .m = a0, .clone = clone, .grab = grab, .step = step, .vars = vars};
-  const auto var  = vlog.makeVar();
-  const auto twin = vlog.makeVar();
-  zigzag::expectWritten(a0.link(var, pname, Posward, a0.makeCell("x")));
+  auto vlog        = h.context->core.vlog();
+  const auto var   = vlog.makeVar();
+  const auto twin  = vlog.makeVar();
+  vlog.nameVar(var, "x");
   ASSERT_TRUE(vlog.unify(var, twin));
-  const auto pattern = a0.makeCell("price");
+  const auto pattern = vlog.makeTerm("price", {var});
+  const auto keys    = dim(a0, "d.record-key");
   zigzag::expectWritten(
-      a0.link(zigzag::rankTail(a0, pattern, step), step, Posward, var));
-  zigzag::expectWritten(
-      a0.link(zigzag::rankTail(a0, agent, vars), vars, Posward, pattern));
+      a0.link(zigzag::rankTail(a0, agent, keys), keys, Posward, pattern));
 
   auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
   ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
   auto &a1          = c1->context->arena;
   const auto vars1  = dim(a1, "d.vars");
-  const auto step1  = dim(a1, "d.step");
+  const auto keys1  = dim(a1, "d.record-key");
   const auto clone1 = dim(a1, "d.clone");
-  const auto pname1 = dim(a1, "d.pattern-name");
 
   CellRef pattern1 = noCell;
-  for (const auto cell : zigzag::rankAfter(a1, c1->agentCell, vars1))
+  for (const auto cell : zigzag::rankAfter(a1, c1->agentCell, keys1))
     if (a1.textOf(cell) == "price") pattern1 = cell;
   ASSERT_NE(pattern1, noCell);
-  const auto children =
-      std::ranges::to<std::vector>(zigzag::rankAfter(a1, pattern1, step1));
-  ASSERT_EQ(children.size(), 1U);
-  zigzag::Vlog vlog1{.m     = a1,
-                     .clone = clone1,
-                     .grab  = dim(a1, "d.grab"),
-                     .step  = step1,
-                     .vars  = vars1};
-  EXPECT_TRUE(a1.linked(children[0], vars1, Posward).has_value() ||
-              a1.linked(children[0], vars1, zigzag::Negward).has_value());
-  EXPECT_TRUE(vlog1.isUnbound(children[0]));
-  const auto name = a1.linked(children[0], pname1, Posward);
-  ASSERT_TRUE(name.has_value());
-  EXPECT_EQ(a1.textOf(*name), "x");
-  EXPECT_TRUE(a1.linked(children[0], clone1, Posward).has_value() ||
-              a1.linked(children[0], clone1, zigzag::Negward).has_value())
+  auto vlog1      = c1->context->core.vlog();
+  const auto args = vlog1.argumentsOf(pattern1);
+  ASSERT_EQ(args.size(), 1U);
+  EXPECT_TRUE(a1.linked(args[0], vars1, Posward).has_value() ||
+              a1.linked(args[0], vars1, zigzag::Negward).has_value());
+  EXPECT_TRUE(vlog1.isUnbound(args[0]));
+  EXPECT_EQ(vlog1.nameOfVar(args[0]), std::optional<std::string>{"x"});
+  EXPECT_TRUE(a1.linked(args[0], clone1, Posward).has_value() ||
+              a1.linked(args[0], clone1, zigzag::Negward).has_value())
       << "the shared-variable clone rank folded";
   const auto fact = a1.makeScalarCell(std::int64_t{4});
-  ASSERT_TRUE(vlog1.unify(children[0], fact));
-  EXPECT_EQ(vlog1.deref(children[0]), fact);
+  ASSERT_TRUE(vlog1.unify(args[0], fact));
+  EXPECT_EQ(vlog1.deref(args[0]), fact);
+}
+
+// V1c: a record keeps its functor, its field labels and a nested compound's
+// own arguments through a re-genesis.
+TEST(VagentLineageTest, RecordTermsSurviveRegenesis) {
+  LineageHarness h;
+  auto &a0         = h.arena();
+  const auto agent = a0.makeCell("agent");
+  writeLineageShape(a0, h.context->core, agent);
+  auto vlog = h.context->core.vlog();
+  const auto inner =
+      vlog.makeTerm("Inner", {a0.makeScalarCell(std::int64_t{3})});
+  const auto outer = vlog.makeRecord(
+      "Outer", {zigzag::Argument{inner, "loc"},
+                zigzag::Argument{a0.makeScalarCell(std::int64_t{9}), "n"}});
+  ASSERT_TRUE(outer.has_value());
+  const auto keys = h.context->core.findOrMintDimension("d.record-key");
+  zigzag::expectWritten(
+      a0.link(zigzag::rankTail(a0, agent, keys), keys, Posward, *outer));
+
+  auto c1 = regenesisCycle(h.lineage, a0, agent, 0);
+  ASSERT_TRUE(c1.has_value()) << (c1 ? "" : c1.error());
+  auto &a1       = c1->context->arena;
+  auto vlog1     = c1->context->core.vlog();
+  const auto k1  = c1->context->core.findOrMintDimension("d.record-key");
+  CellRef outer1 = noCell;
+  for (const auto cell : zigzag::rankAfter(a1, c1->agentCell, k1))
+    if (a1.textOf(cell) == "Outer") outer1 = cell;
+  ASSERT_NE(outer1, noCell);
+  ASSERT_EQ(vlog1.argumentsOf(outer1).size(), 2U);
+  const auto loc = vlog1.fieldOf(outer1, "loc");
+  const auto n   = vlog1.fieldOf(outer1, "n");
+  ASSERT_TRUE(loc && n);
+  EXPECT_EQ(a1.textOf(vlog1.deref(*loc)), "Inner");
+  EXPECT_EQ(vlog1.argumentsOf(vlog1.deref(*loc)).size(), 1U);
+  EXPECT_EQ(a1.asInt64(vlog1.deref(*n)).value_or(-1), 9);
+  EXPECT_TRUE(checkLineageShape(a1, c1->context->core, c1->agentCell));
 }
 
 TEST(VagentLineageTest, MarkedRefSlotsRestateThroughRegenesis) {

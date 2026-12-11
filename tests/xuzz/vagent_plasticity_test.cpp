@@ -327,13 +327,12 @@ CellRef mintClause(PlasticityHarness &h, CellRef host, std::string_view label,
   return clause;
 }
 
-/// The agent's `d.vars` record whose content is `key` verbatim — §8.1's
+/// The agent's keyed record whose content is `key` verbatim — §8.1's
 /// `cell +d.vars → [key] +d.values → scalar` record convention.
-std::optional<CellRef>
-varsRecordOf(ArenaManifold &arena, CellRef owner,
-             const zigzag::vortex::SystemDimensions &dims,
-             std::string_view key) {
-  for (const auto rec : zigzag::rankAfter(arena, owner, dims.vars))
+std::optional<CellRef> varsRecordOf(ArenaManifold &arena, CellRef owner,
+                                    zigzag::vortex::VortexCore &core,
+                                    std::string_view key) {
+  for (const auto rec : zigzag::rankAfter(arena, owner, recordKeyDim(core)))
     if (arena.textOf(rec) == key) return rec;
   return std::nullopt;
 }
@@ -341,13 +340,12 @@ varsRecordOf(ArenaManifold &arena, CellRef owner,
 /// A junction's `from`/`to` descriptor field — endpoint labels are
 /// qualified-name *strings* (content on a d.vars record's +d.values),
 /// never links (§8.1: the eviction problem stays off the endpoints).
-std::optional<std::string>
-junctionField(ArenaManifold &arena, CellRef junction,
-              const zigzag::vortex::SystemDimensions &dims,
-              std::string_view key) {
-  const auto record = varsRecordOf(arena, junction, dims, key);
+std::optional<std::string> junctionField(ArenaManifold &arena, CellRef junction,
+                                         zigzag::vortex::VortexCore &core,
+                                         std::string_view key) {
+  const auto record = varsRecordOf(arena, junction, core, key);
   if (!record) return std::nullopt;
-  const auto value = arena.linked(*record, dims.values, Posward);
+  const auto value = arena.linked(*record, core.dims().values, Posward);
   if (!value) return std::nullopt;
   return std::string{arena.textOf(*value)};
 }
@@ -469,10 +467,9 @@ TEST(VagentPlasticityTest, SynapseJunctionsOwnDistinctFloatCells) {
   // never itself an endpoint name.
   const auto j = h.rt().sproutSynapse("demo:Feed.a", "demo:Feed.b", 0.25);
   ASSERT_TRUE(j.has_value()) << j.error();
-  const auto &dims = h.core.dims();
   EXPECT_EQ(junctions(h.arena, h.agentCell, h.binds.dims.synapse).size(), 1U);
-  EXPECT_EQ(junctionField(h.arena, *j, dims, "from"), "demo:Feed.a");
-  EXPECT_EQ(junctionField(h.arena, *j, dims, "to"), "demo:Feed.b");
+  EXPECT_EQ(junctionField(h.arena, *j, h.core, "from"), "demo:Feed.a");
+  EXPECT_EQ(junctionField(h.arena, *j, h.core, "to"), "demo:Feed.b");
   EXPECT_FALSE(h.rt().labelOf(*j).has_value())
       << "a junction carries no +d.name — it is never an endpoint name";
 
@@ -518,10 +515,9 @@ TEST(VagentPlasticityTest, SynapseRankCarriesFanInAndFanOut) {
     ASSERT_TRUE(h.rt().sproutSynapse(from, to, 0.1).has_value());
   const auto rank = junctions(h.arena, h.agentCell, h.binds.dims.synapse);
   ASSERT_EQ(rank.size(), 3U);
-  const auto &dims = h.core.dims();
-  EXPECT_EQ(junctionField(h.arena, rank[0], dims, "to"), "demo:shared");
-  EXPECT_EQ(junctionField(h.arena, rank[1], dims, "to"), "demo:shared");
-  EXPECT_EQ(junctionField(h.arena, rank[2], dims, "from"), "demo:shared");
+  EXPECT_EQ(junctionField(h.arena, rank[0], h.core, "to"), "demo:shared");
+  EXPECT_EQ(junctionField(h.arena, rank[1], h.core, "to"), "demo:shared");
+  EXPECT_EQ(junctionField(h.arena, rank[2], h.core, "from"), "demo:shared");
 }
 
 TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
@@ -534,12 +530,12 @@ TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
   // else arm reads exactly this.
   EXPECT_FALSE(h.rt().weightOf(clause).has_value());
   EXPECT_FALSE(
-      varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.a").has_value());
+      varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.a").has_value());
 
   // First write *seeds*: the agent's d.vars record keyed by the clause's
   // qualified +d.name is minted, then its value slot written.
   ASSERT_TRUE(h.rt().setWeight(clause, 0.7).has_value());
-  const auto record = varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.a");
+  const auto record = varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.a");
   ASSERT_TRUE(record.has_value())
       << "the clause arm keys a d.vars record on the agent, never an "
          "edge on the clause";
@@ -550,7 +546,7 @@ TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
 
   // A second write re-points the same record — never a second record.
   ASSERT_TRUE(h.rt().setWeight(clause, 0.2).has_value());
-  EXPECT_EQ(varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.a"), record);
+  EXPECT_EQ(varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.a"), record);
   EXPECT_EQ(h.rt().weightOf(clause), 0.2);
 
   // A +d.name-bearing target that is neither junction nor clause — a
@@ -559,7 +555,7 @@ TEST(VagentPlasticityTest, ClauseWeightsKeyTheAgentsVarsRecords) {
                                      /*pure=*/true);
   ASSERT_TRUE(h.rt().setWeight(head.head, 0.3).has_value());
   EXPECT_TRUE(
-      varsRecordOf(h.arena, h.agentCell, dims, "frag-head").has_value());
+      varsRecordOf(h.arena, h.agentCell, h.core, "frag-head").has_value());
   EXPECT_EQ(h.rt().weightOf(head.head), 0.3);
 
   // The refusals: a +d.name-less clause resolves no key; a bare cell
@@ -614,8 +610,8 @@ TEST(VagentPlasticityTest, PlanLibraryIsTheSynapticStructure) {
   ASSERT_TRUE(h.rt().setWeight(beta, 0.6).has_value());
   EXPECT_EQ(h.rt().weightOf(alpha), 0.4);
   EXPECT_EQ(h.rt().weightOf(beta), 0.6);
-  EXPECT_TRUE(
-      varsRecordOf(h.arena, h.agentCell, dims, "demo:Feed.alpha").has_value());
+  EXPECT_TRUE(varsRecordOf(h.arena, h.agentCell, h.core, "demo:Feed.alpha")
+                  .has_value());
 
   // Growing a rule is learn_plan — appended at the tail of the bank.
   const auto test =
@@ -699,7 +695,7 @@ TEST(VagentPlasticityTest, HebbianGrowthOfARuleRank) {
   const auto clause = h.rt().clausesOf(*goal).front();
   const auto label  = h.rt().labelOf(clause);
   ASSERT_TRUE(label.has_value());
-  const auto record = varsRecordOf(h.arena, h.agentCell, dims, *label);
+  const auto record = varsRecordOf(h.arena, h.agentCell, h.core, *label);
   ASSERT_TRUE(record.has_value());
   const auto value = h.arena.linked(*record, dims.values, Posward);
   ASSERT_TRUE(value.has_value());
@@ -737,8 +733,7 @@ TEST(VagentPlasticityTest, HebbianCycleOverTheSynapseRank) {
 
 TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
   PlasticityHarness h;
-  const auto feed  = h.mintSymbol(h.ownModule, "Feed");
-  const auto &dims = h.core.dims();
+  const auto feed = h.mintSymbol(h.ownModule, "Feed");
 
   // The incumbent rule on the bank, weighted — the bar candidates score
   // against.
@@ -788,7 +783,7 @@ TEST(VagentPlasticityTest, ProgramSearchIsCellSearch) {
   EXPECT_EQ(h.rt().clausesOf(feed).size(), 1U)
       << "the rejected candidate's clause is gone, incumbent stands";
   EXPECT_FALSE(
-      varsRecordOf(h.arena, h.agentCell, dims, "candidate").has_value())
+      varsRecordOf(h.arena, h.agentCell, h.core, "candidate").has_value())
       << "the in-mark weight record drained with the branch";
   // Free undo: the install consumption links trailed away — the same
   // candidate and perturbation graft cleanly on the retry.
@@ -1047,6 +1042,7 @@ Session makeSession(Image &f) {
       f.store.rebuildManifold(f.store.latest()));
   s.ctx       = std::make_unique<WorkerContext>(s.fold.get(), &f.store);
   s.agentCell = s.ctx->arena.makeCell("agent");
+  writeLineageShape(s.ctx->arena, s.ctx->core, s.agentCell);
   auto binds =
       mintMetaBindSet(s.ctx->arena, s.ctx->core, f.programRoot, s.agentCell);
   EXPECT_TRUE(binds.has_value()) << (binds ? "" : binds.error());
@@ -1129,7 +1125,8 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
       << "the replayed clause carries the patch label verbatim";
   EXPECT_DOUBLE_EQ(meta1.weightOf(resumed).value_or(0.0), 0.8)
       << "the learned weight resolved post-genesis";
-  const auto record = varsRecordOf(a1, cycle->agentCell, dims1, *clauseLabel);
+  const auto record =
+      varsRecordOf(a1, cycle->agentCell, cycle->context->core, *clauseLabel);
   ASSERT_TRUE(record.has_value());
   const auto recordValue = a1.linked(*record, dims1.values, Posward);
   ASSERT_TRUE(recordValue.has_value());
@@ -1139,8 +1136,10 @@ TEST(VagentPlasticityTest, LearnedWeightScheduleSurvivesCheckpointResume) {
   // strings, own +d.weight scalar.
   const auto juncs = junctions(a1, cycle->agentCell, out1->binds.dims.synapse);
   ASSERT_EQ(juncs.size(), 1U);
-  EXPECT_EQ(junctionField(a1, juncs.front(), dims1, "from"), "demo:Feed");
-  EXPECT_EQ(junctionField(a1, juncs.front(), dims1, "to"), *clauseLabel);
+  EXPECT_EQ(junctionField(a1, juncs.front(), cycle->context->core, "from"),
+            "demo:Feed");
+  EXPECT_EQ(junctionField(a1, juncs.front(), cycle->context->core, "to"),
+            *clauseLabel);
   EXPECT_DOUBLE_EQ(meta1.weightOf(juncs.front()).value_or(0.0), 0.62);
 
   // -- Session 2 on the resumed context: the schedule continues -------
@@ -1265,9 +1264,8 @@ TEST(VagentPlasticityTest, ActorExecutorRunsTheWorkedExamples) {
   MetaRuntime meta(ctx.core, ctx.vm, *binds);
 
   // The handler's believe landed with the turn's provenance.
-  const auto berry = arena.makeCell("sees");
-  zigzag::expectWritten(arena.link(berry, ctx.core.dims().step, zigzag::Posward,
-                                   arena.makeCell("berry")));
+  const auto berry =
+      ctx.core.vlog().makeTerm("sees", {arena.makeCell("berry")});
   EXPECT_TRUE(meta.believes("sees", berry));
 
   // Selection consumed the bank: scout's where refused, so the outbox
