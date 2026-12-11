@@ -1252,8 +1252,9 @@ run identically over a projected database, a projected directory, and a hand-bui
 the same assert-both-shapes pattern). vprolog's `cell_link/4` walks the same ranks:
 `cell_link(Sight,'d.subject',1,Next)` steps toward the subject (the rank terminates at it, so a
 recursive walk reaches it), `cell_link(Subj,'d.subject',-1,S)` enumerates a subject's sightings, and
-`cell_link(V,'d.ofcol',pos,C)` steps toward a value's column; `extkey/2` (the lens doc §9A.3
-predicate — currently a doc-comment contract on `ProjectionSession::keyFor`,
+`cell_link(V,'d.ofcol',1,C)` steps toward a value's column (a dimension written as an atom in source
+names the dimension cell as the query is lowered; the relation compares cells); `extkey/2` (the lens
+doc §9A.3 predicate — currently a doc-comment contract on `ProjectionSession::keyFor`,
 [`projection_session.hpp:42-44`](apps/common/xanadu/zigzag/projection_session.hpp)) recovers
 `"sql:sqlite:…:pk:i:1042"` from a bound cell — *more* load-bearing for SQL than for any prior lens,
 because the ExternalKey is how a logic fact names a database row without an ops index.

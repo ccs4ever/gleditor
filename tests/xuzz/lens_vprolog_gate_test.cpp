@@ -113,7 +113,7 @@ TEST(LensVprologGate, RootLinksAreEnumerableAsLogicFacts) {
   ASSERT_FALSE(sols.empty())
       << "the real Vlog solver found no links out of the projected root";
 
-  // Collect the dimensions the solver reported on the root.
+  // Collect the dimensions the solver reported on the root: cells, not names.
   std::vector<std::string> dims;
   for (const auto &s : sols) {
     auto it = s.formatted.find("Dim");
@@ -124,9 +124,14 @@ TEST(LensVprologGate, RootLinksAreEnumerableAsLogicFacts) {
     EXPECT_EQ(dit->second, "1");
   }
   // The containment edge and the role attribute edge are both present.
-  EXPECT_NE(std::find(dims.begin(), dims.end(), "d.contains"), dims.end())
+  const auto spelled = [&](const std::string_view name) {
+    const auto dim = p->core.findDimension(name);
+    return dim ? "#" + std::to_string(*dim) : std::string{};
+  };
+  EXPECT_NE(std::find(dims.begin(), dims.end(), spelled("d.contains")),
+            dims.end())
       << "projected root exposes no d.contains child as a logic fact";
-  EXPECT_NE(std::find(dims.begin(), dims.end(), "d.role"), dims.end())
+  EXPECT_NE(std::find(dims.begin(), dims.end(), spelled("d.role")), dims.end())
       << "projected root exposes no d.role attribute as a logic fact";
 
   std::filesystem::remove_all(dir);
