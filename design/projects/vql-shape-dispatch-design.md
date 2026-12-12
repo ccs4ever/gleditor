@@ -3155,8 +3155,15 @@ unknown ordinal looks up as `std::optional` (`opcodeKindAt`, `opcodeInfoAt`); `l
 diagnostics), the canonical mnemonic `name`, `in` and `out` as `OperandCount` (fixed, or a head plus
 groups of a stride: `atLeast` and `pairsAfter`), a `Family` (frame, closure, guard, scope, VQL
 scalar, probe, contract, resume), `meshRunnable`, `impure`, `vagentValidates`, `stream`,
-`readsHostState`, `publishesReference`, `sourceMutatingFrom`, and three optional refusal texts
-(`meshRefusal`, `exportRefusal`, `rawCallRefusal`; `exportable()` is "no export refusal").
+`readsHostState`, `outputPublication` (`Value`, `Reference`, `AtomicReference`, `Executor`,
+`Structural`), `publishesReference` (exactly the two reference routes), `preservesTypedRegisters`,
+`frameCondition`, `transactionalProbe`, `typedRegisterCarrier`, `rawOperandSnapshot`,
+`sourceMutatingFrom`, and three optional refusal texts (`meshRefusal`, `exportRefusal`,
+`rawCallRefusal`; `exportable()` is "no export refusal"). OA-P added the publication/policy fields:
+the first two distinguish generic reference publication from handlers that publish themselves and
+from structural outputs; the rest move the VM's typed-register, raw-snapshot, frame-condition and
+atomic-probe policy out of per-opcode VM lists. `publishesReference` is a compile-time-checked
+consequence of `outputPublication`, not an independent guess.
 
 *Consumers, copies deleted.* The VM decode (`getOpcodeKind`, `registerProgramOps`) and the mesh
 decode use `opcodeKindAt`; the mesh purity allowlist (`pureOpcode`, 63 cases) and the 12-branch
@@ -3164,7 +3171,7 @@ refusal ladder are `meshRunnable` and `meshRefusal`; export's refusal chain is `
 stdlib raw-call chain of eight refusal groups is `rawCallRefusal`; vagent's `kArity`, `kVariadic`
 and `kImpure` arrays and its ceiling are generated from the rows in `mintMetaBindSet`;
 `streamStateOpcode` and the stream case list in `executeOpcodeBody` are the `stream` flag; the VM's
-`sourceMutatingPrimitive`, `publishesLogicReference` and `readsHostState` read their fields; the
+`sourceMutatingPrimitive`, `outputPublication` and `readsHostState` read their fields; the
 frame, closure, guard, scope, VQL-scalar and probe lists in the VM's pipeline, condition and
 dispatch paths are `family`; and the strict operand-count checks in the VM, the stream, shape,
 string, resume, comparison and closure executors call `acceptsOperands` instead of a literal count
@@ -3199,11 +3206,13 @@ spellings are the drift the test existed to catch; the only reason they differed
 "different spellings aren't a sufficient reason to duplicate the mnemonic lists" (owner).
 
 *What stays outside the table.* Export's operand relocation (a dimension at input 1, a mask pair, a
-control target) is still a branch per kind in `program_export.cpp`, and the pipeline
-`mutatingPrimitive` preflight in `runPipeline` keeps its own list, which unlike `sourceMutatingFrom`
-excludes VqlMaskLinks and ApplyShape; changing that would change which error a guarded pipeline
-raises, so it is left for a card that owns the behaviour. Adding ApplyLens (V6 item 3) is now an
-enumerator, one row and its VM body.
+control target) is still a branch per kind in `program_export.cpp`. The pipeline
+`mutatingPrimitive` preflight in `runPipeline` now reads `sourceMutatingFrom` through
+`pipelineSourceMutation`; it deliberately excludes the probe family and stream rows so their own
+pipeline refusals keep precedence, matching the old hand-written list's scope while including
+FieldSet. The meaningful per-kind branches that remain are execution semantics (guards, scoped
+choice, frames, masks), not copies of a policy list. Adding an opcode is its enumerator, one row
+and its VM body.
 
 *Addendum, 2026-12-03, branch `ctltargets`: `controlTarget`.* A row now carries
 `std::optional<ControlTarget>`: the input operand that is the opcode cell the instruction goes to

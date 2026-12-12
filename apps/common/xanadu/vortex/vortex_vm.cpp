@@ -38,6 +38,16 @@ bool sourceMutatingPrimitive(const OpcodeKind kind, const std::size_t arity) {
   return from && arity >= *from;
 }
 
+// Parameter pipelines reject probe-family and stream opcodes on their own
+// account. The guard check must not change that refusal's precedence; among
+// the remaining rows it sees exactly the source mutations the descriptor
+// declares (the old Link/Value/New/Break/Splice/Clone list plus FieldSet).
+bool pipelineSourceMutation(const OpcodeKind kind, const std::size_t arity) {
+  const auto &row = opcodeInfo(kind);
+  return row.family != Family::Probe && !row.stream &&
+         sourceMutatingPrimitive(kind, arity);
+}
+
 // Views borrow snapshot collections so resource preflight never allocates them.
 struct ChoiceSnapshotView {
   std::span<const std::uint16_t> deweyPath;
@@ -154,18 +164,11 @@ std::size_t countSnapshotEntries(const Snapshot &snapshot, ArenaManifold &arena,
   return count;
 }
 
-// MakeVar, MakeTerm and Deref return cell identities, so a downstream
-// Unify/MakeTerm/InvokeFrame that names the output slot must see the cell, not
-// the Int64 box that carries its number. Link/Value/ProbeLink are published
-// the same way.
-bool publishesLogicReference(const OpcodeKind kind) {
-  return opcodeInfo(kind).publishesReference;
-}
-
 // Readers of host state (a registered provider, the arena's position, its
-// dimension table). Like CurrentTimestamp they cannot run where a graph is
-// re-evaluated for its truth value or as a parameter pipeline, and are never
-// memoized: the same inputs do not give the same output.
+// dimension table, the wall clock). Like CurrentTimestamp they cannot run
+// where a graph is re-evaluated for its truth value or as a parameter
+// pipeline, and are never memoized: the same inputs do not give the same
+// output.
 bool readsHostState(const OpcodeKind kind) {
   return opcodeInfo(kind).readsHostState;
 }
@@ -2353,12 +2356,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
           "frame and closure opcodes cannot run in parameter pipelines");
     const auto pipelineInputs = core_.inputsOf(*preflightOp);
     const bool mutatingPrimitive =
-        ((kind == OpcodeKind::Link || kind == OpcodeKind::Value) &&
-         pipelineInputs.size() >= 4) ||
-        (kind == OpcodeKind::New && pipelineInputs.size() >= 3) ||
-        (kind == OpcodeKind::Break && pipelineInputs.size() >= 3) ||
-        (kind == OpcodeKind::Splice && pipelineInputs.size() >= 4) ||
-        (kind == OpcodeKind::Clone && !pipelineInputs.empty());
+        pipelineSourceMutation(kind, pipelineInputs.size());
     if (mutatingPrimitive && activeCursor_) {
       const auto active  = guardStacks_.find(*activeCursor_);
       const bool guarded = active != guardStacks_.end() && active->second &&
@@ -2389,12 +2387,11 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     if (kind == OpcodeKind::Halt || kind == OpcodeKind::Return) {
       break;
     }
-    if (kind == OpcodeKind::MatchContract ||
-        kind == OpcodeKind::RequireContract) {
+    if (isContract(kind)) {
       throw std::invalid_argument(
           "contract opcodes cannot run in parameter pipelines");
     }
-    if (kind == OpcodeKind::ResumeInit || kind == OpcodeKind::ResumeSet) {
+    if (isResumeState(kind)) {
       throw std::invalid_argument(
           "resume-state opcodes cannot run in parameter pipelines");
     }
@@ -2425,8 +2422,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
       throw std::invalid_argument(
           "stream and iterator opcodes cannot run in parameter pipelines");
     }
-    if ((kind == OpcodeKind::CopyCellRefs ||
-         kind == OpcodeKind::ClearCellRefs) &&
+    if (opcodeInfo(kind).typedRegisterCarrier &&
         std::ranges::any_of(inputsOf(*pipeOp), [&](const CellRef input) {
           return streamSlots_.contains(input) || iteratorSlots_.contains(input);
         })) {
@@ -2436,9 +2432,9 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
 
     std::vector<CellRef> inCells = inputsOf(*pipeOp);
     std::vector<CellValue> inVals;
-    if (kind == OpcodeKind::VqlCompare ||
+    if (opcodeInfo(kind).rawOperandSnapshot ||
         opcodeInfo(kind).family == Family::VqlScalar) {
-      // These VQL scalar leaves resolve raw VM slots themselves.
+      // These VQL scalar/raw-slot leaves resolve their operands themselves.
     } else if (inCells.empty()) {
       inVals.push_back(inputValue(paramCell));
     } else {
@@ -2461,12 +2457,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     if (activeCursor_) {
       const auto pipelineInputs = core_.inputsOf(*pipeOp);
       const bool mutatingPrimitive =
-          ((kind == OpcodeKind::Link || kind == OpcodeKind::Value) &&
-           pipelineInputs.size() >= 4) ||
-          (kind == OpcodeKind::New && pipelineInputs.size() >= 3) ||
-          (kind == OpcodeKind::Break && pipelineInputs.size() >= 3) ||
-          (kind == OpcodeKind::Splice && pipelineInputs.size() >= 4) ||
-          (kind == OpcodeKind::Clone && !pipelineInputs.empty());
+          pipelineSourceMutation(kind, pipelineInputs.size());
       const auto subject = mutatingPrimitive
                                ? resolveCell(pipelineInputs, {},
                                              cellReferences_, 0, core_.arena())
@@ -2496,10 +2487,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     }
 
     std::vector<CellRef> outCells = outputsOf(*pipeOp);
-    if ((kind == OpcodeKind::Link || kind == OpcodeKind::Break ||
-         kind == OpcodeKind::Value || kind == OpcodeKind::CopyCellRefs ||
-         kind == OpcodeKind::ClearCellRefs || publishesLogicReference(kind)) &&
-        !outCells.empty()) {
+    if (opcodeInfo(kind).publishesReference && !outCells.empty()) {
       writeCellReferences(outCells, outVals);
     } else if (outCells.empty()) {
       if (!outVals.empty()) {
@@ -2511,8 +2499,7 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
         }
       }
     } else {
-      if (kind != OpcodeKind::New && kind != OpcodeKind::Clone &&
-          kind != OpcodeKind::Linked) {
+      if (opcodeInfo(kind).outputPublication != OutputPublication::Structural) {
         for (std::size_t i = 0; i < std::min(outCells.size(), outVals.size());
              ++i) {
           WriteFault fault = WriteFault::None;
@@ -2546,11 +2533,10 @@ bool VortexVM::evaluateCondition(CellRef clause,
   if (hasActiveGuards() &&
       sourceMutatingPrimitive(kind, inputsOf(actualClause).size()))
     return false;
-  if (kind == OpcodeKind::MatchContract ||
-      kind == OpcodeKind::RequireContract) {
+  if (isContract(kind)) {
     return false;
   }
-  if (kind == OpcodeKind::ResumeInit || kind == OpcodeKind::ResumeSet) {
+  if (isResumeState(kind)) {
     return false;
   }
   if (kind == OpcodeKind::ScopedChoice)
@@ -2565,7 +2551,7 @@ bool VortexVM::evaluateCondition(CellRef clause,
         "RelationNext/DimByName/Hypertime/CellOfInt/"
         "IntOfCell/ShapeHolds/EpochOfCell cannot run as "
         "conditions");
-  if (opcodeInfo(kind).family == Family::Frame)
+  if (isFrameCondition(kind))
     throw std::invalid_argument(
         "activation-frame opcodes cannot run as conditions");
   if (opcodeInfo(kind).family == Family::Closure)
@@ -2574,7 +2560,7 @@ bool VortexVM::evaluateCondition(CellRef clause,
     throw std::invalid_argument("guard opcodes cannot run as conditions");
   std::vector<CellRef> inCells = inputsOf(actualClause);
   std::vector<CellValue> inVals;
-  if (kind == OpcodeKind::VqlCompare ||
+  if (opcodeInfo(kind).rawOperandSnapshot ||
       opcodeInfo(kind).family == Family::VqlScalar) {
     // Their handlers resolve raw slots and must observe missing references.
   } else if (!inCells.empty()) {
@@ -3838,10 +3824,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::Find: {
-    // #FIND subject name: the subject operand's int names a term cell;
-    // walk its +d.step rank for the member whose +d.name text matches
-    // and yield that member's rendered value — `term.field` in one op.
-    // A missing member or unbound subject yields false so a guard's
+    // #FIND subject name: the subject reference names a Vlog term cell;
+    // Vlog resolves the named field and the op yields that member's rendered
+    // value. A missing member or unbound subject answers absent so a guard's
     // `a.missing > n` fails the clause instead of faulting the turn.
     if (inputs.size() >= 2) {
       const auto referenced    = referenceOperand(inputsOf(opcode), 0);
@@ -3861,11 +3846,11 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::FieldSet: {
-    // #FIELD_SET subject name value: Find's write twin — the subject operand's
-    // int names a term cell; walk its +d.step rank for the member whose
-    // +d.name text matches and replace that member's content. A missing
-    // member or unbound subject yields false so the write's caller can
-    // fail the clause honestly rather than silently dropping state.
+    // #FIELD_SET subject name value: Find's write twin — the subject
+    // reference names a Vlog term cell; Vlog resolves the named field and
+    // the op replaces that member's content. A missing member or unbound
+    // subject answers false so the caller can fail honestly rather than
+    // silently dropping state.
     if (inputs.size() >= 3) {
       const auto referenced    = referenceOperand(inputsOf(opcode), 0);
       const std::string wanted = std::holds_alternative<std::string>(inputs[1])
@@ -5066,13 +5051,10 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return failScoped("ScopedChoice target cannot be a register");
     }
   }
-  const bool stateful = opcodeInfo(kind).stream;
-  const bool contractOp =
-      kind == OpcodeKind::MatchContract || kind == OpcodeKind::RequireContract;
-  const bool resumeStateOp =
-      kind == OpcodeKind::ResumeInit || kind == OpcodeKind::ResumeSet;
-  const bool probeLinkOp           = kind == OpcodeKind::ProbeLink;
-  const bool fieldProbeOp          = kind == OpcodeKind::VqlFieldProbe;
+  const bool stateful              = opcodeInfo(kind).stream;
+  const bool contractOp            = isContract(kind);
+  const bool resumeStateOp         = isResumeState(kind);
+  const bool transactionalProbe    = isTransactionalProbe(kind);
   const bool maskLinksOp           = kind == OpcodeKind::VqlMaskLinks;
   const auto hasProbeLinkCondition = [this](const auto &clauses) {
     return std::ranges::any_of(clauses, [this](const CellRef clause) {
@@ -5107,10 +5089,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                                  .cloneMaster(clause, core_.dims().clone)
                                  .value_or(clause);
       const auto conditionKind = getOpcodeKind(actual);
-      return conditionKind == OpcodeKind::InvokeFrame ||
-             conditionKind == OpcodeKind::ReturnFrame ||
-             conditionKind == OpcodeKind::GroupBegin ||
-             conditionKind == OpcodeKind::GroupNext;
+      return conditionKind && isFrameCondition(*conditionKind);
     });
   };
   const auto hasClosureCondition = [this](const auto &clauses) {
@@ -5119,10 +5098,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                                  .cloneMaster(clause, core_.dims().clone)
                                  .value_or(clause);
       const auto conditionKind = getOpcodeKind(actual);
-      return conditionKind == OpcodeKind::CreateClosure ||
-             conditionKind == OpcodeKind::ApplyClosure ||
-             conditionKind == OpcodeKind::CheckClosureCall ||
-             conditionKind == OpcodeKind::RestoreBindings;
+      return conditionKind &&
+             opcodeInfo(*conditionKind).family == Family::Closure;
     });
   };
   const auto hasScopedChoiceCondition = [this](const auto &clauses) {
@@ -5139,13 +5116,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
                                  .cloneMaster(clause, core_.dims().clone)
                                  .value_or(clause);
       const auto conditionKind = getOpcodeKind(actual);
-      return conditionKind == OpcodeKind::PushGuard ||
-             conditionKind == OpcodeKind::PopGuard ||
-             conditionKind == OpcodeKind::CheckGuards ||
-             conditionKind == OpcodeKind::OpenGuardScope ||
-             conditionKind == OpcodeKind::CloseGuardScope ||
-             conditionKind == OpcodeKind::BeginMutationGroup ||
-             conditionKind == OpcodeKind::EndMutationGroup;
+      return conditionKind && isGuardOrScope(*conditionKind);
     });
   };
   if (hasGuardCondition(core_.preconditionsOf(*op)) ||
@@ -5208,7 +5179,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     return {.success      = false,
             .errorMessage = "ScopedChoice cannot run as a condition"};
   }
-  if (probeLinkOp || fieldProbeOp) {
+  if (transactionalProbe) {
     if (!core_.preconditionsOf(*op).empty() ||
         !core_.postconditionsOf(*op).empty()) {
       return {.success = false,
@@ -5312,15 +5283,12 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     }
   }
   totalCycles_++;
-  const bool streamRefOp =
-      kind == OpcodeKind::CopyCellRefs || kind == OpcodeKind::ClearCellRefs ||
-      kind == OpcodeKind::MatchContract || kind == OpcodeKind::RequireContract;
   const auto hasStateSlot = [this](const CellRef slot) {
     return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
   };
-  const bool typedStreamUse =
-      streamRefOp && (std::ranges::any_of(inputCells, hasStateSlot) ||
-                      std::ranges::any_of(outCells, hasStateSlot));
+  const bool typedStreamUse = opcodeInfo(kind).typedRegisterCarrier &&
+                              (std::ranges::any_of(inputCells, hasStateSlot) ||
+                               std::ranges::any_of(outCells, hasStateSlot));
   if (stateful && (!core_.preconditionsOf(*op).empty() ||
                    !core_.postconditionsOf(*op).empty())) {
     return {.success = false,
@@ -5389,21 +5357,10 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   oldInputs.reserve(inputCells.size());
   try {
     for (CellRef paramCell : inputCells) {
-      if (stateful || kind == OpcodeKind::CopyCellRefs ||
-          kind == OpcodeKind::ClearCellRefs ||
-          kind == OpcodeKind::MatchContract ||
-          kind == OpcodeKind::RequireContract ||
-          kind == OpcodeKind::VqlCompare ||
+      if (stateful || opcodeInfo(kind).typedRegisterCarrier ||
+          opcodeInfo(kind).rawOperandSnapshot ||
           opcodeInfo(kind).family == Family::VqlScalar ||
-          opcodeInfo(kind).family == Family::Probe ||
-          kind == OpcodeKind::CellOfInt || kind == OpcodeKind::IntOfCell ||
-          kind == OpcodeKind::EpochOfCell || kind == OpcodeKind::ShapeHolds ||
-          kind == OpcodeKind::MakeReference ||
-          kind == OpcodeKind::CellOfReference ||
-          kind == OpcodeKind::FreshnessOfCell ||
-          kind == OpcodeKind::ScopedChoice ||
-          kind == OpcodeKind::VqlFieldProbe ||
-          kind == OpcodeKind::RelationNext) {
+          opcodeInfo(kind).family == Family::Probe) {
         oldInputs.emplace_back(false);
       } else {
         oldInputs.push_back(inputValue(paramCell));
@@ -5435,7 +5392,8 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   // only opt in when the recorded inputs determine every output and effect,
   // so a hit may skip the opcode body. The old negative list here admitted
   // control transfer, mutation, state and identity opcodes by default.
-  const bool memoizable = opcodeInfo(kind).memoizable;
+  const bool memoizable  = opcodeInfo(kind).memoizable;
+  const auto publication = opcodeInfo(kind).outputPublication;
   if (memoizable && isMemoized(*op)) {
     if (const auto key = getMemoKey(*op)) {
       CellRef pin = core_.getOrCreateMemoPin(*key);
@@ -5443,9 +5401,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       if (cached.has_value()) {
         memoHit    = true;
         newOutputs = *cached;
-        if (kind == OpcodeKind::Link || kind == OpcodeKind::Break ||
-            kind == OpcodeKind::Value || kind == OpcodeKind::CopyCellRefs ||
-            kind == OpcodeKind::ClearCellRefs) {
+        if (opcodeInfo(kind).publishesReference) {
           writeCellReferences(outCells, newOutputs);
         } else {
           for (std::size_t i = 0;
@@ -5462,13 +5418,12 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
 
   // 5. Opcode Body Execution & Output Write
-  std::optional<Mark> boxScalarMark;
-  std::optional<CellRef> boxScalarOutput;
-  bool boxReferenceSnapshotTaken = false;
-  bool hadBoxOutputReference     = false;
-  std::optional<CellRef> priorBoxOutputReference;
-  if (kind == OpcodeKind::VqlBoxScalar ||
-      kind == OpcodeKind::CurrentTimestamp) {
+  std::optional<Mark> publicationMark;
+  std::optional<CellRef> publicationOutput;
+  bool publicationReferenceSnapshotTaken = false;
+  bool hadPublicationReference           = false;
+  std::optional<CellRef> priorPublicationReference;
+  if (publication == OutputPublication::AtomicReference) {
     if (outCells.size() != 1 || !core_.arena().contains(outCells.front()) ||
         streamSlots_.contains(outCells.front()) ||
         iteratorSlots_.contains(outCells.front())) {
@@ -5477,9 +5432,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .errorMessage =
                   "scalar-producing opcode output must be one arena slot"};
     }
-    boxScalarOutput = outCells.front();
+    publicationOutput = outCells.front();
     try {
-      boxScalarMark = core_.arena().mark();
+      publicationMark = core_.arena().mark();
     } catch (const std::exception &error) {
       return {.success       = false,
               .failingClause = *op,
@@ -5487,18 +5442,18 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
               .fault         = faultOf(error)};
     }
   }
-  const auto rollbackBoxScalar = [&] {
-    if (!boxScalarMark) return;
-    zigzag::expectMarkOrder(core_.arena().release(*boxScalarMark));
-    boxScalarMark.reset();
-    if (boxReferenceSnapshotTaken) {
-      if (hadBoxOutputReference) {
-        if (const auto found = cellReferences_.find(*boxScalarOutput);
+  const auto rollbackAtomicPublication = [&] {
+    if (!publicationMark) return;
+    zigzag::expectMarkOrder(core_.arena().release(*publicationMark));
+    publicationMark.reset();
+    if (publicationReferenceSnapshotTaken) {
+      if (hadPublicationReference) {
+        if (const auto found = cellReferences_.find(*publicationOutput);
             found != cellReferences_.end()) {
-          found->second = priorBoxOutputReference;
+          found->second = priorPublicationReference;
         }
       } else {
-        cellReferences_.erase(*boxScalarOutput);
+        cellReferences_.erase(*publicationOutput);
       }
     }
   };
@@ -5509,45 +5464,36 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       execRes =
           executeOpcodeBody(kind, *op, oldInputs, newOutputs, cursor, jumped);
     } catch (const std::exception &error) {
-      rollbackBoxScalar();
+      rollbackAtomicPublication();
       return {.success      = false,
               .errorMessage = error.what(),
               .fault        = faultOf(error)};
     }
     if (!execRes.success) {
-      rollbackBoxScalar();
+      rollbackAtomicPublication();
       return execRes;
     }
 
     // Structural reads and value reads return cell handles. Preserve identity
     // so later operations consume the target cell, not the result slot.
-    if (kind == OpcodeKind::MatchContract || kind == OpcodeKind::ResumeInit ||
-        kind == OpcodeKind::ResumeSet || kind == OpcodeKind::VqlFieldProbe ||
-        kind == OpcodeKind::VqlMaskLinks || kind == OpcodeKind::RelationNext) {
+    if (publication == OutputPublication::Executor) {
       // These handlers atomically publish their reference or scalar outputs.
     } else if (stateful) {
       // Stateful registers write their runtime state and output refs directly.
-    } else if (kind == OpcodeKind::Link || kind == OpcodeKind::Break ||
-               kind == OpcodeKind::Value || kind == OpcodeKind::CopyCellRefs ||
-               kind == OpcodeKind::ClearCellRefs ||
-               kind == OpcodeKind::ProbeLink || kind == OpcodeKind::CellOfInt ||
-               publishesLogicReference(kind) ||
-               kind == OpcodeKind::VqlBoxScalar ||
-               kind == OpcodeKind::CurrentTimestamp) {
-      if (kind == OpcodeKind::VqlBoxScalar ||
-          kind == OpcodeKind::CurrentTimestamp) {
-        if (const auto found = cellReferences_.find(*boxScalarOutput);
+    } else if (opcodeInfo(kind).publishesReference) {
+      if (publication == OutputPublication::AtomicReference) {
+        if (const auto found = cellReferences_.find(*publicationOutput);
             found != cellReferences_.end()) {
-          hadBoxOutputReference   = true;
-          priorBoxOutputReference = found->second;
+          hadPublicationReference   = true;
+          priorPublicationReference = found->second;
         }
-        boxReferenceSnapshotTaken = true;
+        publicationReferenceSnapshotTaken = true;
         try {
           writeCellReferences(outCells, newOutputs);
-          zigzag::expectMarkOrder(core_.arena().discard(*boxScalarMark));
-          boxScalarMark.reset();
+          zigzag::expectMarkOrder(core_.arena().discard(*publicationMark));
+          publicationMark.reset();
         } catch (const std::exception &error) {
-          rollbackBoxScalar();
+          rollbackAtomicPublication();
           return {.success       = false,
                   .failingClause = *op,
                   .errorMessage  = error.what(),
@@ -5555,11 +5501,9 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         }
       } else {
         writeCellReferences(outCells, newOutputs,
-                            kind == OpcodeKind::CopyCellRefs ||
-                                kind == OpcodeKind::ClearCellRefs);
+                            opcodeInfo(kind).preservesTypedRegisters);
       }
-    } else if (kind != OpcodeKind::New && kind != OpcodeKind::Clone &&
-               kind != OpcodeKind::Linked) {
+    } else if (publication != OutputPublication::Structural) {
       for (std::size_t i = 0; i < std::min(outCells.size(), newOutputs.size());
            ++i) {
         WriteFault fault = WriteFault::None;
