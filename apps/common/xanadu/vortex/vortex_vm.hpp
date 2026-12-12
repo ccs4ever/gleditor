@@ -784,6 +784,8 @@ private:
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
   ExecutionResult prepareTypeContract(OpcodeKind kind, CellRef opcode);
+  [[nodiscard]] std::optional<ExecutionResult>
+  haltOperandRefusal(CellRef halt) const;
   ExecutionResult executeResumeInit(CellRef opcode,
                                     const std::vector<CellValue> &inputs,
                                     std::optional<CellRef> cursor);

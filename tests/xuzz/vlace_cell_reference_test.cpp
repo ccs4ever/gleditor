@@ -20,6 +20,7 @@
 #include <string>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vlace/compiler.hpp"
@@ -171,8 +172,9 @@ TEST_F(VlaceCellReferenceTest, AReferenceConstantRelocatesThroughExport) {
     ctx.emitInput(read, reference.cell);
     const auto out = ctx.newRegister();
     ctx.emitOutput(read, out.cell);
-    const auto halt = ctx.emitOp(OpcodeKind::Halt, "#halt");
-    ctx.emitInput(halt, out.cell);
+    const auto halt  = ctx.emitOp(OpcodeKind::Halt, "#halt");
+    const auto probe = ctx.emitOp(OpcodeKind::Nop, "#result_probe");
+    ctx.emitInput(probe, out.cell);
     const auto block = ctx.swapBlock({});
     ASSERT_TRUE(block.entry);
     entry = *block.entry;
@@ -180,7 +182,7 @@ TEST_F(VlaceCellReferenceTest, AReferenceConstantRelocatesThroughExport) {
                            zigzag::DimVector::POS, entry));
     const auto before = vm.run(vm.spawnCursor(entry), 1000);
     ASSERT_TRUE(before.success) << before.errorMessage;
-    const std::vector<zigzag::CellRef> ops{read, halt};
+    const std::vector<zigzag::CellRef> ops{read, halt, probe};
     xanadu::Store store(scroll);
     static_cast<void>(zigzag::vortex::exportProgram(core, vm, ops, store));
     store.save(path);
@@ -200,7 +202,7 @@ TEST_F(VlaceCellReferenceTest, AReferenceConstantRelocatesThroughExport) {
   while (const auto next =
              arena.linked(terminal, core.dims().spin, zigzag::DimVector::POS))
     terminal = *next;
-  ASSERT_EQ(vm.getOpcodeKind(terminal), OpcodeKind::Halt);
+  ASSERT_EQ(vm.getOpcodeKind(terminal), OpcodeKind::Nop);
   const auto run = vm.run(vm.spawnCursor(*loaded), 1000);
   ASSERT_TRUE(run.success) << run.errorMessage;
   const auto slots = core.inputsOf(terminal);

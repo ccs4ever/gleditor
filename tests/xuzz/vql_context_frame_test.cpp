@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -210,6 +211,9 @@ TEST(VQLContextFrameTest, ExportedDotFrameRunsAfterReloadInFreshVM) {
     const auto compiled =
         compiler.compile("def pure identity(. : Int): Int := .; identity(7)");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -231,13 +235,14 @@ TEST(VQLContextFrameTest, ExportedDotFrameRunsAfterReloadInFreshVM) {
 
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  halt               = *next;
-  const auto outputs = core.inputsOf(halt);
+  ASSERT_TRUE(next == std::nullopt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto outputs = core.inputsOf(*probe);
   ASSERT_EQ(outputs.size(), 1u);
   const auto values = vm.resultCells(outputs.front());
   ASSERT_EQ(values.size(), 1u);

@@ -19,6 +19,7 @@
 #include <gmock/gmock.h>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -62,13 +63,13 @@ struct Graph {
   void entry(const CellRef first) { next(core.home(), first); }
 };
 
-/// The program's answer: the cell its final Halt reads.
+/// The program's answer: the cell its result probe carries.
 using Answer = std::optional<std::int64_t>;
 
 Answer answerOf(const zigzag::ArenaManifold &arena,
                 const zigzag::vortex::VortexCore &core,
-                const zigzag::vortex::VortexVM &vm, const CellRef halt) {
-  const auto inputs = core.inputsOf(halt);
+                const zigzag::vortex::VortexVM &vm, const CellRef probe) {
+  const auto inputs = core.inputsOf(probe);
   if (inputs.size() != 1) return std::nullopt;
   const auto cell = vm.resultCell(inputs.front());
   if (!cell) return std::nullopt;
@@ -78,9 +79,11 @@ Answer answerOf(const zigzag::ArenaManifold &arena,
 struct Built {
   CellRef entry{};
   CellRef halt{};
+  CellRef probe{};
 };
 
-/// i = 0; loop: i += 1; keep = i < 5; Branch keep -> loop; Halt reads i.
+/// i = 0; loop: i += 1; keep = i < 5; Branch keep -> loop; Halt, and the
+/// result probe after it, carries i.
 Built buildLoop(Graph &g) {
   const auto i    = g.arena.makeScalarCell(std::int64_t{0});
   const auto keep = g.arena.makeCell();
@@ -96,15 +99,16 @@ Built buildLoop(Graph &g) {
   g.core.bindOutput(lt, keep);
   g.core.bindInput(back, keep);
   g.core.bindInput(back, add);
-  g.core.bindInput(halt, i);
   g.next(add, lt);
   g.next(lt, back);
   g.next(back, halt);
   g.entry(add);
-  return {add, halt};
+  const auto probe = test_support::attachResultProbe(g.core, g.vm, halt, {i});
+  return {add, halt, probe};
 }
 
-/// Call f; Halt reads i, with f = (i += 1; Return) and a Jump over a Fail.
+/// Call f; the result probe carries i, with f = (i += 1; Return) and a Jump
+/// over a Fail.
 Built buildCall(Graph &g) {
   const auto i    = g.arena.makeScalarCell(std::int64_t{40});
   const auto call = g.op(OpcodeKind::Call);
@@ -118,17 +122,18 @@ Built buildCall(Graph &g) {
   g.core.bindOutput(add, i);
   g.core.bindInput(skip, ret);
   g.core.bindInput(call, add);
-  g.core.bindInput(halt, i);
   g.next(call, halt);
   g.next(add, skip);
   g.next(skip, fail);
   g.next(fail, ret);
   g.entry(call);
-  return {call, halt};
+  const auto probe = test_support::attachResultProbe(g.core, g.vm, halt, {i});
+  return {call, halt, probe};
 }
 
-/// Choice alt; x = 1; Fail; alt: x = 2; Halt reads x. Backtracking restores x
-/// before the alternative runs, so only the alternative's write is seen.
+/// Choice alt; x = 1; Fail; alt: x = 2; the result probe carries x.
+/// Backtracking restores x before the alternative runs, so only the
+/// alternative's write is seen.
 Built buildChoice(Graph &g) {
   const auto x      = g.arena.makeScalarCell(std::int64_t{0});
   const auto choice = g.op(OpcodeKind::Choice);
@@ -143,19 +148,19 @@ Built buildChoice(Graph &g) {
   g.core.bindInput(alt, g.num(0));
   g.core.bindInput(alt, g.num(2));
   g.core.bindOutput(alt, x);
-  g.core.bindInput(halt, x);
   g.next(choice, first);
   g.next(first, fail);
   g.next(alt, halt);
   g.entry(choice);
-  return {choice, halt};
+  const auto probe = test_support::attachResultProbe(g.core, g.vm, halt, {x});
+  return {choice, halt, probe};
 }
 
 Answer runLive(Graph &g, const Built &built) {
   const auto cursor = g.vm.spawnCursor(built.entry, "control-target");
   const auto result = g.vm.run(cursor, 1000);
   if (!result.success) return std::nullopt;
-  return answerOf(g.arena, g.core, g.vm, built.halt);
+  return answerOf(g.arena, g.core, g.vm, built.probe);
 }
 
 /// Export @p g, reload it into a fresh VM and run it there.
@@ -181,15 +186,14 @@ Answer runReloaded(Graph &g) {
   const auto cursor = vm.spawnCursor(*entry, "reloaded-control-target");
   const auto result = vm.run(cursor, 1000);
   if (!result.success) return std::nullopt;
-  // A Choice program's Halt hangs off the alternative, not the entry chain.
-  auto halt = *entry;
-  if (vm.getOpcodeKind(halt) == OpcodeKind::Choice)
-    halt = core.inputsOf(halt).front();
-  while (const auto following =
-             arena.linked(halt, core.dims().spin, DimVector::POS))
-    halt = *following;
-  if (vm.getOpcodeKind(halt) != OpcodeKind::Halt) return std::nullopt;
-  return answerOf(arena, core, vm, halt);
+  // A Choice program's result probe hangs off the alternative, not the entry
+  // chain.
+  auto start = *entry;
+  if (vm.getOpcodeKind(start) == OpcodeKind::Choice)
+    start = core.inputsOf(start).front();
+  const auto probe = test_support::resultProbeAtEnd(core, vm, start);
+  if (!probe) return std::nullopt;
+  return answerOf(arena, core, vm, *probe);
 }
 
 struct Case {

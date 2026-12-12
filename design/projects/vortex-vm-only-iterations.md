@@ -1529,6 +1529,14 @@ Compiler failure handling now includes terminal Halt/library Return emission, li
 construction. Resource refusal returns a failed compilation and the assembly transaction rolls back
 without publishing an entry or results; a later compile resets its counters.
 
+OA-H (2026-12-11) corrected the terminal's shape: an executable VQL/VPL program's `Halt` is a
+0-in/0-out terminal marker, and its results are carried only by `CompilationResult::resultSlots`.
+The VM refuses a `Halt` with either wing (`VortexVM::haltOperandRefusal`, used by both `step` and
+`run`), and the opcode descriptor's canonical `exactly(0)`/`exactly(0)` is the acceptance contract.
+Tests that need a result after export/promote/reload attach those result slots to a test-only Nop
+probe linked after the terminal; Nop's accepted execution forms allow arbitrary wings, and the
+probe is never executed because the VM stops at the `Halt`.
+
 Validation: full `make -j$(nproc)` passed, as did all 909 affected tests from 83 suites and all 42
 focused variadic/recursion/context/eligibility tests from six suites. Ten new enabled cases cover
 per-actual Int versus Stream cardinality, explicit empty groups, descriptor reuse across control

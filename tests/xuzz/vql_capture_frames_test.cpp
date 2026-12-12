@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -440,6 +441,9 @@ TEST(VQLCaptureFrameTest, RecursiveCapturedGraphSurvivesFreshVMReload) {
             "walk($root)",
         options);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(core, vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     ASSERT_TRUE(compiled.entryOpcode);
     Store store(scroll);
     compiler.exportToStore(store);
@@ -465,13 +469,13 @@ TEST(VQLCaptureFrameTest, RecursiveCapturedGraphSurvivesFreshVMReload) {
 
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  ASSERT_EQ(vm.getOpcodeKind(*next), OpcodeKind::Halt);
-  const auto resultPorts = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto values = vm.resultCells(resultPorts.front());
   ASSERT_EQ(values.size(), 1u);

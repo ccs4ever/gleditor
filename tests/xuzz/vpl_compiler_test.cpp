@@ -438,5 +438,16 @@ TEST_F(VPLCompilerTest, VortexVMExecutionRun) {
   EXPECT_EQ(core->arena().asInt64(outCells.front()), 7);
 }
 
+TEST_F(VPLCompilerTest, TerminalHaltHasNoOperandWing) {
+  VPLCompiler compiler(*core, *vm);
+  const auto result = compiler.compile("3 + 4");
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  ASSERT_TRUE(result.terminalOpcode);
+  EXPECT_EQ(vm->getOpcodeKind(*result.terminalOpcode),
+            zigzag::vortex::OpcodeKind::Halt);
+  EXPECT_TRUE(core->inputsOf(*result.terminalOpcode).empty());
+  EXPECT_TRUE(core->outputsOf(*result.terminalOpcode).empty());
+}
+
 } // namespace
 } // namespace xanadu::vpl

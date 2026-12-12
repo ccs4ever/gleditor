@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
@@ -284,7 +285,9 @@ std::vector<std::string> runReloaded(xanadu::Store &reloaded,
     next    = arena.linked(current, core.dims().spin, DimVector::POS);
   }
   if (!next) return {"no halt"};
-  return textsAt(arena, vm, core.inputsOf(*next));
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *start);
+  if (!probe) return {"no result probe"};
+  return textsAt(arena, vm, core.inputsOf(*probe));
 }
 
 std::vector<std::string> runCompiled(const Case &c) {
@@ -316,7 +319,10 @@ std::vector<std::string> exportAndRun(const Case &c) {
     xanadu::vql::VQLCompiler compiler(coordinator, vm);
     const auto compiled = compiler.compile(programOf(c), options);
     EXPECT_TRUE(compiled.success) << compiled.errorMessage;
-    if (!compiled.success) return {"compile refused"};
+    if (!compiled.success || !compiled.terminalOpcode)
+      return {"compile refused"};
+    test_support::attachResultProbe(core, vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     // A run-time lens is applied by ApplyLens; a static one is expanded.
     if (c.name.starts_with("runtime"))
       EXPECT_TRUE(std::ranges::any_of(compiled.generatedOpcodes,
@@ -350,7 +356,10 @@ std::vector<std::string> promoteAndRun(const Case &c) {
     xanadu::vql::VQLCompiler compiler(coordinator, ctx.vm);
     const auto compiled = compiler.compile(programOf(c), options);
     EXPECT_TRUE(compiled.success) << compiled.errorMessage;
-    if (!compiled.success || !compiled.entryOpcode) return {"compile refused"};
+    if (!compiled.success || !compiled.entryOpcode || !compiled.terminalOpcode)
+      return {"compile refused"};
+    test_support::attachResultProbe(ctx.core, ctx.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     const auto promoted =
         host.promoteAndAttachToStore(*compiled.entryOpcode, zigzag::noCell,
                                      "d.spin", DimVector::POS, store, genesis);

@@ -21,6 +21,7 @@
 #include <gmock/gmock.h>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
@@ -74,8 +75,8 @@ struct Graph {
     const auto cursor = vm.spawnCursor(start, "jump-indirect");
     return vm.run(cursor, 1000);
   }
-  std::optional<std::int64_t> answer(const CellRef halt) const {
-    const auto inputs = core.inputsOf(halt);
+  std::optional<std::int64_t> answer(const CellRef probe) const {
+    const auto inputs = core.inputsOf(probe);
     if (inputs.size() != 1) return std::nullopt;
     const auto cell = vm.resultCell(inputs.front());
     return cell ? arena.asInt64(*cell) : std::nullopt;
@@ -87,6 +88,7 @@ struct Skip {
   CellRef jump{};
   CellRef holder{};
   CellRef halt{};
+  CellRef probe{};
 };
 
 Skip buildSkip(Graph &g) {
@@ -96,10 +98,10 @@ Skip buildSkip(Graph &g) {
   const auto halt = g.op(OpcodeKind::Halt);
   const auto hold = g.reference(halt);
   g.core.bindInput(jump, hold);
-  g.core.bindInput(halt, i);
   g.next(jump, fail);
   g.entry(jump);
-  return {jump, hold, halt};
+  const auto probe = test_support::attachResultProbe(g.core, g.vm, halt, {i});
+  return {jump, hold, halt, probe};
 }
 
 TEST(JumpIndirectTest, TheRowDescribesAnOperandThatIsAReference) {
@@ -133,17 +135,18 @@ TEST(JumpIndirectTest, JumpsToTheInstructionTheReferenceNames) {
   Graph g;
   const auto built = buildSkip(g);
   ASSERT_TRUE(g.run(built.jump).success);
-  EXPECT_EQ(g.answer(built.halt), std::optional<std::int64_t>{7});
+  EXPECT_EQ(g.answer(built.probe), std::optional<std::int64_t>{7});
 }
 
 TEST(JumpIndirectTest, ARunTimeRewriteOfTheReferenceRedirectsTheJump) {
   Graph g;
   const auto built = buildSkip(g);
   const auto other = g.op(OpcodeKind::Halt);
-  g.core.bindInput(other, g.num(11));
+  const auto otherProbe =
+      test_support::attachResultProbe(g.core, g.vm, other, {g.num(11)});
   ASSERT_TRUE(g.core.setReference(built.holder, other));
   ASSERT_TRUE(g.run(built.jump).success);
-  EXPECT_EQ(g.answer(other), std::optional<std::int64_t>{11});
+  EXPECT_EQ(g.answer(otherProbe), std::optional<std::int64_t>{11});
 }
 
 TEST(JumpIndirectTest, ANumberIsNeverAControlTarget) {
@@ -282,7 +285,9 @@ std::optional<std::int64_t> runReloaded(Graph &g) {
   if (!halt || vm.getOpcodeKind(*halt) != OpcodeKind::Halt) return std::nullopt;
   const auto cursor = vm.spawnCursor(*entry, "reloaded-jump-indirect");
   if (!vm.run(cursor, 1000).success) return std::nullopt;
-  const auto inputs = core.inputsOf(*halt);
+  const auto probe = test_support::resultProbeAfter(core, vm, *halt);
+  if (!probe) return std::nullopt;
+  const auto inputs = core.inputsOf(*probe);
   if (inputs.size() != 1) return std::nullopt;
   const auto cell = vm.resultCell(inputs.front());
   return cell ? arena.asInt64(*cell) : std::nullopt;
@@ -292,7 +297,7 @@ TEST(JumpIndirectTest, AProgramWithAnIndirectJumpExportsReloadsAndRuns) {
   Graph live;
   const auto built = buildSkip(live);
   ASSERT_TRUE(live.run(built.jump).success);
-  EXPECT_EQ(live.answer(built.halt), std::optional<std::int64_t>{7});
+  EXPECT_EQ(live.answer(built.probe), std::optional<std::int64_t>{7});
 
   Graph g;
   (void)buildSkip(g);
@@ -335,7 +340,7 @@ TEST(JumpIndirectTest, APromotedProgramWithAnIndirectJumpReloadsAndRuns) {
     const auto hold  = ctx.core.makeReference(halt);
     ASSERT_TRUE(hold);
     ctx.core.bindInput(jump, *hold);
-    ctx.core.bindInput(halt, value);
+    test_support::attachResultProbe(ctx.core, ctx.vm, halt, {value});
     zigzag::expectWritten(
         ctx.arena.link(jump, ctx.core.dims().spin, DimVector::POS, fail));
     const auto promoted = host.promoteAndAttachToStore(
@@ -357,7 +362,9 @@ TEST(JumpIndirectTest, APromotedProgramWithAnIndirectJumpReloadsAndRuns) {
   const auto cursor = ctx.vm.spawnCursor(entry, "promoted-jump-indirect");
   const auto result = ctx.vm.run(cursor, 1000);
   ASSERT_TRUE(result.success) << result.errorMessage;
-  const auto cell = ctx.vm.resultCell(ctx.core.inputsOf(*halt).front());
+  const auto probe = test_support::resultProbeAfter(ctx.core, ctx.vm, *halt);
+  ASSERT_TRUE(probe);
+  const auto cell = ctx.vm.resultCell(ctx.core.inputsOf(*probe).front());
   ASSERT_TRUE(cell);
   EXPECT_EQ(ctx.arena.asInt64(*cell), std::optional<std::int64_t>{7});
 }

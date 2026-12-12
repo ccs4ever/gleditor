@@ -4750,6 +4750,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   auto kindOpt    = getOpcodeKind(*op);
   OpcodeKind kind = kindOpt ? *kindOpt : OpcodeKind::Nop;
   if (kind == OpcodeKind::Halt) {
+    if (const auto refusal = haltOperandRefusal(*op)) return *refusal;
     if (hasScopedChoices()) {
       return {.success      = false,
               .errorMessage = "Halt reached with an active scoped choice"};
@@ -5638,6 +5639,22 @@ ExecutionResult VortexVM::prepareTypeContract(OpcodeKind kind, CellRef opcode) {
   return {.success = true};
 }
 
+std::optional<ExecutionResult>
+VortexVM::haltOperandRefusal(const CellRef halt) const {
+  const auto inputs  = inputsOf(halt);
+  const auto outputs = outputsOf(halt);
+  if (acceptsOperands(OpcodeKind::Halt, inputs.size(), outputs.size()))
+    return std::nullopt;
+  const auto &row = opcodeInfo(OpcodeKind::Halt);
+  return ExecutionResult{
+      .success       = false,
+      .failingClause = halt,
+      .errorMessage  = std::format(
+          "{} rejects {} input operand(s) and {} output operand(s): the "
+           "terminal opcode takes no operands",
+          row.identifier, inputs.size(), outputs.size())};
+}
+
 ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
                               std::stop_token stopToken) {
   if (hasScopedChoices() && !scopedChoicesOwnedBy(cursor)) {
@@ -5699,6 +5716,7 @@ ExecutionResult VortexVM::run(CellRef cursor, std::size_t maxCycles,
     }
     auto kind = getOpcodeKind(*op);
     if (kind && *kind == OpcodeKind::Halt) {
+      if (const auto refusal = haltOperandRefusal(*op)) return *refusal;
       if (mutationGroupActive(cursor)) {
         abortOwnedMutationGroups(cursor, std::nullopt);
         return {.success      = false,

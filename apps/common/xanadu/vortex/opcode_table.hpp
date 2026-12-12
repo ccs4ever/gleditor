@@ -738,6 +738,8 @@ describe(const OpcodeKind kind) noexcept {
                       .meshRunnable    = true,
                       .vagentValidates = true};
   case OpcodeKind::Halt: // 26
+    // A terminal marker, not a result port: compilers report their results
+    // through CompilationResult::resultSlots. There is no operand wing.
     return OpcodeInfo{.kind            = OpcodeKind::Halt,
                       .identifier      = "Halt",
                       .name            = "HALT",

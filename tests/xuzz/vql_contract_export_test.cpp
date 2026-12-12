@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -79,6 +80,10 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
   const auto compilation = sourceCompiler.compile(testCase.query);
   ASSERT_TRUE(compilation.success) << compilation.errorMessage;
   ASSERT_TRUE(compilation.entryOpcode);
+  ASSERT_TRUE(compilation.terminalOpcode);
+  test_support::attachResultProbe(sourceCore, sourceVm,
+                                  *compilation.terminalOpcode,
+                                  compilation.resultSlots);
 
   xanadu::Store sourceStore(permascroll);
   const auto firstExport     = sourceCompiler.exportToStore(sourceStore);
@@ -169,8 +174,10 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
     halt = *next;
     next = reopenedArena.linked(halt, reopenedCore.dims().spin, DimVector::POS);
   }
-  ASSERT_EQ(reopenedVm.getOpcodeKind(halt), OpcodeKind::Halt);
-  const auto resultSlots = reopenedCore.inputsOf(halt);
+  const auto probe =
+      test_support::resultProbeAtEnd(reopenedCore, reopenedVm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultSlots = reopenedCore.inputsOf(*probe);
   std::vector<CellRef> actualCells;
   std::vector<std::string> actual;
   for (const auto slot : resultSlots) {
