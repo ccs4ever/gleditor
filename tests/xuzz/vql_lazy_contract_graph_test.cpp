@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -387,6 +388,9 @@ TEST(VQLLazyContractGraphTest, GraphRunsAfterSourceVmAstAndStoreReload) {
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -409,12 +413,13 @@ TEST(VQLLazyContractGraphTest, GraphRunsAfterSourceVmAstAndStoreReload) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   auto terminal = *entry;
   auto next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     terminal = *next;
     next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultSlots = core.inputsOf(*next);
+  ASSERT_EQ(vm.getOpcodeKind(terminal), OpcodeKind::Nop);
+  ASSERT_EQ(arena.textOf(terminal), "#TEST_RESULT_PORTS");
+  const auto resultSlots = core.inputsOf(terminal);
   ASSERT_EQ(resultSlots.size(), 1U);
   const auto results = vm.resultCells(resultSlots.front());
   ASSERT_EQ(results.size(), 1U);

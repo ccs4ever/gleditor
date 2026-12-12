@@ -162,8 +162,19 @@ struct Asm {
   }
   CellRef halt(const std::vector<CellRef> &inputs = {}) {
     const auto opcode = op(OpcodeKind::Halt);
-    for (const auto cell : inputs) in(opcode, cell);
-    return place(opcode);
+    place(opcode);
+    if (!inputs.empty()) observeAfter(opcode, inputs);
+    return opcode;
+  }
+  /// A Nop after @p terminal carrying @p cells as its operand wing. Halt
+  /// takes no operands; a Nop's accepted forms allow arbitrary wings, so a
+  /// test can observe a result after the terminal without deforming it.
+  CellRef observeAfter(const CellRef terminal,
+                       const std::vector<CellRef> &cells) {
+    const auto probe = op(OpcodeKind::Nop);
+    for (const auto cell : cells) in(probe, cell);
+    link(terminal, probe);
+    return probe;
   }
 };
 
@@ -532,7 +543,7 @@ void runProgram(Asm &a, const bool dynamic) {
     tail = record;
   }
   const auto failHalt = a.op(OpcodeKind::Halt);
-  a.in(failHalt, a.num(7));
+  a.observeAfter(failHalt, {a.num(7)});
   const auto answer = a.blank();
   const auto call   = a.op(OpcodeKind::RunCall);
   const auto resume = a.op(OpcodeKind::RunResume);
@@ -667,7 +678,7 @@ std::vector<Recipe> recipes() {
   // Control flow: the target is the instruction cell itself.
   add({OpcodeKind::Jump, [](Asm &a) {
          const auto landing = a.op(OpcodeKind::Halt);
-         a.in(landing, a.num(7));
+         a.observeAfter(landing, {a.num(7)});
          const auto jump = a.op(OpcodeKind::Jump);
          a.in(jump, landing);
          a.place(jump);
@@ -716,7 +727,7 @@ std::vector<Recipe> recipes() {
        }});
   add({OpcodeKind::BranchFalseCell, [](Asm &a) {
          const auto landing = a.op(OpcodeKind::Halt);
-         a.in(landing, a.num(7));
+         a.observeAfter(landing, {a.num(7)});
          const auto test = a.op(OpcodeKind::BranchFalseCell);
          a.in(test, a.flag(false));
          a.in(test, landing);
@@ -726,7 +737,7 @@ std::vector<Recipe> recipes() {
        }});
   add({OpcodeKind::JumpIndirect, [](Asm &a) {
          const auto landing = a.op(OpcodeKind::Halt);
-         a.in(landing, a.num(7));
+         a.observeAfter(landing, {a.num(7)});
          const auto jump   = a.op(OpcodeKind::JumpIndirect);
          const auto holder = a.env.core.makeReference(landing);
          a.in(jump, holder.value());
@@ -775,7 +786,7 @@ std::vector<Recipe> recipes() {
        "Logic failure"});
   add({OpcodeKind::ScopedChoice, [](Asm &a) {
          const auto landing = a.op(OpcodeKind::Halt);
-         a.in(landing, a.num(7));
+         a.observeAfter(landing, {a.num(7)});
          const auto scoped = a.op(OpcodeKind::ScopedChoice);
          a.in(scoped, landing);
          a.place(scoped);

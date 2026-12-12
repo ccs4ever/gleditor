@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -385,6 +386,9 @@ TEST(VQLOrderedProjectionTest, ExportedGraphReloadsWithoutTheSourceAST) {
         "if $n > 0 return project($n + -1) else return "
         "##{+d.status: 9007199254740993}/+d.status[1]; }; project(3)");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
     ASSERT_TRUE(compiled.entryOpcode);
     ASSERT_TRUE(std::ranges::any_of(
         compiled.generatedOpcodes, [&](const CellRef opcode) {
@@ -416,7 +420,9 @@ TEST(VQLOrderedProjectionTest, ExportedGraphReloadsWithoutTheSourceAST) {
   while (terminal && vm.getOpcodeKind(*terminal) != OpcodeKind::Halt)
     terminal = arena.linked(*terminal, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(terminal);
-  const auto ports = core.inputsOf(*terminal);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto ports = core.inputsOf(*probe);
   ASSERT_EQ(ports.size(), 1U);
   const auto results = vm.resultCells(ports.front());
   ASSERT_EQ(results.size(), 1U);

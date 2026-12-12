@@ -79,8 +79,7 @@ TEST(VQLConformanceTest, HomeAnchorPreservesIdentityInBothEngines) {
   VQLCompiler compiler(core, vm);
   const auto compiled = compiler.compile(example("home.vql"));
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_EQ(core.inputsOf(compiled.generatedOpcodes.back()),
-            std::vector<zigzag::CellRef>{core.home()});
+  EXPECT_EQ(compiled.resultSlots, std::vector<zigzag::CellRef>{core.home()});
 }
 
 TEST(VQLConformanceTest, CompiledCreationPreservesExistingRankAtExecution) {

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/store.hpp"
@@ -506,6 +507,9 @@ TEST(VQLAdditiveVMTest, BinaryExpressionGraphSurvivesAstDestructionAndReload) {
       compiled       = compiler.compile(ast);
     }
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
     EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlAdd), 0u);
     EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlBoxScalar), 0u);
     EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::InvokeFrame), 0u);
@@ -528,12 +532,13 @@ TEST(VQLAdditiveVMTest, BinaryExpressionGraphSurvivesAstDestructionAndReload) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   auto current = *entry;
   auto next    = arena.linked(current, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     current = *next;
     next    = arena.linked(current, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultPorts = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto values = vm.resultCells(resultPorts.front());
   ASSERT_EQ(values.size(), 1u);

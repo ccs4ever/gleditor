@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -419,6 +420,9 @@ TEST(VQLLazyContractFramesTest,
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "down"));
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -442,12 +446,13 @@ TEST(VQLLazyContractFramesTest,
 
   auto terminal = *entry;
   auto next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     terminal = *next;
     next     = arena.linked(terminal, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultSlots = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultSlots = core.inputsOf(*probe);
   ASSERT_EQ(resultSlots.size(), 1U);
   const auto results = vm.resultCells(resultSlots.front());
   ASSERT_EQ(results.size(), 1U);

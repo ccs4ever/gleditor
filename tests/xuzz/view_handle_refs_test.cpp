@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -262,7 +263,9 @@ std::vector<std::string> runReloaded(xanadu::Store &reloaded) {
     next    = arena.linked(current, core.dims().spin, DimVector::POS);
   }
   if (!next) return {"no halt"};
-  return textsAt(arena, vm, core.inputsOf(*next));
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  if (!probe) return {"no result probe"};
+  return textsAt(arena, vm, core.inputsOf(*probe));
 }
 
 std::vector<std::string> exportAndRun(const char *query,
@@ -277,6 +280,10 @@ std::vector<std::string> exportAndRun(const char *query,
     xanadu::vql::VQLCompiler compiler(coordinator, m.vm);
     const auto compiled = compiler.compile(query, optionsFor(query, m.core));
     EXPECT_TRUE(compiled.success) << compiled.errorMessage;
+    if (!compiled.success || !compiled.terminalOpcode)
+      return {"compile refused"};
+    test_support::attachResultProbe(m.core, m.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     const auto count = [&](const OpcodeKind kind) {
       return std::ranges::count_if(
           compiled.generatedOpcodes,
@@ -320,7 +327,10 @@ std::vector<std::string> promoteAndRun(const char *query) {
     xanadu::vql::VQLCompiler compiler(coordinator, ctx.vm);
     const auto compiled = compiler.compile(query, optionsFor(query, ctx.core));
     EXPECT_TRUE(compiled.success) << compiled.errorMessage;
-    if (!compiled.success || !compiled.entryOpcode) return {"compile refused"};
+    if (!compiled.success || !compiled.entryOpcode || !compiled.terminalOpcode)
+      return {"compile refused"};
+    test_support::attachResultProbe(ctx.core, ctx.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     const auto promoted =
         host.promoteAndAttachToStore(*compiled.entryOpcode, zigzag::noCell,
                                      "d.spin", DimVector::POS, store, genesis);
@@ -344,7 +354,9 @@ std::vector<std::string> promoteAndRun(const char *query) {
     next    = arena.linked(current, core.dims().spin, DimVector::POS);
   }
   if (!next) return {"no halt"};
-  return textsAt(arena, vm, core.inputsOf(*next));
+  const auto probe = test_support::resultProbeAtEnd(core, vm, entry);
+  if (!probe) return {"no result probe"};
+  return textsAt(arena, vm, core.inputsOf(*probe));
 }
 
 void expectSurvives(const char *query) {

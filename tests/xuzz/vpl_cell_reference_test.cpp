@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -146,6 +147,9 @@ TEST_F(VPLCellReferenceTest, GridProgramRelocatesThroughExport) {
       VPLCompiler compiler(core, vm);
       const auto compiled = compiler.compile(source);
       ASSERT_TRUE(compiled.success) << source << ": " << compiled.errorMessage;
+      ASSERT_TRUE(compiled.terminalOpcode);
+      test_support::attachResultProbe(core, vm, *compiled.terminalOpcode,
+                                      compiled.resultSlots);
       exportedFrom = *compiled.entryOpcode;
       // The axes are dimension cells; carry each across by its name.
       for (const auto &axis : compiled.resultAxes) {
@@ -172,10 +176,12 @@ TEST_F(VPLCellReferenceTest, GridProgramRelocatesThroughExport) {
     while (const auto next =
                arena.linked(terminal, core.dims().spin, zigzag::DimVector::POS))
       terminal = *next;
-    ASSERT_EQ(vm.getOpcodeKind(terminal), zigzag::vortex::OpcodeKind::Halt);
+    ASSERT_EQ(vm.getOpcodeKind(terminal), zigzag::vortex::OpcodeKind::Nop);
     const auto run = vm.run(vm.spawnCursor(*entry), 100000);
     ASSERT_TRUE(run.success) << source << ": " << run.errorMessage;
-    const auto slots = core.inputsOf(terminal);
+    const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+    ASSERT_TRUE(probe);
+    const auto slots = core.inputsOf(*probe);
     ASSERT_EQ(slots.size(), 1u) << source;
     const auto head = vm.resultCell(slots.front());
     ASSERT_TRUE(head) << source;

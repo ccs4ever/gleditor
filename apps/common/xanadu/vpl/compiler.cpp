@@ -1119,12 +1119,11 @@ CompilationResult VPLCompiler::compile(const Program &program,
       terminal = retOp;
       linkAsLibrary(entryOp_.value(), options.moduleName, options.symbolName);
     } else {
+      // Halt is a 0-in/0-out terminal. The program's results travel in
+      // resultSlots, not through an operand wing on the Halt.
       CellRef haltOp = emitOp(OpcodeKind::Halt, "#HALT");
-      for (CellRef r : lastResultCells_) {
-        emitInput(haltOp, r);
-      }
-      terminal = haltOp;
-      cursor   = linkAsExecutable(entryOp_.value());
+      terminal       = haltOp;
+      cursor         = linkAsExecutable(entryOp_.value());
     }
 
     std::string dis = disassemble(entryOp_);

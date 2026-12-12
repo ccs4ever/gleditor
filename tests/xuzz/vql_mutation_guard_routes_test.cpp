@@ -14,6 +14,7 @@
 #include <system_error>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -73,6 +74,8 @@ TEST(VQLMutationGuardRoutesTest,
       }
       ASSERT_TRUE(compiled.success) << compiled.errorMessage;
       ASSERT_TRUE(compiled.terminalOpcode);
+      test_support::attachResultProbe(
+          sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
       std::size_t mutationGroups = 0;
       for (const CellRef opcode : compiled.generatedOpcodes) {
         const auto kind = sourceVm.getOpcodeKind(opcode);
@@ -105,7 +108,9 @@ TEST(VQLMutationGuardRoutesTest,
   while (terminal && vm.getOpcodeKind(*terminal) != OpcodeKind::Halt)
     terminal = arena.linked(*terminal, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(terminal);
-  const auto resultPorts = core.inputsOf(*terminal);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1U);
   const auto results = vm.resultCells(resultPorts.front());
   ASSERT_EQ(results.size(), 1U);

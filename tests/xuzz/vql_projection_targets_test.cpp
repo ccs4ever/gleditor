@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -432,6 +433,9 @@ TEST(VQLProjectionTargetsTest, HostMeshAndFreshVMExportExecutePathTargets) {
         "let $owner := ##{+d.old_tag: 9007199254740993} return "
         "$owner{+d.tag: ./d.old_tag}");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
     ASSERT_TRUE(compiled.entryOpcode);
     std::size_t masks  = 0;
     std::size_t groups = 0;
@@ -462,13 +466,15 @@ TEST(VQLProjectionTargetsTest, HostMeshAndFreshVMExportExecutePathTargets) {
   const CellRef cursor = vm.spawnCursor(*entry, "projection-path-reload");
   const auto execution = vm.run(cursor, 100'000);
   ASSERT_TRUE(execution.success) << execution.errorMessage;
-  // The exported query's returned owner is visible through the terminal slot;
+  // The exported query's returned owner is visible through the result probe;
   // validate the projected clone and exact scalar through the home result.
   auto terminal = entry;
   while (terminal && vm.getOpcodeKind(*terminal) != OpcodeKind::Halt)
     terminal = arena.linked(*terminal, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(terminal);
-  const auto resultPorts = core.inputsOf(*terminal);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1U);
   const auto results = vm.resultCells(resultPorts.front());
   ASSERT_EQ(results.size(), 1U);

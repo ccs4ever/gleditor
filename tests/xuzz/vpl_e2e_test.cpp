@@ -112,7 +112,11 @@ TEST_F(VPLE2ETest, VplcConstantFoldingOptimization) {
   auto resOpt = runCommand("./build/vplc --dump-asm -O -e \"3 + 4\"");
   EXPECT_EQ(resOpt.exitCode, 0) << resOpt.output;
   EXPECT_EQ(resOpt.output.find("#ADD"), std::string::npos);
-  EXPECT_NE(resOpt.output.find("(7)"), std::string::npos);
+  // The folded constant is a result slot, not an operand of the terminal
+  // Halt, so it is checked by executing the optimized program.
+  const auto folded = runCommand("./build/vpl --headless -O -e \"3 + 4\"");
+  EXPECT_EQ(folded.exitCode, 0) << folded.output;
+  EXPECT_NE(folded.output.find("7"), std::string::npos);
 }
 
 TEST_F(VPLE2ETest, VplcStoreExportAndReload) {

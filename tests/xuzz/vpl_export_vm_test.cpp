@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -42,6 +43,9 @@ TEST_F(VPLExportVMTest, SavedArithmeticGraphRunsInFreshVM) {
     xanadu::vpl::VPLCompiler compiler(core, vm);
     const auto compiled = compiler.compile("10 + 20");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(core, vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     xanadu::Store store(scroll);
     const auto first  = compiler.exportToStore(store, store.latest());
     const auto second = compiler.exportToStore(store, first);
@@ -66,11 +70,13 @@ TEST_F(VPLExportVMTest, SavedArithmeticGraphRunsInFreshVM) {
     ASSERT_TRUE(seen.insert(terminal).second);
     terminal = *next;
   }
-  ASSERT_EQ(vm.getOpcodeKind(terminal), zigzag::vortex::OpcodeKind::Halt);
+  ASSERT_EQ(vm.getOpcodeKind(terminal), zigzag::vortex::OpcodeKind::Nop);
   const auto cursor = vm.spawnCursor(*entry);
   const auto run    = vm.run(cursor, 1000);
   ASSERT_TRUE(run.success) << run.errorMessage;
-  const auto slots = core.inputsOf(terminal);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto slots = core.inputsOf(*probe);
   ASSERT_EQ(slots.size(), 1u);
   const auto value = vm.resultCell(slots.front());
   ASSERT_TRUE(value);

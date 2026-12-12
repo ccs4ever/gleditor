@@ -985,5 +985,38 @@ TEST(OpcodeTablesAgreeTest, TheTwoFrontEndsListEveryOpcodeIdentically) {
             names(disassembleEveryOpcode<xanadu::vpl::VPLCompiler>()));
 }
 
+TEST(OpcodeTablesAgreeTest, HaltIsAZeroOperandTerminal) {
+  const auto &row = opcodeInfo(OpcodeKind::Halt);
+  EXPECT_EQ(row.in.fixed, 0);
+  EXPECT_FALSE(row.in.variadic());
+  EXPECT_EQ(row.out.fixed, 0);
+  EXPECT_FALSE(row.out.variadic());
+  EXPECT_TRUE(row.acceptedForms.empty());
+  EXPECT_TRUE(acceptsOperands(OpcodeKind::Halt, 0, 0));
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::Halt, 1, 0));
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::Halt, 0, 1));
+}
+
+TEST(OpcodeTablesAgreeTest, TheVmRefusesAHaltOperandWingInStepAndRun) {
+  for (const bool output : {false, true}) {
+    for (const bool useRun : {false, true}) {
+      ArenaManifold arena;
+      VortexCore core{arena};
+      VortexVM vm{core};
+      const auto halt = vm.mintOpcode(OpcodeKind::Halt);
+      if (output)
+        core.bindOutput(halt, arena.makeCell());
+      else
+        core.bindInput(halt, arena.makeScalarCell(std::int64_t{7}));
+      const auto cursor = vm.spawnCursor(halt, "halt-operand");
+      const auto result = useRun ? vm.run(cursor, 10) : vm.step(cursor);
+      EXPECT_FALSE(result.success) << "run=" << useRun << " output=" << output;
+      ASSERT_TRUE(result.failingClause);
+      EXPECT_EQ(*result.failingClause, halt);
+      EXPECT_NE(result.errorMessage.find("Halt"), std::string::npos);
+    }
+  }
+}
+
 } // namespace
 } // namespace zigzag::vortex
