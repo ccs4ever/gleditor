@@ -314,11 +314,15 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
       addFrameReferences(vm, inputs.front(), instructions);
     }
     {
-      const auto &row   = opcodeInfo(*kind);
-      const auto inputs = core.inputsOf(opcode);
+      const auto &row    = opcodeInfo(*kind);
+      const auto inputs  = core.inputsOf(opcode);
+      const auto outputs = core.outputsOf(opcode).size();
       for (const auto slot : row.dimensionOperands) {
-        // An optional operand the instruction does not carry has nothing to
-        // relocate; a required one it lacks is a malformed program.
+        // The accepted form says whether this position is a dimension in
+        // this instruction. Linked's legacy 5-input form has a follow at 3
+        // and an ignored tail at 4, not a filter dimension.
+        if (!operandNamesDimension(*kind, inputs.size(), outputs, slot))
+          continue;
         if (inputs.size() <= slot) {
           if (slot >= row.in.fixed) continue;
           throw std::runtime_error(
@@ -330,11 +334,10 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
         dimensionCandidates.push_back({inputs[slot], row.identifier});
       }
       // The groups of a variadic tail each carry one dimension (a
-      // ProjectTopology edge), so the table names the place and the count is
-      // the instruction's own.
-      if (row.groupDimensionOperand && row.in.stride > 0)
-        for (std::size_t at = row.in.fixed + *row.groupDimensionOperand;
-             at < inputs.size(); at += row.in.stride)
+      // ProjectTopology edge), so the accepted form names the place and the
+      // count is the instruction's own.
+      for (std::size_t at = 0; at < inputs.size(); ++at)
+        if (groupDimensionOperandAt(*kind, inputs.size(), outputs, at))
           dimensionCandidates.push_back({inputs[at], row.identifier});
     }
     // A cell number is data, not a reference operand, so export cannot

@@ -4913,6 +4913,21 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
 
   const auto inputCells = inputsOf(*op);
   const auto outCells   = outputsOf(*op);
+  // One central accepted-form check for the opcodes whose old bodies used
+  // `>= N` or otherwise had forms the single canonical row could not state.
+  // Their executor may still perform semantic checks; rows with a specific
+  // operand refusal (executorChecksOperands) keep it. The accepted forms are
+  // deliberately compatibility-wide, so this does not narrow legacy programs.
+  if (const auto &row = opcodeInfo(kind);
+      !row.acceptedForms.empty() && !row.executorChecksOperands &&
+      !acceptsOperands(kind, inputCells.size(), outCells.size())) {
+    return {.success       = false,
+            .failingClause = *op,
+            .errorMessage  = std::format(
+                "{} rejects {} input operand(s) and {} output operand(s): "
+                 "the opcode's accepted forms are described by its table row",
+                row.identifier, inputCells.size(), outCells.size())};
+  }
   if (kind != OpcodeKind::GroupBegin &&
       std::ranges::any_of(inputCells, [this](const CellRef slot) {
         return isGroupsPort(slot);
