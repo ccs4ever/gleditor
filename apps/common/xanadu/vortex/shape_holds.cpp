@@ -1,4 +1,4 @@
-#include "common/xanadu/vql/shape_holds.hpp"
+#include "common/xanadu/vortex/shape_holds.hpp"
 
 #include <format>
 #include <map>
@@ -6,7 +6,7 @@
 
 #include "common/xanadu/zigzag/cell_views.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
@@ -204,4 +204,4 @@ shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
                                                                 handle, 0);
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex

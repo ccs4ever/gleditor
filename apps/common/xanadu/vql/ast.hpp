@@ -14,9 +14,12 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/range_clamp.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vql {
+
+using RangeClamp = zigzag::vortex::RangeClamp;
 
 // -- Enums -------------------------------------------------------------------
 
@@ -246,11 +249,6 @@ struct AnchorNode {
   std::optional<StoreAnchorSpec> storeAnchor{std::nullopt};
   std::optional<VersionPin> versionPin{std::nullopt};
   std::string microversionId;
-};
-
-struct RangeClamp {
-  std::int64_t start{1};
-  std::optional<std::int64_t> end{std::nullopt};
 };
 
 struct SignedDimensionStep {

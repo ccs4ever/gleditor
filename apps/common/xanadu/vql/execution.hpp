@@ -12,17 +12,19 @@
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ast.hpp"
 #include "common/xanadu/vql/contracts.hpp"
 #include "common/xanadu/vql/query_error.hpp"
-#include "common/xanadu/vql/shape_limits.hpp"
 
 namespace xanadu {
 class MultiStoreCoordinator;
 }
 
 namespace xanadu::vql {
+
+using zigzag::vortex::ShapeLimits;
 
 class VQLEngine;
 

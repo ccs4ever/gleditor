@@ -3,7 +3,7 @@
  * @brief Sovereign system xanadocs managing runtime parameters.
  */
 #include "common/xanadu/system_docs.hpp"
-#include "common/xanadu/vql/shape_limits.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
 
 #include <algorithm>
 #include <array>
@@ -852,20 +852,20 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                     "rules of shapes it names; a larger shape is refused",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
-                          vql::defaultShapeMaxRules)}}}},
+                          zigzag::vortex::defaultShapeMaxRules)}}}},
         {.name    = std::string(settings::kVqlShapeMaxDepth),
          .notes   = "Deepest nest of VQL shapes inside shapes; a deeper one is "
                     "refused",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
-                          vql::defaultShapeMaxDepth)}}}},
+                          zigzag::vortex::defaultShapeMaxDepth)}}}},
         {.name    = std::string(settings::kVqlPathMaxSteps),
          .notes   = "Most steps one rootless VQL path (a functor such as "
                     "/+d.fwd[1]) may hold; a longer one is refused when it is "
                     "made and when it is walked",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
-                          vql::defaultPathMaxSteps)}}}},
+                          zigzag::vortex::defaultPathMaxSteps)}}}},
         {.name    = std::string(settings::kVqlReclaimTriggerCells),
          .notes   = "Cells a VQL session's arena may grow by, above what the "
                     "last collection left, before it is collected again: "
@@ -874,7 +874,7 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                     "cell numbers from earlier queries are not roots",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
-                          vql::defaultReclaimTriggerCells)}}}},
+                          zigzag::vortex::defaultReclaimTriggerCells)}}}},
         {.name    = std::string(settings::kVqlHeldClosureMaxNodes),
          .notes   = "Role: the most cells one held closure may be copied into, "
                     "counting every closure nested in it and a lens's put "
@@ -886,7 +886,7 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                     "default is used",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues = {static_cast<std::int64_t>(
-                          vql::defaultHeldClosureNodes)}}}},
+                          zigzag::vortex::defaultHeldClosureNodes)}}}},
         {.name    = std::string(settings::kVagentReadyPerMessage),
          .notes   = "Consecutive mailbox services before one local wake is "
                     "forced; bounds P4 wake starvation (actor-executor §4.1)",

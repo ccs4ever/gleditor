@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
+#include <string>
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
@@ -180,6 +184,28 @@ TEST(MeshEvaluatorTest, RemoteEffectsAndFunctionsRefuse) {
   EXPECT_FALSE(evaluate(Frontend::Vlace, "putStrLn \"remote\"", budget));
   EXPECT_FALSE(evaluate(Frontend::Vlace, "fn x => x", budget));
   EXPECT_FALSE(evaluate(Frontend::Vortex, "arbitrary source", budget));
+}
+
+TEST(MeshEvaluatorTest, VquerySourceBudgetRunsThroughTheFrontend) {
+  const auto ok = evaluate(Frontend::Vquery, "##/d.remote%\"three\"", budget);
+  ASSERT_TRUE(ok) << ok.error();
+  const auto tight = evaluate(
+      Frontend::Vquery, "##/d.remote%\"three\"", budget, nullptr, nullptr,
+      SyntaxLimits{.bytes = 1024 * 1024, .tokens = 2, .nesting = 64});
+  ASSERT_FALSE(tight);
+  EXPECT_NE(tight.error().find("token budget"), std::string::npos);
+}
+
+TEST(MeshEvaluatorTest, TheEvaluatorDoesNotIncludeTheVqlLexer) {
+  namespace fs = std::filesystem;
+  const fs::path source =
+      fs::path(__FILE__).parent_path().parent_path().parent_path() /
+      "apps/common/xanadu/vortex/mesh_evaluator.cpp";
+  std::ifstream in(source);
+  ASSERT_TRUE(in) << source;
+  const std::string text((std::istreambuf_iterator<char>(in)), {});
+  EXPECT_EQ(text.find("vql/lexer.hpp"), std::string::npos);
+  EXPECT_EQ(text.find("vql::Lexer"), std::string::npos);
 }
 } // namespace
 } // namespace zigzag::vortex::mesh

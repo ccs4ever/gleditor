@@ -12,14 +12,14 @@
  * (VQLEngine::setShapeLimits), so the compiler and every later reader of a
  * shape's or path's cells hold the same ones.
  */
-#ifndef COMMON_XANADU_VQL_SHAPE_LIMITS_HPP
-#define COMMON_XANADU_VQL_SHAPE_LIMITS_HPP
+#ifndef COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
+#define COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
 
 #include <cstddef>
 
 #include "common/xanadu/vortex/held_closure_limits.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 /// Largest expanded shape, in rules. Chosen as the size the compiled
 /// predicate and projection paths were already bounded to: a shape of this
@@ -61,6 +61,6 @@ struct ShapeLimits {
   bool operator==(const ShapeLimits &) const = default;
 };
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_SHAPE_LIMITS_HPP
+#endif // COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP

@@ -29,14 +29,15 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/parser.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
+#include "common/xanadu/vql/path_syntax.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -270,8 +271,8 @@ xanadu::vql::CompilationOptions populate(const World &w, const Case &c) {
     const auto steps = xanadu::vql::classifyFunctorPath(
         std::get<xanadu::vql::PathExpression>(parser.parseQuery().expr));
     EXPECT_TRUE(steps.has_value());
-    const auto path = xanadu::vql::mintPath(
-        w.core, xanadu::vql::ensurePathDimensions(w.core), *steps, 8);
+    const auto path = zigzag::vortex::mintPath(
+        w.core, zigzag::vortex::ensurePathDimensions(w.core), *steps, 8);
     EXPECT_TRUE(path.has_value());
     if (path) options.initialBindings["h"] = {*path};
   }
@@ -428,7 +429,7 @@ TEST(VqlCaptureTest, AStaleShapeNamedByALambdaIsRefusedByName) {
   ASSERT_TRUE(made) << made.error().message;
   const auto handle = made->front();
   s.engine.setVariable("s", handle);
-  const auto dims = xanadu::vql::findShapeDimensions(s.core);
+  const auto dims = zigzag::vortex::findShapeDimensions(s.core);
   ASSERT_TRUE(dims);
   const auto witness = s.arena.linked(handle, dims->epoch, DimVector::POS);
   ASSERT_TRUE(witness);
@@ -444,7 +445,7 @@ TEST(VqlCaptureTest, AStalePathNamedByALambdaIsNeverHeldAndRefusesWhenApplied) {
   Session s;
   s.bindPath("/+d.ref");
   const auto handle = s.engine.variables().at("h").front();
-  const auto dims   = xanadu::vql::findPathDimensions(s.core);
+  const auto dims   = zigzag::vortex::findPathDimensions(s.core);
   ASSERT_TRUE(dims);
   const auto witness = s.arena.linked(handle, dims->epoch, DimVector::POS);
   ASSERT_TRUE(witness);

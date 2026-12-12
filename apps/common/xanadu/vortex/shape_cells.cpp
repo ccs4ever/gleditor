@@ -1,4 +1,4 @@
-#include "common/xanadu/vql/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,7 +9,7 @@
 
 #include "common/xanadu/zigzag/cell_views.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 using zigzag::CellRef;
 using zigzag::DimVector;
 
@@ -281,4 +281,4 @@ std::optional<std::string> staleShapeReason(const zigzag::ArenaManifold &arena,
   return reason;
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex

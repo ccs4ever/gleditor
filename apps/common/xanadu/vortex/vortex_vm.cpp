@@ -22,7 +22,7 @@
 
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
-#include "common/xanadu/vql/shape_holds.hpp"
+#include "common/xanadu/vortex/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/vlog.hpp"
@@ -1353,20 +1353,20 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
                   "cell)");
     if (!maxRules || !maxDepth || !maxSteps)
       return fail("ShapeHolds's ceilings must be non-negative Int64 values");
-    const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
-    const auto pathDims  = xanadu::vql::findPathDimensions(core_);
+    const auto shapeDims = zigzag::vortex::findShapeDimensions(core_);
+    const auto pathDims  = zigzag::vortex::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
       return fail("VQL a shape handle was tested but no shape was ever made "
                   "here");
 
-    const xanadu::vql::ShapeLimits limits{.maxRules     = *maxRules,
-                                          .maxDepth     = *maxDepth,
-                                          .maxPathSteps = *maxSteps};
+    const zigzag::vortex::ShapeLimits limits{.maxRules     = *maxRules,
+                                             .maxDepth     = *maxDepth,
+                                             .maxPathSteps = *maxSteps};
     // The same planner VqlMaskProbe uses, so a wildcard or exact test cannot
     // disagree with the compiled predicate about which links a mask removes.
     const auto probe =
         [this](const CellRef owner, const bool defaultKeep,
-               const std::span<const xanadu::vql::ShapeMaskRule> rules)
+               const std::span<const zigzag::vortex::ShapeMaskRule> rules)
         -> std::expected<bool, std::string> {
       std::unordered_map<DimRef, std::uint8_t> table;
       table.reserve(rules.size());
@@ -1385,8 +1385,8 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
       return false;
     };
     const auto answer =
-        xanadu::vql::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
-                                *handle, limits, probe, charge);
+        zigzag::vortex::shapeHolds(core_, *shapeDims, *pathDims, *candidate,
+                                   *handle, limits, probe, charge);
     if (spent)
       return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
     if (!answer) return fail(answer.error());

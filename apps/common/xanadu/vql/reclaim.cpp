@@ -14,9 +14,9 @@
 #include <unordered_set>
 
 #include "common/xanadu/vortex/held_closure.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include <gleditor/logging.hpp>

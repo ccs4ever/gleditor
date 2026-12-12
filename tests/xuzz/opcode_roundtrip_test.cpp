@@ -43,13 +43,14 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/parser.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
+#include "common/xanadu/vql/path_syntax.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 
 namespace {
@@ -1108,8 +1109,8 @@ std::vector<Recipe> recipes() {
       xanadu::vql::Parser parser("/+d.ref");
       const auto steps = xanadu::vql::classifyFunctorPath(
           std::get<xanadu::vql::PathExpression>(parser.parseQuery().expr));
-      handle = xanadu::vql::mintPath(
-                   a.env.core, xanadu::vql::ensurePathDimensions(a.env.core),
+      handle = zigzag::vortex::mintPath(
+                   a.env.core, zigzag::vortex::ensurePathDimensions(a.env.core),
                    *steps, 8)
                    .value();
     } else {

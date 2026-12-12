@@ -20,15 +20,24 @@
 #include <unordered_set>
 
 #include "common/xanadu/microversion.hpp"
+#include "common/xanadu/source_budget.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
+#include "common/xanadu/vql/lexer.hpp"
 #include "common/xanadu/vql/parser.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include <gleditor/cpp26_concat.hpp>
 #include <gleditor/logging.hpp>
 
 namespace xanadu::vql {
+
+std::expected<void, std::string>
+checkSourceSyntax(const std::string_view source, const std::size_t maxTokens,
+                  const std::size_t maxNesting) {
+  return xanadu::checkTokenBudget<Lexer>(
+      source, {.tokens = maxTokens, .nesting = maxNesting});
+}
 using zigzag::DimVector;
 
 // The shape dimensions (the marker and the ones a shape's rules are cells on)

@@ -25,11 +25,11 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_copy_out.hpp"
 
@@ -314,15 +314,15 @@ TEST(HandleRefsPromoteTest, AShapeCarriesItsReferencesThroughPromoteAndReload) {
       const auto box = link.neighbor(DimVector::POS);
       if (!box) continue;
       const auto edge = loaded.textOf(link.dim);
-      if (edge == xanadu::vql::dimensionEdgeDimension) {
+      if (edge == zigzag::vortex::dimensionEdgeDimension) {
         ++dimBoxes;
-        const auto read = xanadu::vql::readDimensionEdge(
+        const auto read = zigzag::vortex::readDimensionEdge(
             loaded, link.dim, cell.birthOp, "promote test");
         EXPECT_TRUE(read.has_value()) << (read ? "" : read.error());
-      } else if (edge == xanadu::vql::shapeNestedDimension &&
+      } else if (edge == zigzag::vortex::shapeNestedDimension &&
                  loaded.handleTarget(*box)) {
         ++nested;
-        EXPECT_TRUE(xanadu::vql::carriesShapeMarker(
+        EXPECT_TRUE(zigzag::vortex::carriesShapeMarker(
             loaded, *loaded.handleTarget(*box)));
       }
     }

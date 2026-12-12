@@ -1,11 +1,11 @@
-#include "common/xanadu/vql/shape_rules.hpp"
+#include "common/xanadu/vortex/shape_rules.hpp"
 
 #include <format>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
@@ -154,4 +154,4 @@ std::vector<ShapeMaskRule> ShapeMaskFold::pairs(const bool defaultKeep) const {
   return result;
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex

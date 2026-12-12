@@ -12,8 +12,8 @@
  * on both signs; a bidirectional one keeps both; a plain one keeps its sign.
  * Reading is pure.
  */
-#ifndef COMMON_XANADU_VQL_SHAPE_RULES_HPP
-#define COMMON_XANADU_VQL_SHAPE_RULES_HPP
+#ifndef COMMON_XANADU_VORTEX_SHAPE_RULES_HPP
+#define COMMON_XANADU_VORTEX_SHAPE_RULES_HPP
 
 #include <array>
 #include <cstdint>
@@ -27,10 +27,10 @@
 
 #include <gleditor/cpp26.hpp>
 
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 /// Charges one VM cycle for one rule read (a shape's rule, at any nesting
 /// depth, or a step of a path target); false when the run's cycles are spent.
@@ -114,6 +114,6 @@ struct ShapeMaskFold {
 
 [[nodiscard]] ShapeMaskFold foldShapeMask(std::span<const ShapeRuleCell> rules);
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_SHAPE_RULES_HPP
+#endif // COMMON_XANADU_VORTEX_SHAPE_RULES_HPP

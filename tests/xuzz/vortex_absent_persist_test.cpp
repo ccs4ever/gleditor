@@ -198,6 +198,92 @@ TEST(VortexAbsentPersistTest, PromoteWritesAbsentAsStructureAndFalseAsFalse) {
   EXPECT_EQ(cellsRendering(second, secondCore, twice, true).size(), 1u);
 }
 
+namespace {
+
+void expectFiledAbsent(xanadu::Store &store, const zigzag::Promoted &promoted) {
+  ASSERT_TRUE(store.homeCell());
+  ASSERT_TRUE(store.dimsDimension());
+  const auto after     = store.rebuildManifold(promoted.version);
+  const auto absentDim = after.dimensionNamed("d.absent", store);
+  ASSERT_TRUE(absentDim) << "d.absent is a dimension of the store";
+  bool onRank = false;
+  for (const auto dim :
+       zigzag::rank(after, *store.homeCell(), *store.dimsDimension()))
+    if (dim == *absentDim) onRank = true;
+  EXPECT_TRUE(onRank) << "d.absent is filed on the d.dims rank";
+
+  zigzag::ArenaManifold loaded(&after, store);
+  zigzag::vortex::VortexCore loadedCore(loaded);
+  const auto absentCells = cellsRendering(loaded, loadedCore, after, true);
+  ASSERT_EQ(absentCells.size(), 1u);
+  expectMarkedAbsent(loaded, loadedCore, absentCells.front());
+}
+
+} // namespace
+
+TEST(VortexAbsentPersistTest, PromoteIntoAStoreWithNoDimensionRankFilesAbsent) {
+  // A store that has never had a structure map has no d.dims rank to file
+  // d.absent on. Promote must give it one, not leave an unregistered cell.
+  auto perma = std::make_shared<xanadu::UserPermascroll>();
+  xanadu::Store store(perma);
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core(arena);
+  const auto root = arena.makeCell("root");
+  putAbsent(core, root);
+  const auto promoted = zigzag::promote(store, {}, arena, root);
+  ASSERT_TRUE(promoted) << zigzag::toString(promoted.error());
+  expectFiledAbsent(store, *promoted);
+}
+
+TEST(VortexAbsentPersistTest, AStoreWithOnlyAHomeGainsTheDimensionRank) {
+  // One cell is a home by R5 and no d.dims at all. The promoted cell must not
+  // become the fake second cell before the rank is established.
+  auto perma = std::make_shared<xanadu::UserPermascroll>();
+  xanadu::Store store(perma);
+  const auto existing = store.makeCell({}, "existing");
+  ASSERT_TRUE(store.homeCell());
+  ASSERT_FALSE(store.dimsDimension());
+
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core(arena);
+  const auto root = arena.makeCell("root");
+  putAbsent(core, root);
+  const auto promoted = zigzag::promote(store, existing, arena, root);
+  ASSERT_TRUE(promoted) << zigzag::toString(promoted.error());
+  expectFiledAbsent(store, *promoted);
+}
+
+TEST(VortexAbsentPersistTest, AnAbsentCellReadThroughAProxyIsAbsent) {
+  // The owning manifold holds the absent structure. A proxy must ask it,
+  // not look for the local d.absent on a foreign cell and read empty text.
+  auto perma           = std::make_shared<xanadu::UserPermascroll>();
+  auto owner           = std::make_shared<xanadu::Store>(perma);
+  auto version         = owner->sliceGenesis({});
+  const auto absentDim = owner->makeDimension(version, "d.absent");
+  version              = absentDim.version;
+  const auto absent    = owner->makeCell(version, xanadu::PrimediaSpan{});
+  version              = absent;
+  const auto absentRef = owner->cellRefOf(version).value();
+  version = owner->setLink(version, absentRef, absentDim.dim, DimVector::POS,
+                           absentRef);
+  const auto manifold =
+      std::make_shared<zigzag::Manifold>(owner->rebuildManifold(version));
+
+  zigzag::ArenaManifold arena;
+  zigzag::vortex::VortexCore core(arena);
+  const auto space = arena.attach(zigzag::Space{.manifold      = manifold.get(),
+                                                .ownedManifold = manifold,
+                                                .store         = owner.get(),
+                                                .reader        = owner.get(),
+                                                .label = "absent-owner"});
+  const auto proxy = arena.proxyFor(space, absentRef);
+  ASSERT_TRUE(arena.isProxy(proxy));
+  EXPECT_TRUE(arena.holdsAbsent(proxy));
+  const auto value = core.render(proxy);
+  ASSERT_TRUE(value);
+  EXPECT_TRUE(std::holds_alternative<Absent>(*value));
+}
+
 TEST(VortexAbsentPersistTest, AnAbsentVqlResultRowIsSkipped) {
   const auto dir = test_support::scratchDir("absent_vql_rows");
   auto perma     = std::make_shared<xanadu::UserPermascroll>();

@@ -30,8 +30,8 @@
  * Nothing here is wired into a shape or a functor value yet; the walker is a
  * function the next card's opcodes call.
  */
-#ifndef COMMON_XANADU_VQL_PATH_CELLS_HPP
-#define COMMON_XANADU_VQL_PATH_CELLS_HPP
+#ifndef COMMON_XANADU_VORTEX_PATH_CELLS_HPP
+#define COMMON_XANADU_VORTEX_PATH_CELLS_HPP
 
 #include <cstddef>
 #include <cstdint>
@@ -44,11 +44,11 @@
 
 #include <gleditor/cpp26.hpp>
 
-#include "common/xanadu/vql/ast.hpp"
-#include "common/xanadu/vql/shape_limits.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
+#include "common/xanadu/vortex/range_clamp.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 /// The path handle's marker: a cell carrying a self-link here is a path.
 inline constexpr std::string_view pathMarkerDimension = "d.vql.path";
@@ -116,18 +116,6 @@ struct PathRefusal {
   PathRefusalKind kind{PathRefusalKind::NotAPath};
   std::string message;
 };
-
-/// Reads a rootless path expression (`/+d.fwd[1]`, as the parser makes it) as
-/// steps. Refuses by name a `$name` (a free variable makes the path a closure),
-/// a path anchored on `.` or anywhere else, and every step that is not a plain
-/// signed dimension with at most a literal clamp. This is the one compile-time
-/// entry point; the compiler does not call it yet.
-[[nodiscard]] std::expected<std::vector<PathStepSpec>, PathRefusal>
-classifyFunctorPath(const PathExpression &expression);
-
-/// The same over bare steps, for a path bound by `let` and kept as steps.
-[[nodiscard]] std::expected<std::vector<PathStepSpec>, PathRefusal>
-classifyFunctorSteps(std::span<const PathStep> steps);
 
 /// Mints @p steps as a path cell, or refuses before minting anything: a `$name`
 /// in a dimension, no steps, or more than @p maxSteps. The ceiling is the
@@ -228,6 +216,6 @@ pathTargetMatches(zigzag::vortex::VortexCore &core,
                   std::span<const zigzag::CellRef> reached,
                   std::optional<zigzag::CellRef> neighbour);
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_PATH_CELLS_HPP
+#endif // COMMON_XANADU_VORTEX_PATH_CELLS_HPP

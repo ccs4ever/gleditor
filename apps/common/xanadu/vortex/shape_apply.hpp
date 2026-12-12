@@ -23,8 +23,8 @@
  * consumes it (vortex_apply_shape.cpp) resolves the targets, checks the
  * reciprocal claims and writes.
  */
-#ifndef COMMON_XANADU_VQL_SHAPE_APPLY_HPP
-#define COMMON_XANADU_VQL_SHAPE_APPLY_HPP
+#ifndef COMMON_XANADU_VORTEX_SHAPE_APPLY_HPP
+#define COMMON_XANADU_VORTEX_SHAPE_APPLY_HPP
 
 #include <cstdint>
 #include <expected>
@@ -33,9 +33,9 @@
 #include <string>
 #include <vector>
 
-#include "common/xanadu/vql/shape_holds.hpp"
+#include "common/xanadu/vortex/shape_holds.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 /// One link the shape assigns to every subject.
 struct ShapeAssignment {
@@ -89,6 +89,6 @@ reciprocalCollision(const ShapeApplyPlan &plan,
                     std::span<const ShapeCellIdentity> subjects,
                     std::span<const std::vector<ShapeCellIdentity>> targets);
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_SHAPE_APPLY_HPP
+#endif // COMMON_XANADU_VORTEX_SHAPE_APPLY_HPP

@@ -7,7 +7,7 @@
 #include <unordered_set>
 
 #include "common/xanadu/store.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/arena_topology_copy.hpp"
 
@@ -841,7 +841,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     if (!ceiling || *ceiling < 0)
       return invalidStreamOperation(
           "ApplyPath's step ceiling must be a non-negative Int64");
-    const auto dims = xanadu::vql::findPathDimensions(core_);
+    const auto dims = zigzag::vortex::findPathDimensions(core_);
     if (!dims)
       return invalidStreamOperation(
           "VQL a path handle was applied but no path was ever made here");
@@ -863,7 +863,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
 
     std::vector<CellRef> reached;
     for (const CellRef subject : subjects) {
-      const auto walk = xanadu::vql::walkPath(
+      const auto walk = zigzag::vortex::walkPath(
           core_, *dims, subject, *handle,
           {.maxSteps = static_cast<std::size_t>(*ceiling)});
       if (!walk) return invalidStreamOperation(walk.error().message);

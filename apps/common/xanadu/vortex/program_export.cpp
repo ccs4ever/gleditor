@@ -12,9 +12,9 @@
 
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -40,25 +40,26 @@ std::optional<std::string> boundedArenaText(const ArenaManifold &arena,
 /// be trusted. Export writes the whole arena, so one stale handle blocks it.
 void refuseUntrustedShapes(const VortexCore &core) {
   const auto &arena = core.arena();
-  const auto shape  = xanadu::vql::findShapeDimensions(core);
-  const auto path   = xanadu::vql::findPathDimensions(core);
+  const auto shape  = zigzag::vortex::findShapeDimensions(core);
+  const auto path   = zigzag::vortex::findPathDimensions(core);
   for (const auto &cell : arena.cells()) {
     const auto handle = cell.birthOp;
     const auto where  = " (cell " + std::to_string(handle) + ")";
-    if (shape && xanadu::vql::carriesShapeMarker(arena, handle)) {
+    if (shape && zigzag::vortex::carriesShapeMarker(arena, handle)) {
       if (const auto stale =
-              xanadu::vql::staleShapeReason(arena, *shape, handle))
+              zigzag::vortex::staleShapeReason(arena, *shape, handle))
         throw std::runtime_error("export refuses a stale shape" + where + ": " +
                                  *stale);
-      const auto late = xanadu::vql::hasLateRule(arena, *shape, handle);
+      const auto late = zigzag::vortex::hasLateRule(arena, *shape, handle);
       if (!late) throw std::runtime_error(late.error());
       if (*late)
         throw std::runtime_error(
             "export refuses a late shape" + where +
             ": its rule target is read where it is consumed, not stored");
     }
-    if (path && xanadu::vql::isPathCell(arena, *path, handle))
-      if (const auto stale = xanadu::vql::stalePathReason(arena, *path, handle))
+    if (path && zigzag::vortex::isPathCell(arena, *path, handle))
+      if (const auto stale =
+              zigzag::vortex::stalePathReason(arena, *path, handle))
         throw std::runtime_error("export refuses a stale path" + where + ": " +
                                  *stale);
   }

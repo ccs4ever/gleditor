@@ -33,10 +33,10 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {

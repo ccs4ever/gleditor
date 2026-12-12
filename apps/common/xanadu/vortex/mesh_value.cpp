@@ -596,7 +596,8 @@ importValue(const ReceivedValue &value, xanadu::Store &destination,
   }
   for (const auto ref : order)
     for (const auto &edge : source.dimensionsOf(ref))
-      if (edge.pos != noCell && local.contains(edge.pos) &&
+      if (local.contains(ref) && edge.pos != noCell &&
+          local.contains(edge.dim) && local.contains(edge.pos) &&
           !arena->link(local.at(ref), local.at(edge.dim), DimVector::POS,
                        local.at(edge.pos)))
         return std::unexpected("mesh value: local graph edge refused");

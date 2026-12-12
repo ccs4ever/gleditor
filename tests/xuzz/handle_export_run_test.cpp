@@ -32,11 +32,12 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vql/parser.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
+#include "common/xanadu/vql/path_syntax.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -130,8 +131,8 @@ Built build(const Env &env, const OpcodeKind kind, const Form form) {
     const auto steps = xanadu::vql::classifyFunctorPath(
         std::get<xanadu::vql::PathExpression>(parser.parseQuery().expr));
     EXPECT_TRUE(steps.has_value());
-    const auto path = xanadu::vql::mintPath(
-        env.core, xanadu::vql::ensurePathDimensions(env.core), *steps, 8);
+    const auto path = zigzag::vortex::mintPath(
+        env.core, zigzag::vortex::ensurePathDimensions(env.core), *steps, 8);
     EXPECT_TRUE(path.has_value());
     handle = path.value_or(zigzag::noCell);
   } else {
@@ -404,7 +405,7 @@ TEST_P(HandleExportRunTest, ACapturedHandleThatIsStaleRefusesByName) {
   const auto source = closureOverOpcode(env, kind, inputs);
   ASSERT_TRUE(holdClosure(vm, source).has_value())
       << "control: a fresh handle is held";
-  const auto dimension = core.findDimension(xanadu::vql::viewEpochDimension);
+  const auto dimension = core.findDimension(zigzag::vortex::viewEpochDimension);
   ASSERT_TRUE(dimension);
   const auto witness = arena.linked(inputs[1], *dimension, DimVector::POS);
   ASSERT_TRUE(witness);
@@ -430,7 +431,7 @@ TEST_P(HandleExportRunTest, AReleasedAndReusedHandleStillRefusesByName) {
   const auto built  = build(env, kind, Form::Plain);
   const auto inputs = core.inputsOf(built.op);
   ASSERT_GE(inputs.size(), 2U);
-  const auto dimension = core.findDimension(xanadu::vql::viewEpochDimension);
+  const auto dimension = core.findDimension(zigzag::vortex::viewEpochDimension);
   ASSERT_TRUE(dimension);
   const auto witness = arena.linked(inputs[1], *dimension, DimVector::POS);
   ASSERT_TRUE(witness) << "a handle this arena made carries a witness";
@@ -528,7 +529,7 @@ TEST(PromotedDimensionsTest, PromotingTwiceIntoOneStoreFilesEachDimensionOnce) {
   for (const auto cell :
        zigzag::rank(manifold, *store.homeCell(), *store.dimsDimension()))
     names.insert(manifold.textOf(cell, store));
-  EXPECT_GT(names.count(std::string{xanadu::vql::viewEpochDimension}), 0U)
+  EXPECT_GT(names.count(std::string{zigzag::vortex::viewEpochDimension}), 0U)
       << "the shape's dimensions are on the rank";
   for (const auto &name : names)
     EXPECT_EQ(names.count(name), 1U) << name << " is on the rank twice";

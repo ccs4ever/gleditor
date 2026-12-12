@@ -13,10 +13,10 @@
 #include <vector>
 
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vql/execution.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/shape_limits.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -63,10 +63,10 @@ struct VQLShapeCellsTest : testing::Test {
     return {};
   }
 
-  [[nodiscard]] xanadu::vql::ShapeDimensions dims() const {
-    const auto found = xanadu::vql::findShapeDimensions(engine.core());
+  [[nodiscard]] zigzag::vortex::ShapeDimensions dims() const {
+    const auto found = zigzag::vortex::findShapeDimensions(engine.core());
     EXPECT_TRUE(found.has_value());
-    return found.value_or(xanadu::vql::ShapeDimensions{});
+    return found.value_or(zigzag::vortex::ShapeDimensions{});
   }
 
   /// The handle a query returns.
@@ -94,7 +94,7 @@ struct VQLShapeCellsTest : testing::Test {
       view.target        = neighbour(*rule, d.target);
       view.voided        = neighbour(*rule, d.voided) == rule;
       view.late          = neighbour(*rule, d.late) == rule;
-      if (const auto nested = xanadu::vql::nestedShapeOf(arena, d, *rule))
+      if (const auto nested = zigzag::vortex::nestedShapeOf(arena, d, *rule))
         view.nested = nested->shape;
       if (const auto to = neighbour(*rule, d.to))
         view.binder = arena.textOf(*to);
@@ -122,7 +122,7 @@ TEST_F(VQLShapeCellsTest, RulesAreCellsInSourceOrderOnTheViewRank) {
   EXPECT_TRUE(rules[5].negated);
   // Same dimension a view's rules are on, and the same marker as ever.
   EXPECT_EQ(arena.textOf(dims().rule), "d.vql.rule");
-  EXPECT_TRUE(xanadu::vql::carriesShapeMarker(arena, handle));
+  EXPECT_TRUE(zigzag::vortex::carriesShapeMarker(arena, handle));
 }
 
 TEST_F(VQLShapeCellsTest, SourceOrderIsPartOfTheData) {
@@ -149,7 +149,7 @@ TEST_F(VQLShapeCellsTest, NestedShapeIsOneEdgeToAShapeCellWithItsOwnRank) {
   EXPECT_EQ(inner[0].dimension, "d.tag");
   EXPECT_TRUE(inner[1].negated);
   // A nested shape is not a handle, but it is witnessed like one.
-  EXPECT_FALSE(xanadu::vql::carriesShapeMarker(arena, *rules[0].nested));
+  EXPECT_FALSE(zigzag::vortex::carriesShapeMarker(arena, *rules[0].nested));
   EXPECT_TRUE(neighbour(*rules[0].nested, dims().epoch).has_value());
 }
 
@@ -162,9 +162,9 @@ TEST_F(VQLShapeCellsTest, NestedThroughAShapeVariable) {
   EXPECT_EQ(rulesOf(*rules[0].nested).front().dimension, "d.tag");
   // The variable's own handle, shared by a box: not a copy of its rules.
   EXPECT_EQ(*rules[0].nested, engine.getVariable("inner").front());
-  EXPECT_TRUE(
-      xanadu::vql::nestedShapeOf(arena, dims(), *neighbour(handle, dims().rule))
-          ->box.has_value());
+  EXPECT_TRUE(zigzag::vortex::nestedShapeOf(arena, dims(),
+                                            *neighbour(handle, dims().rule))
+                  ->box.has_value());
 }
 
 TEST_F(VQLShapeCellsTest, LiteralTargetIsAFreshScalarPerShape) {
@@ -368,10 +368,10 @@ TEST_F(VQLShapeCellsTest, ACyclicRankEndsWhereItBegan) {
   ASSERT_TRUE(arena.link(*neighbour(*neighbour(ringed, d.rule), d.rule), d.rule,
                          DimVector::POS, ringed));
   for (const auto handle : {selfLinked, ringed}) {
-    const auto late = xanadu::vql::hasLateRule(arena, d, handle);
+    const auto late = zigzag::vortex::hasLateRule(arena, d, handle);
     ASSERT_TRUE(late.has_value());
     EXPECT_FALSE(*late);
-    EXPECT_FALSE(xanadu::vql::staleShapeReason(arena, d, handle));
+    EXPECT_FALSE(zigzag::vortex::staleShapeReason(arena, d, handle));
   }
 }
 
@@ -384,15 +384,16 @@ TEST_F(VQLShapeCellsTest, AShapeThatNestsItselfRefusesAtTheDepthCeiling) {
   ASSERT_TRUE(
       arena.link(*neighbour(inner, d.rule), d.nested, DimVector::POS, handle));
   constexpr std::size_t ceiling = 8;
-  const auto late = xanadu::vql::hasLateRule(arena, d, handle, ceiling);
+  const auto late = zigzag::vortex::hasLateRule(arena, d, handle, ceiling);
   ASSERT_FALSE(late.has_value());
   EXPECT_THAT(late.error(), testing::HasSubstr("maximum nesting depth 8"));
-  const auto stale = xanadu::vql::staleShapeReason(arena, d, handle, ceiling);
+  const auto stale =
+      zigzag::vortex::staleShapeReason(arena, d, handle, ceiling);
   ASSERT_TRUE(stale.has_value());
   EXPECT_THAT(*stale, testing::HasSubstr("maximum nesting depth 8"));
   const std::vector<CellRef> handles{handle};
   const auto refused =
-      xanadu::vql::refreshShapeWitnesses(arena, d, handles, ceiling);
+      zigzag::vortex::refreshShapeWitnesses(arena, d, handles, ceiling);
   ASSERT_TRUE(refused.has_value());
   EXPECT_THAT(*refused, testing::HasSubstr("maximum nesting depth 8"));
   // A consumer in a query is refused by name, not hung.
@@ -421,11 +422,11 @@ TEST_F(VQLShapeCellsTest, ANestedChainDeeperThanTheCeilingRefusesByName) {
   constexpr std::size_t ceiling = 3;
   // `ceiling` nested levels below the head is the deepest a reader admits.
   const auto atCeiling =
-      xanadu::vql::hasLateRule(arena, d, chain(ceiling), ceiling);
+      zigzag::vortex::hasLateRule(arena, d, chain(ceiling), ceiling);
   ASSERT_TRUE(atCeiling.has_value());
   EXPECT_FALSE(*atCeiling);
   const auto past =
-      xanadu::vql::hasLateRule(arena, d, chain(ceiling + 1), ceiling);
+      zigzag::vortex::hasLateRule(arena, d, chain(ceiling + 1), ceiling);
   ASSERT_FALSE(past.has_value());
   EXPECT_THAT(past.error(), testing::HasSubstr("maximum nesting depth 3"));
 }
@@ -500,7 +501,7 @@ TEST_F(VQLShapeCellsTest, AHeldShapeWithAStaleWitnessIsNotInterned) {
   // another shape's now; it makes its own, with a witness that holds.
   const auto again = handleOf("let $t := { +d.keep } return $t");
   EXPECT_NE(again, first);
-  EXPECT_FALSE(xanadu::vql::staleShapeReason(arena, dims(), again));
+  EXPECT_FALSE(zigzag::vortex::staleShapeReason(arena, dims(), again));
 }
 
 TEST_F(VQLShapeCellsTest, AComputedTargetIsNeverInterned) {
@@ -551,7 +552,7 @@ TEST_F(VQLShapeCellsTest, EveryHandleCarriesAnEpochWitness) {
   ASSERT_TRUE(witness.has_value());
   EXPECT_EQ(arena.asInt64(*witness),
             static_cast<std::int64_t>(*arena.epochOfCell(handle)));
-  EXPECT_FALSE(xanadu::vql::staleShapeReason(arena, dims(), handle));
+  EXPECT_FALSE(zigzag::vortex::staleShapeReason(arena, dims(), handle));
 }
 
 TEST_F(VQLShapeCellsTest, AHandleWhoseWitnessNamesAnotherEpochRefuses) {
@@ -624,7 +625,7 @@ TEST_F(VQLShapeCellsTest, RuleCellsOutliveTheQueryAndTheNextOne) {
   ASSERT_EQ(rules.size(), 2u);
   EXPECT_EQ(rules[0].kind, "nested");
   EXPECT_EQ(arena.asInt64(*rules[1].target), 9);
-  EXPECT_FALSE(xanadu::vql::staleShapeReason(arena, dims(), handle));
+  EXPECT_FALSE(zigzag::vortex::staleShapeReason(arena, dims(), handle));
   EXPECT_EQ(engine.getVariable("s"), std::vector<CellRef>{handle});
   // And the session still resolves it.
   EXPECT_NO_THROW((void)engine.execute("##[$s]"));
@@ -686,9 +687,9 @@ TEST(VQLShapeSettings, TheCeilingsAreSettingsSeededWithTheDefaults) {
     return std::nullopt;
   };
   EXPECT_EQ(defaultOf(xanadu::settings::kVqlShapeMaxRules),
-            static_cast<std::int64_t>(xanadu::vql::defaultShapeMaxRules));
+            static_cast<std::int64_t>(zigzag::vortex::defaultShapeMaxRules));
   EXPECT_EQ(defaultOf(xanadu::settings::kVqlShapeMaxDepth),
-            static_cast<std::int64_t>(xanadu::vql::defaultShapeMaxDepth));
+            static_cast<std::int64_t>(zigzag::vortex::defaultShapeMaxDepth));
 }
 
 TEST(VQLShapeSettings, AHostHandsItsConfiguredLimitsToItsEngine) {

@@ -27,10 +27,10 @@
 #include <string_view>
 #include <vector>
 
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/arena_topology_copy.hpp"
@@ -740,12 +740,12 @@ struct FoldStats {
 /// target as the static path does; an apply fold collects the assignments.
 std::expected<Folded, std::string>
 foldRules(zigzag::vortex::VortexCore &core,
-          const xanadu::vql::ShapeDimensions &dims, const CellRef handle,
+          const zigzag::vortex::ShapeDimensions &dims, const CellRef handle,
           const bool forApply, FoldStats &stats) {
   auto &arena = core.arena();
-  if (!xanadu::vql::carriesShapeMarker(arena, handle))
+  if (!zigzag::vortex::carriesShapeMarker(arena, handle))
     return std::unexpected{std::string{"S2: not a shape handle"}};
-  if (const auto stale = xanadu::vql::staleShapeReason(arena, dims, handle))
+  if (const auto stale = zigzag::vortex::staleShapeReason(arena, dims, handle))
     return std::unexpected{*stale};
   Folded folded;
   const auto first = arena.linked(handle, dims.rule, DimVector::POS);
@@ -771,7 +771,7 @@ foldRules(zigzag::vortex::VortexCore &core,
     if (!kindCell || !negated || !bidir || !sign)
       return std::unexpected{std::string{"S2: a shape rule is damaged"}};
     const std::string kind = arena.textOf(*kindCell);
-    if (kind == xanadu::vql::shapeKindWildcard) {
+    if (kind == zigzag::vortex::shapeKindWildcard) {
       folded.selection.everything = !*negated;
       folded.selection.add.clear();
       folded.selection.remove.clear();
@@ -780,7 +780,7 @@ foldRules(zigzag::vortex::VortexCore &core,
       if (forApply) folded.assignments.clear();
       continue;
     }
-    if (kind != xanadu::vql::shapeKindDim)
+    if (kind != zigzag::vortex::shapeKindDim)
       return std::unexpected{
           std::string{"S2: only wildcard and dimension rules fold"}};
     const auto dimension =
@@ -907,7 +907,7 @@ S2Result runS2Case(const S2Shape &shape, const S2Subjects &subjects,
     return result;
   }
   const CellRef handle = made->front();
-  const auto dims      = xanadu::vql::findShapeDimensions(core);
+  const auto dims      = zigzag::vortex::findShapeDimensions(core);
   if (!dims) {
     result.note = "no shape dimensions";
     return result;

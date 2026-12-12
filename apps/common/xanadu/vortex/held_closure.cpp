@@ -6,8 +6,8 @@
 #include <unordered_set>
 
 #include "common/xanadu/vortex/opcode_table.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -122,8 +122,8 @@ public:
            const std::optional<std::uint32_t> referableBelow)
       : vm_(vm), arena_(vm.core().arena()), nodeLimit_(nodeLimit),
         referableBelow_(referableBelow),
-        shapeDims_(xanadu::vql::findShapeDimensions(vm.core())),
-        pathDims_(xanadu::vql::findPathDimensions(vm.core())) {}
+        shapeDims_(zigzag::vortex::findShapeDimensions(vm.core())),
+        pathDims_(zigzag::vortex::findPathDimensions(vm.core())) {}
 
   /// Every root through the one memo, so a closure two roots share, or one
   /// root captures from another, is one node. A root that is refused is rolled
@@ -593,27 +593,27 @@ private:
     const auto in = [&](const auto &dims, const auto... members) {
       return dims && (((*dims).*members == dimension) || ...);
     };
-    return in(shapeDims_, &xanadu::vql::ShapeDimensions::marker,
-              &xanadu::vql::ShapeDimensions::rule,
-              &xanadu::vql::ShapeDimensions::kind,
-              &xanadu::vql::ShapeDimensions::to,
-              &xanadu::vql::ShapeDimensions::neg,
-              &xanadu::vql::ShapeDimensions::bidir,
-              &xanadu::vql::ShapeDimensions::dir,
-              &xanadu::vql::ShapeDimensions::target,
-              &xanadu::vql::ShapeDimensions::voided,
-              &xanadu::vql::ShapeDimensions::nested,
-              &xanadu::vql::ShapeDimensions::late,
-              &xanadu::vql::ShapeDimensions::via,
-              &xanadu::vql::ShapeDimensions::dim,
-              &xanadu::vql::ShapeDimensions::epoch) ||
-           in(pathDims_, &xanadu::vql::PathDimensions::marker,
-              &xanadu::vql::PathDimensions::step,
-              &xanadu::vql::PathDimensions::dir,
-              &xanadu::vql::PathDimensions::bidir,
-              &xanadu::vql::PathDimensions::clamp,
-              &xanadu::vql::PathDimensions::dim,
-              &xanadu::vql::PathDimensions::epoch);
+    return in(shapeDims_, &zigzag::vortex::ShapeDimensions::marker,
+              &zigzag::vortex::ShapeDimensions::rule,
+              &zigzag::vortex::ShapeDimensions::kind,
+              &zigzag::vortex::ShapeDimensions::to,
+              &zigzag::vortex::ShapeDimensions::neg,
+              &zigzag::vortex::ShapeDimensions::bidir,
+              &zigzag::vortex::ShapeDimensions::dir,
+              &zigzag::vortex::ShapeDimensions::target,
+              &zigzag::vortex::ShapeDimensions::voided,
+              &zigzag::vortex::ShapeDimensions::nested,
+              &zigzag::vortex::ShapeDimensions::late,
+              &zigzag::vortex::ShapeDimensions::via,
+              &zigzag::vortex::ShapeDimensions::dim,
+              &zigzag::vortex::ShapeDimensions::epoch) ||
+           in(pathDims_, &zigzag::vortex::PathDimensions::marker,
+              &zigzag::vortex::PathDimensions::step,
+              &zigzag::vortex::PathDimensions::dir,
+              &zigzag::vortex::PathDimensions::bidir,
+              &zigzag::vortex::PathDimensions::clamp,
+              &zigzag::vortex::PathDimensions::dim,
+              &zigzag::vortex::PathDimensions::epoch);
   }
 
   [[nodiscard]] bool isEpochDimension(const DimRef dimension) const {
@@ -728,8 +728,8 @@ private:
   std::size_t nodeLimit_;
   std::optional<std::uint32_t> referableBelow_;
   std::unordered_set<CellRef> roots_;
-  std::optional<xanadu::vql::ShapeDimensions> shapeDims_;
-  std::optional<xanadu::vql::PathDimensions> pathDims_;
+  std::optional<zigzag::vortex::ShapeDimensions> shapeDims_;
+  std::optional<zigzag::vortex::PathDimensions> pathDims_;
   std::vector<HeldNode> nodes_;
   std::unordered_map<CellRef, std::size_t> memo_;
   std::vector<std::pair<std::size_t, CellRef>> pending_;
@@ -811,7 +811,7 @@ std::optional<std::string> wireGraph(VortexVM &vm, const HeldGraphNode &node,
         arena.link(own, *dimension, DimVector::POS, cellOf[edge.target]));
   }
   if (node.witnessed) {
-    const auto epoch = core.findDimension(xanadu::vql::viewEpochDimension);
+    const auto epoch = core.findDimension(zigzag::vortex::viewEpochDimension);
     const auto box   = arena.mintWitness(own);
     if (!epoch || !box) return "a shape cell could not be given a witness";
     expectWritten(arena.link(own, *epoch, DimVector::POS, *box));
@@ -830,7 +830,8 @@ void graphDimensionNames(const HeldClosureImage &image,
     if (!graph) continue;
     for (const auto &edge : graph->edges) names.push_back(edge.dimension);
     if (graph->namesDimension) names.push_back(*graph->namesDimension);
-    if (graph->witnessed) names.emplace_back(xanadu::vql::viewEpochDimension);
+    if (graph->witnessed)
+      names.emplace_back(zigzag::vortex::viewEpochDimension);
   }
 }
 
