@@ -55,7 +55,7 @@ void VQLCompiler::validateShapeProjection(const ShapeLiteral &shape) {
       continue;
     }
     const auto *rule = std::get_if<DimensionShapeRule>(&entry.rule);
-    if (!rule->targetValue) continue;
+    if (!rule || !rule->targetValue) continue;
 
     const ValueExpr &target = *rule->targetValue;
     const auto rejectTarget = [&] {

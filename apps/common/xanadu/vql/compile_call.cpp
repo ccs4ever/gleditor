@@ -648,8 +648,10 @@ VQLCompiler::compileCall(const DefDeclaration &definition,
     }
     const ShapeUseScope passesOn{*this, namesBareVariable(argument),
                                  "an argument of a call"};
+    const auto argumentContext =
+        context.has_value() ? context : ambientContext_;
     values.push_back(functor ? std::vector<CellRef>{}
-                             : compileArgument(argument, context));
+                             : compileArgument(argument, argumentContext));
     functors.push_back(std::move(functor));
   }
   ambientContext_ = context;

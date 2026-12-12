@@ -201,4 +201,12 @@ TEST_F(VQLSemanticShapeVmTest, ProjectRefusesAssignmentsByNameWithoutEffects) {
   expectUntouched();
 }
 
+TEST_F(VQLSemanticShapeVmTest, ProjectCopiesTopologyWithoutMutatingSource) {
+  const auto result = engine.execute("project($s, {+d.keep})");
+  ASSERT_EQ(result.size(), 1u);
+  EXPECT_NE(result.front(), subject);
+  EXPECT_EQ(arena.textOf(result.front()), "subject");
+  expectUntouched();
+}
+
 } // namespace

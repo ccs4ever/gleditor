@@ -118,8 +118,18 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     const bool userCall     = function && definitions_.contains(function->name);
     const bool rootUserCall = allowInitialEmptyCall && stepIndex == 0 &&
                               (userCall || (runtimeCall && *runtimeCall));
+    // An unanchored builtin call inside a frame may run with no receiver when
+    // the frame's ambient context is empty. Whole-walk builtins, value() and
+    // link() already have their own no-context contract.
+    const bool emptyBuiltinCall = allowInitialEmptyCall && stepIndex == 0 &&
+                                  function && !userCall &&
+                                  !isWholeWalkStep(*function) &&
+                                  function->name != "value" &&
+                                  function->name != "link";
     const auto present =
-        rootUserCall ? std::optional{emitStreamPresence(stream)} : std::nullopt;
+        (rootUserCall || emptyBuiltinCall)
+            ? std::optional{emitStreamPresence(stream)}
+            : std::nullopt;
     const bool creationStep =
         !step.capturedFunctor &&
         ((dimension && !dimension->dimName.starts_with('$') &&
@@ -296,7 +306,7 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
       if (dimension && dimension->creates.empty())
         nextStream = emitMountFallback(*dimension, std::move(nextStream));
     }
-    if (rootUserCall) {
+    if (rootUserCall || emptyBuiltinCall) {
       const CellRef empty = mintOpcode(OpcodeKind::Nop, "#ROOT_CALL_EMPTY");
       const CellRef end   = mintOpcode(OpcodeKind::Nop, "#ROOT_CALL_END");
       const CellRef choose =

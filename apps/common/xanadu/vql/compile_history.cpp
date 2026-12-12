@@ -279,6 +279,10 @@ std::vector<CellRef> VQLCompiler::compileVersionPinnedStep(
   unpinned.shapePredicates.clear();
   unpinned.rangeClamp  = std::nullopt;
   unpinned.derefMaster = false;
+  // The pinned walk below consumes its own inputs; !keep answers with the
+  // incoming walk as it was, before anything was moved into the folds.
+  const auto keptStream =
+      step.yieldMode == YieldMode::Keep ? stream : std::vector<CellRef>{};
 
   const auto variable = [this](const std::string &name) {
     return versionVariable(core_, varBindings_, name);
@@ -312,7 +316,7 @@ std::vector<CellRef> VQLCompiler::compileVersionPinnedStep(
   }
 
   if (step.yieldMode == YieldMode::Keep) {
-    return stream;
+    return keptStream;
   }
 
   std::vector<CellRef> nextStream = std::move(pinnedResults);

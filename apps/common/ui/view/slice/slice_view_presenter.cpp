@@ -21,10 +21,17 @@ void SliceViewPresenter::updateLayout(const view::SliceLayoutInput &input) {
 void SliceViewPresenter::deviceReady(
     render::RenderDevice &device,
     const render::PipelineDesc &documentPipeline) {
-  canvas_ = std::make_unique<gleditor::Canvas>(
-      &device, gleditor::ui::scaledFontDescription(
-                   fontName_, gleditor::ui::FontRole::Body, {},
-                   gleditor::ui::defaultTheme()));
+// An empty font name means "the theme's label font"; a named one is scaled
+  // through the theme so the slice view follows the same metrics as the rest
+  // of the UI.
+  const std::string resolvedFont =
+      fontName_.empty()
+          ? gleditor::ui::UiMetrics{}.fontDescription(
+                gleditor::ui::FontRole::Label, gleditor::ui::defaultTheme())
+          : gleditor::ui::scaledFontDescription(
+                fontName_, gleditor::ui::FontRole::Body, {},
+                gleditor::ui::defaultTheme());
+  canvas_ = std::make_unique<gleditor::Canvas>(&device, resolvedFont);
   canvas_->createPipeline(documentPipeline, false);
 }
 

@@ -285,6 +285,7 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
   // graph ops; nothing executes when the compile throws, and this runs before
   // beginMutationGroup and before any op that writes the store or arena.
   const auto subjects = compileArgument(fn.args[0], context);
+  if (subjects.empty()) refuse("apply_shape requires at least one subject");
   const bool singleStaticSubject =
       subjects.size() == 1 && !dynamicStreams_.contains(subjects.front());
 
