@@ -911,5 +911,74 @@ TEST(VortexGuardTest, PipelineStopsAtHaltBeforeUnreachableGuardOpcode) {
   EXPECT_FALSE(h.vm.hasActiveGuards());
 }
 
+TEST(VortexGuardTest, FieldSetRequiresAnAtomicMutationGroupUnderGuard) {
+  Harness h;
+  auto vlog          = h.core.vlog();
+  const auto initial = h.arena.makeCell("initial");
+  const auto term    = vlog.makeRecord("P", {{initial, "field"}});
+  ASSERT_TRUE(term);
+  const auto reference = h.core.makeReference(*term);
+  ASSERT_TRUE(reference);
+
+  const CellRef set = h.op(OpcodeKind::FieldSet);
+  h.core.bindInput(set, *reference);
+  h.core.bindInput(set, h.arena.makeCell("field"));
+  h.core.bindInput(set, h.arena.makeCell("written"));
+  h.core.bindOutput(set, h.arena.makeCell("set answer"));
+
+  const auto validator = h.booleanValidator();
+  const auto push = h.pushGuard(validator, h.guardDiagnostic("field mutation"),
+                                h.arena.makeScalarCell(true));
+  h.next(push, set);
+  h.next(set, h.op(OpcodeKind::Halt));
+  const auto execution =
+      h.vm.run(h.vm.spawnCursor(push, "field-set-guard"), 1000);
+  EXPECT_FALSE(execution.success);
+  EXPECT_NE(execution.errorMessage.find(
+                "guarded source mutation requires an atomic mutation group"),
+            std::string::npos)
+      << execution.errorMessage;
+  const auto member = vlog.fieldOf(*term, "field");
+  ASSERT_TRUE(member);
+  EXPECT_EQ(h.core.render(*member), CellValue{std::string{"initial"}});
+}
+
+TEST(VortexGuardTest, FieldSetInAParameterPipelineIsAlsoGuardAccounted) {
+  Harness h;
+  auto vlog          = h.core.vlog();
+  const auto initial = h.arena.makeCell("initial");
+  const auto term    = vlog.makeRecord("P", {{initial, "field"}});
+  ASSERT_TRUE(term);
+  const auto reference = h.core.makeReference(*term);
+  ASSERT_TRUE(reference);
+
+  const auto trigger = h.arena.makeCell("pipeline trigger");
+  const CellRef set  = h.op(OpcodeKind::FieldSet);
+  h.core.bindInput(set, *reference);
+  h.core.bindInput(set, h.arena.makeCell("field"));
+  h.core.bindInput(set, h.arena.makeCell("written"));
+  h.core.bindOutput(set, h.arena.makeCell("set answer"));
+  h.core.attachPipeline(trigger, set);
+
+  const CellRef consume = h.op(OpcodeKind::Nop);
+  h.core.bindInput(consume, trigger);
+  const auto validator = h.booleanValidator();
+  const auto push =
+      h.pushGuard(validator, h.guardDiagnostic("pipelined field mutation"),
+                  h.arena.makeScalarCell(true));
+  h.next(push, consume);
+  h.next(consume, h.op(OpcodeKind::Halt));
+  const auto execution =
+      h.vm.run(h.vm.spawnCursor(push, "field-set-pipeline-guard"), 1000);
+  EXPECT_FALSE(execution.success);
+  EXPECT_NE(execution.errorMessage.find(
+                "guarded source mutation requires an atomic mutation group"),
+            std::string::npos)
+      << execution.errorMessage;
+  const auto member = vlog.fieldOf(*term, "field");
+  ASSERT_TRUE(member);
+  EXPECT_EQ(h.core.render(*member), CellValue{std::string{"initial"}});
+}
+
 } // namespace
 } // namespace zigzag::vortex

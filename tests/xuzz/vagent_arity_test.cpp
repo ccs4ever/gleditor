@@ -277,6 +277,16 @@ TEST(VagentArityTest, TheNewKindsAreNotImpureStructuralWrites) {
   EXPECT_FALSE(h.validateShape(OpcodeKind::New, 4, 1, pure).ok);
 }
 
+TEST(VagentArityTest, FieldSetIsRejectedInAPureFragmentAsAWrite) {
+  Harness h;
+  const xanadu::vagent::MetaValidateOptions pure{.runReachable = false,
+                                                 .expectPure   = true};
+  const auto impure = h.validateShape(OpcodeKind::FieldSet, 3, 1, pure);
+  EXPECT_FALSE(impure.ok);
+  EXPECT_NE(impure.detail.find("impure"), std::string::npos) << impure.detail;
+  EXPECT_TRUE(h.validateShape(OpcodeKind::FieldSet, 3, 1).ok);
+}
+
 TEST(VagentArityTest, FixedKindsStayExact) {
   Harness h;
   EXPECT_TRUE(h.validateShape(OpcodeKind::Add, 2, 1).ok);

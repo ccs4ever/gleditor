@@ -114,6 +114,243 @@ TEST(OpcodeTablesAgreeTest, MemoizationIsExplicitOptInForEveryRow) {
   EXPECT_EQ(eligible, 25U);
 }
 
+// OA-P: publication is a route, not a guess from an opcode's name. The
+// generic output path uses Reference/AtomicReference and the matching
+// publishesReference flag; handlers that publish themselves or leave a
+// structural output are separate routes, so they cannot be confused with an
+// ordinary scalar result.
+constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
+  switch (kind) {
+  case OpcodeKind::Link:
+  case OpcodeKind::Break:
+  case OpcodeKind::Value:
+  case OpcodeKind::MakeVar:
+  case OpcodeKind::MakeTerm:
+  case OpcodeKind::Deref:
+  case OpcodeKind::CopyCellRefs:
+  case OpcodeKind::ClearCellRefs:
+  case OpcodeKind::ProbeLink:
+  case OpcodeKind::DimByName:
+  case OpcodeKind::CellOfInt:
+  case OpcodeKind::MakeReference:
+  case OpcodeKind::CellOfReference:
+    return OutputPublication::Reference;
+  case OpcodeKind::VqlBoxScalar:
+  case OpcodeKind::CurrentTimestamp:
+    return OutputPublication::AtomicReference;
+  case OpcodeKind::MatchContract:
+  case OpcodeKind::RequireContract:
+  case OpcodeKind::ResumeInit:
+  case OpcodeKind::ResumeSet:
+  case OpcodeKind::VqlFieldProbe:
+  case OpcodeKind::VqlMaskLinks:
+  case OpcodeKind::RelationNext:
+    return OutputPublication::Executor;
+  case OpcodeKind::New:
+  case OpcodeKind::Clone:
+  case OpcodeKind::Linked:
+    return OutputPublication::Structural;
+  default:
+    return OutputPublication::Value;
+  }
+}
+
+constexpr bool expectedTypedRegisterCarrier(const OpcodeKind kind) {
+  switch (kind) {
+  case OpcodeKind::CopyCellRefs:
+  case OpcodeKind::ClearCellRefs:
+  case OpcodeKind::MatchContract:
+  case OpcodeKind::RequireContract:
+    return true;
+  default:
+    return false;
+  }
+}
+
+constexpr bool expectedRawOperandSnapshot(const OpcodeKind kind) {
+  switch (kind) {
+  case OpcodeKind::VqlCompare:
+  case OpcodeKind::CellOfInt:
+  case OpcodeKind::IntOfCell:
+  case OpcodeKind::EpochOfCell:
+  case OpcodeKind::ShapeHolds:
+  case OpcodeKind::MakeReference:
+  case OpcodeKind::CellOfReference:
+  case OpcodeKind::FreshnessOfCell:
+  case OpcodeKind::ScopedChoice:
+  case OpcodeKind::RelationNext:
+    return true;
+  default:
+    return false;
+  }
+}
+
+constexpr bool expectedFrameCondition(const OpcodeKind kind) {
+  switch (kind) {
+  case OpcodeKind::InvokeFrame:
+  case OpcodeKind::ReturnFrame:
+  case OpcodeKind::GroupBegin:
+  case OpcodeKind::GroupNext:
+    return true;
+  default:
+    return false;
+  }
+}
+
+constexpr bool expectedTransactionalProbe(const OpcodeKind kind) {
+  return kind == OpcodeKind::ProbeLink || kind == OpcodeKind::VqlFieldProbe;
+}
+
+static_assert(
+    [] {
+      for (const auto &row : opcodeTable) {
+        const auto publication = expectedPublication(row.kind);
+        const bool publishes =
+            publication == OutputPublication::Reference ||
+            publication == OutputPublication::AtomicReference;
+        if (row.outputPublication != publication) return false;
+        if (row.publishesReference != publishes) return false;
+        if (row.preservesTypedRegisters !=
+            (row.kind == OpcodeKind::CopyCellRefs ||
+             row.kind == OpcodeKind::ClearCellRefs))
+          return false;
+        if (row.typedRegisterCarrier != expectedTypedRegisterCarrier(row.kind))
+          return false;
+        if (row.rawOperandSnapshot != expectedRawOperandSnapshot(row.kind))
+          return false;
+        if (row.frameCondition != expectedFrameCondition(row.kind))
+          return false;
+        if (row.transactionalProbe != expectedTransactionalProbe(row.kind))
+          return false;
+      }
+      return true;
+    }(),
+    "an opcode row's publication/policy metadata differs from the reviewed "
+    "groups");
+
+TEST(OpcodeTablesAgreeTest, PublicationAndPolicyAreExplicitForEveryRow) {
+  std::array<std::size_t, 5> publicationCounts{};
+  std::size_t typedCarriers = 0;
+  std::size_t rawSnapshots  = 0;
+  std::size_t frameRows     = 0;
+  std::size_t probeRows     = 0;
+  for (const auto &row : opcodeTable) {
+    ++publicationCounts[static_cast<std::size_t>(row.outputPublication)];
+    if (row.typedRegisterCarrier) ++typedCarriers;
+    if (row.rawOperandSnapshot) ++rawSnapshots;
+    if (row.frameCondition) ++frameRows;
+    if (row.transactionalProbe) ++probeRows;
+  }
+  EXPECT_EQ(
+      publicationCounts[static_cast<std::size_t>(OutputPublication::Reference)],
+      13U);
+  EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
+                OutputPublication::AtomicReference)],
+            2U);
+  EXPECT_EQ(
+      publicationCounts[static_cast<std::size_t>(OutputPublication::Executor)],
+      7U);
+  EXPECT_EQ(publicationCounts[static_cast<std::size_t>(
+                OutputPublication::Structural)],
+            3U);
+  EXPECT_EQ(typedCarriers, 4U);
+  EXPECT_EQ(rawSnapshots, 10U);
+  EXPECT_EQ(frameRows, 4U);
+  EXPECT_EQ(probeRows, 2U);
+}
+
+TEST(OpcodeTablesAgreeTest,
+     CurrentTimestampReadsHostStateAndPublishesAtomically) {
+  const auto &row = opcodeInfo(OpcodeKind::CurrentTimestamp);
+  EXPECT_TRUE(row.readsHostState);
+  EXPECT_FALSE(row.memoizable);
+  EXPECT_EQ(row.family, Family::VqlScalar);
+  EXPECT_EQ(row.outputPublication, OutputPublication::AtomicReference);
+  EXPECT_TRUE(row.publishesReference);
+}
+
+TEST(OpcodeTablesAgreeTest, FieldSetIsImpureAndGuardAccountedFromItsWriteForm) {
+  const auto &row = opcodeInfo(OpcodeKind::FieldSet);
+  EXPECT_TRUE(row.impure);
+  EXPECT_EQ(row.sourceMutatingFrom, std::optional<std::uint8_t>{3});
+  EXPECT_TRUE(row.vagentValidates);
+  EXPECT_EQ(row.outputPublication, OutputPublication::Value);
+  EXPECT_FALSE(row.publishesReference);
+}
+
+// A condition's opcode row decides which policy refuses it. The ops need no
+// operands here: the preflight under test runs before either opcode's body.
+struct ConditionPolicyHarness {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+};
+
+void expectConditionPolicyRefusal(const OpcodeKind kind, const bool post,
+                                  const std::string_view message) {
+  ConditionPolicyHarness h;
+  const auto condition = h.vm.mintOpcode(kind);
+  const auto guarded   = h.vm.mintOpcode(OpcodeKind::Nop);
+  if (post)
+    h.core.attachPostcondition(guarded, condition);
+  else
+    h.core.attachPrecondition(guarded, condition);
+  const auto result = h.vm.step(h.vm.spawnCursor(guarded));
+  EXPECT_FALSE(result.success) << opcodeInfo(kind).identifier;
+  EXPECT_NE(result.errorMessage.find(message), std::string_view::npos)
+      << opcodeInfo(kind).identifier << ": " << result.errorMessage;
+}
+
+TEST(OpcodeTablesAgreeTest, FrameGroupAndGuardConditionsUseDescriptorPolicies) {
+  for (const auto kind : {OpcodeKind::InvokeFrame, OpcodeKind::ReturnFrame,
+                          OpcodeKind::GroupBegin, OpcodeKind::GroupNext}) {
+    for (const bool post : {false, true})
+      expectConditionPolicyRefusal(kind, post, "activation-frame opcodes");
+  }
+  for (const auto kind :
+       {OpcodeKind::PushGuard, OpcodeKind::PopGuard, OpcodeKind::CheckGuards,
+        OpcodeKind::OpenGuardScope, OpcodeKind::CloseGuardScope,
+        OpcodeKind::BeginMutationGroup, OpcodeKind::EndMutationGroup}) {
+    for (const bool post : {false, true})
+      expectConditionPolicyRefusal(kind, post, "guard opcodes");
+  }
+}
+
+TEST(OpcodeTablesAgreeTest, ClosureConditionsIncludeApplyLens) {
+  for (const auto kind : {OpcodeKind::CreateClosure, OpcodeKind::ApplyClosure,
+                          OpcodeKind::CheckClosureCall,
+                          OpcodeKind::RestoreBindings, OpcodeKind::ApplyLens}) {
+    for (const bool post : {false, true})
+      expectConditionPolicyRefusal(kind, post, "closure opcodes");
+  }
+}
+
+TEST(OpcodeTablesAgreeTest, ContractAndResumeConditionsFailClosed) {
+  for (const auto kind :
+       {OpcodeKind::MatchContract, OpcodeKind::RequireContract,
+        OpcodeKind::ResumeInit, OpcodeKind::ResumeSet}) {
+    for (const bool post : {false, true}) {
+      ConditionPolicyHarness h;
+      const auto condition = h.vm.mintOpcode(kind);
+      const auto guarded   = h.vm.mintOpcode(OpcodeKind::Nop);
+      if (post)
+        h.core.attachPostcondition(guarded, condition);
+      else
+        h.core.attachPrecondition(guarded, condition);
+      const auto result = h.vm.step(h.vm.spawnCursor(guarded));
+      EXPECT_FALSE(result.success) << opcodeInfo(kind).identifier;
+      EXPECT_EQ(result.contractViolation,
+                post ? ContractViolationKind::Postcondition
+                     : ContractViolationKind::Precondition)
+          << opcodeInfo(kind).identifier;
+      EXPECT_NE(result.errorMessage.find(post ? "Postcondition violation"
+                                              : "Precondition violation"),
+                std::string_view::npos)
+          << opcodeInfo(kind).identifier;
+    }
+  }
+}
+
 // The canonical spelling: UPPER_SNAKE_CASE, words separated by one underscore.
 constexpr bool spelledCanonically(const std::string_view name) {
   if (name.empty() || name.front() == '_' || name.back() == '_') return false;

@@ -117,20 +117,20 @@ enum class OpcodeKind : std::uint8_t {
   // output head. Appended last: opcode kind ints are cell content.
   Linked,
 
-  // Named-member lookup: the subject's int names a term cell whose
-  // +d.step rank the op walks for the member carrying a matching
-  // +d.name label — `term.field` in one hop, where Linked would need
-  // a materialize-then-scan loop the scalar emitter has no loop for.
-  // Appended last for the same persisted-kind reason.
+  // Named-member lookup: the subject reference names a Vlog term cell;
+  // Vlog's fieldOf resolves the field by name and the op yields that
+  // member's rendered value — `term.field` in one hop, where Linked would
+  // need a materialize-then-scan loop the scalar emitter has no loop for.
+  // A missing member answers absent. Appended last for the persisted-kind
+  // reason.
   Find,
 
-  // Named-member write: Find's twin — the subject's int names a term
-  // cell, the op walks +d.step for the +d.name-matched member and
-  // replaces that member's content. Owner-relative field writes
-  // (`ticks := v` inside a skill/behavior member) need it: the Value
-  // op's subject is an operand *cell*, never a value-carried ref, so
-  // a holder discovered at run time cannot be a Value target.
-  // Appended last for the same persisted-kind reason.
+  // Named-member write: Find's twin — the subject reference names a Vlog
+  // term cell; Vlog resolves the named field and the op replaces that
+  // member's content. Owner-relative field writes (`ticks := v` inside a
+  // skill/behavior member) need it: the Value op's subject is an operand
+  // *cell*, never a value-carried ref, so a holder discovered at run time
+  // cannot be a Value target. Appended last for the persisted-kind reason.
   FieldSet,
 
   // §6.2's dynamic `run` callsite: the operand box's int names a
@@ -154,8 +154,10 @@ enum class OpcodeKind : std::uint8_t {
   // persisted opcode ordinals; it holds no resolution logic.
   RelationNext,
 
-  // (name, mintFlag) -> the dimension's number as an Int64, or noCell in the
-  // Int64 box when the name is unknown and the flag says do not mint.
+  // (name, mintFlag) -> the dimension as a published cell reference, or
+  // absentAnswer() when the name is unknown and the flag says do not mint.
+  // The slot's transport still carries DimRef, but consumers read reference
+  // identity through the VM's publication channel.
   DimByName,
 
   // No inputs; one Int64 output, the arena's operation high-water mark.
