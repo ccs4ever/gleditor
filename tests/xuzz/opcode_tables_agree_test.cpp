@@ -355,19 +355,23 @@ constexpr OpcodeKind kCountChecked[] = {
     OpcodeKind::GroupBegin,   OpcodeKind::GroupNext,
 };
 
-// The compilers emit Linked with four operands, or six when the step has a
-// filter (subject, dimension, direction, follow, then the filter's dimension
-// and direction). The row is what export and vagent's validate consult, so it
-// must say both forms; it cannot say "exactly 4 or 6", so a group of two after
-// the head is the nearest honest statement.
-TEST(OpcodeTablesAgreeTest, LinkedAcceptsTheFilterPairAndNothingBetween) {
-  EXPECT_TRUE(acceptsOperands(OpcodeKind::Linked, 4, 1));
-  EXPECT_TRUE(acceptsOperands(OpcodeKind::Linked, 6, 1));
-  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 3, 1));
-  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 5, 1));
-  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 6, 2));
+// The VM keeps the legacy 3- and 5-input forms and tolerates a tail; the
+// canonical form is 4, or 6 with one filter pair. VAgent's canonical arity is
+// only 4/6: a legacy VM form is not automatically a valid VAgent fragment.
+TEST(OpcodeTablesAgreeTest, LinkedAcceptedFormsAreSeparateFromVagentArity) {
+  for (const std::size_t inputs : {3U, 4U, 5U, 6U, 8U})
+    EXPECT_TRUE(acceptsOperands(OpcodeKind::Linked, inputs, 1)) << inputs;
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 2, 1));
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::Linked, 4, 0));
+  for (const std::size_t inputs : {4U, 6U})
+    EXPECT_TRUE(vagentAcceptsOperands(OpcodeKind::Linked, inputs, 1)) << inputs;
+  for (const std::size_t inputs : {3U, 5U, 7U, 8U})
+    EXPECT_FALSE(vagentAcceptsOperands(OpcodeKind::Linked, inputs, 1))
+        << inputs;
   EXPECT_EQ(opcodeInfo(OpcodeKind::Linked).in.fixed, 4);
   EXPECT_EQ(opcodeInfo(OpcodeKind::Linked).in.stride, 2);
+  EXPECT_EQ(opcodeInfo(OpcodeKind::Linked).in.maxGroups,
+            std::optional<std::uint8_t>{1});
 }
 
 TEST(OpcodeTablesAgreeTest, TheVmRefusesAnOperandCountOtherThanTheRows) {
@@ -386,6 +390,306 @@ TEST(OpcodeTablesAgreeTest, TheVmRefusesAnOperandCountOtherThanTheRows) {
           << row.identifier << " accepted " << inputs << "/" << outputs;
     }
   }
+}
+
+// Representative counts for an OperandCount: its fixed head, one stride group
+// when variadic, and its bounded maximum. Every form gets at least one, and
+// bounded forms get both ends.
+std::vector<std::size_t> operandCountSamples(const OperandCount shape) {
+  std::vector<std::size_t> samples{shape.fixed};
+  if (shape.stride != 0) {
+    samples.push_back(shape.fixed + shape.stride);
+    if (shape.maxGroups)
+      samples.push_back(shape.fixed + shape.stride * *shape.maxGroups);
+  }
+  std::ranges::sort(samples);
+  samples.erase(std::ranges::unique(samples).begin(), samples.end());
+  return samples;
+}
+
+TEST(OpcodeTablesAgreeTest, EveryAcceptedFormIsAcceptedByTheVm) {
+  for (const auto &row : opcodeTable) {
+    if (row.acceptedForms.empty()) {
+      for (const auto inputs : operandCountSamples(row.in))
+        for (const auto outputs : operandCountSamples(row.out))
+          EXPECT_TRUE(acceptsOperands(row.kind, inputs, outputs))
+              << row.identifier << " " << inputs << "/" << outputs;
+      continue;
+    }
+    for (const auto &form : row.acceptedForms) {
+      for (const auto inputs : operandCountSamples(form.in)) {
+        for (const auto outputs : operandCountSamples(form.out)) {
+          const auto found = acceptedFormFor(row.kind, inputs, outputs);
+          ASSERT_TRUE(found.has_value())
+              << row.identifier << " " << inputs << "/" << outputs;
+        }
+      }
+    }
+  }
+}
+
+TEST(OpcodeTablesAgreeTest, EveryVagentCanonicalFormIsVmAccepted) {
+  for (const auto &row : opcodeTable) {
+    if (!row.vagentValidates) continue;
+    const auto in  = vagentInputShape(row);
+    const auto out = vagentOutputShape(row);
+    for (const auto inputs : operandCountSamples(in)) {
+      for (const auto outputs : operandCountSamples(out)) {
+        EXPECT_TRUE(vagentAcceptsOperands(row.kind, inputs, outputs))
+            << row.identifier << " " << inputs << "/" << outputs;
+        EXPECT_TRUE(acceptsOperands(row.kind, inputs, outputs))
+            << "VAgent canonical form is not VM accepted: " << row.identifier
+            << " " << inputs << "/" << outputs;
+      }
+    }
+  }
+}
+
+TEST(OpcodeTablesAgreeTest, TheCentralCheckAdmitsEveryAcceptedForm) {
+  for (const auto &row : opcodeTable) {
+    if (row.acceptedForms.empty() || row.executorChecksOperands) continue;
+    for (const auto &form : row.acceptedForms) {
+      for (const auto inputs : operandCountSamples(form.in)) {
+        for (const auto outputs : operandCountSamples(form.out)) {
+          const auto result = stepWithOperandCounts(row.kind, inputs, outputs);
+          EXPECT_EQ(result.errorMessage.find("accepted forms"),
+                    std::string::npos)
+              << row.identifier << " " << inputs << "/" << outputs << ": "
+              << result.errorMessage;
+        }
+      }
+    }
+  }
+}
+
+struct FormRun {
+  ArenaManifold arena;
+  VortexCore core{arena};
+  VortexVM vm{core};
+  CellRef op{};
+  std::vector<CellRef> outputs;
+
+  ExecutionResult runCells(const OpcodeKind kind,
+                           const std::vector<CellRef> &inputs,
+                           const std::size_t outputCount) {
+    op = vm.mintOpcode(kind);
+    for (const auto input : inputs) core.bindInput(op, input);
+    outputs.clear();
+    for (std::size_t index = 0; index < outputCount; ++index) {
+      outputs.push_back(arena.makeCell());
+      core.bindOutput(op, outputs.back());
+    }
+    return vm.step(vm.spawnCursor(op, "accepted-form"));
+  }
+
+  ExecutionResult run(const OpcodeKind kind,
+                      const std::vector<CellValue> &inputs,
+                      const std::size_t outputCount) {
+    std::vector<CellRef> cells;
+    for (const auto &input : inputs)
+      cells.push_back(makeValueCell(arena, input));
+    return runCells(kind, cells, outputCount);
+  }
+
+  CellRef constant(const CellValue &value) {
+    return makeValueCell(arena, value);
+  }
+};
+
+TEST(OpcodeTablesAgreeTest, LegacyArithmeticAndBooleanFormsExecute) {
+  FormRun h;
+  auto result = h.run(OpcodeKind::Add, {std::int64_t{5}}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{std::int64_t{5}});
+
+  result = h.run(OpcodeKind::Add,
+                 {std::int64_t{2}, std::int64_t{3}, std::int64_t{100}}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{std::int64_t{5}});
+
+  result = h.run(OpcodeKind::Sub, {std::int64_t{5}}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{std::int64_t{-5}});
+
+  result = h.run(OpcodeKind::Sub,
+                 {std::int64_t{7}, std::int64_t{3}, std::int64_t{100}}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{std::int64_t{4}});
+
+  result = h.run(OpcodeKind::And, {true, false, true}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{false});
+
+  result = h.run(OpcodeKind::Or, {false, true, false}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{true});
+
+  result = h.run(OpcodeKind::Min,
+                 {std::int64_t{3}, std::int64_t{2}, std::int64_t{100}}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{std::int64_t{2}});
+
+  result = h.run(
+      OpcodeKind::Clamp,
+      {std::int64_t{5}, std::int64_t{0}, std::int64_t{10}, std::int64_t{100}},
+      1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(h.outputs.front()), CellValue{std::int64_t{5}});
+
+  // VPL's monadic empty-rank forms carry an output but no operand.
+  for (const auto kind : {OpcodeKind::Neg, OpcodeKind::Abs, OpcodeKind::Not}) {
+    result = h.run(kind, {}, 1);
+    EXPECT_TRUE(result.success)
+        << opcodeInfo(kind).identifier << ": " << result.errorMessage;
+  }
+
+  // The stdlib mints routine/acknowledgement shells as Nops with arbitrary
+  // operand and result wings.
+  result = h.run(OpcodeKind::Nop, {std::int64_t{1}, std::int64_t{2}}, 2);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+}
+
+TEST(OpcodeTablesAgreeTest, LegacyStructuralFormsExecute) {
+  FormRun h;
+  const auto anchor = h.arena.makeCell("anchor");
+  const auto target = h.arena.makeCell("target");
+  const auto dim    = h.core.findOrMintDimension("d.oa-o-link");
+  zigzag::expectWritten(h.arena.link(anchor, dim, DimVector::POS, target));
+
+  // Link read (3 inputs/1 output).
+  auto result = h.runCells(OpcodeKind::Link,
+                           {anchor, dim, h.constant(std::int64_t{1})}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.vm.cellReferenceOf(h.outputs.front()), target);
+
+  // Link write (4 inputs), with and without a result slot, and with a
+  // legacy ignored tail. The result is the target, and the link is written.
+  const auto written = h.arena.makeCell("written");
+  for (const std::size_t inputs : {4U, 5U}) {
+    std::vector<CellRef> operands{anchor, dim, h.constant(std::int64_t{1}),
+                                  written};
+    if (inputs == 5U) operands.push_back(h.constant(std::int64_t{99}));
+    for (const std::size_t outputs : {0U, 1U}) {
+      const auto before = h.arena.makeCell("before");
+      zigzag::expectWritten(h.arena.link(anchor, dim, DimVector::POS, before));
+      result = h.runCells(OpcodeKind::Link, operands, outputs);
+      ASSERT_TRUE(result.success)
+          << inputs << "/" << outputs << ": " << result.errorMessage;
+      EXPECT_EQ(h.core.readLink(anchor, dim, false),
+                std::optional<CellRef>{written});
+    }
+  }
+
+  // New: output-less mint, and the pre-bound-output form.
+  result = h.runCells(OpcodeKind::New,
+                      {anchor, dim, h.constant(std::int64_t{1})}, 0);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_TRUE(h.core.readLink(anchor, dim, false).has_value());
+
+  result = h.runCells(OpcodeKind::New,
+                      {anchor, dim, h.constant(std::int64_t{1})}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.readLink(anchor, dim, false),
+            std::optional<CellRef>{h.outputs.front()});
+
+  // Value: whole, offset and slice reads, then a replacement write whose
+  // result is discarded (VQL's shape).
+  const auto text = h.arena.makeCell("abcdef");
+  result          = h.runCells(OpcodeKind::Value, {text}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  result =
+      h.runCells(OpcodeKind::Value, {text, h.constant(std::int64_t{1})}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  result = h.runCells(
+      OpcodeKind::Value,
+      {text, h.constant(std::int64_t{0}), h.constant(std::int64_t{2})}, 1);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  result = h.runCells(
+      OpcodeKind::Value,
+      {text, h.constant(std::int64_t{0}), h.constant(std::int64_t{-1}),
+       h.constant(CellValue{std::string{"xy"}}), h.constant(std::int64_t{99})},
+      0);
+  ASSERT_TRUE(result.success) << result.errorMessage;
+  EXPECT_EQ(h.core.render(text), CellValue{std::string{"xy"}});
+
+  // Break and Splice are effects for VQL and the mutation-group/P15 paths:
+  // their result slots are discarded.
+  result = h.runCells(OpcodeKind::Break,
+                      {anchor, dim, h.constant(std::int64_t{1})}, 0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+  result = h.runCells(
+      OpcodeKind::Splice,
+      {text, h.constant(std::int64_t{0}), h.constant(std::int64_t{1}),
+       h.constant(CellValue{std::string{"Q"}}), h.constant(std::int64_t{99})},
+      0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+
+  // VQL's absent `let` source is a one-input Bind declaration; Unify's
+  // boolean is discarded by the C++ logic caller.
+  result = h.runCells(OpcodeKind::Bind,
+                      {h.constant(CellValue{std::string{"unbound"}})}, 0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+  result = h.runCells(OpcodeKind::Unify, {anchor, target}, 0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+}
+
+TEST(OpcodeTablesAgreeTest, LegacyAssertAndLinkedFormsExecute) {
+  FormRun h;
+  auto result = h.run(OpcodeKind::Assert, {true}, 0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+  result = h.run(OpcodeKind::Assert, {true, std::string{"diagnostic"}}, 0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+  result =
+      h.run(OpcodeKind::Assert, {false, std::string{"expected diagnostic"}}, 0);
+  EXPECT_FALSE(result.success);
+  EXPECT_EQ(result.errorMessage, "expected diagnostic");
+
+  const auto anchor = h.arena.makeCell("anchor");
+  const auto member = h.arena.makeCell("member");
+  const auto dim    = h.core.findOrMintDimension("d.oa-o-linked");
+  const auto filter = h.core.findOrMintDimension("d.oa-o-filter");
+  zigzag::expectWritten(h.arena.link(anchor, dim, DimVector::POS, member));
+  zigzag::expectWritten(h.arena.link(member, filter, DimVector::POS, anchor));
+
+  // Legacy 3-input read, canonical 4, the 5-input ignored tail, one filter
+  // pair, and a legacy tail after the filter.
+  for (const std::size_t inputs : {3U, 4U, 5U, 6U, 8U}) {
+    std::vector<CellRef> operands{anchor, dim, h.constant(std::int64_t{1})};
+    if (inputs >= 4U) operands.push_back(h.constant(false));
+    if (inputs >= 5U) operands.push_back(h.constant(std::int64_t{77}));
+    if (inputs >= 6U) {
+      operands[4] = filter;
+      operands.push_back(h.constant(std::int64_t{1}));
+    }
+    if (inputs >= 7U) operands.push_back(h.constant(std::int64_t{88}));
+    if (inputs >= 8U) operands.push_back(h.constant(std::int64_t{89}));
+    ASSERT_EQ(operands.size(), inputs);
+    result = h.runCells(OpcodeKind::Linked, operands, 1);
+    ASSERT_TRUE(result.success) << inputs << ": " << result.errorMessage;
+    EXPECT_TRUE(h.arena.linked(h.outputs.front(), h.core.dims().grab, false)
+                    .has_value());
+  }
+
+  // The 5-input legacy form has no filter dimension at operand 4; 6 does.
+  EXPECT_TRUE(operandNamesDimension(OpcodeKind::Linked, 5, 1, 1));
+  EXPECT_FALSE(operandNamesDimension(OpcodeKind::Linked, 5, 1, 4));
+  EXPECT_TRUE(operandNamesDimension(OpcodeKind::Linked, 6, 1, 4));
+}
+
+TEST(OpcodeTablesAgreeTest, MakeTermAtomCutAndApplyLensForms) {
+  FormRun h;
+  auto result = h.run(OpcodeKind::MakeTerm, {std::string{"atom"}}, 1);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+  result = h.run(OpcodeKind::Cut, {}, 0);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+  // The executor ignores the output wing too (opcode_roundtrip_test's shape).
+  result = h.run(OpcodeKind::Cut, {}, 1);
+  EXPECT_TRUE(result.success) << result.errorMessage;
+
+  EXPECT_TRUE(acceptsOperands(OpcodeKind::ApplyLens, 2, 1));
+  EXPECT_TRUE(acceptsOperands(OpcodeKind::ApplyLens, 3, 1));
+  EXPECT_FALSE(acceptsOperands(OpcodeKind::ApplyLens, 4, 1));
+  EXPECT_FALSE(vagentAcceptsOperands(OpcodeKind::ApplyLens, 2, 1));
 }
 
 // ---------------------------------------------------------------------------

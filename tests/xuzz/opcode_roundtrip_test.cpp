@@ -239,13 +239,12 @@ std::vector<std::string> describeLinks(const ArenaManifold &arena,
   return lines;
 }
 
-/// Whether the table makes operand @p at of @p kind a dimension.
-bool namesDimension(const OpcodeKind kind, const std::size_t at) {
-  const auto &row = opcodeInfo(kind);
-  return std::ranges::contains(row.dimensionOperands, at) ||
-         (row.groupDimensionOperand && row.in.stride > 0 &&
-          at >= row.in.fixed &&
-          (at - row.in.fixed) % row.in.stride == *row.groupDimensionOperand);
+/// Whether the accepted form of @p kind at these counts makes operand @p at
+/// a dimension.
+bool namesDimension(const OpcodeKind kind, const std::size_t inputs,
+                    const std::size_t outputs, const std::size_t at) {
+  return operandNamesDimension(kind, inputs, outputs, at) ||
+         groupDimensionOperandAt(kind, inputs, outputs, at);
 }
 
 /// Runs @p entry and reports what is observable: the verdict, then for every
@@ -289,7 +288,8 @@ observe(const Env &env, const CellRef entry, const Norm norm,
               env.arena.linked(*member, env.core.dims().step, DimVector::POS);
         }
       }
-    const auto inputs = env.core.inputsOf(opcode);
+    const auto inputs  = env.core.inputsOf(opcode);
+    const auto outputs = env.core.outputsOf(opcode);
     // Only the table says which operand is an instruction: a number operand
     // reads as an opcode kind, so decoding cannot tell data from code.
     const auto target = kind ? controlTargetOf(*kind) : std::nullopt;
@@ -298,7 +298,8 @@ observe(const Env &env, const CellRef entry, const Norm norm,
         continue;
       } else if (target && target->operand == at && !target->viaReference) {
         if (visited.insert(inputs[at]).second) queue.push_back(inputs[at]);
-      } else if (kind && namesDimension(*kind, at)) {
+      } else if (kind &&
+                 namesDimension(*kind, inputs.size(), outputs.size(), at)) {
         // A dimension is the arena's own cell on its d.dims rank, whose links
         // are not the program's data and differ by arena.
         continue;

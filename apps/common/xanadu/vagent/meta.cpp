@@ -120,20 +120,14 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   binds.validate.variadicKinds = arena.makeCell();
   binds.validate.impureKinds   = arena.makeCell();
 
-  // Canonical wing arities, one (op, in, out) triple per validatable kind on
-  // the table cell's `+d.step` rank, the variadic strides and the impure kinds,
-  // all read off the VM's opcode table (vortex/opcode_table.hpp) so a new
-  // opcode is described once. A kind whose row is not `vagentValidates` stays
-  // absent and validation refuses it by ordinal: the host-state and closure
-  // operations, and IntOfCell/EpochOfCell. CellOfInt is in the table, but its
-  // row names its `computedOperand`, and validate refuses the instruction whose
-  // operand is a constant: a constant number would forge a reference to any
-  // cell, while a number computed in the fragment (a run whose head is chosen
-  // at run time) cannot. ApplyPath, ShapeHolds, ApplyShape and
-  // ShapeProject take a handle cell, which each refuses at run time unless it
-  // carries the shape or path marker and its epoch witness holds, so a cell
-  // that is no handle reaches a refusal and not a foreign cell (P4 approved
-  // their rows).
+  // Canonical VAgent arity, one (op, in, out) triple per validatable
+  // kind on the table cell's `+d.step` rank, plus the variadic strides and
+  // impure kinds, all read off the VM's opcode table. VAgent deliberately
+  // uses the row's canonical `in`/`out` (or its vagentCanonical override),
+  // never `acceptedForms`: the VM's legacy forms are executable but are not
+  // shapes the VAgent compiler may emit. A bounded variadic row carries
+  // (kind, stride, maxInputCount), so Linked's canonical filter form is 4 or
+  // 6, not 8.
   const auto stepDim   = core.dims().step;
   CellRef tableTail    = binds.validate.arityTable;
   CellRef variadicTail = binds.validate.variadicKinds;
@@ -146,14 +140,16 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
   for (const auto &row : zigzag::vortex::opcodeTable) {
     if (!row.vagentValidates) continue;
     const auto ordinal = static_cast<std::int64_t>(row.kind);
+    const auto in      = zigzag::vortex::vagentInputShape(row);
+    const auto out     = zigzag::vortex::vagentOutputShape(row);
     append(tableTail, ordinal);
-    append(tableTail, row.in.fixed);
-    append(tableTail, row.out.fixed);
-    // A variadic tail is (kind, stride): `in` is the fixed head and the stride
-    // is how many slots each further group takes.
-    if (row.in.variadic()) {
+    append(tableTail, in.fixed);
+    append(tableTail, out.fixed);
+    if (in.variadic()) {
       append(variadicTail, ordinal);
-      append(variadicTail, row.in.stride);
+      append(variadicTail, in.stride);
+      append(variadicTail,
+             static_cast<std::int64_t>(zigzag::vortex::maximumInputCount(in)));
     }
     if (row.impure) append(impureTail, ordinal);
   }
@@ -545,19 +541,25 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
                     static_cast<std::size_t>(*out)};
     }
   }
-  std::map<std::int64_t, std::size_t> variadicStride;
+  struct VariadicShape {
+    std::size_t stride;
+    std::size_t maxInputs;
+  };
+  std::map<std::int64_t, VariadicShape> variadicShape;
   {
     const auto fields = collect(
         zigzag::rankAfter(arena, binds_.validate.variadicKinds, dims.step));
-    if (fields.size() % 2 != 0)
-      return {false, "validate: variadic table is not a pair chain"};
-    for (std::size_t i = 0; i + 1 < fields.size(); i += 2) {
-      const auto op     = arena.asInt64(fields[i]);
-      const auto stride = arena.asInt64(fields[i + 1]);
-      if (!op || !stride || *stride <= 0)
+    if (fields.size() % 3 != 0)
+      return {false, "validate: variadic table is not a triple chain"};
+    for (std::size_t i = 0; i + 2 < fields.size(); i += 3) {
+      const auto op        = arena.asInt64(fields[i]);
+      const auto stride    = arena.asInt64(fields[i + 1]);
+      const auto maxInputs = arena.asInt64(fields[i + 2]);
+      if (!op || !stride || !maxInputs || *stride <= 0 || *maxInputs < 0)
         return {false, "validate: variadic table field is not a positive "
-                       "int64 pair"};
-      variadicStride[*op] = static_cast<std::size_t>(*stride);
+                       "int64 triple"};
+      variadicShape[*op] = {static_cast<std::size_t>(*stride),
+                            static_cast<std::size_t>(*maxInputs)};
     }
   }
   std::set<std::int64_t> impure;
@@ -610,12 +612,13 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
     const auto inCells          = core_.inputsOf(op);
     const auto outCells         = core_.outputsOf(op);
     const auto [minIn, wantOut] = shape->second;
-    const auto stride           = variadicStride.find(*ordinal);
+    const auto variadic         = variadicShape.find(*ordinal);
     const bool inputsFit =
-        stride == variadicStride.end()
+        variadic == variadicShape.end()
             ? inCells.size() == minIn
             : inCells.size() >= minIn &&
-                  (inCells.size() - minIn) % stride->second == 0;
+                  inCells.size() <= variadic->second.maxInputs &&
+                  (inCells.size() - minIn) % variadic->second.stride == 0;
     if (!inputsFit || outCells.size() != wantOut)
       return {false, std::format("validate: op kind {} wing arity differs "
                                  "from the table",

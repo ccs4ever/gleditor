@@ -140,11 +140,13 @@ struct SymbolTarget {
 ///   output-wing arity. A visited op kind absent from the table fails,
 ///   and the refusal names the ordinal. For a kind listed in
 ///   `variadicKinds` the input arity is a minimum.
-/// - `variadicKinds` — a cell whose `+d.step` rank lists `(op, stride)`
-///   Int64 pairs for the kinds whose input wing is a fixed head followed by
-///   repeated groups of `stride` operands (VqlMaskProbe's dimension/mask
-///   pairs, ProjectTopology's edge pairs): the input count must be the
-///   table's minimum plus a whole number of strides.
+/// - `variadicKinds` — a cell whose `+d.step` rank lists `(op, stride,
+///   maxInputs)` Int64 triples for the kinds whose input wing is a fixed head
+///   followed by repeated groups of `stride` operands (VqlMaskProbe's
+///   dimension/mask pairs, ProjectTopology's edge pairs, Linked's one optional
+///   filter pair): the input count must be the table's minimum plus a whole
+///   number of strides, and no more than `maxInputs`. VAgent's canonical
+///   arity stays finite even where the VM's accepted forms are wider.
 /// - `impureKinds` — a cell whose `+d.step` rank lists the Int64 op ordinals
 ///   a `pure`-flagged fragment may not contain.
 struct MetaValidateConstants {

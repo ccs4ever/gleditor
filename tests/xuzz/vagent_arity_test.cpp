@@ -93,9 +93,14 @@ TEST(VagentArityTest, TheBoundTablesCarryTheRowsArityStrideAndImpurity) {
   for (const auto &row : zigzag::vortex::opcodeTable) {
     const auto ordinal = static_cast<std::int64_t>(row.kind);
     if (!row.vagentValidates) continue;
-    arity.insert(arity.end(), {ordinal, row.in.fixed, row.out.fixed});
-    if (row.in.variadic())
-      strides.insert(strides.end(), {ordinal, row.in.stride});
+    const auto in  = zigzag::vortex::vagentInputShape(row);
+    const auto out = zigzag::vortex::vagentOutputShape(row);
+    arity.insert(arity.end(), {ordinal, in.fixed, out.fixed});
+    if (in.variadic())
+      strides.insert(
+          strides.end(),
+          {ordinal, in.stride,
+           static_cast<std::int64_t>(zigzag::vortex::maximumInputCount(in))});
     if (row.impure) impure.push_back(ordinal);
   }
   EXPECT_EQ(ints(binds.arityTable), arity);
@@ -155,10 +160,78 @@ TEST(VagentArityTest, LinkedTakesFourOperandsAndAFilterPairAndOneOutput) {
     const auto report = h.validateShape(OpcodeKind::Linked, inputs, 1);
     EXPECT_TRUE(report.ok) << inputs << " inputs: " << report.detail;
   }
-  for (const std::size_t inputs : {0U, 3U, 5U}) {
+  for (const std::size_t inputs : {0U, 3U, 5U, 7U, 8U}) {
     const auto report = h.validateShape(OpcodeKind::Linked, inputs, 1);
     EXPECT_FALSE(report.ok) << inputs << " inputs";
     EXPECT_NE(report.detail.find("arity"), std::string::npos) << report.detail;
+  }
+}
+
+TEST(VagentArityTest, VagentCanonicalShapesAreNotTheVmsLegacyAcceptedForms) {
+  Harness h;
+  struct Case {
+    OpcodeKind kind;
+    std::size_t vagentInputs;
+    std::size_t vmOnlyInputs;
+  };
+  for (const auto &[kind, canonical, legacy] : {
+           Case{OpcodeKind::Add, 2, 1},
+           Case{OpcodeKind::Sub, 2, 1},
+           Case{OpcodeKind::Link, 4, 3},
+           Case{OpcodeKind::New, 4, 3},
+           Case{OpcodeKind::Value, 4, 1},
+           Case{OpcodeKind::Assert, 1, 2},
+           Case{OpcodeKind::Linked, 4, 3},
+           Case{OpcodeKind::Linked, 6, 5},
+           Case{OpcodeKind::Linked, 6, 8},
+           Case{OpcodeKind::MakeTerm, 2, 1},
+           Case{OpcodeKind::Cut, 1, 0},
+           Case{OpcodeKind::And, 2, 3},
+           Case{OpcodeKind::Find, 2, 3},
+           Case{OpcodeKind::FieldSet, 3, 4},
+       }) {
+    EXPECT_TRUE(zigzag::vortex::vagentAcceptsOperands(
+        kind, canonical, zigzag::vortex::vagentOutputShape(kind).fixed))
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+    EXPECT_FALSE(zigzag::vortex::vagentAcceptsOperands(
+        kind, legacy, zigzag::vortex::vagentOutputShape(kind).fixed))
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+    EXPECT_TRUE(zigzag::vortex::acceptsOperands(
+        kind, legacy, zigzag::vortex::vagentOutputShape(kind).fixed))
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+    EXPECT_TRUE(h.validateShape(kind, canonical,
+                                zigzag::vortex::vagentOutputShape(kind).fixed)
+                    .ok)
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+    EXPECT_FALSE(h.validateShape(kind, legacy,
+                                 zigzag::vortex::vagentOutputShape(kind).fixed)
+                     .ok)
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+  }
+}
+
+TEST(VagentArityTest, VmOnlyOutputAndEmptyOperandFormsAreNotVagentCanonical) {
+  struct Case {
+    OpcodeKind kind;
+    std::size_t inputs;
+    std::size_t outputs;
+  };
+  for (const auto &[kind, inputs, outputs] : {
+           Case{OpcodeKind::Break, 3, 0},
+           Case{OpcodeKind::Splice, 4, 0},
+           Case{OpcodeKind::Unify, 2, 0},
+           Case{OpcodeKind::Bind, 1, 0},
+           Case{OpcodeKind::Neg, 0, 1},
+           Case{OpcodeKind::Abs, 0, 1},
+           Case{OpcodeKind::Not, 0, 1},
+           Case{OpcodeKind::Cut, 0, 0},
+           Case{OpcodeKind::Cut, 1, 1},
+           Case{OpcodeKind::Nop, 2, 2},
+       }) {
+    EXPECT_TRUE(zigzag::vortex::acceptsOperands(kind, inputs, outputs))
+        << zigzag::vortex::opcodeInfo(kind).identifier;
+    EXPECT_FALSE(zigzag::vortex::vagentAcceptsOperands(kind, inputs, outputs))
+        << zigzag::vortex::opcodeInfo(kind).identifier;
   }
 }
 

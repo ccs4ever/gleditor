@@ -74,9 +74,20 @@ converting it.
 ### 2.2 Operand counts, variadics and streams
 
 - The count is data on the opcode, not on the wing. `OpcodeInfo::in` and `out` are
-  `{fixed, stride}`; `stride == 0` means exactly `fixed`, a positive stride means `fixed` head slots
-  then any whole number of `stride`-sized groups (`vortex/opcode_table.hpp:44-70`).
-  `acceptsOperands` is the check and the validators, export and the mesh seal call it.
+  `{fixed, stride, maxGroups}`; `stride == 0` means exactly `fixed`, a positive stride means
+  `fixed` head slots then whole `stride`-sized groups, and `maxGroups` bounds how many (unset is
+  unbounded). `acceptsOperands` answers the *canonical* shape; `acceptedFormFor` answers the VM's
+  accepted execution forms. VAgent reads only the canonical shape through `vagentInputShape` and
+  `vagentOutputShape`, so a legacy VM form is not a form a VAgent fragment may use.
+- Accepted execution forms are a finite list of `{in, out, dimension layout}` entries
+  (`OpcodeInfo::acceptedForms`) when one canonical `{fixed, stride}` cannot describe the VM's
+  behavior. That is how `Add` keeps its unary copy and binary arithmetic, `Link` its 3-input read
+  and 4-input write, `New` its mint and pre-bound-output forms, `Value` its read and replacement
+  forms, and `Linked` its legacy 3/5-input forms and ignored tail while staying canonically 4 or 6.
+  A form can name its own dimension operands: a 5-input `Linked` has no filter dimension at slot
+  4, while the 6-input form does. `operandNamesDimension` and `groupDimensionOperandAt` resolve
+  layout through the accepted form, so relocation and held-closure capture do not treat an ignored
+  tail as a dimension.
 - A variadic opcode is just a longer rank. The stdlib's variadic builders and the VQL/VPL emitters
   append slots one by one; `VqlMaskLinks`'s dimension and keep-bits pairs are `stride == 2` groups
   that export walks (`program_export.cpp:326-345`).

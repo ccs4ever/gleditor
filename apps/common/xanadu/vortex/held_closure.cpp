@@ -493,18 +493,18 @@ private:
   /// says the opcode reads (a constant one: a computed one is a register).
   [[nodiscard]] bool isDimensionOperand(const OpcodeKind kind,
                                         const std::size_t at,
-                                        const CellRef operand) const {
-    const auto &row = opcodeInfo(kind);
-    const bool listed =
-        std::ranges::contains(row.dimensionOperands, at) ||
-        (row.groupDimensionOperand && row.in.stride > 0 && at >= row.in.fixed &&
-         (at - row.in.fixed) % row.in.stride == *row.groupDimensionOperand);
-    return listed && vm_.core().findDimension(arena_.textOf(operand)) ==
-                         std::optional{operand};
+                                        const CellRef operand,
+                                        const std::size_t inputCount,
+                                        const std::size_t outputCount) const {
+    if (!operandNamesDimension(kind, inputCount, outputCount, at)) return false;
+    return vm_.core().findDimension(arena_.textOf(operand)) ==
+           std::optional{operand};
   }
 
   [[nodiscard]] Role operandRole(const OpcodeKind kind, const std::size_t at,
-                                 const CellRef operand) const {
+                                 const CellRef operand,
+                                 const std::size_t inputCount,
+                                 const std::size_t outputCount) const {
     if (const auto target = controlTargetOf(kind);
         target && target->operand == at) {
       if (target->viaReference) {
@@ -534,7 +534,8 @@ private:
       return Role::Frame;
     if (handleOperandOf(kind) == at && carriesHandleMarker(operand))
       return Role::Graph;
-    if (isDimensionOperand(kind, at, operand)) return Role::Dimension;
+    if (isDimensionOperand(kind, at, operand, inputCount, outputCount))
+      return Role::Dimension;
     if (isRuntimeObject(operand)) {
       if (vm_.closureDescriptor(operand)) return Role::Descriptor;
       if (vm_.closureValue(operand)) return Role::Closure;
@@ -563,10 +564,12 @@ private:
     const auto &core = vm_.core();
     if (const auto next = arena_.linked(cell, core.dims().spin, DimVector::POS))
       node.next = discover(*next, Role::Op);
-    const auto inputs = core.inputsOf(cell);
+    const auto inputs  = core.inputsOf(cell);
+    const auto outputs = core.outputsOf(cell);
     for (std::size_t at = 0; at < inputs.size(); ++at)
       node.inputs.push_back(
-          discover(inputs[at], operandRole(*kind, at, inputs[at])));
+          discover(inputs[at], operandRole(*kind, at, inputs[at], inputs.size(),
+                                           outputs.size())));
     for (const auto output : core.outputsOf(cell))
       node.outputs.push_back(discover(output, Role::Data));
     for (const auto condition : core.preconditionsOf(cell))

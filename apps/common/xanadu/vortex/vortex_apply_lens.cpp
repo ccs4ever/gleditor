@@ -28,8 +28,7 @@ VortexVM::executeApplyLens(const CellRef opcode, const CellRef cursor,
   // Every refusal below is a read, made before the callback is applied, so a
   // refusal leaves nothing behind: nothing is minted or written until
   // applyClosureValue, whose own savepoint covers the rest.
-  if (!acceptsOperands(OpcodeKind::ApplyLens, inputs.size(), outputs.size()) ||
-      inputs.size() > applyLensPutInputs)
+  if (!acceptsOperands(OpcodeKind::ApplyLens, inputs.size(), outputs.size()))
     return fail("ApplyLens requires a lens, a subject, optionally a "
                 "replacement, and one output");
   const bool write = inputs.size() == applyLensPutInputs;
