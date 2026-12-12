@@ -21,7 +21,7 @@ void SliceViewPresenter::updateLayout(const view::SliceLayoutInput &input) {
 void SliceViewPresenter::deviceReady(
     render::RenderDevice &device,
     const render::PipelineDesc &documentPipeline) {
-// An empty font name means "the theme's label font"; a named one is scaled
+  // An empty font name means "the theme's label font"; a named one is scaled
   // through the theme so the slice view follows the same metrics as the rest
   // of the UI.
   const std::string resolvedFont =

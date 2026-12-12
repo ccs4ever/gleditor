@@ -121,15 +121,13 @@ std::vector<CellRef> VQLCompiler::compileSteps(std::span<const PathStep> steps,
     // An unanchored builtin call inside a frame may run with no receiver when
     // the frame's ambient context is empty. Whole-walk builtins, value() and
     // link() already have their own no-context contract.
-    const bool emptyBuiltinCall = allowInitialEmptyCall && stepIndex == 0 &&
-                                  !activeCalls_.empty() && function &&
-                                  !userCall && !isWholeWalkStep(*function) &&
-                                  function->name != "value" &&
-                                  function->name != "link";
-    const auto present =
-        (rootUserCall || emptyBuiltinCall)
-            ? std::optional{emitStreamPresence(stream)}
-            : std::nullopt;
+    const bool emptyBuiltinCall =
+        allowInitialEmptyCall && stepIndex == 0 && !activeCalls_.empty() &&
+        function && !userCall && !isWholeWalkStep(*function) &&
+        function->name != "value" && function->name != "link";
+    const auto present = (rootUserCall || emptyBuiltinCall)
+                             ? std::optional{emitStreamPresence(stream)}
+                             : std::nullopt;
     const bool creationStep =
         !step.capturedFunctor &&
         ((dimension && !dimension->dimName.starts_with('$') &&
