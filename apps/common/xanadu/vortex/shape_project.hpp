@@ -18,16 +18,16 @@
  *    nested shape) is refused, as project accepts masks only; a pivot,
  *    computed or late rule is refused by name.
  */
-#ifndef COMMON_XANADU_VQL_SHAPE_PROJECT_HPP
-#define COMMON_XANADU_VQL_SHAPE_PROJECT_HPP
+#ifndef COMMON_XANADU_VORTEX_SHAPE_PROJECT_HPP
+#define COMMON_XANADU_VORTEX_SHAPE_PROJECT_HPP
 
 #include <expected>
 #include <string>
 
-#include "common/xanadu/vql/shape_holds.hpp"
+#include "common/xanadu/vortex/shape_holds.hpp"
 #include "common/xanadu/zigzag/arena_topology_copy.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 /// Reads @p handle's rules into the selection project copies along. Every
 /// witness is checked before the first rule is read, one cycle is charged per
@@ -37,6 +37,6 @@ planShapeProject(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
                  const PathDimensions &path, zigzag::CellRef handle,
                  const ShapeLimits &limits, ShapeCycleCharge charge);
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_SHAPE_PROJECT_HPP
+#endif // COMMON_XANADU_VORTEX_SHAPE_PROJECT_HPP

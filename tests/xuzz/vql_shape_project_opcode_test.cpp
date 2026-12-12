@@ -37,14 +37,14 @@
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_project.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/shape_project.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/arena_topology_copy.hpp"
@@ -52,6 +52,7 @@
 namespace {
 
 using namespace xanadu::vql;
+using namespace zigzag::vortex;
 using testing::HasSubstr;
 using zigzag::CellRef;
 using zigzag::DimVector;

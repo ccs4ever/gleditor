@@ -12,9 +12,18 @@
 #include <set>
 #include <type_traits>
 
-#include "common/xanadu/vql/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 
 namespace xanadu::vql {
+
+using zigzag::vortex::shapeKindDim;
+using zigzag::vortex::shapeNestedDimension;
+using zigzag::vortex::viewBidirDimension;
+using zigzag::vortex::viewDirDimension;
+using zigzag::vortex::viewKindDimension;
+using zigzag::vortex::viewRuleDimension;
+using zigzag::vortex::viewToDimension;
+
 namespace {
 
 using zigzag::CellRef;

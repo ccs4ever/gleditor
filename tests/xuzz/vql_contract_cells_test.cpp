@@ -12,14 +12,15 @@
 #include <string>
 
 #include "common/xanadu/multi_store.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vql/contracts.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "contract_cells_test_support.hpp"
 
 namespace {
 
 using namespace xanadu::vql;
+using namespace zigzag::vortex;
 using zigzag::CellRef;
 using zigzag::DimVector;
 
@@ -244,7 +245,8 @@ TEST(VQLContractCellsTest, ALoopOfTypesEndsAtTheNodeBound) {
 TEST(VQLContractCellsTest, VortexIncludesNoVqlParser) {
   // The VM reads the tree; it does not parse VQL to learn a contract. Every
   // file under vortex/ is scanned, so a parser or lexer include returning to
-  // the contract path is a red test.
+  // the contract path is a red test. mesh_evaluator bounds VQL source through
+  // vql::checkSourceSyntax, so it needs no lexer include either.
   namespace fs = std::filesystem;
   const fs::path root =
       fs::path(__FILE__).parent_path().parent_path().parent_path() /
@@ -255,9 +257,6 @@ TEST(VQLContractCellsTest, VortexIncludesNoVqlParser) {
         entry.path().extension() != ".hpp")
       continue;
     const auto name = entry.path().filename().string();
-    // Pre-existing and outside the contract path: the mesh evaluator is given
-    // source over the mesh wire and lexes and parses it by design.
-    if (name == "mesh_evaluator.cpp") continue;
     std::ifstream in(entry.path());
     const std::string text((std::istreambuf_iterator<char>(in)), {});
     EXPECT_EQ(text.find("vql/parser.hpp"), std::string::npos) << name;

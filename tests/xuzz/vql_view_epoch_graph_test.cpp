@@ -11,9 +11,9 @@
 #include <string>
 #include <vector>
 
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/execution.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
@@ -182,7 +182,7 @@ TEST_F(VqlViewEpochGraphTest, AHandleWithoutAWitnessRefusesByNameOnEveryRoute) {
   // Nothing says such a handle was made by the running program: a handle a
   // host linked into data, copied, or loaded carries no witness either, and
   // its number may name a cell that was released and minted again.
-  const auto dims = *xanadu::vql::findViewDimensions(engine.core());
+  const auto dims = *zigzag::vortex::findViewDimensions(engine.core());
   ASSERT_TRUE(
       arena.unlink(handle, dims.epoch, zigzag::DimVector::POS).has_value());
   for (const auto &[route, query] : blindRoutes)
@@ -190,7 +190,7 @@ TEST_F(VqlViewEpochGraphTest, AHandleWithoutAWitnessRefusesByNameOnEveryRoute) {
 }
 
 TEST_F(VqlViewEpochGraphTest, AStaleHandleWithoutAWitnessIsRefusedNotAnswered) {
-  const auto dims = *xanadu::vql::findViewDimensions(engine.core());
+  const auto dims = *zigzag::vortex::findViewDimensions(engine.core());
   ASSERT_TRUE(
       arena.unlink(handle, dims.epoch, zigzag::DimVector::POS).has_value());
   repoint("d.vql.view", reusedNumber());
@@ -204,8 +204,8 @@ static void
 rebuildHandle(zigzag::ArenaManifold &arena, VQLEngine &engine,
               const zigzag::CellRef source, const zigzag::CellRef handle,
               const std::function<zigzag::CellRef(zigzag::CellRef)> &box) {
-  const auto dims = *xanadu::vql::findViewDimensions(engine.core());
-  const auto ends = xanadu::vql::viewEndsOf(arena, dims, handle);
+  const auto dims = *zigzag::vortex::findViewDimensions(engine.core());
+  const auto ends = zigzag::vortex::viewEndsOf(arena, dims, handle);
   ASSERT_TRUE(ends.has_value());
   const auto rebuilt = arena.makeCell("rebuilt");
   zigzag::expectWritten(
@@ -246,7 +246,7 @@ TEST_F(VqlViewEpochGraphTest, AHandleWhoseBoxesAreNumbersRefusesByName) {
 }
 
 TEST_F(VqlViewEpochGraphTest, ASecondWitnessMissingIsNotReadAsEpochZero) {
-  const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
+  const auto dims  = *zigzag::vortex::findViewDimensions(engine.core());
   const auto first = arena.linked(handle, dims.epoch, zigzag::DimVector::POS);
   ASSERT_TRUE(first.has_value());
   ASSERT_TRUE(
@@ -256,7 +256,7 @@ TEST_F(VqlViewEpochGraphTest, ASecondWitnessMissingIsNotReadAsEpochZero) {
 }
 
 TEST_F(VqlViewEpochGraphTest, AWitnessThatIsNotAnInt64IsInvalidNotReused) {
-  const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
+  const auto dims  = *zigzag::vortex::findViewDimensions(engine.core());
   const auto first = arena.linked(handle, dims.epoch, zigzag::DimVector::POS);
   ASSERT_TRUE(first.has_value());
   for (const zigzag::vortex::CellValue &junk :
@@ -274,9 +274,9 @@ TEST_F(VqlViewEpochGraphTest, AWitnessThatIsNotAnInt64IsInvalidNotReused) {
 TEST_F(VqlViewEpochGraphTest, TheWitnessOfAMintedHandleIsItsCellsEpochs) {
   // A handle made in the graph carries the epochs its two boxes name, whether
   // it was wrapped in the program or its view was carried out of one.
-  const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
+  const auto dims  = *zigzag::vortex::findViewDimensions(engine.core());
   const auto check = [&](const zigzag::CellRef minted, const char *what) {
-    const auto parts = xanadu::vql::viewEndsOf(arena, dims, minted);
+    const auto parts = zigzag::vortex::viewEndsOf(arena, dims, minted);
     ASSERT_TRUE(parts.has_value()) << what;
     const auto first = arena.linked(minted, dims.epoch, zigzag::DimVector::POS);
     ASSERT_TRUE(first.has_value()) << what;
@@ -301,8 +301,8 @@ TEST_F(VqlViewEpochGraphTest, TheWitnessOfAMintedHandleIsItsCellsEpochs) {
 }
 
 TEST_F(VqlViewEpochGraphTest, WrappingAHandleWritesNoOlderCell) {
-  const auto dims  = *xanadu::vql::findViewDimensions(engine.core());
-  const auto parts = xanadu::vql::viewEndsOf(arena, dims, handle);
+  const auto dims  = *zigzag::vortex::findViewDimensions(engine.core());
+  const auto parts = zigzag::vortex::viewEndsOf(arena, dims, handle);
   ASSERT_TRUE(parts.has_value());
   const auto edges = [&](const zigzag::CellRef cell) {
     return arena.dimensionsOf(cell).size();

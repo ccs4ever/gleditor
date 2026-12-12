@@ -8,6 +8,7 @@
 #include <limits>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,6 +20,7 @@
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/zigzag/arena_prefix_wire.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/dimension_registry.hpp"
 #include <gleditor/logging.hpp>
 
 namespace zigzag {
@@ -2222,6 +2224,27 @@ ArenaResult ArenaManifold::setAbsent(const CellRef cell) {
 }
 
 bool ArenaManifold::holdsAbsent(const CellRef cell) const noexcept {
+  // A proxy's absence lives in the manifold that owns the cell: its kind, its
+  // empty content and its d.absent self-link are all there, and this arena's
+  // own d.absent is a different cell. Asking through the proxy with the local
+  // dimension read a stored absent cell as an empty text cell.
+  if (const auto foreign = foreignCellOf(cell)) {
+    const auto *manifold = foreign->manifold;
+    if (manifold == nullptr) return false;
+    const CellRef target = foreign->ref.index;
+    if (manifold->valueKindOf(target) != xanadu::ValueKind::None ||
+        !manifold->contentOf(target).empty())
+      return false;
+    std::optional<DimRef> dimension;
+    try {
+      dimension = manifold->dimensionNamed(absentDimensionName);
+    } catch (...) {
+      return false;
+    }
+    if (!dimension) return false;
+    const auto marker = manifold->linked(target, *dimension, DimVector::POS);
+    return marker && *marker == target;
+  }
   const auto kind = valueKindOf(cell);
   if (absentValueKind == kind) return true;
   // A stored cell is absent only by structure: no value, no content, and the
@@ -3362,6 +3385,26 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
   }
   std::vector<std::pair<CellRef, std::uint64_t>> labelled;
   Promoted out{.version = parent, .cells = {}};
+  // An absent cell's marker must be a dimension of the destination, so the
+  // destination needs a real d.dims rank before the first cell written here
+  // becomes home/d.dims by R5's first-two-cells rule. A fresh destination gets
+  // sliceGenesis; one that already has a home (its first cell) gets the d.dims
+  // cell and its self-link.
+  if (!absentCells.empty() && !store.dimsDimension()) {
+    if (!store.homeCell()) {
+      out.version = store.sliceGenesis(out.version);
+    } else {
+      const auto withDims = store.makeCell(out.version, "d.dims");
+      const auto dims     = store.cellRefOf(withDims);
+      if (!dims) {
+        throw std::logic_error(
+            "promote: minting the d.dims cell yielded no cell");
+      }
+      out.version = store.setLink(withDims, *store.homeCell(), *dims,
+                                  DimVector::POS, *dims);
+      zigzag::DimensionRegistry::instance().registerDim(store, "d.dims", *dims);
+    }
+  }
   std::optional<CellRef> destinationHome;
   if (needsHome) {
     destinationHome = store.homeCell();
@@ -3624,14 +3667,8 @@ promote(xanadu::Store &store, const xanadu::MicroversionId &parent,
       }
     }
     if (!marker) {
-      // A destination with no dimension rank (a fresh store a value is being
-      // promoted into) cannot file one; the dimension is then a cell named
-      // d.absent, as every dimension is, and a store given a rank later does
-      // not see it by name. Refusing would turn a result that holds an absent
-      // slot into an error, which G8 and part 1 never did.
-      out.version = store.makeCell(out.version, absentDimensionName);
-      marker      = *store.cellRefOf(out.version);
-      known       = store.rebuildManifold(out.version);
+      throw std::logic_error(
+          "promote: the destination has no d.dims rank to file d.absent on");
     }
     {
       for (const CellRef arena : absentCells) {

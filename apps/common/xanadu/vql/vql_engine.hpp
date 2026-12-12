@@ -19,8 +19,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vql/query_error.hpp"
-#include "common/xanadu/vql/shape_limits.hpp"
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/multi_store.hpp"
@@ -34,6 +34,15 @@ class VortexVM;
 }
 
 namespace xanadu::vql {
+
+using zigzag::vortex::ShapeLimits;
+
+/// The token and balanced-delimiter budget for VQL source, run before the
+/// engine parses it. It lives with the lexer so a runtime (the mesh
+/// evaluator) can bound source without including the tokenizer itself.
+[[nodiscard]] std::expected<void, std::string>
+checkSourceSyntax(std::string_view source, std::size_t maxTokens,
+                  std::size_t maxNesting);
 
 using xanadu::MultiStoreCoordinator;
 

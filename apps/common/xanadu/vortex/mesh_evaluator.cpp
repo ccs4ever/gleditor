@@ -2,10 +2,10 @@
 
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
+#include "common/xanadu/source_budget.hpp"
 #include "common/xanadu/vlace/lexer.hpp"
 #include "common/xanadu/vpl/lexer.hpp"
 #include "common/xanadu/vprolog/lexer.hpp"
-#include "common/xanadu/vql/lexer.hpp"
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -36,59 +36,21 @@ namespace {
 template <class Lexer>
 std::expected<void, std::string> checkTokens(std::string_view source,
                                              SyntaxLimits limits) {
-  Lexer lexer(source);
-  std::vector<char> brackets;
-  for (std::size_t count = 0;; ++count) {
-    auto token = lexer.nextToken();
-    using Kind = decltype(token.kind);
-    if (token.kind == Kind::EndOfFile) break;
-    if (token.kind == Kind::Error)
-      return std::unexpected("Invalid source token");
-    if (count >= limits.tokens)
-      return std::unexpected("Source token budget exhausted");
-    std::optional<char> delimiter;
-    if constexpr (requires { Kind::OpenParen; }) {
-      if (token.kind == Kind::OpenParen) delimiter = '(';
-      if (token.kind == Kind::CloseParen) delimiter = ')';
-      if (token.kind == Kind::OpenBracket) delimiter = '[';
-      if (token.kind == Kind::CloseBracket) delimiter = ']';
-      if (token.kind == Kind::OpenBrace) delimiter = '{';
-      if (token.kind == Kind::CloseBrace) delimiter = '}';
-    } else {
-      if (token.kind == Kind::LParen) delimiter = '(';
-      if (token.kind == Kind::RParen) delimiter = ')';
-      if (token.kind == Kind::LBracket) delimiter = '[';
-      if (token.kind == Kind::RBracket) delimiter = ']';
-    }
-    if (!delimiter) continue;
-    if (*delimiter == '(' || *delimiter == '[' || *delimiter == '{') {
-      brackets.push_back(*delimiter);
-      if (brackets.size() > limits.nesting)
-        return std::unexpected("Source nesting budget exhausted");
-    } else {
-      const char opening = *delimiter == ')'   ? '('
-                           : *delimiter == ']' ? '['
-                                               : '{';
-      if (brackets.empty() || brackets.back() != opening)
-        return std::unexpected("Unbalanced source delimiters");
-      brackets.pop_back();
-    }
-  }
-  if (!brackets.empty()) return std::unexpected("Unbalanced source delimiters");
-  return {};
+  return xanadu::checkTokenBudget<Lexer>(
+      source, {.tokens = limits.tokens, .nesting = limits.nesting});
 }
 
 std::expected<void, std::string>
 checkSource(Frontend frontend, std::string_view source, SyntaxLimits limits) {
   if (source.size() > limits.bytes || !limits.tokens || !limits.nesting)
     return std::unexpected("Source parsing budget exhausted");
-  // Use the language lexers so budget checks preserve normal quoting,
-  // comments and operator spellings at the distributed boundary.
+  // The token count is the front end's own; VQL's check lives with its lexer,
+  // so the runtime does not include the front end's tokenizer.
   switch (frontend) {
   case Frontend::Vpl:
     return checkTokens<vpl::Lexer>(source, limits);
   case Frontend::Vquery:
-    return checkTokens<vql::Lexer>(source, limits);
+    return vql::checkSourceSyntax(source, limits.tokens, limits.nesting);
   case Frontend::Vprolog:
     return checkTokens<vprolog::Lexer>(source, limits);
   case Frontend::Vlace:

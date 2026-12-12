@@ -688,3 +688,64 @@ the core all answer the same cell for system and custom names), `SystemDimension
 required coordinates), and `VlogTest.constructionRequiresRealDimensions` (all dimensions,
 explicitly absent optionals, and `noCell` refusals). The existing Vlog aggregate test constructions
 now pass their dimensions explicitly.
+### L1: shared cell vocabularies and shape logic in `vortex/`; mesh off the VQL lexer; G9's two weak points
+
+Core (owner follow-up 8 from 2026-12-11, run alone last). No change to `CompactOpNode`,
+`store.tables` or the ops format (still 8). The cell vocabularies and shape logic every front end
+shares now live in the lowest shared layer, in namespace `zigzag::vortex`.
+
+**Moved files**
+
+| was in `vql/` | now in `vortex/` | what it holds |
+| --- | --- | --- |
+| `shape_limits.hpp` | `shape_limits.hpp` | `ShapeLimits` and the four defaults |
+| `view_cells.{hpp,cpp}` | `view_cells.{hpp,cpp}` | view/shape marker and rule dimension vocabulary, `ViewDimensions`, marker and witness readers |
+| `shape_cells.{hpp,cpp}` | `shape_cells.{hpp,cpp}` | `ShapeDimensions`, rule targets, nested shapes, witnesses |
+| `shape_rules.{hpp,cpp}` | `shape_rules.{hpp,cpp}` | rule reading and mask folds |
+| `shape_holds.{hpp,cpp}` | `shape_holds.{hpp,cpp}` | `shapeHolds`, the cell-level shape test |
+| `shape_apply.{hpp,cpp}` | `shape_apply.{hpp,cpp}` | `ShapeApplyPlan`, `planShapeApply`, assignment/mask planning |
+| `shape_project.{hpp,cpp}` | `shape_project.{hpp,cpp}` | `planShapeProject` |
+| `path_cells.{hpp,cpp}` | `path_cells.{hpp,cpp}` | `PathDimensions`, `PathStepSpec`, mint/read/walk of path cells |
+
+`vortex_vm.cpp`, `vortex_apply_shape.cpp`, `vortex_shape_project.cpp`, `program_export.cpp`,
+`held_closure.cpp`, `vortex_streams.cpp`, `vql/`, VPL and the tests all include the one set from
+`vortex/`. VQL's `compiler.hpp` carries `using` declarations for the names it reads unqualified; there
+is no second table.
+
+**The syntax half stayed in VQL.** `path_cells.cpp` used the VQL AST to classify a rootless path,
+which the shared layer must not include. That part is now `vql/path_syntax.{hpp,cpp}`
+(`classifyFunctorPath`, `classifyFunctorSteps`), and `RangeClamp`, the one AST type the cell
+vocabulary holds, moved to `vortex/range_clamp.hpp`; `vql/ast.hpp` aliases it, so a `PathStepSpec` and
+a parsed step name the same clamp type. `path_cells.cpp` keeps minting, reading and walking cells and
+has no AST include.
+
+**Mesh evaluator off the VQL lexer.** The token/nesting preflight was a template in
+`mesh_evaluator.cpp` instantiated on `vql::Lexer`. It is now `checkTokenBudget` in
+`apps/common/xanadu/source_budget.hpp`, and the VQL instantiation is `vql::checkSourceSyntax` in
+`vql/vql_engine.cpp`, beside the lexer it uses. `mesh_evaluator.cpp` includes neither `vql/lexer.hpp`
+nor `vql::Lexer`; its `Frontend::Vquery` case calls the front end's check. The H10 guard
+(`VortexIncludesNoVqlParser`) now scans `mesh_evaluator.cpp` too.
+
+**G9 weak points**
+
+- *A store with no `d.dims` rank.* `promote` used to fall back to a bare cell named `d.absent` when
+  the destination had no dimension rank: not a dimension of that store, and invisible to a rank
+  minted later. It now establishes the rank first. With no home it calls `sliceGenesis`; with a home
+  but no `d.dims` (the store's first cell, by R5) it mints the `d.dims` cell and its self-link, then
+  files `d.absent` on the rank with `makeDimension`. The bare-cell fallback is gone. A result store
+  therefore carries real `d.dims` rank edges, so `mesh_value.cpp`'s `importValue` now links only
+  edges whose dimension it imported, mirroring the `d.dims` skip its collection walk already had;
+  otherwise a received result's rank edge was a `local.at(d.dims)` failure.
+- *A proxied absent cell read as empty.* `ArenaManifold::holdsAbsent` asked the proxy with the local
+  arena's `d.absent`, which is a different cell from the owning manifold's, so a stored absent cell
+  fell through to `textOf` and read as `""`. It now resolves the proxy's owning manifold and checks
+  that cell's kind, empty content and self-link along the owner's own `d.absent`; `render` returns
+  `Absent` for the proxy.
+
+**Tests.** `VortexShapeVocabularyTest` (the canonical names and limits, one set of dimension cells
+across the view/shape/path vocabularies, path mint/read and shape marker/witness in the shared
+layer, and `RangeClamp` being one type), `MeshEvaluatorTest.VquerySourceBudgetRunsThroughTheFrontend`
+and `TheEvaluatorDoesNotIncludeTheVqlLexer`, `VortexAbsentPersistTest.
+PromoteIntoAStoreWithNoDimensionRankFilesAbsent` and `AnAbsentCellReadThroughAProxyIsAbsent`, and
+the H10 include guard now covering the mesh evaluator. Existing VQL, VPL, vprolog, vagent and vortex
+suites compile against the moved headers unchanged in behaviour.

@@ -25,8 +25,8 @@
  * opcode run once per candidate in a query's hot loop, over the arena's linked
  * read, its work budget and its mask planner.
  */
-#ifndef COMMON_XANADU_VQL_SHAPE_HOLDS_HPP
-#define COMMON_XANADU_VQL_SHAPE_HOLDS_HPP
+#ifndef COMMON_XANADU_VORTEX_SHAPE_HOLDS_HPP
+#define COMMON_XANADU_VORTEX_SHAPE_HOLDS_HPP
 
 #include <cstdint>
 #include <expected>
@@ -35,11 +35,11 @@
 
 #include <gleditor/cpp26.hpp>
 
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/shape_rules.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_rules.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 /// Asks the host whether keeping only @p rules (and, for a dimension not named,
 /// @p defaultKeep) would remove a link from @p owner. true is "a link would be
@@ -62,6 +62,6 @@ shapeHolds(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
            zigzag::CellRef handle, const ShapeLimits &limits,
            ShapeMaskProbe probe, ShapeCycleCharge charge);
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_SHAPE_HOLDS_HPP
+#endif // COMMON_XANADU_VORTEX_SHAPE_HOLDS_HPP

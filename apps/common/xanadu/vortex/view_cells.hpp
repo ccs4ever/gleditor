@@ -12,8 +12,8 @@
  *
  * The dimension numbers are fixed once per core; see ViewDimensions.
  */
-#ifndef COMMON_XANADU_VQL_VIEW_CELLS_HPP
-#define COMMON_XANADU_VQL_VIEW_CELLS_HPP
+#ifndef COMMON_XANADU_VORTEX_VIEW_CELLS_HPP
+#define COMMON_XANADU_VORTEX_VIEW_CELLS_HPP
 
 #include <array>
 #include <expected>
@@ -25,7 +25,7 @@
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 /// The dimension names a view and its handles are made of. The marker is the
 /// source box: a cell carrying it is a handle, and one that does not is a
@@ -176,6 +176,6 @@ void writeDimensionEdge(zigzag::ArenaManifold &arena, zigzag::DimRef edge,
 readDimensionEdge(const zigzag::ArenaManifold &arena, zigzag::DimRef edge,
                   zigzag::CellRef owner, std::string_view what);
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_VIEW_CELLS_HPP
+#endif // COMMON_XANADU_VORTEX_VIEW_CELLS_HPP

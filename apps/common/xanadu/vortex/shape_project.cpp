@@ -1,9 +1,9 @@
-#include "common/xanadu/vql/shape_project.hpp"
+#include "common/xanadu/vortex/shape_project.hpp"
 
 #include <algorithm>
 #include <format>
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 using zigzag::CellRef;
 using zigzag::DimVector;
 
@@ -52,4 +52,4 @@ planShapeProject(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
   return selection;
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex

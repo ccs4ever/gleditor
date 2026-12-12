@@ -11,6 +11,7 @@
 
 #include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
+#include "common/xanadu/vql/path_syntax.hpp"
 
 namespace xanadu::vql {
 using zigzag::CellRef;

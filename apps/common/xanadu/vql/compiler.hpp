@@ -31,22 +31,99 @@
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ast.hpp"
 #include "common/xanadu/vql/frame_eligibility.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
 #include "common/xanadu/vql/query_error.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/shape_limits.hpp"
 #include "common/xanadu/vql/static_functor_program.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
 
 namespace xanadu {
 class MultiStoreCoordinator;
 }
 
 namespace xanadu::vql {
+
+// The cell vocabularies and shape logic live in the lowest shared layer
+// (vortex/). VQL is one of their users; these declarations keep its sources
+// reading them unqualified, without a second copy of any table.
+using zigzag::vortex::carriesShapeMarker;
+using zigzag::vortex::carriesViewMarker;
+using zigzag::vortex::defaultHeldClosureNodes;
+using zigzag::vortex::defaultPathMaxSteps;
+using zigzag::vortex::defaultReclaimTriggerCells;
+using zigzag::vortex::defaultShapeMaxDepth;
+using zigzag::vortex::defaultShapeMaxRules;
+using zigzag::vortex::dimensionEdgeDimension;
+using zigzag::vortex::ensurePathDimensions;
+using zigzag::vortex::ensureShapeDimensions;
+using zigzag::vortex::ensureViewDimensions;
+using zigzag::vortex::findPathDimensions;
+using zigzag::vortex::findShapeDimensions;
+using zigzag::vortex::findViewDimensions;
+using zigzag::vortex::hasLateRule;
+using zigzag::vortex::isPathCell;
+using zigzag::vortex::linkSharedShape;
+using zigzag::vortex::mintPath;
+using zigzag::vortex::NestedShape;
+using zigzag::vortex::nestedShapeOf;
+using zigzag::vortex::pathClampDimension;
+using zigzag::vortex::PathDimensions;
+using zigzag::vortex::pathMarkerDimension;
+using zigzag::vortex::PathRefusal;
+using zigzag::vortex::PathRefusalKind;
+using zigzag::vortex::pathStepDimension;
+using zigzag::vortex::PathStepSpec;
+using zigzag::vortex::pathTargetMatches;
+using zigzag::vortex::PathWalk;
+using zigzag::vortex::PathWalkBudget;
+using zigzag::vortex::readDimensionEdge;
+using zigzag::vortex::readPath;
+using zigzag::vortex::recordShapeWitness;
+using zigzag::vortex::refreshPathWitnesses;
+using zigzag::vortex::refreshShapeWitnesses;
+using zigzag::vortex::ShapeDimensions;
+using zigzag::vortex::shapeKindDim;
+using zigzag::vortex::shapeKindNested;
+using zigzag::vortex::shapeKindWildcard;
+using zigzag::vortex::shapeLateDimension;
+using zigzag::vortex::ShapeLimits;
+using zigzag::vortex::shapeMarkerDimension;
+using zigzag::vortex::shapeNestedDimension;
+using zigzag::vortex::shapeTargetDimension;
+using zigzag::vortex::shapeViaDimension;
+using zigzag::vortex::shapeVoidDimension;
+using zigzag::vortex::shapeWitnessMissingReason;
+using zigzag::vortex::sharedShapeBoxes;
+using zigzag::vortex::stalePathReason;
+using zigzag::vortex::staleShapeReason;
+using zigzag::vortex::viaTargets;
+using zigzag::vortex::viewBaseDimension;
+using zigzag::vortex::viewBidirDimension;
+using zigzag::vortex::ViewDimensions;
+using zigzag::vortex::viewDirDimension;
+using zigzag::vortex::ViewEnds;
+using zigzag::vortex::viewEpochDimension;
+using zigzag::vortex::viewKindAll;
+using zigzag::vortex::viewKindComputed;
+using zigzag::vortex::viewKindDimension;
+using zigzag::vortex::viewKindMask;
+using zigzag::vortex::viewKindNone;
+using zigzag::vortex::viewKindPivot;
+using zigzag::vortex::viewMarkerDimension;
+using zigzag::vortex::viewNegDimension;
+using zigzag::vortex::viewNoDimensionName;
+using zigzag::vortex::viewNumberReusedReason;
+using zigzag::vortex::viewOfDimension;
+using zigzag::vortex::viewRuleDimension;
+using zigzag::vortex::viewToDimension;
+using zigzag::vortex::viewWitnessMissingReason;
+using zigzag::vortex::walkPath;
+using zigzag::vortex::writeDimensionEdge;
 
 struct CompilationOptions {
   struct Limits {

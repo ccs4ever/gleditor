@@ -10,17 +10,18 @@
 #include <string>
 #include <vector>
 
+#include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
-#include "common/xanadu/vql/shape_cells.hpp"
-#include "common/xanadu/vql/shape_limits.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
 
 using namespace xanadu::vql;
+using namespace zigzag::vortex;
 using testing::HasSubstr;
 using zigzag::CellRef;
 using zigzag::DimVector;

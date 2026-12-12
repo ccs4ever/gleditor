@@ -1,11 +1,11 @@
-#include "common/xanadu/vql/view_cells.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 
 #include <algorithm>
 #include <format>
 #include <limits>
 #include <stdexcept>
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 using zigzag::CellRef;
 using zigzag::DimVector;
 
@@ -87,9 +87,9 @@ std::optional<ViewEnds> viewEndsOf(const zigzag::ArenaManifold &arena,
   return ViewEnds{.source = *source, .view = *view};
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 void recordViewWitnesses(zigzag::ArenaManifold &arena,
                          const ViewDimensions &dims,
@@ -181,4 +181,4 @@ readDimensionEdge(const zigzag::ArenaManifold &arena, const zigzag::DimRef edge,
   return *dimension;
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex

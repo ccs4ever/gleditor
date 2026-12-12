@@ -22,6 +22,7 @@
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_result.hpp"
+#include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/vortex_comparison.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -30,13 +31,14 @@
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/parser.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
+#include "common/xanadu/vql/path_syntax.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
 
 using namespace xanadu::vql;
+using namespace zigzag::vortex;
 using testing::ElementsAre;
 using testing::HasSubstr;
 using testing::IsEmpty;

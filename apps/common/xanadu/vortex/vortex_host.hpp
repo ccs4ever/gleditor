@@ -93,7 +93,7 @@ struct VortexHostConfig {
 
   /// Ceilings every VQL shape and rootless path this host compiles is held to
   /// (`vql.shape.max_rules`, `vql.shape.max_depth`, `vql.path.max_steps`).
-  xanadu::vql::ShapeLimits shapeLimits{};
+  zigzag::vortex::ShapeLimits shapeLimits{};
 
   [[nodiscard]] static VortexHostConfig fromStore(const xanadu::Store &store);
 };

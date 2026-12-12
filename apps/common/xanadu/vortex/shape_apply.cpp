@@ -1,4 +1,4 @@
-#include "common/xanadu/vql/shape_apply.hpp"
+#include "common/xanadu/vortex/shape_apply.hpp"
 
 #include <algorithm>
 #include <format>
@@ -8,7 +8,7 @@
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
@@ -127,4 +127,4 @@ std::optional<std::string> reciprocalCollision(
   return std::nullopt;
 }
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex

@@ -48,8 +48,8 @@
  * in on d.vql.epoch, so a number reused by a later cell is told from the cell
  * the shape was made as.
  */
-#ifndef COMMON_XANADU_VQL_SHAPE_CELLS_HPP
-#define COMMON_XANADU_VQL_SHAPE_CELLS_HPP
+#ifndef COMMON_XANADU_VORTEX_SHAPE_CELLS_HPP
+#define COMMON_XANADU_VORTEX_SHAPE_CELLS_HPP
 
 #include <expected>
 #include <optional>
@@ -58,10 +58,10 @@
 #include <string_view>
 #include <vector>
 
-#include "common/xanadu/vql/shape_limits.hpp"
-#include "common/xanadu/vql/view_cells.hpp"
+#include "common/xanadu/vortex/shape_limits.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 
-namespace xanadu::vql {
+namespace zigzag::vortex {
 
 inline constexpr std::string_view shapeTargetDimension = "d.vql.target";
 inline constexpr std::string_view shapeVoidDimension   = "d.vql.void";
@@ -174,6 +174,6 @@ hasLateRule(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
 viaTargets(const zigzag::ArenaManifold &arena, const ShapeDimensions &dims,
            zigzag::CellRef shape, std::size_t maxDepth = defaultShapeMaxDepth);
 
-} // namespace xanadu::vql
+} // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VQL_SHAPE_CELLS_HPP
+#endif // COMMON_XANADU_VORTEX_SHAPE_CELLS_HPP

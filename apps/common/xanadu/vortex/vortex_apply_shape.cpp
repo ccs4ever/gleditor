@@ -10,9 +10,9 @@
 #include <unordered_map>
 #include <variant>
 
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_apply.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_apply.hpp"
 #include "common/xanadu/zigzag/arena_savepoint.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -95,8 +95,8 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     const auto maxRules  = operands->maxRules;
     const auto maxDepth  = operands->maxDepth;
     const auto maxSteps  = operands->maxSteps;
-    const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
-    const auto pathDims  = xanadu::vql::findPathDimensions(core_);
+    const auto shapeDims = zigzag::vortex::findShapeDimensions(core_);
+    const auto pathDims  = zigzag::vortex::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
       return fail("VQL a shape handle was applied but no shape was ever made "
                   "here");
@@ -118,7 +118,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
       if (!arena.contains(subject))
         return fail("ApplyShape subject is not a cell of this arena");
       // What the static lowering refuses for the same subjects.
-      if (xanadu::vql::carriesViewMarker(arena, subject))
+      if (zigzag::vortex::carriesViewMarker(arena, subject))
         return fail("VQL a dynamic view handle cannot be used by a shape "
                     "projection: a handle carried elsewhere would walk as a "
                     "plain cell with none of the view's rules");
@@ -137,10 +137,10 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     const auto exhausted = [&] {
       return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});
     };
-    const xanadu::vql::ShapeLimits limits{
+    const zigzag::vortex::ShapeLimits limits{
         .maxRules = maxRules, .maxDepth = maxDepth, .maxPathSteps = maxSteps};
-    const auto plan = xanadu::vql::planShapeApply(core_, *shapeDims, *pathDims,
-                                                  handle, limits, charge);
+    const auto plan = zigzag::vortex::planShapeApply(
+        core_, *shapeDims, *pathDims, handle, limits, charge);
     if (spent) return exhausted();
     if (!plan) return fail(plan.error());
 
@@ -159,12 +159,12 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     const auto &assignments = plan->assignments;
     std::vector<std::vector<CellRef>> targets(
         assignments.size(), std::vector<CellRef>(subjects.size()));
-    const xanadu::vql::ShapeCycleCharge chargeStep{charge};
+    const zigzag::vortex::ShapeCycleCharge chargeStep{charge};
     for (std::size_t index = 0; index < assignments.size(); ++index) {
       const auto &assignment = assignments[index];
       for (std::size_t at = 0; at < subjects.size(); ++at) {
         arena.consumeWork();
-        if (assignment.kind == xanadu::vql::ShapeAssignment::Kind::Scalar) {
+        if (assignment.kind == zigzag::vortex::ShapeAssignment::Kind::Scalar) {
           // A fresh copy for each subject, as VqlBoxScalar boxes a literal: a
           // shared one would be taken from the first subject by the second
           // reciprocal link.
@@ -186,7 +186,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
               *scalar);
           continue;
         }
-        const auto walk = xanadu::vql::walkPath(
+        const auto walk = zigzag::vortex::walkPath(
             core_, *pathDims, subjects[at], assignment.source,
             {.maxSteps = maxSteps, .chargeStep = chargeStep});
         if (spent) return exhausted();
@@ -205,7 +205,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
     // The identity the engine's SameCell compares by: a source cell and its
     // proxies are one, a cell with no source is itself alone.
     std::map<std::tuple<bool, const xanadu::Store *, CellRef>,
-             xanadu::vql::ShapeCellIdentity>
+             zigzag::vortex::ShapeCellIdentity>
         identities;
     const auto identityOf = [&](const CellRef cell) {
       const auto source = arena.resolveSourceCell(cell);
@@ -217,16 +217,16 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
       return identities.emplace(key, identities.size()).first->second;
     };
     if (!assignments.empty()) {
-      std::vector<xanadu::vql::ShapeCellIdentity> subjectIds;
+      std::vector<zigzag::vortex::ShapeCellIdentity> subjectIds;
       for (const CellRef subject : subjects)
         subjectIds.push_back(identityOf(subject));
-      std::vector<std::vector<xanadu::vql::ShapeCellIdentity>> targetIds(
+      std::vector<std::vector<zigzag::vortex::ShapeCellIdentity>> targetIds(
           assignments.size());
       for (std::size_t index = 0; index < assignments.size(); ++index)
         for (const CellRef target : targets[index])
           targetIds[index].push_back(identityOf(target));
       if (const auto collision =
-              xanadu::vql::reciprocalCollision(*plan, subjectIds, targetIds))
+              zigzag::vortex::reciprocalCollision(*plan, subjectIds, targetIds))
         return fail(*collision);
     }
 

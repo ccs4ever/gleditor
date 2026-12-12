@@ -4,9 +4,9 @@
 // differ only in where the selection comes from. It is C++ for the reason
 // ShapeHolds is: it is the body of a query step over the arena's links and
 // work budget, and it shares copyTopology.
+#include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/shape_project.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
-#include "common/xanadu/vql/path_cells.hpp"
-#include "common/xanadu/vql/shape_project.hpp"
 
 namespace zigzag::vortex {
 
@@ -23,8 +23,8 @@ VortexVM::executeShapeProject(const CellRef opcode,
     const auto operands =
         readShapeOperands(OpcodeKind::ShapeProject, opcode, inputs, slots);
     if (!operands) return fail(operands.error());
-    const auto shapeDims = xanadu::vql::findShapeDimensions(core_);
-    const auto pathDims  = xanadu::vql::findPathDimensions(core_);
+    const auto shapeDims = zigzag::vortex::findShapeDimensions(core_);
+    const auto pathDims  = zigzag::vortex::findPathDimensions(core_);
     if (!shapeDims || !pathDims)
       return fail("VQL a shape handle was projected but no shape was ever "
                   "made here");
@@ -38,10 +38,11 @@ VortexVM::executeShapeProject(const CellRef opcode,
       spent = true;
       return false;
     };
-    const xanadu::vql::ShapeLimits limits{.maxRules     = operands->maxRules,
-                                          .maxDepth     = operands->maxDepth,
-                                          .maxPathSteps = operands->maxSteps};
-    const auto selection = xanadu::vql::planShapeProject(
+    const zigzag::vortex::ShapeLimits limits{.maxRules = operands->maxRules,
+                                             .maxDepth = operands->maxDepth,
+                                             .maxPathSteps =
+                                                 operands->maxSteps};
+    const auto selection = zigzag::vortex::planShapeProject(
         core_, *shapeDims, *pathDims, operands->handle, limits, charge);
     if (spent)
       return ExecutionResult::budgetFailure(std::string{maxCyclesMessage});

@@ -5,9 +5,10 @@
 // and compile_projection.cpp), so a program built from a known shape is the
 // one it always was. The cells are written beside it, for a reader that has
 // only the handle: a stored shape, a result, a value that crossed a query.
+#include "common/xanadu/vortex/shape_apply.hpp"
+#include "common/xanadu/vortex/shape_project.hpp"
 #include "common/xanadu/vql/compiler.hpp"
-#include "common/xanadu/vql/shape_apply.hpp"
-#include "common/xanadu/vql/shape_project.hpp"
+#include "common/xanadu/vql/path_syntax.hpp"
 
 #include <algorithm>
 #include <bit>
