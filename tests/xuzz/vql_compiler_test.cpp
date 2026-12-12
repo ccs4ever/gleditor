@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -96,7 +97,7 @@ TEST_F(VQLCompilerTest, CompilesFunctionDefinitionsWithRuntimeContracts) {
   ASSERT_TRUE(result.success) << result.errorMessage;
   ASSERT_FALSE(vm->activeCursors().empty());
   EXPECT_TRUE(vm->run(vm->activeCursors().back(), 1000).success);
-  const auto slots = core->inputsOf(result.generatedOpcodes.back());
+  const auto slots = result.resultSlots;
   ASSERT_EQ(slots.size(), 1u);
   const auto cells = vm->resultCells(slots.front());
   ASSERT_EQ(cells.size(), 1u);
@@ -119,7 +120,7 @@ TEST_F(VQLCompilerTest, CompilesAndRunsPointFreeFunctorBindingAndApplication) {
   ASSERT_FALSE(cursors.empty());
   const auto execution = vm->run(cursors.front(), 1000);
   EXPECT_TRUE(execution.success) << execution.errorMessage;
-  const auto slots = core->inputsOf(result.generatedOpcodes.back());
+  const auto slots = result.resultSlots;
   ASSERT_EQ(slots.size(), 1u);
   EXPECT_EQ(vm->resultCells(slots.front()),
             (std::vector<CellRef>{child, parent}));
@@ -143,7 +144,7 @@ TEST_F(VQLCompilerTest, ComposesBoundPointFreeFunctors) {
   ASSERT_FALSE(cursors.empty());
   const auto execution = vm->run(cursors.front(), 1000);
   EXPECT_TRUE(execution.success) << execution.errorMessage;
-  const auto slots = core->inputsOf(result.generatedOpcodes.back());
+  const auto slots = result.resultSlots;
   ASSERT_EQ(slots.size(), 1u);
   EXPECT_EQ(vm->resultCells(slots.front()), (std::vector<CellRef>{parent}));
 }
@@ -254,7 +255,7 @@ TEST_F(VQLCompilerTest, BareCreationMintsTheNamedCellsWhenRun) {
     EXPECT_FALSE(cursors.empty());
     const auto execution = vm->run(cursors.back(), 1000);
     EXPECT_TRUE(execution.success) << execution.errorMessage;
-    const auto slots = core->inputsOf(result.generatedOpcodes.back());
+    const auto slots = result.resultSlots;
     return slots.empty() ? std::vector<CellRef>{}
                          : vm->resultCells(slots.front());
   };
@@ -299,7 +300,7 @@ TEST_F(VQLCompilerTest, ForWhereReturnYieldsOnlyTheMatchingCells) {
   ASSERT_FALSE(cursors.empty());
   const auto execution = vm->run(cursors.back(), 1000);
   EXPECT_TRUE(execution.success) << execution.errorMessage;
-  const auto slots = core->inputsOf(result.generatedOpcodes.back());
+  const auto slots = result.resultSlots;
   ASSERT_EQ(slots.size(), 1U);
   EXPECT_EQ(vm->resultCells(slots.front()), (std::vector<CellRef>{b}));
 }

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -255,6 +256,9 @@ TEST(VQLClosureSignatureRoutesTest,
     auto ast            = parser.parseQuery();
     const auto compiled = compiler.compile(ast);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     EXPECT_TRUE(
         std::ranges::any_of(compiled.generatedOpcodes, [&](const auto op) {
           return h.vm.getOpcodeKind(op) == OpcodeKind::CheckClosureCall;
@@ -288,7 +292,9 @@ TEST(VQLClosureSignatureRoutesTest,
     opcode = arena.linked(*opcode, core.dims().spin, DimVector::POS);
   }
   ASSERT_TRUE(halt);
-  const auto resultPorts = core.inputsOf(*halt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto loadedValues = vm.resultCells(resultPorts.front());
   ASSERT_EQ(loadedValues.size(), 3U);

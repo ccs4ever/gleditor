@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -323,6 +324,9 @@ TEST(VQLLambdaGraphTest, RecursiveInlineGraphExportsAndReloadsWithoutItsAst) {
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     EXPECT_GT(countOpcode(compiled, h.vm, OpcodeKind::InvokeFrame), 0U);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
@@ -344,12 +348,13 @@ TEST(VQLLambdaGraphTest, RecursiveInlineGraphExportsAndReloadsWithoutItsAst) {
   ASSERT_TRUE(execution.success) << execution.errorMessage;
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto ports = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto ports = core.inputsOf(*probe);
   ASSERT_EQ(ports.size(), 1U);
   const auto values = vm.resultCells(ports.front());
   ASSERT_EQ(values.size(), 1U);

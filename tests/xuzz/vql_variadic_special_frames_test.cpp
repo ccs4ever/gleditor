@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -237,6 +238,9 @@ TEST(VQLVariadicSpecialFramesTest,
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     EXPECT_GT(h.invokes(compiled), 0u);
     xanadu::Store store(scroll);
     compiler.exportToStore(store);
@@ -266,7 +270,9 @@ TEST(VQLVariadicSpecialFramesTest,
     opcode = arena.linked(*opcode, core.dims().spin, DimVector::POS);
   }
   ASSERT_TRUE(halt);
-  const auto resultPorts = core.inputsOf(*halt);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1u);
   const auto result = vm.resultCells(resultPorts.front());
   ASSERT_EQ(result.size(), 1u);

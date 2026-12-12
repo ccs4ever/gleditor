@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -423,6 +424,9 @@ TEST(VQLProjectionFramesTest,
                          "if $node/+d.next[1] return walk($node/+d.next[1]) "
                          "else return $node; }; walk(##/d.next[1])");
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(
+        source.core, source.vm, *compiled.terminalOpcode, compiled.resultSlots);
     ASSERT_TRUE(compiled.entryOpcode);
     ASSERT_TRUE(functionFrame(source, compiled, "walk"));
     Store artifact(scroll);
@@ -447,12 +451,13 @@ TEST(VQLProjectionFramesTest,
 
   auto halt = *entry;
   auto next = arena.linked(halt, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     halt = *next;
     next = arena.linked(halt, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto ports = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto ports = core.inputsOf(*probe);
   ASSERT_EQ(ports.size(), 1U);
   const auto results = vm.resultCells(ports.front());
   ASSERT_EQ(results.size(), 1U);

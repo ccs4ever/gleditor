@@ -23,6 +23,7 @@
 #include <gmock/gmock.h>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -150,11 +151,12 @@ Built build(G &g, const Naming naming, const Faults faults = {}) {
 
   built.failAnswer = g.num(kFailed);
   built.failHalt   = g.op(OpcodeKind::Halt);
-  g.core.bindInput(built.failHalt, built.failAnswer);
+  test_support::attachResultProbe(g.core, g.vm, built.failHalt,
+                                  {built.failAnswer});
 
   built.callerHalt = g.op(OpcodeKind::Halt);
   built.out        = g.arena.makeCell();
-  g.core.bindInput(built.callerHalt, built.out);
+  test_support::attachResultProbe(g.core, g.vm, built.callerHalt, {built.out});
 
   built.resume = g.op(OpcodeKind::RunResume);
   built.call   = g.op(OpcodeKind::RunCall);
@@ -202,7 +204,9 @@ ExecutionResult run(Graph &g) {
 }
 
 std::optional<std::int64_t> answer(const Graph &g, const CellRef halt) {
-  const auto inputs = g.core.inputsOf(halt);
+  const auto probe = test_support::resultProbeAfter(g.core, g.vm, halt);
+  if (!probe) return std::nullopt;
+  const auto inputs = g.core.inputsOf(*probe);
   if (inputs.size() != 1) return std::nullopt;
   const auto cell = g.vm.resultCell(inputs.front());
   return cell ? g.arena.asInt64(*cell) : std::nullopt;
@@ -362,7 +366,9 @@ std::optional<std::int64_t> runReloaded(Graph &g, const bool fromFailure) {
   const auto landed = vm.getCursorOpcode(cursor);
   if (!landed || vm.getOpcodeKind(*landed) != OpcodeKind::Halt)
     return std::nullopt;
-  const auto inputs = core.inputsOf(*landed);
+  const auto probe = test_support::resultProbeAfter(core, vm, *landed);
+  if (!probe) return std::nullopt;
+  const auto inputs = core.inputsOf(*probe);
   if (inputs.size() != 1) return std::nullopt;
   const auto cell = vm.resultCell(inputs.front());
   (void)fromFailure;
@@ -443,7 +449,9 @@ std::optional<std::int64_t> runPromoted(const Naming naming,
   const auto landed = ctx.vm.getCursorOpcode(cursor);
   if (!landed || ctx.vm.getOpcodeKind(*landed) != OpcodeKind::Halt)
     return std::nullopt;
-  const auto inputs = ctx.core.inputsOf(*landed);
+  const auto probe = test_support::resultProbeAfter(ctx.core, ctx.vm, *landed);
+  if (!probe) return std::nullopt;
+  const auto inputs = ctx.core.inputsOf(*probe);
   if (inputs.size() != 1) return std::nullopt;
   const auto cell = ctx.vm.resultCell(inputs.front());
   return cell ? ctx.arena.asInt64(*cell) : std::nullopt;

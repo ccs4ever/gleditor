@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -330,6 +331,9 @@ TEST(VQLTypedVariadicFrameTest,
     VQLCompiler compiler(h.coordinator, h.vm);
     const auto compiled = compiler.compile(source);
     ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+    ASSERT_TRUE(compiled.terminalOpcode);
+    test_support::attachResultProbe(h.core, h.vm, *compiled.terminalOpcode,
+                                    compiled.resultSlots);
     const auto evenCalls = invokes(h, compiled, "even");
     ASSERT_FALSE(evenCalls.empty());
     EXPECT_EQ(invokeLabels(h, compiled, "even"),
@@ -366,12 +370,13 @@ TEST(VQLTypedVariadicFrameTest,
 
   auto opcode = *entry;
   auto next   = arena.linked(opcode, core.dims().spin, DimVector::POS);
-  while (next && vm.getOpcodeKind(*next) != OpcodeKind::Halt) {
+  while (next) {
     opcode = *next;
     next   = arena.linked(opcode, core.dims().spin, DimVector::POS);
   }
-  ASSERT_TRUE(next);
-  const auto resultPorts = core.inputsOf(*next);
+  const auto probe = test_support::resultProbeAtEnd(core, vm, *entry);
+  ASSERT_TRUE(probe);
+  const auto resultPorts = core.inputsOf(*probe);
   ASSERT_EQ(resultPorts.size(), 1U);
   const auto result = vm.resultCells(resultPorts.front());
   ASSERT_EQ(result.size(), 2U);

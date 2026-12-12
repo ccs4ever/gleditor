@@ -42,11 +42,10 @@ Result evaluate(std::string_view query, bool compiled) {
       if (vm.getOpcodeKind(opcode) == OpcodeKind::MatchContract) {
         result.emittedMatch = true;
       }
-      if (vm.getOpcodeKind(opcode) != OpcodeKind::Halt) continue;
-      for (const auto slot : core.inputsOf(opcode)) {
-        const auto values = vm.resultCells(slot);
-        cells.insert(cells.end(), values.begin(), values.end());
-      }
+    }
+    for (const auto slot : program.resultSlots) {
+      const auto values = vm.resultCells(slot);
+      cells.insert(cells.end(), values.begin(), values.end());
     }
   } else {
     xanadu::vql::VQLEngine engine(coordinator);
