@@ -151,8 +151,8 @@ writes the compiler's core), and clones from that copy at each call site. It is 
 This is the first concrete use of the template machinery of §3 (OAF-19), and it is conditional: the
 four rows and the emission switch are card OAF-12b, which lands only if U-Q1 accepts a template that
 meets the gate. It uses the opcode names OAF-1 gave rows 64 and 66, `ScalarToText` and `BoxScalar`
-(`V/opcode_table.hpp:1107,1125`). **As designed, the template fails
-the gate of §5.6**, and the default outcome of U-Q1 keeps opcodes 58 and 65.
+(`V/opcode_table.hpp:1107,1125`). **As designed, the template fails the gate of §5.6**, and the
+default outcome of U-Q1 keeps opcodes 58 and 65.
 
 ### 5.1 Module boundary
 
@@ -186,13 +186,13 @@ mechanism the generic opcodes lack, and the owner decides in U-Q1.
 | `CompareExactNumbers` | 2 in, 1 out | Int64 and Double in either order, exact including infinities and the 2^63 boundary. Returns -1, 0, 1, or 2 for NaN. Never converts the integer to Double.                                                                                                                   | Same.                                                                                                                         | OAF-18              |
 | `InferScalarText`     | 1 in, 1 out | A text up to `maxInferredScalarTextBytes` that is a complete Int64, Double, or Bool literal returns that typed value; other text and all non-text pass through. Charges bounded byte work.                                                                                  | `inferTextValue` has C++ users in the store and VQL contracts; no opcode user.                                                | OAF-18, conditional |
 
-The canonical text of a scalar needs no new row: it is `ScalarToText` (`V/vortex_string.cpp:100-125`,
-`canonicalScalarText`). Each row is exact-form, `rawOperandSnapshot`, and not memoizable. Their
-acceptance metadata, emitters, and VM checks land in the same change as the row. They fail as
-`VqlAdd` fails today (an untyped failure with a message, `V/vortex_string.cpp:163-197`); typed
-`Refused{ScalarOverflow}` and `Refused{InexactConversion}` need typed sites and are not claimed
-before they land. A row's failure text is VQL's; the template's own `Assert` carries the VQL
-diagnostic.
+The canonical text of a scalar needs no new row: it is `ScalarToText`
+(`V/vortex_string.cpp:100-125`, `canonicalScalarText`). Each row is exact-form,
+`rawOperandSnapshot`, and not memoizable. Their acceptance metadata, emitters, and VM checks land in
+the same change as the row. They fail as `VqlAdd` fails today (an untyped failure with a message,
+`V/vortex_string.cpp:163-197`); typed `Refused{ScalarOverflow}` and `Refused{InexactConversion}`
+need typed sites and are not claimed before they land. A row's failure text is VQL's; the template's
+own `Assert` carries the VQL diagnostic.
 
 ### 5.3 `std:vql/add`
 
@@ -248,11 +248,11 @@ constants, the `false` constant, and the diagnostic text are core constants of t
 The `Nop` is the join: the two `Jump`s need a cell to name, and a label after the last instruction
 has none (§3). It costs one step on every path that reaches it. `out` is the one declared result
 slot, and each non-refusing path writes it exactly once. The emitter follows the instantiation with
-one `BoxScalar`, so each evaluation yields a fresh result cell and atomic publication, as today.
-The template mints no operand cells. There is no absence test of its own: `ScalarKind` of an
-`Absent` value is 0, which is in none of the three accepted kinds, so `Absent`, `Bool`, a reference,
-and a mixed text and number all fall to the final `Assert`. The membership test is `kl` against
-three kinds, which takes three `Eq` and two `Or` (lines 6 to 10). Integer overflow and an inexact
+one `BoxScalar`, so each evaluation yields a fresh result cell and atomic publication, as today. The
+template mints no operand cells. There is no absence test of its own: `ScalarKind` of an `Absent`
+value is 0, which is in none of the three accepted kinds, so `Absent`, `Bool`, a reference, and a
+mixed text and number all fall to the final `Assert`. The membership test is `kl` against three
+kinds, which takes three `Eq` and two `Or` (lines 6 to 10). Integer overflow and an inexact
 conversion fail inside the primitives.
 
 **Type check against §9.** The descriptor is a core §9.1 `Routine` over `InlineTemplate`. Every
@@ -263,8 +263,8 @@ the only control-target opcodes are `Branch` and `Jump` aimed at cells of the te
 is not used, because it fails the predicate.
 
 **Step price.** One VM cycle per step, plus fuel per op (`run`, `V/vortex_vm.hpp:618`; `cycleRoom_`
-at `V/vortex_vm.cpp:5748`). Today `a + b` is `VqlAdd` then `BoxScalar`: two steps. The template
-plus the emitter's `BoxScalar` costs, on each path:
+at `V/vortex_vm.cpp:5748`). Today `a + b` is `VqlAdd` then `BoxScalar`: two steps. The template plus
+the emitter's `BoxScalar` costs, on each path:
 
 | Path                                                    | Instructions run (listing lines)    | Steps with the box | Multiple of 2 |
 | ------------------------------------------------------- | ----------------------------------- | -----------------: | ------------: |
