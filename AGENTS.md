@@ -36,9 +36,9 @@ and [docs/testing.md](docs/testing.md).
   confirmation is explicitly requested. `make` exports `SDL_VIDEODRIVER=offscreen`,
   `SDL_AUDIODRIVER=dummy`, `LIBGL_ALWAYS_SOFTWARE=1`, and `XDG_*` under `build/xdg/`; set those (or
   `xvfb-run` / `--headless`) when invoking binaries directly.
-- **Test environment guards:** `gleditor_test`, `xuzz_test` and `zigzag_test` refuse to start
-  unless `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` are all set outside the real home;
-  tests take scratch paths from `tests/support/scratch_dir.hpp`, never `/tmp`. The
+- **Test environment guards:** `gleditor_test`, `xuzz_test` and `zigzag_test` refuse to start unless
+  `XDG_DATA_HOME`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` are all set outside the real home; tests
+  take scratch paths from `tests/support/scratch_dir.hpp`, never `/tmp`. The
   [`build-and-test`](.claude/skills/build-and-test/SKILL.md) skill has the details.
 - **Submodules:** run `git submodule update --init --recursive` in fresh clones/worktrees or before
   debugging missing `thirdparty/` headers; never hand-edit under `thirdparty/`.
