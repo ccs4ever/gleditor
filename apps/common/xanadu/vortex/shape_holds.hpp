@@ -43,7 +43,7 @@ namespace zigzag::vortex {
 
 /// Asks the host whether keeping only @p rules (and, for a dimension not named,
 /// @p defaultKeep) would remove a link from @p owner. true is "a link would be
-/// removed", the polarity VqlMaskProbe answers; the host is the VM, whose
+/// removed", the polarity MaskProbe answers; the host is the VM, whose
 /// planner the probe opcode shares, so the two cannot disagree.
 using ShapeMaskProbe =
     gleditor::cpp26::function_ref<std::expected<bool, std::string>(

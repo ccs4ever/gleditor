@@ -81,8 +81,8 @@ struct Harness {
     }
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = vm.getOpcodeKind(opcode);
-      result.stringOps += kind == OpcodeKind::VqlString;
-      result.boxOps += kind == OpcodeKind::VqlBoxScalar;
+      result.stringOps += kind == OpcodeKind::ScalarToText;
+      result.boxOps += kind == OpcodeKind::BoxScalar;
     }
     if (!compiled.cursor) {
       result.error = "compiled VQL has no cursor";
@@ -391,7 +391,7 @@ TEST(VQLStringVMTest, EmptyMultiAndStructuralInputsRefuseWithoutTruncation) {
 
 TEST(VQLStringVMTest, MalformedNativeOpcodeDoesNotWriteAnyOutput) {
   Harness h;
-  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::VqlString);
+  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::ScalarToText);
   h.core.bindInput(opcode, h.arena.makeCell("unchanged input"));
   const CellRef firstOutput  = h.arena.makeCell("first sentinel");
   const CellRef secondOutput = h.arena.makeCell("second sentinel");
@@ -406,7 +406,7 @@ TEST(VQLStringVMTest, MalformedNativeOpcodeDoesNotWriteAnyOutput) {
 
 TEST(VQLStringVMTest, NativeOpcodeRecoversAfterWorkBudgetExhaustion) {
   Harness h;
-  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::VqlString);
+  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::ScalarToText);
   h.core.bindInput(opcode, h.arena.makeCell("42"));
   const CellRef output = h.arena.makeCell("sentinel");
   h.core.bindOutput(opcode, output);
@@ -425,7 +425,7 @@ TEST(VQLStringVMTest, NativeOpcodeRecoversAfterWorkBudgetExhaustion) {
 
 TEST(VQLStringVMTest, BoxScalarBudgetFailureDoesNotAllocateOrReplaceOutput) {
   Harness h;
-  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::VqlBoxScalar);
+  const CellRef opcode = h.vm.mintOpcode(OpcodeKind::BoxScalar);
   const CellRef input  = h.arena.makeScalarCell(std::int64_t{42});
   const CellRef output = h.arena.makeCell("sentinel");
   zigzag::expectWritten(
@@ -495,8 +495,8 @@ TEST(VQLStringVMTest, NativeStringOpcodeSurvivesAstDestructionAndReload) {
     ASSERT_TRUE(compiled.terminalOpcode);
     test_support::attachResultProbe(
         sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
-    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlString), 0u);
-    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlBoxScalar), 0u);
+    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::ScalarToText), 0u);
+    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::BoxScalar), 0u);
     Store store(scroll);
     compiler.exportToStore(store);
     store.save((temporary.path / "program").string());
@@ -541,7 +541,7 @@ TEST(VQLStringVMTest, SealedScalarOpcodeExecutesWithoutStreamMetadata) {
                      std::numeric_limits<std::int64_t>::max()},
                         {}},
                        {}},
-      .instructions = {{0, OpcodeKind::VqlString, {2}, {3}, 1},
+      .instructions = {{0, OpcodeKind::ScalarToText, {2}, {3}, 1},
                        {1, OpcodeKind::Halt, {}, {}, {}}},
       .entry        = 0,
       .outputs      = {{3}}};
@@ -575,8 +575,8 @@ TEST(VQLStringVMTest, SealedStringResultCanBeBoxedAndDereferenced) {
                        {},
                        {},
                        {}},
-      .instructions = {{0, OpcodeKind::VqlString, {2}, {3}, 4},
-                       {4, OpcodeKind::VqlBoxScalar, {3}, {5}, 1},
+      .instructions = {{0, OpcodeKind::ScalarToText, {2}, {3}, 4},
+                       {4, OpcodeKind::BoxScalar, {3}, {5}, 1},
                        {1, OpcodeKind::Halt, {}, {}, {}}},
       .entry        = 0,
       .outputs      = {{5, true}}};

@@ -97,7 +97,7 @@ TEST(VQLLazyContractGraphTest,
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_GT(opcodeCount(compiledHarness, compiled, OpcodeKind::ScopedChoice),
             0U);
-  EXPECT_GT(opcodeCount(compiledHarness, compiled, OpcodeKind::VqlFieldProbe),
+  EXPECT_GT(opcodeCount(compiledHarness, compiled, OpcodeKind::ProbeNamedLink),
             0U);
 
   for (const int valueKind : {0, 1, 2}) {
@@ -142,7 +142,7 @@ TEST(VQLLazyContractGraphTest,
       "nested($outer)";
   const auto compiled = h.compile(source, {{"outer", {outer}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::InvokeFrame), 0U);
 
@@ -188,7 +188,7 @@ TEST(VQLLazyContractGraphTest,
   const CellRef itemB = h.arena.makeCell("b");
   const auto compiled = h.compile(mixedSource, {{"items", {itemA, itemB}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlBoxScalar), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::BoxScalar), 0U);
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::InvokeFrame), 0U);
   const auto result = h.run(mixedSource, {{"items", {itemA, itemB}}});
   ASSERT_TRUE(result) << result.error().message;
@@ -248,7 +248,7 @@ TEST(VQLLazyContractGraphTest,
   const auto compiled = h.compile(source, {{"items", {values[0], values[1]}}});
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
   const auto result =
       h.run(source, {{"items", {values[0], values[1], values[2]}}});
   ASSERT_TRUE(result) << result.error().message;

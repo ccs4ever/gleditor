@@ -1,6 +1,6 @@
 /**
  * @file vortex_absent_answer_test.cpp
- * @brief Link, DimByName, Value, Deref, VqlFieldProbe, Find and Linked answer
+ * @brief Link, DimByName, Value, Deref, ProbeNamedLink, Find and Linked answer
  *        "nothing there" as the Absent value, which is false to a truth test
  *        and nothing else, and IsAbsent tells it from a present cell that
  *        holds false. The value survives a memo hit and a slot-to-slot copy.
@@ -137,13 +137,13 @@ TEST(VortexAbsentAnswerTest, ValueOfNoCellIsAbsentAndOfAFalseCellIsNot) {
   EXPECT_EQ(h.vm.cellReferenceOf(answer), std::optional<CellRef>{falseCell});
 }
 
-TEST(VortexAbsentAnswerTest, VqlFieldProbeAnswersAbsentOrTheNeighbour) {
+TEST(VortexAbsentAnswerTest, ProbeNamedLinkAnswersAbsentOrTheNeighbour) {
   Harness h;
   xanadu::MultiStoreCoordinator coordinator{h.core};
   h.vm.setContractCoordinator(coordinator);
   const auto owner = h.arena.makeCell("owner");
   const auto probe = [&] {
-    const auto op   = h.vm.mintOpcode(OpcodeKind::VqlFieldProbe);
+    const auto op   = h.vm.mintOpcode(OpcodeKind::ProbeNamedLink);
     const auto slot = h.arena.makeCell("probe-answer");
     h.core.bindInput(op, owner);
     h.core.bindInput(op, h.arena.makeCell("d.probed"));

@@ -1243,41 +1243,40 @@ std::vector<Recipe> recipes() {
        },
        std::nullopt, Norm::CellNumber});
 
-  // The VQL scalar leaves and the mask pair.
+  // The scalar leaves and the mask pair.
   add({OpcodeKind::VqlCompare, [](Asm &a) {
          a.halt({a.step(OpcodeKind::VqlCompare,
                         {a.num(0), a.text("same"), a.text("same")})});
        }});
-  add({OpcodeKind::VqlString, [](Asm &a) {
-         a.halt({a.step(OpcodeKind::VqlString, {a.text("42")})});
+  add({OpcodeKind::ScalarToText, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::ScalarToText, {a.text("42")})});
        }});
   add({OpcodeKind::VqlAdd, [](Asm &a) {
          a.halt({a.step(OpcodeKind::VqlAdd, {a.num(2), a.num(3)})});
        }});
-  add({OpcodeKind::VqlBoxScalar, [](Asm &a) {
-         a.halt({a.step(OpcodeKind::VqlBoxScalar, {a.num(42)})});
-       }});
+  add({OpcodeKind::BoxScalar,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::BoxScalar, {a.num(42)})}); }});
   const auto masked = [](Asm &a, const bool remove) {
     const auto owner = a.text("owner");
     const auto dim   = a.env.core.findOrMintDimension("d.c4");
     zigzag::expectWritten(
         a.env.arena.link(owner, dim, DimVector::POS, a.text("neighbour")));
-    const auto probe = a.op(OpcodeKind::VqlMaskProbe);
+    const auto probe = a.op(OpcodeKind::MaskProbe);
     const auto seen  = a.blank();
     for (const auto operand : {owner, a.flag(false), dim, a.num(0)})
       a.in(probe, operand);
     a.out(probe, seen);
     a.place(probe);
     if (remove) {
-      const auto mask = a.op(OpcodeKind::VqlMaskLinks);
+      const auto mask = a.op(OpcodeKind::MaskLinks);
       for (const auto operand : {owner, a.flag(false), dim, a.num(0)})
         a.in(mask, operand);
       a.place(mask);
     }
     a.halt({seen, owner});
   };
-  add({OpcodeKind::VqlMaskProbe, [=](Asm &a) { masked(a, false); }});
-  add({OpcodeKind::VqlMaskLinks, [=](Asm &a) { masked(a, true); }});
+  add({OpcodeKind::MaskProbe, [=](Asm &a) { masked(a, false); }});
+  add({OpcodeKind::MaskLinks, [=](Asm &a) { masked(a, true); }});
   add({OpcodeKind::ProjectTopology, [](Asm &a) {
          const auto subjects = a.blank();
          const auto fill     = a.op(OpcodeKind::StreamAppend);
@@ -1357,8 +1356,8 @@ std::vector<Recipe> recipes() {
   refused(OpcodeKind::PinHistorical, 2, 1, "does not name a valid attached");
   refused(OpcodeKind::GroupBegin, 1, 1, "is not a Groups port");
   refused(OpcodeKind::GroupNext, 1, 2, "is not a group iterator");
-  add({OpcodeKind::VqlFieldProbe, [](Asm &a) {
-         a.halt({a.step(OpcodeKind::VqlFieldProbe,
+  add({OpcodeKind::ProbeNamedLink, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::ProbeNamedLink,
                         {a.text("owner"), a.text("field"), a.num(1)})});
        }});
 

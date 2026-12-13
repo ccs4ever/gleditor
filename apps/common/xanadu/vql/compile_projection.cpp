@@ -302,7 +302,7 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
     preparedTargets[index] = emitFirstCell(targetStream);
   }
 
-  const CellRef mask = emitOp(OpcodeKind::VqlMaskLinks, "#PROJECTION_MASK");
+  const CellRef mask = emitOp(OpcodeKind::MaskLinks, "#PROJECTION_MASK");
   emitInput(mask, owner);
   emitInputConstant(mask, defaultKeep);
   for (const auto &[dimension, directions] : masks) {
@@ -323,8 +323,7 @@ void VQLCompiler::compileShapeProjection(const ShapeLiteral &shape,
                      literal->value);
       // Constants belong to the graph; every executed assignment needs its
       // own scalar cell so reciprocal links cannot steal another owner's.
-      const CellRef box =
-          emitOp(OpcodeKind::VqlBoxScalar, "#PROJECTION_LITERAL");
+      const CellRef box = emitOp(OpcodeKind::BoxScalar, "#PROJECTION_LITERAL");
       emitInput(box, constant);
       target = core_.arena().makeCell();
       emitOutput(box, target);

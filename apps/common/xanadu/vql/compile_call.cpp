@@ -191,11 +191,11 @@ VQLCompiler::compileBuiltinInvocation(const FunctionInvocation &invocation,
 
   const auto argument = compileArgument(invocation.args.front(), context);
   const CellRef input = normalizeFrameStream(argument);
-  const CellRef op    = emitOp(OpcodeKind::VqlString, "#STRING");
+  const CellRef op    = emitOp(OpcodeKind::ScalarToText, "#STRING");
   emitInput(op, input);
   const CellRef result = core_.arena().makeCell();
   emitOutput(op, result);
-  const CellRef box = emitOp(OpcodeKind::VqlBoxScalar, "#BOX_SCALAR");
+  const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
   emitInput(box, result);
   const CellRef boxed = core_.arena().makeCell();
   emitOutput(box, boxed);

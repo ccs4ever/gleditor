@@ -842,7 +842,7 @@ void VQLCompiler::emitShapeTargetCapture(const CellRef rule,
 
   // A box takes a raw scalar slot, not the reference the iterator hands over.
   const CellRef raw = emitRawCopy(item);
-  const auto box    = emitOp(OpcodeKind::VqlBoxScalar, "#SHAPE_TARGET_COPY");
+  const auto box    = emitOp(OpcodeKind::BoxScalar, "#SHAPE_TARGET_COPY");
   emitInput(box, raw);
   const CellRef copy = arena.makeCell();
   emitOutput(box, copy);

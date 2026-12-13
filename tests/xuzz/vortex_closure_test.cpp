@@ -1205,7 +1205,7 @@ TEST(VortexClosureTest,
   const auto inputValue      = h.arena.makeCell("owned frame data");
   const auto localData       = h.arena.makeCell("fresh frame-local data");
   const auto closureLocal    = h.arena.makeCell("closure return local");
-  const auto box             = h.op(OpcodeKind::VqlBoxScalar);
+  const auto box             = h.op(OpcodeKind::BoxScalar);
   h.core.bindInput(box, inputValue);
   h.core.bindOutput(box, localData);
   const auto create = h.op(OpcodeKind::CreateClosure);

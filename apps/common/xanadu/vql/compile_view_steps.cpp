@@ -127,7 +127,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     return entry;
   };
   const auto box = [&](const CellRef scalar, const CellRef target) {
-    const auto make = emitOp(OpcodeKind::VqlBoxScalar, "#VIEW_BOX");
+    const auto make = emitOp(OpcodeKind::BoxScalar, "#VIEW_BOX");
     emitInput(make, scalar);
     emitOutput(make, target);
     return target;
@@ -222,7 +222,7 @@ VQLCompiler::viewRoutines(const ViewDimensions &dims) {
     // The handle's own text is a display copy taken now; a step reads the
     // live source through the box, never this copy.
     const CellRef copy = slot();
-    const auto read    = emitOp(OpcodeKind::VqlString, "#VIEW_COPY");
+    const auto read    = emitOp(OpcodeKind::ScalarToText, "#VIEW_COPY");
     emitInput(read, routines.wrapSource);
     emitOutput(read, copy);
     box(copy, routines.wrapHandle);

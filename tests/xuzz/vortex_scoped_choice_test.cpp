@@ -43,7 +43,7 @@ TEST(VortexScopedChoiceTest,
   const CellRef callerAlternative = h.op(OpcodeKind::Halt);
   const CellRef outer             = h.op(OpcodeKind::ScopedChoice);
   const CellRef inner             = h.op(OpcodeKind::ScopedChoice);
-  const CellRef box               = h.op(OpcodeKind::VqlBoxScalar);
+  const CellRef box               = h.op(OpcodeKind::BoxScalar);
   const CellRef failInner         = h.op(OpcodeKind::Fail);
   const CellRef failOuter         = h.op(OpcodeKind::Fail);
   const CellRef outerAlternative  = h.op(OpcodeKind::Halt);
@@ -269,7 +269,7 @@ TEST(VortexScopedChoiceTest, RollbackRestoresNestedActivationSnapshot) {
 TEST(VortexScopedChoiceTest, ScopeDoesNotRefundExecutionWork) {
   Harness h;
   const CellRef scoped      = h.op(OpcodeKind::ScopedChoice);
-  const CellRef box         = h.op(OpcodeKind::VqlBoxScalar);
+  const CellRef box         = h.op(OpcodeKind::BoxScalar);
   const CellRef fail        = h.op(OpcodeKind::Fail);
   const CellRef alternative = h.op(OpcodeKind::Halt);
   const CellRef input       = h.arena.makeScalarCell(std::int64_t{27});

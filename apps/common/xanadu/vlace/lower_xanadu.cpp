@@ -329,7 +329,7 @@ std::optional<Lowered<Operand>> lowerXanaduBuiltin(LowerContext &ctx,
           auto inner = unwrapCell(c, args[0], loc);
           if (!inner) return inner;
           auto op =
-              c.emitOp(zigzag::vortex::OpcodeKind::VqlString, "#cellText");
+              c.emitOp(zigzag::vortex::OpcodeKind::ScalarToText, "#cellText");
           c.emitInput(op, inner->cell);
           auto out = c.newRegister();
           c.emitOutput(op, out.cell);

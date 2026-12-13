@@ -441,7 +441,7 @@ TEST(VQLProjectionTargetsTest, HostMeshAndFreshVMExportExecutePathTargets) {
     std::size_t groups = 0;
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = sourceVm.getOpcodeKind(opcode);
-      masks += kind == OpcodeKind::VqlMaskLinks;
+      masks += kind == OpcodeKind::MaskLinks;
       groups += kind == OpcodeKind::BeginMutationGroup ||
                 kind == OpcodeKind::EndMutationGroup;
     }

@@ -709,7 +709,9 @@ TEST(VQLShapeSettings, AHostHandsItsConfiguredLimitsToItsEngine) {
 // pin was retaken when the one canonical mnemonic replaced VQL's
 // PROJECTTOPOLOGY with PROJECT_TOPOLOGY (the only text that moved); the rest
 // are as first taken. OA-H retook every pin when VQL stopped attaching its
-// result slots to the terminal Halt, which has no operand wing.
+// result slots to the terminal Halt, which has no operand wing. OAF-1 retook
+// the five pins that print VQL_MASK_LINKS, VQL_MASK_PROBE or VQL_BOX_SCALAR:
+// with the new mnemonics mapped back, every pin hashes as before.
 namespace {
 std::string withoutCellNumbers(const std::string_view text) {
   std::string out;
@@ -744,16 +746,16 @@ TEST(VQLShapeStaticPrograms, AreUnchangedByTheCells) {
     std::uint64_t hash;
   };
   const std::vector<Pin> pins = {
-      {"##{ +d.keep }", 0xeed28989feb9c516ULL},
-      {"##{ +d.keep, !d.drop }", 0xc894db5c04c5df55ULL},
-      {"let $s := { +d.keep } return ##{ $s }", 0x3800079147e12a88ULL},
-      {"apply_shape(##, {*, +d.tag: \"x\"})", 0x74ea51802321ef73ULL},
+      {"##{ +d.keep }", 0x7ba7081b1598d6deULL},
+      {"##{ +d.keep, !d.drop }", 0xf763876688fdac7dULL},
+      {"let $s := { +d.keep } return ##{ $s }", 0x76633742dc7d735cULL},
+      {"apply_shape(##, {*, +d.tag: \"x\"})", 0x043c04ac30bbc613ULL},
       {"##[{ +d.keep }]", 0x3bc4dbf2afd5d921ULL},
       {"project(##, { +d.keep, !d.drop })", 0x74a13007c13ed6beULL},
       {"let $s := { +d.keep, !d.drop } return ##[$s]", 0x33a5f1fa6a8501dfULL},
       {"##[{ +d.keep: { +d.tag } }]", 0xb0d4f2c74def9326ULL},
       {"let $a := { +d.keep }; let $b := { $a, +d.tag } return ##{ $b }",
-       0x4ba18631ccf402dfULL},
+       0x883099fb8922b9bfULL},
   };
   for (const auto &pin : pins) {
     SCOPED_TRACE(pin.query);

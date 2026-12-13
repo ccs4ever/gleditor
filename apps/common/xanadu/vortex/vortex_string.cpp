@@ -98,8 +98,8 @@ std::string canonicalScalarText(const zigzag::QueryScalar &scalar) {
 
 } // namespace
 
-ExecutionResult VortexVM::executeVqlString(const CellRef opcode,
-                                           std::vector<CellValue> &outputs) {
+ExecutionResult VortexVM::executeScalarToText(const CellRef opcode,
+                                              std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
@@ -109,20 +109,20 @@ ExecutionResult VortexVM::executeVqlString(const CellRef opcode,
   try {
     const auto inputs      = inputsOf(opcode);
     const auto outputSlots = outputsOf(opcode);
-    if (!acceptsOperands(OpcodeKind::VqlString, inputs.size(),
+    if (!acceptsOperands(OpcodeKind::ScalarToText, inputs.size(),
                          outputSlots.size()))
-      return fail("VqlString expects one input and one output");
+      return fail("ScalarToText expects one input and one output");
 
     const CellRef inputSlot  = inputs.front();
     const CellRef outputSlot = outputSlots.front();
     if (!core_.arena().contains(inputSlot))
-      return fail("VqlString input slot is missing");
+      return fail("ScalarToText input slot is missing");
     if (!core_.arena().contains(outputSlot) ||
         streamSlots_.contains(outputSlot) ||
         iteratorSlots_.contains(outputSlot))
-      return fail("VqlString output must be one scalar arena slot");
+      return fail("ScalarToText output must be one scalar arena slot");
 
-    const auto scalar = readSingleScalar(*this, inputSlot, "VqlString");
+    const auto scalar = readSingleScalar(*this, inputSlot, "ScalarToText");
     if (!scalar) return fail(scalar.error());
 
     outputs.emplace_back(canonicalScalarText(*scalar));
@@ -200,8 +200,8 @@ ExecutionResult VortexVM::executeVqlAdd(const CellRef opcode,
   }
 }
 
-ExecutionResult VortexVM::executeVqlBoxScalar(const CellRef opcode,
-                                              std::vector<CellValue> &outputs) {
+ExecutionResult VortexVM::executeBoxScalar(const CellRef opcode,
+                                           std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
@@ -211,9 +211,9 @@ ExecutionResult VortexVM::executeVqlBoxScalar(const CellRef opcode,
   try {
     const auto inputs      = inputsOf(opcode);
     const auto outputSlots = outputsOf(opcode);
-    if (!acceptsOperands(OpcodeKind::VqlBoxScalar, inputs.size(),
+    if (!acceptsOperands(OpcodeKind::BoxScalar, inputs.size(),
                          outputSlots.size()))
-      return fail("VqlBoxScalar expects one input and one output");
+      return fail("BoxScalar expects one input and one output");
 
     const CellRef inputSlot  = inputs.front();
     const CellRef outputSlot = outputSlots.front();
@@ -221,13 +221,13 @@ ExecutionResult VortexVM::executeVqlBoxScalar(const CellRef opcode,
         streamSlots_.contains(inputSlot) ||
         iteratorSlots_.contains(inputSlot) ||
         cellReferences_.contains(inputSlot))
-      return fail("VqlBoxScalar input must be a distinct raw scalar slot");
+      return fail("BoxScalar input must be a distinct raw scalar slot");
     if (!core_.arena().contains(outputSlot) ||
         streamSlots_.contains(outputSlot) ||
         iteratorSlots_.contains(outputSlot))
-      return fail("VqlBoxScalar output must be one scalar arena slot");
+      return fail("BoxScalar output must be one scalar arena slot");
 
-    const auto scalar = readSingleScalar(*this, inputSlot, "VqlBoxScalar");
+    const auto scalar = readSingleScalar(*this, inputSlot, "BoxScalar");
     if (!scalar) return fail(scalar.error());
 
     core_.arena().consumeWork();

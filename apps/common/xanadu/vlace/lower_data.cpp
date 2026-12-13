@@ -167,12 +167,12 @@ void emitLinkWrite(LowerContext &ctx, CellRef subject, zigzag::DimRef dim,
        {subject, dim, intConstant(ctx, linkPosward), target});
 }
 
-/// A fresh cell holding a copy of the scalar in @p constant (VqlBoxScalar mints
+/// A fresh cell holding a copy of the scalar in @p constant (BoxScalar mints
 /// a new cell on every execution, so a frame that runs often gets a distinct
 /// one each time).
 Operand emitFreshScalar(LowerContext &ctx, Operand constant) {
   const auto out = ctx.newRegister();
-  emit(ctx, OpcodeKind::VqlBoxScalar, "#vlace_data_fresh", {constant.cell},
+  emit(ctx, OpcodeKind::BoxScalar, "#vlace_data_fresh", {constant.cell},
        {out.cell});
   return out;
 }

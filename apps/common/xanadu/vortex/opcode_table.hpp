@@ -166,14 +166,14 @@ template <typename... Forms>
 /// below names it.
 enum class Family : std::uint8_t {
   Plain,
-  Frame,     // InvokeFrame, ReturnFrame: activation frames
-  Closure,   // closure create/apply/check/restore
-  Guard,     // PushGuard, PopGuard, CheckGuards: runtime contract guards
-  Scope,     // guard scopes and mutation groups
-  VqlScalar, // VQL scalar leaves, including the clock and scalar box
-  Probe,     // link probes and the mask opcodes
-  Contract,  // MatchContract, RequireContract
-  Resume,    // ResumeInit, ResumeSet
+  Frame,      // InvokeFrame, ReturnFrame: activation frames
+  Closure,    // closure create/apply/check/restore
+  Guard,      // PushGuard, PopGuard, CheckGuards: runtime contract guards
+  Scope,      // guard scopes and mutation groups
+  ScalarLeaf, // scalar leaves on raw slots: text, add, box, and the clock
+  Probe,      // link probes and the mask opcodes
+  Contract,   // MatchContract, RequireContract
+  Resume,     // ResumeInit, ResumeSet
 };
 
 /// How a VM step finishes the opcode's outputs after its body runs.
@@ -282,7 +282,7 @@ struct OpcodeInfo {
   bool frameCondition{false};
   /// A probe that owns one atomic/minting evaluation context. The VM refuses
   /// pre/postconditions and parameter pipelines on the opcode's own slots.
-  /// VqlMaskLinks/VqlMaskProbe are probe-family opcodes but enforce their
+  /// MaskLinks/MaskProbe are probe-family opcodes but enforce their
   /// different slot rules in their own executors.
   bool transactionalProbe{false};
   /// Accepts typed stream/iterator registers as operands or outputs and does
@@ -366,7 +366,7 @@ inline constexpr std::string_view kMeshClosures =
 inline constexpr std::string_view kMeshMaskLinks =
     "Vortex mesh does not support shape projection mutations";
 inline constexpr std::string_view kMeshMaskProbe =
-    "Vortex mesh does not support VqlMaskProbe: it reads the links of the "
+    "Vortex mesh does not support MaskProbe: it reads the links of the "
     "evaluating arena";
 inline constexpr std::string_view kMeshCellOfInt =
     "Vortex mesh does not support CellOfInt: a cell number depends on the "
@@ -424,8 +424,8 @@ inline constexpr std::string_view kRawMaskMutation =
     "stdlib raw calls do not support shape projection mutations";
 inline constexpr std::string_view kRawScopedChoice =
     "stdlib raw calls do not support scoped choices";
-inline constexpr std::string_view kRawVqlScalar =
-    "stdlib raw calls do not support VQL scalar reference-slot operands";
+inline constexpr std::string_view kRawScalarLeaf =
+    "stdlib raw calls do not support scalar-leaf reference-slot operands";
 
 // Raised to an error here so the completeness check holds whatever the
 // project's warning flags are: a missing case is a compile error, not a
@@ -1104,35 +1104,35 @@ describe(const OpcodeKind kind) noexcept {
                       .frameCondition = true,
                       .meshRefusal    = kMeshFrames,
                       .rawCallRefusal = kRawFrameOrClosure};
-  case OpcodeKind::VqlString: // 64
-    return OpcodeInfo{.kind           = OpcodeKind::VqlString,
-                      .identifier     = "VqlString",
-                      .name           = "VQL_STRING",
+  case OpcodeKind::ScalarToText: // 64
+    return OpcodeInfo{.kind           = OpcodeKind::ScalarToText,
+                      .identifier     = "ScalarToText",
+                      .name           = "SCALAR_TO_TEXT",
                       .in             = exactly(1),
                       .out            = exactly(1),
-                      .family         = Family::VqlScalar,
+                      .family         = Family::ScalarLeaf,
                       .meshRunnable   = true,
-                      .rawCallRefusal = kRawVqlScalar};
+                      .rawCallRefusal = kRawScalarLeaf};
   case OpcodeKind::VqlAdd: // 65
     return OpcodeInfo{.kind           = OpcodeKind::VqlAdd,
                       .identifier     = "VqlAdd",
                       .name           = "VQL_ADD",
                       .in             = exactly(2),
                       .out            = exactly(1),
-                      .family         = Family::VqlScalar,
+                      .family         = Family::ScalarLeaf,
                       .meshRunnable   = true,
-                      .rawCallRefusal = kRawVqlScalar};
-  case OpcodeKind::VqlBoxScalar: // 66
-    return OpcodeInfo{.kind               = OpcodeKind::VqlBoxScalar,
-                      .identifier         = "VqlBoxScalar",
-                      .name               = "VQL_BOX_SCALAR",
+                      .rawCallRefusal = kRawScalarLeaf};
+  case OpcodeKind::BoxScalar: // 66
+    return OpcodeInfo{.kind               = OpcodeKind::BoxScalar,
+                      .identifier         = "BoxScalar",
+                      .name               = "BOX_SCALAR",
                       .in                 = exactly(1),
                       .out                = exactly(1),
-                      .family             = Family::VqlScalar,
+                      .family             = Family::ScalarLeaf,
                       .meshRunnable       = true,
                       .outputPublication  = OutputPublication::AtomicReference,
                       .publishesReference = true,
-                      .rawCallRefusal     = kRawVqlScalar};
+                      .rawCallRefusal     = kRawScalarLeaf};
   case OpcodeKind::ScopedChoice: // 67
     return OpcodeInfo{.kind               = OpcodeKind::ScopedChoice,
                       .identifier         = "ScopedChoice",
@@ -1143,10 +1143,10 @@ describe(const OpcodeKind kind) noexcept {
                       .controlTarget =
                           ControlTarget{.operand = 0, .transfers = false},
                       .rawCallRefusal = kRawScopedChoice};
-  case OpcodeKind::VqlFieldProbe: // 68
-    return OpcodeInfo{.kind               = OpcodeKind::VqlFieldProbe,
-                      .identifier         = "VqlFieldProbe",
-                      .name               = "VQL_FIELD_PROBE",
+  case OpcodeKind::ProbeNamedLink: // 68
+    return OpcodeInfo{.kind               = OpcodeKind::ProbeNamedLink,
+                      .identifier         = "ProbeNamedLink",
+                      .name               = "PROBE_NAMED_LINK",
                       .in                 = exactly(3),
                       .out                = exactly(1),
                       .family             = Family::Probe,
@@ -1216,10 +1216,10 @@ describe(const OpcodeKind kind) noexcept {
                       .family         = Family::Scope,
                       .meshRefusal    = kMeshGuards,
                       .rawCallRefusal = kRawGuards};
-  case OpcodeKind::VqlMaskLinks: // 76
-    return OpcodeInfo{.kind                  = OpcodeKind::VqlMaskLinks,
-                      .identifier            = "VqlMaskLinks",
-                      .name                  = "VQL_MASK_LINKS",
+  case OpcodeKind::MaskLinks: // 76
+    return OpcodeInfo{.kind                  = OpcodeKind::MaskLinks,
+                      .identifier            = "MaskLinks",
+                      .name                  = "MASK_LINKS",
                       .in                    = pairsAfter(2),
                       .out                   = exactly(0),
                       .family                = Family::Probe,
@@ -1261,10 +1261,10 @@ describe(const OpcodeKind kind) noexcept {
                       .name       = "CURRENT_TIMESTAMP",
                       .in         = exactly(0),
                       .out        = exactly(1),
-                      // VQL's clock is still a scalar leaf, so its family
+                      // The clock is a scalar leaf, so its family
                       // keeps it out of conditions and pipelines; unlike the
                       // other leaves it also reads the wall clock.
-                      .family             = Family::VqlScalar,
+                      .family             = Family::ScalarLeaf,
                       .readsHostState     = true,
                       .outputPublication  = OutputPublication::AtomicReference,
                       .publishesReference = true};
@@ -1420,10 +1420,10 @@ describe(const OpcodeKind kind) noexcept {
                       .stream                = true,
                       .meshRefusal           = kMeshProjectTopology,
                       .groupDimensionOperand = 0};
-  case OpcodeKind::VqlMaskProbe: // 96
-    return OpcodeInfo{.kind                  = OpcodeKind::VqlMaskProbe,
-                      .identifier            = "VqlMaskProbe",
-                      .name                  = "VQL_MASK_PROBE",
+  case OpcodeKind::MaskProbe: // 96
+    return OpcodeInfo{.kind                  = OpcodeKind::MaskProbe,
+                      .identifier            = "MaskProbe",
+                      .name                  = "MASK_PROBE",
                       .in                    = pairsAfter(2),
                       .out                   = exactly(1),
                       .family                = Family::Probe,

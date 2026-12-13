@@ -680,12 +680,12 @@ Lowered<BuiltClosure> buildLambdaClosure(LowerContext &ctx,
 
 // -- Thunks
 
-/// A fresh cell to be a thunk. VqlBoxScalar mints a new cell per execution
+/// A fresh cell to be a thunk. BoxScalar mints a new cell per execution
 /// holding the scalar read from its input, which is how a frame that runs many
 /// times gets a distinct thunk identity each time.
 Operand freshThunkCell(LowerContext &ctx) {
   const auto cell = ctx.newRegister();
-  emit(ctx, OpcodeKind::VqlBoxScalar, "#vlace_thunk_cell",
+  emit(ctx, OpcodeKind::BoxScalar, "#vlace_thunk_cell",
        {intConstant(ctx, thunkSuspended)}, {cell.cell});
   return cell;
 }

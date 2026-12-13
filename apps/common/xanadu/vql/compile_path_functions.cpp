@@ -113,7 +113,7 @@ VQLCompiler::compilePathFunctionWalk(const FunctionInvocation &fn,
   const auto iterator = fresh();
   emitOutput(begin, iterator);
   emitIteratorLoop(iterator, [&](CellRef) { add(count, one, count); });
-  const auto box = emitOp(OpcodeKind::VqlBoxScalar, "#COUNT_WALK_BOX");
+  const auto box = emitOp(OpcodeKind::BoxScalar, "#COUNT_WALK_BOX");
   emitInput(box, count);
   const auto boxed = fresh();
   emitOutput(box, boxed);
@@ -377,7 +377,7 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
     return item;
   };
   const auto box = [&](CellRef scalar) {
-    const auto opcode = emitOp(OpcodeKind::VqlBoxScalar, "#PATHFN_BOX");
+    const auto opcode = emitOp(OpcodeKind::BoxScalar, "#PATHFN_BOX");
     emitInput(opcode, scalar);
     const auto boxed = fresh();
     emitOutput(opcode, boxed);
@@ -419,11 +419,11 @@ VQLCompiler::compilePathFunctionCall(const FunctionInvocation &fn,
     const auto haystackCell = firstOf(haystackCells);
     const auto needleCell   = firstOf(needleCells);
     // Slices read a cell's spooled text, which a scalar minted at run time
-    // (a count, a sum) does not have. VqlString states any scalar as its
+    // (a count, a sum) does not have. ScalarToText states any scalar as its
     // canonical text first, so both sides are searched as the text the direct
     // evaluator compared.
     const auto asText = [&](CellRef scalar) {
-      const auto opcode = emitOp(OpcodeKind::VqlString, "#CONTAINS_TEXT");
+      const auto opcode = emitOp(OpcodeKind::ScalarToText, "#CONTAINS_TEXT");
       emitInput(opcode, scalar);
       const auto text = fresh();
       emitOutput(opcode, text);

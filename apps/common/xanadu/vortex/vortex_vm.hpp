@@ -800,21 +800,21 @@ private:
   void pruneResumeState() noexcept;
   ExecutionResult executeVqlCompare(CellRef opcode,
                                     std::vector<CellValue> &outputs);
-  ExecutionResult executeVqlString(CellRef opcode,
-                                   std::vector<CellValue> &outputs);
+  ExecutionResult executeScalarToText(CellRef opcode,
+                                      std::vector<CellValue> &outputs);
   ExecutionResult executeVqlAdd(CellRef opcode,
                                 std::vector<CellValue> &outputs);
-  ExecutionResult executeVqlBoxScalar(CellRef opcode,
-                                      std::vector<CellValue> &outputs);
+  ExecutionResult executeBoxScalar(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
   ExecutionResult executeCurrentTimestamp(CellRef opcode,
                                           std::vector<CellValue> &outputs);
   ExecutionResult executeProbeLink(CellRef opcode,
                                    std::vector<CellValue> &outputs);
   ExecutionResult executeRelationNext(CellRef opcode);
-  ExecutionResult executeVqlMaskLinks(CellRef opcode,
-                                      std::vector<CellValue> &outputs);
-  ExecutionResult executeVqlMaskProbe(CellRef opcode,
-                                      std::vector<CellValue> &outputs);
+  ExecutionResult executeMaskLinks(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
+  ExecutionResult executeMaskProbe(CellRef opcode,
+                                   std::vector<CellValue> &outputs);
   ExecutionResult executeCellOfInt(CellRef opcode,
                                    std::vector<CellValue> &outputs);
   ExecutionResult executeEpochOfCell(CellRef opcode,
@@ -888,7 +888,7 @@ private:
     DimRef dimension;
     DimVector direction;
   };
-  /// What a VqlMaskLinks-shaped operand list asks of its owner, resolved and
+  /// What a MaskLinks-shaped operand list asks of its owner, resolved and
   /// validated but not applied; `name` prefixes every refusal so each opcode
   /// reports under its own name. A probe skips the store-ref index dimension
   /// even with no rules; the mask keeps refusing that case.
@@ -904,7 +904,7 @@ private:
   /// reader that holds its masks as data (ShapeHolds) asks the question the
   /// operand-list form asks without minting operand cells.
   /// Applies @p plan's removals to its owner all-or-nothing; the refusal, by
-  /// @p name, when one cannot be written. The one writer VqlMaskLinks and
+  /// @p name, when one cannot be written. The one writer MaskLinks and
   /// ApplyShape share, so the mask they apply cannot differ.
   [[nodiscard]] std::optional<Refusal> removeMaskedLinks(std::string_view name,
                                                          const MaskPlan &plan);
@@ -938,8 +938,8 @@ private:
                                    const std::vector<CellRef> &outputs,
                                    std::optional<CellRef> continuation);
   ExecutionResult executeRestoreBindings(CellRef opcode, CellRef cursor);
-  ExecutionResult executeVqlFieldProbe(CellRef opcode,
-                                       std::vector<CellValue> &outputs);
+  ExecutionResult executeProbeNamedLink(CellRef opcode,
+                                        std::vector<CellValue> &outputs);
   ExecutionResult executeTypeContract(OpcodeKind kind, CellRef opcode,
                                       std::vector<CellValue> &outputs);
   xanadu::MultiStoreCoordinator *contractCoordinator_{nullptr};

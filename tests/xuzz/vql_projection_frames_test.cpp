@@ -197,7 +197,7 @@ TEST(VQLProjectionFramesTest,
   EXPECT_GT(std::ranges::count_if(compiled.generatedOpcodes,
                                   [&](const CellRef opcode) {
                                     return h.vm.getOpcodeKind(opcode) ==
-                                           OpcodeKind::VqlMaskLinks;
+                                           OpcodeKind::MaskLinks;
                                   }),
             0);
 

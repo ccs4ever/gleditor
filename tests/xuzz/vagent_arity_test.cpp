@@ -135,20 +135,20 @@ TEST(VagentArityTest, ProjectTopologyTakesAHeadAndEdgePairsAndOneOutput) {
         << outputs << " outputs";
 }
 
-TEST(VagentArityTest, VqlMaskProbeTakesOwnerDefaultAndMaskPairsAndOneOutput) {
+TEST(VagentArityTest, MaskProbeTakesOwnerDefaultAndMaskPairsAndOneOutput) {
   Harness h;
   // owner, default, then (dimension, mask) pairs.
   for (const std::size_t inputs : {2U, 4U, 8U}) {
-    const auto report = h.validateShape(OpcodeKind::VqlMaskProbe, inputs, 1);
+    const auto report = h.validateShape(OpcodeKind::MaskProbe, inputs, 1);
     EXPECT_TRUE(report.ok) << inputs << " inputs: " << report.detail;
   }
   for (const std::size_t inputs : {0U, 1U, 3U, 5U}) {
-    const auto report = h.validateShape(OpcodeKind::VqlMaskProbe, inputs, 1);
+    const auto report = h.validateShape(OpcodeKind::MaskProbe, inputs, 1);
     EXPECT_FALSE(report.ok) << inputs << " inputs";
     EXPECT_NE(report.detail.find("arity"), std::string::npos) << report.detail;
   }
   for (const std::size_t outputs : {0U, 2U})
-    EXPECT_FALSE(h.validateShape(OpcodeKind::VqlMaskProbe, 2, outputs).ok)
+    EXPECT_FALSE(h.validateShape(OpcodeKind::MaskProbe, 2, outputs).ok)
         << outputs << " outputs";
 }
 
@@ -263,15 +263,15 @@ TEST(VagentArityTest, ShapeHoldsTakesCandidateHandleThreeCeilingsAndOneOutput) {
 }
 
 TEST(VagentArityTest, TheNewKindsAreNotImpureStructuralWrites) {
-  // ProjectTopology mints detached ephemeral cells and VqlMaskProbe only
+  // ProjectTopology mints detached ephemeral cells and MaskProbe only
   // reads; neither writes a Structure operation, so a pure-flagged fragment
   // may hold them (Clone is the precedent for minting without impurity).
   Harness h;
   const xanadu::vagent::MetaValidateOptions pure{.runReachable = false,
                                                  .expectPure   = true};
   EXPECT_TRUE(h.validateShape(OpcodeKind::ProjectTopology, 3, 1, pure).ok);
-  EXPECT_TRUE(h.validateShape(OpcodeKind::VqlMaskProbe, 2, 1, pure).ok);
-  // ApplyPath and ShapeHolds only read links, as VqlMaskProbe does.
+  EXPECT_TRUE(h.validateShape(OpcodeKind::MaskProbe, 2, 1, pure).ok);
+  // ApplyPath and ShapeHolds only read links, as MaskProbe does.
   EXPECT_TRUE(h.validateShape(OpcodeKind::ApplyPath, 3, 1, pure).ok);
   EXPECT_TRUE(h.validateShape(OpcodeKind::ShapeHolds, 5, 1, pure).ok);
   EXPECT_FALSE(h.validateShape(OpcodeKind::New, 4, 1, pure).ok);

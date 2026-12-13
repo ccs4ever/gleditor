@@ -281,9 +281,9 @@ TEST(VQLReturnValueFramesTest,
   const auto compiled = compiler.compile(
       "for $item in ##/d.items return (string($item) + \"!\")");
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
-  EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::VqlString), 0u);
+  EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::ScalarToText), 0u);
   EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::VqlAdd), 0u);
-  EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::VqlBoxScalar), 0u);
+  EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::BoxScalar), 0u);
   ASSERT_TRUE(compiled.cursor);
   const auto execution = h.vm.run(*compiled.cursor, 10000);
   ASSERT_TRUE(execution.success) << execution.errorMessage;
@@ -409,7 +409,7 @@ TEST(VQLReturnValueFramesTest,
                                     compiled.resultSlots);
     EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::InvokeFrame), 0u);
     EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::VqlAdd), 0u);
-    EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::VqlString), 0u);
+    EXPECT_GT(countOpcode(h.vm, compiled, OpcodeKind::ScalarToText), 0u);
     ast = QueryExpression{};
     xanadu::Store store(scroll);
     compiler.exportToStore(store);

@@ -806,7 +806,7 @@ TEST(ArenaVisibleLinksTest, OneSpaceDefaultDenyProjectionPreservesFilingAxis) {
   const CellRef owner = arena.proxyFor(space, source.cells[0]);
   vortex::VortexCore core(arena);
   vortex::VortexVM vm(core);
-  const CellRef opcode = vm.mintOpcode(vortex::OpcodeKind::VqlMaskLinks);
+  const CellRef opcode = vm.mintOpcode(vortex::OpcodeKind::MaskLinks);
   core.bindInput(opcode, owner);
   core.bindInput(opcode, arena.makeScalarCell(false));
   const auto cursor      = vm.spawnCursor(opcode);

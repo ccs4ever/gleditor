@@ -107,7 +107,7 @@ struct ForeignMaskHarness {
   }
 
   CellRef mask(const bool defaultKeep) {
-    const CellRef opcode = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+    const CellRef opcode = vm.mintOpcode(OpcodeKind::MaskLinks);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(defaultKeep));
     return opcode;
@@ -137,7 +137,7 @@ struct MaskHarness {
   }
 
   CellRef mask() {
-    const auto opcode = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+    const auto opcode = vm.mintOpcode(OpcodeKind::MaskLinks);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(false));
     return opcode;
@@ -207,7 +207,7 @@ TEST(VortexMaskLinksTest, CellReferenceOwnerResolvesBeforeMasking) {
   const auto copy = h.vm.mintOpcode(OpcodeKind::CopyCellRefs);
   h.core.bindInput(copy, h.owner);
   h.core.bindOutput(copy, slot);
-  const auto mask = h.vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+  const auto mask = h.vm.mintOpcode(OpcodeKind::MaskLinks);
   h.core.bindInput(mask, slot);
   h.core.bindInput(mask, h.arena.makeScalarCell(false));
   zigzag::expectWritten(
@@ -280,7 +280,7 @@ TEST(VortexMaskLinksTest,
   const DimRef secondAxis    = arena.ensureDimension("d.foreign-axis-second");
   const CellRef owner        = arena.proxyFor(space, foreign.owner);
   const auto sourceOpsBefore = foreign.store->opCount();
-  const CellRef opcode       = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+  const CellRef opcode       = vm.mintOpcode(OpcodeKind::MaskLinks);
   core.bindInput(opcode, owner);
   core.bindInput(opcode, arena.makeScalarCell(true));
   core.bindInput(opcode, axis);
@@ -431,7 +431,7 @@ TEST(VortexMaskLinksTest, ForeignMaskPreservesAnEmptyDirectionalOverride) {
 TEST(VortexMaskLinksTest, QuoteOccurrenceRefusesBeforeMutation) {
   ForeignMaskHarness h;
   const CellRef occurrence = h.arena.quoteOccurrence(1, h.owner);
-  const CellRef opcode     = h.vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+  const CellRef opcode     = h.vm.mintOpcode(OpcodeKind::MaskLinks);
   h.core.bindInput(opcode, occurrence);
   h.core.bindInput(opcode, h.arena.makeScalarCell(false));
   const CellRef cursor   = h.vm.spawnCursor(opcode);
