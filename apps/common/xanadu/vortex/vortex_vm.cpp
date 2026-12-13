@@ -1362,7 +1362,7 @@ ExecutionResult VortexVM::executeShapeHolds(const CellRef opcode,
     const zigzag::vortex::ShapeLimits limits{.maxRules     = *maxRules,
                                              .maxDepth     = *maxDepth,
                                              .maxPathSteps = *maxSteps};
-    // The same planner VqlMaskProbe uses, so a wildcard or exact test cannot
+    // The same planner MaskProbe uses, so a wildcard or exact test cannot
     // disagree with the compiled predicate about which links a mask removes.
     const auto probe =
         [this](const CellRef owner, const bool defaultKeep,
@@ -1740,8 +1740,8 @@ std::expected<VortexVM::MaskPlan, Refusal> VortexVM::planMaskRemovalsFor(
   }
 }
 
-ExecutionResult VortexVM::executeVqlMaskLinks(const CellRef opcode,
-                                              std::vector<CellValue> &outputs) {
+ExecutionResult VortexVM::executeMaskLinks(const CellRef opcode,
+                                           std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
@@ -1749,27 +1749,27 @@ ExecutionResult VortexVM::executeVqlMaskLinks(const CellRef opcode,
   };
   try {
     const auto inputs = inputsOf(opcode);
-    if (!acceptsOperands(OpcodeKind::VqlMaskLinks, inputs.size(),
+    if (!acceptsOperands(OpcodeKind::MaskLinks, inputs.size(),
                          outputsOf(opcode).size()) ||
         !outputs.empty())
-      return fail("VqlMaskLinks expects owner, default, and dimension/mask "
+      return fail("MaskLinks expects owner, default, and dimension/mask "
                   "pairs with no outputs");
-    if (isMemoized(opcode)) return fail("VqlMaskLinks cannot be memoized");
+    if (isMemoized(opcode)) return fail("MaskLinks cannot be memoized");
     if (!core_.preconditionsOf(opcode).empty() ||
         !core_.postconditionsOf(opcode).empty())
-      return fail("VqlMaskLinks does not support pre/postconditions");
+      return fail("MaskLinks does not support pre/postconditions");
     if (std::ranges::any_of(inputs, [&](const CellRef slot) {
           return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
         }))
-      return fail("VqlMaskLinks requires scalar reference slots");
+      return fail("MaskLinks requires scalar reference slots");
     if (std::ranges::any_of(inputs, [&](const CellRef slot) {
           return core_.hasPipeline(slot);
         }))
-      return fail("VqlMaskLinks does not support parameter pipelines");
+      return fail("MaskLinks does not support parameter pipelines");
 
-    const auto plan = planMaskRemovals(OpcodeKind::VqlMaskLinks, inputs, false);
+    const auto plan = planMaskRemovals(OpcodeKind::MaskLinks, inputs, false);
     if (!plan) return ExecutionResult::refused(plan.error(), opcode);
-    if (const auto refusal = removeMaskedLinks("VqlMaskLinks", *plan))
+    if (const auto refusal = removeMaskedLinks("MaskLinks", *plan))
       return ExecutionResult::refused(*refusal, opcode);
     return {};
   } catch (const std::exception &error) {
@@ -1833,8 +1833,8 @@ std::optional<Refusal> VortexVM::removeMaskedLinks(const std::string_view name,
 // Polarity: the result is true when the mask is NOT satisfied, that is when at
 // least one present link of the owner would be removed. A shape predicate holds
 // exactly when this answer is false, so `{}` is "keep nothing" probing false.
-ExecutionResult VortexVM::executeVqlMaskProbe(const CellRef opcode,
-                                              std::vector<CellValue> &outputs) {
+ExecutionResult VortexVM::executeMaskProbe(const CellRef opcode,
+                                           std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
@@ -1843,33 +1843,32 @@ ExecutionResult VortexVM::executeVqlMaskProbe(const CellRef opcode,
   try {
     const auto inputs = inputsOf(opcode);
     const auto slots  = outputsOf(opcode);
-    if (!acceptsOperands(OpcodeKind::VqlMaskProbe, inputs.size(),
-                         slots.size()) ||
+    if (!acceptsOperands(OpcodeKind::MaskProbe, inputs.size(), slots.size()) ||
         !outputs.empty())
-      return fail("VqlMaskProbe expects owner, default, dimension/mask pairs "
+      return fail("MaskProbe expects owner, default, dimension/mask pairs "
                   "and one output");
     if (std::ranges::find(inputs, slots.front()) != inputs.end())
-      return fail("VqlMaskProbe output must not alias an input");
-    if (isMemoized(opcode)) return fail("VqlMaskProbe cannot be memoized");
+      return fail("MaskProbe output must not alias an input");
+    if (isMemoized(opcode)) return fail("MaskProbe cannot be memoized");
     if (!core_.preconditionsOf(opcode).empty() ||
         !core_.postconditionsOf(opcode).empty())
-      return fail("VqlMaskProbe does not support pre/postconditions");
+      return fail("MaskProbe does not support pre/postconditions");
     const auto typed = [this](const CellRef slot) {
       return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
     };
     if (std::ranges::any_of(inputs, typed) || typed(slots.front()))
-      return fail("VqlMaskProbe requires scalar reference slots");
+      return fail("MaskProbe requires scalar reference slots");
     if (std::ranges::any_of(
             inputs,
             [&](const CellRef slot) { return core_.hasPipeline(slot); }) ||
         core_.hasPipeline(slots.front()))
-      return fail("VqlMaskProbe does not support parameter pipelines");
+      return fail("MaskProbe does not support parameter pipelines");
     if (!core_.arena().contains(slots.front()))
-      return fail("VqlMaskProbe output slot is missing");
+      return fail("MaskProbe output slot is missing");
 
-    // The same planner as VqlMaskLinks, so the probe and the mask cannot
+    // The same planner as MaskLinks, so the probe and the mask cannot
     // disagree about which links a mask would remove.
-    const auto plan = planMaskRemovals(OpcodeKind::VqlMaskProbe, inputs, true);
+    const auto plan = planMaskRemovals(OpcodeKind::MaskProbe, inputs, true);
     if (!plan) return ExecutionResult::refused(plan.error(), opcode);
     outputs.emplace_back(!plan->removals.empty());
     return {};
@@ -1879,8 +1878,8 @@ ExecutionResult VortexVM::executeVqlMaskProbe(const CellRef opcode,
 }
 
 ExecutionResult
-VortexVM::executeVqlFieldProbe(const CellRef opcode,
-                               std::vector<CellValue> &outputs) {
+VortexVM::executeProbeNamedLink(const CellRef opcode,
+                                std::vector<CellValue> &outputs) {
   const auto fail = [opcode](std::string message) {
     return ExecutionResult{.success       = false,
                            .failingClause = opcode,
@@ -1889,59 +1888,60 @@ VortexVM::executeVqlFieldProbe(const CellRef opcode,
   try {
     const auto inputs = inputsOf(opcode);
     const auto slots  = outputsOf(opcode);
-    if (!acceptsOperands(OpcodeKind::VqlFieldProbe, inputs.size(),
+    if (!acceptsOperands(OpcodeKind::ProbeNamedLink, inputs.size(),
                          slots.size()))
-      return fail("VqlFieldProbe expects owner, dimension name, direction, and "
-                  "one output");
+      return fail(
+          "ProbeNamedLink expects owner, dimension name, direction, and "
+          "one output");
     if (std::ranges::find(inputs, slots.front()) != inputs.end())
-      return fail("VqlFieldProbe output must not alias an input");
-    if (isMemoized(opcode)) return fail("VqlFieldProbe cannot be memoized");
+      return fail("ProbeNamedLink output must not alias an input");
+    if (isMemoized(opcode)) return fail("ProbeNamedLink cannot be memoized");
     if (!core_.preconditionsOf(opcode).empty() ||
         !core_.postconditionsOf(opcode).empty())
-      return fail("VqlFieldProbe does not support pre/postconditions");
+      return fail("ProbeNamedLink does not support pre/postconditions");
 
     const auto typed = [this](const CellRef slot) {
       return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
     };
     if (std::ranges::any_of(inputs, typed) || typed(slots.front()))
-      return fail("VqlFieldProbe requires scalar reference slots");
+      return fail("ProbeNamedLink requires scalar reference slots");
     if (std::ranges::any_of(
             inputs,
             [&](const CellRef slot) { return core_.hasPipeline(slot); }) ||
         core_.hasPipeline(slots.front()))
-      return fail("VqlFieldProbe does not support parameter pipelines");
+      return fail("ProbeNamedLink does not support parameter pipelines");
     for (const CellRef slot : inputs) {
       if (!core_.arena().contains(slot))
-        return fail("VqlFieldProbe input slot is missing");
+        return fail("ProbeNamedLink input slot is missing");
     }
     if (!core_.arena().contains(slots.front()))
-      return fail("VqlFieldProbe output slot is missing");
+      return fail("ProbeNamedLink output slot is missing");
 
     if (cellReferences_.contains(inputs[1]) ||
         cellReferences_.contains(inputs[2]))
-      return fail("VqlFieldProbe name and direction must be scalar values");
+      return fail("ProbeNamedLink name and direction must be scalar values");
     if (core_.arena().valueKindOf(inputs[1]) != xanadu::ValueKind::None)
-      return fail("VqlFieldProbe dimension name must be text");
+      return fail("ProbeNamedLink dimension name must be text");
     const auto direction = core_.arena().asInt64(inputs[2]);
     if (!direction || (*direction != 1 && *direction != -1))
-      return fail("VqlFieldProbe direction must be exactly +1 or -1");
+      return fail("ProbeNamedLink direction must be exactly +1 or -1");
 
     // A dimension name is bounded like any other contract text.
     constexpr std::size_t maxNameBytes = 64 * 1024;
     const auto fragments               = core_.arena().contentOf(inputs[1]);
     if (fragments.size() > maxNameBytes)
-      return fail("VqlFieldProbe dimension name has too many text fragments");
+      return fail("ProbeNamedLink dimension name has too many text fragments");
     std::size_t nameBytes = 0;
     for (const auto &fragment : fragments) {
       core_.arena().consumeWork();
       if (fragment.length > maxNameBytes - nameBytes)
-        return fail("VqlFieldProbe dimension name exceeds the text limit");
+        return fail("ProbeNamedLink dimension name exceeds the text limit");
       nameBytes += static_cast<std::size_t>(fragment.length);
     }
     for (std::size_t byte = 0; byte < nameBytes; ++byte)
       core_.arena().consumeWork();
     const std::string name = core_.arena().textOf(inputs[1]);
-    if (name.empty()) return fail("VqlFieldProbe dimension name is empty");
+    if (name.empty()) return fail("ProbeNamedLink dimension name is empty");
 
     const auto owner =
         resolveCell(inputs, {}, cellReferences_, 0, core_.arena());
@@ -2400,13 +2400,13 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
           "ScopedChoice cannot run in a parameter pipeline");
     }
     if (opcodeInfo(kind).family == Family::Probe) {
-      throw std::invalid_argument("ProbeLink/VqlFieldProbe/VqlMaskLinks/"
-                                  "VqlMaskProbe cannot run in a parameter "
+      throw std::invalid_argument("ProbeLink/ProbeNamedLink/MaskLinks/"
+                                  "MaskProbe cannot run in a parameter "
                                   "pipeline");
     }
-    if (opcodeInfo(kind).family == Family::VqlScalar)
+    if (opcodeInfo(kind).family == Family::ScalarLeaf)
       throw std::invalid_argument(
-          "VQL scalar opcodes cannot run in a parameter pipeline");
+          "scalar-leaf opcodes cannot run in a parameter pipeline");
     if (readsHostState(kind))
       throw std::invalid_argument(
           "RelationNext/DimByName/Hypertime/CellOfInt/"
@@ -2433,8 +2433,8 @@ ExecutionResult VortexVM::runPipeline(CellRef paramCell) {
     std::vector<CellRef> inCells = inputsOf(*pipeOp);
     std::vector<CellValue> inVals;
     if (opcodeInfo(kind).rawOperandSnapshot ||
-        opcodeInfo(kind).family == Family::VqlScalar) {
-      // These VQL scalar/raw-slot leaves resolve their operands themselves.
+        opcodeInfo(kind).family == Family::ScalarLeaf) {
+      // These scalar/raw-slot leaves resolve their operands themselves.
     } else if (inCells.empty()) {
       inVals.push_back(inputValue(paramCell));
     } else {
@@ -2542,9 +2542,9 @@ bool VortexVM::evaluateCondition(CellRef clause,
   if (kind == OpcodeKind::ScopedChoice)
     throw std::invalid_argument("ScopedChoice cannot run as a condition");
   if (opcodeInfo(kind).family == Family::Probe)
-    throw std::invalid_argument("ProbeLink/VqlFieldProbe/VqlMaskLinks/"
-                                "VqlMaskProbe cannot run as conditions");
-  if (opcodeInfo(kind).family == Family::VqlScalar)
+    throw std::invalid_argument("ProbeLink/ProbeNamedLink/MaskLinks/"
+                                "MaskProbe cannot run as conditions");
+  if (opcodeInfo(kind).family == Family::ScalarLeaf)
     throw std::invalid_argument("scalar opcodes cannot run as conditions");
   if (readsHostState(kind))
     throw std::invalid_argument(
@@ -2561,7 +2561,7 @@ bool VortexVM::evaluateCondition(CellRef clause,
   std::vector<CellRef> inCells = inputsOf(actualClause);
   std::vector<CellValue> inVals;
   if (opcodeInfo(kind).rawOperandSnapshot ||
-      opcodeInfo(kind).family == Family::VqlScalar) {
+      opcodeInfo(kind).family == Family::ScalarLeaf) {
     // Their handlers resolve raw slots and must observe missing references.
   } else if (!inCells.empty()) {
     for (CellRef c : inCells) {
@@ -3310,22 +3310,22 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     return executeResumeSet(opcode, inputs, cursor);
   case OpcodeKind::VqlCompare:
     return executeVqlCompare(opcode, outputs);
-  case OpcodeKind::VqlString:
-    return executeVqlString(opcode, outputs);
+  case OpcodeKind::ScalarToText:
+    return executeScalarToText(opcode, outputs);
   case OpcodeKind::VqlAdd:
     return executeVqlAdd(opcode, outputs);
-  case OpcodeKind::VqlBoxScalar:
-    return executeVqlBoxScalar(opcode, outputs);
+  case OpcodeKind::BoxScalar:
+    return executeBoxScalar(opcode, outputs);
   case OpcodeKind::CurrentTimestamp:
     return executeCurrentTimestamp(opcode, outputs);
   case OpcodeKind::ProbeLink:
     return executeProbeLink(opcode, outputs);
   case OpcodeKind::RelationNext:
     return executeRelationNext(opcode);
-  case OpcodeKind::VqlMaskLinks:
-    return executeVqlMaskLinks(opcode, outputs);
-  case OpcodeKind::VqlMaskProbe:
-    return executeVqlMaskProbe(opcode, outputs);
+  case OpcodeKind::MaskLinks:
+    return executeMaskLinks(opcode, outputs);
+  case OpcodeKind::MaskProbe:
+    return executeMaskProbe(opcode, outputs);
   case OpcodeKind::CellOfInt:
     return executeCellOfInt(opcode, outputs);
   case OpcodeKind::IntOfCell:
@@ -3347,8 +3347,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     return {.success       = false,
             .failingClause = opcode,
             .errorMessage  = "closure opcodes require a VM cursor"};
-  case OpcodeKind::VqlFieldProbe:
-    return executeVqlFieldProbe(opcode, outputs);
+  case OpcodeKind::ProbeNamedLink:
+    return executeProbeNamedLink(opcode, outputs);
   case OpcodeKind::Add: {
     if (inputs.size() >= 2) {
       if (std::holds_alternative<std::string>(inputs[0]) &&
@@ -4927,26 +4927,25 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
             .failingClause = *op,
             .errorMessage =
                 "generic opcode cannot write a private Groups port"};
-  if (kind == OpcodeKind::VqlMaskLinks) {
-    if (!acceptsOperands(OpcodeKind::VqlMaskLinks, inputCells.size(),
+  if (kind == OpcodeKind::MaskLinks) {
+    if (!acceptsOperands(OpcodeKind::MaskLinks, inputCells.size(),
                          outCells.size()))
       return {.success       = false,
               .failingClause = *op,
-              .errorMessage  = "VqlMaskLinks expects owner, default, and "
+              .errorMessage  = "MaskLinks expects owner, default, and "
                                "dimension/mask pairs with no outputs"};
     if (isMemoized(*op) || !core_.preconditionsOf(*op).empty() ||
         !core_.postconditionsOf(*op).empty())
       return {.success       = false,
               .failingClause = *op,
               .errorMessage =
-                  "VqlMaskLinks does not support conditions or memoization"};
+                  "MaskLinks does not support conditions or memoization"};
     if (std::ranges::any_of(inputCells, [&](const CellRef input) {
           return core_.hasPipeline(input);
         }))
       return {.success       = false,
               .failingClause = *op,
-              .errorMessage =
-                  "VqlMaskLinks does not support parameter pipelines"};
+              .errorMessage = "MaskLinks does not support parameter pipelines"};
     const auto active  = guardStacks_.find(cursor);
     const bool guarded = active != guardStacks_.end() && active->second &&
                          !active->second->empty();
@@ -5056,7 +5055,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   const bool contractOp            = isContract(kind);
   const bool resumeStateOp         = isResumeState(kind);
   const bool transactionalProbe    = isTransactionalProbe(kind);
-  const bool maskLinksOp           = kind == OpcodeKind::VqlMaskLinks;
+  const bool maskLinksOp           = kind == OpcodeKind::MaskLinks;
   const auto hasProbeLinkCondition = [this](const auto &clauses) {
     return std::ranges::any_of(clauses, [this](const CellRef clause) {
       const CellRef actual = core_.arena()
@@ -5066,13 +5065,13 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
       return clauseKind && opcodeInfo(*clauseKind).family == Family::Probe;
     });
   };
-  const auto hasVqlScalarCondition = [this](const auto &clauses) {
+  const auto hasScalarLeafCondition = [this](const auto &clauses) {
     return std::ranges::any_of(clauses, [this](const CellRef clause) {
       const CellRef actual = core_.arena()
                                  .cloneMaster(clause, core_.dims().clone)
                                  .value_or(clause);
       const auto kind = getOpcodeKind(actual);
-      return kind && opcodeInfo(*kind).family == Family::VqlScalar;
+      return kind && opcodeInfo(*kind).family == Family::ScalarLeaf;
     });
   };
   const auto hasHostStateCondition = [this](const auto &clauses) {
@@ -5128,16 +5127,15 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   }
   if (hasProbeLinkCondition(core_.preconditionsOf(*op)) ||
       hasProbeLinkCondition(core_.postconditionsOf(*op))) {
-    return {
-        .success = false,
-        .errorMessage =
-            "ProbeLink/VqlFieldProbe/VqlMaskLinks/VqlMaskProbe cannot run as "
-            "conditions"};
+    return {.success = false,
+            .errorMessage =
+                "ProbeLink/ProbeNamedLink/MaskLinks/MaskProbe cannot run as "
+                "conditions"};
   }
-  if (hasVqlScalarCondition(core_.preconditionsOf(*op)) ||
-      hasVqlScalarCondition(core_.postconditionsOf(*op))) {
+  if (hasScalarLeafCondition(core_.preconditionsOf(*op)) ||
+      hasScalarLeafCondition(core_.postconditionsOf(*op))) {
     return {.success      = false,
-            .errorMessage = "VQL scalar opcodes cannot run as conditions"};
+            .errorMessage = "scalar-leaf opcodes cannot run as conditions"};
   }
   if (hasHostStateCondition(core_.preconditionsOf(*op)) ||
       hasHostStateCondition(core_.postconditionsOf(*op))) {
@@ -5185,7 +5183,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         !core_.postconditionsOf(*op).empty()) {
       return {.success = false,
               .errorMessage =
-                  "ProbeLink/VqlFieldProbe do not support pre/postconditions"};
+                  "ProbeLink/ProbeNamedLink do not support pre/postconditions"};
     }
     if (std::ranges::any_of(
             inputCells,
@@ -5193,9 +5191,10 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         std::ranges::any_of(outCells, [&](const CellRef output) {
           return core_.hasPipeline(output);
         })) {
-      return {.success = false,
-              .errorMessage =
-                  "ProbeLink/VqlFieldProbe do not support parameter pipelines"};
+      return {
+          .success = false,
+          .errorMessage =
+              "ProbeLink/ProbeNamedLink do not support parameter pipelines"};
     }
     const auto isTypedSlot = [this](const CellRef slot) {
       return streamSlots_.contains(slot) || iteratorSlots_.contains(slot);
@@ -5204,24 +5203,24 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
         std::ranges::any_of(outCells, isTypedSlot)) {
       return {.success = false,
               .errorMessage =
-                  "ProbeLink/VqlFieldProbe require scalar reference slots"};
+                  "ProbeLink/ProbeNamedLink require scalar reference slots"};
     }
     if (isMemoized(*op))
       return {.success      = false,
-              .errorMessage = "ProbeLink/VqlFieldProbe cannot be memoized"};
+              .errorMessage = "ProbeLink/ProbeNamedLink cannot be memoized"};
   }
   if (maskLinksOp && std::ranges::any_of(inputCells, [&](const CellRef input) {
         return streamSlots_.contains(input) || iteratorSlots_.contains(input);
       }))
     return {.success       = false,
             .failingClause = *op,
-            .errorMessage  = "VqlMaskLinks requires scalar reference slots"};
-  if (opcodeInfo(kind).family == Family::VqlScalar) {
+            .errorMessage  = "MaskLinks requires scalar reference slots"};
+  if (opcodeInfo(kind).family == Family::ScalarLeaf) {
     if (!core_.preconditionsOf(*op).empty() ||
         !core_.postconditionsOf(*op).empty()) {
       return {.success = false,
               .errorMessage =
-                  "VQL scalar opcodes do not support pre/postconditions"};
+                  "scalar-leaf opcodes do not support pre/postconditions"};
     }
     if (std::ranges::any_of(
             inputCells,
@@ -5230,11 +5229,11 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
           return core_.hasPipeline(output);
         })) {
       return {.success      = false,
-              .errorMessage = "VQL scalar opcodes do not support pipelines"};
+              .errorMessage = "scalar-leaf opcodes do not support pipelines"};
     }
     if (isMemoized(*op))
       return {.success      = false,
-              .errorMessage = "VQL scalar opcodes cannot be memoized"};
+              .errorMessage = "scalar-leaf opcodes cannot be memoized"};
   }
   if (contractOp) {
     if (!core_.preconditionsOf(*op).empty() ||
@@ -5360,7 +5359,7 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
     for (CellRef paramCell : inputCells) {
       if (stateful || opcodeInfo(kind).typedRegisterCarrier ||
           opcodeInfo(kind).rawOperandSnapshot ||
-          opcodeInfo(kind).family == Family::VqlScalar ||
+          opcodeInfo(kind).family == Family::ScalarLeaf ||
           opcodeInfo(kind).family == Family::Probe) {
         oldInputs.emplace_back(false);
       } else {

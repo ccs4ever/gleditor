@@ -371,7 +371,7 @@ CellRef VQLCompiler::compileShapePredicateImpl(const ShapeLiteral &shape,
   // Mask state in source order, as the deleted host interpreter built it: a
   // wildcard resets every earlier dimension rule, `{}` and `{!*}` make the test
   // exact (every link of the cell must be allowed), `{*}` makes it a
-  // has-any-link test. Both are answered by VqlMaskProbe, which enumerates
+  // has-any-link test. Both are answered by MaskProbe, which enumerates
   // links that a fixed list of ProbeLink dimensions cannot.
   constexpr std::size_t positiveSide = 0;
   constexpr std::size_t negativeSide = 1;
@@ -480,7 +480,7 @@ CellRef VQLCompiler::compileShapePredicateImpl(const ShapeLiteral &shape,
   };
 
   const auto probeMask = [&](const bool defaultKeep, const bool withPairs) {
-    const auto op = emitOp(OpcodeKind::VqlMaskProbe, "#SHAPE_LINK_PROBE");
+    const auto op = emitOp(OpcodeKind::MaskProbe, "#SHAPE_LINK_PROBE");
     emitInput(op, candidate);
     emitInputConstant(op, defaultKeep);
     if (withPairs)
@@ -557,7 +557,7 @@ CellRef VQLCompiler::compileShapePredicateImpl(const ShapeLiteral &shape,
   }
 
   if (exact) {
-    // Polarity: VqlMaskProbe answers true when the mask is NOT satisfied (a
+    // Polarity: MaskProbe answers true when the mask is NOT satisfied (a
     // link would be removed), and an exact shape holds when none would be.
     // The probe is emitted first: emission order is execution order.
     const auto removed = probeMask(false, true);

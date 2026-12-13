@@ -317,7 +317,7 @@ public:
     }
     const CellRef candidate = compiler_.core_.arena().makeCell();
     const CellRef probe =
-        compiler_.emitOp(OpcodeKind::VqlFieldProbe, "#CONTRACT_FIELD_PROBE");
+        compiler_.emitOp(OpcodeKind::ProbeNamedLink, "#CONTRACT_FIELD_PROBE");
     compiler_.emitInput(probe, *context);
     compiler_.emitInput(probe, dimension);
     compiler_.emitInputConstant(probe, direction == zigzag::DimVector::POS
@@ -347,7 +347,7 @@ public:
             expression, context.value_or(compiler_.core_.home()));
         if (!raw) return compiler_.emitStreamClear();
         const CellRef box =
-            compiler_.emitOp(OpcodeKind::VqlBoxScalar, "#CONTRACT_DEFAULT_BOX");
+            compiler_.emitOp(OpcodeKind::BoxScalar, "#CONTRACT_DEFAULT_BOX");
         compiler_.emitInput(box, *raw);
         const CellRef boxed = compiler_.core_.arena().makeCell();
         compiler_.emitOutput(box, boxed);

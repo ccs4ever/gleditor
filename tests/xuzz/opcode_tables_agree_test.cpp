@@ -58,6 +58,18 @@ constexpr bool namesAreUnique() {
 static_assert(namesAreUnique(),
               "two opcodes share a mnemonic: a disassembly would be ambiguous");
 
+// Programs store ordinals, so the neutral renames of 64, 66, 68, 76 and 96 and
+// the rows kept beside them must not move: a move would be a format change.
+static_assert(static_cast<int>(OpcodeKind::VqlCompare) == 58);
+static_assert(static_cast<int>(OpcodeKind::ScalarToText) == 64);
+static_assert(static_cast<int>(OpcodeKind::VqlAdd) == 65);
+static_assert(static_cast<int>(OpcodeKind::BoxScalar) == 66);
+static_assert(static_cast<int>(OpcodeKind::ProbeNamedLink) == 68);
+static_assert(static_cast<int>(OpcodeKind::MaskLinks) == 76);
+static_assert(static_cast<int>(OpcodeKind::RunCall) == 84);
+static_assert(static_cast<int>(OpcodeKind::RunResume) == 85);
+static_assert(static_cast<int>(OpcodeKind::MaskProbe) == 96);
+
 // Memoization is opt-in per row. This is the reviewed allowlist, repeated here
 // so a row that acquires `.memoizable = true` without review fails this test,
 // and a pure row that loses it is noticed too. Every other row is false by
@@ -135,15 +147,15 @@ constexpr OutputPublication expectedPublication(const OpcodeKind kind) {
   case OpcodeKind::MakeReference:
   case OpcodeKind::CellOfReference:
     return OutputPublication::Reference;
-  case OpcodeKind::VqlBoxScalar:
+  case OpcodeKind::BoxScalar:
   case OpcodeKind::CurrentTimestamp:
     return OutputPublication::AtomicReference;
   case OpcodeKind::MatchContract:
   case OpcodeKind::RequireContract:
   case OpcodeKind::ResumeInit:
   case OpcodeKind::ResumeSet:
-  case OpcodeKind::VqlFieldProbe:
-  case OpcodeKind::VqlMaskLinks:
+  case OpcodeKind::ProbeNamedLink:
+  case OpcodeKind::MaskLinks:
   case OpcodeKind::RelationNext:
     return OutputPublication::Executor;
   case OpcodeKind::New:
@@ -198,7 +210,7 @@ constexpr bool expectedFrameCondition(const OpcodeKind kind) {
 }
 
 constexpr bool expectedTransactionalProbe(const OpcodeKind kind) {
-  return kind == OpcodeKind::ProbeLink || kind == OpcodeKind::VqlFieldProbe;
+  return kind == OpcodeKind::ProbeLink || kind == OpcodeKind::ProbeNamedLink;
 }
 
 static_assert(
@@ -264,7 +276,7 @@ TEST(OpcodeTablesAgreeTest,
   const auto &row = opcodeInfo(OpcodeKind::CurrentTimestamp);
   EXPECT_TRUE(row.readsHostState);
   EXPECT_FALSE(row.memoizable);
-  EXPECT_EQ(row.family, Family::VqlScalar);
+  EXPECT_EQ(row.family, Family::ScalarLeaf);
   EXPECT_EQ(row.outputPublication, OutputPublication::AtomicReference);
   EXPECT_TRUE(row.publishesReference);
 }
@@ -579,12 +591,12 @@ ExecutionResult stepWithOperandCounts(const OpcodeKind kind,
 
 // Kinds whose VM executor refuses a count other than the row's, by name.
 constexpr OpcodeKind kCountChecked[] = {
-    OpcodeKind::ProbeLink,    OpcodeKind::VqlFieldProbe,
-    OpcodeKind::VqlMaskLinks, OpcodeKind::VqlMaskProbe,
+    OpcodeKind::ProbeLink,    OpcodeKind::ProbeNamedLink,
+    OpcodeKind::MaskLinks,    OpcodeKind::MaskProbe,
     OpcodeKind::ShapeHolds,   OpcodeKind::CellOfInt,
     OpcodeKind::IntOfCell,    OpcodeKind::EpochOfCell,
-    OpcodeKind::VqlString,    OpcodeKind::VqlAdd,
-    OpcodeKind::VqlBoxScalar, OpcodeKind::CurrentTimestamp,
+    OpcodeKind::ScalarToText, OpcodeKind::VqlAdd,
+    OpcodeKind::BoxScalar,    OpcodeKind::CurrentTimestamp,
     OpcodeKind::ResumeInit,   OpcodeKind::ResumeSet,
     OpcodeKind::RankBegin,    OpcodeKind::IteratorNext,
     OpcodeKind::ApplyPath,    OpcodeKind::ApplyShape,

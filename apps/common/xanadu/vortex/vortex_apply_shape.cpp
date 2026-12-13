@@ -165,7 +165,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
       for (std::size_t at = 0; at < subjects.size(); ++at) {
         arena.consumeWork();
         if (assignment.kind == zigzag::vortex::ShapeAssignment::Kind::Scalar) {
-          // A fresh copy for each subject, as VqlBoxScalar boxes a literal: a
+          // A fresh copy for each subject, as BoxScalar boxes a literal: a
           // shared one would be taken from the first subject by the second
           // reciprocal link.
           const auto scalar = zigzag::readQueryScalar(
@@ -230,7 +230,7 @@ ExecutionResult VortexVM::executeApplyShape(const CellRef opcode,
         return fail(*collision);
     }
 
-    // Masked as VqlMaskLinks masks, by the same planner and writer.
+    // Masked as MaskLinks masks, by the same planner and writer.
     for (const CellRef subject : subjects) {
       const auto maskPlan = planMaskRemovalsFor(
           "ApplyShape", subject, plan->defaultKeep, maskTable, false);

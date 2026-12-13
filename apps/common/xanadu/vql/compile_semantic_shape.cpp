@@ -349,7 +349,7 @@ VQLCompiler::compileSemanticShapeCall(const FunctionInvocation &fn,
     const auto arguments = compileArgument(*rule.targetValue, subject);
     if (std::holds_alternative<ScalarLiteral>(rule.targetValue->kind) &&
         arguments.size() == 1) {
-      const auto box = emitOp(OpcodeKind::VqlBoxScalar, "#SHAPE_TARGET_BOX");
+      const auto box = emitOp(OpcodeKind::BoxScalar, "#SHAPE_TARGET_BOX");
       emitInput(box, arguments.front());
       const auto boxed = core_.arena().makeCell();
       emitOutput(box, boxed);

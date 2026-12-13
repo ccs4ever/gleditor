@@ -76,8 +76,8 @@ struct Harness {
     }
     for (const CellRef opcode : result.compilation.generatedOpcodes) {
       const auto kind = vm.getOpcodeKind(opcode);
-      result.maskOps += kind == OpcodeKind::VqlMaskLinks;
-      result.boxOps += kind == OpcodeKind::VqlBoxScalar;
+      result.maskOps += kind == OpcodeKind::MaskLinks;
+      result.boxOps += kind == OpcodeKind::BoxScalar;
       result.beginGroups += kind == OpcodeKind::BeginMutationGroup;
       result.endGroups += kind == OpcodeKind::EndMutationGroup;
     }
@@ -409,8 +409,8 @@ TEST(VQLShapeProjectionVMTest, ExportedProjectionExecutesInFreshVM) {
     std::size_t groups  = 0;
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = sourceVm.getOpcodeKind(opcode);
-      maskOps += kind == OpcodeKind::VqlMaskLinks;
-      boxOps += kind == OpcodeKind::VqlBoxScalar;
+      maskOps += kind == OpcodeKind::MaskLinks;
+      boxOps += kind == OpcodeKind::BoxScalar;
       groups += kind == OpcodeKind::BeginMutationGroup ||
                 kind == OpcodeKind::EndMutationGroup;
     }

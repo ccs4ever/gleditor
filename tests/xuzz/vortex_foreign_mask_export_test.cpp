@@ -96,7 +96,7 @@ TEST(VortexForeignMaskExportTest,
     core.bindOutput(copy, firstOwnerSlot);
     core.bindOutput(copy, secondOwnerSlot);
     const auto makeMask = [&](const CellRef ownerSlot) {
-      const CellRef mask = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+      const CellRef mask = vm.mintOpcode(OpcodeKind::MaskLinks);
       core.bindInput(mask, ownerSlot);
       core.bindInput(mask, arena.makeScalarCell(true));
       core.bindInput(mask, axis);
@@ -134,11 +134,11 @@ TEST(VortexForeignMaskExportTest,
   ASSERT_EQ(vm.getOpcodeKind(*copy), OpcodeKind::CopyCellRefs);
   const auto firstMask = arena.linked(*copy, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(firstMask);
-  ASSERT_EQ(vm.getOpcodeKind(*firstMask), OpcodeKind::VqlMaskLinks);
+  ASSERT_EQ(vm.getOpcodeKind(*firstMask), OpcodeKind::MaskLinks);
   const auto secondMask =
       arena.linked(*firstMask, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(secondMask);
-  ASSERT_EQ(vm.getOpcodeKind(*secondMask), OpcodeKind::VqlMaskLinks);
+  ASSERT_EQ(vm.getOpcodeKind(*secondMask), OpcodeKind::MaskLinks);
   const auto firstMaskInputs  = core.inputsOf(*firstMask);
   const auto secondMaskInputs = core.inputsOf(*secondMask);
   ASSERT_EQ(firstMaskInputs.size(), 4U);

@@ -41,21 +41,21 @@ TEST(VortexMaskProbeWiringTest, ThePortableArtifactRefusesTheProbeByName) {
   program.cells        = {{.value = std::monostate{}, .links = {}},
                           {.value = std::monostate{}, .links = {}}};
   program.instructions = {{.cell    = 0,
-                           .opcode  = OpcodeKind::VqlMaskProbe,
+                           .opcode  = OpcodeKind::MaskProbe,
                            .inputs  = {1},
                            .outputs = {1},
                            .next    = std::nullopt}};
   program.entry        = 0;
   const auto sealed    = mesh::sealVortexProgram(program);
   ASSERT_FALSE(sealed);
-  EXPECT_NE(sealed.error().find("VqlMaskProbe"), std::string::npos)
+  EXPECT_NE(sealed.error().find("MaskProbe"), std::string::npos)
       << sealed.error();
 }
 
 TEST(VortexMaskProbeWiringTest, RawStdlibCallsRefuseTheProbe) {
   Bare h;
   VortexStdLib stdlib{h.core, h.vm};
-  const auto probe = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+  const auto probe = h.vm.mintOpcode(OpcodeKind::MaskProbe);
   try {
     static_cast<void>(stdlib.call(probe, {}));
     FAIL() << "the raw call was accepted";
@@ -67,8 +67,8 @@ TEST(VortexMaskProbeWiringTest, RawStdlibCallsRefuseTheProbe) {
 }
 
 TEST(VortexMaskProbeWiringTest, TheNameTablesKnowTheProbe) {
-  EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::VqlMaskProbe),
-            "VQL_MASK_PROBE");
+  EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::MaskProbe),
+            "MASK_PROBE");
 }
 
 TEST(VortexMaskProbeWiringTest, VagentCeilingReachesTheProbeAndStopsThere) {
@@ -82,12 +82,12 @@ TEST(VortexMaskProbeWiringTest, VagentCeilingReachesTheProbeAndStopsThere) {
   // The probe is a decodable op the arity table lists (owner, default, then
   // mask pairs, one output), so a bare one is refused on its wing arity and
   // the refusal names the ordinal; a well-formed one passes.
-  const auto probe = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+  const auto probe = h.vm.mintOpcode(OpcodeKind::MaskProbe);
   const auto known = meta.validate(probe, {.runReachable = false});
   EXPECT_FALSE(known.ok);
   EXPECT_NE(known.detail.find("wing arity"), std::string::npos) << known.detail;
   EXPECT_NE(known.detail.find(
-                std::to_string(static_cast<int>(OpcodeKind::VqlMaskProbe))),
+                std::to_string(static_cast<int>(OpcodeKind::MaskProbe))),
             std::string::npos)
       << known.detail;
 
@@ -102,7 +102,7 @@ TEST(VortexMaskProbeWiringTest, VagentCeilingReachesTheProbeAndStopsThere) {
 
 TEST(VortexMaskProbeWiringTest, ProbeCannotRunInAParameterPipeline) {
   Bare h;
-  const auto probe = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+  const auto probe = h.vm.mintOpcode(OpcodeKind::MaskProbe);
   const auto param = h.arena.makeScalarCell(std::int64_t{1});
   h.core.attachPipeline(param, probe);
   const auto add = h.vm.mintOpcode(OpcodeKind::Add);
@@ -111,7 +111,7 @@ TEST(VortexMaskProbeWiringTest, ProbeCannotRunInAParameterPipeline) {
   h.core.bindOutput(add, h.arena.makeScalarCell(std::int64_t{0}));
   const auto result = h.vm.step(h.vm.spawnCursor(add));
   EXPECT_FALSE(result.success);
-  EXPECT_NE(result.errorMessage.find("VqlMaskProbe cannot run in a parameter"),
+  EXPECT_NE(result.errorMessage.find("MaskProbe cannot run in a parameter"),
             std::string::npos)
       << result.errorMessage;
 }
@@ -119,7 +119,7 @@ TEST(VortexMaskProbeWiringTest, ProbeCannotRunInAParameterPipeline) {
 TEST(VortexMaskProbeWiringTest, ProbeCannotRunAsAPreconditionOrPostcondition) {
   for (const bool pre : {true, false}) {
     Bare h;
-    const auto condition = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+    const auto condition = h.vm.mintOpcode(OpcodeKind::MaskProbe);
     h.core.bindInput(condition, h.arena.makeCell("owner"));
     h.core.bindInput(condition, h.arena.makeScalarCell(false));
     const auto guarded = h.vm.mintOpcode(OpcodeKind::Nop);
@@ -129,7 +129,7 @@ TEST(VortexMaskProbeWiringTest, ProbeCannotRunAsAPreconditionOrPostcondition) {
       h.core.attachPostcondition(guarded, condition);
     const auto result = h.vm.step(h.vm.spawnCursor(guarded));
     EXPECT_FALSE(result.success);
-    EXPECT_NE(result.errorMessage.find("VqlMaskProbe cannot run as"),
+    EXPECT_NE(result.errorMessage.find("MaskProbe cannot run as"),
               std::string::npos)
         << result.errorMessage;
   }
@@ -146,7 +146,7 @@ TEST(VortexMaskProbeWiringTest, TrailGrowthIsTheSameWhateverTheProbeFinds) {
       zigzag::expectWritten(h.arena.link(owner, h.core.dims().role,
                                          DimVector::POS,
                                          h.arena.makeCell("neighbor")));
-    const auto opcode = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+    const auto opcode = h.vm.mintOpcode(OpcodeKind::MaskProbe);
     h.core.bindInput(opcode, owner);
     h.core.bindInput(opcode, h.arena.makeScalarCell(false));
     const auto output = h.arena.makeScalarCell(false);
@@ -191,7 +191,7 @@ TEST(VortexMaskProbeWiringTest, ExportedProbeRelocatesItsDimensionOperand) {
     const CellRef ownerSlot = h.arena.makeCell();
     const CellRef copy      = h.vm.mintOpcode(OpcodeKind::CopyCellRefs);
     h.core.bindOutput(copy, ownerSlot);
-    const CellRef probe = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+    const CellRef probe = h.vm.mintOpcode(OpcodeKind::MaskProbe);
     h.core.bindInput(probe, ownerSlot);
     h.core.bindInput(probe, h.arena.makeScalarCell(true));
     h.core.bindInput(probe, axis);
@@ -218,7 +218,7 @@ TEST(VortexMaskProbeWiringTest, ExportedProbeRelocatesItsDimensionOperand) {
   ASSERT_TRUE(copy);
   const auto probe = arena.linked(*copy, core.dims().spin, DimVector::POS);
   ASSERT_TRUE(probe);
-  ASSERT_EQ(vm.getOpcodeKind(*probe), OpcodeKind::VqlMaskProbe);
+  ASSERT_EQ(vm.getOpcodeKind(*probe), OpcodeKind::MaskProbe);
   const auto inputs  = core.inputsOf(*probe);
   const auto outputs = core.outputsOf(*probe);
   ASSERT_EQ(inputs.size(), 4U);
@@ -243,7 +243,7 @@ TEST(VortexMaskProbeWiringTest, ExportedProbeRelocatesItsDimensionOperand) {
 TEST(VortexMaskProbeWiringTest,
      ExportNamesTheProbeWhenItsOperandsAreMalformed) {
   Bare h;
-  const CellRef probe = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+  const CellRef probe = h.vm.mintOpcode(OpcodeKind::MaskProbe);
   h.core.bindInput(probe, h.arena.makeCell("owner"));
   h.core.bindInput(probe, h.arena.makeScalarCell(false));
   // No output: a mask layout, not a probe layout.
@@ -256,7 +256,7 @@ TEST(VortexMaskProbeWiringTest,
     static_cast<void>(exportProgram(h.core, h.vm, opcodes, program));
     FAIL() << "export accepted a probe without an output";
   } catch (const std::runtime_error &error) {
-    EXPECT_NE(std::string{error.what()}.find("VqlMaskProbe"), std::string::npos)
+    EXPECT_NE(std::string{error.what()}.find("MaskProbe"), std::string::npos)
         << error.what();
   }
 }

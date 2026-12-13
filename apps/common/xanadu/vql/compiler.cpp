@@ -1400,7 +1400,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
           emitInput(add, rightStream);
           const CellRef result = core_.arena().makeCell();
           emitOutput(add, result);
-          const CellRef box = emitOp(OpcodeKind::VqlBoxScalar, "#BOX_SCALAR");
+          const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
           emitInput(box, result);
           const CellRef boxed = core_.arena().makeCell();
           emitOutput(box, boxed);

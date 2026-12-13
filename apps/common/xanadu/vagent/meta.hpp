@@ -142,7 +142,7 @@ struct SymbolTarget {
 ///   `variadicKinds` the input arity is a minimum.
 /// - `variadicKinds` — a cell whose `+d.step` rank lists `(op, stride,
 ///   maxInputs)` Int64 triples for the kinds whose input wing is a fixed head
-///   followed by repeated groups of `stride` operands (VqlMaskProbe's
+///   followed by repeated groups of `stride` operands (MaskProbe's
 ///   dimension/mask pairs, ProjectTopology's edge pairs, Linked's one optional
 ///   filter pair): the input count must be the table's minimum plus a whole
 ///   number of strides, and no more than `maxInputs`. VAgent's canonical

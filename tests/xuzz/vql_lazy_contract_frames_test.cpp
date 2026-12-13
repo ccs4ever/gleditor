@@ -118,7 +118,7 @@ TEST(VQLLazyContractFramesTest,
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "by_call"));
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "by_math"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
 
   const auto result = h.run(source, {{"item", {item}}});
   ASSERT_TRUE(result) << result.error().message;
@@ -279,7 +279,7 @@ TEST(VQLLazyContractFramesTest,
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "down"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
   const auto result = h.run(source, {{"root", {root}}});
   ASSERT_TRUE(result) << result.error().message;
   EXPECT_EQ(*result, (std::vector<CellRef>{answer}));
@@ -314,7 +314,7 @@ TEST(VQLLazyContractFramesTest,
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "even"));
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "odd"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
 
   const auto result = h.run(source, {{"root", {root}}});
   ASSERT_TRUE(result) << result.error().message;
@@ -337,7 +337,7 @@ TEST(VQLLazyContractFramesTest,
   ASSERT_TRUE(compiled.success) << compiled.errorMessage;
   EXPECT_TRUE(hasFrameInvocationFor(h, compiled, "make"));
   EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ScopedChoice), 0U);
-  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::VqlFieldProbe), 0U);
+  EXPECT_GT(opcodeCount(h, compiled, OpcodeKind::ProbeNamedLink), 0U);
 
   const auto failed = h.run(source, {{"item", {missing}}});
   ASSERT_FALSE(failed);

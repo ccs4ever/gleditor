@@ -149,7 +149,7 @@ void profileForeignMask(const std::size_t count,
   std::vector<CellRef> cursors;
   cursors.reserve(count);
   for (const CellRef owner : owners) {
-    const CellRef opcode = vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+    const CellRef opcode = vm.mintOpcode(OpcodeKind::MaskLinks);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(true));
     core.bindInput(opcode, axis);

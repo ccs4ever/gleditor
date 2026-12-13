@@ -88,17 +88,22 @@ enum class OpcodeKind : std::uint8_t {
   RankBegin,
   IteratorNext,
   StreamReverseBegin,
+  // VQL-owned: VQL's inferred plain-text/numeric six-way comparison, which
+  // the generic comparisons do not implement. Moving it out needs a VQL
+  // runtime extension, not a rename (design/vortex-module-abi.md section 12).
   VqlCompare,
   ResumeInit,
   ResumeSet,
   ProbeLink,
   InvokeFrame,
   ReturnFrame,
-  VqlString,
+  ScalarToText,
+  // VQL-owned for the same reason as VqlCompare: VQL's scalar addition
+  // policy, which Add does not share.
   VqlAdd,
-  VqlBoxScalar,
+  BoxScalar,
   ScopedChoice,
-  VqlFieldProbe,
+  ProbeNamedLink,
   PushGuard,
   PopGuard,
   CheckGuards,
@@ -106,7 +111,7 @@ enum class OpcodeKind : std::uint8_t {
   CloseGuardScope,
   BeginMutationGroup,
   EndMutationGroup,
-  VqlMaskLinks,
+  MaskLinks,
   CreateClosure,
   ApplyClosure,
   RestoreBindings,
@@ -193,12 +198,12 @@ enum class OpcodeKind : std::uint8_t {
   // preserve persisted opcode-kind integers.
   ProjectTopology,
 
-  // Read-only twin of VqlMaskLinks: answers whether that mask would remove at
+  // Read-only twin of MaskLinks: answers whether that mask would remove at
   // least one link of the owner, without removing it. VQL shape predicates
   // `{}`, `{*}` and `{!*, ...}` need "every link the cell has", which no
   // fixed-dimension probe can enumerate. Appended to preserve persisted
   // opcode-kind integers.
-  VqlMaskProbe,
+  MaskProbe,
 
   // Int64 -> cell: one scalar operand holding an Int64; the result slot is a
   // cell reference when that cell exists in the arena and the VM's absent
@@ -275,7 +280,7 @@ enum class OpcodeKind : std::uint8_t {
   // nested shape, or against the one cell a path target (d.vql.via) reaches
   // from the candidate (path_cells.hpp walkPath); d.vql.void never matches,
   // an unbound `$name` is a binder and so only a presence test, and the
-  // wildcard and exact forms are answered by the mask planner VqlMaskProbe
+  // wildcard and exact forms are answered by the mask planner MaskProbe
   // shares. Charged to the arena's work budget one unit per rule and per link
   // read. A handle that is not a shape, whose epoch witness (or a nested
   // shape's, or a path target's) is missing or names another epoch, a rule
@@ -291,7 +296,7 @@ enum class OpcodeKind : std::uint8_t {
   // and assigned. It reads the handle's rule rank as ShapeHolds does and does
   // what compileSemanticShapeCall's static lowering does: the mask is folded
   // from the rules with their targets stripped and applied by the same planner
-  // VqlMaskLinks uses; each signed, non-negated, single-direction dimension
+  // MaskLinks uses; each signed, non-negated, single-direction dimension
   // rule with a scalar target links a scalar boxed fresh for each subject, and
   // one with a path target (d.vql.via) links the one cell the path reaches
   // from that subject ("reaches no cell" and "reaches several cells" refuse by

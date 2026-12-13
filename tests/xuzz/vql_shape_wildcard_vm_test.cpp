@@ -167,7 +167,7 @@ TEST(VQLShapeWildcardVMTest, PredicateLowersToTheProbeOpcode) {
   std::size_t probes = 0;
   for (const auto opcode : compiled.generatedOpcodes)
     probes +=
-        h.vm.getOpcodeKind(opcode) == zigzag::vortex::OpcodeKind::VqlMaskProbe;
+        h.vm.getOpcodeKind(opcode) == zigzag::vortex::OpcodeKind::MaskProbe;
   EXPECT_EQ(probes, 1U);
 }
 

@@ -801,7 +801,7 @@ VQLCompiler::compileRuntimeLens(const LensPair &pair,
   // The record is boxed fresh by every run, because the lens is made each time
   // the enclosing body runs and a shared constant would be linked twice.
   const CellRef record = core_.arena().makeCell();
-  const CellRef box    = emitOp(OpcodeKind::VqlBoxScalar, "#LENS_RECORD");
+  const CellRef box    = emitOp(OpcodeKind::BoxScalar, "#LENS_RECORD");
   emitInputConstant(box, std::int64_t{0});
   emitOutput(box, record);
   link(get, record);

@@ -360,8 +360,7 @@ ProgramRelocations collectProgramRelocations(const VortexCore &core,
     // The probe carries the mask's operands and differs only by its one
     // output; the dimensions are the table's group dimensions, checked with the
     // rest, so only the keep bits are read here.
-    if (*kind == OpcodeKind::VqlMaskLinks ||
-        *kind == OpcodeKind::VqlMaskProbe) {
+    if (*kind == OpcodeKind::MaskLinks || *kind == OpcodeKind::MaskProbe) {
       const auto inputs = core.inputsOf(opcode);
       const std::string name{opcodeInfo(*kind).identifier};
       if (!acceptsOperands(*kind, inputs.size(), core.outputsOf(opcode).size()))

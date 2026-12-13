@@ -17,7 +17,7 @@
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
-// VqlMaskProbe answers "would VqlMaskLinks with these operands remove at least
+// MaskProbe answers "would MaskLinks with these operands remove at least
 // one present link of the owner" and must change nothing while doing so.
 namespace zigzag::vortex {
 namespace {
@@ -89,7 +89,7 @@ struct ProbeHarness {
 
   CellRef probe(const CellRef subject, const bool defaultKeep,
                 const std::vector<Pair> &pairs) {
-    const auto opcode = vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+    const auto opcode = vm.mintOpcode(OpcodeKind::MaskProbe);
     core.bindInput(opcode, subject);
     core.bindInput(opcode, arena.makeScalarCell(defaultKeep));
     for (const auto &pair : pairs) {
@@ -183,7 +183,7 @@ TEST(VortexMaskProbeTest, AbsentOwnerIsANamedFailure) {
   ASSERT_TRUE(h.vm.step(cursor).success);
   const auto result = h.vm.step(cursor);
   EXPECT_FALSE(result.success);
-  EXPECT_NE(result.errorMessage.find("VqlMaskProbe owner is not a cell"),
+  EXPECT_NE(result.errorMessage.find("MaskProbe owner is not a cell"),
             std::string::npos)
       << result.errorMessage;
 }
@@ -199,26 +199,26 @@ TEST(VortexMaskProbeTest, MalformedOperandsAreNamedFailures) {
         << result.errorMessage;
   };
   expectRefusal(h.probe(h.owner, false, {{h.role, beyondBits}}),
-                "VqlMaskProbe keep bits");
+                "MaskProbe keep bits");
   expectRefusal(
       h.probe(h.owner, false, {{h.role, keepBoth}, {h.role, keepNone}}),
-      "VqlMaskProbe dimensions must be unique");
+      "MaskProbe dimensions must be unique");
 
-  const auto badDefault = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+  const auto badDefault = h.vm.mintOpcode(OpcodeKind::MaskProbe);
   h.core.bindInput(badDefault, h.owner);
   h.core.bindInput(badDefault, h.arena.makeScalarCell(std::int64_t{7}));
   h.core.bindOutput(badDefault, h.arena.makeScalarCell(false));
-  expectRefusal(badDefault, "VqlMaskProbe default must be Boolean");
+  expectRefusal(badDefault, "MaskProbe default must be Boolean");
 
-  const auto noOutput = h.vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+  const auto noOutput = h.vm.mintOpcode(OpcodeKind::MaskProbe);
   h.core.bindInput(noOutput, h.owner);
   h.core.bindInput(noOutput, h.arena.makeScalarCell(false));
-  expectRefusal(noOutput, "VqlMaskProbe expects owner, default");
+  expectRefusal(noOutput, "MaskProbe expects owner, default");
 
   const auto memoized = h.probe(h.owner, false, {});
   const auto refusal  = h.vm.enableMemoization(memoized, "probe");
   ASSERT_FALSE(refusal);
-  EXPECT_NE(refusal.error().find("VqlMaskProbe cannot be memoized"),
+  EXPECT_NE(refusal.error().find("MaskProbe cannot be memoized"),
             std::string::npos)
       << refusal.error();
   EXPECT_FALSE(h.vm.isMemoized(memoized));
@@ -288,7 +288,7 @@ TEST(VortexMaskProbeTest, ProbeAndMaskAgreeAboutWhatWouldBeRemoved) {
     const auto before = h.fixtureLinks();
     const bool probed = h.answer(h.owner, item.defaultKeep, pairs);
 
-    const auto mask = h.vm.mintOpcode(OpcodeKind::VqlMaskLinks);
+    const auto mask = h.vm.mintOpcode(OpcodeKind::MaskLinks);
     h.core.bindInput(mask, h.owner);
     h.core.bindInput(mask, h.arena.makeScalarCell(item.defaultKeep));
     for (const auto &pair : pairs) {
@@ -374,7 +374,7 @@ struct ForeignProbeHarness {
   }
 
   bool answer(const bool defaultKeep, const std::vector<Pair> &pairs) {
-    const auto opcode = vm.mintOpcode(OpcodeKind::VqlMaskProbe);
+    const auto opcode = vm.mintOpcode(OpcodeKind::MaskProbe);
     core.bindInput(opcode, owner);
     core.bindInput(opcode, arena.makeScalarCell(defaultKeep));
     for (const auto &pair : pairs) {

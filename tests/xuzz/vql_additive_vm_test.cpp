@@ -81,7 +81,7 @@ struct Harness {
     for (const CellRef opcode : compiled.generatedOpcodes) {
       const auto kind = vm.getOpcodeKind(opcode);
       result.addOps += kind == OpcodeKind::VqlAdd;
-      result.boxOps += kind == OpcodeKind::VqlBoxScalar;
+      result.boxOps += kind == OpcodeKind::BoxScalar;
       result.frameOps += kind == OpcodeKind::InvokeFrame;
     }
     if (!compiled.cursor) {
@@ -511,7 +511,7 @@ TEST(VQLAdditiveVMTest, BinaryExpressionGraphSurvivesAstDestructionAndReload) {
     test_support::attachResultProbe(
         sourceCore, sourceVm, *compiled.terminalOpcode, compiled.resultSlots);
     EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlAdd), 0u);
-    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::VqlBoxScalar), 0u);
+    EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::BoxScalar), 0u);
     EXPECT_GT(countOpcode(sourceVm, compiled, OpcodeKind::InvokeFrame), 0u);
     Store store(scroll);
     compiler.exportToStore(store);
