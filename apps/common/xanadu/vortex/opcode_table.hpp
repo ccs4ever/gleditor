@@ -4,12 +4,12 @@
  *
  * Each opcode is described once, here, and every consumer derives from the row:
  * the VM's decode ceiling and operand-count checks, the mesh decode and its
- * purity allowlist, the export and stdlib raw-call refusals, vagent's arity,
- * variadic and impure tables, the stream-register and host-state predicates,
- * memoization eligibility, and the mnemonic VQL and VPL print when they
- * disassemble. Before this file
- * each of those kept its own list, and a new opcode that one list missed was
- * decoded by one layer and called unknown by the next.
+ * purity allowlist, the export and stdlib raw-call refusals, the operand
+ * shapes vagent's arity table reads, the stream-register and host-state
+ * predicates, memoization eligibility, and the mnemonic VQL and VPL print when
+ * they disassemble. Before this file each of those kept its own list, and a new
+ * opcode that one list missed was decoded by one layer and called unknown by
+ * the next.
  *
  * Adding an opcode is the enumerator in opcode_kind.hpp (appended: ordinals are
  * serialized and never move) plus one case in describe() below plus its VM
@@ -218,12 +218,12 @@ struct OpcodeInfo {
   std::string_view identifier;
   /// The canonical mnemonic every front end prints.
   std::string_view name;
-  /// The canonical operand shape the compilers emit and VAgent validates
-  /// (unless `vagentCanonicalIn/Out` overrides it). It is also the layout
-  /// reference for dimension operands: a slot at or past `in.fixed` is
-  /// optional. `acceptedForms`, when non-empty, is the VM's complete accepted
-  /// execution contract; it may be wider or narrower than this canonical
-  /// shape. Where the VM refuses another count it asks acceptsOperands().
+  /// The canonical operand shape the compilers emit and VAgent validates.
+  /// It is also the layout reference for dimension operands: a slot at or
+  /// past `in.fixed` is optional. `acceptedForms`, when non-empty, is the VM's
+  /// complete accepted execution contract; it may be wider or narrower than
+  /// this canonical shape. Where the VM refuses another count it asks
+  /// acceptsOperands().
   OperandCount in;
   OperandCount out;
   /// Every execution form the VM accepts, when the opcode has legacy forms
@@ -232,12 +232,6 @@ struct OpcodeInfo {
   /// the VM, export and mesh no longer have to infer acceptance from a single
   /// fixed+stride pair.
   AcceptedForms acceptedForms;
-  /// VAgent's canonical arity when it deliberately differs from the VM's
-  /// canonical shape. Unset means the row's `in`/`out`. VAgent never reads
-  /// `acceptedForms`: a legacy VM form is not automatically a valid VAgent
-  /// fragment.
-  std::optional<OperandCount> vagentCanonicalIn;
-  std::optional<OperandCount> vagentCanonicalOut;
   /// The executor already validates its own operand counts with a specific
   /// diagnostic (conversionShapeRefusal, Pow, SameCell, ...). The generic VM
   /// check leaves those rows alone; acceptedForms still describes them.
@@ -246,10 +240,6 @@ struct OpcodeInfo {
   /// Whether a sealed mesh artifact may contain it: its effects stay in the
   /// private arena and it is a function of the artifact alone.
   bool meshRunnable{false};
-  /// A structural write; vagent's validate refuses it inside a pure fragment.
-  bool impure{false};
-  /// Whether vagent's validate accepts it (a row in its arity table).
-  bool vagentValidates{false};
   /// Whether memoization may bypass the opcode body. False by default: a row
   /// opts in only when its outputs and effects are fully determined by the
   /// recorded input values. Control transfer, mutation, identity, host state
@@ -444,11 +434,10 @@ describe(const OpcodeKind kind) noexcept {
                       .in         = exactly(2),
                       .out        = exactly(1),
                       // One input is VQL's scalar copy; >=2 is arithmetic.
-                      .acceptedForms   = {form(exactly(1), exactly(1)),
-                                          form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+                      .acceptedForms = {form(exactly(1), exactly(1)),
+                                        form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Sub: // 1
     return OpcodeInfo{.kind       = OpcodeKind::Sub,
                       .identifier = "Sub",
@@ -456,51 +445,46 @@ describe(const OpcodeKind kind) noexcept {
                       .in         = exactly(2),
                       .out        = exactly(1),
                       // One input is legacy negation; Neg is canonical.
-                      .acceptedForms   = {form(exactly(1), exactly(1)),
-                                          form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+                      .acceptedForms = {form(exactly(1), exactly(1)),
+                                        form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Mul: // 2
-    return OpcodeInfo{.kind            = OpcodeKind::Mul,
-                      .identifier      = "Mul",
-                      .name            = "MUL",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Mul,
+                      .identifier    = "Mul",
+                      .name          = "MUL",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Div: // 3
-    return OpcodeInfo{.kind            = OpcodeKind::Div,
-                      .identifier      = "Div",
-                      .name            = "DIV",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Div,
+                      .identifier    = "Div",
+                      .name          = "DIV",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::DivMod: // 4
-    return OpcodeInfo{.kind            = OpcodeKind::DivMod,
-                      .identifier      = "DivMod",
-                      .name            = "DIV_MOD",
-                      .in              = exactly(2),
-                      .out             = exactly(2),
-                      .acceptedForms   = {form(atLeast(2), exactly(2))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::DivMod,
+                      .identifier    = "DivMod",
+                      .name          = "DIV_MOD",
+                      .in            = exactly(2),
+                      .out           = exactly(2),
+                      .acceptedForms = {form(atLeast(2), exactly(2))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Mod: // 5
-    return OpcodeInfo{.kind            = OpcodeKind::Mod,
-                      .identifier      = "Mod",
-                      .name            = "MOD",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Mod,
+                      .identifier    = "Mod",
+                      .name          = "MOD",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Neg: // 6
     return OpcodeInfo{.kind       = OpcodeKind::Neg,
                       .identifier = "Neg",
@@ -508,91 +492,82 @@ describe(const OpcodeKind kind) noexcept {
                       .in         = exactly(1),
                       .out        = exactly(1),
                       // VPL's monadic empty-rank form emits no operand.
-                      .acceptedForms   = {form(exactly(0), exactly(1)),
-                                          form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+                      .acceptedForms = {form(exactly(0), exactly(1)),
+                                        form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Eq: // 7
-    return OpcodeInfo{.kind            = OpcodeKind::Eq,
-                      .identifier      = "Eq",
-                      .name            = "EQ",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Eq,
+                      .identifier    = "Eq",
+                      .name          = "EQ",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Neq: // 8
-    return OpcodeInfo{.kind            = OpcodeKind::Neq,
-                      .identifier      = "Neq",
-                      .name            = "NEQ",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Neq,
+                      .identifier    = "Neq",
+                      .name          = "NEQ",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Lt: // 9
-    return OpcodeInfo{.kind            = OpcodeKind::Lt,
-                      .identifier      = "Lt",
-                      .name            = "LT",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Lt,
+                      .identifier    = "Lt",
+                      .name          = "LT",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Lte: // 10
-    return OpcodeInfo{.kind            = OpcodeKind::Lte,
-                      .identifier      = "Lte",
-                      .name            = "LTE",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Lte,
+                      .identifier    = "Lte",
+                      .name          = "LTE",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Gt: // 11
-    return OpcodeInfo{.kind            = OpcodeKind::Gt,
-                      .identifier      = "Gt",
-                      .name            = "GT",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Gt,
+                      .identifier    = "Gt",
+                      .name          = "GT",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Gte: // 12
-    return OpcodeInfo{.kind            = OpcodeKind::Gte,
-                      .identifier      = "Gte",
-                      .name            = "GTE",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Gte,
+                      .identifier    = "Gte",
+                      .name          = "GTE",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::And: // 13
-    return OpcodeInfo{.kind            = OpcodeKind::And,
-                      .identifier      = "And",
-                      .name            = "AND",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::And,
+                      .identifier    = "And",
+                      .name          = "AND",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Or: // 14
-    return OpcodeInfo{.kind            = OpcodeKind::Or,
-                      .identifier      = "Or",
-                      .name            = "OR",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Or,
+                      .identifier    = "Or",
+                      .name          = "OR",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Not: // 15
     return OpcodeInfo{.kind       = OpcodeKind::Not,
                       .identifier = "Not",
@@ -600,11 +575,10 @@ describe(const OpcodeKind kind) noexcept {
                       .in         = exactly(1),
                       .out        = exactly(1),
                       // VPL's monadic empty-rank form emits no operand.
-                      .acceptedForms   = {form(exactly(0), exactly(1)),
-                                          form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+                      .acceptedForms = {form(exactly(0), exactly(1)),
+                                        form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Link: // 16
     return OpcodeInfo{.kind       = OpcodeKind::Link,
                       .identifier = "Link",
@@ -616,8 +590,6 @@ describe(const OpcodeKind kind) noexcept {
                       .acceptedForms      = {form(exactly(3), exactly(1)),
                                              form(atLeast(4), atMost(1))},
                       .meshRunnable       = true,
-                      .impure             = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true,
                       .sourceMutatingFrom = 4,
@@ -630,8 +602,6 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .acceptedForms      = {form(atLeast(3), atLeast(0))},
                       .meshRunnable       = true,
-                      .impure             = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true,
                       .sourceMutatingFrom = 3,
@@ -648,8 +618,6 @@ describe(const OpcodeKind kind) noexcept {
                       // select append when operand 3 is true.
                       .acceptedForms      = {form(atLeast(3), atMost(1))},
                       .meshRunnable       = true,
-                      .impure             = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Structural,
                       .sourceMutatingFrom = 3,
                       .dimensionOperands  = {1}};
@@ -666,8 +634,6 @@ describe(const OpcodeKind kind) noexcept {
                                              form(exactly(3), exactly(1)),
                                              form(atLeast(4), atMost(1))},
                       .meshRunnable       = true,
-                      .impure             = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true,
                       .sourceMutatingFrom = 4};
@@ -681,8 +647,6 @@ describe(const OpcodeKind kind) noexcept {
                       // write's result.
                       .acceptedForms      = {form(atLeast(4), atLeast(0))},
                       .meshRunnable       = true,
-                      .impure             = true,
-                      .vagentValidates    = true,
                       .sourceMutatingFrom = 4};
   case OpcodeKind::Clone: // 21
     return OpcodeInfo{.kind               = OpcodeKind::Clone,
@@ -692,61 +656,55 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .acceptedForms      = {form(atLeast(1), atMost(1))},
                       .meshRunnable       = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Structural,
                       .sourceMutatingFrom = 1};
   case OpcodeKind::Jump: // 22
-    return OpcodeInfo{.kind            = OpcodeKind::Jump,
-                      .identifier      = "Jump",
-                      .name            = "JUMP",
-                      .in              = exactly(1),
-                      .out             = exactly(0),
-                      .acceptedForms   = {form(atLeast(1), exactly(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
+    return OpcodeInfo{.kind          = OpcodeKind::Jump,
+                      .identifier    = "Jump",
+                      .name          = "JUMP",
+                      .in            = exactly(1),
+                      .out           = exactly(0),
+                      .acceptedForms = {form(atLeast(1), exactly(0))},
+                      .meshRunnable  = true,
                       .controlTarget =
                           ControlTarget{.operand = 0, .transfers = true}};
   case OpcodeKind::Branch: // 23
-    return OpcodeInfo{.kind            = OpcodeKind::Branch,
-                      .identifier      = "Branch",
-                      .name            = "BRANCH",
-                      .in              = exactly(2),
-                      .out             = exactly(0),
-                      .acceptedForms   = {form(atLeast(2), exactly(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
+    return OpcodeInfo{.kind          = OpcodeKind::Branch,
+                      .identifier    = "Branch",
+                      .name          = "BRANCH",
+                      .in            = exactly(2),
+                      .out           = exactly(0),
+                      .acceptedForms = {form(atLeast(2), exactly(0))},
+                      .meshRunnable  = true,
                       .controlTarget =
                           ControlTarget{.operand = 1, .transfers = true}};
   case OpcodeKind::Call: // 24
-    return OpcodeInfo{.kind            = OpcodeKind::Call,
-                      .identifier      = "Call",
-                      .name            = "CALL",
-                      .in              = exactly(1),
-                      .out             = exactly(0),
-                      .acceptedForms   = {form(atLeast(1), exactly(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
+    return OpcodeInfo{.kind          = OpcodeKind::Call,
+                      .identifier    = "Call",
+                      .name          = "CALL",
+                      .in            = exactly(1),
+                      .out           = exactly(0),
+                      .acceptedForms = {form(atLeast(1), exactly(0))},
+                      .meshRunnable  = true,
                       .controlTarget =
                           ControlTarget{.operand = 0, .transfers = true}};
   case OpcodeKind::Return: // 25
-    return OpcodeInfo{.kind            = OpcodeKind::Return,
-                      .identifier      = "Return",
-                      .name            = "RETURN",
-                      .in              = exactly(0),
-                      .out             = exactly(0),
-                      .acceptedForms   = {form(atLeast(0), exactly(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Return,
+                      .identifier    = "Return",
+                      .name          = "RETURN",
+                      .in            = exactly(0),
+                      .out           = exactly(0),
+                      .acceptedForms = {form(atLeast(0), exactly(0))},
+                      .meshRunnable  = true};
   case OpcodeKind::Halt: // 26
     // A terminal marker, not a result port: compilers report their results
     // through CompilationResult::resultSlots. There is no operand wing.
-    return OpcodeInfo{.kind            = OpcodeKind::Halt,
-                      .identifier      = "Halt",
-                      .name            = "HALT",
-                      .in              = exactly(0),
-                      .out             = exactly(0),
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind         = OpcodeKind::Halt,
+                      .identifier   = "Halt",
+                      .name         = "HALT",
+                      .in           = exactly(0),
+                      .out          = exactly(0),
+                      .meshRunnable = true};
   case OpcodeKind::Nop: // 27
     return OpcodeInfo{.kind       = OpcodeKind::Nop,
                       .identifier = "Nop",
@@ -756,9 +714,8 @@ describe(const OpcodeKind kind) noexcept {
                       // The stdlib mints routine and acknowledgement shells as
                       // Nops with arbitrary operand and result wings; the
                       // executor ignores both. Keep those execution forms.
-                      .acceptedForms   = {form(atLeast(0), atLeast(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .acceptedForms = {form(atLeast(0), atLeast(0))},
+                      .meshRunnable  = true};
   case OpcodeKind::Bind: // 28
     return OpcodeInfo{
         .kind       = OpcodeKind::Bind,
@@ -767,19 +724,17 @@ describe(const OpcodeKind kind) noexcept {
         .in         = exactly(2),
         .out        = exactly(1),
         // VQL's `let` emits a one-input declaration when the source is absent.
-        .acceptedForms   = {form(exactly(1), atLeast(0)),
-                            form(atLeast(2), atMost(1))},
-        .meshRunnable    = true,
-        .vagentValidates = true};
+        .acceptedForms = {form(exactly(1), atLeast(0)),
+                          form(atLeast(2), atMost(1))},
+        .meshRunnable  = true};
   case OpcodeKind::Resolve: // 29
-    return OpcodeInfo{.kind            = OpcodeKind::Resolve,
-                      .identifier      = "Resolve",
-                      .name            = "RESOLVE",
-                      .in              = exactly(1),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Resolve,
+                      .identifier    = "Resolve",
+                      .name          = "RESOLVE",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true};
   case OpcodeKind::Assert: // 30
     return OpcodeInfo{.kind          = OpcodeKind::Assert,
                       .identifier    = "Assert",
@@ -788,8 +743,7 @@ describe(const OpcodeKind kind) noexcept {
                       .out           = exactly(0),
                       .acceptedForms = {form(between(1, 2), exactly(0))},
                       .executorChecksOperands = true,
-                      .meshRunnable           = true,
-                      .vagentValidates        = true};
+                      .meshRunnable           = true};
   case OpcodeKind::Abs: // 31
     return OpcodeInfo{.kind       = OpcodeKind::Abs,
                       .identifier = "Abs",
@@ -797,89 +751,80 @@ describe(const OpcodeKind kind) noexcept {
                       .in         = exactly(1),
                       .out        = exactly(1),
                       // VPL's monadic empty-rank form emits no operand.
-                      .acceptedForms   = {form(exactly(0), exactly(1)),
-                                          form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+                      .acceptedForms = {form(exactly(0), exactly(1)),
+                                        form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Min: // 32
-    return OpcodeInfo{.kind            = OpcodeKind::Min,
-                      .identifier      = "Min",
-                      .name            = "MIN",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Min,
+                      .identifier    = "Min",
+                      .name          = "MIN",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Max: // 33
-    return OpcodeInfo{.kind            = OpcodeKind::Max,
-                      .identifier      = "Max",
-                      .name            = "MAX",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Max,
+                      .identifier    = "Max",
+                      .name          = "MAX",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Clamp: // 34
-    return OpcodeInfo{.kind            = OpcodeKind::Clamp,
-                      .identifier      = "Clamp",
-                      .name            = "CLAMP",
-                      .in              = exactly(3),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(3), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Clamp,
+                      .identifier    = "Clamp",
+                      .name          = "CLAMP",
+                      .in            = exactly(3),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(3), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Trim: // 35
-    return OpcodeInfo{.kind            = OpcodeKind::Trim,
-                      .identifier      = "Trim",
-                      .name            = "TRIM",
-                      .in              = exactly(1),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Trim,
+                      .identifier    = "Trim",
+                      .name          = "TRIM",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::ToLower: // 36
-    return OpcodeInfo{.kind            = OpcodeKind::ToLower,
-                      .identifier      = "ToLower",
-                      .name            = "TO_LOWER",
-                      .in              = exactly(1),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::ToLower,
+                      .identifier    = "ToLower",
+                      .name          = "TO_LOWER",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::ToUpper: // 37
-    return OpcodeInfo{.kind            = OpcodeKind::ToUpper,
-                      .identifier      = "ToUpper",
-                      .name            = "TO_UPPER",
-                      .in              = exactly(1),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
-                      .memoizable      = true};
+    return OpcodeInfo{.kind          = OpcodeKind::ToUpper,
+                      .identifier    = "ToUpper",
+                      .name          = "TO_UPPER",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true,
+                      .memoizable    = true};
   case OpcodeKind::Unify: // 38
-    return OpcodeInfo{.kind            = OpcodeKind::Unify,
-                      .identifier      = "Unify",
-                      .name            = "UNIFY",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), atLeast(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Unify,
+                      .identifier    = "Unify",
+                      .name          = "UNIFY",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), atLeast(0))},
+                      .meshRunnable  = true};
   case OpcodeKind::IsVar: // 39
-    return OpcodeInfo{.kind            = OpcodeKind::IsVar,
-                      .identifier      = "IsVar",
-                      .name            = "IS_VAR",
-                      .in              = exactly(1),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(1), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind          = OpcodeKind::IsVar,
+                      .identifier    = "IsVar",
+                      .name          = "IS_VAR",
+                      .in            = exactly(1),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(1), exactly(1))},
+                      .meshRunnable  = true};
   case OpcodeKind::MakeVar: // 40
     return OpcodeInfo{.kind               = OpcodeKind::MakeVar,
                       .identifier         = "MakeVar",
@@ -888,7 +833,6 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .acceptedForms      = {form(atLeast(0), exactly(1))},
                       .meshRunnable       = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true};
   case OpcodeKind::MakeTerm: // 41
@@ -901,7 +845,6 @@ describe(const OpcodeKind kind) noexcept {
                       // compiler emit. VAgent's canonical term is functor+arg.
                       .acceptedForms      = {form(atLeast(1), exactly(1))},
                       .meshRunnable       = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true};
   case OpcodeKind::Deref: // 42
@@ -912,28 +855,25 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .acceptedForms      = {form(atLeast(1), exactly(1))},
                       .meshRunnable       = true,
-                      .vagentValidates    = true,
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true};
   case OpcodeKind::Choice: // 43
-    return OpcodeInfo{.kind            = OpcodeKind::Choice,
-                      .identifier      = "Choice",
-                      .name            = "CHOICE",
-                      .in              = exactly(1),
-                      .out             = exactly(0),
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
+    return OpcodeInfo{.kind         = OpcodeKind::Choice,
+                      .identifier   = "Choice",
+                      .name         = "CHOICE",
+                      .in           = exactly(1),
+                      .out          = exactly(0),
+                      .meshRunnable = true,
                       .controlTarget =
                           ControlTarget{.operand = 0, .transfers = false}};
   case OpcodeKind::Fail: // 44
-    return OpcodeInfo{.kind            = OpcodeKind::Fail,
-                      .identifier      = "Fail",
-                      .name            = "FAIL",
-                      .in              = exactly(0),
-                      .out             = exactly(0),
-                      .acceptedForms   = {form(atLeast(0), exactly(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Fail,
+                      .identifier    = "Fail",
+                      .name          = "FAIL",
+                      .in            = exactly(0),
+                      .out           = exactly(0),
+                      .acceptedForms = {form(atLeast(0), exactly(0))},
+                      .meshRunnable  = true};
   case OpcodeKind::Cut: // 45
     return OpcodeInfo{.kind       = OpcodeKind::Cut,
                       .identifier = "Cut",
@@ -943,17 +883,15 @@ describe(const OpcodeKind kind) noexcept {
                       // VQL emits the zero-input cut: the executor's barrier
                       // defaults to 0. VAgent's canonical cut carries one.
                       // The output wing is ignored by the executor.
-                      .acceptedForms   = {form(atLeast(0), atLeast(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+                      .acceptedForms = {form(atLeast(0), atLeast(0))},
+                      .meshRunnable  = true};
   case OpcodeKind::ChoiceDepth: // 46
-    return OpcodeInfo{.kind            = OpcodeKind::ChoiceDepth,
-                      .identifier      = "ChoiceDepth",
-                      .name            = "CHOICE_DEPTH",
-                      .in              = exactly(0),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(0), exactly(1))},
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind          = OpcodeKind::ChoiceDepth,
+                      .identifier    = "ChoiceDepth",
+                      .name          = "CHOICE_DEPTH",
+                      .in            = exactly(0),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(0), exactly(1))}};
   case OpcodeKind::MatchContract: // 47
     return OpcodeInfo{.kind                 = OpcodeKind::MatchContract,
                       .identifier           = "MatchContract",
@@ -1286,18 +1224,16 @@ describe(const OpcodeKind kind) noexcept {
                                    form(exactly(5), exactly(1), {1}),
                                    form(atLeast(6), exactly(1), {1, 4})),
                       .meshRunnable      = true,
-                      .vagentValidates   = true,
                       .outputPublication = OutputPublication::Structural,
                       .dimensionOperands = {1, 4}};
   case OpcodeKind::Find: // 82
-    return OpcodeInfo{.kind            = OpcodeKind::Find,
-                      .identifier      = "Find",
-                      .name            = "FIND",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true};
+    return OpcodeInfo{.kind          = OpcodeKind::Find,
+                      .identifier    = "Find",
+                      .name          = "FIND",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true};
   case OpcodeKind::FieldSet: // 83
     return OpcodeInfo{.kind               = OpcodeKind::FieldSet,
                       .identifier         = "FieldSet",
@@ -1306,31 +1242,27 @@ describe(const OpcodeKind kind) noexcept {
                       .out                = exactly(1),
                       .acceptedForms      = {form(atLeast(3), exactly(1))},
                       .meshRunnable       = true,
-                      .impure             = true,
-                      .vagentValidates    = true,
                       .sourceMutatingFrom = 3};
   case OpcodeKind::RunCall: // 84
-    return OpcodeInfo{.kind            = OpcodeKind::RunCall,
-                      .identifier      = "RunCall",
-                      .name            = "RUN_CALL",
-                      .in              = exactly(4),
-                      .out             = exactly(0),
-                      .acceptedForms   = {form(atLeast(4), exactly(0))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
+    return OpcodeInfo{.kind          = OpcodeKind::RunCall,
+                      .identifier    = "RunCall",
+                      .name          = "RUN_CALL",
+                      .in            = exactly(4),
+                      .out           = exactly(0),
+                      .acceptedForms = {form(atLeast(4), exactly(0))},
+                      .meshRunnable  = true,
                       .controlTarget =
                           ControlTarget{.operand = 2, .transfers = true},
                       .headOperand       = 0,
                       .dimensionOperands = {1}};
   case OpcodeKind::RunResume: // 85
-    return OpcodeInfo{.kind            = OpcodeKind::RunResume,
-                      .identifier      = "RunResume",
-                      .name            = "RUN_RESUME",
-                      .in              = exactly(2),
-                      .out             = exactly(1),
-                      .acceptedForms   = {form(atLeast(2), exactly(1))},
-                      .meshRunnable    = true,
-                      .vagentValidates = true,
+    return OpcodeInfo{.kind          = OpcodeKind::RunResume,
+                      .identifier    = "RunResume",
+                      .name          = "RUN_RESUME",
+                      .in            = exactly(2),
+                      .out           = exactly(1),
+                      .acceptedForms = {form(atLeast(2), exactly(1))},
+                      .meshRunnable  = true,
                       .controlTarget =
                           ControlTarget{.operand = 1, .transfers = true},
                       .headOperand = 0};
@@ -1416,7 +1348,6 @@ describe(const OpcodeKind kind) noexcept {
                       .name                  = "PROJECT_TOPOLOGY",
                       .in                    = pairsAfter(3),
                       .out                   = exactly(1),
-                      .vagentValidates       = true,
                       .stream                = true,
                       .meshRefusal           = kMeshProjectTopology,
                       .groupDimensionOperand = 0};
@@ -1427,7 +1358,6 @@ describe(const OpcodeKind kind) noexcept {
                       .in                    = pairsAfter(2),
                       .out                   = exactly(1),
                       .family                = Family::Probe,
-                      .vagentValidates       = true,
                       .meshRefusal           = kMeshMaskProbe,
                       .groupDimensionOperand = 0,
                       .rawCallRefusal        = kRawLinkProbe};
@@ -1437,7 +1367,6 @@ describe(const OpcodeKind kind) noexcept {
                       .name               = "CELL_OF_INT",
                       .in                 = exactly(1),
                       .out                = exactly(1),
-                      .vagentValidates    = true,
                       .readsHostState     = true,
                       .outputPublication  = OutputPublication::Reference,
                       .publishesReference = true,
@@ -1469,24 +1398,22 @@ describe(const OpcodeKind kind) noexcept {
                       .exportRefusal      = kExportEpochOfCell,
                       .rawCallRefusal     = kRawCellNumber};
   case OpcodeKind::ApplyPath: // 100
-    return OpcodeInfo{.kind            = OpcodeKind::ApplyPath,
-                      .identifier      = "ApplyPath",
-                      .name            = "APPLY_PATH",
-                      .in              = exactly(3),
-                      .out             = exactly(1),
-                      .vagentValidates = true,
-                      .stream          = true,
-                      .readsHostState  = true,
-                      .meshRefusal     = kMeshApplyPath,
-                      .handleOperand   = 1,
-                      .rawCallRefusal  = kRawCellNumber};
+    return OpcodeInfo{.kind           = OpcodeKind::ApplyPath,
+                      .identifier     = "ApplyPath",
+                      .name           = "APPLY_PATH",
+                      .in             = exactly(3),
+                      .out            = exactly(1),
+                      .stream         = true,
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshApplyPath,
+                      .handleOperand  = 1,
+                      .rawCallRefusal = kRawCellNumber};
   case OpcodeKind::ShapeHolds: // 101
     return OpcodeInfo{.kind               = OpcodeKind::ShapeHolds,
                       .identifier         = "ShapeHolds",
                       .name               = "SHAPE_HOLDS",
                       .in                 = exactly(5),
                       .out                = exactly(1),
-                      .vagentValidates    = true,
                       .readsHostState     = true,
                       .rawOperandSnapshot = true,
                       .meshRefusal        = kMeshShapeHolds,
@@ -1498,8 +1425,6 @@ describe(const OpcodeKind kind) noexcept {
                       .name               = "APPLY_SHAPE",
                       .in                 = exactly(5),
                       .out                = exactly(1),
-                      .impure             = true,
-                      .vagentValidates    = true,
                       .stream             = true,
                       .readsHostState     = true,
                       .sourceMutatingFrom = 0,
@@ -1507,17 +1432,16 @@ describe(const OpcodeKind kind) noexcept {
                       .handleOperand      = 1,
                       .rawCallRefusal     = kRawCellNumber};
   case OpcodeKind::ShapeProject: // 103
-    return OpcodeInfo{.kind            = OpcodeKind::ShapeProject,
-                      .identifier      = "ShapeProject",
-                      .name            = "SHAPE_PROJECT",
-                      .in              = exactly(5),
-                      .out             = exactly(1),
-                      .vagentValidates = true,
-                      .stream          = true,
-                      .readsHostState  = true,
-                      .meshRefusal     = kMeshShapeProject,
-                      .handleOperand   = 1,
-                      .rawCallRefusal  = kRawCellNumber};
+    return OpcodeInfo{.kind           = OpcodeKind::ShapeProject,
+                      .identifier     = "ShapeProject",
+                      .name           = "SHAPE_PROJECT",
+                      .in             = exactly(5),
+                      .out            = exactly(1),
+                      .stream         = true,
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshShapeProject,
+                      .handleOperand  = 1,
+                      .rawCallRefusal = kRawCellNumber};
   case OpcodeKind::ApplyLens: // 104
     // Closure family: it applies a held closure, so the VM runs it where it
     // runs ApplyClosure and refuses it wherever closure opcodes are refused
@@ -1753,29 +1677,6 @@ acceptedFormFor(const OpcodeKind kind, const std::size_t inputs,
   for (const auto &candidate : row.acceptedForms)
     if (candidate.in.accepts(inputs)) return true;
   return false;
-}
-
-/// The canonical shape VAgent validates. It never falls back to the VM's
-/// acceptedForms: a form the VM keeps for compatibility is not automatically
-/// a form the VAgent compiler may emit.
-[[nodiscard]] constexpr OperandCount vagentInputShape(const OpcodeInfo &row) {
-  return row.vagentCanonicalIn.value_or(row.in);
-}
-[[nodiscard]] constexpr OperandCount vagentOutputShape(const OpcodeInfo &row) {
-  return row.vagentCanonicalOut.value_or(row.out);
-}
-[[nodiscard]] constexpr OperandCount vagentInputShape(const OpcodeKind kind) {
-  return vagentInputShape(opcodeInfo(kind));
-}
-[[nodiscard]] constexpr OperandCount vagentOutputShape(const OpcodeKind kind) {
-  return vagentOutputShape(opcodeInfo(kind));
-}
-[[nodiscard]] constexpr bool vagentAcceptsOperands(const OpcodeKind kind,
-                                                   const std::size_t inputs,
-                                                   const std::size_t outputs) {
-  const auto &row = opcodeInfo(kind);
-  return row.vagentValidates && vagentInputShape(row).accepts(inputs) &&
-         vagentOutputShape(row).accepts(outputs);
 }
 
 /// The largest input count a shape can carry in the uint8_t operand domain.

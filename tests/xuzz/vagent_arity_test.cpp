@@ -7,13 +7,15 @@
 #include <vector>
 
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vagent/opcode_policy.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 // vagent's `validate` knows an op kind only through the bound arity table,
-// which mintMetaBindSet reads off the VM's opcode table. These tests prove that
-// reading: a kind the VM decodes is in vagent's table exactly when its row says
-// vagentValidates, with the row's arity, strides and impurity.
+// which mintMetaBindSet builds from VAgent's opcode policy and the VM's opcode
+// table. These tests prove that build: a kind the VM decodes is in vagent's
+// table exactly when the policy validates it, with the row's arity and strides
+// and the policy's impurity.
 namespace {
 
 using zigzag::CellRef;
@@ -74,7 +76,7 @@ TEST(VagentArityTest, EveryOpcodeIsInTheTableExactlyWhenItsRowSaysSo) {
     const auto kind   = static_cast<OpcodeKind>(ordinal);
     const auto op     = h.vm.mintOpcode(kind);
     const auto report = h.meta->validate(op, {.runReachable = false});
-    EXPECT_EQ(refusedAsAbsent(report), !opcodeInfo(kind).vagentValidates)
+    EXPECT_EQ(refusedAsAbsent(report), !xanadu::vagent::vagentValidates(kind))
         << "opcode ordinal " << ordinal << ": " << report.detail;
   }
 }
@@ -92,19 +94,128 @@ TEST(VagentArityTest, TheBoundTablesCarryTheRowsArityStrideAndImpurity) {
   std::vector<std::int64_t> arity, strides, impure;
   for (const auto &row : zigzag::vortex::opcodeTable) {
     const auto ordinal = static_cast<std::int64_t>(row.kind);
-    if (!row.vagentValidates) continue;
-    const auto in  = zigzag::vortex::vagentInputShape(row);
-    const auto out = zigzag::vortex::vagentOutputShape(row);
+    if (!xanadu::vagent::vagentValidates(row.kind)) continue;
+    const auto in  = xanadu::vagent::vagentInputShape(row.kind);
+    const auto out = xanadu::vagent::vagentOutputShape(row.kind);
     arity.insert(arity.end(), {ordinal, in.fixed, out.fixed});
     if (in.variadic())
       strides.insert(
           strides.end(),
           {ordinal, in.stride,
            static_cast<std::int64_t>(zigzag::vortex::maximumInputCount(in))});
-    if (row.impure) impure.push_back(ordinal);
+    if (xanadu::vagent::vagentImpure(row.kind)) impure.push_back(ordinal);
   }
   EXPECT_EQ(ints(binds.arityTable), arity);
   EXPECT_EQ(ints(binds.variadicKinds), strides);
+  EXPECT_EQ(ints(binds.impureKinds), impure);
+}
+
+// The bound tables exactly as mintMetaBindSet built them before OAF-2 moved
+// VAgent's policy out of the opcode table (captured from that build). The
+// derived tests above recompute the expectation from the same policy they
+// check, so only a fixed capture proves the move changed no cell. A card that
+// changes which kinds VAgent accepts, or a canonical shape, updates it on
+// purpose.
+TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
+  struct Triple {
+    OpcodeKind kind;
+    std::int64_t a;
+    std::int64_t b;
+  };
+  constexpr std::array kArity{
+      Triple{OpcodeKind::Add, 2, 1},
+      Triple{OpcodeKind::Sub, 2, 1},
+      Triple{OpcodeKind::Mul, 2, 1},
+      Triple{OpcodeKind::Div, 2, 1},
+      Triple{OpcodeKind::DivMod, 2, 2},
+      Triple{OpcodeKind::Mod, 2, 1},
+      Triple{OpcodeKind::Neg, 1, 1},
+      Triple{OpcodeKind::Eq, 2, 1},
+      Triple{OpcodeKind::Neq, 2, 1},
+      Triple{OpcodeKind::Lt, 2, 1},
+      Triple{OpcodeKind::Lte, 2, 1},
+      Triple{OpcodeKind::Gt, 2, 1},
+      Triple{OpcodeKind::Gte, 2, 1},
+      Triple{OpcodeKind::And, 2, 1},
+      Triple{OpcodeKind::Or, 2, 1},
+      Triple{OpcodeKind::Not, 1, 1},
+      Triple{OpcodeKind::Link, 4, 1},
+      Triple{OpcodeKind::Break, 3, 1},
+      Triple{OpcodeKind::New, 4, 1},
+      Triple{OpcodeKind::Value, 4, 1},
+      Triple{OpcodeKind::Splice, 4, 1},
+      Triple{OpcodeKind::Clone, 1, 1},
+      Triple{OpcodeKind::Jump, 1, 0},
+      Triple{OpcodeKind::Branch, 2, 0},
+      Triple{OpcodeKind::Call, 1, 0},
+      Triple{OpcodeKind::Return, 0, 0},
+      Triple{OpcodeKind::Halt, 0, 0},
+      Triple{OpcodeKind::Nop, 0, 0},
+      Triple{OpcodeKind::Bind, 2, 1},
+      Triple{OpcodeKind::Resolve, 1, 1},
+      Triple{OpcodeKind::Assert, 1, 0},
+      Triple{OpcodeKind::Abs, 1, 1},
+      Triple{OpcodeKind::Min, 2, 1},
+      Triple{OpcodeKind::Max, 2, 1},
+      Triple{OpcodeKind::Clamp, 3, 1},
+      Triple{OpcodeKind::Trim, 1, 1},
+      Triple{OpcodeKind::ToLower, 1, 1},
+      Triple{OpcodeKind::ToUpper, 1, 1},
+      Triple{OpcodeKind::Unify, 2, 1},
+      Triple{OpcodeKind::IsVar, 1, 1},
+      Triple{OpcodeKind::MakeVar, 0, 1},
+      Triple{OpcodeKind::MakeTerm, 2, 1},
+      Triple{OpcodeKind::Deref, 1, 1},
+      Triple{OpcodeKind::Choice, 1, 0},
+      Triple{OpcodeKind::Fail, 0, 0},
+      Triple{OpcodeKind::Cut, 1, 0},
+      Triple{OpcodeKind::ChoiceDepth, 0, 1},
+      Triple{OpcodeKind::Linked, 4, 1},
+      Triple{OpcodeKind::Find, 2, 1},
+      Triple{OpcodeKind::FieldSet, 3, 1},
+      Triple{OpcodeKind::RunCall, 4, 0},
+      Triple{OpcodeKind::RunResume, 2, 1},
+      Triple{OpcodeKind::ProjectTopology, 3, 1},
+      Triple{OpcodeKind::MaskProbe, 2, 1},
+      Triple{OpcodeKind::CellOfInt, 1, 1},
+      Triple{OpcodeKind::ApplyPath, 3, 1},
+      Triple{OpcodeKind::ShapeHolds, 5, 1},
+      Triple{OpcodeKind::ApplyShape, 5, 1},
+      Triple{OpcodeKind::ShapeProject, 5, 1},
+  };
+  constexpr std::array kVariadic{
+      Triple{OpcodeKind::Linked, 2, 6},
+      Triple{OpcodeKind::ProjectTopology, 2, 255},
+      Triple{OpcodeKind::MaskProbe, 2, 255},
+  };
+  constexpr std::array kImpure{
+      OpcodeKind::Link,       OpcodeKind::Break,  OpcodeKind::New,
+      OpcodeKind::Value,      OpcodeKind::Splice, OpcodeKind::FieldSet,
+      OpcodeKind::ApplyShape,
+  };
+  const auto flatten = [](const auto &triples) {
+    std::vector<std::int64_t> values;
+    for (const Triple &t : triples)
+      values.insert(values.end(),
+                    {static_cast<std::int64_t>(t.kind), t.a, t.b});
+    return values;
+  };
+  std::vector<std::int64_t> impure;
+  for (const auto kind : kImpure)
+    impure.push_back(static_cast<std::int64_t>(kind));
+
+  Harness h;
+  const auto &binds = h.meta->binds().validate;
+  const auto step   = h.core.dims().step;
+  const auto ints   = [&](const zigzag::CellRef head) {
+    std::vector<std::int64_t> values;
+    for (const auto cell : zigzag::rankAfter(h.arena, head, step))
+      values.push_back(h.arena.asInt64(cell).value_or(-1));
+    return values;
+  };
+  EXPECT_EQ(h.arena.asInt64(binds.linkedCeiling), std::int64_t{110});
+  EXPECT_EQ(ints(binds.arityTable), flatten(kArity));
+  EXPECT_EQ(ints(binds.variadicKinds), flatten(kVariadic));
   EXPECT_EQ(ints(binds.impureKinds), impure);
 }
 
@@ -190,21 +301,21 @@ TEST(VagentArityTest, VagentCanonicalShapesAreNotTheVmsLegacyAcceptedForms) {
            Case{OpcodeKind::Find, 2, 3},
            Case{OpcodeKind::FieldSet, 3, 4},
        }) {
-    EXPECT_TRUE(zigzag::vortex::vagentAcceptsOperands(
-        kind, canonical, zigzag::vortex::vagentOutputShape(kind).fixed))
+    EXPECT_TRUE(xanadu::vagent::vagentAcceptsOperands(
+        kind, canonical, xanadu::vagent::vagentOutputShape(kind).fixed))
         << zigzag::vortex::opcodeInfo(kind).identifier;
-    EXPECT_FALSE(zigzag::vortex::vagentAcceptsOperands(
-        kind, legacy, zigzag::vortex::vagentOutputShape(kind).fixed))
+    EXPECT_FALSE(xanadu::vagent::vagentAcceptsOperands(
+        kind, legacy, xanadu::vagent::vagentOutputShape(kind).fixed))
         << zigzag::vortex::opcodeInfo(kind).identifier;
     EXPECT_TRUE(zigzag::vortex::acceptsOperands(
-        kind, legacy, zigzag::vortex::vagentOutputShape(kind).fixed))
+        kind, legacy, xanadu::vagent::vagentOutputShape(kind).fixed))
         << zigzag::vortex::opcodeInfo(kind).identifier;
     EXPECT_TRUE(h.validateShape(kind, canonical,
-                                zigzag::vortex::vagentOutputShape(kind).fixed)
+                                xanadu::vagent::vagentOutputShape(kind).fixed)
                     .ok)
         << zigzag::vortex::opcodeInfo(kind).identifier;
     EXPECT_FALSE(h.validateShape(kind, legacy,
-                                 zigzag::vortex::vagentOutputShape(kind).fixed)
+                                 xanadu::vagent::vagentOutputShape(kind).fixed)
                      .ok)
         << zigzag::vortex::opcodeInfo(kind).identifier;
   }
@@ -230,7 +341,7 @@ TEST(VagentArityTest, VmOnlyOutputAndEmptyOperandFormsAreNotVagentCanonical) {
        }) {
     EXPECT_TRUE(zigzag::vortex::acceptsOperands(kind, inputs, outputs))
         << zigzag::vortex::opcodeInfo(kind).identifier;
-    EXPECT_FALSE(zigzag::vortex::vagentAcceptsOperands(kind, inputs, outputs))
+    EXPECT_FALSE(xanadu::vagent::vagentAcceptsOperands(kind, inputs, outputs))
         << zigzag::vortex::opcodeInfo(kind).identifier;
   }
 }

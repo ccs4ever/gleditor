@@ -1,6 +1,7 @@
 #include "common/xanadu/vagent/meta.hpp"
 
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vagent/opcode_policy.hpp"
 #include "common/xanadu/vagent/pattern_vars.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/term_args.hpp"
@@ -122,12 +123,12 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
 
   // Canonical VAgent arity, one (op, in, out) triple per validatable
   // kind on the table cell's `+d.step` rank, plus the variadic strides and
-  // impure kinds, all read off the VM's opcode table. VAgent deliberately
-  // uses the row's canonical `in`/`out` (or its vagentCanonical override),
-  // never `acceptedForms`: the VM's legacy forms are executable but are not
-  // shapes the VAgent compiler may emit. A bounded variadic row carries
-  // (kind, stride, maxInputCount), so Linked's canonical filter form is 4 or
-  // 6, not 8.
+  // impure kinds. Which kinds is VAgent's policy (opcode_policy.hpp); their
+  // shapes are the opcode table's. VAgent deliberately uses the row's
+  // canonical `in`/`out`, never `acceptedForms`: the VM's legacy forms are
+  // executable but are not shapes the VAgent compiler may emit. A bounded
+  // variadic row carries (kind, stride, maxInputCount), so Linked's canonical
+  // filter form is 4 or 6, not 8.
   const auto stepDim   = core.dims().step;
   CellRef tableTail    = binds.validate.arityTable;
   CellRef variadicTail = binds.validate.variadicKinds;
@@ -138,10 +139,10 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
     tail = cell;
   };
   for (const auto &row : zigzag::vortex::opcodeTable) {
-    if (!row.vagentValidates) continue;
+    if (!vagentValidates(row.kind)) continue;
     const auto ordinal = static_cast<std::int64_t>(row.kind);
-    const auto in      = zigzag::vortex::vagentInputShape(row);
-    const auto out     = zigzag::vortex::vagentOutputShape(row);
+    const auto in      = vagentInputShape(row.kind);
+    const auto out     = vagentOutputShape(row.kind);
     append(tableTail, ordinal);
     append(tableTail, in.fixed);
     append(tableTail, out.fixed);
@@ -151,7 +152,7 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
       append(variadicTail,
              static_cast<std::int64_t>(zigzag::vortex::maximumInputCount(in)));
     }
-    if (row.impure) append(impureTail, ordinal);
+    if (vagentImpure(row.kind)) append(impureTail, ordinal);
   }
 
   // The durable lineage record lowerProgram filed beside the image —
