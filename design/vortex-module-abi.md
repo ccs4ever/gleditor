@@ -1,138 +1,170 @@
 # Vortex module system and public VM–frontend ABI
 
-Status: proposal, 2026-12-12. Evidence tree: `/data/git/gleditor-restore/.worktrees/vql-completion`,
-head `0233172f251d79fabdefc3f63791d2ac123bb708`. This is a design document only. It changes no
-source, format, fixture, build, or test.
+Version: **revision 8**, after round-7 critique, 2026-12-12. Revision 1 is commit `18b601d9`;
+revisions 2 to 7 are the earlier round revisions that the critics reviewed. The critiques and the
+editor's dispositions are in
+[`projects/vortex-module-abi-review/`](projects/vortex-module-abi-review/) (`r1-disposition.md` to
+`r7-disposition.md`). The conditional VQL scalar extraction (inline templates, `VqlAdd`,
+`VqlCompare`) moved to [`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md) in this
+revision. This document keeps its decision record and the hooks it reserves (§12, §17).
 
-Inputs are the five workstream reports in `.logs/w1/` (`vortex-module-abi-wildcard.md`,
-`vql-functions-modules.md`, `frontend-module-systems.md`, `vql-compare-add-routines.md`,
-`opcode-frontend-audit.md`) and `owner-rulings.md`. The wildcard report's scenario map names
-S01–S18, but its detailed sections stop at S12; this proposal treats all eighteen map rows as
-requirements and marks the last six explicitly where they shape the design.
+Status: proposal. This is a design document only. It changes no source, format, fixture, build, or
+test. Every change to an existing file is listed in the [Proposal Register](#14-proposal-register)
+and needs owner approval. Register entries are numbered `PR-1` and up. The tree already uses `P16`
+for VAgent's end-of-turn checkpoint ceremony (`V/mesh_actor.hpp:260-273`, `X/vagent/p16.hpp`), so
+this register is `PR-n` and the document never writes a bare `P<k>` for a register entry.
 
-A search of `design/` finds no equivalent module/ABI proposal. The only filename match,
+Evidence: the `vql-completion` worktree at the revision date. Every claim about existing code
+carries a `file:line` citation checked against that tree; line numbers drift, so re-check before
+implementing. Paths are abbreviated `X/` for `apps/common/xanadu/`, `V/` for `X/vortex/`, and `Z/`
+for `X/zigzag/`. This document depends on no untracked file. Where it relies on an owner ruling, it
+restates the ruling.
+
+A search of `design/` finds no equivalent module/ABI proposal. The only related file,
 `design/vagent-module-checking-plan.md`, is a plan for VAgent's source-level import catalog and
 template checking. It is an input to this design, not a competing VM module ABI.
 
 ## 1. Decisions in one page
 
-The proposal makes these decisions:
-
-1. **A module is the unit of code identity, dependency, authority, loading, and lifetime.** A symbol
-   is a named export of a module. A query, agent image, array expression, predicate package, or
-   procedure is not a different kind of module; it is a frontend payload over one module mechanism.
+1. **A module is the unit of code identity, dependency, loading, and lifetime.** A symbol is a named
+   export of a module. A query, agent image, array expression, predicate package, or procedure is a
+   frontend payload over one module mechanism, not a different kind of module.
 1. **VM/core owns mechanism; frontends own language policy.** Core owns manifests, identity,
-   resolution, lifecycle, handles, values, activation, ownership, budgets, faults, services,
-   determinism, relocation, and atomic generation publication. A frontend owns syntax, types,
-   purity, import-name precedence, clause order, generator semantics, array view semantics,
-   laziness, and state migration.
-1. **Keep the spatial projection, add a real descriptor.** `home +d.stdlib`, `module +d.symbols`,
-   and `symbol +d.values` remain the store geometry. The first-match/duplicate-append behavior does
-   not. One canonical module/symbol descriptor in `vortex/` drives host, store, and mesh loading.
+   resolution, lifecycle, handles, values, activation, ownership, budgets, faults, relocation, and
+   atomic generation publication. A frontend owns syntax, types, purity, import-name precedence,
+   clause order, generator semantics, array view semantics, laziness, and state migration.
+1. **Cells are authoritative.** `home +d.stdlib`, `module +d.symbols`, and `symbol +d.values` stay
+   the store geometry. The first-match/duplicate-append behavior does not. One canonical descriptor
+   in `V/` drives host, store, and mesh loading, and every record is a cell arrangement that obeys
+   the two-degree rule (no two cells link to one target along one dimension and direction, §6.3). A
+   closed enumeration is a per-record scalar cell, never a shared cell. `module.bencode` is a
+   derived transport rendering, checked by digest.
 1. **Content identity, not spelling.** A `ModuleId` is a SHA-256 commitment to the canonical
-   manifest and code closure. `std:math`, a version string, a filesystem path, and a store edition
-   are locators or labels, not identity. Dependencies are resolved to exact `ModuleId`s before
-   publication; source version constraints belong to the compiler/lock layer.
+   manifest and the code closure, stored as lowercase hex text. The closure is a declared-root,
+   bounded walk (§6.4). Paths, versions, filesystem locations, and store editions are labels, not
+   identity. Dependencies resolve to exact `ModuleId`s before publication.
 1. **The public ABI is a C++23 source ABI with opaque generational handles.** It is not a stable C
-   binary ABI and does not make in-process native plugins safe. Frontends compile against
-   `vortex/module_abi.hpp`; callers never dereference a handle, a `CellRef`, or a VM pointer. Native
-   and untrusted-process ABIs are separate, deferred boundaries.
-1. **Absence is a value, references are references, and scalars are exact.** `Absent`, `false`, an
-   empty stream, and an empty reference are different. A cell reference never travels as an Int64.
-   `CellHandle` is arena-bound; portable references are a separate variant used only at IO/mesh
-   boundaries. NaN and text/scalar canonicalization rules are explicit.
-1. **Every effect needs an explicit grant and every call has a budget vector.** A manifest requests
-   authority; it does not confer it. Purity flags are metadata, not security. Work, memory,
-   allocation count, depth, host calls, stream items, and effects have separate counters. Replay
-   grade determinism additionally pins scheduler and host inputs.
-1. **Activations bind immutable module generations.** Installation is atomic and does not mutate a
-   running symbol table. New activations use an explicitly published generation; old activations
-   finish on their old generation; draining and unload are observable. State migration is a frontend
-   entry point, never an inferred structural patch.
-1. **One callable model covers graph routines, VQL frames/closures, VAgent fragments, Vicon
-   generators, and logic predicates.** The call convention says which invocation mechanism is used;
-   it does not turn every export into a one-entry-op/one-result function. Streams, predicates,
-   views, compile-time entries, data constructors, and native entries have distinct symbol kinds.
-1. **VqlAdd extracts first; VqlCompare follows after its shared callers have an honest home.** Both
-   use compiler-resolved routines in a VQL-owned `std:vql` module. Non-suspending routines may be
-   instantiated as call-site graph templates, preserving sealed-mesh execution without pretending
-   that `Call` has frame isolation. VqlCompare is not retired while `equalByValue` remains an
-   unowned copy of its policy.
+   binary ABI. Frontends compile against `V/module_abi.hpp`; callers never dereference a handle, a
+   `CellRef`, or a VM pointer. A module lives in one context's arena over one base (§7.2).
+1. **Absence is a value, references are references, scalars are exact.** `Absent`, `false`, zero,
+   empty text, and an empty stream are different. A reference to a cell that is gone reads as
+   `Absent`. A cell never travels as an Int64. The ABI `Value` is a projection of the existing
+   `CellValue` (`V/vortex_core.hpp:56`), not a fourth value model.
+1. **Reuse the existing accounting.** Budgets are the arena's work fuel, the VM's cycle count, and
+   the arena's cell and scratch limits, and the frame limits, with root defaults in
+   `system://settings`. Actor admission stays `ActorGrant`. Typed failures extend `FaultKind`. No
+   parallel ledger, grant model, or fault enum is added (§7.7, §7.8).
+1. **Activations bind immutable module generations.** A generation is published by one link on the
+   `d.stdlib` rank after its cells are built and validated, and that link is the last write in every
+   regime. Published code is never written: a call writes activation cells and the cells of an
+   instance image, and the arena's write scan finds any other write where the call's outcome is
+   produced, before the host sees it (§6.4, PR-22; installer modules are outside the guarantee).
+   Retirement is one plain unlink and is refused while a live published generation depends on the
+   module. `ModuleSet` and path indexes are derived caches (§6.7).
+1. **Scopes and streams are strictly LIFO, with one owner each.** The arena's mark stack, the VM's
+   single choice stack, and its single-owner cursors force nesting. A `CallScope` owns one LIFO
+   entry and a stream is its own entry above it. Ending a scope closes every entry above it, so an
+   early return never poisons the context, and a scope above an open stream can only roll back. An
+   out-of-order `pull`, `close`, or call returns `NotInnermost` before touching the VM (§7.5).
+   Independent streams need independent contexts. One retention subsystem keeps a long-lived
+   context's arena bounded, says what it cannot collect, and reports when its bound fails (§7.14).
+1. **One callable model.** Graph routines, VQL frames and closures, VAgent fragments, Vicon
+   generators, logic predicates, and in-tree native stdlib routines are distinct symbol kinds over
+   one descriptor. Descriptors derive from the existing frame and closure cells, which stay the
+   executable truth (§9). The host can call frame, fragment, and generator callees, including
+   `Stream` ports (§7.6).
+1. **Two tiers.** The REQUIRED CORE tier is what current frontends need now. The RESERVED EXTENSION
+   tier (sandbox, replay trace, debug sink, effect staging, native plugins, quotas beyond existing
+   counters, subscriptions, borrow and move capture) is named, refused by name when absent, and not
+   funded. It is a conformance constraint on the core, not machinery on the core's critical path
+   (§17).
+1. **`VqlAdd` extraction is measured, fails its gate, and is its own document.** The default outcome
+   is that opcodes 58 and 65 stay VQL-owned until a cheaper design exists. The core carries no
+   inline-template machinery; the conditional card and its evidence are in
+   `vortex-vql-scalar-extraction.md` (§12, U-Q1).
 
 ## 2. Problem and current state
 
 ### 2.1 The common mechanism is too shallow for its clients
 
-`VortexCore::findModule` scans `home +d.stdlib` for text, `getOrCreateModule` appends a path, and
-`exportSymbol` appends a symbol with a `+d.values` entry. `VortexStdLib::resolve` takes the first
-matching module and symbol. That is enough for `std:math/abs`; it is not enough for reusable
-language modules:
+- `VortexCore::findModule` scans `home +d.stdlib` for text and returns the first match
+  (`V/vortex_core.cpp:198-203`). `getOrCreateModule` appends a module cell (`:205-214`).
+  `exportSymbol` unconditionally makes a symbol cell and appends it, linking `symbol +d.values` to
+  the entry op (`:216-224`). `VortexStdLib::resolve` splits at the first `/` and takes the first
+  module and the first symbol of that name (`V/vortex_stdlib.cpp:565-582`).
+- Duplicates are real today. `VortexStdLib`'s constructor calls `bootstrap()`
+  (`V/vortex_stdlib.cpp:46-50`) and `VortexHost` calls it again for the primary context and for
+  every extra worker context (`V/vortex_host.cpp:151,156`). Each `exportSymbol` appends, so the
+  second call duplicates every standard symbol, and first-match resolution hides it. A duplicate
+  refusal would fail the host's first start. Making `bootstrap` idempotent is PR-11.
+- `VortexStdLib::call` is a host spawn-and-run helper. It throws while guards or activation frames
+  are active (`V/vortex_stdlib.cpp:610-616`), writes arguments into compiler-internal operand slots
+  or an unbound entry's input wings (`:822-850`), runs at a hard-coded 100 cycles (`:829,847`), and
+  returns `{}` for an unresolved path, a failed run, and a spent budget alike (`:601-608,830-833`).
+- Native stdlib routines are not graphs. `RoutineKind` has 21 table rows
+  (`V/vortex_stdlib.hpp:91-130`) that `call` runs in a C++ switch, and `routineBindings_` maps 88
+  further graph routines to input and output parameter cells (`V/vortex_stdlib.hpp:655-660`). A
+  module system that only describes graph entries cannot describe the standard library.
+- Persistence has three roads with three relocation rules: VQL/VPL `exportProgram`, stdlib module
+  export and import (`V/vortex_stdlib.cpp:3553-3791`), and VAgent lineage seeding
+  (`X/vagent/lineage.cpp:123,236`). Each vouches for reference cells in
+  `PromotionBudget::relocatedHandles` (`Z/arena_manifold.hpp:397-402`) by its own rule (§6.9).
 
-- there is no signature, dependency manifest, collision rule, initializer, version, capability
-  record, or service requirement on an ordinary export;
-- duplicate exports are silently ambiguous and resolution order decides the winner;
-- a module path is text, not a versioned or content-verified identity;
-- there is no source import resolver, lock record, initialization protocol, or hot-generation
-  publication;
-- persistence has three roads: VQL/VPL `exportProgram`, stdlib module promotion, and VAgent lineage
-  seeding, with overlapping but different relocation rules.
-
-The frontends have therefore grown private mechanisms: VQL session definitions and frame/closure
-descriptors, VPL view provenance and `targetLibrary`, VAgent fragments and lineage shapes, Vicon
-procedure tables and resume state, Vprolog's functor-only predicate map, and VLACE's parsed-but-
-ignored imports. Vlog is a shared logic runtime, not a module language.
+The frontends grew private mechanisms: VQL session definitions and frame/closure descriptors, VPL
+view provenance and `targetLibrary`, VAgent fragments and lineage shapes, Vicon procedure tables,
+Vprolog's functor-only predicate map, and VLACE's parsed-but-ignored imports.
 
 `targetLibrary` is the sharpest example. VQL and VPL each export one whole compiled program under
-one configured name. That symbol has no parameter names, kinds, presence/default protocol, captures,
-result contract, dependencies, or effects. `VortexStdLib::call` then writes host arguments into
-compiler-internal graph operand slots. It is a whole-program packaging switch, not a function
-library ABI.
+one configured name (`X/vql/compiler.hpp:156`, `X/vpl/compiler.hpp:32`, `X/vql/compiler.cpp:1452`,
+`X/vpl/compiler.cpp:1004`), with no parameter names, kinds, presence protocol, captures, or result
+contract, and `VortexStdLib::call` writes host arguments into compiler-internal operand slots. It is
+a whole-program packaging switch, not a function library.
 
 ### 2.2 The real callable mechanisms are worth preserving
 
-The design does not start from zero. It lifts mechanisms already exercised by tests:
-
 - VQL frame descriptors distinguish `Cell`, `Stream`, and private `Groups` ports, hidden capture
-  streams, presence bits, rest parameters, named formals, defaults, result ports, and bounded
-  activation depth.
+  streams, presence bits, rest parameters, named formals, defaults, and result ports
+  (`V/vortex_vm.hpp:110-122,149-186`). Since ops format 8 they are cells on `d.vortex.frame`
+  (`X/segmented_ops_spool.hpp:85-97`).
 - VQL closure values carry capture streams; VQL and VLACE use `CreateClosure`, `ApplyClosure`,
-  `InvokeFrame`, and `ReturnFrame`. Escaping closures keep their creator-frame data alive.
-- VAgent fragment descriptors carry entry, ordered parameter metadata, result/produced records,
-  purity/closedness, references, and a replay recipe. Its `d.target-module` symbolic rebinding is
-  stronger than VQL's name-only library options.
-- VPL views carry axes, reversal, bounds, enclosure, and dependency cells. Flattening those into a
-  generic vector would change meaning.
-- Vicon procedures produce zero or more results and use VM-owned resume tokens. Vprolog predicates
-  need `(functor, arity)` identity and clause-order/update-view semantics.
-- `InvokeFrame` isolates recursive VM activations. `VortexStdLib::call` does not: it is a host
-  spawn-and-run helper that refuses while guards or activation frames are active. Recursion is not
-  evidence of safe host reentrancy.
-- A `WorkerContext` owns a share-nothing arena/core/VM/stdlib bundle over a shared base. That is the
-  threading and isolation unit the ABI must expose rather than hide behind a global VM pointer.
+  `InvokeFrame`, and `ReturnFrame`. A held closure is a cell tree plus an epoch box
+  (`V/held_closure.hpp`).
+- VAgent fragment descriptors carry entry, ordered parameter metadata, result records, purity, and a
+  replay recipe. `RunCall` follows a member symbol's `+d.values` head and skips the `$owner`
+  parameter (`V/vortex_vm.cpp:3907-3919,3957-3966`); OAF-5 moves that policy to VAgent.
+- VPL views carry axes, reversal, bounds, enclosure, and dependency cells.
+- Vicon procedures produce zero or more results and use VM-owned resume tokens
+  (`V/vortex_vm.hpp:946-955`). Vprolog predicates need `(functor, arity)` identity; its compiler
+  ignores the arity argument and keys a map by name text (`X/vprolog/compiler.cpp:20-31`).
+- `InvokeFrame` isolates recursive VM activations. `VortexStdLib::call` does not.
+- A `WorkerContext` owns a share-nothing arena/core/VM/stdlib bundle over a shared base
+  (`V/worker_context.hpp:51-77`). Its stdlib constructor runs `bootstrap()`, so a context pays for
+  the whole standard library (§7.10).
 
 ### 2.3 Portability and identity limits are semantic, not incidental
 
-R8 makes ephemeral `CellRef`s, dense indices, scratch addresses, live cursor maps, and live
-choice/mark stacks non-portable. Export already refuses base-backed graphs without the required
-bindings, unbound foreign proxies, live frames/guards/choices, and live return frames. Sealed mesh
-artifacts additionally refuse frame and closure opcodes. A successful ordinary module import must
-not launder those refusals into apparent portability.
+R8 (`design/store-slice-convergence.md`) separates arena cells from store cells: ephemeral
+`CellRef`s, dense indices, scratch addresses, live cursor maps, and live choice/mark stacks are not
+portable. Export refuses base-backed graphs without bindings, unbound foreign proxies, live frames,
+guards, choices, and return frames. Sealed mesh artifacts refuse frame and closure opcodes
+(`V/opcode_table.hpp:362-365`; `V/mesh_evaluator.cpp:145-147,182-183`). A module import must not
+launder those refusals into apparent portability.
 
-The public ABI therefore distinguishes:
-
-- an arena-local `CellHandle`, valid only in its runtime/context/epoch;
-- a `PortableCellRef` or `PortableSpan`, valid only after explicit promotion/globalization;
-- a `ModuleId`, valid across stores and machines when the bytes match;
-- a `SymbolRef`, which is a `ModuleId` plus an export name, never a cell number.
+The ABI therefore distinguishes an arena-local `CellHandle` (valid in one context while its epoch
+witness holds), a promoted value (valid after explicit promotion, §6.9), a `ModuleId` (valid across
+stores when the bytes match), and a `SymbolRef` (a `ModuleId` plus an export key, never a cell
+number).
 
 ### 2.4 The owner's correctness ruling applies
 
-There is no production compatibility obligation to preserve an incorrect form. This design does not
-add legacy aliases, accepted-old-shape tables, forwarding headers, translation shims, or a second
-resolution path. When a format changes, it gets a new version and the old reader is removed. Old
-malformed forms are refused by name. The same rule applies to `targetLibrary`, duplicate symbols,
+The project is not in production, so compatibility is not a reason to keep an incorrect form (owner
+ruling, 2026-12-11). Where both sides can be made correct, make them correct. This design adds no
+legacy aliases, accepted-old-shape tables, forwarding headers, translation shims, or second
+resolution paths. A format that changes gets a new version, and the old reader is deleted. Old
+malformed forms are refused by name. The same rule covers `targetLibrary`, duplicate symbols,
 raw-integer cell references, functor-only predicate identity, and VQL policy hidden in a generic
-opcode name.
+opcode name. No migration row below describes a reader for an old form; each row describes the
+deletion of the old behavior and the refusal that replaces it.
 
 ## 3. Goals and non-goals
 
@@ -140,541 +172,1109 @@ opcode name.
 
 - One module model and one public VM–frontend ABI for VQL, VPL, VAgent, Vicon, Vprolog, VLACE, Vlog
   packages, and host-provided packages.
-- Deterministic, reviewable symbol resolution and module identity independent of local cell numbers,
+- Deterministic symbol resolution and module identity independent of local cell numbers,
   home/dimension ordinals, filesystem location, and worker count.
-- Explicit separation of code identity, data identity, authority, and runtime-service requirements.
-- Safe ownership across calls, streams, closures, stores, workers, and mesh artifacts.
-- Typed failures, cancellation, and resource accounting that do not require parsing messages.
-- A conformance suite that can distinguish correct implementations from VQL-only or VAgent-only
+- Safe ownership across calls, streams, closures, stores, workers, and mesh artifacts, under the
+  VM's real LIFO mark stack and single-owner cursor rules.
+- Typed failures and cancellation that need no message parsing, built on `FaultKind`.
+- Resource accounting that reuses the arena fuel, VM cycles, cell limits, and `ActorGrant`.
+- A conformance suite that distinguishes correct implementations from VQL-only or VAgent-only
   lookalikes.
-- A migration path that preserves correct existing behavior while deleting incorrect forms.
-- Reserved extension points for staging, effects, resources, type validators, replay, hot upgrade,
-  native modules, and heterogeneous targets, without implementing every extension now.
+- Reserved extension points for the wildcard scenarios (§11.8), each with a named refusal, none on
+  the critical path of the core cards.
 
 ### 3.2 Non-goals
 
-- A source syntax shared by all frontends. VQL, VPL, VAgent, Vicon, Vprolog, and VLACE keep their
-  own grammars and name-binding rules.
-- A universal type theory, effect-row language, proof format, purity checker, or state-migration
-  algorithm.
+- A source syntax shared by all frontends, a universal type theory, an effect-row language, a proof
+  format, a purity checker, or a state-migration algorithm.
 - A stable binary ABI for in-process native plugins. Native code is not a safe sandbox.
 - Transparent distributed spawn, state migration, exactly-once RPC, portable continuations,
   whole-mesh deterministic replay, or cross-language macros.
-- Preserving old incorrect forms for compatibility.
+- Preserving old incorrect forms (§2.4).
 - Moving VQL's `TypeExpr`, VAgent's `$owner`, VPL's view semantics, VLACE's HM schemes, or Vicon's
-  resume tokens into the VM as fake generic language features.
-- A second opcode table, module registry, value model, budget ledger, or package resolver in a
-  frontend.
+  resume tokens into the VM as fake generic features.
+- A second opcode table, module registry, value model, budget ledger, grant model, or package
+  resolver in a frontend.
 
 ## 4. Principles and invariants
 
 The following are normative. A later section may refine them but may not weaken them.
 
-1. **One canonical table at the lowest shared layer.** `opcode_table.hpp` remains the sole opcode
-   fact table. A new `module_descriptor`/`module_identity` implementation in `vortex/` is the sole
-   module fact and serialization table. Frontends supply payloads and policies; they do not copy
-   opcode acceptance, module layout, or resolution logic.
-1. **Mechanism below, policy above.** A core entry point never says “VQL pure means read-only”,
-   “skip `$owner`”, “flatten axes”, or “this Prolog predicate wins”. Those are frontend inputs.
+1. **One canonical table at the lowest shared layer.** `V/opcode_table.hpp` stays the sole opcode
+   fact table. The new module descriptor and identity implementation in `V/` is the sole module fact
+   and serialization table. Frontends supply payloads and policies; they do not copy opcode
+   acceptance, module layout, or resolution logic.
+1. **Mechanism below, policy above.** A core entry point never says "VQL pure means read-only",
+   "skip `$owner`", "flatten axes", or "this Prolog predicate wins".
 1. **No raw identity at a boundary.** An Int64 is not a cell reference. A `CellRef` is not a
    portable identity. A module path is not a code hash. A pointer is not a capability.
 1. **Absence is explicit.** No `noCell`, empty-string, zero, false, or sentinel handle stands for
-   “missing”. Public APIs use `std::optional`, `std::expected`, `Absent`, or empty streams as their
-   contracts require. Internal wire/disk formats may have their existing explicit encodings.
-1. **No ambient authority or ambient VM.** Running code reaches the host only through a bound
-   service table and grants in its call context. There is no global “current VM” and no safe
-   re-entry into a VM that is already mutating an arena.
+   "missing". Public APIs use `std::optional`, `std::expected`, `Absent`, or empty streams as their
+   contracts require. Existing on-disk encodings keep their explicit forms.
+1. **No ambient VM.** Running code reaches the host only through a bound service table. There is no
+   global "current VM" and no safe re-entry into a VM that is mutating an arena (§7.9).
 1. **Validation precedes visibility.** A module's descriptors, references, control targets,
-   dependencies, initializers, and resource demands are validated before any symbol becomes
-   resolvable or caller state is mutated.
-1. **Atomicity.** Installation, generation publication, and initialization either complete or leave
-   the previous state untouched. A failed initializer cannot leave half a module visible.
-1. **Generations and epochs.** Code is immutable once published. Arena-local handles carry an epoch
-   and become stale on the operation that invalidates them; use-after-epoch is a typed fault, not
-   undefined behavior.
-1. **Budgets compose.** A child call receives at most the caller's remaining authority and budget.
-   Work already spent is not refunded on failure. Cancellation does not forge a successful result.
-1. **Determinism is a declared boundary.** Replay-grade execution pins module closure, runtime
-   services, scheduler policy, worker count, and injected host inputs. Source text alone is not a
-   replay guarantee.
-1. **Frontend metadata is namespaced and versioned.** VQL `TypeExpr`, VAgent type/purity records,
-   VPL view descriptors, and VLACE HM schemes are extension payloads. Their absence, presence, and
-   required validator are distinguishable.
-1. **No silent fallback.** A missing service, executor, validator, dependency, capability, or target
-   feature refuses by name. It never means “accept”, “empty”, or “run without the check”.
-1. **Generated and handwritten artifacts obey the same ABI.** A staged macro's output, a compiler-
-   generated routine, and a hand-built module have the same relocation, dependency, identity, and
-   validation rules.
+   dependencies, and initializers are validated before any symbol becomes resolvable.
+1. **Atomicity.** Publication is one structure operation that makes a fully built generation
+   reachable. A failed build leaves unreachable cells and no visible change.
+1. **Generations and epochs.** Published code is never written (with PR-22): execution writes
+   activation cells and instance cells only (§6.4). An arena-local handle records the cell's epoch
+   witness and a use after the witness fails is a typed fault.
+1. **Budgets compose.** A child call gets at most the caller's remaining budget. Spent work is not
+   refunded. Cancellation does not forge a successful result.
+1. **No silent fallback.** A missing service, executor, validator, dependency, or target feature
+   refuses by name. It never means "accept", "empty", or "run without the check".
+1. **Generated and handwritten artifacts obey the same ABI.**
+1. **Every limit is a setting.** A limit has a default, a unit, a stated price, and a
+   `system://settings` key (§7.8). Where an existing hard-coded cap is kept, this document says why.
+1. **Frontend metadata is cells.** A frontend payload is a cell graph with typed reference cells,
+   plus an optional scalar-only opaque part (§6.2). Structure is never serialized into cell text.
 
 ## 5. The dividing line
 
-| Concern         | VM/core owns                                                                  | Frontend owns                                                          | Host/application owns                |
-| --------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------ |
-| Module identity | Canonical manifest, code-closure hash, `ModuleId`, dependency pins            | Source-level name/version and package grouping                         | Trust roots and accepted signers     |
-| Import binding  | Exact symbol resolution, alias table representation, collision refusal        | Alias/selective/precedence rules and diagnostics                       | Import search paths and lockfile UX  |
-| Symbols         | Kinds, descriptors, entry/signature/capture/result references                 | Which declarations become exports and source signature lowering        | Catalog presentation                 |
-| Values          | Handles, scalars, absence, streams, ownership, epochs, relocation             | Type/coercion/view/thunk/generator semantics                           | Marshalling to external protocols    |
-| Calls           | Activation, frames, dynamic fragments, presence/arity checks, budgets, faults | Named-argument policy, defaults meaning, purity, recursion eligibility | REPL call policy                     |
-| Effects         | Grants, service binding, staging, cancellation, unknown-outcome reporting     | Effect inference/handlers and recovery syntax                          | Which grants to issue                |
-| Persistence     | One relocation/package primitive, home mapping, closure validation            | Which roots are exported and payload encoding                          | Store selection and prompts          |
-| Mesh            | Artifact validation, exact closure installation, portable values              | Source runner selection and materialization policy                     | Peer policy and transport            |
-| Lifecycle       | Validation, init ordering, generation publication, drain/unload               | State schema/migration entry and compatibility                         | Upgrade authorization                |
-| Observability   | Stable events, trace boundary, redaction hooks, source-map format             | Semantic state digest and source-level steps                           | Retention, UI, export location       |
-| Native code     | Native target requirement and process-boundary contract                       | Marshalling and exposed native types                                   | Library loading, signatures, sandbox |
+| Concern         | VM/core owns                                                          | Frontend owns                                             |
+| --------------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
+| Module identity | Canonical manifest, closure digest, `ModuleId`, dependency pins       | Source-level name/version and package grouping            |
+| Import binding  | Exact symbol resolution, collision refusal                            | Alias/selective/precedence rules and diagnostics          |
+| Symbols         | Kinds, descriptors, entry/signature/capture/result references         | Which declarations become exports; signature lowering     |
+| Values          | Handles, scalars, absence, streams, ownership, epochs, relocation     | Type/coercion/view/thunk/generator semantics              |
+| Calls           | Activation, frames, fragments, presence/arity checks, budgets, faults | Named-argument policy, default meaning, purity, recursion |
+| Persistence     | One relocation/package primitive, home mapping, closure validation    | Which roots are exported and payload content              |
+| Mesh            | Artifact validation, admission mapping onto `ActorGrant`              | Source runner selection and materialization policy        |
+| Lifecycle       | Validation, init ordering, generation publication, drain/unload       | State schema and migration                                |
 
-`VortexHost` is the application composition root. It may install UI modules and issue grants; it
-does not define module semantics. Mesh is a transport/execution target, not a second loader.
+`VortexHost` is an application composition root. It may install modules; it does not define module
+semantics. Mesh is a transport and execution target, not a second loader. The host's location is
+discussed in §13.4.
+
+**Why the module runtime is C++ and not Vortex.** The handle table, SHA-256 and canonical encoding,
+the LIFO context (marks, choice stack, cursor pool), and the arming of arena limits are drivers and
+allocators for the VM, and they run while no VM code is executing (§7.9). The verifier and the
+closure walk are rank walks that `std:*` routines could express, but they must run before a module's
+code is trusted, so they cannot be written in the module's own language. A Vortex implementation of
+the walk is a later option, not part of this design.
 
 ## 6. Module model
 
-### 6.1 Identity, names, namespaces, and versions
+### 6.1 Identity, names, and origin
 
-A module has four different names:
+A module has these names:
 
-| Name            | Meaning                                                       | Used for                                                        |
-| --------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
-| `ModuleId`      | 32-byte content digest                                        | Dependency, authority, cache, mesh, replay, generation identity |
-| `ModulePath`    | Logical path such as `std:vql` or `vagent:orders`             | Human/catalog organization and source import lookup             |
-| `ModuleVersion` | Frontend-chosen semantic version plus optional build metadata | Source constraints and presentation; never identity by itself   |
-| `ModuleLocator` | Store/publication/package location plus `ModuleId`            | Fetching bytes; never resolution after verification             |
+| Name          | Meaning                                                         | Used for                                                  |
+| ------------- | --------------------------------------------------------------- | --------------------------------------------------------- |
+| `ModuleId`    | SHA-256 over the canonical manifest and code closure (§6.4)     | Dependency pins, resolution, mesh `programRef`, cache key |
+| `ModulePath`  | Logical label such as `std:vql` or `vagent:orders`              | Catalog organization and source import lookup             |
+| version label | Text chosen by the frontend                                     | Presentation; never identity                              |
+| module origin | The `GlobalOpRef` of the `MakeCell` op that first minted the id | Attribution and transcopyright                            |
 
-A symbol is identified by `(ModuleId, SymbolName)`. A `SymbolName` is nonempty UTF-8, contains no
-NUL or `/`, and is unique within the module. `ModulePath` uses the existing `prefix:path` spelling
-with a restricted ASCII grammar; `/` separates a symbol in a display path but is not part of a
-symbol. These are display/namespace rules, not a security boundary.
+A `ModuleId` is held in C++ as 32 bytes and stored in cells as 64 lowercase hex characters. There is
+no bytes value kind (`X/ops.hpp:154-163`), and the mesh already spells digests as hex text
+(`xanadu::sha256Hex`, `X/provenance.hpp:119`; `V/mesh_evaluator.cpp:337`).
 
-The `ModuleId` commitment covers, in canonical order:
-
-1. module format, ABI range, target requirements, and required extension ids;
-1. exact dependency `ModuleId`s and their symbolic import bindings;
-1. export table and symbol descriptors, including entry/definition references;
-1. initializer and service/capability requirements;
-1. the canonical code-closure digest: opcode ordinals, reference roles, descriptors, constants,
-   dimension names, and frontend payloads; and
-1. native target descriptors and native library digest for a native module.
-
-It excludes signatures, filesystem paths, timestamps, local `CellRef`s, home ordinals, worker count,
-and host grant decisions. Debug source maps may be a separate signed sidecar; a debug build that
-includes them in the runtime closure must do so deterministically.
-
-Source manifests may contain version ranges. The compiler resolves them and writes an installed
-manifest containing exact `ModuleId`s. A runtime loader does not choose “latest”. A mismatch between
-a requested locator and its bytes is `ModuleIdentityMismatch`, even when the path and version match.
-
-### 6.2 Manifest and canonical records
-
-The canonical C++ model is the following shape (field names are normative; representation details
-are private to `vortex/module_descriptor.cpp`):
+A symbol is named by `SymbolRef { ModuleId module; ExportKey key; }`. An `ExportKey` is a name, or
+the existing predicate key for a logic predicate. These three types are defined here once; §7 cites
+them.
 
 ```cpp
-namespace zigzag::vortex::abi {
-
-struct AbiVersion {
-  std::uint32_t major;
-  std::uint32_t minor;
-};
-inline constexpr AbiVersion kAbiVersion{1, 0};
-
-struct ModuleId {
-  std::array<std::byte, 32> sha256;
-  friend bool operator==(const ModuleId &, const ModuleId &) = default;
-};
-
-struct VersionRange {
-  std::string expression; // frontend-owned syntax, checked before install
-};
-
-using SymbolName = std::string;
-
-struct PredicateKey {
-  std::string functor;
-  std::uint32_t arity;
-};
-using ExportKey = std::variant<SymbolName, PredicateKey>;
-
-struct Dependency {
-  ModulePath path;
-  VersionRange sourceConstraint;
-  ModuleId resolved; // exact in an installed manifest
-  std::vector<ImportBinding> bindings;
-};
-
-struct ImportBinding {
-  ExportKey remote;
-  std::optional<SymbolName> localAlias; // frontend may namespace it further
-  bool selected;
-};
-
-struct ServiceRequirement {
-  ServiceId service;
-  std::uint32_t minVersion;
-  bool required; // false means an explicitly optional feature
-};
-
-struct CapabilityRequest {
-  CapabilityId capability;
-  ScopeTemplate scope;
-  bool required;
-  std::string rationale;
-};
-
-struct ExtensionBlock {
-  std::string namespaceId; // e.g. "vql.types", "vagent.lineage"
-  std::uint32_t version;
-  bool required;
-  std::vector<std::byte> payload;
-};
-
-struct Export {
-  ExportKey key;
-  SymbolKind kind;
-  DefinitionRef definition; // module-local, never a raw CellRef
-  std::optional<RoutineDescriptor> routine;
-  std::optional<ClosureDescriptor> closure;
-  std::optional<LogicPackageDescriptor> logic;
-  std::optional<ViewDescriptor> view;
-  std::vector<ExtensionBlock> extensions;
-  Visibility visibility; // Public or Internal
-};
-
-struct ModuleManifest {
-  std::uint32_t manifestFormat; // 1 for this proposal
-  ModulePath path;
-  std::string version;
-  AbiVersion minAbi;
-  std::uint32_t maxAbiMajor; // runtime's ABI major must equal this
-  TargetRequirements target;
-  std::vector<Dependency> dependencies;
-  std::vector<Export> exports;
-  std::optional<SymbolName> initializer;
-  std::vector<ServiceRequirement> services;
-  std::vector<CapabilityRequest> capabilities;
-  std::vector<ExtensionBlock> extensions;
-  DeterminismDeclaration determinism;
-};
-
-} // namespace zigzag::vortex::abi
+struct ModuleId { std::array<std::byte, 32> sha256; /* operator<=>, std::hash */ };
+// zigzag::vortex::PredicateKey { std::string name; std::size_t arity; } already exists with
+// operator<=>, a hash, and display() (V/logic_compile.hpp:65-76). PR-18 moves that declaration
+// to V/predicate_key.hpp so module_abi.hpp can include it without the engine headers.
+using ExportKey = std::variant<std::string, PredicateKey>;
+struct SymbolRef { ModuleId module; ExportKey key; };
 ```
 
-`DefinitionRef` is a module-local index into a definition table. The table maps each entry to a
-store cell, frame descriptor, fragment head, predicate key, native entry, or data value. It is the
-only place a descriptor acquires a `CellRef`, and that mapping is private to the VM. The public ABI
-never exposes it.
+Names are opaque non-empty UTF-8. Module and symbol names are two separate fields everywhere, never
+one joined string, so a name holding `/` or `,` is an ordinary name. That is what the relations in
+`V/logic_relations.cpp:53-87` and `tests/xuzz/logic_relations_errors_test.cpp:263-296` already
+require (a module `a/b` and a symbol `b/c` are distinct from module `a` and symbol `b/c`). VAgent's
+module without a `module` declaration has the empty path today (`X/vagent/decls.cpp:2014`); under
+this design its path is the generated label `vagent:<first 16 hex of ModuleId>` assigned at
+publication. A joined `module/symbol` string is a display spelling only; the display join escapes
+`/` as `\/` and `\` as `\\`, and no new code splits it. A predicate's key equality is functor text
+equality plus the arity scalar's bits; no code parses `name/arity`. Today `VortexStdLib::resolve`
+splits at the first `/` (`V/vortex_stdlib.cpp:566-570`); §13.1 deletes that overload.
 
-Cell projection uses the existing dimensions and a module-owned dimension bundle, not a larger
-`SystemDimensions`:
+**What the digest commits to.** The `ModuleId` covers two parts. The manifest part is read straight
+from the manifest cells in canonical order: the manifest format, the ABI range, required extension
+ids, exact dependency `ModuleId`s with their import bindings, and required services. The closure
+part (§6.4) covers the export table with kinds and descriptors, the definitions, the ops, and the
+payloads. The **module header** is in neither: it is the module cell's own text (`ModulePath`) and
+its `+d.module.id`, `+d.module.version`, and `+d.module.origin` rows. The digest also excludes
+signatures, timestamps, local `CellRef`s, home ordinals, filesystem paths, and worker count. Equal
+bytes under different paths therefore have one `ModuleId`; the path is a label bound at publication
+(§6.7), and the id row is written after the digest, so nothing is circular.
 
-```text
-home
-  +d.stdlib → module cell (content: ModulePath)
-module
-  +d.module.id          → ModuleId bytes
-  +d.module.manifest    → manifest record
-  +d.module.dependency  → dependency records, +d.step chained
-  +d.module.capability  → capability request records
-  +d.module.service     → service requirement records
-  +d.module.initializer → initializer symbol
-  +d.symbols            → exported/internal symbol cells
-symbol (content: SymbolName)
-  +d.values             → graph entry, value, fragment head, or native descriptor
-  +d.module.kind        → canonical SymbolKind role cell
-  +d.module.signature   → Routine/Closure/View/Logic descriptor
-  +d.module.payload     → namespaced frontend payload records
-```
+**A `ModuleId` is an equivalence class, not an origin.** Two authors who write the same code get the
+same `ModuleId` and have not quoted each other (the convergence design rejects the same move for
+scalar values: `design/store-slice-convergence.md:234-290`, R6). A cell's `CellRef` is its
+`MakeCell` op index (R7, `:291`), and `xanadu::opRefOf` yields the `GlobalOpRef` (R4, `:182`;
+`X/publication.hpp:525`, `X/extern_ref.hpp:63`). Dependency pins use the `ModuleId`; attribution,
+signatures, and locators use the origin.
 
-The `d.module.*` dimensions are resolved/minted by the module subsystem through
-`findOrMintDimension`; they are not frontend-only `SystemDimensions` entries. Field identity is a
-dimension or canonical role cell, never a text key parsed back from content. One serializer produces
-both the cell projection and the package's canonical bencode manifest; there is no second manifest
-definition in VAgent, VQL, mesh, or the host. `SymbolKind` role cells are minted from one
-`kSymbolKindNames` table in the module subsystem, and record fields use one canonical field-role
-table; neither is duplicated in a frontend.
+**The origin survives import.** Promotion mints a fresh `MakeCell` for every ephemeral cell it
+writes (`Z/arena_manifold.cpp:3515-3561`), so an imported copy's own op belongs to the importer. The
+packager therefore records the author's origin in the module: `M +d.module.origin` is a
+`ForeignOpHandle` cell naming the `GlobalOpRef` of the author's `MakeCell` op, which the promote
+walk already carries (`Z/arena_manifold.cpp:3551-3553`). A module minted locally and never imported
+has no origin row; in an arena it has no origin yet. Origin is attribution and plays no part in
+identity, and a context holds at most one cell per `ModuleId` (§6.7), so no ABI call names it.
+`inspect` reports `std::optional<GlobalOpRef>`. A verifier checks only that the row parses
+(`readForeignOpHandle`, `X/foreign_op_handle.hpp:33-35`); whether the author's op really minted the
+module cannot be checked without the author's history, so the row is an unverified assertion until
+U-Q12's trust root exists.
 
-### 6.3 Dependencies and import resolution
+Source manifests may hold version ranges. The compiler or lock layer resolves them and writes an
+installed manifest of exact `ModuleId`s with no range field, and the runtime never chooses "latest".
+A locator whose bytes hash to a different `ModuleId` is `FaultKind::IdentityMismatch`. So is a
+generation whose id, recomputed from its cells where §6.9 says the walk runs (at export, and at
+`instantiate` in the cases listed there), differs from its own `+d.module.id` row: the cells were
+written after the id was computed.
 
-An installed dependency graph is acyclic in ABI v1. The restriction is deliberate: it gives one
-initialization order, one unambiguous symbol closure, and a finite preflight. A frontend that needs
-mutually recursive source units compiles them into one module. Self-import is a cycle and is
-refused. This can be revisited only with an explicit recursive-instantiation proposal.
+### 6.2 Cell projection
 
-Compilation produces a `ResolvedImportTable` before execution:
+The module is cells. Every record below is a cell or a short chain of cells, and each field is a
+dimension or a typed scalar cell, never a text key parsed back out. A scalar field is an R6 scalar
+cell (typed bits plus shortest-round-trip text, `X/scalar.hpp:1-40`), one cell per field per record,
+never shared. A closed enumeration field (symbol kind, call convention, presence, parameter class,
+result arity, named-actuals rule) is an Int64 scalar cell on the owning record holding the
+enumerator's ordinal. Ordinals are the zero-based declaration order of the ABI enums and are
+append-only per ABI major. A reader range-checks the ordinal against the enumerator table and
+refuses an out-of-range value with `FaultKind::Malformed` and `RefusalReason::MalformedDescriptor`.
 
-1. The frontend parses its own import syntax and computes candidate module paths/constraints.
-1. The resolver finds the exact candidate bytes, verifies each `ModuleId`, checks ABI/target/service
-   requirements, and applies the lock/pin.
-1. It computes a topological order and rejects cycles, missing modules, conflicting exact pins, and
+| Record            | Reached by                                                       | Content and fields                                                                                                                                                                             |
+| ----------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Module cell `M`   | `home +d.stdlib` rank                                            | Text: `ModulePath`. `M` is the anchor of the walk of §6.4: its text, id, version, and origin rows are the module header, in the copy set and out of the digest.                                |
+| id                | `M +d.module.id`                                                 | Text: 64 hex of `ModuleId`.                                                                                                                                                                    |
+| scalar fields     | `M +d.module.format`, `+d.module.abi-min`, `+d.module.abi-major` | One Int64 scalar cell each. `+d.module.version`: text label.                                                                                                                                   |
+| origin            | `M +d.module.origin`                                             | Optional `ForeignOpHandle` cell naming the author's `MakeCell` `GlobalOpRef` (§6.1).                                                                                                           |
+| dependency record | `M +d.module.dependency`, then `+d.step`                         | Text: hex `ModuleId` of the dependency. `+d.module.binding` chain of binding records.                                                                                                          |
+| binding record    | `dependency +d.module.binding`, `+d.step`                        | Text: remote export name. `+d.module.arity` Int64 for a predicate. `+d.module.alias` optional text cell.                                                                                       |
+| service record    | `M +d.module.service`, then `+d.step`                            | Text: service id. `+d.module.min-version` Int64. `+d.module.required` Bool.                                                                                                                    |
+| extension record  | `M +d.module.extension`, then `+d.step`                          | Text: extension id. `+d.module.required` Bool. A required id a runtime lacks refuses as `FaultKind::Unsupported` with `ExtensionDetail`.                                                       |
+| definition table  | `M +d.module.definition`, then `+d.step`                         | One reference cell per definition; `DefinitionRef` is its zero-based rank position. A definition is any cell the module's exports, yield points, and defaults name by position.                |
+| op enumeration    | `M +d.module.ops`; record `+d.values` head; `+d.step`            | One reference cell per instruction cell, mirroring `d.image-ops` (`V/vortex_vm.cpp:312-343`). Built lazily for an installer-owned module (§7.10).                                              |
+| symbol `S`        | `M +d.symbols` rank (existing)                                   | Text: export name (functor for a predicate).                                                                                                                                                   |
+| entry             | `S +d.values`                                                    | The definition's entry cell, or a per-export reference cell when the definition has several exports.                                                                                           |
+| arity             | `S +d.module.arity`                                              | Int64 scalar, predicates only.                                                                                                                                                                 |
+| kind              | `S +d.module.kind`                                               | Int64 scalar: the `SymbolKind` ordinal, on the symbol's own record.                                                                                                                            |
+| signature         | `S +d.module.signature`                                          | A signature record (§9.1), or a reference cell naming an existing frame, closure, or fragment descriptor.                                                                                      |
+| outputs           | `S +d.module.output`, then `+d.step`                             | `GraphEntry` only: one reference cell per output slot, in program order, as the artifact's `outputs` (`V/mesh_evaluator.cpp:116-119`). A VQL entry's slots are stream slots (§7.6).            |
+| yield             | `S +d.module.yield`                                              | A `Generator` over a wing-bound graph only: a reference cell naming the `Halt` it stops on, then on `+d.step` an optional one naming the item cell (§9.1).                                     |
+| payload block     | `S +d.module.payload` (or `M`), then `+d.step`                   | Text: namespace id. `+d.module.payload-version` Int64. `+d.module.required` Bool. `+d.module.payload-root` reference cell naming a record subtree. `+d.module.opaque` an optional scalar cell. |
+
+Thirty-three `d.module.*` dimension names exist: the 24 in the table and the signature record (`id`,
+`format`, `abi-min`, `abi-major`, `version`, `origin`, `dependency`, `binding`, `arity`, `alias`,
+`service`, `min-version`, `required`, `extension`, `definition`, `ops`, `kind`, `signature`,
+`output`, `payload`, `payload-version`, `payload-root`, `opaque`, `yield`) and the nine of §9.1
+(`convention`, `named-actuals`, `param`, `result`, `capture`, `class`, `presence`, `default`,
+`result-arity`). PR-12 files exactly these.
+
+The module dimensions are minted by `ensureModuleDimensions(core)` when a context's module runtime
+is created, with no mark outstanding, the way `ensureFrameDimensions` mints the frame dimensions
+(`V/vortex_vm.hpp:124`, `V/vortex_frames.cpp:194-198`). A dimension minted under a live mark is
+un-named by `release()`, and VAgent genesis refuses to mint an unfiled dimension under marks
+(`X/vagent/genesis.cpp:41-58`). Publication returns `FaultKind::OpenScope` while a mark is
+outstanding in the context that builds the cells, because `release()` truncates cells minted under a
+mark (`Z/arena_manifold.hpp:1033-1040`). The `d.module.*` names join the lineage filing vocabulary
+(`X/vagent/lineage.hpp:45-58`, `X/vagent/lineage.cpp:135`) so a resumed lineage fork does not mint
+arena-side twins. This is PR-12. The prefix is `d.module.*` for the module subsystem; the frame
+subsystem's `d.vortex.*` prefix is unchanged. `+d.module.version` is only the text label on `M`; a
+payload block's own version is `+d.module.payload-version`, so no dimension holds two value types.
+
+**Payloads are cell graphs.** A frontend payload block has two parts. The graph part is a subtree of
+record cells under `+d.module.payload-root`; its references are reference cells and its scalars are
+R6 scalar cells, so relocation, the closure digest, and mesh see them. The opaque part is an
+optional single scalar cell (text or number, no references) for a version-tagged string; a reference
+inside it is `FaultKind::Malformed` with `RefusalReason::MalformedDescriptor`. A frontend registers
+the reference roles of its record kinds so the walk can follow them; a required block with no
+registered schema refuses, an optional one is dropped. The serializer and the closure walk (§6.4)
+both read that table, and no frontend copies it. One function renders the cell projection into the
+package manifest (`module.bencode`, §6.8): the cells are the authority and the bencode is a derived
+transport rendering.
+
+### 6.3 Topology rules (the two-degree invariant)
+
+`ArenaManifold::link(from, dim, dir, to)` "evicts whatever either end held"
+(`Z/arena_manifold.hpp:977-980`): a cell has one neighbor per dimension and direction, so two cells
+cannot both link `+d` to one target. Every many-to-one relationship in this design therefore takes
+one of three forms, and a builder that asks for any other refuses.
+
+1. **A rank.** Plural records are a chain on `+d.step` (or the existing `+d.symbols` for symbols),
+   entered by one dimension from the owner. Each record is a distinct cell. This is how
+   dependencies, bindings, services, extensions, definitions, outputs, parameters, and payload
+   blocks are stored.
+1. **A per-record scalar.** A closed enumeration value is an Int64 ordinal scalar on the record that
+   owns the field (§6.2). Nothing is shared between records, so there is no install-order
+   dependence, no mapping to rewrite when a module is promoted, and nothing to reap when a module is
+   retired. Price: one cell and one link per enumeration field.
+1. **A per-referrer reference cell.** A cell that must name another (a shared definition, a payload
+   root, a recorded operand) is a reference cell (value kind `OpHandle`) owned by one referrer, the
+   pattern `V/vortex_frames.cpp:128-141` uses. Promotion relocates it when the caller vouches for it
+   in `PromotionBudget::relocatedHandles` (`Z/arena_manifold.hpp:397-402`) or it carries the
+   `d.mesh.relocation` marker (`X/foreign_op_handle.hpp:24-25`). Module relocation vouches exactly
+   the reference cells its closure walk visits (§6.9), never every handle in the arena.
+
+Consequences stated once. Two exports of one definition (the six `std:vql` comparison symbols;
+`append/2` and `append/3` over one template) get one reference cell each; their `+d.values` edges do
+not meet. A symbol kind is never a link to a shared cell. A dependency record carries the
+dependency's hex `ModuleId` and no pointer to its module cell, so many dependents of one leaf module
+do not fan in; the runtime resolves the id through a derived index (§6.7).
+
+**Why not shared role-cell clone views.** Revision 2 stored each enumeration as a view cell posward
+of one canonical role cell per context. Every publication writes the master's `+d.clone` chain, so a
+failed build leaves a reachable view; `cloneMaster` is `rankEnd(..., NEG)`, so a read is linear in
+the exports (`Z/arena_manifold.cpp:1803-1806`); and promotion maps no per-context role cell
+(`standsForSourceHome`, `:3228-3230`; `refiled`, `:3351-3380`), so a promoted view would drag in a
+second role cell that compares unequal. A scalar has none of the three problems.
+
+### 6.4 The code-closure digest
+
+The digest must give the same bytes on two machines whose home, dimension, and cell numbers differ.
+
+**What the module cell is.** The module cell `M` is the anchor of the walk: the cell on the
+`d.stdlib` rank whose text is the `ModulePath`, owning every record chain of §6.2. Each chain's head
+links back to `M` along that chain's dimension, and the first symbol links back to `M` along
+`d.symbols` (a `NEG` edge). Any walk of the records reaches `M`, so the rules below make that edge a
+named boundary and not content.
+
+**Two sets from one walk.** The **digest set** `S` is the cells the walk numbers, and the `ModuleId`
+hashes it with the manifest part (§6.1). The **copy set** `S_copy` is what promotion writes (§6.9):
+`S`, plus `M`, the module header (id, version, and origin cells), the manifest scalar rows
+(`+d.module.format`, `+d.module.abi-min`, `+d.module.abi-major`), and the manifest record chains
+with every field of their records, which the digest reads straight from their cells without
+numbering them. The header is copied and never hashed, so no row is both an input to the digest and
+its result.
+
+**The walk.** The roots, in order, are the export symbols (the `+d.symbols` rank, which `verify`
+requires in canonical order: bytewise by name, then by arity), then the first cell of
+`+d.module.definition`, of `+d.module.ops`, and of each module-level `+d.module.payload` chain.
+Visit depth-first, with an explicit stack and no recursion, because a `+d.step` chain can hold as
+many cells as `vortex.module.max_closure_cells`. Number each cell on its first visit. At a numbered
+cell take its edges in this order: every link edge, by ascending bytewise order of the dimension
+cell's text and, within a dimension, `POS` before `NEG`; then, for a reference cell, one pseudo-edge
+`ref` to the cell it names. Every dimension is a content edge except `d.stdlib` and `d.dims`, so no
+list of followed dimensions has to be kept in step with the role table of §6.2. An opcode's operand
+wing is a slot chain on `+d.grab` and `+d.step` (`V/vortex_core.cpp:562-575`) and each slot is a
+reference cell, so links reach the slots and `ref` reaches the operands; frame, closure, and view
+descriptor records, `RunCall`'s callee, payload roots, and defaults are cells of the same shape. A
+cell first reached by `ref` is numbered there. The two-degree rule gives every cell at most one
+neighbor per dimension and direction, so the order is total, and `d.stdlib` is never followed, so it
+does not depend on what else the context installed.
+
+**Where the walk stops.** Each case is decided from the reached cell alone:
+
+- `M`: the edge is emitted as `(dimension text, ±1, anchor)`. `M`'s own edges are not followed, so
+  the header rows are neither numbered nor hashed.
+- `home`: only a reference cell may name it, and it is emitted as `(role, home)` with no number.
+  Promotion maps it to the destination's own `home` (§6.9). A link edge to `home` is `Unresolved`:
+  the copy predicate would not write it. VAgent's lowering links its agent directory to `home`
+  (`X/vagent/decls.cpp:1194-1211`) and every symbol reaches the agent through `+d.holder`, so OAF-16
+  moves that registration out of lowering (§11.3). A module that names `home` cannot be exported
+  from a base-less arena, where `home` is ephemeral.
+- A cell with a `+d.module.id` edge other than `M`'s, which every record head of a module reaches
+  through its back-edge, is another module's cell: `FaultKind::Unresolved` naming it. A non-exported
+  instruction chain and a frame descriptor have no back-edge, so the op enumeration decides
+  ownership: a reached cell whose value is an opcode ordinal that this module's op enumeration does
+  not name is `Unresolved`, and a foreign leaf constant is copied. So a module whose code holds a
+  reference into another module has no `ModuleId`, and the core tier has no import-boundary case: a
+  call across modules goes through `SymbolRef` and the binding records (§6.5), and a compiled
+  cross-module call is reserved (§17).
+
+The walk stops at `vortex.module.max_closure_cells` plus one cell with `FaultKind::Budget`, so the
+bound is checked while `S_copy` is built.
+
+A **partial walk** starts below the module: the walk of `readExport` (§7.3) and the walk of `S_img`
+(§6.9). It follows the same edges and two more boundaries. A `d.symbols` edge is not followed from a
+symbol, and a `-d.values` edge from an entry cell to a symbol cell (a cell with a `+d.module.kind`
+row) is not followed. Without the second, an entry that two exports share leads back to the first
+exporter's symbol, and from there to its signature, descriptors, and code, which a copy or an image
+never runs. The full walk that computes the `ModuleId` keeps both edges, because the digest commits
+to them.
+
+**Code and state.** Execution must never write or link a cell of `S`. A cell that a call writes or
+links is state, and state belongs to an instance or to an activation, never to the module. The VM
+has one way to give a call its own writable cells: `InvokeFrame` mints a backing cell for each entry
+of `FrameDescriptor::locals`, and `VortexVM::inputsOf` and `outputsOf` map each logical slot to the
+innermost activation's backing cell (`V/vortex_frames.cpp:430-453,618-625`). Every other executable
+writes the cells its operand wings name, in place, and a frame cannot host it, because a `Halt`
+under an active frame is refused (`V/vortex_vm.cpp:5731`). The symbol kind and convention (§9.1)
+therefore decide where the writable cells live:
+
+| Class       | Kind or convention                                                                                               | Writable cells                                                                                                                                                                                                                               |
+| ----------- | ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared code | A `Routine` or `Generator` over `FrameRoutine`; `ClosureTemplate`, `PredicateSet`, `Data`, `View`, `HostRoutine` | Activation cells: a frame's backing cells, or the cells the call mints (a logic query lowers fresh each time and copies the clause leaves it would bind, `V/logic_compile_core.cpp:455-490`). The module runs from `S` and is never written. |
+| Image code  | `GraphEntry`; a `Routine` or `Generator` over `WingRoutine`; `Initializer`; `Fragment`                           | Instance cells: `instantiate` imports a private, unpublished copy of what these exports need, the instance image (§6.7, §6.9), and runs them there. The published cells are its template and never execute.                                  |
+
+An export of image code is an *image-class export*, and a module with one is an *image-class
+module*. Image code needs no further rule: its registers, its seeded values, and the cells that a
+VAgent graft or executor rewrites are cells of the image, and the template hashes as published,
+initial state included (a `var.slot` holder carries its declared initializer,
+`X/vagent/decls.cpp:1925-1957`). Installer modules run in place and are exempt, on cost and not on
+principle: their wing routines write base-region cells (`V/vortex_stdlib.cpp:827-835`), and an image
+of 18 modules per context would breach the worker-start gate (§7.10). Each is built per context, so
+it is already one instance. Once a context has invoked an installer routine, `verify`, promotion,
+and digest of an installer module are `Refused{Unsupported}` there, and `verifyAndLink` of an
+installer id returns its handle with no recomputation; the constant `ModuleId`s are recomputed only
+on a context that has run nothing (§7.10).
+
+**Enforcement is dynamic.** A frame's redirected slots confine only what it declares, and a program
+can still reach a cell of `S` through a reference it computed (a `Link` read returns a neighbour's
+number, `V/vortex_vm.cpp:3716,3735,4172`) or was handed. The guarantee therefore rests on the
+arena's trail, scanned where each outcome is produced. Installer modules are outside it: their
+routines write base-region wing cells by design and they are never hashed, so they have no range and
+no scan.
+
+*What a write leaves behind.* Every call runs under its own arena mark (§7.5), and
+`ArenaManifold::trail` saves the slot of any cell older than the innermost mark before it is
+written. The three writers go through it: `setOneSide` (every link write, both ends,
+`Z/arena_manifold.cpp:1540-1546`), `setContent` (`:2194`), and `setValueBits` (`:2215`), and
+`shadow` is reached only from them (`:1646,2190,2211`), so a read never shadows. A base cell is
+shadowed above the mark, where `trail` records nothing for the shadow (`:2473-2483`), and the shadow
+is listed in `shadowOrder_`. `discard` keeps the trail until the last mark leaves (`:2662-2676`). A
+write that the program undoes by backtracking truncates its entry and is correctly invisible.
+
+*One keyspace.* The scan compares `CellRef` names and nothing else. A trail entry names its cell by
+`TrailEntry::saved.birthOp`: `refOf(dense)` for a cell this arena minted (`:2062-2065`), and the
+base cell's own ref for a shadow slot, because "the shadow's name is the base cell's ref" (`:2456`).
+A shadow taken since the mark is named by its base ref in `shadowOrder()`. A dense slot number is
+never compared. That matters in one ordinary case: `publish` links the new module onto the tail of
+`home +d.stdlib`, which shadows the base's tail module cell (`V/vortex_core.cpp:205-214`; `:1646`)
+before any later call's mark. A later call that writes that cell leaves a trail entry whose `dense`
+is the shadow slot and whose name is the base ref, and the range test finds it.
+
+*Ranges.* A range is a sorted run `[lo, hi)` of `CellRef`s. Every published generation has one from
+its publication, whether or not any context instantiates it. Ranges exclude dimension cells, which
+modules share and which are written whenever a dimension is appended to the `d.dims` rank
+(`V/vortex_core.cpp:29-31`).
+
+- A generation built or imported in this context gets its range at `publish`: the run of cells
+  `importCells` minted, contiguous because it maps dimensions first (§6.9). That is two integers.
+- A base-resident generation gets its ranges from the closure walk, once per `ContextBase`, shared
+  by every context over it as an immutable structure. The walk covers every module on the base's
+  `d.stdlib` rank that has an id row, instantiated or not and dependency or not (dependencies are
+  published first, so they are on the rank). It is deferred to the first scan that meets a
+  non-ephemeral name, because a context that writes no base cell has nothing to test (§7.10).
+- A range lives as long as its generation's cells, not until `retire`. `retire` refuses only a live
+  published dependent, and §7.12 lets a callable or stream finish on a retired generation, which
+  §7.14 keeps while anything names it, so its shared code stays confined. The context drops the
+  range in the step that frees the cells, at a collection on an empty stack. A published generation
+  lies below `pinned`, so a collection never renumbers a range.
+
+*When the scan runs.* Where the outcome is produced, before the host can see it, visiting each entry
+once.
+
+1. `invoke`, `run`, and an initializer that finish with a materialized outcome (`Returned`, or
+   `Yielded` over a frame result or a `GraphEntry`, whose whole run is done when the call returns)
+   scan at the return, from the position taken when the call's sentinel was pushed: the pair
+   `{trailSize(), shadowCount()}` that the context reads from the arena (PR-22).
+1. A backtracking stream (a `Generator` over a `WingRoutine`, a `query`) scans at each `pull` that
+   would return an `Item` or `End`, over the entries since its previous scan (the first from the
+   call's entry position). The start is the lower of the previous position and the position after
+   the pull's resume `backtrack`, because a backtrack truncates the trail and the shadow list below
+   the old position.
+1. A truncating end (`Failed`, `Cancelled`, `Rollback`, `close(Abandon)`) has undone its writes and
+   is not scanned. `close` runs no scan and cannot fail for this reason, so `close(Abandon)` and
+   `close(Commit)` report alike, and a host that abandons after one `Item` has still had that pull
+   scanned.
+
+*On a hit.* The outcome is `Failed` with `FaultKind::PublishedWrite` (§7.7). The call rolls back by
+the loop that every failure already runs, `while (choiceDepth() > base && backtrack(cursor))`, so
+the trail restores the slots and `S` is its published bytes again. For `invoke`, `run`, and an
+initializer, no stream handle is made, the call's entry is popped, the scope's earlier calls are
+intact, and the context is usable (§7.5 rule 2). For a `pull`, the stream is finished: its writes
+are undone, the entry stays until `close`, a further `pull` repeats `Failed`, and `close` pops the
+entry and succeeds once, `Abandon` and `Commit` alike because nothing is left to keep. The
+`Reference` handles of earlier items are `Stale` from that `pull` (§7.4). The fault is per call and
+does not mark the module, so the next call reads the original code.
+
+*The origin.* The context builds it on the failure path only, before the rollback erases the
+evidence. It finds the generation of the first hit, runs the visit-order walk of this section over
+it once, and sets `blame` to the export whose entry closure first numbered the cell. `WriteDetail`
+(§7.7) carries the cell's ordinal in that walk (absent for a header or manifest cell), whether the
+write was a link, a value, or a content run (found by comparing the saved slot, or the base slot for
+a shadow, with the current one; absent if the write restored the old value), and the index of the
+call's actual that named a cell in a published range, which tells an author that a result passed
+back caused the write and the callee's code did not (§7.3).
+
+*Price.* Nothing per write beyond the trail's own copy-on-write: the first write to a pre-existing
+cell under a mark saves a 40-byte `TrailEntry` and copies that cell's link and content runs to the
+tails (`:2473-2535`), and `compact()` waits while a mark is outstanding (`:1505-1515`). Every ABI
+call is under a mark, and installer and `Host` routines were not before, so each pays that copy once
+per distinct cell it writes. The scan is one visit and one binary search per entry. §7.10 prices
+both, and OAF-11's per-call benchmark measures them.
+
+**A static check, as an early diagnostic.** `verify` also refuses what it can prove before any call,
+as `Malformed` with `WritesPublishedCode`, naming the export, with the op's ordinal and the test
+that fired in `message`. In a frame that is an op whose output-wing target, bound `New` or `Clone`
+output, mutation subject (the first input of a `sourceMutatingFrom` op), or `Link` target operand is
+not a local; any `Linked`, which reads its wings from `core_` and so bypasses the redirection
+(`V/vortex_vm.cpp:3750-3751`); and a parameter pipeline on an operand, which reads its wings the
+same way (`:2357,2458`; only `V/held_closure.cpp:1033` attaches one). A frame's ops are those
+reached from its entry by spin and control-target edges, `Call` and `Choice` targets included, with
+the precondition and postcondition cells of each (`preconditionsOf`, `postconditionsOf`). The walk
+stops at `InvokeFrame`, `ApplyClosure`, `RunCall`, and `RunResume`, whose callee is checked as its
+own definition, and every frame descriptor in `S` is checked, exported or not. The test is derived
+from `OpcodeInfo` (`outputPublication`, `sourceMutatingFrom`; `V/opcode_table.hpp:190,296`), so no
+list of emitters can fall out of step with it. It is a diagnostic, not the guarantee. A computed
+subject is not provable, nor is `ApplyShape`'s, a stream the descriptor does not name
+(`V/vortex_vm.cpp:4982-4986`), and VQL emits it inside frames
+(`X/vql/compile_semantic_shape.cpp:125`), so refusing it would withdraw working exports; the trail
+scan covers both. One visible VQL case: a def that steps a dynamic view calls routines whose fixed
+slots are program cells (`X/vql/compile_view_steps.cpp:109-118`) that `finalizeNativeFrame` does not
+make locals (`X/vql/compile_call.cpp:962-974`). OAF-14's first step runs `verify` and the write scan
+over the modules the existing export suites produce and lists each refusal.
+
+**A cross-check.** The exporter and the packager recompute the id from the cells and compare it with
+`M +d.module.id` before they write anything, and `instantiate` does so by the one rule of §6.9. A
+difference is `IdentityMismatch`. It catches a write that reached `S` outside any call (host C++
+writing arena cells), which the trail does not see.
+
+**The record.** For each numbered cell, in visit order, emit `(index, value, edges)`. The value is
+the scalar, or the digest of the text bytes. Each edge is `(dimension text, ±1, neighbor)`, where
+the neighbor is an index, the anchor, or `home`. A reference cell hashes as
+`(role, index of its target)`, where `role` is the text of the dimension the cell was reached
+through, or `slot` for an operand slot. An enumeration field is an ordinary Int64 scalar. Dimension
+names, not `DimRef` numbers, are emitted.
+
+**Reuse.** This is the record shape of the sealed mesh artifact (`V/mesh_evaluator.cpp:261-305`:
+per-cell value and `[dimension, target index, ±1]` links, sorted-key bencode, and `sha256Hex` of the
+body), and the evidence supports reusing the encoding and the hash, nothing further.
+`sealVortexProgram` encodes a `VortexProgram` whose numbering the caller supplies, so it is not
+canonical, and it refuses frames, closures, and every non-`meshRunnable` opcode
+(`:145-147,182-183`). The digest is not the artifact's `sha256`: that body has the keys `cells`,
+`instructions`, `entry`, and `outputs` and embeds text, while this record hashes text by digest and
+adds the manifest, and no equality is claimed. The instruction walk of
+`V/program_export.cpp:255-330` is a cross-check, not a definition: OAF-14 tests that it reaches no
+instruction that `S` lacks.
+
+**Text constants.** Constants and names are permascroll text. The digest hashes their bytes, so
+`verify` needs the content source. An offline package without its permascroll cannot recompute the
+digest and returns `FaultKind::Malformed` with `RefusalReason::MalformedPackage` naming the missing
+publication binding (the library importer already notes a library read without the author's
+permascroll "has no names to read", `V/vortex_stdlib.cpp:3636-3645`).
+
+### 6.5 Dependencies and import resolution
+
+An installed dependency graph is acyclic in ABI v1. That gives one initialization order, one
+unambiguous symbol closure, and a finite preflight. A frontend that needs mutually recursive source
+units compiles them into one module. A self-import is a cycle.
+
+Compilation produces a resolved import table before execution:
+
+1. The frontend parses its own import syntax and computes candidate paths and constraints.
+1. The resolver finds the exact candidate bytes, verifies each `ModuleId`, checks ABI and service
+   requirements, and applies the lock or pin.
+1. It computes a topological order and rejects cycles, missing modules, conflicting pins, and
    incompatible versions.
-1. For every source binding, it records `(dependency index, remote symbol, local alias)` in the
-   manifest. A selector that names a missing export is a compile/link error even when unused.
-1. Runtime lookup uses only this table. There is no ambient search path and no first-match fallback.
+1. For every source binding it records `(dependency, remote export key, local alias)` in the
+   manifest's binding records. A selector naming a missing export is a link error even when unused.
+1. Runtime lookup uses only these records. There is no search path and no first-match fallback. Code
+   in a module never holds a cell of a dependency (§6.4): an import is called through `resolve` and
+   `invoke`, and a direct compiled call across modules is reserved (§17).
 
-An alias collision, two imports introducing the same unqualified frontend name, or an alias bound to
-two origins is a frontend diagnostic. Core enforces the weaker invariant that each resolved binding
-has exactly one target. VAgent's “own methods, then used capacities, then implicit `std:agent`” rule
-is one frontend's precedence policy over this table; VQL's lexical shadowing and VLACE's qualified
-names are others.
+An alias collision is a frontend diagnostic. Core enforces that each resolved binding has exactly
+one target. VAgent's "own methods, then used capacities, then implicit `std:agent`" rule is one
+frontend's precedence policy over this table; VQL's lexical shadowing and VLACE's qualified names
+are others.
 
-### 6.4 Export and symbol kinds
+### 6.6 Export and symbol kinds
 
-`SymbolKind` is deliberately small and mechanism-oriented:
+| Kind              | Meaning                                                   | ABI entry point                                                                                      |
+| ----------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `GraphEntry`      | Whole-program entry (an executable query or script)       | `Context::run`; always `Yielded` over the entry's outputs (§7.6); not a function                     |
+| `Routine`         | Parameterized callable                                    | `Context::invoke`                                                                                    |
+| `HostRoutine`     | In-tree native stdlib routine (the 21 `RoutineKind` rows) | `Context::invoke`; registered by the stdlib installer, never loadable from a package                 |
+| `ClosureTemplate` | Code plus capture layout                                  | `Context::createCallable`, then `invoke`                                                             |
+| `Fragment`        | Dynamically invocable head                                | `RunCall`/`RunResume` in compiled code; `Context::invoke` for any descriptor the §7.6 entry supports |
+| `Generator`       | Resumable routine                                         | `Context::invoke` returning `Yielded`, then `pull`                                                   |
+| `PredicateSet`    | One `(functor, arity)` logic export                       | `Context::query`, returning a stream                                                                 |
+| `View`            | Array/view value with frontend payload                    | `Context::readExport`                                                                                |
+| `Data`            | Immutable value or table                                  | `Context::readExport`                                                                                |
+| `Initializer`     | Module-instance entry, at most one per module             | Run by `instantiate`                                                                                 |
 
-| Kind              | Meaning                                   | Invocation/return convention                                            |
-| ----------------- | ----------------------------------------- | ----------------------------------------------------------------------- |
-| `GraphEntry`      | Whole-program entry                       | Host/cursor entry; not implicitly callable                              |
-| `Routine`         | Parameterized callable                    | `InlineTemplate`, `FrameRoutine`, or `NativeRoutine` descriptor         |
-| `ClosureTemplate` | Code plus capture layout                  | Instantiated into a `CallableHandle`; not callable until captures exist |
-| `Fragment`        | Dynamically invocable head                | Direct-head `RunCall`/`RunResume` protocol                              |
-| `PredicateSet`    | One `(functor, arity)` logic export       | Clause package plus query stream; arity is part of identity             |
-| `Generator`       | Resumable routine                         | Call returns a stream/suspension, not one value                         |
-| `View`            | Array/view value with frontend descriptor | Value semantics; view dependencies relocate or refuse                   |
-| `Data`            | Immutable value/constructor/table         | Read/export only; no call                                               |
-| `Initializer`     | Module-instance entry                     | Called once by lifecycle with a special signature                       |
-| `Native`          | Native implementation                     | Target/ABI/ownership descriptor; not an ordinary graph entry            |
+`SymbolKind` enumerates these kinds in table order, as an append-only ordinal (§6.2).
 
-`GraphEntry` exists for compatibility during migration and for executable programs, but it is not a
-function. `targetLibrary` must stop using it for a callable. Internal exports may be referenced by
-the module's own definitions but are not importable. Public exports are immutable once published.
+`HostRoutine` exists so the standard library loads when package `Native` modules are refused. It
+describes the in-process routines that `VortexStdLib::call` runs in a C++ switch
+(`V/vortex_stdlib.hpp:91-130`). Its `ModuleId` input is the routine kind's identifier and the label
+table, not machine code. Only the stdlib installer, which is part of the runtime, registers them. A
+package that declares one is `FaultKind::Malformed` with `RefusalReason::MalformedPackage`.
+Third-party native code is a different thing, a reserved extension (§17).
 
-### 6.5 Lifecycle and initialization
+`GraphEntry` is for executable programs. It is not a function, and `targetLibrary` stops using it
+for a callable. There is no `Internal` visibility: a definition that is not exported is a
+definition-table entry with no symbol. Public exports are immutable once published.
 
-A module artifact and an instance have different states:
+### 6.7 Lifecycle, publication, and generations
 
 ```text
-artifact: Discovered → Verified → Linked → Published → Retired
-instance: Allocated → Initializing → Ready → Draining → Unloaded
-                                  └──────→ Failed
+artifact: Verified → Linked → Published → Retired
+instance: Instantiating → Ready → Draining → Unloaded      (Instantiating → Failed)
 ```
 
-- **Verify** checks the manifest version, identity, target, opcode/extension support, descriptors,
-  references, code closure, and resource bounds. No symbol is visible.
-- **Link** resolves exact dependencies and binds module-local `DefinitionRef`s, dimension names, and
-  imported symbols. Link does not execute code.
-- **Publish** atomically installs an immutable module generation into a `ModuleSet`. Duplicate
-  `(path, symbol)` entries, a path already bound to a different generation, and ambiguous aliases
-  are refused unless the caller explicitly requested a generation replacement.
-- **Instantiate** allocates per-instance state, including private module cells and resource roots.
-  Multiple instances of one generation have independent mutable state.
-- **Initialize** runs the optional initializer exactly once per instance after all dependencies are
-  `Ready`. It is bounded, non-reentrant, and transactional with respect to module visibility. A
-  failure moves the instance to `Failed`, releases its state, and leaves no half-visible exports.
-- **Drain** rejects new activations, allows existing activations to finish, and closes subscriptions
-  and streams under a declared policy. **Unload** is legal only at zero activations, streams,
-  grants, pins, and finalizer obligations.
+- **Verify** checks the manifest, identity, ABI, opcode ordinals against the runtime's opcode table
+  (`opcodeKindAt`, `V/opcode_table.hpp:1686`), descriptors, references, op enumeration (§6.2), and
+  resource bounds. An unenumerated control target and an in-range data constant used as an opcode
+  are both refused, because the VM decodes any Int64 cell in the opcode range as an opcode when it
+  is not in `opcodeMap_` (`V/vortex_vm.cpp:564-575`). A frame whose writes outside its locals can be
+  proved is refused as `WritesPublishedCode` (§6.4). No symbol is visible.
+- **Link** resolves exact dependencies and binds `DefinitionRef`s. It runs no code.
+- **Publish** builds the generation's cells unreachable, validates them, and then performs one link
+  that appends the module cell to the `d.stdlib` rank. That link is the publication and the last
+  write in either regime, the same final link `getOrCreateModule` makes today
+  (`V/vortex_core.cpp:205-214`). In an arena it is one `link`. In a store the loader promotes the
+  closure first, with no `d.stdlib` edge in the walk (§6.9), and then writes one `Store::setLink`
+  from the destination rank's tail to the module cell. Every microversion before that op shows the
+  set without the module, and every microversion from it on shows the whole module, so scrubbing
+  never lands on a partial one. A failed build or a crash between the two leaves unreachable cells
+  and no visible change. Dependencies are published first, so every visible module has all its
+  dependencies visible at every instant; a closure is not one atomic op, but each module is.
+  Publication runs only while the context's LIFO stack is empty (§7.5).
+- **One generation per id.** A context holds at most one cell per `ModuleId` on its `d.stdlib` rank.
+  Publishing an id that is already on the rank returns the existing generation, whatever the
+  package's path or origin, and the existing cell keeps its path and origin. A source `import` or
+  `lookup` of the dropped path then misses, so `verifyAndLink` returns the existing handle with the
+  path it actually has and the frontend can report the mismatch. `verifyAndLink` computes the id
+  before it writes any cell (§6.9), so a duplicate import writes nothing in a store.
+  `ModuleBuilder::finish` in an arena may already have built cells when it finds the id; it returns
+  the existing handle and leaves them as unreachable garbage. `lookup`, `instantiate`, `retire`, and
+  dependency resolution all address a module by `ModuleId` alone. Two authors who wrote equal bytes
+  have one module in a context, and each attribution stays in its own store (§18).
+- **Replacement.** A new generation at an existing path has different bytes, so it is a new module
+  cell appended at the tail. Path lookup answers the last live module cell with that path, from the
+  derived index only; a miss rebuilds the index from the rank in rank order. The old generation is
+  not rewritten, because a published dependent may name it by `ModuleId`. With
+  `PublishOptions::replaceExistingPath`, `publish` consumes `base` and retires the old generation
+  before it collects and links. The steps, the dependent case, and `oldGenerationCollected` are in
+  §7.14. A new generation whose id equals the live one at that path is a no-op that returns the
+  current set.
+- **Retire** has one meaning: a plain unlink. `link(prev, d.stdlib, POS, next)` evicts the module
+  cell from both ends of the `d.stdlib` rank (`unlink(prev, d.stdlib, POS)` when it is the tail,
+  with `prev` equal to `home` for a sole module), and nothing else is written. In a store the same
+  edit is a `Store::setLink` with `std::nullopt`, as `promote` writes a clear
+  (`Z/arena_manifold.cpp:3733-3735`). There is no second rank, no flag, and no "retired" list.
+  `Context::retire(set, id)` is refused with `FaultKind::DependentsLive` while any live published
+  generation (any module cell still on the `d.stdlib` rank, not only those in `set`) has a
+  dependency record naming the id. The fault's `DependentDetail` names one dependent. Retire
+  dependents first, in reverse topological order. A refused retire writes nothing. A successful one
+  returns a new snapshot without the module and leaves every older snapshot untouched, as `publish`
+  does (§7.2). A retired generation that anything still names keeps its write range (§6.4).
+- **After the unlink** the cell has no referrer. In a store its history stays in the ops, which is
+  how the set at an earlier microversion is recovered. In an arena the cells are garbage that
+  `reclaim` frees only when nothing names them and their region is the top one (§7.14, U-Q16).
+- **A module set** at time T is the fold of the `d.stdlib` rank at T (`ancestralPath(T)`,
+  `X/segmented_ops_spool.hpp:365`), so the set current at any microversion is recoverable from the
+  store without a side file. `ModuleSetHandle` is an in-memory immutable snapshot of a subset of
+  that rank in one context (`publish` takes a `base` that may be older than the rank), and the path
+  and id indexes are caches derived from it, rebuilt on any structural change. Neither is a source
+  of truth.
+- **Instance** state is in the arena regime only. It is created by `instantiate`, does not appear in
+  the store, and is not promoted as a module (R8, `design/store-slice-convergence.md:317`). VAgent's
+  lineage is the one exception: `regenesisCycle` promotes the image's agent cell into the lineage
+  store each cycle (`X/vagent/lineage.cpp:225-250`), so that store, not a module package, is the
+  durable home of VAgent state (§11.3). An instance of a module with image code owns an **instance
+  image** (§6.9, priced in §7.10). `bind`, `invoke`, and `run` find an image-class export by key in
+  the registry that `instantiate` built from the template, and run the image's copy, so the
+  published cells never execute. That registry is the ABI's whole view of an image: a symbol that
+  VAgent graft or learn writes later has no kind, arity, or signature row, `bind` never finds it,
+  and no `verify` saw its code (§11.3). `inspect` of an instance names its generation from the
+  registry, so no cell names the template. An **open activation** is the interval from an `invoke`
+  or `run` of an image-class export that returns `Yielded` to the `close` of that stream (a `query`
+  is shared code and opens none). While an instance has one, `invoke` and `run` of any image-class
+  export of that instance, of any convention, are `Refused{ActivationOpen}`, because one image's
+  exports share its registers and result cells; a host that needs two walks at once instantiates
+  twice. A call that returns `Returned` or `Failed` leaves none.
+- **Initialize.** `instantiate` makes the root instance and, for each module of its dependency
+  closure that has image code, one image owned by the root, in topological order, and runs each
+  `Initializer` once per root instance. No other instance shares a dependency image: two roots that
+  use one module have two images of it, so declared state is per root. Every other closure member
+  gets a registry-only instance record. `Context::dependencyInstance(root, ModuleId)` returns a
+  non-owning `InstanceHandle` for a closure member, valid until `unload` of the root, and is the
+  only way to `bind` a dependency's export. `unload` and `drain` of such a handle are
+  `InvalidState`, `drain` of the root drains the whole closure, `release` of it frees only its slot,
+  an id outside the closure is `MissingModule`, and `dependencyInstance` of a non-root handle is
+  `InvalidHandle`. It is bounded by `InstanceOptions::budget`, which defaults to one call allowance
+  of §7.8 shared by every image import and every initializer of the closure, and is non-reentrant
+  and atomic: a failure returns the first fault and releases every instance it created. Default
+  initialization is a no-op for VQL/VPL routines and Vprolog packages. VAgent's genesis and
+  `$create` are its initializer's ordinary implementation graph. An initializer has no source
+  parameters, one status result, and no captures. It runs as a call under §7.5, with its own
+  sentinel and mark, and its `Returned` end is scanned (§6.4); a hit fails `instantiate` with
+  `InitializationFailed` whose `cause` is the `PublishedWrite` fault.
+- **Definition table in the registry.** `instantiate` resolves the whole definition table into the
+  registry once, so a call indexes a vector and does not walk the rank of reference cells
+  (`DefinitionRef` is a rank position, which costs a walk of that many cells to read). For an
+  installer module it reads the `S +d.values` entries instead (§7.10).
+- **Drain and unload.** `drain` rejects new activations. `unload` returns `OpenScope` while any
+  scope or stream is open, and that is its whole condition; otherwise it releases the root's
+  dependency instances in reverse order and leaves the images as garbage.
 
-Default initialization is a no-op for VQL/VPL routines and Vprolog clause packages. VAgent's
-genesis/`$create` sequence is an initializer implementation selected by VAgent's extension payload,
-not a core requirement that every module mint an agent image. Stdlib bootstrap becomes installation
-of ordinary module generations with explicit init ordering, not an untracked side effect.
+`ModuleBuilder` (the producer side, §7.1) refuses a second export with the same key. Stdlib
+bootstrap becomes installation of ordinary module generations. Today it re-runs per context and
+appends duplicates (§2.1); under this design the installer checks the `ModuleId` before it builds,
+so a second call is a no-op (PR-11).
 
-An initializer export has a restricted `RoutineDescriptor`: no source parameters, one status result,
-no captures, and `maySuspend = mayYield = false`. The runtime invokes it with an
-`InitializationContext` that exposes only the new instance, its bound services, and its grants. It
-may not return language values, accept caller arguments, or run before every dependency is `Ready`.
-An initializer that needs VAgent's `$create` or stdlib genesis supplies those calls as its ordinary
-implementation graph.
+### 6.8 Packaging
 
-### 6.6 Packaging
-
-A module package is a deterministic directory or archive, separate from the store directory's
-existing file contract:
+A module package is a deterministic directory or archive:
 
 ```text
-module.bencode          canonical manifest and package index
+module.bencode          derived transport rendering of the cell projection, plus a package index
 store/                  an ordinary store (ops.nodes, store.tables[, ops.export])
-signatures/             optional provenance/signature sidecars
-debug/                  optional source maps and redaction policy
+signatures/             optional provenance sidecars
 ```
 
-The store still contains no primedia. The manifest records required permascroll/publication
-bindings; a package does not silently embed them. A future explicit content bundle may carry them,
-but that is a publication feature, not a module-loader exception. Timestamps, local paths, and
-directory order are excluded from the canonical bytes.
+The cells are authoritative. `module.bencode` is produced from them at package time and consumed at
+import time by building cells. The loader reads the cells, recomputes the `ModuleId` (§6.4), and
+checks the digest recorded in `module.bencode`. A mismatch is `FaultKind::Malformed` with
+`RefusalReason::MalformedPackage`; the bencode is never an independent source of fields. The
+author's origin (§6.1) is a cell in the store and a field of the rendering.
 
-`module.bencode` and the in-store cell projection are generated from the same canonical descriptor.
-The loader verifies that they agree. A disagreement is `MalformedPackage`, not a choice of whichever
-copy is convenient.
+The store still contains no primedia. `module.bencode` lists the `GlobalSpan`s
+(`X/publication.hpp:69`) of the manifest text and constants the digest needs. Missing content is
+`FaultKind::Malformed` with `RefusalReason::MalformedPackage`, not a silent skip. Timestamps, local
+paths, and directory order are excluded. Debug source maps and redaction policy are reserved (§17).
 
-### 6.7 Store promotion and cross-store loading
+### 6.9 Promotion and cross-store loading
 
-Promotion starts from declared module roots, not “every arena cell”:
+The only promotion primitive is `ArenaManifold::promote`. It takes one root and walks breadth-first
+over every cell reachable by any link in any dimension except `d.dims`; its only stops are
+`PromotionBudget::maxOps`, a base cell the arena does not hold, and a proxy
+(`Z/arena_manifold.cpp:3176-3206`). A module cell hangs on the `d.stdlib` rank, so an unbounded walk
+from it reaches every other module and `home`, and it either copies them all or fails with
+`BudgetExceeded`. Today's `exportModuleToStore` does exactly that, and the importer has to drop the
+exporting store's bookkeeping "found by its shape" (`V/vortex_stdlib.cpp:3553-3578,3637-3650`).
+Declared-root promotion therefore needs a boundary on the walk, which is PR-7.
 
-1. resolve the module's definition table and export roots;
-1. walk typed references, closure captures, frame descriptors, view dependencies, and frontend
-   payload references;
-1. carry dimension names and remap reference cells;
-1. map the source home to the destination home using the existing shared home rule;
-1. map explicitly imported symbols to the destination's exact dependency modules; and
-1. refuse every other external reference by name before writing the destination.
+Promotion of a module is these steps:
 
-The destination receives a complete module generation or nothing. Store metadata, editions, and
-unrelated home content do not leak through reachability.
+1. Resolve the definition table, op enumeration, and export entries.
+1. Run the closure walk of §6.4 over the source module. It produces `S_copy` and, as it goes, the
+   vouch list: every `OpHandle` cell it visits except one that names `home`. That includes the
+   operand slots that `makeSlot` creates (`V/vortex_core.cpp:502-529`), the frame and closure
+   descriptor records (`V/vortex_frames.cpp`), and the per-export, definition-table, op-enumeration,
+   and payload-root reference cells. `promote` refuses a reference to an ephemeral cell that nobody
+   vouched for (`PromoteReason::UnvouchedReference`, `Z/arena_manifold.cpp:3236-3244`), so a list of
+   only the module's own table cells would refuse any module with an instruction that has an
+   operand. The roads today vouch differently: stdlib export vouches `referenceHandles(arena)`,
+   every handle in the arena (`V/vortex_stdlib.cpp:3565-3566,3587-3588`); the host vouches the
+   program's relocations (`V/vortex_host.cpp:698-715`); lineage keeps its own list
+   (`X/vagent/lineage.cpp:123,236`). The first two move to the list the walk collects (PR-7), and
+   lineage to the same collector in OAF-16 (PR-17, §11.3). The walk also yields the `ModuleId`. On
+   the exporting side it is compared with `M +d.module.id`, before any write, and a difference is
+   `IdentityMismatch` naming the module (its cells were written after the id was computed, §6.4) and
+   writes nothing. If the destination's `d.stdlib` rank already holds it, the loader returns the
+   existing handle here, before any write (§6.7).
+1. Call `promote` with the module cell as root and a `PromotionBudget` carrying the vouch list, the
+   carried dimensions, `maxOps` set to `|S_copy|` plus its dimension cells (the walk counts every
+   discovered cell, dimensions included, `Z/arena_manifold.cpp:3204,3208`), and a new `followEdge`
+   predicate. The predicate is a borrowed `gleditor::cpp26::function_ref` over
+   `(from, optional dimension, direction, to)`, as `commitShadowed`'s is
+   (`Z/arena_manifold.hpp:394-396`), and returns true exactly when `to` is in `S_copy`. The walk
+   consults it before it discovers a `pos` or `neg` neighbour, and also for the target of a
+   relocated handle (a vouched one, or one that carries `d.mesh.relocation`,
+   `Z/arena_manifold.cpp:3146-3151`), with no dimension. That second call bounds the relocation
+   branch, which today adds a handle's target to the walk unchecked (`:3178-3188`). It is a guard:
+   the target is in `S_copy` by construction, so it fires only if the walk and the vouch list
+   disagree. A target the predicate rejects is not added, and the existing check at `:3243-3246`
+   then refuses it as `PromoteReason::ReferenceTargetOutsideWalk`. An empty predicate keeps today's
+   behavior for every other caller.
+1. `home` maps to the destination's own `home` (`Z/arena_manifold.cpp:3225-3245`). A reference cell
+   naming `home` is not vouched. When `home` is a base cell, `promote` maps it without a vouch
+   (`standsForSourceHome`, `:3228-3230`); in a base-less arena it is refused as
+   `UnvouchedReference`. OAF-14 tests both cases.
+1. Every other external reference was refused by the closure walk (`Unresolved`, §6.4) before this
+   step, so nothing outside `S_copy` is copied or followed and the destination is not written.
+1. Write the publication link last (§6.7).
 
-Cross-store references use a `StoreModuleLocator` containing store/publication identity and the
-exact `ModuleId`. Loading verifies and pins the dependency before symbols are bound. A read-only
-mounted module can remain in its verified store; a writable destination receives a promoted copy.
-Live values remain arena-local. Only explicitly promoted/globalized/sealed values may cross.
+**The import half.** `verifyAndLink`, `ModuleBuilder::finish`, and the instance image of §6.7 bring
+cells into a context through one importer, `VortexStdLib::importModuleFromStore`
+(`V/vortex_stdlib.cpp:3600-3791`), the only store-to-arena importer in the tree. It was written for
+library files and breaks this ABI four ways, so PR-7 changes it. It appends each module cell to the
+`d.stdlib` rank (`:3767-3790`), so a module is visible before `publish`. It mints every store cell,
+dimensions included, with `makeCell` (`:3694`), so the module hangs on copies of `d.symbols` and the
+`d.module.*` dimensions that no by-name lookup finds, where `promote` re-finds a carried dimension
+by name (`Z/arena_manifold.cpp:3344-3380`). A store with no genesis files the first promoted cell,
+the module cell, as its `home`, which the importer skips (`X/store.cpp:292-306`;
+`V/vortex_stdlib.cpp:3618-3621,3668`). And it reads only a store, while a base or arena source is in
+none: `promote` copies only ephemeral cells and treats a base cell it does not hold as an endpoint
+(`Z/arena_manifold.cpp:3170-3177,3421-3425,3617-3622`).
 
-`exportProgram`, `exportModuleToStore`, and VAgent lineage seeding become callers of this one
-relocation/package primitive. They may choose roots and frontend payloads; they may not implement
-separate reference-rewrite rules.
+After PR-7 the importer is `importCells`, in `module_loader.{hpp,cpp}`: a template over a source
+manifold (`Manifold` with its `SpanReader`, or `ArenaManifold`; both answer `slot`, `dimensionsOf`,
+`handleTarget`, and `textOf`), an `order` of source cells, and a **dimension list that the caller
+supplies**. It:
 
-### 6.8 Mesh loading
+- maps each dimension of the list to `VortexCore::mintDimension(text)` (`V/vortex_core.cpp:131-143`)
+  before it mints any cell, so a module's cells are one contiguous run, and mints no cell for a
+  dimension and copies no link on it. A dimension that reaches a module only as an operand
+  (`OpcodeInfo::dimensionOperands`, `V/opcode_table.hpp:313-323`) is in the list and is re-aimed the
+  same way. A link along a dimension that is not in the list is `Malformed{MalformedPackage}`,
+  checked before the first mint as the reference check is (`:3677-3687`), so an image never drops a
+  hashed edge and the importer never guesses a dimension from a link;
+- copies no link on `d.dims` or `d.stdlib` from any cell, so it never publishes and never rewrites
+  the context's dimension rank;
+- reads each source cell by value before it mints, since minting can reallocate the arena's runs, so
+  an arena can be its own source;
+- returns the module cells it imported as a `std::vector<CellRef>` in the source's rank order, and
+  the source-to-destination cell map (`cellMapping`, `:3685`), which `instantiate` needs to register
+  the image's ops (`registerProgramOps` reads a recorded enumeration, never a value scan,
+  `V/vortex_vm.cpp:293-296`) and to build the registry. A package has exactly one module cell, and
+  any other count is `Malformed{MalformedPackage}`; a library store has many. `publish` writes the
+  one publishing link per module (§6.7), and `VortexHost::importLibrary` (`V/vortex_host.cpp:579`)
+  and the five test call sites (`tests/xuzz/vortex_stdlib_test.cpp:445,728,774,826`,
+  `tests/xuzz/cell_text_h5_test.cpp:164`), which get their links from the importer today, write them
+  from the returned list. `importModuleFromStore` (`V/vortex_stdlib.hpp:597-600`) becomes a wrapper
+  that passes the store's dimension list and returns that vector.
 
-A mesh artifact carries the exact module closure, not source text plus a hope that a worker has the
-same modules. Before execution the receiver:
+*The dimension list.* No single accessor answers it for all three sources, which is why the caller
+supplies it. For a store's rebuilt `Manifold` or a base it is `dimensions()`, the `d.dims` rank
+walked from `home` (`Z/manifold.cpp:827-840`). For an `ArenaManifold` it is the rank walk
+`rankAfter(arena, core.dims().dims, core.dims().dims)` that `VortexHost::exportProgram` already uses
+(`V/vortex_host.cpp:708-713`). `ArenaManifold::dimensions()` is the base's list plus `arenaDims_`
+(`Z/arena_manifold.cpp:39-52`), and `VortexCore` files its dimensions with `makeCell` and a rank
+link without registering them there (`V/vortex_core.cpp:22-34`), so it would miss them.
 
-1. bounds artifact/descriptor sizes and verifies the closure's hashes;
-1. checks ABI, target, opcode-set, required extension, and runtime-service versions;
-1. validates opcodes, operand forms, control targets, references, frames/closures, and resource
-   declarations; a sealed artifact that contains a live frame, closure state, resume token, or
-   choice stack is refused as before;
-1. installs dependencies in topological order into a private worker module set;
-1. binds only explicitly granted services/capabilities; and
-1. initializes instances, then runs at a scheduler/turn boundary.
+*A store must have a rank to supply.* `promote` files a dimension on the `d.dims` rank only when the
+destination's `home` and `d.dims` predate the promotion (`Z/arena_manifold.cpp:3771-3780`), and a
+bare `Store` makes its first two cells `home` and `d.dims` by fiat (`X/store.cpp:292-306`). So
+`exportModuleToStore` and `exportStandardLibraryToStore` call `Store::sliceGenesis` on a destination
+with no home before they promote, and pass the arena's dimension rank as `carriedDimensions`, as
+`exportProgram` does (`V/vortex_host.cpp:708-715`), so every dimension a module uses, an
+operand-only one included, is filed. A store with no `d.dims` rank, or whose rank lacks a dimension
+that a link names, is `Malformed{MalformedPackage}`: the owner's pre-production ruling refuses an
+old genesis-less library file, and no reader for it is kept (§2.4). Of the test sites that build a
+library store, one (`tests/xuzz/vortex_stdlib_test.cpp:755`, a direct `promote` into a bare `Store`)
+must seed it. Line `:810` and `tests/xuzz/cell_text_h5_test.cpp:154` already call `sliceGenesis`,
+and `:722-728` goes through the exporter, which now seeds.
 
-Source-mesh routes may compile source in the worker, but they use the same module loader and service
-installation rules. `Frontend::Vquery` is not permission to skip a VQL contract executor, and
-`Frontend::Vpl` is not permission to skip view dependencies. Artifact `version:1` and existing job
-wire fields are unchanged by the code move in OAF-6; any actual wire change gets its own version.
+`finish` imports `S_copy` straight from the compiler's own arena with `importCells`, as
+`instantiate` does for an image, and writes the module cells in `context`'s arena. A dimension of
+the compiler's core, base or arena, maps to `context`'s own by name, and text is copied as text
+through the source's reader into `context`'s scratch, so the id recomputed in `context` equals the
+id the compiler's walk computed. A cell whose text the source's reader cannot read is
+`Malformed{MalformedPackage}`. No scratch store, caller scroll, genesis, or `promote` is involved. A
+scratch store would hand `promote` the compiler's base dimension cells, which it maps to themselves
+(`Z/arena_manifold.cpp:3421-3425`) and writes as links along numbers the scratch store does not have
+(the hazard that `:3316-3326` names), and `VortexCore` takes each dimension from the base when the
+base has one (`V/vortex_core.cpp:25,131-132`), as `apps/vagent/main.cpp:127-140` arranges. Extending
+`promote` to re-find base dimensions by name would give the same result with more register surface
+and is not proposed (§18). `exportModuleToStore` keeps the bounded promote and the vouch list as its
+own road.
 
-Portable values in a mesh message are scalars, explicit byte/text strings,
-`GlobalSpan`/`PrimediaSpan` or equivalent published references, `ModuleId`/`SymbolRef`, and
-frontend-defined sealed records. Raw `CellRef`s, ephemeral refs, live streams, and local handles are
-invalid on the wire.
+**The instance image.** `instantiate` calls `importCells` straight from where the generation lives,
+the base `Manifold` with `ContextBase::reader` or this arena, with no promote and no scratch store;
+it is the one arena-to-arena copy in the design (a held closure crosses arenas only as a closure
+image, `V/held_closure.hpp`). Its `order` is `S_img`, the closure of the module's image-class
+exports: the partial walk of §6.4 started from those symbols only, plus the module cell. The
+importer skips `d.symbols` links here, and `instantiate` relinks the image's symbols onto its module
+cell in rank order, so graft and learn find a rank of exactly the image-class symbols (§11.3). A
+reference to the source `home` maps to the context's `home`. The import mints `|S_img| + 1` cells
+and interns their text under the limits `instantiate` arms (§7.8), so an image that does not fit is
+`Failed{Budget}` with `BudgetDetail{Cells}` (or `ScratchBytes`), and every image and initializer of
+a closure shares one allowance. `S_img` is computed once per generation and cached in the
+generation's registry record (shared per base for a base-resident generation), which is sound
+because a generation's cells are immutable while the rule below holds.
 
-## 7. Public VM–frontend ABI
+*The id at `instantiate`: one rule.* §6.1, §6.4, and §7.10 point here. The digest walk of §6.4 and
+the compare with `M +d.module.id` run at `instantiate` in exactly these cases:
+
+1. **A generation built or imported in this context.** Its cells are the context's own, so host C++
+   could have written them outside any call. The full walk runs on every `instantiate`, reads
+   through the context's arena, and a difference is `IdentityMismatch` with nothing built.
+1. **A base-resident generation.** No walk. The base is read-only and its id was verified when the
+   module reached it, and a context changes a base cell only by shadowing it. `instantiate` tests
+   `shadowOrder()` against the generation's range and runs the walk of case 1 only if a shadow lies
+   in `S`, the cells that the digest numbers. A shadow of `M` itself, which `publish` makes when a
+   later module is linked after it, changes no hashed byte.
+1. **An installer module.** No walk and no compare. Its ids are constants of the installer
+   generation (§7.10), and it has no range.
+
+The exporter and the packager run the same walk at export (§6.4). §7.10 prices the walk per instance
+and U-Q19 gates it.
+
+**Price and fallback of PR-7** are in §14. Promoting only from a staging root that is not yet on
+`d.stdlib` would make a published module unexportable and is not proposed.
+
+The destination receives a complete generation or nothing, and store metadata (the edition record,
+`home`) does not leak by reachability. An unmarked `OpHandle` in a published value arrives as a
+`ForeignOpHandle` (`V/mesh_value.cpp:515-534`), but a module closure is never carried as a published
+value, so the two rules never meet. Cross-store references use a `StoreModuleLocator` holding
+store/publication identity and the exact `ModuleId`: a read-only mounted module can stay in its
+verified store, and a writable destination receives a promoted copy. The promotion bound is a
+setting (§7.8) in place of the literals 100000 and 200000 at `V/vortex_stdlib.cpp:3566,3588`.
+`exportProgram` and `exportModuleToStore` become callers of this one primitive, and VAgent's two
+lineage promotes follow in OAF-16, since their roots are not modules (§11.3). If the owner declines
+PR-7, the claim weakens to "one typed vouch interface, three callers".
+
+### 6.10 Mesh loading
+
+Mesh artifact `version:1` is a flat sealed graph: four keys `cells`, `instructions`, `entry`,
+`outputs` inside a four-key envelope, and the decoder refuses any other key count
+(`V/mesh_evaluator.cpp:116-119,325-345,855-863`). It has no manifest, dependency, service, or
+extension field and it refuses frame and closure opcodes. This design does not change it.
+
+- **Sender.** Inline templates and dependencies are flattened before sealing. Identity, ABI, and
+  service checks run on the sender and again when a source-mesh job or actor lineage is admitted.
+- **`programRef` is adapter-defined.** The wire carries it as an opaque string of at most 4096 bytes
+  (`X/identity/actor_wire.cpp:78`), and each admission adapter decides what it means. The job path
+  (`MeshHost`) writes `encodeJob(job)` into it and `accept` decodes it with `decodeJob`, requiring
+  `requestId == jobHash(job)` (`V/mesh_host.cpp:32-43,377-384`). An `ImmutableJob` names its program
+  by a torrent `InfoHash` plus a `Frontend` and has no field for a module identity
+  (`V/mesh_jobs.hpp:18-25`), so a `ModuleId` placed there would fail `decodeJob`. The VAgent runner
+  writes `"vagent:" + path` (`apps/vagent/main.cpp:249`). This design changes none of those wire
+  forms. The job path keeps shipping a flattened artifact, so its closure is pinned by the artifact
+  hash and no module identity is on the job wire.
+- **Module-backed actors.** A module-backed actor's own adapter writes the root `ModuleId` hex into
+  `ActorGrant::programRef` (`V/mesh_actor.hpp:60-74`). `ModuleId` commits to exact dependency ids,
+  so that pins the closure. The actor runtime only compares `programRef` for equality
+  (`V/mesh_actor.cpp:163,265-266,323-324`), which is why an adapter-defined meaning is enough. The
+  VAgent runner adopts this form under OAF-16.
+- **Source routes.** Source-mesh routes compile in the worker and use the same loader and service
+  installation. `Frontend::Vquery` is not permission to skip the contract executor, and
+  `Frontend::Vpl` is not permission to skip view dependencies.
+- **Resume.** Resume looks the `ModuleId` up in the receiving runtime's published set and returns
+  `MissingModule` if absent. It never means "latest".
+- **A closure artifact is a separate decision.** A wire format that carries a manifest and
+  dependencies would be a new artifact kind with its own version, size bounds, and decoder, listed
+  as an approved wire change. This design does not require one (U-Q3).
+
+Portable values in a mesh message are scalars, text, published references, `ModuleId`s, and frontend
+sealed records. Raw `CellRef`s, ephemeral refs, live streams, and local handles are invalid on the
+wire.
+
+## 7. Public VM–frontend ABI (required core tier)
+
+Everything in this section is the REQUIRED CORE tier: what the current frontends need now. The
+reserved extension tier (§17) is named but not specified here. Where this section uses a type not
+defined in it, the type is declared elsewhere with a citation or in the type index at the end of the
+section.
 
 ### 7.1 Boundary and source compatibility
 
-The public surface is `apps/common/xanadu/vortex/module_abi.hpp`, with implementation in
-`module_abi.cpp`, `module_descriptor.cpp`, `module_identity.cpp`, `module_loader.cpp`, and
-`module_runtime.cpp`. It uses C++23, `std::expected`, `std::optional`, spans, and `std::stop_token`.
+The ABI is two C++23 headers in `V/`, plus two small headers they share:
+
+- `module_abi.hpp` is the **consumer** surface: `Runtime`, `Context`, handles, values, faults. It
+  names no `ArenaManifold`, `VortexVM`, `VortexCore`, `CellRef`, `DimRef`, `CompactOpNode`, `Store`,
+  or implementation vtable. It includes only `fault_kind.hpp`, `predicate_key.hpp`, and the standard
+  library.
+- `module_builder.hpp` is the **producer** surface: `ModuleBuilder`, `adopt`, and `imageModule`. A
+  compiler holds cells in its own in-process `VortexCore`, so this header does name `CellRef`. It is
+  the one place a `CellRef` crosses into the ABI, as an argument to `ModuleBuilder::addDefinition`
+  or `adopt`, and as the result of `imageModule`. It may include `vortex_core.hpp`; `module_abi.hpp`
+  may not.
+- `fault_kind.hpp` holds `FaultKind`, `ContractViolationKind`, and `BudgetDimension`. The first two
+  move out of `vortex_core.hpp` (`V/vortex_core.hpp:247-266`) with no other change, because they
+  share a header with `ExecutionResult`, which pulls in the arena (`:30-33,270-336`), and the
+  consumer header could not name `Fault::kind` without it (PR-13). `vortex_core.hpp` includes it, so
+  existing users see the same names. `predicate_key.hpp` holds `PredicateKey` and its hash, moved
+  out of `V/logic_compile.hpp:65-76` (PR-18).
+
 It is a **source ABI**: a frontend and runtime built from the same headers share layout and
-behavior; there is no promise that a binary built against one revision loads into another. The ABI
-version is for semantic negotiation, not a claim of binary stability.
+behavior. There is no promise that a binary built against one revision loads into another. Frontends
+may still include internal Vortex headers during migration; OAF-15 to OAF-17 each remove the
+internal includes their frontend no longer needs, and OAF-10's boundary test fails on any that
+remain.
 
-Headers expose no `ArenaManifold`, `VortexVM`, `VortexCore`, `CellRef`, `DimRef`, `CompactOpNode`,
-`Store`, or implementation vtable in a public signature. Frontends may still include internal Vortex
-headers during migration; OAF-11 introduces the boundary and OAF-15 makes the frontends use it.
-Internal opcode emitters remain an implementation detail of the frontend's compiler, not a license
-to bypass module descriptors.
+The API is exception-free at the boundary. A caught C++ exception becomes `FaultKind::Internal`.
+Allocation failure inside an ABI call becomes `OutOfMemory` where the ABI controls the allocation
+and terminates otherwise; public aggregates use `std::string` and `std::vector`, and this document
+does not claim that `noexcept` makes them non-throwing. A runtime allocator interface is reserved
+(§17).
 
-The API is exception-free at the boundary. Allocation failure becomes `OutOfMemory`; a caught C++
-exception becomes `InternalFault` or `NativeFault`; no exception, `longjmp`, or signal is allowed to
-cross a native boundary untranslated.
-
-### 7.2 Runtime, contexts, and opaque handles
+The producer surface, in full:
 
 ```cpp
+// module_builder.hpp. The only header that names CellRef.
 namespace zigzag::vortex::abi {
-
-template <class Tag>
-class OpaqueHandle {
-  std::uint64_t bits_; // runtime slot + generation; never a cell number
-  constexpr explicit OpaqueHandle(std::uint64_t bits) noexcept : bits_(bits) {}
-  friend class Runtime;
-  friend class Context;
-
-public:
-  OpaqueHandle() = delete; // absence is std::optional<OpaqueHandle>
-  friend bool operator==(const OpaqueHandle &, const OpaqueHandle &) = default;
-};
-
-using ModuleHandle     = OpaqueHandle<struct ModuleTag>;
-using ModuleSetHandle  = OpaqueHandle<struct ModuleSetTag>;
-using SymbolHandle     = OpaqueHandle<struct SymbolTag>;
-using InstanceHandle   = OpaqueHandle<struct InstanceTag>;
-using ActivationHandle = OpaqueHandle<struct ActivationTag>;
-using CallableHandle   = OpaqueHandle<struct CallableTag>;
-using StreamHandle     = OpaqueHandle<struct StreamTag>;
-using ViewHandle       = OpaqueHandle<struct ViewTag>;
-using GrantHandle      = OpaqueHandle<struct GrantTag>;
-using BudgetHandle     = OpaqueHandle<struct BudgetTag>;
-using TraceHandle      = OpaqueHandle<struct TraceTag>;
-
-struct RuntimeOptions {
-  Allocator *allocator; // null selects the runtime's checked system allocator
-  const HostServiceRegistry *services;
-  const ModuleLoader *loader;
-  DeterminismPolicy determinism;
-  GlobalLimits limits;
-  bool allowNativeModules; // false by default
-};
-
-class Runtime {
-public:
-  static std::expected<std::unique_ptr<Runtime>, Fault>
-  create(const RuntimeOptions &options) noexcept;
-
-  std::expected<ModuleHandle, Fault>
-  verifyAndLink(const PackageView &package, const LinkOptions &options) noexcept;
-  std::expected<ModuleSetHandle, Fault>
-  publish(std::span<const ModuleHandle> modules,
-          const PublishOptions &options) noexcept; // atomic
-  std::expected<SymbolHandle, Fault>
-  resolve(ModuleSetHandle set, const ModuleId &module,
-          std::string_view symbol) noexcept;
-  std::expected<SymbolHandle, Fault>
-  resolvePredicate(ModuleSetHandle set, const ModuleId &module,
-                   std::string_view functor, std::uint32_t arity) noexcept;
-  std::expected<InstanceHandle, Fault>
-  instantiate(ModuleSetHandle set, const ModuleId &module,
-              const InstanceOptions &options) noexcept;
-  std::expected<void, Fault>
-  initialize(InstanceHandle instance, const InitializeOptions &options) noexcept;
-  std::expected<std::unique_ptr<Context>, Fault>
-  createContext(const ContextOptions &options) noexcept;
-  std::expected<ModuleInfo, Fault> inspect(ModuleHandle module) const noexcept;
-  std::expected<void, Fault> drain(InstanceHandle instance) noexcept;
-  std::expected<void, Fault> unload(InstanceHandle instance) noexcept;
-
-  Runtime(const Runtime &) = delete;
-  Runtime &operator=(const Runtime &) = delete;
-};
-
-struct DefinitionBinding {
-  DefinitionRef definition;
-  CellHandle entry; // arena-local; never serialized as identity
+struct ImportBinding { ExportKey remote; std::optional<std::string> localAlias; };
+struct ServiceRequirement { std::string service; std::uint32_t minVersion; bool required; };
+struct ProvidedService { std::string service; std::uint32_t version; };
+// Runs on each new context's VM after its WorkerContext is built and before its cursor pool is
+// spawned (§7.14), and returns the services it installed (§7.9); MissingService is decided on that
+// list. The composition root installs the executors here. It runs on worker threads concurrently,
+// so it must be reentrant. The mesh runtime files take the same type (§7.9).
+using VmSetup = std::function<std::vector<ProvidedService>(zigzag::vortex::VortexVM &)>;
+struct ContextBase {
+  const zigzag::Manifold *manifold;
+  const xanadu::SpanReader *reader;
+  VmSetup setup;
 };
 
 class ModuleBuilder {
 public:
-  static std::expected<ModuleBuilder, Fault>
-  create(const ModuleManifest &manifest) noexcept;
-  std::expected<void, Fault> bind(const DefinitionBinding &binding) noexcept;
-  std::expected<ModuleHandle, Fault>
-  finish(Runtime &runtime, Context &context,
-         const LinkOptions &options) noexcept;
+  // `source` is the compiler's own core: `finish` imports the declared roots' closure out of its arena.
+  static Result<ModuleBuilder> create(zigzag::vortex::VortexCore &source, ModulePath path,
+                                      std::string versionLabel) noexcept;
+  Result<DefinitionRef> addDefinition(zigzag::CellRef entry) noexcept;
+  Result<void> addOp(zigzag::CellRef instruction) noexcept;  // the op enumeration (§6.2)
+  Result<void> addDependency(const ModuleId &, std::span<const ImportBinding>) noexcept;
+  Result<void> addService(const ServiceRequirement &) noexcept;
+  Result<void> addExtension(std::string id, bool required) noexcept;
+  Result<void> addExport(const Export &) noexcept;           // refuses a duplicate key
+  // Imports that closure into `context`'s own arena with `importCells` (§6.9), with no promote and
+  // no scratch store; refused with OpenScope while a scope or stream is open.
+  Result<ModuleHandle> finish(Context &context, const LinkOptions &) noexcept;
+};
 
-  ModuleBuilder(ModuleBuilder &&) noexcept;
-  ModuleBuilder &operator=(ModuleBuilder &&) noexcept;
-  ModuleBuilder(const ModuleBuilder &) = delete;
+// Registry-only: records (cell, epochOfCell) for a cell that already exists in `context`'s arena (a
+// program running there minted it; no other arena reaches a context), mints no cell, and so is
+// legal at any time. The handle goes Stale if a release truncates it; a collection renumbers it.
+Result<CellHandle> adopt(Context &context, zigzag::CellRef) noexcept;
 
-private:
-  struct Building;
-  std::shared_ptr<Building> building_;
+// Registry-only: the module cell of an instance's image (§6.9), valid until the next collection. A
+// frontend that registers its own state against an image starts here (VAgent, §11.3).
+Result<zigzag::CellRef> imageModule(Context &context, InstanceHandle) noexcept;
+} // namespace zigzag::vortex::abi
+```
+
+The compiler-side entry for inline templates, `expandTemplate`, exists only if the conditional
+extraction lands. It is declared in `vortex-vql-scalar-extraction.md` (§4), and the core producer
+surface has none.
+
+### 7.2 Runtime, contexts, and handles
+
+A module, its symbols, and its instances are cells of one arena, and an arena has exactly one base
+(`WorkerContext(const Manifold *base, ...)`, `V/worker_context.hpp:58-60`; every creation site
+passes one base). Publication is a link on that arena's `d.stdlib` rank, and a verified artifact
+read from a package is a store, which is a different base. So the ABI puts every operation that
+touches cells on the `Context`, and leaves the `Runtime` as the factory and the owner of limits. A
+handle names a registry entry of the context that issued it.
+
+```cpp
+namespace zigzag::vortex::abi {
+
+template <class T> using Result = std::expected<T, Fault>; // Fault: §7.7
+
+// Handle: a slot index and a generation, never an address or a cell number.
+template <class Tag> class OpaqueHandle {
+  std::uint64_t bits_;
+  constexpr explicit OpaqueHandle(std::uint64_t bits) noexcept : bits_(bits) {}
+  friend class Context;
+public:
+  OpaqueHandle() = delete; // absence is std::optional<OpaqueHandle>
+  friend auto operator<=>(const OpaqueHandle &, const OpaqueHandle &) = default;
+  friend struct std::hash<OpaqueHandle>; // ordering has no meaning; for map keys
+};
+using ModuleHandle    = OpaqueHandle<struct ModuleTag>;
+using ModuleSetHandle = OpaqueHandle<struct ModuleSetTag>;
+using SymbolHandle    = OpaqueHandle<struct SymbolTag>;
+using InstanceHandle  = OpaqueHandle<struct InstanceTag>;
+using CallableHandle  = OpaqueHandle<struct CallableTag>;
+using StreamHandle    = OpaqueHandle<struct StreamTag>;
+using ViewHandle      = OpaqueHandle<struct ViewTag>;
+using CellHandle      = OpaqueHandle<struct CellTag>;
+
+struct AbiVersion { std::uint32_t major; std::uint32_t minor; };
+inline constexpr AbiVersion kAbiVersion{1, 0};
+
+struct RuntimeOptions {
+  RuntimeLimits limits; // §7.8: read from system://settings by the host
+};
+struct ContextBase;   // module_builder.hpp: a Manifold, its SpanReader, and a setup hook
+struct ContextOptions { const ContextBase *base{nullptr}; }; // one base, fixed for the context
+
+class Runtime {
+public:
+  static Result<std::unique_ptr<Runtime>> create(const RuntimeOptions &) noexcept;
+  // Builds the WorkerContext, runs `ContextBase::setup` on its VM, spawns the cursor pool, and
+  // closes the base region, all before any mark exists (§7.14).
+  Result<std::unique_ptr<Context>> createContext(const ContextOptions &) noexcept;
+  const RuntimeLimits &limits() const noexcept;
+
+  Runtime(const Runtime &) = delete;
+  Runtime &operator=(const Runtime &) = delete;
+};
+```
+
+`ModuleId` and `SymbolRef` are defined in §6.1. The option structs:
+
+```cpp
+struct PublishOptions { bool replaceExistingPath{false}; };
+struct PublishResult { ModuleSetHandle set; bool oldGenerationCollected{false}; }; // §6.7, §7.14
+struct InstanceOptions { BudgetLimit budget; };                 // bounds the initializers (§6.7)
+struct LinkOptions { std::optional<ModuleSetHandle> against; }; // dependencies resolve here
+struct PackageView { std::filesystem::path directory; };        // §6.8
+using ModulePath = std::string;                                 // §6.1
+enum class ScopeEnd : std::uint8_t { Commit, Rollback };        // §7.5
+
+enum class CollectionDecline : std::uint8_t { LinkedFromOlderCell, Unmovable };      // §7.14
+struct RetentionInfo {  // always available, so a host can see a bound failing and recycle
+  std::uint32_t cells, pinned, regions, trigger; std::uint64_t collections, declines;
+  std::optional<CollectionDecline> lastDecline;
+};
+
+// Move-only owner of one LIFO scope entry (§7.5). The destructor calls end(ScopeEnd::Commit), and
+// end(ScopeEnd::Rollback) when Commit is refused with CommitAboveStream; code that must see a
+// failure calls end() itself.
+class CallScope {
+public:
+  CallScope(CallScope &&) noexcept;
+  CallScope &operator=(CallScope &&) noexcept;
+  ~CallScope();
+  // Commit above an open stream is Refused{CommitAboveStream} before any entry is touched, and the
+  // scope stays open. Otherwise ends every entry above it first (§7.5 rule 3).
+  Result<void> end(ScopeEnd how = ScopeEnd::Commit) noexcept;
+  CallScope(const CallScope &) = delete;
 };
 
 class Context {
 public:
-  std::expected<std::unique_ptr<CallScope>, Fault>
-  beginScope(const ScopeOptions &options) noexcept;
-  Invocation invoke(CallScope &scope, const CallRequest &request) noexcept;
-  std::expected<CallableHandle, Fault>
-  bindCallable(CallScope &scope, SymbolHandle symbol,
-               InstanceHandle instance) noexcept;
-  StreamPull pull(CallScope &scope, StreamHandle stream,
-                  const PullOptions &options) noexcept;
-  std::expected<void, Fault> close(CallScope &scope, StreamHandle stream,
-                                   CloseMode mode) noexcept;
-  std::expected<OwnedValue, Fault>
-  copyValue(const Value &value, const CopyOptions &options) noexcept;
-  std::expected<Freshness, Fault>
-  freshness(CellHandle cell) const noexcept;
-  std::expected<void, Fault>
-  retain(CellHandle cell, const RetainOptions &options) noexcept;
-  std::expected<void, Fault> release(CellHandle cell) noexcept;
-  std::expected<ModuleSetHandle, Fault> moduleSet() const noexcept;
+  // -- modules: every cell they touch is in this context's arena -------------------------------
+  // Verifies the package and imports its module into this arena by the one import path of §6.9.
+  Result<ModuleHandle> verifyAndLink(const PackageView &, const LinkOptions &) noexcept;
+  // With replaceExistingPath the `base` handle is consumed (§6.7).
+  Result<PublishResult> publish(std::optional<ModuleSetHandle> base,
+                                std::span<const ModuleHandle> modules,
+                                const PublishOptions &) noexcept;
+  // One plain unlink (§6.7). Returns the snapshot without the module; older snapshots are
+  // untouched. DependentsLive while a live published module names `module` as a dependency.
+  Result<ModuleSetHandle> retire(ModuleSetHandle base, const ModuleId &module) noexcept;
+  Result<ModuleSetHandle> moduleSet() const noexcept;
+  RetentionInfo retention() const noexcept;                  // registry-only; §7.14
+  Result<void> useModuleSet(ModuleSetHandle) noexcept;       // §7.12
+  Result<ModuleId> lookup(ModuleSetHandle, const ModulePath &) const noexcept;
+  Result<SymbolHandle> resolve(ModuleSetHandle, const SymbolRef &) noexcept;
+  // Path form: looks the path up, then resolves the key. No string is split.
+  Result<SymbolHandle> resolve(ModuleSetHandle, const ModulePath &, const ExportKey &) noexcept;
+  Result<ExportInfo> describe(ModuleSetHandle, const SymbolRef &) const noexcept;
+  Result<ModuleInfo> inspect(ModuleHandle) const noexcept;
+
+  // -- instances ---------------------------------------------------------------------------------
+  Result<InstanceHandle> instantiate(ModuleSetHandle, const ModuleId &,
+                                     const InstanceOptions &) noexcept;  // images, initializers (§6.7)
+  // Registry-only: a non-owning handle for a member of the root's dependency closure (§6.7).
+  Result<InstanceHandle> dependencyInstance(InstanceHandle root, const ModuleId &) noexcept;
+  Result<void> drain(InstanceHandle) noexcept;
+  Result<void> unload(InstanceHandle) noexcept;
+
+  // -- scopes and calls (§7.5, §7.6) --------------------------------------------------------------
+  [[nodiscard]] Result<CallScope> beginScope(const ScopeOptions &) noexcept;
+  // Registry-only: mints no cell, so legal at any time. Routine, HostRoutine, Fragment, Generator.
+  // InvalidHandle if the instance was not instantiated from the symbol's module.
+  Result<CallableHandle> bind(SymbolHandle, InstanceHandle) noexcept;
+  [[nodiscard]] Invocation invoke(CallScope &, const CallRequest &) noexcept;
+  [[nodiscard]] Invocation run(CallScope &, const RunRequest &) noexcept;   // GraphEntry
+  Result<OwnedValue> readExport(CallScope &, SymbolHandle, InstanceHandle) noexcept; // Data, View: a value or a copy, §7.3
+  [[nodiscard]] Result<StreamHandle> query(CallScope &, const QueryRequest &) noexcept; // PredicateSet
+  Result<CallableHandle> createCallable(CallScope &, SymbolHandle closureTemplate,
+                                        InstanceHandle, std::span<const Value> captures) noexcept;
+  [[nodiscard]] StreamPull pull(StreamHandle, const PullOptions &) noexcept;
+  [[nodiscard]] Result<void> close(StreamHandle, CloseMode) noexcept; // runs no write scan (§6.4)
+
+  // -- values ------------------------------------------------------------------------------------
+  Result<CellHandle> makeScalar(CallScope &, const Value &) noexcept;  // valid until scope end
+  Result<CellHandle> makeScalar(const Value &) noexcept;     // OpenScope while a scope is open
+  Result<OwnedValue> read(CellHandle) noexcept;      // text is copied out; a compound term or unbound variable refuses
+  // Registry-only: mints no cell. Renders a term cell as Prolog text, as VortexStdLib::renderTerm
+  // does (V/vortex_stdlib.hpp:328). A cyclic term is Refused{CyclicTerm}.
+  Result<std::string> renderTerm(CellHandle) const noexcept;
+  Result<OwnedValue> copyValue(const Value &) noexcept;
+
+  // Releases any handle this context issued. A StreamHandle is closed with CloseMode::Abandon, so
+  // it follows the innermost rule of §7.5 (a non-stream handle is released at any time).
+  template <class H> Result<void> release(H handle) noexcept;
 
   Context(const Context &) = delete;
   Context &operator=(const Context &) = delete;
@@ -683,46 +1283,54 @@ public:
 } // namespace zigzag::vortex::abi
 ```
 
-A `Runtime` owns handle tables and immutable verified artifacts. A `Context` owns one share-nothing
-arena/core/VM/stdlib bundle and is thread-confined by default. Handles name runtime-registry
-entries, not addresses; an operation validates the tag, runtime, context where applicable,
-generation, and epoch. A handle from another runtime is `WrongRuntime`; a reused slot is
-`StaleHandle`; a fabricated value is `InvalidHandle`.
+An operation validates the tag, context, generation, and epoch witness (§7.4). A handle from another
+context is `InvalidHandle`; a reused slot or a failed witness is `Stale`. `verifyAndLink` imports
+the module's cells into this context's arena, so a second context over a different base imports its
+own copy; both copies have one `ModuleId`. Operations that mint cells (`verifyAndLink`, `publish`,
+`retire`, `instantiate`, `ModuleBuilder::finish`, the context-level `makeScalar`) return
+`FaultKind::OpenScope` while any scope or stream is open (§7.5).
 
-`ModuleSetHandle` is an immutable snapshot. `instantiate` binds an instance to the exact generation
-in that snapshot. A later `publish` cannot rewrite it.
+**Release.** Every handle kind is released by `Context::release`, which may be called only from the
+context's own thread (§7.10). A double release is `InvalidHandle` and never a crash. `maxHandles`
+(§7.8) bounds each context's table and release frees the slot, so a long-running host does not
+exhaust it; the conformance suite runs 10,000 publish, instantiate, and unload cycles and checks
+that the table does not grow (§16).
+
+`ModuleSetHandle` is an immutable snapshot (§6.7). `instantiate` binds an instance to the exact
+generation in that snapshot, instantiates its dependency closure in topological order, and runs each
+initializer once per root instance, atomically (§6.7). A later `publish` or `retire` cannot rewrite
+the snapshot.
+
+`Context::pull` and `Context::close` take the stream alone because a stream is its own LIFO entry
+(§7.5). `run` runs a `GraphEntry`, `readExport` reads `Data` and `View` exports, and `query` opens a
+logic stream for a `PredicateSet`; each symbol kind of §6.6 has exactly one entry point.
 
 ### 7.3 Values, references, absence, and scalars
 
-The ABI value variant is intentionally smaller than any frontend type system:
+The ABI value is a projection of the existing `CellValue` (`V/vortex_core.hpp:56`: string, double,
+Int64, bool, `CellReference`, `Absent`) and adds the three runtime-object handles. It is not a new
+value model.
 
 ```cpp
-enum class ValueKind : std::uint8_t {
-  Absent, Int64, Double, Bool, Text, Bytes,
-  Cell, CellReference, Stream, Callable, View
+enum class ValueClass : std::uint8_t { // one numbering, shared with the ScalarKind opcode (§12)
+  Absent, Int64, Double, Bool, Text, Reference, Stream, Callable, View
 };
-
 struct Absent {};
-
-// Non-owning views. Their storage must outlive the call that receives them.
+// Non-owning, and only ever an input: valid for the call it is passed to. Nothing the ABI returns
+// is a TextRef; results and `read` are OwnedValues with the text copied out.
 struct TextRef { std::string_view utf8; };
-struct BytesRef { std::span<const std::byte> bytes; };
+struct Reference { CellHandle target; };          // a cell as a reference, never as an Int64
+using Value = std::variant<Absent, std::int64_t, double, bool, TextRef, Reference,
+                           StreamHandle, CallableHandle, ViewHandle>;
+// static_assert: Value::index() == static_cast<size_t>(ValueClass).
 
-// A direct cell and a reference to a cell are different values.
-struct CellReference { CellHandle target; };
-
-using Value = std::variant<Absent, std::int64_t, double, bool, TextRef, BytesRef,
-                           CellHandle, CellReference, StreamHandle,
-                           CallableHandle, ViewHandle>;
-
-class OwnedValue {
+class OwnedValue { // text copied into owned storage; handles released on destruction
 public:
   OwnedValue(OwnedValue &&) noexcept;
   OwnedValue &operator=(OwnedValue &&) noexcept;
   ~OwnedValue();
   const Value &view() const noexcept;
-  std::expected<Value, Fault> copyFor(Context &target) const noexcept;
-
+  Result<OwnedValue> copyFor(Context &target) const noexcept; // rules below
 private:
   struct Storage;
   std::unique_ptr<Storage> storage_;
@@ -731,1588 +1339,2282 @@ private:
 
 Rules:
 
-- `Absent` means no value. `false`, zero, empty text, an empty stream, and a reference with no
-  target are not `Absent`. `CellReference` with no target is represented by `Absent`, not a null
-  handle.
-- `CellHandle` names a cell's own value; `CellReference` preserves the reference role that the VM's
-  current reference cells and host-facing `CellValue` carry. A frontend may read either through
-  `Context`, but it may not turn a number into a `CellHandle`.
-- Int64 is exact 64-bit signed data. Double is IEEE-754 binary64. Bool is only `true`/`false`. Text
-  is valid UTF-8; arbitrary bytes use `BytesRef`.
-- Scalar cells read as their typed scalar kind when they have canonical bits. Typed bits, not
-  display text, determine equality. `canonicalText(value)` is an explicit service/primitive, not an
-  implicit coercion. Signaling NaN is refused at the ABI; other NaN payloads retain the operation's
-  defined IEEE behavior.
-- A `StreamHandle`, `CallableHandle`, or `ViewHandle` is a value, not a scalar and not an Int64. It
-  may not be serialized as one.
-- `OwnedValue` deep-copies text/bytes into allocator-owned storage and owns its handles. Moving it
-  transfers ownership. Destroying it releases handles exactly once. A caller that needs persistence
-  promotes/copies the value; it does not let a scope-owned view escape.
+- `Absent` means no value. `false`, zero, empty text, and an empty stream are not `Absent`. A
+  `Reference` always has a target. A read that finds nothing, including a reference to a released
+  cell, is `Absent` (`V/opcode_kind.hpp:375-382`: `IsAbsent` tests the slot's kind, never its
+  content), never a null `CellHandle` and never an Int64 `0`.
+- There is no bytes value. Cell content is text or a typed scalar (`X/ops.hpp:154-163`); a frontend
+  that carries arbitrary bytes encodes them as text it defines.
+- Scalar rules are `X/scalar.hpp`'s: bits canonicalize every NaN to `canonicalQuietNaN` and `-0.0`
+  to `+0.0`, a signalling NaN is refused at the API boundary (`X/scalar.hpp:43-60`), and
+  text-to-number inference is bounded by `maxInferredScalarTextBytes` (`X/scalar.hpp:91`). The ABI
+  repeats none of these numbers.
+- Typed bits, not display text, decide equality. `canonicalText` is a primitive (§12), not an
+  implicit coercion.
+- Runtime-object roots (closures, streams) are cells carrying the `d.runtime-object` claim edge;
+  text alone never claims one (`Z/query_scalar.hpp:36-62`, `classifyRuntimeObjectRoot`). The
+  conversion rejects an unclaimed look-alike.
+- **A `Reference` outlives nothing.** A `Reference` in a call result names a cell the scope minted
+  or read, and it is valid only while that scope is open. A `Reference` in a stream `Item` is valid
+  until the next `pull` or `close` of a backtracking stream (a `Generator` over a `WingRoutine`, or
+  a logic query), because a `pull` backtracks into the generator and truncates the cells minted
+  since (§7.5). From a materialized stream (a `FrameRoutine` or `GraphEntry` result), whose `pull`
+  truncates nothing, it is valid until `close`. A `Reference` returned by `read` is valid for as
+  long as the `CellHandle` it was read from (§7.4). To keep a value longer, read it into an
+  `OwnedValue` scalar or text first, and use `renderTerm` for a term. No operation retains a cell
+  past its scope.
+- **No alias into the module.** `readExport` of a `Data` or `View` export returns a scalar or text
+  by value and copies a cell tree into the call's range as activation cells (the partial walk of
+  §6.4 from the export's entry, each reference cell re-aimed at its copy), so a host never holds a
+  `Reference` to a cell of `S`. The walk stops at the symbol boundary of §6.4, so it copies the tree
+  and none of the sibling exports. A `View` export returns a `ViewHandle` over the copy. The copy is
+  `O(tree)` per read, charged to the enclosing scope's budget (`readExport` has no `BudgetLimit` of
+  its own). A frontend that needs read-only sharing of a large table reads it from a `FrameRoutine`;
+  a VPL view, whose only export is a `View` (§11.2), has no such escape (§9.5). A `Reference` that a
+  frame returns or a host passes back is not checked here: the write scan refuses a write through it
+  (§6.4).
+- **Terms.** A term root is a cell whose value is the functor text and whose arguments hang off
+  `d.grab` and `d.step` (`Vlog::makeTerm`, `Z/vlog.cpp:70-75`; `argumentsOf`, `:171-185`), so `read`
+  of `foo(1, 2)` could only return the text of `foo`. `read` answers a leaf only: a text, number,
+  boolean, or reference cell. A cell that has arguments is `Refused{WrongValueClass}` (a reference
+  to an op cell has `+d.grab` wings too and is refused the same way), and an unbound variable
+  (`VortexStdLib::isVar`, `V/vortex_stdlib.hpp:321`) is `Refused{UnboundVariable}`, never its
+  functor text and never empty text, which would read as the atom `''`. `renderTerm` renders any of
+  them, and an unbound variable by the name it gives it, which is what Vprolog's `solve` prints
+  (`V/logic_compile_core.cpp:952-975`). Its in-tree body recurses on every argument
+  (`V/vortex_stdlib.cpp:2796-2889`), so PR-18 makes it iterative and the call's scratch budget
+  bounds its output, and the `#<n>` it prints for a cell-valued term is display text, not stable
+  across a collection.
 
-The conversion to and from the existing internal `CellValue` occurs at one boundary. That boundary
-accepts its `Absent` and `CellReference` alternatives, rejects runtime-object markers unless a
-frontend service explicitly handles them, and never maps a `CellRef` to Int64. VQL's `Any`, VPL
-values, VAgent values, and Vlog terms all lower through this same conversion.
+**The conversion.** One function pair, `toCellValue` and `fromCellValue`, is the only place `Value`
+and `CellValue` meet. `CellReference{CellRef}` maps to `Reference{CellHandle}`; `Absent` to
+`Absent`. Three round-trip tests per alternative are part of OAF-11. VQL's `Any`, VPL values, VAgent
+values, and Vlog terms lower through it. It never maps a `CellRef` to an Int64.
 
-### 7.4 Ownership, arenas, epochs, and freshness
+**`copyFor`.** A value copied into another context follows this table:
 
-Every `CallScope` pins:
+| Alternative                      | Result in the target context                                                                                                                                                                                                                                           |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Scalar, text, `Absent`           | Copied by value.                                                                                                                                                                                                                                                       |
+| `Reference`                      | `NonPortable` if either the source or the target arena holds its own copy of the cell (`ArenaManifold::holdsOwn`, `Z/arena_manifold.hpp:761`: a shadowed base cell or an arena-born cell). Otherwise allowed only when both contexts came from the same `ContextBase`. |
+| `StreamHandle`, `CallableHandle` | `InvalidHandle` (a handle never crosses contexts).                                                                                                                                                                                                                     |
+| `ViewHandle`                     | `NonPortable` in ABI 1.0.                                                                                                                                                                                                                                              |
 
-- the context's arena epoch and a mark/savepoint;
-- every module generation and instance named by the call;
-- the roots needed by arguments, captures, streams, and result values; and
-- a budget account and cancellation registration.
+The shadowed case matters in both directions. A base cell one context has shadowed keeps the base's
+`CellRef` but has different content there (`Z/arena_manifold.hpp:36-45`), so copying that reference
+to another context would silently change meaning (the existing refusal is
+`V/mesh_value.cpp:137-150`). A target that has shadowed the cell reads the overlay under the same
+`CellRef`, so the rule applies to it too.
 
-The scope releases pins and temporary marks on exit. Values retained beyond the scope must be
-`OwnedValue`s or explicit roots created by `retain`/promotion. `retain` returns a typed refusal when
-the cell is scratch, foreign without a source binding, or not owned by this context.
+### 7.4 Handle realization, epochs, lifetimes, and retention
 
-A `CellHandle` is valid only while its `(runtime, context, arenaEpoch, cellGeneration)` is valid.
-The epoch advances on arena compaction that can move storage, mark rollback that can invalidate
-cells, store remount/detach, and any operation that invalidates outstanding references. Module
-unload does not alter a cell epoch by itself, but handles into unloaded module state become stale.
+Each handle kind names an existing structure; the ABI adds no second representation.
 
-Borrowed cells cannot be retained in an exported closure, generator, cache, or host object. A
-frontend that needs them must copy/promote them or declare a `CaptureMode` with an explicit owner.
-Native borrows use the stricter lease protocol in §10.4; a raw pointer is never a value.
+| Handle                        | Names                                                                                                                                                                                                                     | Valid until                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CellHandle`                  | A cell number plus the cell's epoch witness, `ArenaManifold::epochOfCell` (`Z/arena_manifold.hpp:1077`).                                                                                                                  | The end of the scope that produced it; a stream `Item` reference: the next `pull` or `close`; `adopt` and context-level `makeScalar`: until released or the witness fails |
+| `CallableHandle`              | `bind`: a (symbol, instance) pair in the registry, with no cell. `createCallable`: a closure value that `CreateClosure` mints in its scope's cell range (`V/vortex_closures.cpp:849`); there is no parallel closure type. | `bind`: the instance's unload. `createCallable`: the end of its scope                                                                                                     |
+| `StreamHandle`                | A registered cursor and the choice-stack depth at which it opened (§7.5).                                                                                                                                                 | `close`, or the end of the scope it sits above                                                                                                                            |
+| `ViewHandle`                  | A view or shape cell tree (`V/view_cells.hpp`).                                                                                                                                                                           | The end of the scope that produced it                                                                                                                                     |
+| Module, set, symbol, instance | Registry entries of one context; not cells. An instance records `(cell, epochOfCell)` for its root cells.                                                                                                                 | Released, or `unload` for an instance                                                                                                                                     |
 
-`freshness` is advisory for diagnostics. Every operation still checks freshness and returns
-`StaleHandle`/`StaleEpoch` on use. A fresh result is not inferred from a base-cell integer epoch;
-the current arena-owned witness rule remains the single implementation.
+**Epoch rule.** An epoch is per cell, not per arena. A `CellHandle` records
+`(cell, epochOfCell(cell))` when created and is valid exactly while `ArenaManifold::witnessHolds`
+holds (`Z/arena_manifold.hpp:1124-1127`). A cell's epoch advances when a truncating `release()`
+drops it (`Z/arena_manifold.cpp:2802-2807`), when `reclaim()` renumbers it (`:3079-3082`), and when
+`hydratePrefix()` or arena assignment replaces cells (`:4150-4151`). `compact()` "moves runs, never
+cells" and changes no epoch (`Z/arena_manifold.hpp:1047-1056`). `ArenaManifold::Freshness` has five
+outcomes, and two of them, `Unrecorded` and `NotANumber`, describe the witness box of a holder's
+integer reference, which a handle does not have. A handle check therefore reports three: `Fresh`,
+`NoCell` (no `epochOfCell`), and `Released` (the epoch differs). The ABI defines no second outcome
+set. The base-cell rule stays the single arena-owned witness: a base cell is always fresh.
 
-### 7.5 Allocator
+**Scope-bound handles.** At the end of a scope the registry drops every handle the scope produced,
+so each reads `Stale` afterwards, and it does so whether or not the arena truncated the cells. A
+`Rollback` end truncates them; a `Commit` end keeps the cells as garbage that `reclaim` collects
+(§7.14). At `close`, and at each `pull` of a backtracking stream, it likewise drops the reference
+handles of the previous `Item`. The rule is the registry's, not the arena's, so a result handle
+never aliases a reused cell number.
+
+**Roots.** The handle registry holds cell numbers as integers, so a collection renumbers them.
+Section 7.14 says which registry cells are roots, how the registry follows `Reclaimed::moved`, and
+what a collection cannot move. A handle never survives a collection by accident: its witness is
+taken again from the cell's new epoch. `compact()` and `reclaim()` are refused while any mark is
+outstanding, which includes every open scope and stream (§7.5).
+
+### 7.5 Scopes and streams are strictly LIFO
+
+The VM has one arena mark stack, one choice stack, and single-owner cursors. These rules follow from
+them; they are not choices.
+
+- Arena marks are a stack. `release()` and `discard()` are "refused unless the mark is the innermost
+  outstanding one", and a refused release only logs (`Z/arena_manifold.hpp:1033-1046`, `:314-317`).
+  `compact()` and `reclaim()` are refused while any mark is outstanding
+  (`Z/arena_manifold.hpp:1150-1190`).
+- The VM keeps one `choiceStack_` for every cursor (`V/vortex_vm.hpp:1058`). `backtrack(cursor)`
+  stops, returning `false`, at the first choice point owned by a different cursor
+  (`V/vortex_vm.cpp:2153-2161`). Pulling stream A after stream B pushed its own choice points would
+  therefore report A exhausted: a false `End`.
+- `stepImpl` refuses a second guarded cursor and a second active stream cursor
+  (`V/vortex_vm.cpp:4715,4806`).
+
+**Rule.** A `Context` holds its open scopes and streams as one LIFO stack. Each entry records
+`choiceDepth()` and the arena mark it opened under, and uses one cursor of the context's pool.
+
+1. **Targets.** `pull`, `close`, `invoke`, `run`, `query`, `makeScalar(CallScope &, ...)`,
+   `createCallable`, `readExport`, and `release` of a `StreamHandle` act only on the innermost
+   entry. Any other target, including a scope that has an entry above it, returns
+   `FaultKind::NotInnermost` before the VM is touched. `beginScope` is always legal and pushes a new
+   entry, even above a stream. `end` unwinds instead (rule 3). Rule 5 lists the operations that take
+   no target.
+1. **One owner at a time, one sentinel per call.** A `CallScope` owns exactly one entry, its own;
+   its choice point is the target of a `Rollback` end. A stream owns exactly one entry, its own,
+   held in the registry under its `StreamHandle`. Each call (`invoke`, `run`, `query`) pushes its
+   own sentinel choice point on the pooled cursor of the next depth, as `goalProduce` does
+   (`pushChoicePoint(cursor, goalSentinelOp())`, `V/vortex_stdlib.cpp:2467`). That choice point,
+   with its arena mark and choice depth, is the call entry, and it sits above the scope's, so a
+   `Fail` inside the call lands on the call's sentinel and never on the scope's. A return, once the
+   write scan of §6.4 has passed, `cut`s to the call's base: writes stand, leftover alternatives are
+   dropped, the call's mark is discarded. A failure or cancellation runs
+   `while (choiceDepth() > base && backtrack(cursor))` and undoes only that call. So a failing call
+   never consumes the scope's choice point and never rolls back an earlier call of the scope. A
+   yield **transfers the call's entry to the stream**: the cursor, the mark, and every choice point
+   the call left above its base become the stream's. The scope stays owned by its `CallScope` but is
+   not innermost until the stream is closed. `close(Abandon)` backtracks to the call's base, undoing
+   the generator's writes and keeping the scope's earlier ones. The loop open, pull to `End`, close,
+   and open another in one scope is legal.
+1. **Ending a scope unwinds.** `CallScope::end()` returns `std::expected<void, Fault>`. It ends
+   every entry above the scope, innermost first: a stream is closed with `Abandon`, and a nested
+   scope is rolled back whatever mode this end has, because its owner never committed it. Then
+   `Commit` `cut`s to the scope's base (writes stand, the mark is discarded) and `Rollback`
+   `backtrack`s to it (truncating every cell the scope minted and undoing its trailed writes). The
+   registry drops the scope's handles (§7.4). A second `end()`, including on a scope an outer end
+   already unwound, succeeds and does nothing. The destructor calls `end(Commit)`, and
+   `end(Rollback)` when that is refused with `CommitAboveStream`, so an early return, an exception,
+   or scopes destroyed in forward order poison nothing. The context is poisoned (every later call is
+   `InvalidState`) only when an unwinding step itself fails, such as a refused `release` or a
+   `backtrack` that stops short of the base, because the VM and the arena then disagree. That is an
+   invariant violation, not a usage error. **A scope above an open stream ends only with
+   `Rollback`.** Its choice point and mark lie above the stream's choice points, so a `Commit` would
+   be undone by the stream's next backtrack: a `pull` of a backtracking stream, or `close(Abandon)`
+   of any stream. `end(Commit)` there returns `Refused{CommitAboveStream}`, checked before any entry
+   is touched, so a refusal changes nothing and the scope stays open. The destructor then ends it
+   with `Rollback`, so the same scope text commits at the top of a context and rolls back inside a
+   stream loop; code that must not depend on that calls `end` itself. A host that wants a routine's
+   result per answer reads it into an `OwnedValue` before the nested scope ends. A host that wants
+   the routine's effect closes the stream with `Commit` first and then makes the call.
+1. **Stream states.** `Item` leaves the stream open. After `End`, `Failed`, or `Cancelled` the
+   generator is finished and its choice points are unwound (a failed or cancelled pull rolls back to
+   the call's base), but the entry stays on the stack. A further `pull` repeats the terminal
+   outcome. `close` is required after every outcome, pops the entry, and succeeds once; a second
+   `close` is `InvalidHandle`. A scope under an open stream cannot take a call, but a nested scope
+   above the stream can, so "for each answer, call a routine" is: pull, `beginScope`, call, read the
+   result, end the scope with `Rollback`, pull. When the stream and the routine are image-class
+   exports of one instance the call is `Refused{ActivationOpen}` (§6.7): the open `Item` references
+   name image cells that a second call would write. A dropped `Yielded` leaves the stream open until
+   its scope ends and closes it (rule 3); `invoke`, `run`, `query`, `pull`, `beginScope`, and
+   `close` are `[[nodiscard]]`.
+1. **Minting while marks are open.** An arena allocates only at its top, so a cell minted under an
+   open mark is truncated when the mark is released (`Z/arena_manifold.hpp:1033-1040`). The ABI
+   therefore refuses with `FaultKind::OpenScope`, while the stack is non-empty, every operation that
+   mints cells and is not tied to a scope: `verifyAndLink`, `publish`, `retire`, `instantiate`,
+   `ModuleBuilder::finish`, and the context-level `makeScalar`. A handle must not survive a
+   truncation, because an instance holding a truncated cell would alias whatever reused the number.
+   Operations that mint cells for a scope take it and are innermost-only (rule 1), and their handles
+   end with it. `bind`, `adopt`, `release` of a non-stream handle, `lookup`, `resolve`, `describe`,
+   `inspect`, `read`, `copyValue`, `moduleSet`, `retention`, `drain`, `dependencyInstance`,
+   `imageModule`, and `renderTerm` mint no cell and are legal at any time. `unload` mints none
+   either and returns `OpenScope` while an entry is open. `useModuleSet` has the same condition as
+   the minting group (§7.12).
+1. Two streams that must interleave need two contexts (§7.10 prices one). A per-cursor mark and
+   choice stack would lift the rule but rewrites `ChoicePoint`, `Mark` ordering, and the `compact()`
+   refusal, a core change this document does not propose (U-Q2).
+1. An open stream pins the arena: `compact()` and `reclaim()` stay refused until it is closed.
+
+**What a scope is.** A `CallScope` is a choice point pushed on the context's cursor for that depth
+with a sentinel alternative op, the mechanism the goal drivers already use
+(`V/vortex_stdlib.cpp:2460-2503`; `V/logic_compile.hpp:343-346`). A `ChoicePoint` snapshots the
+arena mark and the VM tables a failed step does not restore by itself (§7.14; restored at
+`V/vortex_vm.cpp:2162-2180`), and `step()` on failure only aborts mutation groups (`:4692`). So a
+call's failure, cancellation, or budget exhaustion, and a `Rollback` end, `backtrack` to the base,
+which restores the arena and those tables together. That is the loop the goal drivers use
+(`V/vortex_stdlib.cpp:2474`), a rollback and not a retry, and it needs no VM change. Fuel spent in a
+failed call stays spent ("failed work costs fuel", `Z/arena_manifold.hpp:707`). A `Commit` end
+discards the snapshot, and the call-end steps of §7.14 forget what the call left in the VM tables.
+Price: one `ChoicePoint` copy of about a dozen maps per scope and per call, linear in live table
+entries, plus the trail's copy-on-write of each pre-existing cell a call writes (§6.4, §7.10). If
+OAF-11's benchmark shows that too slow for per-call scopes, a `VortexVM::savepoint()` that snapshots
+only touched tables is the alternative, as its own register entry (U-Q2).
+
+**Barrier-0 cuts do not cross a scope.** `Cut` with barrier 0 pops every choice point on the VM
+stack and discards each one's mark, whoever owns it (`V/vortex_vm.cpp:4637-4647`, `:2197-2240`). A
+scope's choice point, a call's sentinel, and every outer stream's choice points are on that stack,
+so such a cut inside an ABI call would destroy them and leave the context's LIFO records naming
+depths and marks that no longer exist. Today Vicon's `until` emits exactly that cut, with no operand
+(`X/vicon/compiler.cpp:767`), which is harmless only because the Vicon driver runs at depth zero.
+Two rules close it:
+
+- **Cut floor (PR-3).** The VM gains a cut floor, one `std::size_t`, and `cut(barrier)` clamps to
+  `max(barrier, floor)`. The context sets the floor to the choice depth just above the innermost
+  entry's sentinel when it enters a call and at every `pull`, restores the outer floor on exit, and
+  lowers it around its own `cut(base)` and unwind loops. A cut inside a call cannot pop below the
+  call's base, and a cut at the base, as `goalBoundedFirst` does (`vm_.cut(base)`), is unchanged.
+  The fallback if the owner declines the floor is in PR-3's row. It accepts the two production
+  emitters that compute a barrier, VQL's `depthOffset` (`X/vql/compile_contract.cpp:477-485`) and
+  Prolog's `afterChoice` (`V/logic_compile_core.cpp:603-619`), and OAF-3 tests both.
+- **Frontends capture the depth.** No frontend may emit a `Cut` whose barrier is a literal. Vicon
+  `until` reads `ChoiceDepth` at loop entry and passes it, as VAgent's `cut(depth, ...)` already
+  does (`X/vagent/compiler.cpp:1225-1229`, used at `:1338,1398,1533,1809`). This lands with OAF-3's
+  strict one-input `Cut`.
+
+### 7.6 Calls and returns
 
 ```cpp
-class Allocator {
-public:
-  virtual ~Allocator() = default;
-  virtual void *allocate(std::size_t bytes, std::size_t alignment) noexcept = 0;
-  virtual void deallocate(void *p, std::size_t bytes,
-                          std::size_t alignment) noexcept = 0;
-};
-
-struct GlobalLimits {
-  std::uint64_t maxRuntimeBytes;
-  std::uint64_t maxAllocationBytes;
-  std::uint32_t maxHandles;
-  std::uint32_t maxModuleDescriptors;
-  std::uint32_t maxCallDepth;
-  std::uint32_t maxStreamItemsPerPull; // must be >= 1; no unbounded pull
-};
-```
-
-All ABI-owned buffers, manifest copies, handles, source maps, trace buffers, and `OwnedValue`
-storage use the runtime allocator. Arena cells use the arena's own allocation path but charge the
-same memory account. A frontend's private compiler AST may use its own allocator, but a value that
-enters the ABI is copied/charged before it can outlive the call.
-
-Deallocation is idempotent only for the runtime's own `OwnedValue`/handle owners; an arbitrary
-pointer cannot be freed. Double release of a resource handle is a typed fault, not a crash. Memory
-charged to a budget remains charged until its owner releases it; peak and live bytes are both
-reported.
-
-### 7.6 Calls, returns, and tail calls
-
-```cpp
-enum class CallMode : std::uint8_t { Normal, Tail }; // Tail requires kTailCall
 enum class CallConvention : std::uint8_t {
-  InlineTemplate, // compiler-instantiated; no runtime call frame
-  FrameRoutine,   // InvokeFrame/ReturnFrame
-  Fragment,       // direct-head RunCall/RunResume
-  NativeRoutine,  // separate native service/process boundary
-  HostCallback    // broker-mediated host service only
+  FrameRoutine,   // InvokeFrame / ReturnFrame
+  WingRoutine,    // a wing-bound graph entry: input/output parameter cells
+  Fragment,       // direct-head RunCall / RunResume
+    Host            // an in-tree native stdlib routine; ordinals are append-only (§6.2)
 };
 
-struct NamedArg {
-  std::string_view formal; // resolved/checked by the runtime descriptor
-  Value value;
-};
+struct NamedArg { std::string_view formal; Value value; };
+struct Unbound {};                                  // a query argument left free
+using QueryArgument = std::variant<Value, Unbound>;
 
 struct CallRequest {
-  CallableHandle callee;
+  CallableHandle callee;                 // from `bind` or `createCallable`
   std::span<const Value> positional;
   std::span<const NamedArg> named;
-  std::span<const GrantHandle> grants;
-  CallMode mode{CallMode::Normal};
-  BudgetLimit budget;
+  BudgetLimit budget;                    // §7.8
   std::stop_token cancellation;
-  std::optional<Deadline> deadline; // monotonic, non-replayable unless virtual
-  DeterminismContext determinism;
 };
+struct RunRequest   { SymbolHandle entry; InstanceHandle instance; BudgetLimit budget; std::stop_token cancellation; };
+struct QueryRequest { SymbolHandle predicate; InstanceHandle instance;
+                      std::span<const QueryArgument> arguments;
+                      BudgetLimit budget; std::stop_token cancellation; };
 
-struct Returned { std::vector<OwnedValue> values; };
-struct Yielded { StreamHandle stream; }; // suspension, not completion
-struct Cancelled { CancelReason reason; };
-struct Failed { Fault fault; };
+struct Returned  { std::vector<OwnedValue> values; }; // exactly the declared result arity
+struct Yielded   { StreamHandle stream; };            // a suspension, not a completion
+struct Cancelled {};
+struct Failed    { Fault fault; };
 using CallOutcome = std::variant<Returned, Yielded, Cancelled, Failed>;
 
-struct Invocation {
-  CallOutcome outcome;
-  Usage usage;
-};
+struct Invocation { CallOutcome outcome; Usage usage; };
 ```
 
-`Context::invoke` performs, in order:
+`invoke`, in order: validate the callee, generation, instance state, arguments, and budget (an
+image-class callee of an instance with an open activation is `Refused{ActivationOpen}` here, for
+`run` and every convention, before any cell is written, §6.7); resolve positional and named actuals
+against the descriptor and check presence, arity, and port class; evaluate declared defaults in
+callee scope; enter the convention's isolation boundary; run to return, yield, cancellation, or
+failure; scan for writes to published code (§6.4); and publish results atomically into the caller's
+scope. `Refused{R}` and `Failed{K}` are shorthand defined in §7.7.
 
-1. validate callee, module generation, instance state, epoch, arguments, grants, and budget;
-1. resolve positional and named actuals against the descriptor and check presence, arity, variadic
-   groups, and result/capture shape;
-1. evaluate the callee's declared default only in callee scope, where that policy belongs;
-1. enter the call convention's isolation boundary;
-1. run until return, yield, cancellation, or typed failure; and
-1. publish results atomically into the caller's scope and release temporary callee roots.
+- Explicit actuals are evaluated by the caller before `invoke`. Defaults belong to the callee. The
+  descriptor, not the runtime, says whether named actuals are accepted
+  (`RoutineDescriptor::namedActuals`, §9.1); a named actual to a `Refuse` descriptor is
+  `Refused{NamedActualRefused}`. VQL's rule that a named call is checked before body effects is a
+  conformance requirement for VQL descriptors.
 
-Explicit argument evaluation belongs to the caller before `invoke`. Defaults belong to the callee.
-The runtime does not decide whether a named definition accepts named actuals; the descriptor does,
-and the frontend populates it. VQL's rule that named actuals are checked before body effects is a
-conformance requirement for VQL descriptors.
+- **Ports.** The ABI calls frames, fragments, and generators whose ports are `Cell` or `Stream`. VQL
+  frames give every def a `Stream` context port, `Stream` parameter ports, and a `Stream` result
+  port (`X/vql/compile_call.cpp:1659-1701`), and VLACE frames use `Stream` argument ports
+  (`X/vlace/lower_kernel.cpp:381,552`), so refusing `Stream` would make every VQL and VLACE export
+  uncallable from a host. The rules:
 
-`Tail` is a reserved mode in ABI 1.0. A runtime that does not advertise `kTailCall` refuses it with
-`UnsupportedCallMode` before effects. It may not silently run a tail call as an ordinary call while
-claiming constant-space semantics. VLACE or another frontend that requires proper tail recursion
-must either implement a trampoline in its lowering or wait for the capability. VQL's current
-recursion remains depth-budgeted; VQL does not set `Tail`.
+  - A `Cell` port takes one `Value`. A `Stream` port takes one `Value` prepared as a one-item stream
+    (`PreparedFrameArgument::cells` "carries Cell or Stream values", `V/vortex_vm.hpp:197-203`), and
+    a `Variadic` formal on a `Stream` port takes each remaining positional `Value` as one item.
+  - `Absent` for an `Optional` or `Variadic` formal is no actual; for a `Required` formal it is
+    `Refused{PresenceMismatch}`. A missing `Optional` actual is an empty stream on a `Stream` port
+    (VQL's behavior today) and `Absent` on a `Cell` port.
+  - A `StreamHandle` actual is `Refused{WrongValueClass}`: a nested stream would be a second LIFO
+    entry (§7.5), so a host that must pass several values uses a `Variadic` formal.
+  - A **presence flag** is the `Cell` port VQL adds after the `Stream` port of each defaulted
+    parameter (`X/vql/compile_call.cpp:1690-1694`), which a closure descriptor binds as an
+    `AppliedPresence` input (`:2368`). It is not a formal. Derivation (§9.1) folds it into
+    `Presence::Optional`, and the ABI sets it to `true` exactly when the formal received an actual,
+    as VQL does at its call sites (`:1484-1488`).
+  - The ambient context port is bound to an empty stream, and the capture ports of a closure
+    descriptor are bound by the runtime; neither is a formal (§9.1). A `Groups` port, which only
+    VQL's runtime rest parameter produces, is `Refused{UnsupportedPort}` (U-Q5).
 
-### 7.7 Streams, generators, and logic solutions
+- **Result kinds come from the descriptor, not from where the run stopped.** `ExactlyOne` returns
+  exactly one value; `ZeroOrOne` returns zero or one and never an `Absent` standing for none. A
+  callee with a `Stream` result port returns `Yielded` whatever its symbol kind: the stream is the
+  materialized result register that `ReturnFrame` leaves in the caller's result slot
+  (`V/vortex_frames.cpp:785-839`), `pull` reads its items in order, and `End` follows the last, with
+  no suspended activation behind it. Every VQL frame has a `Stream` result port
+  (`compileFrameDefinition`, `X/vql/compile_call.cpp:1558,1660`), and a lambda compiles its frame
+  through the same function (`:2332`), so a VQL def exports as a `Generator` over `FrameRoutine`
+  (§11.1) and a call of a VQL lambda's `ClosureTemplate` returns `Yielded`. A frame with only `Cell`
+  result ports returns `Returned`. Anything else multi-valued or unbounded is a `Generator`.
+
+- **`run` of a `GraphEntry` always returns `Yielded`.** The entry runs to its `Halt`, and the items
+  are the values of its declared output slots (§6.2) in program order; `Halt` has no operand wing
+  (`V/opcode_table.hpp:741-742`), so results live nowhere else. A VQL entry's slots are
+  `CompilationResult::resultSlots` (`X/vql/compiler.cpp:353`), which the engine reads with
+  `vm_.resultCells(slot)` (`X/vql/execution.cpp:518-521`), so a slot is a stream of cells. A
+  stream-valued slot is flattened: its cells are items in order, and a nested `StreamHandle` is
+  never an item. An entry with no outputs, or only empty slots, is `End` at the first `pull`.
+
+- A tail-call mode is reserved (§17). The core `CallRequest` has no mode field, so no frontend can
+  request one.
+
+**Entry and classification.** The VM has no host entry for frames: `invokeFramePrepared` is private
+and takes an opcode and a cursor (`V/vortex_vm.hpp:758-762`). So `invoke` does the following, and
+every cell it mints belongs to the call's entry and is released with it (§7.5).
+
+- **Entry.** For a `FrameRoutine`, closure, or `Fragment` callee it builds a trampoline in the
+  call's cell range: one `InvokeFrame` (`RunCall` for a fragment, `ApplyClosure` for a closure)
+  whose operand wings name the descriptor and the actual slots, then one `Halt` of its own. It
+  points the pooled cursor at it and runs. For a `WingRoutine` it writes the actuals into the
+  declared input wings of the entry opcode in the instance image (§6.4) and points the cursor at it.
+  A `Host` routine calls the in-tree implementation, which OAF-8 factors out of the `RoutineKind`
+  switch of `VortexStdLib::call` (`V/vortex_stdlib.hpp:91-130`) into a function `Context::invoke`
+  calls. The trampoline's cells count against the call's budget. If building it proves slower than a
+  direct entry, a public `VortexVM::enterFrame` is a later register entry, not part of this design.
+- **Yield point.** A `Generator` over a `WingRoutine` parks where the goal drivers park it. Its
+  `YieldPoint` (§9.1) names the `Halt` the producing activation stops on and optionally the cell it
+  wrote the item to (an absent out cell means the item is `true`, `V/vortex_stdlib.cpp:2518-2519`).
+  The resume op is the context's own `goalFailOp()` (`V/vortex_stdlib.hpp:531`). A `Generator` over
+  a `FrameRoutine` has no yield point because its results are materialized. `invoke` of a
+  `Generator` over a `WingRoutine` writes the actuals and positions the cursor and runs nothing, so
+  each `pull`, the first included, runs or resumes it. A `FrameRoutine` or `GraphEntry` runs at
+  `invoke`, because it must produce its materialized result. `verify` requires the yield `Halt` to
+  be reachable from the entry and no `Return` to be (§9.1), so a procedure body entered directly is
+  `Malformed` and never reads as an empty stream.
+- **Logic entry (`query`).** A `PredicateSet` has no routine descriptor, so `query` builds its entry
+  from the predicate; an argument count that differs from its arity is `Refused{ArityMismatch}`. It
+  makes a goal term with Vlog (`makeTerm(functor, args)`): a `Value` becomes a constant, a
+  `Reference` the term cell it names, and an `Unbound` a fresh variable (`makeVar`). It lowers the
+  goal with `lowerQuery` (`V/logic_compile.hpp:318-330`) through the `CompileContext` that
+  `makeCompileContext(core, vm, stdlib, customPredicates, maxCycles)` builds (`:454`). The context
+  holds the stdlib that needs, and `customPredicates` are the predicate cells (those that carry
+  `d.clause`) of each `PredicateSet` export of the instance's module and its dependencies, collected
+  once at `instantiate`. The lowered `entry` is the trampoline, `haltOp` the yield `Halt`, and
+  `failOp` the resume op, and the run holds a `FrameLimitScope` (§7.8). `SolutionDriver` is not
+  used: its destructor owns and releases an outer arena mark (`V/logic_compile_core.cpp:878-913`)
+  and it mints its own sentinel, where the ABI has the call's sentinel and entry (§7.5). `query`
+  opens the stream and runs nothing. One solution is one `Item` holding one value per `Unbound`
+  argument, in argument order, each a `Reference` to the dereferenced term cell, as
+  `SolutionDriver::solution()` reads them (`:952-975`); with no `Unbound` argument it is one empty
+  `Item` per solution, and several solutions are several `pull`s. A host reads with `read` and, on
+  `WrongValueClass` or `UnboundVariable`, renders with `renderTerm`; a frontend that only prints
+  calls `renderTerm` for every answer (§7.3). Each query recompiles the reachable predicates, which
+  OAF-11's benchmark prices. Vprolog's `solve` is the same `lowerQuery` and `SolutionDriver` pair
+  (`X/vprolog/compiler.cpp:247-252`), so Vlog and Vprolog need no change.
+- **Classification.** `run` stops on a `Halt` without executing it and leaves the cursor's pc there
+  (`V/vortex_vm.cpp:5718-5740`). The descriptor chooses the outcome type, and the pc only separates
+  cases inside it.
+  - `Routine`, `HostRoutine`, `Fragment`, and a `ClosureTemplate` with no `Stream` result: `success`
+    with the pc on a `Halt` of the routine's own, or `nullopt` for a graph that finishes, is
+    `Returned`; the pc on the call's sentinel, `goalSentinelOp()` (`V/vortex_stdlib.hpp:535`), is
+    `Failed{NoSolution}`.
+  - A `GraphEntry` and a callee with a `Stream` result port are `Yielded` when the run finishes at
+    their own `Halt`. The pc on the call's sentinel is `Failed{NoSolution}` for an `invoke` or a
+    `run`; the other failure cases are the failure result's own.
+  - A `Generator` over a `WingRoutine` and a query never return `Returned`, because `invoke` and
+    `query` run nothing for them. Each `pull` classifies: the pc on the yield `Halt` is `Item`; the
+    sentinel is `End`; and the pc on any other `Halt`, or `nullopt`, is `End` for a generator, as
+    `goalResults` ends a body that finishes without producing (`V/vortex_stdlib.cpp:2549`), and
+    `Failed{Internal}` for a query, as `SolutionDriver::next` throws "stopped at an unexpected op"
+    (`V/logic_compile_core.cpp:949`).
+  - A failure result is `Cancelled` when its `stopped` flag is set (§7.7) and otherwise `Failed`.
+    With a sentinel under every call, `Fail` backtracks onto it and `run` reports success, so a
+    typed "no choice point" fault could never fire for a call; this classification is what makes
+    no-solution reachable.
+
+### 7.7 Streams, outcomes, faults, and cancellation
 
 ```cpp
-struct PullOptions {
-  BudgetLimit budget;
-  std::stop_token cancellation;
-  std::uint32_t maxItems{1}; // bounded; 0 is invalid
-};
-
-struct Item { OwnedValue value; };
+struct PullOptions { BudgetLimit budget; std::stop_token cancellation; };
+// One value for a generator or a frame result; for a logic query, one value per Unbound argument,
+// in argument order (§7.6). A `Reference` in it lives as long as §7.3 says; `close` drops it even
+// when it commits, so a host reads before it closes.
+struct Item { std::vector<OwnedValue> values; };
 struct End {};
-struct Pending {}; // only for declared nonblocking streams
-using StreamOutcome = std::variant<Item, End, Pending, Cancelled, Failed>;
-
-struct StreamPull {
-  StreamOutcome outcome;
-  Usage usage;
-};
-
+using StreamOutcome = std::variant<Item, End, Cancelled, Failed>;
+struct StreamPull { StreamOutcome outcome; Usage usage; };
 enum class CloseMode : std::uint8_t { Abandon, Commit };
 ```
 
-A stream is a VM-owned, activation-bound cursor. It has exactly one consumer unless its descriptor
-explicitly declares a shareable cursor. `pull` resumes at a safepoint and returns one item, end,
-pending, cancellation, or failure. `close(Abandon)` releases choice/mark/trail state; `Commit` is
-legal only for logic streams whose descriptor exposes cut/commit and has an active choice owner.
+One `pull` returns one item, `End`, `Cancelled`, or `Failed`. There is no per-pull batch. Total
+stream length is bounded by the caller's own pull loop and by the budget. What a stream is after
+each outcome, and that `close` is required after every one, is rule 4 of §7.5. A `pull` that the
+write scan fails (§6.4) is one of those outcomes: `Failed`, with the call's writes already undone.
+`Commit` cuts to the call's base: it keeps the call's writes and the bindings of the current
+solution and drops the remaining alternatives, as `goalBoundedFirst` does (`vm_.cut(base)`,
+`V/vortex_stdlib.cpp:2522`). It is legal for every stream, so Vprolog's `solveOnce` is `query`, one
+`pull`, `close(Commit)`, and cut is `CloseMode::Commit`. Ending, exhausting, failing, and cancelling
+are four outcomes, and an empty logic result is `End`, never an empty success value. An active
+stream cannot be exported, serialized, or mesh-transferred; the exporter returns `NonPortable`.
 
-Streams are not lazy lists in disguise:
-
-- ending, exhausting, failing, cancelling, and yielding are distinct;
-- no solution is `End` for a logic stream, not an empty successful value;
-- an unbounded generator may be pulled lazily, but every pull is budgeted;
-- a subscriber or incremental computation is a separate `SubscriptionHandle` extension, not a stream
-  that keeps a borrowed arena alive forever; and
-- an active stream cannot be exported, serialized, mesh-transferred, or hot-migrated. The exporter
-  returns `NonPortableLiveState`.
-
-Backtracking must not resurrect a consumed native resource. A logic stream that owns only arena
-state may backtrack under its VM's choice rules; a resource-owning stream needs a frontend/native
-protocol that explicitly supports transactional undo.
-
-### 7.8 Typed faults and cancellation
+**Mapping from the VM.** The VM today carries two fault kinds, and everything else is message text:
 
 ```cpp
-enum class FaultCode : std::uint16_t {
-  InvalidHandle, WrongRuntime, WrongContext, StaleHandle, StaleEpoch,
-  WrongValueKind, ArityMismatch, PresenceMismatch, SignatureMismatch,
-  MissingModule, MissingSymbol, DependencyCycle, VersionMismatch,
-  ModuleIdentityMismatch, MalformedManifest, MalformedPackage,
-  MalformedDescriptor, UnresolvedReference, NonPortableValue,
-  NonPortableLiveState, UnsupportedTarget, UnsupportedExtension,
-  UnsupportedCallMode, MissingService, ServiceVersionMismatch,
-  CapabilityDenied, GrantExpired, GrantScopeExceeded,
-  BudgetExhausted, OutOfMemory, AllocationLimit, DepthLimit,
-  CancelledByCaller, CancelledByDeadline, CancelledByUnload,
-  ContractViolation, ValidationFailed, TypePayloadMismatch,
-  MissingValidator, SandboxViolation, ReentrancyDenied,
-  InvalidState, InitializationFailed, MigrationFailed,
-  MigrationUnsupported, AtomicPublishConflict, NativeFault,
-  EffectOutcomeUnknown,
-  TraceGap, ReplayDivergence, InternalFault
-};
+enum class FaultKind : std::uint8_t { Budget, Contract };   // V/vortex_core.hpp:260-265
+```
 
-enum class EffectOutcome : std::uint8_t {
-  NotStarted, StagedRolledBack, Committed, Unknown
-};
+The outcomes this section requires to be distinct are not distinct there. `Fail` with an empty
+choice stack is an untyped failure, "Logic failure: no remaining choice points"
+(`V/vortex_vm.cpp:4605-4615`), and a call never reaches that site, because its sentinel is under it
+(§7.5). `run` on `stop_requested` returns an untyped failure "Cancelled by cut"
+(`V/vortex_vm.cpp:5677-5683`). `goalProduce` and `goalResume` collapse every non-success into
+`nullopt` (`V/vortex_stdlib.cpp:2455-2503`), so a budget fault in a resumed generator reads as
+exhaustion, while `SolutionDriver` already separates `Exhausted` from `BudgetSpent`
+(`V/logic_compile.hpp:333-340`). The ABI runs its own entry and sentinel (§7.6) and never calls the
+goal drivers, so it neither depends on that defect nor fixes it. There are about 596 failure sites
+(`vortex_vm.cpp` 254, `vortex_closures.cpp` 166, `vortex_frames.cpp` 79, `vortex_bindings.cpp` 66,
+`vortex_string.cpp` 27, `vortex_comparison.cpp` 4).
 
-struct SourceSpan {
-  std::string sourceName;
-  std::uint32_t line;
-  std::uint32_t column;
-  std::uint32_t length;
+**PR-13** makes three changes and no others. It moves `FaultKind` and `ContractViolationKind` to
+`fault_kind.hpp` (§7.1). It grows `FaultKind` in place, so there is one enum, with the kinds below,
+every one of them raised by new module-layer code or by the context's own classification and none by
+a VM site. And it adds two fields to `ExecutionResult`: `stopped`, set at the stop-token exit in
+`run`, and `steps`, the number of VM steps `run` executed, set at each return of `run`
+(`V/vortex_vm.cpp:5658-5754`; the loop counter and `cycleSurcharge_` are already in scope). The 596
+failure sites stay untyped. Rule: an `ExecutionResult` failure with no `fault` maps to `Internal`,
+with the text in `Fault::message` only.
+
+**The dimension is carried, not guessed.** PR-19 gives `zigzag::BudgetExhausted` an optional
+`BudgetDimension` and a second constructor that takes one. The existing constructor stays, so the
+other throw sites stay untyped (`nullopt`: the site did not say). PR-19 types the three arena sites,
+fuel in `consumeWork`, scratch in `intern`, and cells in `mintSlot`, and the two lifetime closure
+caps: `ClosureDescriptorError` gains a `fault` member of the type `faultOf` returns, the cap sites
+set it, the function-level catch at `V/vortex_closures.cpp:868-870` copies `faultOf(error)` into it
+instead of dropping it (so a fuel stop during closure creation is typed too), and `CreateClosure`
+builds its `ExecutionResult` from it (`:1261`). The other consumers keep reading the message
+(`V/held_closure.cpp:865,905,921,951`), and the per-call caps stay untyped. `faultOf` then returns
+the kind and the dimension together, and `ExecutionResult::fault` takes that pair, so each of the 19
+places that store a `faultOf(error)` fails to compile until it carries the dimension: 17 in
+`V/vortex_vm.cpp` (three of them in a `Refusal`), `V/vortex_contracts.cpp:191`, and
+`V/vortex_resume.cpp:104`. The six cycle stops that use `maxCyclesMessage` (`:1391,5756` and four
+others, listed in PR-19) and the depth stop (`V/vortex_frames.cpp:474-475`) name theirs through
+`budgetFailure`. The cell-ceiling message keeps its text, "ArenaManifold exhausted: cannot allocate
+beyond N", which `tests/xuzz/arena_federation_test.cpp:1266` matches.
+
+Cancellation is not a fault kind. The stop-token site sets `stopped`, and the context turns it into
+the `Cancelled` outcome. There is no `FaultKind::Cancelled`, because the outcome already says it and
+a second spelling would let a caller see the same event two ways. The only source is the caller's
+token, because `unload` is refused while any entry is open (§6.7) and a context is thread-confined
+(§7.10).
+
+The one list of fault kinds, and what raises each:
+
+| Kind                                               | Raised when                                                                                                                  |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `Budget`, `Contract` (existing)                    | The VM's own sites                                                                                                           |
+| `Internal`                                         | A caught C++ exception, or an `ExecutionResult` failure with no typed kind                                                   |
+| `OutOfMemory`                                      | An ABI-controlled allocation failed                                                                                          |
+| `InvalidHandle`, `Stale`                           | Wrong context or tag, double release; reused slot or failed epoch witness                                                    |
+| `NotInnermost`, `InvalidState`, `OpenScope`        | A non-innermost target; a poisoned context or wrong lifecycle state; a minting call under a scope                            |
+| `Reentrancy`                                       | An ABI entry while the VM is executing a step (§7.9)                                                                         |
+| `NoSolution`                                       | An `invoke` or `run` of a returning callee ended on the call's sentinel (§7.6)                                               |
+| `Refused`                                          | An actual, port, presence, arity, scope-end mode, or scalar the ABI will not accept (`RefusalDetail`)                        |
+| `Malformed`                                        | A descriptor, ordinal, package, digest, or payload is not well formed, or `verify` proves that a frame writes published code |
+| `PublishedWrite`                                   | A call wrote a cell of a published generation, found by the write scan (§6.4); per call, and the module is not marked        |
+| `Unsupported`                                      | A required extension, symbol kind, or `UpdateView` the runtime lacks (`ExtensionDetail` or `RefusalDetail`)                  |
+| `MissingModule`, `MissingSymbol`, `MissingService` | An id, an export, or a service record names something the context does not have                                              |
+| `Unresolved`, `DuplicateExport`, `DependencyCycle` | A link error found before publication; a boundary reference to an unnamed cell (§6.4)                                        |
+| `IdentityMismatch`                                 | A locator's bytes, or the cells of a generation at export or `instantiate`, hash to a different `ModuleId`                   |
+| `DependentsLive`                                   | `retire` while a live published module names the id as a dependency (§6.7)                                                   |
+| `NonPortable`                                      | A value, stream, or closure that cannot cross a context, store, or wire                                                      |
+| `InitializationFailed`                             | An initializer failed; the instance set is unchanged                                                                         |
+
+```cpp
+// BudgetDimension { Fuel, Cycles, Cells, ScratchBytes, Depth } is declared in
+// Z/budget_exhausted.hpp (PR-19) and re-exported by fault_kind.hpp.
+struct BudgetDetail { std::optional<BudgetDimension> dimension; }; // nullopt: site did not say
+struct ContractDetail { ContractViolationKind kind; std::optional<SymbolRef> clause; };
+enum class RefusalReason : std::uint8_t {
+  WrongValueClass, ArityMismatch, PresenceMismatch, NamedActualRefused,
+  UnsupportedPort, CommitAboveStream, CyclicTerm, UnboundVariable, ActivationOpen,
+  ScalarOverflow, InexactConversion, MalformedDescriptor, MalformedPackage, WritesPublishedCode
 };
+struct RefusalDetail { RefusalReason reason; };            // legal on Refused, Malformed, Unsupported
+struct ExtensionDetail { std::string id; };                // Unsupported: the extension id
+struct DependentDetail { ModuleId dependent; };            // DependentsLive: one live dependent
+enum class WriteVia : std::uint8_t { Link, Value, Content };
+struct WriteDetail {                                       // PublishedWrite, built on the failure path
+  std::optional<std::uint32_t> ordinal;  // the cell's visit order in its generation's walk (§6.4)
+  std::optional<WriteVia> via;           // absent if the write restored the old value
+  std::optional<std::uint32_t> actual;   // index of the call's actual that named a published cell
+};
+using FaultDetail = std::variant<std::monostate, BudgetDetail, ContractDetail, RefusalDetail,
+                                 ExtensionDetail, DependentDetail, WriteDetail>;
+
+struct SourceSpan { std::string sourceName; std::uint32_t line, column, length; };
 
 struct Fault {
-  FaultCode code;
-  std::optional<ModuleId> module;
-  std::optional<std::string> symbol;
-  std::optional<SourceSpan> source;
-  std::string message; // display only; never classify by this
+  FaultKind kind;
+  FaultDetail detail;
+  std::optional<SymbolRef> blame;     // module and export, where known
+  std::optional<SourceSpan> source;   // supplied by the frontend, never inferred
+  std::string message;                // display only; never classify by this
   std::shared_ptr<const Fault> cause;
-  EffectOutcome effectOutcome{EffectOutcome::NotStarted};
-  bool retryable{false};
 };
 ```
 
-`BudgetExhausted` and `ContractViolation` carry a detail record naming the budget dimension or
-contract violation kind. Existing `ExecutionResult::fault`, `ContractViolationKind`, `causedBy`, and
-`failingClause` map into this structure at the boundary. Frontends add their own source locations
-and diagnostics; they do not sniff `errorMessage`.
+So the refusals used elsewhere in this document are spelled once. `Refused{R}` is
+`FaultKind::Refused` with `RefusalDetail{R}`, and `Failed{K}` is the `Failed` outcome carrying
+`FaultKind` `K`: a required extension the runtime lacks is `Unsupported` with an `ExtensionDetail`;
+an out-of-range enumeration, a bad descriptor, or a reference inside an opaque payload is
+`Malformed` with `MalformedDescriptor`; a frame that `verify` proves writes a cell of its module is
+`Malformed` with `WritesPublishedCode` (§6.4), and a call that the scan finds writing one is
+`Failed{PublishedWrite}`, a different kind because the module's bytes are well formed, its
+`ModuleId` still recomputes, and the next call, or the same call with other actuals, may succeed
+(`Malformed` would read as "this module is bad", and the cause may be an actual that the host passed
+back); a bad package, a digest mismatch, a missing permascroll binding, or a `Native` export in a
+package is `Malformed` with `MalformedPackage`. The scalar rows' typed `Refused{ScalarOverflow}` and
+`Refused{InexactConversion}` need typed sites in the primitives and are not claimed before OAF-12.
 
-Cancellation is cooperative at VM safepoints and host-service checkpoints. It is idempotent and
-propagates to child calls and streams. A blocking native service must expose a cancellation hook or
-declare itself uncancellable; the runtime reports which happened. Cancellation before effect
-admission rolls back staged work. Cancellation after an external effect is admitted does not claim
-rollback: `effectOutcome` is `Committed` or `Unknown`. No retry is automatic.
+`ContractViolationKind` is `V/vortex_core.hpp:247`, moved by PR-13. `ExecutionResult::failingClause`
+is a `CellRef` and is never exposed; the runtime derives `blame` from the failing clause when it
+can. The existing `ExecutionResult::causedBy` and `fault` map into `Fault::kind` and `detail` at the
+boundary.
 
-### 7.9 Work, memory, and other budgets
+If PR-13 is declined, the ABI reports `Internal` for every VM failure and cannot tell `End` from
+`Failed` for a Vicon generator or a stop from a failure; §8.2 item 6 and the "Outcomes" row of §16.1
+weaken with it.
+
+**Cancellation** is cooperative at VM safepoints (`run` checks the stop token each step,
+`V/vortex_vm.cpp:5677`). It is idempotent and returns `Cancelled`, not a `Failed` carrying a second
+cancellation code. It is delivered by the token of the call or pull that is running. A stream has no
+token of its own, so a stream with no pull in progress is not cancelled until its next `pull`
+(`close` takes no token), and a nested `run` receives the default token
+(`V/vortex_vm.cpp:5658-5659`). A cancelled call rolls back through its entry's `backtrack`. The
+runtime never fabricates a successful result. Effect admission and its `effectOutcome` are reserved
+with the effect extension (§17); the core admits no external effect, so a core `Cancelled` carries
+none.
+
+### 7.8 Budgets, limits, and settings
+
+The ABI adds no ledger. The existing counters are the ledger:
+
+| Existing counter                                                              | Where                                                                                | ABI field            |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------- |
+| Arena work fuel (`workRemaining_`, `consumeWork`)                             | `Z/arena_manifold.hpp:707-735`                                                       | `BudgetLimit::fuel`  |
+| VM steps per `run` (`maxCycles`, `cycleRoom_`)                                | `V/vortex_vm.hpp:618,1069`; `V/vortex_vm.cpp:5658-5754`                              | `cycles`             |
+| Arena cell ceiling (`allocationLimit_`)                                       | `Z/arena_manifold.hpp:738-742,1414`                                                  | `cells`              |
+| Arena scratch bytes (`scratchLimit_`, `scratch_`)                             | `Z/arena_manifold.hpp:1285,1417`                                                     | `scratchBytes`       |
+| Frame depth (`FrameLimits::maxDepth` 128)                                     | `V/vortex_vm.hpp:141`; `V/vortex_frames.cpp:474-475`                                 | `activationDepth`    |
+| Frame backing cells (`frameBackingCellsAllocated_`)                           | `V/vortex_vm.hpp:144,1054`; `V/vortex_frames.cpp:476-478,690`                        | bounded by `cells`   |
+| Closure creation (`closureValuesCreated_`, `closureEnvironmentCellsCreated_`) | `V/vortex_vm.hpp:215-216,1047-1048`; `V/vortex_closures.cpp:807-808,837-840,861-862` | none; reset per call |
 
 ```cpp
 struct BudgetLimit {
-  std::optional<std::uint64_t> work;
-  std::optional<std::uint64_t> liveBytes;
-  std::optional<std::uint64_t> peakBytes;
-  std::optional<std::uint64_t> allocations;
+  std::optional<std::uint64_t> fuel;
+  std::optional<std::uint64_t> cycles;
+  std::optional<std::uint32_t> cells;          // cells this call may mint, not an absolute count
+  std::optional<std::uint64_t> scratchBytes;   // bytes this call may add
   std::optional<std::uint32_t> activationDepth;
-  std::optional<std::uint32_t> hostCalls;
-  std::optional<std::uint64_t> streamItems;
-  std::optional<std::uint32_t> effects;
-  std::optional<std::chrono::steady_clock::duration> wallTime;
 };
-
-struct Usage {
-  std::uint64_t work{0};
-  std::uint64_t liveBytes{0};
-  std::uint64_t peakBytes{0};
-  std::uint64_t allocations{0};
-  std::uint32_t maxActivationDepth{0};
-  std::uint32_t hostCalls{0};
-  std::uint64_t streamItems{0};
-  std::uint32_t effects{0};
-};
+struct Usage { std::uint64_t fuel{}, cycles{}; std::uint32_t cells{}; std::uint64_t scratchBytes{}; };
 ```
 
-A `BudgetHandle` names one account shared by a call tree. Child calls receive subaccounts, and the
-effective limit is the minimum of the parent remainder, manifest limit, host grant, and caller
-request. Work already spent stays spent. Arena `fuel`, VM cycles, descriptor walking, clone/text
-reads, closure creation, validation, serialization, and host marshalling all charge the same account
-through one `BudgetLedger`; a frontend does not add a private fuel counter.
+`nullopt` means "inherit the enclosing remainder": the scope's, when the call runs in a scope with a
+budget, and otherwise the root allowance below.
 
-`wallTime` is forbidden in replay-grade mode unless the service supplies a recorded virtual
-deadline. Worker count is not a budget scalar; it is part of the execution policy pinned by
-determinism.
+**The root allowance is per call.** The root settings in the table below are what one top-level call
+may spend, not what a context may spend in its life. Every ABI call is top-level as far as the VM is
+concerned, because an ABI entry made while the VM executes is refused (§7.9), so each `invoke`,
+`run`, `pull`, `createCallable`, and `instantiate` starts afresh, and `query` arms its first `pull`.
+At entry the context saves the arena's current limits (the owner's: an actor-hosted context runs
+under its grant, below), the VM's `frameLimits()`, and its `closureSpend()`. It arms fuel to the
+smaller of the request, the scope's remainder, the root allowance, and the owner's remainder, the
+cell ceiling to `cellCount()` plus that, the scratch limit to `scratchBytes()` plus that, and
+`FrameLimits::maxDepth` to the request or `vortex.call.max_depth`. It sets
+`FrameLimits::maxBackingCells` to its maximum. That counter is a lifetime total that the VM never
+decrements, and a rollback does not restore it because a `ChoicePoint` does not hold it
+(`V/vortex_vm.hpp:455-480`), so as a cap it would be the lifetime defect this section removes.
+Backing cells are arena cells, so the cell ceiling already bounds them, and the logic driver lifts
+the same cap for the same reason (`V/logic_compile_core.cpp:235-237`). The closure caps are the same
+kind of lifetime counter: `closureValuesCreated_` and `closureEnvironmentCellsCreated_` count
+against 65,536 values and 1,000,000 environment cells and only `beginProgram()` resets them
+(`V/vortex_vm.hpp:215-216,660-683`), so `createCallable` and every VQL def that builds a lambda
+would fail for good after 65,536 creations. The context therefore calls `beginProgram()` at entry,
+as `ClosureSpendSuspension` does for a held closure (`V/held_closure.cpp:103-110`); a host that
+needs a different cap sets it with `setClosureLimits`, and the context saves and restores that too.
+The two lifetime caps' stops are typed `Budget` with no dimension (PR-19); the per-call caps
+(`maxCapturedRefs`, `maxValueRecords`, `maxEnvironmentRecords`, `maxMetadataBytes`) stay untyped. At
+exit it restores every saved limit and the closure spend, with the owner's fuel reduced by the
+spend, and subtracts the spend from the scope's remainder. The restored `maxBackingCells` can sit
+below the counter it left, which the VM does not expose (`V/vortex_vm.hpp:1054`), so an actor-hosted
+context's own later `InvokeFrame` can fail for good; the logic driver has the same property today. A
+context that makes 10,000 calls spends 10,000 allowances, a call never runs unlimited, and a context
+nobody else limited is unlimited only between calls, when no VM code runs. The operations that mint
+cells outside a call (`makeScalar`, `verifyAndLink`, `publish`, `ModuleBuilder::finish`) arm the
+cell and scratch limits the same way. Fuel and cycles are separate units: one VM cycle can spend
+many fuel units, and `run` meters its own steps and hands the outer step's room back
+(`V/vortex_vm.cpp:5666-5667`).
 
-### 7.10 Determinism and replay
+**A `PredicateSet` call keeps the logic run's raised limits.** `lowerQuery` and `SolutionDriver`
+each hold a `FrameLimitScope`, which raises `maxDepth` from 128 to 1,000,000, `maxLocalsPerFrame` to
+65,536, and `maxDescriptorRecords` to 131,072 for the compile and, in the driver, for the whole run
+(`V/logic_compile_core.cpp:49-58,230-251,820,878-890`). A non-tail recursive predicate nests one
+`InvokeFrame` per call, so under 128 a list recursion of about 128 elements would fail
+(`V/vortex_frames.cpp:474-475`), and Vprolog runs the same program today. `query` therefore opens
+the same `FrameLimitScope` (PR-18 declares it in `logic_compile.hpp`) around each `pull`, and an
+explicit `activationDepth` on the request lowers `maxDepth` after it. The scope only raises, so a
+host that configured more keeps it. Its three values stay the constants of the tree's logic run,
+because Vprolog and the ABI must agree on what a query may do. `vortex.logic_max_cycles` bounds the
+whole query in `SolutionDriver` (`:882,932-933`), but each `pull` here arms afresh, so the allowance
+is per `pull` and a logic stream's total is bounded by the caller's own loop.
 
-```cpp
-enum class DeterminismMode : std::uint8_t {
-  ReplayGrade, BestEffort, Nondeterministic
-};
+**`Usage` is sampled, not differenced.** Fuel spent is the armed value minus `workRemaining()` at
+the return of `run`; `cycles` is `ExecutionResult::steps` (PR-13); `cells` and `scratchBytes` are
+`cellCount()` and `scratchBytes()` at that return minus their values at entry, read before the
+context unwinds. For a `pull` the entry values are taken after the resume's `backtrack` has
+truncated the previous item's cells (`V/vortex_vm.cpp:2137-2180`), and the pull's cell ceiling is
+armed from that count, so the difference cannot go negative. A rollback, a failed call, and a stream
+`Abandon` all truncate cells and scratch (`Z/arena_manifold.cpp:2809-2812`), so a difference taken
+after the unwind would read zero for the call that hit its ceiling. Usage is therefore present on
+failure, and spent fuel is not refunded by rollback. No maximum activation depth is reported: only
+the limit and the current depth exist (`FrameLimits::maxDepth`, `activationDepth(cursor)`), and
+nothing keeps a high-water mark.
 
-struct DeterminismDeclaration {
-  DeterminismMode requested;
-  bool needsInjectedTime;
-  bool needsInjectedRandom;
-  bool schedulerSensitive;
-  std::vector<EffectKind> replaySubstitutedEffects;
-  std::vector<std::string> semanticDigestServices;
-};
+**Child budgets** are sub-ceilings over the same arena counters: a scope's `ScopeOptions::budget` is
+its remainder, and each call under it arms the smaller of its own limit and that remainder. Fuel
+needs no arena change: `workRemaining()` and `restoreWorkRemaining()`
+(`Z/arena_manifold.hpp:718-727`) read and restore it, as `held_closure` does with `FuelSuspension`
+(`V/held_closure.cpp:78-90`). Cells and scratch need two things the arena lacks. The cell ceiling
+`allocationLimit_` is an absolute slot count compared with `slots_.size()`
+(`Z/arena_manifold.cpp:2052`), so "this call may mint N cells" is the ceiling `cellCount() + N`
+(`V/mesh_actor.cpp:196-204` does the same at spawn), but its only setter is
+`setAllocationLimitForTesting` and the plain `std::runtime_error` it throws types as no fault
+(`V/vortex_core.hpp:277-282`; `V/vortex_vm.cpp:4685-4691`). The scratch limit has no reader, and
+`setExecutionLimits(cells, work, scratchBytes)` overwrites all three limits, so it cannot restore a
+parent whose scratch is unlimited (`Z/arena_manifold.hpp:707-713`; `scratchLimit_` is private,
+`:1417`). **PR-19** adds the accessors and a production `setCellCeiling`, makes the ceiling throw
+`zigzag::BudgetExhausted` with the same text, and carries the dimension of each budget stop (§7.7).
+Its fallback, which drops those dimensions from the §16.1 row, is in §14.
 
-struct RuntimeFingerprint {
-  std::array<std::byte, 32> value;
-  // commits to ABI, module closure, target, service versions, settings,
-  // scheduler policy, worker count, and initial-state identity
-};
+**Actor admission** stays `ActorGrant` (§10). Its fields map to the same counters: `maxInstructions`
+is the actor's lifetime fuel (applied once at spawn, `V/mesh_actor.cpp:200-204,330-334`), `maxCells`
+the cell ceiling, `maxOutputBytes` the scratch bytes (and, capped at 32768, the largest result:
+`V/mesh_actor.cpp:163-168,622-624`). `EvaluationBudget` (`V/mesh_evaluator.hpp:15-20`) feeds both
+fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:888-889`). `maxLiveCells` is declared and
+read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on it.
 
-struct DeterminismContext {
-  DeterminismMode mode;
-  std::optional<RuntimeFingerprint> expected;
-  std::optional<TraceHandle> replayTrace;
-};
+**Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
+price, and a `system://settings` key, read at `Runtime::create` and never a compiled-in constant
+except as that key's default. The keys follow the existing style (`vql.shape.max_rules`,
+`vortex.parallel_threshold`, `X/system_docs.hpp:277-287`).
+
+| Limit                      | Key                                    | Unit         |   Default | Price of the default                                                                            | Inherits                                                                                                                                      |
+| -------------------------- | -------------------------------------- | ------------ | --------: | ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Closure cells promoted     | `vortex.module.max_closure_cells`      | cells        |    200000 | The closure walk and promotion are linear in cells; one module past it refuses                  | Larger of the two literals `V/vortex_stdlib.cpp:3566,3588`; `maxOps` counts cells, not ops (`Z/arena_manifold.hpp:387`)                       |
+| Manifest size              | `vortex.module.max_manifest_bytes`     | bytes        |   4194304 | Bounds decode before allocation                                                                 | `ValueLimits::manifestBytes`, `V/mesh_value.hpp:26`                                                                                           |
+| Descriptor records         | `vortex.module.max_descriptor_records` | records      |     65536 | Bounds preflight work per module                                                                | `ValueLimits::operations`, `V/mesh_value.hpp:28`                                                                                              |
+| Dependencies               | `vortex.module.max_dependencies`       | modules      |      1024 | Preflight is one id lookup per dependency                                                       | none; new                                                                                                                                     |
+| Live handles               | `vortex.abi.max_handles`               | slots        |   1048576 | 16 bytes per slot per context, 16 MiB at the ceiling                                            | none; new                                                                                                                                     |
+| Open scopes and streams    | `vortex.abi.max_scope_depth`           | LIFO entries |       128 | One `ChoicePoint` snapshot each, and one pooled cursor each, spawned at `createContext` (§7.14) | `ScopedChoiceLimits::maxDepth`, `V/vortex_vm.hpp:309-311`                                                                                     |
+| Reclaim trigger            | `vortex.abi.reclaim_cells`             | cells        |     16384 | A collection costs O(cells + links); it runs only after this many new cells (§7.14)             | `ShapeLimits::reclaimTriggerCells`, `V/shape_limits.hpp:59`                                                                                   |
+| Root fuel                  | `vortex.call.max_fuel`                 | fuel         | 100000000 | A runaway call spends at most this much arena work before `Budget`                              | Ten times `vortex.logic_max_cycles` (10'000'000), `X/system_docs.hpp:281`                                                                     |
+| Root cells                 | `vortex.call.max_cells`                | cells        |   1048576 | A call may mint at most this many cells above its entry                                         | `FrameLimits::maxBackingCells`, `V/vortex_vm.hpp:144`                                                                                         |
+| Root scratch bytes         | `vortex.call.max_scratch_bytes`        | bytes        |  67108864 | A call may add at most this much scratch text                                                   | `ValueLimits::payloadBytes`, `V/mesh_value.hpp:27`                                                                                            |
+| Root activation depth      | `vortex.call.max_depth`                | frames       |       128 | The existing frame depth; a `PredicateSet` call runs under the raised logic limits (above)      | `FrameLimits::maxDepth`, `V/vortex_vm.hpp:141`                                                                                                |
+| Host call cycles           | `vortex.call.max_cycles`               | VM steps     |    100000 | A runaway routine spends at most this many steps                                                | `run`'s default, `V/vortex_vm.hpp:618`; a `PredicateSet` call defaults to `vortex.logic_max_cycles` (10'000'000, `X/system_docs.hpp:281-282`) |
+| `std:goal` loop bound      | `vortex.goal.max_iterations`           | iterations   |    100000 | Bounds `while`/`repeat` condition re-entry                                                      | Literal at `V/vortex_stdlib.cpp:810`                                                                                                          |
+| Sealed mesh artifact nodes | `vortex.mesh.max_artifact_nodes`       | nodes        |       512 | Decode memory is linear in nodes; both the cell list and the instruction list are capped        | `SyntaxLimits::tokens`, `V/mesh_evaluator.hpp:26-30`                                                                                          |
+
+The root fuel default is a number chosen from an existing precedent, ten times the largest per-run
+cycle bound already in the settings, because one cycle can spend several fuel units; OAF-11 records
+the observed fuel per cycle on the `+`-heavy benchmark and the owner may set it from that. Nothing
+else here is measured.
+
+`vortex.mesh.max_artifact_nodes` is the cap that a sealed artifact already enforces:
+`validateProgram` refuses more than `limits.tokens` cells or `limits.tokens` instructions with
+"Vortex artifact cell/instruction budget exhausted", and the decoder does the same
+(`V/mesh_evaluator.cpp:151-154,341-343`). `SyntaxLimits::tokens` is also the parser's token bound,
+so the default is shared; the setting feeds the value hosts already pass in. Separating the artifact
+cap from the parser bound is part of PR-6, not of this setting. The extraction document (§5.3)
+prices the cap against template expansion.
+
+Kept limits that are already settable are not repeated: fuel, cells, and scratch through
+`setExecutionLimits` and PR-19; frame depth through `setFrameLimits`; published values through
+`ValueLimits`; mesh sources through `SyntaxLimits` (`V/mesh_evaluator.hpp:34-38`). The literals
+`100` in `VortexStdLib::call` (`V/vortex_stdlib.cpp:829,847`) and `100000` at `:810` are removed by
+PR-15. The `100` cap was a quiet ceiling: a routine that needed 101 steps failed with `{}`. Raising
+it to the VM default changes no standard routine, which are a few steps each.
+
+### 7.9 Services and reentrancy
+
+The core tier has exactly one service seam: the contract executor. `MatchContract` and
+`RequireContract` reach VQL's `TypeExpr` and `ContractMatcher` through direct includes today
+(`V/vortex_contracts.cpp:8-9`), so the VM runs VQL policy. OAF-4 (PR-4) puts a generic executor
+interface in the VM, as `VortexVM::setContractExecutor`, beside the existing
+`setContractCoordinator` (`V/vortex_contracts.cpp:13-17`). VQL provides the executor and one helper,
+in `vql/`, that installs it. Every VM that can run a VQL program must have it installed, because a
+module installed executor cannot do it: these contexts run sealed VQL artifacts and source routes
+with no `VQLCompiler` in sight. The helper is called from the composition layer, and no new `vql/`
+include enters a `V/` file, because that would add the `vortex/` to `vql/` edge PR-4 removes.
+`V/vortex_host.cpp` and `V/mesh_evaluator.cpp` already include `vql/` and leave under OAF-7 and
+OAF-6, so OAF-10's include check runs after those cards. There are four kinds of site:
+
+- **Frontend constructors.** The `VQLCompiler` constructors install the executor on the VM they are
+  given, as the coordinator constructor already installs a coordinator (`X/vql/compiler.cpp:163`),
+  and `VQLEngine` installs it on its own VM. That covers every VQL program compiled in process,
+  including the 67 test files that construct a `VQLCompiler`.
+- **Composition roots**, which may include `vql/`: `V/vortex_host.cpp:150` (`makeWorkerContext`, and
+  the host's `primary_` member; the file moves to `apps/common/ui/` under OAF-7),
+  `apps/vagent/main.cpp:135`, `apps/vquery/main.cpp:431,717`, `apps/vqueryc/main.cpp:120`,
+  `X/quoted_structure.cpp:358`, and the source runner that PR-6 moves out of
+  `V/mesh_evaluator.cpp:883`.
+- **Contexts that `Runtime::createContext` makes** have no VM the caller can reach, so
+  `ContextBase::setup` runs on each new VM before the cursor pool is spawned (§7.1), and the VQL
+  composition root passes the helper there, which returns `{"vql.contract-executor", 1}` among the
+  services it installed. `verifyAndLink` and `instantiate` refuse `MissingService` for a service
+  record whose id is not in that list or whose minimum version is higher. VAgent lineage VMs
+  (`X/vagent/lineage.cpp:257`) run no contract opcode, since the only emitter is
+  `X/vql/compile_contract.cpp`, so they install nothing.
+- **Runtime files in `V/` that create contexts and may not include `vql/`**:
+  `V/mesh_actor.cpp:190,323` (the second is the resume path, which OAF-4 tests),
+  `V/spool_mesh.cpp:113`, and `V/or_parallel.cpp:412`. Each takes a `VmSetup` (§7.1) in its options
+  and calls it on every VM it creates, ignoring the services it returns, and the composition root
+  passes the VQL helper. These files gain a parameter and no `vql/` include, and
+  `worker_context.hpp` stays free of both.
+
+A VM with no executor refuses by name, where today it falls back to a local coordinator
+(`V/vortex_contracts.cpp:101-102`), so the tests that break are those that run contract opcodes on a
+bare `VortexVM` that no `VQLCompiler` constructor touched: the nine files that name `MatchContract`
+or `RequireContract` and the 11 that call `setContractCoordinator`, 17 files because three are in
+both. The 13 files that name `WorkerContext` are not the set. They install through one helper in
+`tests/support/`, and OAF-4's first step runs the suite with the fallback removed and takes the
+measured set as its list.
+
+VPL, VLACE, Vicon, and Vprolog VMs (`apps/vpl/main.cpp:383`, `apps/vplc/main.cpp:124`,
+`X/vlace/lower_io.cpp:330`, `X/vlace/run_vm.cpp:223`, `X/vicon/compiler.hpp:179`,
+`X/vprolog/compiler.hpp:76`) run no contract opcode and install nothing; OAF-4 re-greps the list. A
+module containing contract opcodes lists `vql.contract-executor` in its service records with a
+minimum version. A context without it refuses by name (`MissingService`); it never reads as "no
+contract". A generic `HostService` table (clock, random, store, trace, effect handler) is reserved
+(§17). Opcode 80 (`CurrentTimestamp`) reads `std::chrono::system_clock` directly
+(`V/vortex_string.cpp:273`), so replay-grade determinism needs a service seam and is a reserved
+extension, not core.
+
+**Reentrancy.** Today the VM refuses re-entry only while a relation provider runs
+(`relationProviderActive_`, `V/vortex_vm.hpp:1044`; `V/vortex_vm.cpp:4661-4666`).
+`VortexStdLib::call` refuses only while guards or activation frames are active
+(`V/vortex_stdlib.cpp:610-616`). A contract executor called from a plain step can call
+`stdlib.call`, which spawns a cursor and runs a nested `vm_.run` inside the executing step. Nested
+`run` calls made by the VM's own opcodes are legitimate and meter their own steps
+(`V/vortex_vm.cpp:5666-5667`; `V/vortex_apply_shape.cpp:138`).
+
+**PR-14** adds an `executing_` depth to `VortexVM`, set by an RAII scope in `step` (modelled on
+`ProviderScope`, `V/vortex_vm.cpp:1496`), because a host loop or `stepScheduler` can call `step`
+without `run`. Every ABI entry (`Context::invoke`, `run`, `query`, `pull`) and `VortexStdLib::call`
+refuse with `FaultKind::Reentrancy` while it is non-zero; the VM's internal nested runs do not
+consult it. Its price and fallback are in §14.
+
+### 7.10 Threading, worker contexts, and per-context cost
+
+- A `Context` is thread-confined. Its arena, cursor maps, choice and mark stacks, guards, handle
+  table, and VM tables have no locks.
+- A `Runtime` may own many contexts over one read-only base, matching `WorkerContext`. A context
+  never mutates the base; first write shadows privately.
+- Verified artifacts are immutable. Instances and handles are per context. A value crosses by
+  `copyFor` (§7.3).
+- An `OwnedValue` holding handles must be destroyed on its context's thread; a destroyed context
+  makes its handles inert, so the release is then a no-op. `copyValue` and `copyFor` build one.
+- Parallel scheduling merges by stable content or identity keys.
+
+**What a context costs today.** `WorkerContext` constructs an arena, a `VortexCore`, a `VortexVM`,
+and a `VortexStdLib`, whose constructor runs `bootstrap()` (`V/vortex_stdlib.cpp:46-50`). Bootstrap
+mints 18 modules (`:84-101`) with 120 `exportSymbol` call sites, 18 `mintRoutine` sites, 171
+`mintOpcode`/`mintOp` sites, and 88 `routineBindings_` assignments in `V/vortex_stdlib.cpp`. The
+exact cell count is `VortexStdLib::bootstrapCellCount()` (`V/vortex_stdlib.hpp:398`); this document
+does not state a number it has not measured. `VortexHost` then calls `bootstrap()` again for the
+primary context and each extra context (`V/vortex_host.cpp:151,156`) and today duplicates every
+symbol (§2.1).
+
+**What it costs under this design.** The projection of §6.2 adds cells per module, and the price is
+a formula, not a figure. For one module, with `E` exports, `P` of them predicates, `n_def`
+definitions, `n_op` instruction cells, `D` dependencies with `B` bindings in all, `V` services, `X`
+extensions, and `G` payload blocks:
+
+```text
+cells(M) = 1 (module cell, present today) + 1 (id) + 3 (format, abi-min, abi-major)
+         + 1 (version label)
+         + (origin: 1 if imported)
+         + D + B + (B bindings with an alias or a predicate arity: +1 each)
+         + 3 V + 2 X
+         + n_def                           (definition table; one reference cell each)
+         + n_op                            (op enumeration; one reference cell each)
+         + n_out                           (GraphEntry output reference cells)
+         + E x (1 symbol + 1 kind scalar)  + P (arity scalars)
+         + (exports that share a definition: +1 reference cell each beyond the first)
+         + signature cells                 (a reference cell, or a record: per parameter name,
+                                            class, presence; per result class, arity; per
+                                            capture name; convention; named-actuals)
+         + 5 G (namespace, version, required, root, opaque)
 ```
 
-Replay-grade execution requires an explicit trace or a fully specified deterministic input set. The
-trace boundary includes module closure, initial state, injected time/randomness, scheduler and
-worker choices, external requests/results, host deliveries, timer wake choices, failures, and
-reclamation events that can affect observation. A trace gap, incompatible fingerprint, or first
-semantic divergence is a typed fault. Replay uses fake/disabled effect bindings and never repeats an
-external effect.
+An instance of a module with image code adds, on top of that:
 
-The frontend supplies the semantic state digest and source-level step boundaries. Core does not
-claim that all languages have the same state equality. Trace retention and secret redaction are host
-policy; trace data is not written into a visited document's hypertime by default.
-
-### 7.11 Threading and worker contexts
-
-- A `Context` is thread-confined. Its arena, cursor maps, choice/mark stacks, guards, and VM tables
-  are not protected by locks.
-- A `Runtime` may own many contexts over one shared read-only base, matching `WorkerContext`. A
-  context never mutates the base; first write shadows privately.
-- Immutable verified module artifacts may be shared. Mutable instances are per-context unless a
-  future synchronized-instance extension explicitly says otherwise.
-- Handles do not cross contexts. A value crossing uses `copyFor`/promotion and explicit source pins
-  until the receiver acquires its own roots. A `CallableHandle` from context A is `WrongRuntime` or
-  `WrongContext` in B, never a shared mutable closure.
-- Parallel scheduling must derive merge order from stable content/identity keys. Worker count and
-  scheduling decisions are included in the replay fingerprint/trace.
-- Host callbacks run on the thread that invoked the service or on a host-posted turn. They do not
-  enter a VM from an arbitrary thread while that VM is running.
-- Moving a context to another thread is a future operation requiring a quiescent context and an
-  explicit transfer. There is no implicit “movable VM” claim.
-
-### 7.12 Serialization and compatibility
-
-ABI values are serialized through their canonical form, never by dumping C++ structs:
-
-- module manifests and lock records use canonical bencode with sorted keys, no duplicate keys,
-  bounded depth, and explicit versions;
-- code and descriptors use the existing store/ops formats and typed reference cells;
-- `OpsSegmentHeader` continues to carry `opsSegmentFormatVersion` (8 at this head);
-- mesh instruction artifacts keep `version:1` unless their wire shape changes;
-- VAgent keeps its own lineage-shape version (4 at this head, 5 in OAF-5);
-- module manifest format 1 is independent of all of the above.
-
-A runtime accepts a module when its ABI major matches, its minor is at least the module's minimum,
-and every required target feature/extension/service is present. Optional unknown extensions may be
-ignored only if the manifest marks them optional; unknown required extensions are
-`UnsupportedExtension`. A new format gets a new version and the old reader is deleted. There is no
-shim for an incorrect old shape.
-
-### 7.13 Host services and reentrancy
-
-```cpp
-using ServiceId = std::string; // namespaced, e.g. "vql.contract-executor"
-using OperationId = std::string;
-
-struct HostCallContext {
-  Runtime *runtime; // no VM/core/arena pointer
-  std::optional<InstanceHandle> caller;
-  std::span<const GrantHandle> grants;
-  BudgetHandle budget;
-  std::stop_token cancellation;
-  DeterminismContext determinism;
-
-  // Runs on an independent context owned by the host. Never re-enters the
-  // currently executing context.
-  std::expected<Invocation, Fault>
-  invokeIndependent(const CallRequest &request) noexcept;
-  std::expected<void, Fault> postTurn(TurnCallback callback) noexcept;
-};
-
-class HostService {
-public:
-  virtual ~HostService() = default;
-  virtual ServiceDescriptor descriptor() const noexcept = 0;
-  virtual ServiceResult invoke(HostCallContext &context,
-                               std::string_view operation,
-                               std::span<const Value> args) noexcept = 0;
-};
+```text
+cells(image) = 1 (module cell) + |S_img|          (the closure of the image-class exports, §6.9)
+             + the op registrations of those ops  (registerProgramOps, linear in them)
 ```
 
-Core service ids in ABI 1.0 are `vortex.clock`, `vortex.random`, `vortex.store`, `vortex.trace`,
-`vortex.log`, and `vortex.effect-handler`. `vql.contract-executor` is a frontend service required by
-VQL contract modules. A manifest names service id and minimum version; instantiation binds exact
-service handles into the instance. An opcode that needs a service reads it from the VM's installed
-service table; it does not search a global registry.
+Each dependency with image code adds its own `cells(image)` to the root instance. Cells are not the
+only price. The time and the first-use terms are:
 
-Reentrancy rules:
-
-- Recursive VM calls are supported where the descriptor uses frames; they are not host reentrancy.
-- A host callback may call an independent module instance/context through `invokeIndependent` at a
-  host-safe boundary, with the same or narrower grants and a child budget.
-- Re-entering the currently executing context returns `ReentrancyDenied`. This includes a native
-  routine calling back into the VM, a contract executor calling `VortexStdLib::call`, and a debugger
-  callback trying to evaluate.
-- A callback may post work for a later scheduler/turn boundary. A callback never mutates the
-  interrupted arena, cursor, guard stack, choice stack, or module registry.
-
-### 7.14 Introspection and debug metadata
-
-The ABI exposes value snapshots, not object layout:
-
-```cpp
-struct ModuleInfo {
-  ModuleId id;
-  ModulePath path;
-  std::string version;
-  AbiVersion abi;
-  TargetRequirements target;
-  std::vector<DependencyInfo> dependencies;
-  std::vector<ExportInfo> exports;
-  std::vector<ServiceRequirement> services;
-  std::vector<CapabilityRequest> capabilities;
-  DeterminismDeclaration determinism;
-};
-
-struct ActivationInfo {
-  ActivationHandle activation;
-  ModuleId module;
-  std::optional<std::string> symbol;
-  std::uint32_t depth;
-  Usage usage;
-  ActivationState state;
-  // no CellRef, frame address, cursor pointer, or raw capture data
-};
-
-enum class DebugEventKind : std::uint16_t {
-  ModuleVerified, ModulePublished, InstanceInitialized,
-  CallStarted, CallReturned, CallYielded, CallFailed, CallCancelled,
-  EffectRequested, EffectCommitted, EffectUnknown,
-  BudgetCharged, StreamOpened, StreamClosed,
-  InstanceDraining, InstanceUnloaded, TraceGap
-};
+```text
+t(instantiate) = t_walk   x |S|                    (§6.9 case 1: a generation built here, every instance)
+               + t_shadow x |shadows| x log |runs| (§6.9 case 2: a base-resident one; walk only on a hit)
+               + t_import x |S_img|                (every instance; the first also walks to find S_img)
+t(first scan over a base) = t_walk x sum of |S_copy| over its modules   (once per ContextBase, §6.4)
+t(call) = t_scan x (trail entries + shadows since the call's position)  (one binary search each)
+        + t_cow  x (distinct pre-existing cells the call writes)        (the trail copies their runs)
 ```
 
-`DebugSink` receives stable event records and optional source spans. Source maps are versioned
-sidecars keyed by `(ModuleId, definition, instruction offset)`. Debugger callbacks are read-only and
-cannot invoke or mutate. Instrumentation must not alter program values, scheduling, budgets, or
-module identity; the cost of emitting events is charged and visible.
+Beyond the formula there are 33 dimension cells (§6.2) and the cursor pool (§7.14: one cell and one
+link per depth, 128 of each at the default) once per context.
 
-Redaction is structural: a sink chooses which modules/fields it may receive, and the runtime omits
-or hashes the rest before calling it. A diagnostic may name a missing module/symbol/reference; it
-may not dump unrelated cell text, credentials, or key material.
+- **Installer modules** (the 18 standard-library modules) are never hashed, verified, or promoted at
+  start, so they pay only the terms they need then. Their `ModuleId`s are constants of the installer
+  generation, checked once by a test against a recomputation on a context that has run nothing
+  (installer routines run in place, which is why a context that has run one refuses the
+  recomputation, §6.4), and **their `n_def`, `n_op`, and `n_out` terms are built lazily**, at the
+  first `exportModuleToStore`, promotion, `verify`, or digest of that module, by walking from its
+  export entries as `exportProgram` does. `instantiate` of an installer module builds its registry
+  vector from the `S +d.values` entries, not from a definition table, so it builds none of them. At
+  context creation an installer module costs five new manifest cells (the module cell exists today),
+  `E` kind scalars, and its signature cells. The extra cells over today are therefore about
+  `18 x 5 + E + signature cells`; with the `E` of the 120 export sites that is at least `90 + 120`
+  plus the 33 dimension cells, the pool, and the signature cells of the 21 `HostRoutine` exports,
+  whose parameter and result counts this document does not tabulate. The 171 mint sites enter only
+  through the lazy `n_op` term, and only for a module that is verified or promoted.
+- A published module that is base-resident (promoted into the store) costs a context
+  `registerProgramOps` over its op enumeration, linear in its ops (`V/vortex_vm.cpp:287-310`), and
+  nothing else until a call writes a base cell. Its write ranges (§6.4) come from the first scan
+  that meets a non-ephemeral name: one closure walk of every module on the base's rank, once per
+  `ContextBase`, shared by all its contexts, 4 bytes a cell at worst. `verifyAndLink` of a package
+  that targets the base requires promotion first. A module cell that is not reachable from the base
+  is per-context, and its range is two integers. Each instance of a module with an image-class
+  export adds an instance image of `cells(image)` (above).
+- **Gate.** OAF-8 measures worker-start latency and arena cells at context creation before and
+  after, and compares the cell growth with the formula's installer terms. It reports bootstrap cell
+  count, extra cells per export, and `registerProgramOps` time. The card fails if worker start
+  regresses past the bound the owner sets (U-Q1) or if the measured growth exceeds the installer
+  terms of the formula.
+- **Image gate.** OAF-11 instantiates, runs, and unloads an image-class module of 10,000 and of
+  200,000 cells, once with a one-export image and once with an image of the whole module, in both
+  regimes (built here, base-resident). It reports wall time, arena cells, and scratch bytes for each
+  term above separately: the digest walk alone, `importCells` over the same `S_img` alone (the
+  baseline `B`), the first scan over the base, and the trail copy of a call that writes 100
+  pre-existing cells. It also reports the collection trigger's cost with several large images live
+  (`kept` grows by each image, §7.14). The pass line (U-Q19) can fail. A module that fails it is
+  split by its frontend, or the host lowers the call cell ceiling for `instantiate`; no second
+  setting is added.
 
-### 7.15 Hot reload and unload policy
+### 7.11 Serialization and versions
 
-Hot replacement is a generation operation:
+ABI values serialize through their canonical form, never by dumping C++ structs.
 
-1. verify/link/instantiate the new generation fully in the background;
-1. optionally invoke a frontend-defined `Migration` entry at a turn boundary with old state values,
-   the new generation, explicit grants, and a budget;
-1. validate the returned state with a frontend validator;
-1. atomically switch the `ModuleSetHandle` used by new activations; and
-1. drain the old generation and unload it only when its activations, streams, subscribers, native
-   calls, caches, and grants reach zero.
+- Module manifests and lock records are canonical bencode (sorted keys, no duplicate keys, bounded
+  depth) rendered from cells.
+- Code and descriptors use the existing store and ops formats and typed reference cells.
+- `opsSegmentFormatVersion` is 8 (`X/segmented_ops_spool.hpp:97`). Mesh instruction artifacts keep
+  `version:1`. VAgent's `kLineageShapeVersion` is 4 (`X/vagent/records.hpp:150`) and becomes 5 in
+  OAF-5. Module manifest format is 0 until OAF-14 and 1 from it; nothing persists format 0, so no
+  format is "finalized" after use.
+- A runtime accepts a module when its ABI major equals the module's `abi-major`, its minor is at
+  least `abi-min`, and every required extension and service is present. An unknown optional
+  extension is ignored. A new format gets a new version and the old reader is deleted. An enumerator
+  ordinal is append-only within an ABI major (§6.2).
 
-Old closures, streams, actors, and subscriptions keep their old generation. New calls use the new
-generation only after the explicit switch. Migration failure leaves the old generation running and
-releases any new-instance state. There is no automatic structural state patch, no rewriting of
-opcode kinds, and no assumption that closure/generator/proof state is migratable. A frontend that
-cannot migrate a form must refuse `MigrationUnsupported` while retaining old activations.
+### 7.12 Generations and hot replacement
 
-Cache entries are roots with generation-aware keys: module generation, dependency generations,
-service versions, and the frontend's semantic key. Code replacement invalidates entries that did not
-declare compatibility. Subscriber callbacks observe one completed generation/invalidation boundary,
-never a half-applied switch.
+A generation is published by §6.7. A context binds a `ModuleSetHandle`; new activations resolve in
+that set. `useModuleSet` switches it only when the context's LIFO stack is empty, and returns
+`OpenScope` otherwise. Old `CallableHandle`s and open streams keep the instance they were bound to;
+they hold their generation alive until they finish, because the registry names it (§7.14). A
+frontend that must migrate state is reserved (§17); core migrates nothing, and a closure, generator,
+or proof state is never assumed migratable. An actor hot upgrade is a restart under a new
+`programRef` plus a state copy through a published value (U-Q6).
+
+### 7.13 Type index
+
+Types the listings use and do not define. `CellRef`, `DimRef`, and `noCell` are in
+`X/zigzag/manifold.hpp` (producer header only); `ArenaManifold`, `Mark`, and `Freshness` in
+`Z/arena_manifold.hpp`; `ExecutionResult` in `V/vortex_core.hpp:270-336`; `GlobalOpRef` and
+`GlobalSpan` in `X/extern_ref.hpp:63` and `X/publication.hpp:69`; `ActorGrant` in
+`V/mesh_actor.hpp:60-74`. `CellValue`, `CellReference`, and `Absent` are in
+`V/vortex_core.hpp:41-56`; the ABI declares its own `Absent` and `Reference` (§7.3) and
+`toCellValue` and `fromCellValue` convert. `FaultKind` and `ContractViolationKind` are in
+`V/vortex_core.hpp:247-266` until PR-13 moves them to `V/fault_kind.hpp`, and `PredicateKey` is in
+`V/logic_compile.hpp:65-76` until PR-18 moves it to `V/predicate_key.hpp`.
+`ModuleInfo{id, path, version, abi, dependencies, exports, services}`,
+`ExportInfo{key, kind, routine, logic, payloads: namespace, version, required}`, and
+`DependencyInfo{id, bindings}` are read-only snapshots of §6.2 records. `ScopeOptions` is
+`struct ScopeOptions { BudgetLimit budget; }`, a sub-ceiling that each call inside takes the smaller
+of with its own limit (§7.8). `RuntimeLimits` holds the §7.8 settings with that table's defaults.
+`ModuleId`, `SymbolRef`, and `ExportKey` are §6.1, and `RoutineDescriptor`, `YieldPoint`,
+`LogicDescriptor`, and `Export` are §9.
+
+### 7.14 Retention: the floor, the roots, and collection
+
+A context lives as long as its host, and a `Commit` end keeps every cell a call minted. This section
+is the one place that says how such a context stays bounded; §6.7, §7.4, §7.5, §7.8, §11.1, and
+§16.1 point here. It was derived from the code listed first, not from `reclaim`'s header alone.
+
+**What the code does.**
+
+- `spawnCursor` mints the cursor, a name cell when the name is not empty, and a link onto the tail
+  of `home +d.cursors` (`V/vortex_vm.cpp:666-680`); `setCursorOpcode` stores the program counter as
+  an `OpHandle` value on the cursor cell (`:658-664`). The goal drivers, and so the `GoalEvery`,
+  `GoalIf`, `GoalWhile`, and `GoalUntil` routines that `invoke` runs for a `Host` callee, spawn a
+  named cursor per activation and leave it on the rank (`V/vortex_stdlib.cpp:2514,2541`).
+- `reclaim(pinned, roots, namedBy, mayMove)` refuses when a cell below its floor links, or holds an
+  `OpHandle` value, into a cell at or above it (`ReclaimRefusal::LinkedFromOlderCell`, naming that
+  cell, `Z/arena_manifold.cpp:2947-2967`); when `mayMove` refuses a reached cell (`Unmovable`, a
+  runtime-object claim, `V/vortex_closures.cpp:154-170`); and while a mark is outstanding. It marks
+  only from `roots` (`:2972-2976`) and then renumbers every holder it copies, those below the floor
+  included (`:3038-3048`).
+- A call writes only activation cells, cells it mints, and, for image code, cells of the instance
+  image (§6.4); an installer routine also writes its wing slots, which are base-region cells
+  (`V/vortex_stdlib.cpp:827-835`). A register that names a call's cell, by a stored `OpHandle` value
+  (`writeCellReferences`, `V/vortex_vm.cpp:721-775`) or a link, is a root, rewritten from `moved`,
+  and is what `reclaim` refuses on once the register lies below the floor. Only a `CellReference`
+  value is written as a reference: any other value that names a cell (the Int64 that `Link`,
+  `Linked`, `Value`, `MakeVar`, `MakeTerm`, and `Deref` produce,
+  `V/vortex_vm.cpp:3716,3735,4172, 4536,4563,4572`) is written raw with a `cellReferences_` entry,
+  is no root, and goes stale at a collection, so state that must outlive one is a reference cell.
+- The VM keeps 18 cell-keyed tables in 19 members, declared once by `VORTEX_VM_CELL_TABLES` (PR-20).
+  The resume pair, `resumeTokenIds_` and `resumeValues_`, is one row: the second is keyed by a token
+  id and names cells in its value (`V/vortex_vm.hpp:954-955`, `V/vortex_resume.cpp:198-211`). A
+  `ChoicePoint` restores fourteen rows: `cellReferences_`, `streams_`, `iterators_`,
+  `groupIterators_`, `groupOwners_`, `streamSlots_`, `iteratorSlots_`, `groupIteratorSlots_`,
+  `streamCursor_`, `activationFrames_`, and the four keyed by cursor, `guardStacks_`,
+  `pendingGuardChecks_`, `guardScopes_`, and `mutationGroups_`. The other four rows are
+  `opcodeMap_`, `memoizedOps_`, `cursorPC_`, and the resume pair
+  (`V/vortex_vm.hpp:455-480,1015-1075`). Nine rows are *persistent*, naming cells that a quiescent
+  VM still uses: `opcodeMap_`, `cursorPC_`, `cellReferences_`, `memoizedOps_`, `streams_`,
+  `iterators_`, `streamSlots_`, `iteratorSlots_`, and `groupIteratorSlots_`. Nine are *transient*,
+  holding nothing live without an active frame, guard, cursor, or resume token: `groupIterators_`,
+  `groupOwners_`, `activationFrames_`, `streamCursor_` (an `std::optional<CellRef>` that may name a
+  finished cursor), `guardStacks_`, `pendingGuardChecks_`, `guardScopes_`, `mutationGroups_` (these
+  two may hold keys with empty stacks), and the resume pair. `pruneAssemblyState` walks the fourteen
+  it knows and not the four guard tables (`V/vortex_vm.cpp:531-556`), which `Halt` keeps empty at a
+  call end (`:4758-4780`). `reclaim` rewrites none, so after a collection a key whose number a
+  survivor now holds stays and names that survivor. `ReturnFrame` erases a frame's backing keys
+  (`V/vortex_frames.cpp:941-950`) but not the destination slots it writes (`:904-916`), which here
+  are cells of the call's trampoline.
+- **Quiescence** is the predicate `snapshotBindings` defines (`V/vortex_bindings.cpp:298-325`),
+  extracted as `isQuiescent()`: no choice point, active frame, active guard, pending guard check, or
+  resume state; no active cursor; no `cursorPC_` entry at anything but a `Halt` or null; no
+  non-empty guard-scope or mutation-group stack; and no stream cursor that is not at a `Halt`. It is
+  not "all transient tables are empty", which would refuse a quiescent VM that holds an empty stack
+  under a key.
+- `VQLEngine::reclaim` is the existing answer for roots above the floor
+  (`X/vql/reclaim.cpp:138-280`): it captures each held-closure root by value, collects without it,
+  assembles it again, and rewrites its roots from `Reclaimed::moved`. On any refusal but an
+  outstanding mark it sets its floor to `cellCount()` (`pinEverything`, `:41-44,251`). It does not
+  retry.
+
+**Regions and the floor.** The context keeps a stack of durable regions, each a range `[lo, hi)` of
+cells. `pinned`, the floor it passes to `reclaim`, is the `hi` of the top region and nothing else. A
+region is pushed in two cases.
+
+1. **The base region** `[0, cellCount())` closes at the end of `createContext`, after the
+   `WorkerContext` constructor (arena, core, VM, then `VortexStdLib`, whose `bootstrap()` mints the
+   18 installer modules and the `goalSentinelOp()` and `goalFailOp()` cells,
+   `V/worker_context.hpp:59-62`, `V/vortex_stdlib.cpp:46-50,1738-1739`), `ContextBase::setup`,
+   `ensureModuleDimensions` (§6.2), and the cursor pool: one unnamed cursor per depth on
+   `goalSentinelOp()`, each idled with `setCursorOpcode(cursor, std::nullopt)`. The pool and the
+   installers are inside the floor in whatever order the constructor builds them, so **PR-11 does
+   not reorder `WorkerContext`**: a pool-first order needs a hook in every `WorkerContext` and a
+   sentinel pair the context mints for itself, and the base region costs one integer.
+1. **A publication** pushes `[pinned before, cellCount() after the publishing link)`. `publish`
+   collects first, so the region holds the generation and no garbage.
+
+A refused collection pushes no region. PR-21 (`olderLinksOwned`, below) rules out
+`LinkedFromOlderCell`, and an `Unmovable` decline is counted, with the next try after another
+`vortex.abi.reclaim_cells` cells.
+
+A collection frees only above the floor, so a region is freed only from the top. A publication
+region pops when all of its generations are retired, nothing names them (no snapshot, instance,
+symbol, callable, stream, or `ModuleHandle`), and it is the top region. `pinned` then falls to its
+`lo`, and the generations' write ranges (§6.4) are dropped in the step that frees their cells.
+
+**Call ends.** The write scan of §6.4 has already run where the outcome was produced, so a call that
+keeps its writes, the return of an `invoke` that is `Returned` or the `close(Commit)` of a stream,
+ends in three steps that never meet a hit:
+
+1. **Results.** The context copies the results into `OwnedValue`s and handles, then calls
+   `VortexVM::forgetCells` (PR-20) with the cells it minted for the entry, the trampoline's ops and
+   result slots. That erases their keys from every container and removes what `ReturnFrame` left. A
+   call writes no cell of the module (§6.4), so there is nothing to empty: what an image register
+   holds is instance state.
+1. **The pool cursor** is idled: its program counter is cleared and every link on it except its
+   `d.cursors` rank links is unlinked, because `setCursorOpcode` and `Call` leave an `OpHandle`
+   value and a `+d.stack` link from the cursor to cells of the call (`V/vortex_vm.cpp:4292-4316`).
+1. **Foreign cursors.** The context records the tail of `home +d.cursors` when the call starts (for
+   a stream, at `invoke`) and unlinks every cursor past it at the end, with the same-dimension rank
+   idiom of `pruneCursors` (`V/vortex_vm.cpp:687-700`, public arena calls only). The goal drivers'
+   named cursors and name cells become garbage. A host must not spawn a cursor while a stream is
+   open, because the close would unlink it.
+
+A truncating end (`Rollback`, `Failed`, `Cancelled`, `Abandon`) is repaired by `backtrack` for the
+arena and the `ChoicePoint` containers, and the context then calls `pruneAssemblyState()`. That is
+exact after a truncation: a key names a cell that is still there or one that is gone, and nothing
+has been minted since. The two cursor steps run too, skipping a cursor the truncation removed
+(`contains`). The cost is one pass over the containers per truncating end, which OAF-11 benchmarks;
+no journal and no hook at an insert site is needed.
+
+**Collection.** The context collects when the stack is empty and
+`cellCount() >= max(pinned, identityFloor()) + kept + vortex.abi.reclaim_cells`, where `kept` is the
+survivors of the last collection (`X/vql/reclaim.cpp:129`) and each shadowed base cell lifts
+`identityFloor()` above its slot (`Z/arena_manifold.cpp:2886-2910`), and always inside `publish`. A
+collection costs O(cells + links) and scans every cell below the floor
+(`Z/arena_manifold.cpp:2951-2970`), so a host with a large durable region raises `reclaim_cells`.
+
+1. The roots are the registry's cells above `pinned`: the cells of a built, unpublished
+   `ModuleHandle`, instance images and instance roots, and the cells of `adopt`ed and context-level
+   `makeScalar` handles. Handles of ended scopes are gone, and a generation that a snapshot or
+   instance names lies below `pinned`.
+1. A root that is a held closure above `max(pinned, identityFloor())` is captured by value
+   (`captureClosures`), left out of the roots, and assembled again after the move
+   (`assembleClosures`). This is `VQLEngine::reclaim`'s sequence, moved and not copied, into one
+   function in a new `V/reclaim_roots.{hpp,cpp}` that the context and `VQLEngine::reclaim` both
+   call. It takes the capture VM, an optional table VM (the engine has none until `attachVm`,
+   `X/vql/vql_engine.hpp:354`, and a throwaway VM has nothing to rekey), and callbacks for the
+   roots, `namedBy`, and the watch check (`X/vql/reclaim.cpp:141-142`), and it returns `moved` with
+   the closures' moves folded in; VQL keeps its own view, shape, and path witnesses. The ABI mints
+   no closure that outlives its scope (§7.4), so such a root is one a frontend left in an instance's
+   state.
+1. `reclaim(pinned, roots, namedBy, mayMove)` runs with `mayMove` refusing a claimed cell and with
+   `olderLinksOwned` (PR-21): each link or `OpHandle` value from a cell below the floor into the
+   tail makes its target a root instead of a refusal, and the copy loop renumbers the holder as it
+   already does. The holders are the registry (rewritten from `moved`), the VM containers (rekeyed),
+   and C++ caches below the base region; OAF-11's first step lists every holder of a cell above the
+   base and shows that each lies below it or is renamed.
+1. On success the function calls `rekeyAfterReclaim(Reclaimed)` (PR-20) before it assembles the
+   closures, so their op registrations are made at their final numbers. Its precondition is
+   `isQuiescent()`, which a collection at an empty stack has; it throws as `snapshotBindings` does
+   otherwise. It clears the nine transient tables and resets `streamCursor_`, so no rename rebuilds
+   an `ActivationFrame` or a `GroupIteratorState` and the `weak_ptr` links of `GroupOwnerMap` and
+   `GroupIteratorState` are never copied. It builds each of the nine persistent tables fresh from
+   the old one in one pass, so renaming `a` to `b` cannot erase an entry it has just written. A
+   cell, whether a key or named inside an entry, survives in place only if it is below `cellsAfter`
+   and is neither a key nor a value of `moved`; a key of `moved` takes its new number; an entry that
+   names a dead cell is dropped, which also removes what a call end left behind. **Shared payloads**
+   go through one memo for the whole pass, from old pointer to new pointer, across all nine tables.
+   `CopyCellRefs` shares one stream vector between two `streams_` entries
+   (`V/vortex_streams.cpp:175`), `StreamBegin` pushes that same vector into a
+   `SequenceIteratorState::chunks` (`:373`), and a copied iterator shares one `IteratorState`
+   between two `iterators_` entries (`:195`). A payload is rewritten once per distinct pointer, so
+   `moved` is applied to it once and every holder keeps sharing it. The registry is then rewritten
+   from `moved` and the new closure cells, and each witness is taken again from `epochOfCell`.
+1. On a refusal nothing was erased beforehand, so nothing needs repair. The context counts it in
+   `retention()`; a declined collection is never an error to the caller. When `publish`'s own
+   collection is declined, only the publication region is pushed, and it covers the built cells.
+
+**Publication, replacement, and retire.** With `replaceExistingPath` the order is release-first. The
+caller has released every handle that names the old generation except `base` (other snapshots,
+instances after `unload`, symbols, callables, `ModuleHandle`s), and `publish` consumes `base` once
+it has validated its arguments, even if a later step is declined. If a live published module names
+the old id as a dependency, or the registry still names the old generation, the old generation stays
+live, the new one is published beside it, and `oldGenerationCollected` is `false`. Otherwise the
+context unlinks the old generation (§6.7, Retire). If its region is the top region it pops and
+`pinned` falls to its `lo`; if not, the old cells stay below it. The collection then runs with the
+built cells as roots, and when the region popped it frees the old cells and the garbage above them
+and moves nothing below `pinned`. The publishing link is written, the new region is pushed, and
+`oldGenerationCollected` is `true` exactly when a region popped and the collection was not refused.
+So the old generation is freed only when it is the top region: a module published after it (a
+library imported between two exports) keeps it below a live generation, and the result says so.
+`retire` of the top generation pops its region the same way when nothing names it, and the next
+collection frees it. The session host of §11.1 holds one snapshot and passes it as `base`.
+
+**What cannot be collected.** Each of these is a property of the arena, and none is hidden:
+
+- A generation below a live generation, until the generations above it retire or the context is
+  recycled. PR-21 does not lift this, because a collection frees nothing below the floor (U-Q16).
+- Every cell while a scope or stream is open.
+- A claimed runtime object that is not a held-closure root, a held closure whose image
+  `captureClosures` refuses (a captured cell with a link, a bindings record, a handle value;
+  `V/held_closure.hpp`), and everything below either.
+- A generation that a handle, snapshot, or instance names, and a cursor the host spawns itself
+  between calls.
+
+**Observing it.** `Context::retention()` is part of the production surface: the cell count,
+`pinned`, the region count, the cell count at which the next collection fires (`trigger`), the
+collections and declines so far, and the reason of the last decline. A host that sees `declines`
+rise, or `cells` stay above `trigger` over a few intervals, recycles the context.
 
 ## 8. Frontend obligations and VM guarantees
 
 ### 8.1 A frontend must
 
-1. Parse its own syntax and resolve its own name-precedence rules to exact `(ModuleId, symbol)`
+1. Parse its own syntax and resolve its own name-precedence rules to exact `(ModuleId, export key)`
    bindings before publishing a manifest.
-1. Emit canonical reference cells/slots for references, explicit absence values for absence, and
-   typed scalars. It must not put cell numbers in Int64 operands.
-1. Declare every export's kind, signature, entry, captures, result protocol, service/capability
-   needs, and frontend payload version. A frontend must not hide a runtime dependency in source
-   text.
-1. Use one of the declared call conventions. `InlineTemplate` is only for descriptors that pass the
-   non-suspending, capture-free, static-control-flow checks. A frame-using or closure-using routine
-   declares `FrameRoutine`; a fragment uses `Fragment`.
-1. Install required executors/validators/services on every local, worker, parallel, and mesh context
-   before execution. A missing service is a typed refusal.
-1. Preserve caller/callee scope, argument presence, default timing, capture timing, and result
-   identity according to its own language rules. The ABI supplies mechanisms; it does not infer
-   them.
-1. Charge frontend work to the shared budget ledger, observe cancellation, and close streams,
-   subscriptions, and temporary roots on every exit path.
-1. Keep its language-specific type/effect/purity systems in namespaced payloads. A `pure`, `IO`, or
-   `closed` flag is advisory until the corresponding runtime grant/check succeeds.
-1. Refuse to export a live activation, choice stack, resume token, unclosed stream, borrowed native
-   pointer, or local handle. It must use an explicit portable representation or fail.
-1. Provide source maps, blame, and semantic state digests where it claims diagnostics/replay. It
-   must not classify core faults by message text.
-1. Treat validation failures as build failures. A frontend must not publish a descriptor its own
+1. Emit reference cells for references, explicit `Absent` for absence, and typed scalars. It never
+   puts a cell number in an Int64 operand.
+1. Declare every export's kind and signature, and every payload it relies on (§6.2). A frontend does
+   not hide a runtime dependency in source text.
+1. Use a declared call convention.
+1. Install the executors and services a module's service records name on every local, worker,
+   parallel, and mesh context before running it.
+1. Preserve caller and callee scope, argument presence, default timing, capture timing, and result
+   identity according to its own rules. The ABI supplies mechanisms; it infers none of them.
+1. End its scopes and close its streams on every exit path. Ending a scope closes anything above it,
+   so an early return is safe (§7.5). The destructor commits, and rolls back above an open stream,
+   so code that must not keep partial writes calls `end(ScopeEnd::Rollback)` on its error path. A
+   scope end closes a stream with `Abandon`, which undoes its writes, so close each stream with the
+   mode you mean first. A scope above a stream can only roll back, so a routine called per answer
+   runs for its result and not its effect; an effect per answer needs the answers read as
+   `OwnedValue`s, then `close(Commit)`, then the calls.
+1. Keep type, effect, and purity systems in namespaced payloads. A `pure`, `IO`, or `closed` flag is
+   advisory.
+1. Refuse to export a live activation, choice stack, resume token, open stream, or local handle.
+1. Treat validation failures as build failures: a frontend does not publish a descriptor its own
    emitter would not accept.
-1. Keep generated and handwritten definitions on the same descriptor/relocation path.
 
-### 8.2 The VM guarantees
+### 8.2 The VM and runtime guarantee
 
-1. A published `ModuleId` resolves to one immutable, verified artifact and one deterministic export
-   table. Equal canonical bytes produce equal ids; different code/dependency bytes do not alias.
-1. Duplicate symbols, ambiguous aliases, missing imports, cycles, version/ABI/target mismatch, and
-   unresolved references fail before symbol visibility or caller mutation.
-1. Handles are opaque, generation-checked, and context/epoch-bound. No ABI operation exposes a raw
-   `CellRef`, VM pointer, arena address, or native pointer.
-1. Argument shape, presence, arity, and grant checks happen before callee effects. Defaults and
-   bodies run only in their declared scope.
-1. Calls, streams, closures, and dynamic fragments have explicit ownership and cleanup. Failure,
-   cancellation, and scope exit cannot leak a root or double-release a resource.
-1. Activations bind a module generation and retain old code/dependencies until they finish.
-1. Every fault has a stable code and blame origin; absence, end, failure, yield, and cancellation
-   are distinguishable without parsing text.
-1. A child cannot exceed its parent's effective budget or grants. Usage is reported on success and
-   failure.
-1. Host services are explicitly bound, and no service can re-enter the active context.
-1. Serialization preserves reference roles and dimension names, and refuses local/live state.
-   Relocation uses one implementation for store, module, lineage, and mesh paths.
-1. Introspection is read-only, source-map based, and redaction-aware. Enabling it does not change
-   semantic results.
-1. Any unsupported or malformed form is refused by name. The VM never guesses a fallback.
+1. A published `ModuleId` resolves to one immutable verified artifact and one deterministic export
+   table. Equal canonical bytes give equal ids.
+1. Duplicate exports, missing imports, cycles, ABI mismatch, and unresolved references fail before a
+   symbol becomes visible.
+1. Handles are opaque, generation-checked, and context-bound. No ABI operation exposes a raw
+   `CellRef`, VM pointer, or arena address on the consumer surface.
+1. Argument shape, presence, and arity checks happen before callee effects. Defaults and bodies run
+   in their declared scope.
+1. A failed, cancelled, or over-budget call restores the arena and the VM tables to its own start,
+   leaves its scope's earlier calls intact, and cannot leak a root (§7.5, §7.14).
+1. Absence, end, failure, and cancellation are distinguishable without parsing text (§7.7).
+1. A child call cannot exceed its parent's remaining budget, and usage is reported on success and
+   failure (§7.8).
+1. An ABI entry made while the VM is executing is refused (§7.9).
+1. Serialization preserves reference roles and dimension names, and refuses local and live state.
+1. Any unsupported or malformed form is refused by name; the VM never guesses a fallback.
 
 ## 9. Callable function and closure ABI
 
 ### 9.1 Routine descriptors
 
-The callable descriptor is the common lowering target for VQL `def`/lambda, VLACE functions, VAgent
-methods/fragments, Vicon procedures, VPL exported routines, and host routines. It records
-mechanisms, not a language's type theory.
+The descriptor is the common lowering target for VQL `def` and lambda, VLACE functions, VAgent
+methods and fragments, Vicon procedures, VPL exports, and host routines. It records mechanisms, not
+a language's type theory. The core tier has no value-class masks, contract references, or effect
+requirements; those are extension payloads (§17).
 
 ```cpp
-using ValueClassMask = std::uint32_t; // bits from the canonical ValueKind table
-
-enum class Presence : std::uint8_t { Required, Optional, Variadic };
-enum class ResultArity : std::uint8_t { ExactlyOne, ZeroOrOne, ZeroOrMore };
-enum class CaptureMode : std::uint8_t {
-  SnapshotMembersLiveCells, // VQL lambda membership snapshot; cell content stays live
-  DeepSnapshot,             // immutable copied value/recipe
-  Move,                     // ownership transfers into the closure
-  ScopedBorrow              // legal only for the creating activation
-};
-
-struct ContractRef {
-  std::string namespaceId; // "vql.type-expr", "vagent.type", ...
-  std::uint32_t version;
-  std::vector<std::byte> payload;
-  std::optional<ServiceId> validator;
-};
+// Cell, Stream, and Groups are FramePortKind (V/vortex_vm.hpp:110). Ordinals are append-only.
+enum class ParamClass : std::uint8_t { Cell, Stream, Groups };
+enum class Presence : std::uint8_t { Required, Optional, Variadic };   // at most one Variadic, last
+enum class ResultArity : std::uint8_t { ExactlyOne, ZeroOrOne };
+enum class NamedActuals : std::uint8_t { Refuse, Accept };
+struct DefinitionRef { std::uint32_t index; }; // rank position in M +d.module.definition (§6.2)
 
 struct FormalParameter {
   std::optional<std::string> name;
-  ValueClassMask accepted;
+  ParamClass cls;
   Presence presence;
-  std::optional<DefinitionRef> defaultEntry; // callee-scope default
-  std::optional<ContractRef> argumentContract;
-  bool groups{false}; // private ordered Groups protocol
+  std::optional<DefinitionRef> defaultEntry; // evaluated in callee scope
 };
-
-struct ResultPort {
-  ValueClassMask produced;
-  ResultArity arity;
-  std::optional<ContractRef> resultPromise;
-};
-
-struct CaptureSlot {
-  std::string name; // frontend binding name, not a runtime global
-  ValueClassMask accepted;
-  CaptureMode mode;
+// A Stream result port is one stream and must be ExactlyOne. A def with one is a Generator; a
+// ClosureTemplate keeps its kind and its call returns Yielded (§7.6).
+struct ResultPort { ParamClass cls; ResultArity arity; };
+// The one core capture mode is the snapshot of membership: a lambda copies which cells it
+// captured at creation and keeps their content live, which is what VQL does today. Deep copy,
+// move, and scoped borrow have no frontend and no VM path, so they are reserved (§17).
+struct CaptureSlot { std::string name; };
+// Where a producing activation parks and what it wrote (§7.6). A Generator over a WingRoutine
+// has one; a Generator over a FrameRoutine does not, because its results are materialized.
+struct YieldPoint {
+  DefinitionRef haltOp;                     // the Halt the activation stops on
+  std::optional<DefinitionRef> outCell;     // the item cell; absent means the item is `true`
 };
 
 struct RoutineDescriptor {
-  CallConvention convention;
-  DefinitionRef entry;
+  CallConvention convention;                 // §7.6
   std::vector<FormalParameter> parameters;
   std::vector<ResultPort> results;
   std::vector<CaptureSlot> captures;
-  std::optional<std::size_t> minFormalCount; // currying/partial application
-  std::optional<std::size_t> maxFormalCount;
-  std::optional<std::size_t> variadicFormalIndex;
-  bool maySuspend;
-  bool mayYield;
-  bool mayMutate;
-  bool deterministic;
-  bool reentrant; // independent-context calls only, not same-context host re-entry
-  EffectRequirements effects;
-  ResourceRequirements resources;
-  std::vector<ExtensionBlock> extensions;
+  NamedActuals namedActuals{NamedActuals::Refuse};
+  std::optional<YieldPoint> yield;
 };
 ```
 
-`accepted` uses the one canonical `ValueKind` table used by `Value`; it is not a second type system.
-A contract may narrow it, and a missing contract validator refuses only the forms that require that
-validator. Structural checks (arity, presence, reference kind) always run in core.
+The entry of a routine is `Export::definition` and nothing else: there is no second field to
+contradict it. The minimum and maximum formal counts and the variadic index are derived from
+`parameters` and `presence` in `inspect`; they are not stored fields, so a descriptor cannot
+contradict itself. A derived descriptor whose frame has `minFormalCount` zero (VQL's closures,
+`V/vortex_vm.hpp:172`) maps every formal to `Presence::Optional` with no `defaultEntry`; an
+`Optional` formal with no actual binds an empty stream on a `Stream` port and `Absent` on a `Cell`
+port. Snapshot membership is the neutral name for what VQL does today; the mechanism is generic.
 
-VQL lowers its parameter/default/presence metadata into `FormalParameter`, its return promise into
-`ResultPort::resultPromise`, and its hidden capture streams into `captures`. VQL decides that a
-named `def` accepts positional actuals only and that a closure may accept named actuals. VAgent
-lowers its full parameter metadata and uses `Fragment` for dynamic `run`; its owner argument stays
-in VAgent's callee prologue and is not a VM special case.
+**The existing descriptors stay the executable truth.** `InvokeFrame`, `ApplyClosure`, and `RunCall`
+keep reading the frame, closure, and fragment descriptor cells, so a second copy would have to agree
+with the first forever. The ABI therefore does not store a `RoutineDescriptor` for them. It derives
+one, and it reads the convention from **how the descriptor is stored**:
 
-### 9.2 Inline templates
+| Storage form of the descriptor                                                    | Convention it implies | Where the descriptor comes from                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A. `+d.module.signature` is a reference cell naming a frame or closure descriptor | `FrameRoutine`        | `describe` reads the `d.vortex.frame` records and the closure descriptor (ports and kinds, presence cells, capture inputs, `ClosureCallMode::Contextual`, the `ClosureInputSource` list: `V/vortex_vm.hpp:110-186`; `V/vortex_closures.cpp:1299-1426`). `verify` rejects a module whose reference does not parse as one. A `Context` and a `Capture` input are bound by the runtime and are not formals; a presence-flag `Cell` port (a closure's `AppliedPresence` input) is folded into `Presence::Optional` and is not a formal; the captures are listed in `captures`; every other port is a formal.                             |
+| B. no `+d.module.signature`, and the kind is not `Fragment`                       | `WingRoutine`         | The entry opcode's wings (`VortexCore::wingSlots`, `V/vortex_core.cpp:540`): input and output parameter cells. This is what `routineBindings_` holds today.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| C. the kind is `Fragment`                                                         | `Fragment`            | The existing fragment fields (`SystemDimensions::fragmentResult/Produced/Pure/Closed/Arity/Param`, `V/vortex_core.hpp:117-120`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| D. `+d.module.signature` is a signature record                                    | the record's own      | A record holding `+d.module.convention` and `+d.module.named-actuals` as Int64 ordinal cells, and `+d.module.param`, `+d.module.result`, `+d.module.capture` chains. A parameter record has text for its name, `+d.module.class` and `+d.module.presence` ordinal cells, and an optional `+d.module.default` reference cell. A result record has `+d.module.class` and `+d.module.result-arity` ordinals. A capture record has text for its name. A `Generator` over a wing-bound graph stores `S +d.module.yield` on its symbol (§6.2): two reference cells, the `Halt` and optionally the out cell. `Host` routines use this form. |
 
-An `InlineTemplate` descriptor contains a private graph, formal slot bindings, result slot bindings,
-and a list of control-target placeholders. The compiler clones the graph at the call site, remaps
-control targets, binds actuals to fresh private slots, and emits the graph inline. It is legal only
-when validation proves:
+A `Generator` or an `Initializer` uses form A or B by its convention. `PredicateSet` has no routine
+descriptor at all; its `LogicDescriptor` is §9.4. `GraphEntry`, `View`, and `Data` have none. The
+convention is therefore always stored or implied by the storage form, and `describe` returns it in
+`RoutineDescriptor::convention`; `Export::routine` is a producer-side field that the builder
+serializes into form D, and nothing reads it back.
 
-- no `InvokeFrame`, `ReturnFrame`, `Call`, closure creation/application, `RunCall`, `RunResume`,
-  guard, mutation group, choice/resume/suspend, or host-service opcode;
-- no free references other than the declared parameters, core constants, and declared dependencies;
-- static, bounded control flow with every target inside the template;
-- declared result slots and a single publication point; and
-- no dependence on caller slots that the compiler has not explicitly bound.
+**Validity.** A descriptor is valid only for the combinations below. Anything else is `Malformed`
+with `MalformedDescriptor` at verify time. A `Generator` whose convention is `WingRoutine` must
+carry a `yield`. `verify` walks from its entry along spin and control-target edges, following a
+`Call` to its continuation and not into its callee, and requires that the walk reach `haltOp` and no
+`Return`: a wing-bound entry runs on a cursor with no caller, where a `Return` pops nothing and ends
+the cursor with a null pc (`V/vortex_vm.cpp:4305-4322`). An entry that fails either test, such as a
+Vicon procedure body (§11.4), is `Malformed` and never an empty stream. Every other kind and
+convention must not carry a `yield`.
 
-Because each call site has private slots, inlining is safe without frame isolation. It can preserve
-sealed-mesh execution: the sealed artifact contains the instantiated primitive graph, not a live
-frame. It is not a general substitute for a callable runtime routine, and recursive or suspending
-routines may not use it.
+| Symbol kind                                  | Allowed conventions                                 | Result                                                                                             |
+| -------------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `Routine`                                    | FrameRoutine, WingRoutine                           | `Returned`; a `Stream` result port makes it a `Generator`, which `verify` enforces                 |
+| `HostRoutine`                                | Host                                                | `Returned`                                                                                         |
+| `ClosureTemplate`                            | FrameRoutine                                        | `Returned`, or `Yielded` for a `Stream` result port (VQL lambdas); callable after `createCallable` |
+| `Fragment`                                   | Fragment                                            | `Returned`                                                                                         |
+| `Generator`                                  | FrameRoutine (a `Stream` result), WingRoutine       | `Yielded`                                                                                          |
+| `Initializer`                                | WingRoutine; no parameters, one result, no captures | status                                                                                             |
+| `GraphEntry`, `PredicateSet`, `View`, `Data` | none (no routine descriptor)                        | via `run` (always `Yielded`), `query`, `readExport`                                                |
+
+**Exports and payload blocks.** `Export` is the producer's record, taken by
+`ModuleBuilder::addExport` (`module_builder.hpp`, so it may name a `CellRef`). The consumer sees the
+same fields as the read-only `ExportInfo` that `describe` returns, without the payload root:
+
+```cpp
+struct PayloadBlock {                 // §6.2: a cell subtree plus an optional scalar-only part
+  std::string namespaceId;            // "vql.data-bindings", "vpl.view", "vagent.declarations", ...
+  std::uint32_t version;
+  bool required;                      // an unknown required block refuses; an optional one is dropped
+  zigzag::CellRef root;               // the record subtree's root cell (becomes a reference cell)
+  std::optional<std::variant<std::string, double, std::int64_t, bool>> opaque; // no references
+};
+struct Export {
+  ExportKey key;                      // a PredicateKey for PredicateSet, a name for every other kind
+  SymbolKind kind;
+  DefinitionRef definition;           // the entry, a position in the definition table; authoritative
+  std::optional<RoutineDescriptor> routine;   // kinds that have one (table above)
+  std::optional<LogicDescriptor> logic;       // PredicateSet (§9.4)
+  std::vector<PayloadBlock> payloads;
+};
+```
+
+`verify` rejects a `PredicateKey` on any kind but `PredicateSet` and a name on a `PredicateSet`.
+
+### 9.2 Inline templates (reserved)
+
+Inline templates, `expandTemplate`, `CallConvention::InlineTemplate`, `ParamClass::Slot`, and the
+template legality predicate are in
+[`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md) (§3 and §4 there). They are not
+part of the core tier. A module that needs them requires the extension id `ext.inline-templates`
+(§17) and is `Unsupported` without it.
 
 ### 9.3 Closure creation and calls
 
-```cpp
-std::expected<CallableHandle, Fault>
-Context::createCallable(CallScope &scope, SymbolHandle closureTemplate,
-                        std::span<const Value> captures) noexcept;
-```
+`createCallable` validates the capture count against the template's `CaptureSlot`s and takes the
+snapshot of membership, the one core capture mode: a `Reference` capture is shared live, and a
+scalar or text capture is copied into a fresh cell of the scope. It roots the result until its scope
+ends. It takes the `InstanceHandle` so the closure binds a definite generation, and the `CallScope`
+that the callable's handle belongs to. It wraps `CreateClosure`, and the closure dies with its scope
+(§7.4).
 
-`createCallable` validates capture count/kinds/modes, takes the frontend-declared membership
-snapshot or deep copy, and roots the result. A `CallableHandle` may be returned, stored in a value,
-or passed to another module. It may not be serialized unless its descriptor explicitly provides a
-portable recipe and all captures are portable. VQL's escaping closure keeps its creator activation
-state alive through existing frame/capture mechanisms; the ABI does not replace that with a borrowed
-stack pointer.
-
-A call through `CallableHandle` uses the same descriptor checks as a direct symbol call. Partial
-application/currying is legal only when `minFormalCount`/`maxFormalCount` and the frontend's capture
-mapping say so. A cyclic closure descriptor is refused: no feature depends on self-referential
-closures, and a raw cycle would make ownership and identity ambiguous.
+A `CallableHandle` may be serialized only if its descriptor provides a portable recipe and every
+capture is portable. A cyclic closure descriptor is refused; no feature depends on self-referential
+closures. A call through a `CallableHandle` runs the same descriptor checks as a direct call.
+Partial application is legal only when the frontend's capture mapping says so. Deep snapshot, move,
+and scoped borrow are reserved (§17). No core descriptor field can name one, so the only spelling is
+a required payload or extension record, and `verify` refuses a module that requires `ext.resources`
+or `ext.migration` as `Unsupported` with an `ExtensionDetail`.
 
 ### 9.4 Logic exports
 
-Logic exports use a structured key rather than overloading a string symbol. `PredicateKey` and
-`ExportKey` are defined in §6.2:
-
 ```cpp
-struct LogicPackageDescriptor {
-  PredicateKey predicate;
-  ClauseOrder order;       // SourceOrder is required for current Prolog/Vlog
-  UpdateView updateView;   // Snapshot, LogicalUpdate, or Transactional
-  bool solutionOrderObservable;
-  bool mutableDatabase;
-  std::optional<ServiceId> solver;
-};
+enum class UpdateView : std::uint8_t { Snapshot }; // LogicalUpdate, Transactional: reserved (§17)
+struct LogicDescriptor { UpdateView updateView{UpdateView::Snapshot}; };
 ```
 
-`append/2` and `append/3` are different exports of one package.
-`resolvePredicate(module, functor, arity)` is the runtime entry point; `resolve(module, "append/2")`
-is only a display/catalog spelling. Clause order, logical update view, and snapshot semantics are
-explicit. A query returns a logic stream with a cut/commit operation where the frontend permits it.
-Vprolog's functor-only map is a bug to remove, not an ABI convention.
+A predicate export is keyed by `(functor, arity)` (§6.1), so `append/2` and `append/3` are different
+exports of one package, and the key lives in `Export::key` only.
+`resolve(set, SymbolRef{module, PredicateKey{...}})` is the entry point; the spelling `append/2` is
+display only. Clause order is source order, as in current Vlog. A query returns a logic stream
+(§7.6, §7.7); a missing predicate is `MissingSymbol`, distinct from the `End` of a predicate with no
+solution. The descriptor has no cut field: `close(Commit)` is legal for every stream (§7.7).
 
-### 9.5 View and compile-time descriptors
+`LogicalUpdate`, `Transactional`, and any mutable clause database are reserved. Vlog's undo is the
+arena's mark and release (`Z/vlog.hpp:10-20`), and `setValueBits` trails its write
+(`Z/arena_manifold.cpp:2212-2216`), so a clause write made under a live choice point is undone by
+backtracking, and an external effect staged under one would not be. Vprolog has no assert or retract
+today (`grep -ri 'assert\|retract' X/vprolog` finds none). A non-trailed write channel (a store
+publication outside the mark) would have to be designed and priced first; until then these views
+refuse with `Unsupported`.
 
-A VPL `View` export's extension payload names origin/axes/reversed/bounds/enclosure/dependencies as
-portable references. The ABI does not flatten it to bytes. The caller and callee agree on the
-frontend payload version; a runtime without the VPL validator refuses it by name. A returned view
-may not reference released scratch or an unpinned imported store.
+### 9.5 Views and data
 
-A compile-time export is a `Routine` with `usage = CompileTime` in its frontend payload, a declared
-compile-time entry, and a closed compiler-service/dependency environment. It cannot be invoked as a
-runtime symbol. Its generated artifact is verified/linked like any other module, and its captures
-never appear as raw compile-arena cells. ABI 1.0 reserves the `usage` distinction but does not
-implement cross-language macro execution.
+A VPL `View` export's payload names origin, axes, reversed flags, bounds, enclosure, and
+dependencies as a cell subtree with reference cells (§6.2); the ABI does not flatten it.
+`ViewDescriptor` is that payload, not a core struct. A runtime without the VPL validator refuses it
+by name. A returned view may not reference released scratch or an unpinned imported store. A `Data`
+export is an immutable scalar or cell tree read with `readExport`, which returns a value or a copy
+and never an alias (§7.3). VPL has no function export to read a view from, so every `readExport` of
+a VPL view copies its tree, `O(tree)` cells a read, and the VPL owner prices that.
 
-## 10. Capability and security model
+## 10. Authority and admission
 
-### 10.1 Requests, grants, and authority
+The core tier adds no capability model. The existing admission record is `ActorGrant`, which
+`MeshActorRuntime` obtains from an `Authorizer` before it spawns an actor (`V/mesh_actor.hpp:60-74`;
+checks at `V/mesh_actor.cpp:163-168,265-270`). It carries `programRef`, `baseRef`,
+`maxInstructions`, `maxCells`, `maxLiveCells`, `maxOutputBytes`, `maxSolutions`, `maxMailboxBytes`,
+and a wall-clock `expiresAt` enforced at each pump (`V/mesh_actor.cpp:526,571`). This document
+reuses it:
 
-A manifest declares what it needs; the host decides what it gets:
+| `ActorGrant` field                | Module-backed actor                                                                                                                                                                           |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `programRef`                      | Adapter-defined (§6.10). A module-backed actor's adapter writes the root `ModuleId` hex, which commits to exact dependency ids, so the closure is pinned.                                     |
+| `baseRef`                         | Unchanged.                                                                                                                                                                                    |
+| `maxInstructions`                 | Actor-lifetime fuel. It is applied once at spawn and never refilled per turn (`V/mesh_actor.cpp:200-204,330-334`); per-turn ceilings are the executor adapter's (`V/mesh_actor.hpp:245-247`). |
+| `maxCells`                        | The cell ceiling of `setExecutionLimits`.                                                                                                                                                     |
+| `maxOutputBytes`                  | The scratch bytes of `setExecutionLimits`, and the largest result: capped at 32768, and a larger result becomes `ResourceLimit` and an `ActorDown` (`V/mesh_actor.cpp:622-624,674`).          |
+| `expiresAt`                       | The only expiry. It is wall-clock; no arena or restart epoch is meant.                                                                                                                        |
+| `maxSolutions`, `maxMailboxBytes` | Unchanged; applied by the adapter and the mailbox.                                                                                                                                            |
 
-```cpp
-using CapabilityId = std::string; // "store.read", "store.write", ...
-using ScopeId = std::string;
+A failed actor turn reaches a remote caller as text only: `ActorDown` with the reason "execution
+failed" (`V/mesh_actor.cpp:674`). A typed `Fault` does not cross the wire in ABI 1.0; the remote
+caller sees "failed". Adding a typed failure field to `ActorDown` is a wire change that needs its
+own version and proposal (U-Q3).
 
-struct GrantRecord {
-  GrantHandle handle;
-  std::string issuer;
-  ModuleId subject;                 // exact code identity
-  std::optional<InstanceHandle> instance;
-  CapabilityId capability;
-  ScopeId scope;
-  BudgetLimit budget;
-  std::optional<std::uint64_t> expiresAtEpoch;
-  bool delegable;
-};
-```
+**Checkpoint and resume.** `checkpointView` requires the actor quiescent: no mailbox, no wakes,
+`choiceDepth() == 0`, and `outstandingMarks() == 0` (`V/mesh_actor.cpp:898-922`). Under §7.5 that
+means no open scope or stream. Resume re-admits under a fresh capability, builds a new
+`WorkerContext`, and requires `grant->programRef == continuation->programRef`
+(`V/mesh_actor.cpp:249,265-266,323-324`). Only state reachable from `stateRoot` survives. A module's
+instance-private cells not reachable from it do not; an instance that needs state keeps it under
+`stateRoot` or re-runs its initializer. The module generation is pinned by `programRef`, and resume
+returns `MissingModule` if the receiving runtime lacks that `ModuleId`.
 
-Core capability ids are `store.read`, `store.write`, `primedia.read`, `primedia.write`,
-`module.install`, `module.upgrade`, `actor.spawn`, `network.connect`, `network.listen`,
-`host.service`, `native.load`, `debug.observe`, and `trace.write`. Scopes are structured records
-(store/publication/span, endpoint, service/operation, target), not substring prefixes. The
-manifest's `ScopeTemplate` is a request pattern; the issued grant is exact.
+Capability requests, a per-module grant record, delegation, and revocation are reserved (§17). The
+manifest in the core tier requests nothing and grants nothing.
 
-Checks happen at install, instantiate, call, and effect admission. A grant for module hash A does
-not authorize module hash B. Delegation may only narrow subject, operation, scope, budget, expiry,
-and delegability. Revocation takes effect at the next safepoint; already committed effects are not
-undone. A frontend's purity/closedness flags can make a request smaller, but cannot bypass a check.
+### 10.1 Security invariants for frontends
 
-External effects use `vortex.effect-handler` and an effect transaction owned by the activation. The
-handler validates the grant, stages the request, and reports `NotStarted`, `StagedRolledBack`,
-`Committed`, or `Unknown`. The runtime never converts a lost completion into exactly-once success.
-
-### 10.2 Sandbox profiles
-
-An untrusted Vortex module is admitted only under a `SandboxProfile`:
-
-```cpp
-struct SandboxProfile {
-  std::string name;
-  std::uint32_t maxOpcodes;
-  std::uint32_t maxDescriptorRecords;
-  std::uint32_t maxReferences;
-  std::uint32_t maxInitializerWork;
-  bool allowForeignReferences;
-  bool allowHostServices;
-  bool allowNative;
-  std::vector<OpcodeKind> allowedOpcodes; // derived from opcode_table facts
-  std::vector<ServiceId> allowedServices;
-  GlobalLimits limits;
-};
-```
-
-`allowedOpcodes` is an allowlist selected from the canonical opcode table, not a copy of operand
-acceptance or VM semantics. VAgent's validatable/impure sets remain VAgent policy built over the
-same core facts; they do not become the generic sandbox table.
-
-Validation runs before publication and checks every instruction, reference operand, dimension, frame
-and closure descriptor, control target, initializer graph, and declared resource bound. A failure
-leaves the host registry unchanged. Per-instance quotas cover later execution; exceeding one stops
-and reaps that instance without touching another tenant's arena. Diagnostics reveal the rejected
-module/reference class, not unrelated host memory or secrets.
-
-### 10.3 Effect and type metadata are not authority
-
-VQL `pure`, VLACE `IO`, VAgent `effect`/purity, and a gradual type contract are frontend payloads.
-They may support static rejection and smaller requests. They do not prove that untrusted code is
-read-only, grant clock/store/network access, or select a validator. A required validator is a
-service. If it is absent, the module refuses `MissingValidator`; if its payload is malformed, it
-refuses `TypePayloadMismatch`. If the validator fails a cast/contract, blame identifies the module
-and symbol responsible, not an empty stream.
-
-### 10.4 Native extensions and resource ownership
-
-Native modules are trusted-only in ABI 1.0 and disabled by default. `allowNativeModules` is a host
-decision, and no manifest can set it. A `NativeDescriptor` must carry:
-
-- target triple, OS/architecture, native ABI version, library digest, and entry signature;
-- per-buffer ownership (`Borrowed`, `Transferred`, `Retained`) and exact lengths;
-- thread affinity and reentrancy class (`Forbidden`, `IndependentContext`, or `SameThreadBroker`);
-- cancellation behavior, resource/finalizer service, and unload policy; and
-- required host services and capabilities.
-
-A native call gets a lease that pins source spans and prevents arena compaction/unload until return.
-It may not retain a borrowed pointer. Calls, callbacks, and retained resources are counted before
-unload. A native crash is `NativeFault`, not an ordinary language failure.
-
-Untrusted native code requires a separate OS/process sandbox with marshalled messages and a distinct
-C ABI. That boundary is reserved, not implemented by this proposal. A Vortex-level sandbox is the
-only supported untrusted plugin boundary in ABI 1.0.
-
-Linear/affine resources are also a reserved value extension. The current hard rule is that no native
-handle, file descriptor, GPU buffer, or key may hide inside an Int64 or ordinary cell payload. When
-the `ResourceHandle` extension lands, it will carry owner state, idempotent release, and explicit
-move/borrow operations; memoization, backtracking, replay, and duplicate delivery will be forbidden
-from duplicating it unless its resource protocol explicitly supports undo.
-
-### 10.5 Security invariants for frontends
-
-- VQL `pure` does not authorize writes, and VQL's contract executor does not get ambient arena
-  access.
-- VAgent closedness does not authorize actor spawn, network, or graft/learn; those require separate
-  grants bound to the lineage/module identity.
-- VPL view axes and dependency cells cannot be used as arbitrary arena read pointers.
-- Vprolog clause packages cannot mutate another module's predicate database or escape a choice
-  barrier without `store.write` and the declared update-view capability.
-- VLACE `IO` values are host requests, not permission to run arbitrary effects.
-- A debug/source-map sink cannot use introspection to read values it was not granted.
+- VQL `pure` does not authorize writes, and the contract executor gets no ambient arena access.
+- VAgent closedness does not authorize actor spawn, graft, or learn; those stay VAgent policy.
+- VPL view axes and dependency cells are not arbitrary arena read pointers.
+- A Vprolog clause package cannot mutate another module's predicate database (updates are reserved).
+- A debug or source-map consumer cannot read values it was not given (reserved with observability).
 
 ## 11. Exact frontend mappings
 
-This section is normative for the migration. “Current” describes the audited head; “target” is the
-required module/ABI mapping. A future feature is named as future, not implied to exist.
+This section is normative for the migration. "Current" describes the tree at the revision date;
+"target" is the required mapping. A future feature is named as future.
 
 ### 11.1 VQL
 
-**Module and exports.** One compiled query is a module with a `GraphEntry` named `main` for
-executable use. Library mode exports selected named `def`s as `Routine` symbols and may additionally
-export the whole query as a `GraphEntry`; it no longer exports one anonymous-whole-query callable. A
-lambda is a `ClosureTemplate`. A shape/path/lens value is `Data` or `View` with the existing
-shape/path/view cell vocabulary as its payload. `targetLibrary`, `CompilationOptions::moduleName`,
-and `symbolName` are removed rather than wrapped.
+**Exports.** One compiled query is a module with a `GraphEntry` named `main`, whose outputs are
+`CompilationResult::resultSlots` (§7.6). Every VQL frame has a `Stream` result port
+(`X/vql/compile_call.cpp:1660`), so library mode exports selected named `def`s as `Generator`
+symbols with the `FrameRoutine` convention, and a call returns `Yielded` (§7.6). It may also export
+the whole query as a `GraphEntry`. A lambda is a `ClosureTemplate` whose frame has the same `Stream`
+result port, so a call of it returns `Yielded` as well. `targetLibrary`,
+`CompilationOptions::moduleName`, and `symbolName` are removed (`X/vql/compiler.hpp:156`).
 
-**Calls and captures.** A frame-eligible named `def` uses `FrameRoutine` and the existing
-`InvokeFrame`/`ReturnFrame` descriptor, including hidden capture streams, presence bits, defaults,
-variadic groups, and result ports. A non-frame-eligible definition remains inline under the existing
-compiler rules. VQL's `pure`/`weave` flags remain frontend traits; `weave` continues to exclude a
-definition from reusable-frame eligibility. A VQL lambda uses `createCallable` with
-`SnapshotMembersLiveCells`; a named definition's free variables use frame captures.
+**Which defs are exportable.** VQL definitions are source ASTs (`DefDeclaration` in `definitions_`,
+`X/vql/compiler.hpp:999`) that the compiler lowers again at each call site, and a def's free names
+are "captured from each call site's current scope" (`X/vql/frame_eligibility.hpp:33-70`,
+`freeCaptureNames`). A def has a callable frame entry only when it is frame-eligible
+(`reusableDefinitions`). An exported def must be frame-eligible and closed (an empty
+`freeCaptureNames`). Otherwise export refuses by name with the analysis's `refusalReasons` text, and
+the def remains reachable only from the module that declares it, lowered at each call site as today.
+A def that steps a dynamic view is refused too, until the slots of its view routines are locals
+(§6.4). An exported def is described by a closure descriptor over its frame, so its ambient context
+port, capture ports, and presence flags are hidden and its other ports are the formals (§9.1). A
+host calls it through `Context::invoke` with `Stream` actuals prepared as one-item streams (§7.6). A
+VQL module that calls an import is not funded (U-Q4), and the core tier has no reference from one
+module's code into another's (§6.4), so there is no `InvokeFrame` across modules. Distributing def
+source as an alternative payload (`vql.def-source`) would reintroduce source distribution and is not
+proposed (U-Q7). OAF-15 adds one test per refusal reason.
 
-**Scope and arguments.** `compileCall` resolves definitions and compiler builtins as it does now.
-Imported definitions come from the manifest's resolved import table, not an implicit `definitions_`
-merge. A named `def` descriptor accepts positional actuals only; a closure descriptor may declare
-named actuals. Explicit actuals are evaluated before the callee is entered. Defaults execute in
-callee scope and can see earlier parameters. Named-call validation completes before body effects.
-`minFormalCount` preserves the current closure empty-stream behavior; VQL does not pretend that a
-`def` is first-class unless it explicitly creates a callable value.
+**Calls and captures.** A frame-eligible def uses `InvokeFrame` and `ReturnFrame` with its existing
+descriptor: hidden capture streams, presence bits, defaults, variadic groups, result ports. A
+non-eligible definition stays inline under the existing compiler rules. `pure` and `weave` stay
+frontend traits; `weave` excludes a def from reusable-frame eligibility. A VQL lambda uses
+`createCallable` with the snapshot of membership (§9.3). Explicit actuals are evaluated before the
+callee is entered, defaults run in callee scope and see earlier parameters, and a named-call check
+completes before body effects. A `def` descriptor has `NamedActuals::Refuse`; a closure descriptor
+has `Accept` (`design/vql-conformance.md:25,70`: runtime value closures support named actuals and a
+final variadic; named arguments to a function are outside the accepted subset). A closure's presence
+rule keeps the current empty-stream behavior for a missing argument.
 
-**Session and data bindings.** `VQLEngine::userDefs_` becomes a per-session, unpublished module
-generation with an explicit overlay order, not an invisible merge. Redefinition follows the same
-collision rule as a module rebuild. Session closure bindings retain their `CallableHandle` owner.
-`mount`, query anchors, `local(...)`, named stores, and `contextCells` remain query/data bindings;
-they appear in a `vql.data-bindings` extension and are checked during export, not confused with code
-dependencies.
+**Session definitions.** `VQLEngine::publishUserDefs` overwrites by name:
+`userDefs_[def.name] = def` (`X/vql/vql_engine.cpp:244-249`; map at `X/vql/vql_engine.hpp:416`).
+That behavior is correct and is kept. Interactive use publishes nothing: a query compiles against
+`userDefs_` and lowers a called def at its call site, exactly as today. A module is built from the
+session only at export, as one module holding the current definition set, with **no dependency on
+any earlier export**. Redefinition between exports changes the set; there is no collision, because
+no earlier generation is imported. The session keeps one definition per name, as today. The
+published session module has a fixed path and no dependents, so it publishes with
+`replaceExistingPath`. The session host holds one snapshot and passes it as `base`, which the call
+consumes (§6.7); with no other handle naming the old generation, an arena that exports and replaces
+1,000 times stays flat. An instance or callable still bound to the old generation makes the export
+the dependent case: the old body stays live, which is what a closure compiled before a redefinition
+does today, and memory grows by one generation per export until the host releases it (§7.14).
 
-**Services.** A module containing `MatchContract` or `RequireContract` requires
-`vql.contract-executor@1`. `VQLCompiler`/`VQLEngine` installs it on local, mesh, parallel, and
-worker contexts. The executor is implemented in `vql/`, uses the cell-tree contract format, and
-keeps `TypeExpr`, `ContractMatcher`, defaults, and VQL diagnostics. Core sees only the generic
-contract service/opcode seam. VQL's `pure` annotation is not an authority grant.
+**Data bindings.** `mount`, query anchors, `local(...)`, named stores, and `contextCells` are data
+bindings, not code dependencies. They are a `vql.data-bindings` payload block (a cell graph) and are
+checked at export.
 
-**Arithmetic.** `VqlAdd` and `VqlCompare` become compiler-resolved `std:vql` routines as specified
-in §12. VQL source does not need a general user-facing `import` before this internal module exists.
+**Services.** A module containing `MatchContract` or `RequireContract` lists `vql.contract-executor`
+(minimum version 1) in its service records. `VQLCompiler` and `VQLEngine` install the executor,
+implemented in `vql/` (`contract_executor.cpp`), on local, mesh, parallel, and worker contexts. Core
+sees the generic contract seam (PR-4); `TypeExpr`, `ContractMatcher`, defaults, and diagnostics stay
+in VQL.
 
-**Persistence and mesh.** `exportToStore` lowers to module promotion with declared roots. A VQL
-source-mesh worker compiles with the same installed services. A sealed artifact remains limited to
-its declared runnable opcode subset; frame-using VQL modules are not silently relabeled runnable.
-Foreign query streams use `CellReference`/`CellHandle` and explicit source bindings.
+**Arithmetic.** Opcodes 58 and 65 stay VQL-owned under the default outcome of U-Q1. The conditional
+extraction is in `vortex-vql-scalar-extraction.md` (§12).
 
-**Conformance focus.** Existing def/lambda/recursion/capture/argument-scope/return-frame/export
-suites remain the oracle. New tests must prove per-def exports have exact signatures, session
-overlays are explicit, named calls cannot cause effects, closure capture membership and live content
-match current behavior, and a missing contract executor refuses rather than skipping a contract.
+**Persistence and mesh.** `exportToStore` lowers to module promotion with declared roots. A source
+mesh worker compiles with the same installed services. A sealed artifact keeps its `meshRunnable`
+opcode subset; a frame-using VQL module is never relabeled runnable.
 
 ### 11.2 VPL
 
-**Module and exports.** A VPL program exports its result as a `View` symbol (normally `main`) or, if
-a later VPL source adds parameterized definitions, as `Routine` symbols. `targetLibrary` is removed.
-`CompiledBinding` and `VplView` lower to a `vpl.view` extension payload containing origin, ordered
-axes/dimensions, reversed flags, bounds, enclosure, and dependency references. `dimensionValues`
-remains compile-time structure and is not represented as fake runtime cells.
-
-**Dependencies.** `initialBindings` are explicit data inputs in the manifest's `vpl.data-bindings`
-extension, not code imports. `sys:array` is an ordinary module dependency. The result view's
-dependencies must be in the module closure, an explicit data binding, or a portable external
-reference; otherwise promotion refuses.
-
-**Calls and state.** VPL has no source closure/function export in the audited head, so the ABI does
-not invent one. Array operations may use `InlineTemplate` or core routines when safe. Empty-rank
-`Neg`/`Abs`/`Not` lowering becomes `ClearCellRefs`; zero-input scalar forms are refused after OAF-3.
-There is no recursion or resume claim. VPL materialization in mesh moves above the generic mesh core
-but is declared by the VPL module.
-
-**Conformance focus.** Transposed, reversed, bounded, enclosed, and ragged views must retain their
-axes/dependencies across module boundaries. An imported module must not receive a flattened vector
-or silently padded rectangle. Empty-rank results retain origin/axes and cleared-register behavior.
-Cross-store axis references relocate or refuse by name.
+A VPL program exports its result as a `View` symbol (normally `main`), or as `Routine` symbols if a
+later VPL source adds parameterized definitions. `targetLibrary` is removed
+(`X/vpl/compiler.hpp:32`). `CompiledBinding` and `VplView` lower to a `vpl.view` payload block with
+origin, ordered axes, reversed flags, bounds, enclosure, and dependency reference cells.
+`initialBindings` are data bindings (`vpl.data-bindings`), not imports. `sys:array` is an ordinary
+dependency. A view's dependencies must be in the module closure, an explicit binding, or a portable
+reference; otherwise promotion refuses. VPL has no source closure or function export, so the ABI
+invents none. Empty-rank `Neg`, `Abs`, and `Not` lower to `ClearCellRefs`, and zero-input scalar
+forms are refused after OAF-3. Transposed, reversed, bounded, enclosed, and ragged views keep their
+axes and dependencies across module boundaries; an importing module never receives a flattened
+vector or a padded rectangle.
 
 ### 11.3 VAgent
 
-**Module and exports.** A source unit's `module` path becomes a `ModulePath` backed by an exact
-`ModuleId`. Agent/event/goal/predicate/method declarations become exports of the appropriate core
-kind; VAgent declaration kinds and member ownership remain in a `vagent.declarations` payload.
-`static`/`Code<T>` fragments get a compile-time usage entry in `vagent.fragment` and cannot be
-invoked as runtime symbols.
+**Exports and imports.** A source unit's `module` path becomes a `ModulePath` backed by an exact
+`ModuleId`. Agent, event, goal, predicate, and method declarations become exports of the matching
+kind; declaration kinds and member ownership stay in a `vagent.declarations` payload block.
+`std:agent`, `std:goal`, and `std:meta` are ordinary resolved modules. The checker's source catalog
+(`design/vagent-module-checking-plan.md`) stays the authority for which exports are source-callable.
+The checker's three-path gate (`X/vagent/checker.cpp:2791-2793`) is deleted only after general
+resolution passes the same diagnostics.
 
-**Imports.** `std:agent`, `std:goal`, and `std:meta` become ordinary resolved modules. The checker's
-source catalog from `design/vagent-module-checking-plan.md` remains the frontend authority for which
-exports are source-callable and for their types/categories. The runtime loader does not treat every
-low-level `std:goal` entry as a VAgent-callable function. The checker's hard-coded three-path gate
-is deleted only after general resolution passes the same source diagnostics.
+**Hand-written projection.** VAgent does not call `exportSymbol`. It mints symbols itself
+(`X/vagent/decls.cpp:116-125`), scans `+d.stdlib` and `+d.symbols` itself, treats the first
+`+d.stdlib` member as its own module (`X/vagent/executor.cpp:226-231`,
+`X/vagent/adapter.cpp:339-345`), resolves an event symbol by first match across every module
+(`X/vagent/executor.cpp:62-71,229`; `X/vagent/meta.hpp:272-281`), and rewrites symbol ranks at run
+time: `graft_*` and `learn_*` unlink a symbol and append a new one (`X/vagent/genesis.cpp:344-358`).
+Under this design a published module's export table is immutable and committed by its `ModuleId`, so
+run-time graft cannot edit it. A VAgent module is image code (§6.4), so graft and learn rewrite the
+symbol rank of the **instance image**, the instance's own copy, which is outside the `ModuleId`. The
+ABI never sees a grafted symbol (§6.7). A graft that should be shared, durable, or callable through
+the ABI publishes a new generation, and OAF-16 prices generations per graft before choosing it for
+any hot path. VAgent's first-match scans are replaced by the explicit own-module and import table
+(PR-17 lists the files).
 
-**Fragments and calls.** The fragment head's `+d.entry`, descriptor, parameter records, references,
-and recipe map to a `Fragment` definition plus VAgent payload. `RunCall`/`RunResume` require a
-direct head and caller-bindable parameters. VAgent lowering resolves `sym +d.values → head`;
-`$owner` is removed from the runtime bind chain and bound in the callee prologue. Full parameter
-metadata stays VAgent-owned. Lineage shape version becomes 5 in OAF-5; old lineage shape 4 is
-refused with regeneration guidance.
+**Fragments and calls.** `RunCall` and `RunResume` require a direct fragment head and
+caller-bindable parameters. VAgent lowering resolves `symbol +d.values -> head`; the VM no longer
+follows symbol heads (`V/vortex_vm.cpp:3907-3919`) or skips `$owner` by name (`:3957-3966`).
+`$owner` is bound in the callee prologue. Lineage shape becomes 5 in OAF-5 and shape 4 is refused by
+number.
 
-**Initialization and lineage.** `genesis`/`$create` is the initializer selected by the
-`vagent.lineage` extension. `seedProgramImage`/lineage seeding lowers to the common promotion path
-and records exact module/dependency ids. Actor ready-per-message and P16 settings become frontend
-inputs to generic scheduler/checkpoint policies in OAF-6.
+**Initialization and authority.** `genesis` and `$create` are the initializer's ordinary graph.
+`verifyClosed`, purity, actor capabilities, and `graft_*`/`learn_*` stay VAgent policy; a closed
+fragment bypasses nothing. Package upgrade is generation publication; state migration is a VAgent
+validator (reserved, §17). A declared `var` is instance state because its `var.slot` holder is a
+cell of the instance image: the template holds the declared initializer, hashed with it
+(`X/vagent/decls.cpp:1925-1957`), and `storeVar` and `storeVarRef` write only the image
+(`X/vagent/executor.cpp:588-625`; the static restatement at `X/vagent/compiler.cpp:2264` runs at
+compile time, on the template).
 
-**Authority and patching.** `verifyClosed`, purity, actor capabilities, and `graft_*`/`learn_*`
-remain VAgent policy. A closed fragment does not bypass a capability grant. `graft`/`learn` is
-runtime mutation of agent images, not module hot reload; package upgrade uses generation publication
-and a VAgent-specific migration validator. The replay recipe becomes part of the trace boundary, not
-a claim that inbound messages alone replay an actor.
+**The agent and its image.** The agent cell is the root of the `vagent.declarations` payload block,
+which hangs on the module's `Initializer` export (the builder has no module-level payload call and
+the initializer is the one export every VAgent module has, so it is in `S_img`), and its state
+records are the declared initial state that the template hashes. Today's lowering also hangs the
+agent under a directory linked to `home` (`X/vagent/decls.cpp:1194-1211`), and every symbol reaches
+the agent through `+d.holder` (`:1037-1047`), so a VAgent module's walk reaches `home` and its
+export is `Unresolved` (§6.4). OAF-16 moves the registration out of lowering and into the runner, in
+this order.
 
-**Conformance focus.** Member calls and dynamic `run` must produce current results with direct VM
-heads; the VM must no longer follow symbol heads or skip `$owner`. Static captures must contain no
-compile-arena reference. Importing `std:goal` through the generic loader must preserve alias and
-selector diagnostics. Lineage shape 4 must be refused by number.
+1. The runner builds the module (`finish`), publishes it, and instantiates it in its ABI context. It
+   reaches that context's arena through the `VortexVM &` that its `VmSetup` receives
+   (`VortexVM::core()`, `V/vortex_vm.hpp:502`), which is how a producer touches the cells that
+   `imageModule` names.
+1. It reads the image's module cell with `imageModule` and the agent cell from the payload root.
+1. **Registration on `home +d.dirs` is find-or-replace.** The fold under the context may already
+   hold a directory: spawn's pinned fold, resume's rebuild, or a fold that an earlier cycle
+   promoted. `agentCellOf` is "walked, never cached, so the read survives re-genesis"
+   (`X/vagent/executor.cpp:44-46`), and `regenesisCycle` promotes the agent, whose `-d.agents` edge
+   reaches its directory (`X/vagent/lineage.cpp:237`). The runner takes the first directory on
+   `home +d.dirs`, or mints one at the tail if there is none, and never a second. If that
+   directory's `+d.agents` rank has a head, the image's agent replaces it with
+   `link(directory, +d.agents, POS, agent)`, followed by `link(agent, +d.agents, POS, second)` when
+   a second member existed. Each link evicts from both ends, so the old head leaves the rank, the
+   rank stays one chain, and spawned peers keep their order. `agentCellOf` and `directoryMembers`
+   (`X/vagent/adapter.cpp:34-40`) then find the image's agent unchanged, and a spawned member still
+   appends to the same directory. A context holds one registered image, because `agentCellOf`
+   resolves to the first directory with enough members (`X/vagent/executor.cpp:52-55`).
+1. It files three records on `home +d.vars`, as lowering files `imageRecord` and `imageExtent` today
+   (`X/vagent/decls.cpp:2035-2048`). `imageRecord` is the image's op record: a `d.image-ops` chain
+   that names the image's op enumeration, in the shape of `finalizeProgramImage`
+   (`X/vagent/fragment.cpp:433-455`). Neither it nor the extent is reachable from a symbol, so
+   neither is in `S_img`. `ownModule` is a reference cell naming the image's module cell.
+   `imageExtent` is the arena's `cellCount()` **taken after the instantiate and the registration**,
+   because the image is minted after lowering and `regenesisCycle` treats a cell above the extent as
+   state-side (`X/vagent/lineage.cpp:219-231`).
+1. It seeds the lineage and spawns (below).
+
+The actor contexts that `MeshActorRuntime` builds over the lineage fold
+(`V/mesh_actor.cpp:188-190,323`; `apps/vagent/main.cpp:253,285`) have no `Context` and no image of
+their own, so they read the module from the fold. The own-module scans run in those contexts
+(`X/vagent/executor.cpp:226-231,253`; `X/vagent/adapter.cpp:322,339-345`) and receive nothing from
+the runner. Today they take the first `+d.stdlib` member. By the order of two calls, read and not
+run, that is `std:memoize` and not the agent's module: the context's `VortexStdLib` constructor
+appends the 18 installers (`V/vortex_stdlib.cpp:46-50,83-101`) before `lowerProgram` appends the
+agent's module (`X/vagent/decls.cpp:2014`), and a context over the fold finds them by text in that
+order. Both scans therefore read the `ownModule` record with
+`varsRecord(arena, core, programRoot, "ownModule", false)` and follow its reference cell, so a
+spawned or resumed context finds the same module. OAF-16's first step tests what graft binds today.
+
+`regenesisCycle` promotes the agent cell into the lineage store every cycle
+(`X/vagent/lineage.cpp:191-250`): that is the exception to "instances are never promoted" (§6.7).
+VAgent state is persisted by its lineage store and not by a module package, and a resumed actor's
+fresh image has its state restored by genesis from the fold (OAF-16's first step designs that
+restore).
+
+**Lineage seeding has one owner, OAF-16 with PR-17.** `seedProgramImage` (root `programRoot`, with
+`d.dims` as an extra root) and `regenesisCycle` (root `agentRoot`, `commitShadowed`, a `durable`
+list) promote roots that are not modules, so the module walk of §6.4 does not define their vouch
+lists. They keep their roots and options. Each takes its vouch list from the collector that the
+module walk uses, run as a plain edge walk from the root with no `followEdge` bound, in place of
+`referenceHandles(arena)` (PR-7). They convert in OAF-16, not OAF-14: the module their roots reach
+is the image registered there, and OAF-14 never meets a VAgent module that the primitive refuses.
+
+**Teardown.** The registration is a link from `home`, a base-region cell, into the image, so a
+collection roots the agent only under PR-21, which is required (U-Q18), and until it is removed the
+agent stays rooted. Before `unload` the runner unlinks what it registered: the image's agent from
+its directory (the replaced head is not restored), the directory from `home +d.dirs` if the runner
+minted it, and the three `home +d.vars` records. `unload` then leaves the images as garbage (§6.7),
+and the 10,000-cycle scenario of §16.1 includes a registered VAgent module.
 
 ### 11.4 Vicon
 
-**Module and exports.** `CompiledProgram::procedures` becomes a module export table. Each procedure
-is a `Generator` when it can produce/suspend and a `Routine` otherwise, with `procParams_` lowered
-to formal descriptors. The driver's result/suspension plumbing becomes the generator entry/stream
-descriptor. There is no private procedure table after export.
-
-**Dependencies and calls.** `std:goal` is an ordinary exact module dependency, preserving the
-healthy shared-library relationship. Procedure calls use the declared call convention; resume tokens
-remain VM-owned activation state. `until` emits an explicit zero barrier after OAF-3.
-
-**Limits.** Recursive procedures remain refused by Vicon policy. A live resume token cannot be
-exported, meshed, or migrated. `Driver::start()` replacing a whole program is restart, not hot
-reload. Vicon has no current store package route; module persistence is a later frontend card, not a
-claim that it exists now.
-
-**Conformance focus.** `every`-style driving of a generator distinguishes zero results, multiple
-results, exhaustion, failure, cancellation, and cut. Consuming two results from an unbounded
-procedure leaves bounded state and close releases it. Exporting a suspended procedure refuses.
+A Vicon program exports `main` and one stub for each named procedure (Vicon has no export marker, so
+every procedure gets one; a marker is a later frontend decision). Every export is a `Generator` over
+a `WingRoutine`, because every Vicon expression yields zero or more results
+(`design/vicon-goal-directed-language.md:14`), and every export has the program's own yield point,
+`YieldPoint{haltOp: VICON_HALT, outCell: resultCell}`, and resumes by failing: `Driver::resume`
+fails the program's own `VICON_FAIL` (`X/vicon/driver.cpp:52-53`, `X/vicon/compiler.cpp:896`) and
+the ABI fails the context's `goalFailOp()`, both `Fail` ops. The entry of `main` is
+`CompiledProgram::entry`. A procedure body is not an entry: it binds its parameters by `Bind` on the
+caller's cursor, produces into its result cell, and jumps to one `Return`
+(`X/vicon/compiler.cpp:182-195,898-900,927-931`), which with no caller frame falls through and ends
+the cursor with a null pc (`V/vortex_vm.cpp:4305-4322`). A stub is the top-level expression
+`p(a1, ..., an)` compiled with the program's own plumbing: a `Nop` shell whose input wings are the
+argument cells (a `Nop` accepts any wings, `V/opcode_table.hpp:750-761`), the `Bind` chain, a `Call`
+of `procTargets_[name]`, the `VICON_PROC_ENTRY` `Nop` that `emitCall` calls and that is spun to the
+body (`X/vicon/compiler.cpp:828-833,914,936-937`), and the call's produce continuation, which copies
+the result into `resultCell` and jumps to `VICON_HALT` (`X/vicon/compiler.cpp:828-870`). The items
+of a stub export are what the program would print for that call, its produces and its `write`s in
+order, because a `write` inside a body suspends at the same `Halt` (`:800-823`). `verify` requires
+the walk of §9.1 to reach `VICON_HALT` and no `Return`, so a body entered directly, with or without
+a `write`, is `Malformed`. `std:goal` is an ordinary dependency. Resume tokens stay VM-owned and
+non-portable. A live resume token cannot be exported, meshed, or migrated. Recursive procedures
+remain refused by Vicon policy. `until` reads `ChoiceDepth` at loop entry and passes it to `Cut` as
+the barrier, as VAgent's `cut(depth, ...)` does, so the cut stays above any ABI scope (§7.5, OAF-3).
+`Driver::start()` replacing a program is a restart, not a hot reload. Vicon has no store package
+route today; module persistence is a later frontend card.
 
 ### 11.5 Vprolog
 
-**Module and exports.** A program is a logic-package module. Each `(functor, arity)` is a
-`PredicateSet` export; `append/2` and `append/3` coexist. Clause cells remain on the shared Vlog
-`d.clause` representation with source order preserved. The private `predicates_` map is deleted;
-`getOrCreatePredicate` must use the arity in its key.
-
-**Queries and updates.** A query returns a `LogicStream` with solution order, no-solution `End`,
-hard-fault `Failed`, and cut/commit `CloseMode::Commit` where permitted. ABI 1.0 defaults to a
-snapshot update view; mutable assert/retract requires an explicit `store.write` grant and a declared
-`LogicalUpdate` or `Transactional` descriptor. Builtin and `$`-prefixed predicate protections stay
-frontend policy.
-
-**Dependencies and mesh.** `std:logic` is an ordinary dependency. Source-mesh execution compiles the
-logic package with its predicate exports and update view recorded; it does not serialize a private
-compiler map. Consult/import syntax is future work, but package identity and arity are fixed now.
-
-**Conformance focus.** Arity-specific predicates retain clause order under import and source mesh. A
-query over a finite relation yields the expected ordered solutions, and a missing predicate is
-distinct from no solutions. A package cannot retract another module's clauses without the declared
-update authority.
+A program is a logic-package module. Each `(functor, arity)` is a `PredicateSet` export, so
+`append/2` and `append/3` coexist. Clause cells stay on the shared Vlog `d.clause` representation in
+source order. The private `predicates_` map is deleted and `getOrCreatePredicate` keys by arity
+(`X/vprolog/compiler.cpp:20-31`). Queries return a logic stream: no solution is `End`, a hard fault
+is `Failed`, and cut is `CloseMode::Commit`. The update view is `Snapshot` (§9.4). `std:logic` is an
+ordinary dependency.
 
 ### 11.6 VLACE
 
-**Module and exports.** A `Program` becomes a module with value, data-constructor, and optional
-result exports. Type declarations and HM schemes are `vlace.types` payloads with a required checker
-service/version when validation is needed at runtime. The ABI does not adopt HM as its type system.
-Parsed `ImportDecl`s are resolved into the manifest's import table; the current no-op lowering is
-removed. The source prelude becomes an explicit prelude module dependency instead of a caller-
-prepended string.
-
-**Calls, closures, and laziness.** VLACE lambdas/functions use the shared frame/closure ABI.
-`letrec`, recursive top-level definitions, and lazy thunks retain their frontend semantics. A thunk
-is a `Callable`/data value with a generation-aware cache root; a cache hit is valid only under the
-same module/dependency/service versions and frontend key. Forcing a thunk observes the shared
-activation budget and cannot re-enter a borrowed arena.
-
-**Effects and tail calls.** `IO` and `promote` lower to capability/service requests, not ambient
-host access. VLACE may not set `CallMode::Tail` until the runtime advertises `kTailCall`; it must
-use its existing lowering or a trampoline and declare its recursion limits. `std:fun` is a future
-source package over this ABI, not an existing module.
-
-**Conformance focus.** Qualified imports resolve once, aliases/selectors are honored, and an
-unavailable validator refuses. Escaping closures preserve captures. Forcing a thunk twice under one
-generation performs one declared effect/computation according to VLACE policy; invalidation never
-observes half-applied module state.
+A `Program` becomes a module with value and data-constructor exports. Type declarations and HM
+schemes are a `vlace.types` payload; the ABI does not adopt HM. Parsed `ImportDecl`s become manifest
+import bindings, replacing the current no-op lowering, and the source prelude becomes an explicit
+dependency in place of a caller-prepended string. Lambdas and functions use the frame and closure
+ABI. `letrec`, recursive definitions, and lazy thunks keep their frontend semantics; a thunk is a
+callable or data value, and forcing it observes the call's budget and cannot re-enter a borrowed
+arena. VLACE keeps its current recursion strategy and reports its depth limits; a tail-call mode is
+reserved (§17). `IO` and `promote` lower to services, not ambient host access.
 
 ### 11.7 Vlog and `std:logic`
 
-Vlog is not assigned an artificial frontend module language. Its shared package is `std:logic`, with
-`Routine` exports for logic primitives and `PredicateSet` exports where a predicate package is
-intended. Terms, variables, unification, clone ranks, `d.clause`, and choice/trail opcodes remain
-shared runtime mechanisms. Vprolog, VAgent, and Vicon consume that one package.
+Vlog is not given a module language. Its shared package is `std:logic`, with routines for logic
+primitives and `PredicateSet` exports where a predicate package is intended. Terms, variables,
+unification, clone ranks, `d.clause`, and choice and trail opcodes stay shared runtime mechanisms
+used by Vprolog, VAgent, and Vicon. A solver written in Vortex is future work over this ABI and must
+not be used to move clause-selection policy into C++.
 
-Vlog's proposed solver-in-Vortex is a future module written over this ABI. It is not required for
-ABI 1.0 and must not be used to justify moving clause-selection policy into C++. A future solver
-package declares its own entry, dependencies, services, and deterministic/search budget.
+### 11.8 Wildcard scenarios and what they constrain
 
-### 11.8 Wildcard scenarios and what they changed
+The wildcard scenarios are probes, not a feature checklist. S01 to S12 were developed in detail; S13
+to S18 are map-only rows and their consequences here are inferred from their titles. Each scenario
+is a conformance and anti-overfitting constraint on the core tier. None is funded machinery. "Core
+constraint" is a property the core tier must have today; "reserved" names a refusal and an extension
+(§17).
 
-The wildcard report is a set of probes, not a feature checklist. The following table states the
-resulting requirement. “Now” means required for ABI 1.0; “reserved” means a named extension and a
-required refusal, not an implementation commitment. S13–S18 are map-only in the source report; their
-wording here is inferred from the map rows.
+| ID                                        | Core constraint                                                                                                          | Reserved extension                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| S01 staging and macros                    | Generated artifacts obey the same identity, relocation, and validation. No compile-arena cell leaks.                     | Compile-time entries; cross-language macro execution.           |
+| S02 effects and capabilities              | A manifest requests nothing and grants nothing. Admission is `ActorGrant`.                                               | Capability requests, grants, effect staging and outcomes.       |
+| S03 linear and affine resources           | No native handle, file descriptor, or key hides in an Int64 or a cell payload.                                           | `ResourceHandle` with owner state and idempotent release.       |
+| S04 dependent and gradual types           | Frontend type payloads are namespaced; a required validator absent refuses; missing, malformed, and failed are distinct. | Validator services; universal proof format.                     |
+| S05 logic and generators                  | `(functor, arity)` keys; `End`, `Failed`, `Cancelled`, `Yielded` are distinct; LIFO streams.                             | Portable continuations; distributed OR search.                  |
+| S06 arrays and views                      | View payloads carry axes and dependencies as references; no flat-vector coercion.                                        | Cross-frontend rank optimizer.                                  |
+| S07 incremental and reactive              | Generations are immutable; a replaced generation does not rewrite a snapshot.                                            | Generation-aware caches; subscriptions.                         |
+| S08 actors and mobile code                | Exact module closure by `ModuleId` in `programRef`; portable values only on the wire.                                    | Remote spawn, migration, multi-node scheduling.                 |
+| S09 replay and time travel                | Publication and the module set are recoverable from the store at any microversion.                                       | Fingerprint, trace boundary, injected clock and random, replay. |
+| S10 hot upgrade                           | Immutable generations; old activations keep their generation; draining is observable.                                    | State-migration entry; transparent migration.                   |
+| S11 untrusted plugins                     | Verify before visibility; failed install is atomic.                                                                      | Sandbox profiles; per-instance quotas.                          |
+| S12 FFI and native                        | `HostRoutine` for in-tree native stdlib; package `Native` kind refused.                                                  | Trusted-native descriptor; process boundary.                    |
+| S13 separate compilation (map-only)       | Exact dependency pins and one resolver; no ambient search path.                                                          | Cross-language incremental linker.                              |
+| S14 heterogeneous targets (map-only)      | Opcode ordinals are checked against the runtime's table at verify.                                                       | Additional native or GPU targets.                               |
+| S15 debugging (map-only)                  | Faults carry `blame` and an optional frontend `source`.                                                                  | Debug events, source maps, redaction.                           |
+| S16 quotas and multitenancy (map-only)    | Budget is the existing counters; a child cannot exceed its parent.                                                       | Memory, allocation, host-call, and effect counters.             |
+| S17 streaming and cancellation (map-only) | `Cancelled`, `End`, `Failed`, and `Yielded` are distinct outcomes.                                                       | General async network runtime.                                  |
+| S18 reentrant host callbacks (map-only)   | An ABI entry while the VM executes is refused (`Reentrancy`).                                                            | Independent-context callbacks and posted turns.                 |
 
-| ID                               | Design consequence                                                                                                                                | Status in this proposal                                                                                       |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| S01 staging/macros               | Distinct compile-time usage/entry, closed compiler environment, generated artifacts use the same identity/relocation/validation, compile budgets. | Reserved for cross-language execution; identity, reference roles, and no-compile-arena-leak are now required. |
-| S02 effects/capabilities         | Manifest request is separate from grant; typed effect outcomes and staged external work.                                                          | Grants, default denial, service binding, and effect outcomes now; shared effect-row language rejected.        |
-| S03 linear/affine resources      | No process handle in an ordinary value; ownership state and idempotent release need a separate value extension.                                   | No-raw-handle invariant now; `ResourceHandle` reserved and native resources disabled by default.              |
-| S04 dependent/gradual types      | Namespaced type/proof payload, required validator service/version, distinct missing/malformed/failed cases.                                       | Extension/validator mechanism now; universal proofs/gradual protocol reserved.                                |
-| S05 logic/generators             | `(functor, arity)` keys, clause order/update view, resumable stream with yield/end/failure/cut/cancel.                                            | Logic export and stream protocol now; portable continuations and distributed OR-search reserved.              |
-| S06 arrays/views                 | View descriptors carry axes/dependencies/backing leases; no flat-vector coercion.                                                                 | VPL payload and reference/lifetime checks now; cross-frontend rank optimizer reserved.                        |
-| S07 incremental/reactive         | Generation-aware cache roots, dependency/invalidation keys, consistent publication boundary, subscription lifetime.                               | Cache roots and generation invalidation now; subscription API and cross-language scheduler reserved.          |
-| S08 actors/mobile code           | Exact module closure, portable refs, signed authority, actor incarnation and idempotent request ids, stable merge order.                          | Closure/identity/portable-value rules now; remote spawn/migration/multi-node scheduling reserved.             |
-| S09 replay/time travel           | Runtime fingerprint and trace boundary cover clocks, randomness, scheduler, effects, deliveries, failures, reclamation.                           | Determinism context, service versioning, and trace events now; whole-mesh replay reserved.                    |
-| S10 hot upgrade                  | Immutable generations, atomic symbol switch, old activation retention, frontend migration entry, drain.                                           | Generation publication/unload/migration mechanism now; transparent arbitrary state migration reserved.        |
-| S11 untrusted plugins            | Preflight before visibility, opcode/service allowlist, per-instance quotas, atomic failed install.                                                | Vortex sandbox profile and isolation now; formally verified/native process sandbox reserved.                  |
-| S12 FFI/native                   | Implementation kind, target/native ABI, per-buffer ownership, thread/reentrancy class, unload rules.                                              | Native modules disabled by default with a typed descriptor; stable native C ABI/process boundary reserved.    |
-| S13 separate compilation/linking | Compiler-session ambient state becomes manifest dependency/lock data; generated code uses the same linker.                                        | Exact dependency pins and one resolver now; cross-language incremental linker reserved.                       |
-| S14 heterogeneous targets        | Target name alone is insufficient; ABI/opcode/extension/service requirements are checked.                                                         | `TargetRequirements` and graph target digest now; additional native/GPU targets reserved.                     |
-| S15 debugging/observability      | Stable read-only events/source maps/redaction; instrumentation cannot change the program.                                                         | Event/introspection surface now; full time-travel UI and omniscient debugging reserved.                       |
-| S16 quotas/multitenancy          | Work is not the only resource; per-instance budgets and deterministic quota failures.                                                             | Budget vector, allocator accounting, and instance isolation now; elastic multi-tenant scheduling reserved.    |
-| S17 streaming/async/cancellation | Suspension, completion, failure, cancellation, and unknown effect outcome are distinct.                                                           | Stream protocol and cooperative cancellation now; general async network runtime reserved.                     |
-| S18 reentrant host callbacks     | No ambient VM; independent-context calls or posted turns with attenuated grants.                                                                  | `HostCallContext`, `invokeIndependent`, and `ReentrancyDenied` now; transparent callback migration reserved.  |
+## 12. Conditional extraction: `VqlAdd` and `VqlCompare`
 
-## 12. Worked example: extracting VqlAdd and VqlCompare
+The worked example, the primitive rows, the template legality predicate, the details of cards
+OAF-12b and OAF-18, PR-16's detail, and the sealed-artifact conformance row are in
+[`vortex-vql-scalar-extraction.md`](vortex-vql-scalar-extraction.md). This section keeps the
+decision record and the hooks that the core reserves.
 
-This is the first concrete use of the ABI. It is deliberately narrower than a user-facing module
-language and uses no C++ callback from a running graph.
+**Decision record (U-Q1).** The `std:vql/add` template, as designed and measured, costs 7.5 to 11.5
+times today's steps for `a + b` (the gate recommends at most 8 on the dearest path), grows one `+`
+from 4 cells to 52, and cuts the sealed mesh artifact's capacity from 128 additions to 9 (a 512-cell
+cap). It fails its gate. The default outcome is that opcodes 58 and 65 stay VQL-owned until a
+cheaper design exists. OAF-12 lands the callable machinery without any template, and OAF-12b and
+OAF-18 do not land.
 
-### 12.1 Module boundary and primitive residuals
-
-Create two core/VQL-owned modules:
-
-- `std:scalar`: core-owned `Routine`/`Data` exports for the raw scalar primitives below plus
-  `ScalarToText` (64) and `BoxScalar` (66). It has no dependencies and requests no authority.
-- `std:vql`: VQL-owned, compiler-resolved module exporting `add` and the six comparison routines. It
-  depends on the exact `std:scalar` `ModuleId`. It has no initializer, capabilities, or host
-  services and is replay-grade deterministic.
-
-The compiler resolves `std:vql/add` and `std:vql/compare.*` directly. VQL users do not need new
-syntax for this first step. The descriptors are ordinary module descriptors, so a later source
-`import` uses the same path rather than a second implementation.
-
-The raw scalar primitives are necessary because the existing generic `Add`/`Eq`/`Lt` do not have the
-same operand, accepted-form, memoization, or coercion contract, and because extracting through newly
-minted intermediate cells would change identity and cost. Append these ordinals after the current
-0–110; never renumber or reuse an ordinal:
-
-| Ordinal | Name                  | Canonical form | Contract                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------: | --------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|     111 | `ScalarKind`          | 1 in / 1 out   | Reads a raw scalar register and returns `Text=0`, `Int64=1`, `Double=2`, `Bool=3`, `Absent=4`, `Other=5`. No cell traversal.                                                                                                                                                                                                                                                                                    |
-|     112 | `ScalarRead`          | 2 in / 1 out   | Input 0 is an operand slot; input 1 is the constant missing-policy. Policy 0 requires exactly one result cell, preserving VqlAdd's empty/multi errors. Policy 1 returns `Absent` for a missing reference while preserving invalid-foreign/handle/unreadable faults. Resolves clone/foreign/typed bits and charges the same work as `readQueryScalar`. Streams/iterators and runtime objects are typed refusals. |
-|     113 | `InferScalarText`     | 1 in / 1 out   | If the raw value is text of at most 128 bytes forming a complete Int64/Double/Bool literal, returns that typed value; otherwise returns the original text. Non-text passes through. Charges text work and does not call the contract matcher.                                                                                                                                                                   |
-|     114 | `ScalarOrder`         | 2 in / 1 out   | Same-kind raw values only. Returns `-1`, `0`, `1`, or `2` (unordered). Exact Int64, IEEE Double, `false < true`, and bytewise text. Different kinds, Absent, and Other are typed faults.                                                                                                                                                                                                                        |
-|     115 | `CompareInt64Double`  | 2 in / 1 out   | Exact Int64/Double order including infinities and the 2^63 boundary; `2` only for NaN unordered. Never converts the integer to Double.                                                                                                                                                                                                                                                                          |
-|     116 | `Int64ToDoubleExact`  | 1 in / 1 out   | Converts only when the integer is exactly representable; otherwise a typed refusal.                                                                                                                                                                                                                                                                                                                             |
-|     117 | `ScalarCanonicalText` | 1 in / 1 out   | Canonical text of a raw scalar using typed bits for numbers/bools and original text for strings; Absent/Other are typed refusals. No cell mint.                                                                                                                                                                                                                                                                 |
-|     118 | `ScalarAddChecked`    | 2 in / 1 out   | Text/Text concatenates; Int64/Int64 checks overflow; Double/Double performs IEEE addition. Bool, Absent, Other, and mixed kinds are typed refusals.                                                                                                                                                                                                                                                             |
-
-All eight rows are exact-form, `rawOperandSnapshot`, non-memoizable, mesh-runnable raw-scalar
-operations. VAgent's policy set does not include them in the first extraction. They charge the
-shared work/memory ledger; text inference/canonicalization/comparison charges its bounded byte work.
-Their acceptance metadata, emitters, and VM checks are added in the same change.
-
-`ScalarRead` resolves the current absence ambiguity deliberately: both an arena-only absent marker
-and a persisted structural absent cell read as `Absent`; untyped empty text remains `Text("")`. That
-is a correctness decision, not a preservation of the old accidental difference.
-
-### 12.2 `std:vql/add`
-
-Descriptor:
-
-```text
-symbol:      add
-kind:        Routine
-convention:  InlineTemplate
-parameters:  lhs: ScalarOperand (required), rhs: ScalarOperand (required)
-results:     one raw ScalarValue
-captures:    none
-services:    none
-capabilities:none
-traits:      deterministic, non-suspending, non-mutating, reentrant
-```
-
-`ScalarOperand` is the raw operand-slot convention used by VQL scalar expressions, not a new source
-type. The compiler instantiates the template with call-site-private slots:
-
-```text
-l  = ScalarRead(lhs, ExactlyOne)
-r  = ScalarRead(rhs, ExactlyOne)
-kl = ScalarKind(l)
-kr = ScalarKind(r)
-if kl == Text and kr == Text:
-    out = ScalarAddChecked(l, r)
-else if kl == Int64 and kr == Int64:
-    out = ScalarAddChecked(l, r)
-else if kl == Double and kr == Double:
-    out = ScalarAddChecked(l, r)
-else if kl == Int64 and kr == Double:
-    out = ScalarAddChecked(Int64ToDoubleExact(l), r)
-else if kl == Double and kr == Int64:
-    out = ScalarAddChecked(l, Int64ToDoubleExact(r))
-else:
-    fault "VqlAdd requires strings or numeric scalar values"
-return out
-```
-
-The VQL emitter follows the instantiation with exactly one `BoxScalar`, preserving fresh result
-identity per evaluation and atomic publication. The template mints no operand cells. Bool, mixed
-text/number, structural handles, and Absent take the same explicit failure path. Integer overflow
-and inexact Int64-to-Double conversion are typed faults from the primitives, not Assert failures.
-
-### 12.3 `std:vql/compare.*`
-
-Export `compare.eq`, `compare.ne`, `compare.lt`, `compare.le`, `compare.gt`, and `compare.ge`, each
-with two required `ScalarOperand` parameters and one Bool result. An internal, non-exported
-`compareWithSelector` template is instantiated with a constant selector; the public six symbols
-share its definition table but do not expose a dynamic selector to new source. The selector opcode
-58's raw VM form is not preserved as a compatibility interface.
-
-The shared template is:
-
-```text
-l  = ScalarRead(lhs, MissingAsAbsent)
-r  = ScalarRead(rhs, MissingAsAbsent)
-kl = ScalarKind(l)
-kr = ScalarKind(r)
-if kl == Absent or kr == Absent:
-    return false                         # including !=
-if kl == Text and kr == Text:
-    order = ScalarOrder(l, r)            # no numeric inference
-else:
-    el = InferScalarText(l)
-    er = InferScalarText(r)
-    ek = ScalarKind(el)
-    rk = ScalarKind(er)
-    if ek == Int64 and rk == Double:
-        order = CompareInt64Double(el, er)
-    else if ek == Double and rk == Int64:
-        order = reverse(CompareInt64Double(er, el))
-    else if ek == rk:
-        order = ScalarOrder(el, er)
-    else:
-        order = ScalarOrder(ScalarCanonicalText(el),
-                            ScalarCanonicalText(er))
-return selectorTest(selector, order)     # unordered: only != is true
-```
-
-`selectorTest` is compiler-emitted control flow over the constant selector, not a new runtime
-selector opcode. Plain text on both sides never infers. Typed bits win over display text. Same-kind
-Int64/Double/Bool/text ordering, NaN behavior, canonical-text fallback, and missing-is-false are
-conformance-tested against the current opcode.
-
-### 12.4 The `equalByValue` migration gate
-
-VqlCompare cannot be retired while shape/path code retains an undocumented copy of its policy. The
-extraction uses two explicitly named homes:
-
-1. **VQL comparison** is `std:vql/compare.*`. `compile_shape_predicate.cpp`'s target equality uses
-   `std:vql/compare.eq`, not opcode 58.
-1. **Shape/path target equality** remains a core shape concern, renamed `TargetValueEquals` and
-   documented as such. `path_cells.cpp` and `shape_holds.cpp` call only that helper. Its contract is
-   the current `equalByValue` contract and is not represented as universal VQL comparison.
-
-Conformance tests record where `TargetValueEquals` and `std:vql/compare.eq` agree and where they
-differ (at minimum `CellReference` identity and Absent handling). This is an explicit shared-helper
-decision, not an accidental survival of VQL policy in core. If the owner does not accept it, the
-alternative is a VQL-installed shape/path equality service; opcode 58 remains until that seam
-exists.
-
-### 12.5 Retirement, mesh, and performance gates
-
-- The compiler, routine descriptors, VM acceptance, and mesh metadata change together. No accepted
-  legacy alias or translation shim is added.
-- After the replacement passes, ordinal 65 (`VqlAdd`) and then 58 (`VqlCompare`) become reserved
-  rows whose execution is an explicit refusal naming `std:vql/add` or `std:vql/compare.*`. Their
-  ordinals and enum positions remain; no renumbering occurs. Old stores must be regenerated or
-  recompiled under the pre-production ruling.
-- Inline templates are instantiated before sealing, so a sealed mesh artifact still contains only
-  runnable primitive graph opcodes and no frame/closure live state. The source-mesh path installs
-  `std:scalar` and `std:vql` and resolves the same descriptors.
-- Hand-built emitters in `opcode_roundtrip_test.cpp`, `vortex_guard_profile_test.cpp`, and
-  `vql_comparison_vm_test.cpp` move to the replacement. VAgent policy tables append 111–118 as
-  not-validatable; no `vagentCanonical*` override is introduced.
-- Before extraction, record the current semantic suite and a benchmark baseline. Afterward, run the
-  full comparison/addition suites, export/host/source-mesh/sealed-mesh routes, budget tests, and the
-  same benchmark. Any change in semantic work accounting must be explained and approved; the old
-  opcode count is not itself a correctness oracle.
-- If the inlined routine is materially slower or changes budget behavior in an unacceptable way, the
-  honest fallback is to keep 58/65 as explicitly VQL-owned extension opcodes. That fallback is
-  preferable to a lossy `Add`/`Eq` substitution or an unmeasured claim of equivalence.
+**Hooks the core reserves.** The core adds nothing to §7 until the owner funds OAF-12b. Ordinals of
+`CallConvention` and `ParamClass` are append-only within an ABI major (§6.2), so the extraction can
+append `InlineTemplate` and `Slot` without a major change, and the core enums carry neither today.
+The reserved extension id `ext.inline-templates` (§17) refuses a module that requires it, by name,
+and PR-16 stays in the register as a conditional entry (§14).
 
 ## 13. Migration from `targetLibrary`, `d.stdlib`, `d.symbols`, and frontend extensions
 
+Each row removes the old behavior in the card that replaces it and refuses the old form by name. No
+row describes a reader, alias, or forwarding layer for an old form (§2.4).
+
 ### 13.1 Common core
 
-| Current mechanism                                                | Target                                                           | Migration rule                                                                                                                                             |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `findModule` text scan / `getOrCreateModule` first match         | Exact `ModuleId` lookup plus a path index that rejects ambiguity | Remove first-match semantics from the public resolver. A path may name one generation in a `ModuleSet`.                                                    |
-| `exportSymbol(module, name, entry)` unconditional append         | `ModuleBuilder::exportSymbol(exportDescriptor)`                  | Reject duplicate export keys and validate the descriptor before linking. Delete the old overload after all callers move.                                   |
-| `d.stdlib` / `d.symbols` / `d.values` cells                      | Retained as projection                                           | Same dimensions, richer records. Existing stores are read only through the new versioned manifest; malformed/missing descriptors are refused, not guessed. |
-| `routineBindings_` private C++ map                               | `RoutineDescriptor` in the module plus a host binding registry   | Parameter/output cells are derived from the descriptor. The registry is an execution cache, not a second source of signature truth.                        |
-| `VortexStdLib::call` host spawn-and-run                          | Host convenience over `Runtime::resolve`/`Context::invoke`       | No fallback to compiler-internal operand slots. `GraphEntry` without a routine descriptor refuses. Still forbidden from a running VM/guard/frame.          |
-| `resolve("module/symbol")` first symbol                          | Exact module generation + export key                             | Ambiguous duplicate exports are a load error. Catalog listing shows only public exports of the selected generation.                                        |
-| `exportProgram` / `exportModuleToStore` / VAgent lineage seeding | One module promotion/relocation implementation                   | Frontends choose roots and payloads; no private reference rewrite.                                                                                         |
-| `VortexCore::exportSymbol` callers in VQL/VPL/VAgent             | `ModuleBuilder`                                                  | Migrate all callers before deleting the old API; no forwarding shim.                                                                                       |
+| Current mechanism                                                                | Target                                                                    | Rule                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `findModule` text scan; `getOrCreateModule` first match                          | Id lookup plus a path index derived from the `d.stdlib` rank (§6.7)       | The public resolver loses first-match semantics. The two methods are deleted at the end of OAF-17.                                                                                                                                                                                                                                                                                                                |
+| `exportSymbol(module, name, entry)` unconditional append                         | `ModuleBuilder::addExport`, which refuses a duplicate key                 | Callers: stdlib (120 sites), `X/vql/compiler.cpp:1452`, `X/vpl/compiler.cpp:1004`, and one test (`logic_relations_errors_test.cpp`). VAgent does not call it (§11.3). The old function is deleted after the last caller moves. Owners are in the caller-migration card below.                                                                                                                                     |
+| `d.stdlib`, `d.symbols`, `d.values` cells                                        | Kept as the projection with the records of §6.2                           | A `d.stdlib` module that has no manifest and no `d.module.id` is refused by name and regenerated, not read.                                                                                                                                                                                                                                                                                                       |
+| `routineBindings_` private map (88 assignments)                                  | A `WingRoutine` descriptor read from the entry opcode's wings             | The map becomes an execution cache rebuilt from the wings, not a second source of signature truth. The 21 `RoutineKind` rows become `HostRoutine` exports (§6.6).                                                                                                                                                                                                                                                 |
+| `VortexStdLib::call` (spawn-and-run, `{}` on any failure, throws on live frames) | `Context::invoke`, returning `Result`, never throwing across the boundary | No fallback to compiler-internal operand slots. A `GraphEntry` runs through `Context::run`, which is `Yielded`. The `100` and `100000` literals go to settings (PR-15). Callers of the empty-vector contract are migrated, not shimmed.                                                                                                                                                                           |
+| `VortexStdLib::resolve("module/symbol")` first symbol                            | `Context::resolve(set, SymbolRef)` and `resolve(set, path, key)`          | The joined string is deleted. About 150 call sites of `call`, `resolve`, and `has` change: 147 grep matches in `tests/` whose receiver names `stdlib`, and 5 in `V/vortex_host.cpp` (`:158,164,508-509,622`, including keymap action routing). If the owner wants to keep the one-string form for module paths that contain no `/` (every `std:` and `sys:` path), PR-10's fallback is to keep it for those only. |
+| `bootstrap()` public, re-run per context                                         | Idempotent installer (PR-11)                                              | The two host calls (`V/vortex_host.cpp:151,156`) go; the constructor is the one installer.                                                                                                                                                                                                                                                                                                                        |
+| `exportProgram`, `exportModuleToStore`, VAgent lineage seeding                   | One promotion primitive with a derived vouch list (§6.9)                  | Frontends choose roots and payloads; none keeps a private reference rewrite. The two exporters convert in OAF-14 and the lineage promotes in OAF-16 (§11.3).                                                                                                                                                                                                                                                      |
+
+**Caller-migration card.** OAF-17 deletes `findModule`, `getOrCreateModule`, the unconditional
+`exportSymbol`, the first-match `resolve`, and the empty-vector `call`, and its acceptance test is
+that nothing in the tree calls them. That test cannot pass unless every caller has an owner, so the
+owners are stated here and repeated in the cards of §15.
+
+| Callers to migrate                                                                     | Count                      | Owning card                                                                                                    |
+| -------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `exportSymbol` in `V/vortex_stdlib.cpp`, onto the installer's `addExport`              | 120 sites                  | OAF-8 (the installer seam)                                                                                     |
+| `exportSymbol` in the VQL and VPL compilers                                            | 2 sites                    | OAF-15                                                                                                         |
+| `exportSymbol` in `logic_relations_errors_test.cpp`                                    | 1 test file                | OAF-11 (PR-18)                                                                                                 |
+| `call`, `resolve`, `has` in `V/vortex_host.cpp`                                        | 5 sites                    | OAF-8 (after OAF-7 moves the file; OAF-8 already edits it)                                                     |
+| `call`, `resolve`, `has` in `tests/`                                                   | 147 lines                  | OAF-11: one fixture helper in `tests/support/` replaces them, and the card converts the call lines to it       |
+| The `Context::resolve(set, path, key)` and `invoke` replacements those callers move to | declared in §7.2           | OAF-11                                                                                                         |
+| Callers of the empty-vector `call`                                                     | within the 147 and 5 above | The card that owns the file, as above; OAF-17's acceptance is a `grep` of each deleted name returning no match |
+
+OAF-8 is sized XL for this reason.
 
 ### 13.2 VQL and VPL compiler options
 
-`CompilationOptions::targetLibrary` becomes a `ModuleBuildOptions` containing module path/version,
-selected exports, declared data bindings, and the resolved dependency table. `module.hpp` owns the
-builder. `VQLCompiler` clears its definition table per compilation as before, but imports are filled
-from the manifest rather than session accident. `VPLCompiler` uses the same builder with a `View`
-export.
-
-`VQLEngine::userDefs_` is replaced by a session module generation. Each successful query publishes a
-new immutable session generation; a query that references prior definitions declares that generation
-as a dependency. This preserves the useful REPL behavior while making the dependency visible to
-export/replay. A function-local `let` remains unpublished.
+`CompilationOptions::targetLibrary` becomes `ModuleBuildOptions`: module path and version, selected
+exports, declared data bindings, and the resolved dependency table. `ModuleBuilder`
+(`module_builder.hpp`) owns the builder. `VQLCompiler` clears its definition table per compilation
+as before, and imports are filled from the manifest, not from session accident. `VPLCompiler` uses
+the same builder with a `View` export. Session definitions follow §11.1: interactive use keeps the
+overwrite map, and a module is built only at export.
 
 ### 13.3 Frontend-specific extensions
 
-- **VQL contracts:** `vortex_contracts.cpp` stops including VQL headers. The VQL executor moves to
-  `vql/contract_executor.cpp`; `MatchContract`/`RequireContract` and the contract cell tree stay.
-- **VAgent policy:** `vagentValidates`, `impure`, and `$owner`/member-symbol handling move to
-  VAgent. Fragment descriptors map to the common callable model; lineage shape and graft/learn stay
-  VAgent extensions.
-- **Vicon:** the private procedure vectors are replaced by exported generator/routine descriptors;
-  `d.scan` becomes stdlib-owned; resume state stays VM-owned and non-portable.
-- **Vprolog:** the predicate map becomes a `(functor, arity)` module export index. The `arity`
-  parameter is no longer ignored.
-- **VLACE:** import declarations drive the shared resolver; the prelude becomes a module; HM and
-  laziness remain payloads/services. Hard-coded `std:xanadu`/effect builtin tables become declared
-  dependencies when the corresponding package is available.
-- **VPL:** `sys:array` becomes a dependency; view provenance moves to the VPL payload rather than a
-  compiler-private side channel.
-- **Vlog:** `std:logic` remains shared and is packaged with `PredicateSet`/routine exports. No
-  frontend-specific solver policy is moved into core.
+Each frontend's mapping is §11. The remaining deletions: `V/vortex_contracts.cpp` stops including
+VQL headers (`:8-9`, PR-4), `vagentValidates`, `impure`, and `$owner` leave the VM (PR-2, PR-5),
+Vicon's `d.scan` becomes stdlib-owned, and VLACE's hard-coded `std:xanadu` and effect builtin tables
+become declared dependencies when their packages exist.
 
 ### 13.4 Mesh and host
 
-`mesh_evaluator` keeps artifact validation and generic execution. `Frontend`, source compilers,
-VPL/VLACE materializers, and source-budget switches move above it into a frontend-runner layer.
-`VortexHost` moves to the application/UI composition layer. It installs UI modules, optional
-frontend modules, and host grants; it is not the public module API.
+`mesh_evaluator` keeps artifact validation and generic execution. `Frontend`, the source compilers,
+the VPL and VLACE materializers, and the source budget switches move above it into a frontend-runner
+layer (`V/mesh_evaluator.cpp:44-56`). `Frontend` numeric values, mesh job fields, and
+`xanadu-vortex-instructions` version 1 are preserved. A byte-comparison test proves the move did not
+change artifacts.
 
-Existing `Frontend` numeric values, mesh job fields, and `xanadu-vortex-instructions` version 1 are
-preserved unless a separate wire change is approved. A byte comparison test proves that the code
-move did not change artifacts.
+**Where `VortexHost` goes.** `VortexHost` includes `vpl/execution.hpp`, `vprolog/compiler.hpp`,
+`vql/compiler.hpp`, and `vql/vql_engine.hpp` (`V/vortex_host.hpp:30-34`), so it is a multi-frontend
+composition root, not a UI class. It installs `std:ui` and `std:bridge`, which move to
+`apps/common/ui/` below, and registers native routines against those symbols
+(`V/vortex_host.cpp:169-176`), so it has to sit above them. Its includers outside tests are
+`apps/xuzz/xuzz_app.cpp` and `apps/common/ui/slice/zigzag_visualizer.hpp:13`, which uses it in its
+public API. The layer rule (`AGENTS.md`): `apps/common/xanadu/` never includes `apps/xuzz/` or
+`apps/common/ui/`, and `apps/common/ui/` may include `apps/common/xanadu/`. Moving it to
+`apps/xuzz/` would make `apps/common/ui/slice/zigzag_visualizer.hpp` include `apps/xuzz/`, which is
+illegal. The legal destination is **`apps/common/ui/vortex_host.{hpp,cpp}`**: both includers may
+include it, and nothing in `apps/common/xanadu/` includes it. The 52 `tests/xuzz` files that include
+it update their path, with no forwarding header. `xuzz_test` is "deliberately engine-only at link
+time" and links `$(XUDU_CORE_OBJS)` plus an explicit list of UI objects (`Makefile:1054-1057`, where
+`lens_file_picker.o` is the precedent), so the moved object joins that list; the `Makefile` is in
+PR-8. OAF-10's boundary test fails if anything under `apps/common/xanadu/` includes
+`apps/common/ui/` or `apps/xuzz/`.
 
-## 14. Revised dependency-ordered OAF cards
+**Where the UI modules go.** `buildUiModule`, the UI action lists of `buildNavModule`,
+`buildBridgeModule`, `buildXuzzModule`, and `buildXuduModule` (`V/vortex_stdlib.cpp:116-121`) leave
+the core stdlib. The `Acknowledge` action lists of `std:nav` move with them. The three native hop
+and jump routines of `std:nav` (`NavHopHead`, `NavHopTail`, `NavJumpHome`,
+`V/vortex_stdlib.hpp:91-130`) stay, as do `std:zigzag`, `std:goal`, and the other core modules.
+Shared UI and bridge modules go to `apps/common/ui/vortex_stdlib_ui.*`, installed by `VortexHost`.
+The `std:xuzz` and `std:xudu` catalogs go to `apps/xuzz/`, installed by `xuzz_app` at startup
+through the public installer.
 
-OAF-1 through OAF-10 retain their audited meaning unless amended here. OAF-11 through OAF-18 are the
-module/ABI cards funded by this proposal. Sizes are S/M/L/XL as in the opcode audit. “Owner” marks a
-core/format decision requiring owner approval.
+## 14. Proposal Register
 
-| Order | Card   | Depends on            | Class / size          | Deliverable and format impact                                                                                                                                                                     |
-| ----: | ------ | --------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-|     1 | OAF-1  | —                     | Owner / M             | Generalize five shared opcode names and `ScalarLeaf`; leave 58/65 unchanged for now. No ops-format bump or fixture regeneration.                                                                  |
-|     2 | OAF-2  | OAF-1                 | Owner + VAgent / M    | Move VAgent validatable/impure policy out of `OpcodeInfo`; exact table parity. No format change.                                                                                                  |
-|     3 | OAF-3  | OAF-1                 | Owner + frontends / M | Remove zero-input `Neg`/`Abs`/`Not`; make `Cut` strict 1-in/0-out; update VPL/Vicon/stdlib emitters. No format change; malformed forms refuse.                                                    |
-|     4 | OAF-11 | OAF-1, OAF-3          | Owner / XL            | Canonical module manifest/descriptor/identity, opaque handles, value/fault/budget core, resolver/lifecycle, module-owned `d.module.*` projection. Module manifest format 1. Ops format unchanged. |
-|     5 | OAF-4  | OAF-11                | Owner + VQL / L       | Contract-executor service seam and VQL executor installation on every worker. Contract cell tree and ops format unchanged.                                                                        |
-|     6 | OAF-12 | OAF-11                | Owner + VQL / L       | Callable/closure/inline-template ABI; raw scalar primitives 111–118; `std:scalar` and `std:vql`; extract `VqlAdd`. Ops format unchanged; stdlib transcript/fixtures rechecked.                    |
-|     7 | OAF-5  | OAF-2, OAF-11         | Owner + VAgent / L    | Direct-head `RunCall`/`RunResume`; `$owner` and member resolution move to VAgent. VAgent lineage shape 4→5; ops format unchanged.                                                                 |
-|     8 | OAF-6  | OAF-4, OAF-11         | Owner / L             | Split source frontends out of mesh core; install module/service closure in workers; generic scheduler/checkpoint hooks. Mesh artifact v1 and job wire fields unchanged.                           |
-|     9 | OAF-7  | OAF-4                 | Frontend / M          | Move `VortexHost` to application/UI composition. No format change.                                                                                                                                |
-|    10 | OAF-8  | OAF-7, OAF-11         | Owner / L             | Public module installer; move UI/Xuzz/bridge modules out of core stdlib. Stdlib genesis changes; regenerate transcript and recheck embedded stdlib fixtures. Ops format unchanged.                |
-|    11 | OAF-13 | OAF-11, OAF-6, OAF-8  | Owner / L             | Grants/capability enforcement, sandbox profiles, multi-dimensional budgets, determinism/trace and debug services. No format change by itself.                                                     |
-|    12 | OAF-14 | OAF-11, OAF-13        | Owner / XL            | Deterministic module packages, one promotion path, cross-store locators, mesh closure installation and portable values. Module manifest format 1 finalized; no ops bump.                          |
-|    13 | OAF-9  | OAF-5, OAF-8, OAF-14  | Owner / XL            | Remove frontend-only core dimensions and move image registration to VAgent. Ops format 8→9 unless a concrete diff proves unchanged; regenerate all binary fixtures.                               |
-|    14 | OAF-15 | OAF-4, OAF-12, OAF-14 | Owner + VQL/VPL / L   | Migrate VQL/VPL to module descriptors, per-def/view exports, explicit session/data bindings, and source import resolution. Delete `targetLibrary`. No new format version.                         |
-|    15 | OAF-16 | OAF-5, OAF-14         | Owner + VAgent / L    | VAgent module exports/imports/initializer/replay descriptors over the shared loader. No second lineage bump unless its shape changes again.                                                       |
-|    16 | OAF-17 | OAF-14, OAF-15        | Owner + frontends / L | Vprolog arity-correct logic packages, Vicon procedure/generator exports, VLACE import/prelude/thunk mapping. No format change.                                                                    |
-|    17 | OAF-18 | OAF-12, OAF-15        | Owner + VQL / L       | Extract `VqlCompare`; establish `TargetValueEquals` or the approved shape/path service seam; retire 58 after the gate. No ops-format bump.                                                        |
-|    18 | OAF-10 | all above             | Tests/docs / M        | Conformance matrix, boundary checks, docs/status updates, full build/test/format/lint gate. No format change.                                                                                     |
+Every change to an existing engine, core, stdlib, VM, arena, store, mesh, or runtime file is an
+entry here, and every entry needs owner approval. A change that can live in a caller or compiler is
+not in this register; those frontend files are listed at the end of the section. "Why not in the
+caller" is the argument that the change cannot live there. "Fallback" is what happens if the owner
+declines. Entries are `PR-1` to `PR-22`; the number is only an index. `PR-21` and `PR-22` are
+required (U-Q18), and `PR-20` covers all eighteen cell-keyed tables.
 
-### OAF-11 — Canonical module manifest, handles, and lifecycle
+| PR    | Cards                              | Existing files touched                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Why it cannot live in the caller or compiler                                                                                                                                                                                                                                                                                                                                                                            | Price                                                                                                                                                                                                                                                                                                                                                                                                         | Fallback if declined                                                                                                                                                                                                                                                                                                                                                                  |
+| ----- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PR-1  | OAF-1                              | `V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`, `V/vortex_string.cpp`, `V/program_export.cpp:363-369`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Opcode identity and the mask special case are core facts                                                                                                                                                                                                                                                                                                                                                                | Rename five `Vql*` rows (64, 66, 68, 76, 96) and `Family::VqlScalar`; ordinals unchanged; no format change; labels in transcripts move                                                                                                                                                                                                                                                                        | Keep the `Vql*` names; §12 uses them already, so nothing else depends on the rename                                                                                                                                                                                                                                                                                                   |
+| PR-2  | OAF-2                              | `V/opcode_table.hpp` (remove `vagentValidates`, `impure`, `vagentCanonicalIn/Out`), `X/vagent/meta.cpp:123-154`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | The policy fields sit in `OpcodeInfo`, a core row                                                                                                                                                                                                                                                                                                                                                                       | VAgent tables must stay cell-for-cell identical; tested, not assumed. The seven `impure` rows all carry `sourceMutatingFrom`, which stays and is the core structural-write test (§9.2), so no exclusion is lost                                                                                                                                                                                               | Leave VAgent policy in `OpcodeInfo`; then §9.2's predicate may not read `impure` either, and uses `sourceMutatingFrom` alone                                                                                                                                                                                                                                                          |
+| PR-3  | OAF-3                              | `V/opcode_table.hpp` (`Neg`, `Abs`, `Not`, `Cut` forms), `V/vortex_vm.{hpp,cpp}` (strict one-input `Cut`; a cut floor, one `std::size_t` that `cut(barrier)` clamps to, set at each call entry and `pull`), `V/mesh_evaluator.cpp`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | The VM and mesh acceptance must agree with the corrected descriptor, and the floor is read inside `cut`, which a caller cannot intercept                                                                                                                                                                                                                                                                                | VPL, Vicon, and stdlib emitters change in the same card (Vicon `until` captures `ChoiceDepth`, §7.5); malformed forms refuse; no format change; one field and one `std::max` in `cut`                                                                                                                                                                                                                         | Keep the legacy forms and their refusals documented. Without the floor, `verify` refuses a `Cut` whose barrier is a constant or has no producer and accepts a `ChoiceDepth` output or an `Add` or `Sub` of one with a constant (§7.5); the guarantee weakens to "no literal cut crosses a scope"                                                                                      |
+| PR-4  | OAF-4                              | `V/vortex_contracts.cpp:8-9`, `V/vortex_vm.hpp` (`setContractExecutor`), `X/vql/execution.cpp`, `X/vql/compiler.cpp` (the `VQLCompiler` constructors install the executor); a `VmSetup` parameter in `V/mesh_actor.{hpp,cpp}:190,323`, `V/spool_mesh.{hpp,cpp}:113`, and `V/or_parallel.{hpp,cpp}:412`; composition roots that call the helper: `V/vortex_host.cpp:150` and the host's `primary_`, `X/quoted_structure.cpp:358`, `apps/vagent/main.cpp:135`, `apps/vquery/main.cpp:431,717`, `apps/vqueryc/main.cpp:120`; and the 17 test files that name a contract opcode or call `setContractCoordinator` (§7.9)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | The VM runs VQL policy through direct includes, and the mesh runtime files create VMs that run sealed VQL with no compiler in sight; they cannot call a `vql/` helper without adding the include edge this entry removes                                                                                                                                                                                                | One executor pointer per VM; three mesh files gain one `VmSetup` parameter and no `vql/` include; a missing executor fails by name; `worker_context.hpp` gains no VQL include; the 17 tests install through one `tests/support/` helper                                                                                                                                                                       | Keep the VQL include and record it as layering debt                                                                                                                                                                                                                                                                                                                                   |
+| PR-5  | OAF-5                              | `V/vortex_vm.cpp:3873-4037` (`RunCall`/`RunResume`), `X/vagent/records.hpp:150`, `X/vagent/compiler.cpp`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | The VM follows symbol heads and skips `$owner` by name                                                                                                                                                                                                                                                                                                                                                                  | VAgent lineage shape 4 becomes 5; old lineages are refused by number                                                                                                                                                                                                                                                                                                                                          | Keep the VAgent special case in the VM                                                                                                                                                                                                                                                                                                                                                |
+| PR-6  | OAF-6                              | `V/mesh_evaluator.{hpp,cpp}`, `V/mesh_jobs.*`, `V/mesh_host.*`, `V/mesh_actor.*` (the VAgent `P16` ceremony coupling, `V/mesh_actor.hpp:260-273`); `SyntaxLimits::tokens` split into an artifact cap and a parser bound (`V/mesh_evaluator.hpp:26-30`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Source-language switches sit inside the mesh core: `ImmutableJob` carries a `Frontend` and `MeshHost` decodes and dispatches on it (`V/mesh_jobs.hpp:18-25`, `V/mesh_host.cpp:377-384`)                                                                                                                                                                                                                                 | Code move; wire bytes unchanged, proven by a byte-comparison test; no `ImmutableJob` field added                                                                                                                                                                                                                                                                                                              | Keep as is; layering debt, and the artifact cap stays the parser's token bound                                                                                                                                                                                                                                                                                                        |
+| PR-7  | OAF-11, OAF-14                     | `Z/arena_manifold.{hpp,cpp}` (`PromotionBudget::followEdge`, consulted before the walk discovers a `pos` or `neg` neighbour, `:3176-3206`, and for a relocated handle's target, `:3146-3151,3178-3188`; a borrowed `function_ref` over `(from, optional dimension, direction, to)`), `V/vortex_stdlib.cpp:3553-3791` (both exporters call `Store::sliceGenesis` on a destination with no home and pass the arena's dimension rank as `carriedDimensions`; the importer is factored into `importCells` in `module_loader`, which takes the caller's dimension list, maps each dimension by name, copies no `d.dims` or `d.stdlib` link, reads a base or an arena, and returns the module cells and the cell map, §6.9), `V/vortex_stdlib.hpp:597-600`, `V/vortex_host.cpp:579,698-715`, `V/program_export.cpp`, and `tests/xuzz/vortex_stdlib_test.cpp:755` (seeds its store)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | The promote walk follows every link, so a module on the shared `d.stdlib` rank cannot be bounded by a caller; and three roads vouch reference cells by three rules                                                                                                                                                                                                                                                      | One predicate call per discovered neighbour and per vouched handle; a caller that passes none pays one branch. One closure walk, linear in the closure size, run before the promote and supplying the vouch list. The promotion bound becomes a setting. One `Store::setLink` after the promote writes the publication link; the six importer callers write it themselves. `finish` no longer promotes (§6.9) | The loader builds the generation directly with `Store::makeCell`, `setLink` and the other `make*` calls in an order it controls (duplicating the emission switch at `Z/arena_manifold.cpp:3515-3561`); each road keeps its rule and "one primitive" weakens to "one typed vouch interface, three callers"                                                                             |
+| PR-8  | OAF-7, OAF-8                       | `V/vortex_host.{hpp,cpp}` (moved to `apps/common/ui/`), `V/vortex_stdlib.{hpp,cpp}` (installer seam; UI, Xuzz, bridge modules out), `Makefile` (the `xuzz_test` link line, `:1054-1057`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | The stdlib's installer and the host's composition root are core files, and the layering rule forbids the UI modules living in `apps/common/xanadu/`                                                                                                                                                                                                                                                                     | `group_opcode_transcript.txt` regenerated; worker-start latency measured (gate, §7.10); the 52 tests that include the host change their path and link one more object                                                                                                                                                                                                                                         | Leave UI modules in the stdlib and the host where it is                                                                                                                                                                                                                                                                                                                               |
+| PR-9  | OAF-9                              | `X/segmented_ops_spool.hpp:85-97`, `V/vortex_core.hpp` (`SystemDimensions`), `V/vortex_vm.cpp`, fixtures                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Frontend-only dimensions are in core genesis                                                                                                                                                                                                                                                                                                                                                                            | Conditional ops format 8 to 9; bump only if the persisted core-genesis shape changes; all binary fixtures regenerated if so                                                                                                                                                                                                                                                                                   | Leave the frontend dimensions in core                                                                                                                                                                                                                                                                                                                                                 |
+| PR-10 | OAF-11, 15, 16, 17                 | `V/vortex_core.{hpp,cpp}` (`findModule`, `getOrCreateModule`, `exportSymbol`), `V/vortex_stdlib.{hpp,cpp}` (`resolve`, `has`, `call`, `routineBindings_`, `RoutineKind`), `X/vql/compiler.cpp:1452`, `X/vpl/compiler.cpp:1004`, `V/vortex_host.cpp`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | First-match resolution and unconditional append live in the engine; the resolver and builder must live below every frontend                                                                                                                                                                                                                                                                                             | About 150 call sites of `call`, `resolve`, and `has` change (§13.1 names their owners); per-export kind scalar; one reference cell where a definition has several exports                                                                                                                                                                                                                                     | Keep first-match resolution private to `std:*` bootstrap and route only non-`std:` modules through the loader; keep the one-string `resolve` for `/`-free module paths                                                                                                                                                                                                                |
+| PR-11 | OAF-11, 8                          | `V/vortex_stdlib.{hpp,cpp}` (`bootstrap`, `bootstrapCells_`), `V/vortex_host.cpp:151,156`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | The duplicate-append is in the stdlib constructor path and the host's two extra calls                                                                                                                                                                                                                                                                                                                                   | A path and `ModuleId` check before building; `WorkerContext` is not reordered (§7.14); `bootstrapCellCount` becomes a property of the installed generation; test: one export per `(module, symbol)` after a host plus one worker context                                                                                                                                                                      | Keep first-match resolution to hide the duplicates, and forbid a duplicate-refusal rule for `std:*`                                                                                                                                                                                                                                                                                   |
+| PR-12 | OAF-11                             | `X/vagent/lineage.{hpp,cpp}` (`kGenesisDimensionNames`, `dimensionVocabulary`), `V/vortex_core.cpp` (module dimension minting)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | The lineage filing sweep enumerates a fixed vocabulary and would leave `d.module.*` as arena-side twins                                                                                                                                                                                                                                                                                                                 | 33 dimension names filed (listed in §6.2 and §9.1); minting only with no mark outstanding                                                                                                                                                                                                                                                                                                                     | Refuse module publication in a forked lineage                                                                                                                                                                                                                                                                                                                                         |
+| PR-13 | OAF-11                             | `V/vortex_core.hpp:247-336` (`FaultKind` and `ContractViolationKind` move to the new `V/fault_kind.hpp`, and `FaultKind` gains `PublishedWrite` (§7.7); `ExecutionResult::stopped` and `steps`), `V/vortex_vm.cpp` (the stop-token exit and each return of `run`, `:5658-5754`); `ExecutionResult::budgetDimension` is PR-19's, in the same header                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `End`, `Failed`, and `Cancelled` are not distinguishable from an `ExecutionResult` that carries two kinds, and the consumer header cannot include the engine header that holds them                                                                                                                                                                                                                                     | Header split with no behavior change; one flag set at one site; one counter assignment per return of `run`; the 596 other sites stay untyped                                                                                                                                                                                                                                                                  | The ABI reports `Internal` for every VM failure, and `module_abi.hpp` defines its own `FaultCode` with an explicit mapping (giving up "one enum"). The rows that weaken are listed in §7.7                                                                                                                                                                                            |
+| PR-14 | OAF-11                             | `V/vortex_vm.{hpp,cpp}` (`executing_` depth, accessor), `V/vortex_stdlib.cpp:610-616`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | A service calling back into the VM is only stoppable where the VM holds the flag                                                                                                                                                                                                                                                                                                                                        | One increment and one decrement per `step`, measured by the OAF-11 benchmark; one compare per ABI entry                                                                                                                                                                                                                                                                                                       | Services get no `Context&` or `VortexStdLib&`, by review; §16 drops the reentrancy row                                                                                                                                                                                                                                                                                                |
+| PR-15 | OAF-11                             | `V/vortex_stdlib.cpp:810,829,847` (literals), `X/system_docs.{hpp,cpp}` (fourteen keys, §7.8)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | The literals are in core routines and the setting names are in the settings table                                                                                                                                                                                                                                                                                                                                       | Fourteen documented defaults, five of them the root budget; the `100` cap rises to the VM default 100000                                                                                                                                                                                                                                                                                                      | Keep the literals and document them as fixed ceilings (violates the no-arbitrary-ceilings rule)                                                                                                                                                                                                                                                                                       |
+| PR-16 | OAF-12b, OAF-18 (both conditional) | `V/opcode_kind.hpp`, `V/opcode_table.hpp`, `V/vortex_vm.{hpp,cpp}`, `V/vortex_string.cpp`, `V/vortex_comparison.{hpp,cpp}`, `X/vagent/meta.cpp` (detail: extraction document §7)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The primitives need VM acceptance and mesh metadata; retiring 58 and 65 edits their rows. Not funded under the default outcome                                                                                                                                                                                                                                                                                          | New opcode rows. As designed `a + b` fails its gate (§12)                                                                                                                                                                                                                                                                                                                                                     | Keep 58 and 65 as VQL-owned extension opcodes and do not land OAF-12b. This is the default outcome (U-Q1)                                                                                                                                                                                                                                                                             |
+| PR-17 | OAF-16                             | `X/vagent/genesis.cpp:344-358`, `X/vagent/decls.cpp:116-125`, `:1194-1211` (lowering stops registering a directory on `home`), and `:2035-2048` (the image records move to the runner), `X/vagent/decls.hpp:64-71` (the `directory` field, which lowering no longer fills), `X/vagent/executor.cpp:62-71,229` and `:226-231`, `X/vagent/adapter.cpp:339-345` (the own-module scans read the `ownModule` record), `X/vagent/meta.hpp:272-281`, `X/vagent/lineage.cpp:98-125,215-240` (both lineage promotes take the collector's vouch list), `apps/vagent/main.cpp:127-146` (the runner: ABI context, find-or-replace registration, the three `home +d.vars` records, teardown before `unload`), and the three suites that read the directory (`tests/xuzz/vagent_decls_test.cpp`, `vagent_executor_test.cpp`, `vagent_adapter_test.cpp`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Run-time graft rewrites the published symbol rank, and event lookup is a first-match scan across every module: both read and write the core rank                                                                                                                                                                                                                                                                        | Graft and learn rewrite the instance image's symbol rank, or publish a generation per graft (priced in OAF-16); four hand-written projections move to the explicit own-module and import table; `var.slot` state needs no change because it lives in the image; the directory registration moves from lowering to the runner, and the two lineage promotes convert here and not in OAF-14 (§11.3)             | Keep graft rewriting the rank, keep first-match event lookup, and refuse module publication for agent lineages                                                                                                                                                                                                                                                                        |
+| PR-18 | OAF-11                             | `V/logic_relations.cpp:53-87`, `tests/xuzz/logic_relations_errors_test.cpp:263-296`, `V/vortex_stdlib.cpp:2796-2889` (`renderTerm` made iterative), `V/logic_compile.hpp:65-76` (`PredicateKey` and its hash move to `V/predicate_key.hpp`, which `logic_compile.hpp` includes; `FrameLimitScope` and the cycle test `isCyclic` of `V/logic_compile_core.cpp:230-251,277-308` are declared there, moved out of the anonymous namespace with the constants they read, `kLogicMaxFrameDepth`, `kLogicMaxLocalsPerFrame`, `kLogicMaxDescriptorRecords` (`:44-56`) and `kCyclicText` (`:310`))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | The relations read `+d.values` directly as the entry op, the first-slash test pins the opaque-name rule, and the consumer header needs the key without the engine headers                                                                                                                                                                                                                                               | Reader follows an export's reference cell where one exists; the test keeps its `a/b` and `m,1` cases; a move of `PredicateKey`, `FrameLimitScope`, `isCyclic`, and the four constants they read, with no change to users; the context needs `FrameLimitScope` for `query` (§7.8) and the cycle test for `renderTerm` (§7.3)                                                                                   | Keep exports of unique definitions direct links, and refuse sharing; the ABI defines its own key type and converts                                                                                                                                                                                                                                                                    |
+| PR-19 | OAF-11                             | `Z/arena_manifold.hpp` (`scratchLimit()`, `scratchBytes()`, `setScratchLimit(std::optional<std::size_t>)`, and `setAllocationLimitForTesting` renamed to a production `setCellCeiling(std::uint32_t)`, 14 test uses in five files; `:707-742,1414-1417`), `Z/arena_manifold.cpp:2036-2056` (the cell-ceiling throw becomes a `BudgetExhausted` with the same text; the fuel and scratch throws name their dimension), `Z/budget_exhausted.hpp` (`BudgetDimension`, an optional member, a second constructor), `V/vortex_core.hpp:277-336` (`faultOf` returns `{kind, dimension}`, `ExecutionResult::fault` takes it, and `budgetFailure` takes a dimension), `V/vortex_vm.cpp` (the 17 `faultOf(error)` sites, 14 `.fault =` initializers and three `Refusal{}` returns, and the cycle stops at `:1391,5756`), the four other `maxCyclesMessage` stops (`V/vortex_apply_lens.cpp:26`, `V/vortex_apply_shape.cpp:138`, `V/vortex_shape_project.cpp:48`, `V/vortex_streams.cpp:247`), `V/vortex_contracts.cpp:191`, `V/vortex_resume.cpp:104`, `V/vortex_frames.cpp:474-475` (the depth stop), `V/vortex_closures.cpp:807,838-840,868-870,1261` and `V/vortex_vm.hpp:179-181` (`ClosureDescriptorError` gains a `fault` member: the two lifetime closure-cap stops become typed `Budget`, the catch at `:868-870` keeps the fault instead of dropping it, and `CreateClosure` forwards it); each names its dimension where it has one | `scratchLimit_` and `scratch_` are private and `setExecutionLimits` overwrites all three limits; the only cell-ceiling setter is named `...ForTesting`; a caller cannot restore a parent's unlimited scratch; the plain `std::runtime_error` at the ceiling types as no fault (`faultOf`, `V/vortex_core.hpp:277-282`); and `BudgetExhausted` carries no dimension, so `BudgetDetail` could not be produced             | Four inline accessors, one enum, one constructor, ten typed sites (three arena, six cycle, one depth), and the two closure-cap stops with one new member; `BudgetExhausted` stays a `std::runtime_error` and the cell message is unchanged, so `tests/xuzz/arena_federation_test.cpp:1266` still passes; no hot-path change                                                                                   | The ABI reports `scratchBytes` as unlimited and unmetered, a cell-ceiling stop as `Internal`, and every `BudgetDetail` as `nullopt`; it sets `cells` through `setExecutionLimits` only for a context no actor owns, because any scratch value other than the grant's `maxOutputBytes` overwrites its cap (`V/mesh_actor.cpp:200-204`); §16.1 drops those cases from the "Budgets" row |
+| PR-20 | OAF-11                             | `V/vortex_vm.{hpp,cpp}`, `V/vortex_resume.cpp`, `V/vortex_bindings.cpp:177,298-330,658-660`: `VORTEX_VM_CELL_TABLES(X)` declares the 18 rows (19 members) of §7.14 once, and generates the sites listed below the table; `pruneAssemblyState`, `forgetCells(std::span<const CellRef>)`, and `rekeyAfterReclaim(const Reclaimed &)` walk it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | The containers are private (`V/vortex_vm.hpp:1015-1075`); a `ChoicePoint` restores only some of them; `reclaim` rewrites none, and `pruneAssemblyState` drops only a key the arena no longer holds (`V/vortex_vm.cpp:531-556`), so after a renumbering it leaves entries that name other cells; and `ReturnFrame` leaves result-slot keys that only the VM can erase (`V/vortex_frames.cpp:904-916`)                    | No hot-path cost: no journal and no hook at an insert site. At least seven hand lists over the tables become one. `rekeyAfterReclaim` is one pass over nine tables plus one memo, once per collection; `forgetCells` is a few lookups per table at a call end; `pruneAssemblyState` is one pass per truncating end                                                                                            | The context calls the existing `pruneAssemblyState()` and nothing else, which can leave a key that names a survivor after a renumbering, so it never collects: no `reclaim_cells` trigger, `publish` does not collect, `oldGenerationCollected` is always `false`, and a host recycles the context (`retention()`, §7.14)                                                             |
+| PR-21 | OAF-11                             | `Z/arena_manifold.{hpp,cpp}`: `reclaim` takes an option `olderLinksOwned`. When it is set, the loop at `:2947-2967` marks the target of each below-floor link end or `OpHandle` value into the moving range as a root instead of refusing, and the copy loop that already renumbers every holder (`:3038-3048`) rewrites it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | The refusal protects an owner that may hold the number. A context hands out no number: its holders are the registry (rewritten from `moved`), the VM containers (rekeyed), and C++ caches below the base region. Only the arena can take the link as a root, because the mark phase starts only from `roots` (`:2972-2976`) and a caller-side predicate would leave a vouched cell unmarked and the older link dangling | No new scan, since the loop already runs, and one mark per such link; a caller that does not set it, VQL's `pinEverything` included, is unchanged. Required (U-Q18): installer routines and VAgent's registration put state below the floor (§7.14)                                                                                                                                                           | A refusal pushes a region that is never popped, so state that is updated after a decline or a publication keeps declining; `retention()` shows it and the host recycles the context (§7.14); installer routines called with a reference actual do the same from the first call                                                                                                        |
+| PR-22 | OAF-11                             | `Z/arena_manifold.{hpp,cpp}`: one const accessor `trailSince(std::uint32_t trailSize) -> std::span<const TrailEntry>`. The context reads its position pair, `{trailSize(), shadowCount()}`, from the two public getters (`:1151,765`) before it pushes a call's sentinel, takes trail names from `TrailEntry::saved.birthOp`, and takes shadow names from the already-public `shadowOrder().subspan(shadowCount)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `trail_` is private, and `wroteOlderCellSince` answers a boolean and tests each entry against every shadow (`:2540-2560`), so a caller cannot ask which cells were written                                                                                                                                                                                                                                              | No hot-path change. One pass over the entries and shadows of a call at its outcome, each tested by binary search against the published ranges (§6.4)                                                                                                                                                                                                                                                          | No dynamic check: `PublishedWrite` cannot be raised, a program that computes a subject in `S` corrupts shared code for every later call until an export or `instantiate` recomputes the id, and the write-scan rows of §16.1 are dropped                                                                                                                                              |
 
-**Scope.** Add `module_abi.hpp`, `module_descriptor.{hpp,cpp}`, `module_identity.{hpp,cpp}`,
-`module_loader.{hpp,cpp}`, and `module_runtime.{hpp,cpp}`. Implement `ModuleId`, canonical bencode,
-`ExportKey`, `RoutineDescriptor`, `LogicPackageDescriptor`, `ViewDescriptor`, the module-owned
-`d.module.*` cell projection, exact dependency/alias resolution, atomic publication, instance
-initialization, opaque handles, `Absent`/scalar/reference values, `OwnedValue`, `CallScope`,
-`StreamHandle`, `Fault`, and one `BudgetLedger`. Add `ModuleBuilder` and a test-only fixture module
-builder. Do not modify a frontend or remove `exportSymbol` yet.
+**PR-20 in detail.** Each row of the macro has a class (persistent or transient), a shape (a
+cell-keyed map or set, the optional `streamCursor_`, or the resume pair, whose `resumeValues_` is
+keyed by token id), and a flag for whether a `ChoicePoint` restores it. The macro generates the
+`VortexVM` members (names unchanged), the `ChoicePoint` fields, the push initializer (`:2101-2121`),
+one `restoreFrom(ChoicePoint &&)` that all three restore sites call (`backtrack` `:2166-2179`,
+`abortOwnedMutationGroups` `:480-493`, and `abortScopedChoices` `:2262-2282`; it swaps, since the
+donor dies), `ChoiceSnapshotView` and its initializer (`:52-66,2031-2035`), the plain `size()` terms
+of `countSnapshotEntries` (`:70-125`), `forEachCellKeyedTable`, and `isQuiescent()`, the
+`snapshotBindings` predicate that `:177`, `:298-325`, and `:658-660` share. The per-backing erase of
+`setCursorOpcode` (`:640-649`) walks the rows flagged for it. `rekeyAfterReclaim`, for a quiescent
+VM only, clears the nine transient tables, rebuilds the nine persistent ones with their keys and the
+cells their entries name renamed through `moved`, and rewrites shared payloads through one pass-wide
+memo. Two hand lists remain: the expansion weights of `countSnapshotEntries` for `streams_`,
+`iterators_`, and `activationFrames_`, which need each payload's structure, and the eight-table swap
+of `restoreBindings` and the RestoreBindings opcode (`V/vortex_bindings.cpp:251-281`), which
+serializes a chosen subset under its own limits. A `static_assert` ties the macro's restore flags to
+the field count of `ChoicePoint`, so a table added without one fails to build.
 
-**Required edge behavior.** Duplicate export keys, self-import, dependency cycles, a selector naming
-a missing export, ABI major mismatch, unknown required extension, malformed canonical bencode, and
-initializer failure all leave the registry unchanged. The initializer of a dependency runs first and
-only once. Handles carry generations; scope exit invalidates temporary handles. No public header
-mentions `CellRef`, `VortexVM`, or `ArenaManifold`.
+**Not in this register.** Scope rollback and the per-call sentinel (the existing `ChoicePoint` and
+`pushChoicePoint`), the cursor pool and the unlinking of foreign cursors (`spawnCursor`,
+`setCursorOpcode`, and the arena's `unlink` are public), `ContextBase::setup` (a new producer-header
+field), collection (`compact` and `reclaim` are public; the shared `V/reclaim_roots` function is new
+code; the table repair is PR-20), fuel (`workRemaining` and `restoreWorkRemaining` exist), frame
+limits (`frameLimits()` and `setFrameLimits()` are public), actor admission (the existing
+`ActorGrant`), mesh artifact v1 (unchanged), `module.bencode` (new files only), and the new
+`module_*` files (new code). The stop-token flag, the step count, and the header split are inside
+PR-13.
 
-**Format/tests.** Module manifest format 1 is introduced. Ops format stays 8. Add
+**Frontend files changed (no register entry: they are callers).** `X/vql/*` (`compiler.hpp`,
+`compiler.cpp`, `vql_engine.*`, `reclaim.cpp`, `compile_*`, `frame_eligibility.hpp`),
+`X/vpl/compiler.*`, `X/vagent/*` (checker, compiler, records), `X/vicon/compiler.*` (`until`,
+`emitUntil` at `:767`, and the export stubs of §11.4), `X/vprolog/compiler.*`, `X/vlace/*`. They
+change to use the builder and the descriptors and delete their private tables.
+
+### 14.1 OAF cards mapped to proposals
+
+The Cards column of §14 is the map. OAF-1 to OAF-6 and OAF-9 carry PR-1 to PR-6 and PR-9 in order;
+PR-8 is shared by OAF-7 and OAF-8, and OAF-8 also carries PR-11. OAF-11 carries PR-10 to PR-15,
+PR-18 to PR-22, and the bounded promote and importer of PR-7 (`followEdge`, the vouch list the
+closure walk collects, and `importCells`), which `finish` and the instance image need; OAF-15,
+OAF-16, and OAF-17 carry the caller side of PR-10, and OAF-16 also PR-17. OAF-14 carries the rest of
+PR-7: converting `exportProgram` and `exportModuleToStore` to that primitive, the host vouch rule,
+and the promotion-bound setting. OAF-16 converts the two lineage promotes with PR-17. OAF-12b and
+OAF-18 carry PR-16, both conditional. OAF-10, OAF-12, and OAF-13 carry none.
+
+## 15. Dependency-ordered OAF cards
+
+OAF-1 to OAF-10 are the cards of the opcode and frontend audit; this table restates each in one line
+so the document is self-contained. OAF-11 to OAF-18 are the module and ABI cards. Sizes are S, M, L,
+XL. Every card that touches existing core files names its register entries (§14.1) and needs owner
+approval.
+
+| Order | Card    | Depends on                   | Size | One-line scope                                                                                                                                                                                                                                                                                                                                                                                                                           | Format impact                                                      |
+| ----: | ------- | ---------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+|     1 | OAF-1   | none                         | M    | Rename opcodes 64, 66, 68, 76, 96 to neutral names, ordinals unchanged; rename `Family::VqlScalar`; leave 58 and 65.                                                                                                                                                                                                                                                                                                                     | None; no fixture regeneration.                                     |
+|     2 | OAF-2   | OAF-1                        | M    | VAgent validatable and impure policy out of `OpcodeInfo`; tables identical.                                                                                                                                                                                                                                                                                                                                                              | None.                                                              |
+|     3 | OAF-3   | OAF-1                        | M    | Remove zero-input `Neg`, `Abs`, `Not`; `Cut` strict one input, no output, with a VM cut floor; Vicon `until` captures `ChoiceDepth`; update VPL, Vicon, stdlib emitters.                                                                                                                                                                                                                                                                 | None; malformed forms refuse.                                      |
+|     4 | OAF-11  | OAF-1, OAF-3                 | XL   | Manifest, descriptors, `ModuleId`, resolver, lifecycle, handles, values, faults, budgets, LIFO scopes, cursor pool, settings, arena accessors, the VM table repair (PR-20), `olderLinksOwned` (PR-21), the write scan (PR-22), the bounded promote and `importCells` of PR-7, the instance image, `retention()`, the shared `V/reclaim_roots` collection that `VQLEngine::reclaim` also calls; `ModuleBuilder`; the 147 test call lines. | Module manifest format 0; ops format unchanged.                    |
+|     5 | OAF-4   | OAF-11                       | L    | Contract-executor seam; VQL executor installed by frontend constructors, composition roots, and a `VmSetup` parameter on the three mesh runtime files (§7.9).                                                                                                                                                                                                                                                                            | None.                                                              |
+|     6 | OAF-12  | OAF-11                       | L    | Callable and closure ABI: descriptor derivation, frame, fragment, generator, and logic entries, `createCallable`. No template machinery.                                                                                                                                                                                                                                                                                                 | None.                                                              |
+|     7 | OAF-5   | OAF-2, OAF-11                | L    | Direct-head `RunCall` and `RunResume`; `$owner` and member resolution move to VAgent.                                                                                                                                                                                                                                                                                                                                                    | VAgent lineage shape 4 to 5; ops format unchanged.                 |
+|     8 | OAF-6   | OAF-4, OAF-11                | L    | Source frontends out of mesh core; generic scheduler and checkpoint hooks; artifact cap split from the parser bound.                                                                                                                                                                                                                                                                                                                     | Mesh artifact v1 and job fields unchanged.                         |
+|     9 | OAF-7   | OAF-4                        | M    | Move `VortexHost` to `apps/common/ui/`; link line.                                                                                                                                                                                                                                                                                                                                                                                       | None.                                                              |
+|    10 | OAF-8   | OAF-7, OAF-11                | XL   | Installer seam; the 120 stdlib `exportSymbol` sites and 5 host call sites move; UI, Xuzz, and bridge modules out of the core stdlib; idempotent bootstrap; lazy op enumeration; worker-start gate.                                                                                                                                                                                                                                       | Stdlib transcript regenerated; ops format unchanged.               |
+|    11 | OAF-14  | OAF-11, OAF-6, OAF-8         | XL   | Deterministic packages, the two exporters (`exportProgram`, `exportModuleToStore`) moved onto the OAF-11 promote with the id compare of §6.9 and genesis seeding, a last-written publication link, cross-store locators, origin, mesh admission by `programRef`.                                                                                                                                                                         | Module manifest format 1; no ops bump.                             |
+|    12 | OAF-9   | OAF-5, OAF-8, OAF-14         | XL   | Remove frontend-only core dimensions; the `d.image-*` dimensions to VAgent.                                                                                                                                                                                                                                                                                                                                                              | Ops 8 to 9 only if the core-genesis shape changes; fixtures if so. |
+|    13 | OAF-15  | OAF-4, OAF-12, OAF-14        | L    | VQL and VPL per-def and view exports; session export; delete `targetLibrary`.                                                                                                                                                                                                                                                                                                                                                            | None.                                                              |
+|    14 | OAF-16  | OAF-5, OAF-14                | L    | VAgent exports, imports, initializer; the runner registers the image's agent and files its records; the two lineage promotes convert; graft on the instance image; replay recipe.                                                                                                                                                                                                                                                        | No second lineage bump unless the shape changes.                   |
+|    15 | OAF-17  | OAF-14, OAF-15, OAF-16       | L    | Vprolog arity packages, Vicon exports, VLACE imports and prelude; **delete `findModule`, `getOrCreateModule`, the unconditional `exportSymbol`, first-match `resolve`, and the empty-vector `call`**.                                                                                                                                                                                                                                    | None.                                                              |
+|    16 | OAF-12b | OAF-12, U-Q1                 | L    | Conditional, not funded under the default; detail in the extraction document (§6.1): inline templates, `std:vql/add`, four scalar rows, PR-16.                                                                                                                                                                                                                                                                                           | Append-only opcode rows only if the gate passes; ops unchanged.    |
+|    17 | OAF-18  | OAF-15; OAF-12b if rows land | L    | Conditional (extraction document §6.2): `VqlCompare` extraction if the owner accepts the policy rows (U-Q1).                                                                                                                                                                                                                                                                                                                             | None.                                                              |
+|    18 | OAF-10  | all above                    | M    | Conformance matrix, boundary checks, docs, full gate.                                                                                                                                                                                                                                                                                                                                                                                    | None.                                                              |
+|    19 | OAF-13  | none funded                  | -    | Extension tier (§17). Unfunded until a named consumer exists; not a dependency of any card above.                                                                                                                                                                                                                                                                                                                                        | None.                                                              |
+
+**OAF-9's format decision.** OAF-9 decides the ops-format bump with its own diff in hand: it bumps 8
+to 9 only if the persisted core-genesis shape changes. If it does, `X/segmented_ops_spool.hpp:85-97`
+gets the version-9 history entry, the refusal test goes beside the existing version check
+(`X/segmented_ops_spool.cpp:75-79`), and every binary fixture regenerates in the same commit. If the
+shape is unchanged, there is no bump.
+
+### OAF-3 and OAF-8 — details beyond the table
+
+**OAF-3.** `Cut` takes exactly one input, the VM keeps a cut floor that `cut(barrier)` clamps to, no
+frontend emits a literal barrier, and Vicon's `emitUntil` reads `ChoiceDepth` at loop entry
+(`X/vicon/compiler.cpp:767`). A barrier-0 `Cut` inside an ABI call or `pull` leaves the call's
+sentinel and every outer stream's choice points and marks intact (§7.5, §16.1 "Cut and choices").
+
+**OAF-8.** It converts the stdlib's 120 `exportSymbol` sites to the installer's `addExport` and the
+host's 5 `call`, `resolve`, and `has` sites to the `Context` replacements, and builds an installer
+module's definition table and op enumeration lazily (§7.10). Its gate is the measured cell growth
+and worker-start bound of §7.10.
+
+### OAF-11 — Manifest, handles, lifecycle, faults, and budgets
+
+**Scope.** Add `module_abi.hpp`, `module_builder.hpp`, `fault_kind.hpp`, `predicate_key.hpp`,
+`module_descriptor.{hpp,cpp}`, `module_identity.{hpp,cpp}`, `module_loader.{hpp,cpp}`,
+`module_runtime.{hpp,cpp}`, and `reclaim_roots.{hpp,cpp}`. Implement `ModuleId` with the code and
+state rule of §6.4 (the write ranges at publication, the scan where each outcome is produced, PR-22)
+and the instance image (§6.9), the cell projection and one serializer, the bounded closure digest,
+`ExportKey`, exact dependency and alias resolution, one-link publication and plain-unlink
+retirement, instantiation with initializers, opaque handles with release, `Value` and `OwnedValue`,
+LIFO scopes and streams over the existing choice-point mechanism with the call entry, trampoline,
+and classification of §7.6, the retention subsystem of §7.14 (base region, pool, call ends,
+collection, release-first replacement, `retention()`, PR-20, PR-21), the bounded promote and
+`importCells` of PR-7 (`importModuleFromStore` becomes a wrapper, and `importLibrary` and the five
+test sites write the publishing links from its returned vector), the budget mapping with PR-19's
+accessors and per-call arming (closure counters included), `Fault` on a grown `FaultKind`, and the
+fourteen settings. Add `ModuleBuilder` and a test-only fixture builder. It declares the `Context`
+replacements for `call`, `resolve`, and `has` and converts the 147 test call lines through one
+fixture helper in `tests/support/`. Do not modify a frontend, except that `VQLEngine::reclaim` calls
+the shared `reclaim_roots` function and keeps only its view, shape, and path witnesses; the existing
+reclaim suite is its test, and one new VQL test checks that a collection after a held-closure
+assembly leaves the engine's VM containers keyed to live cells, because VQL starts running
+`rekeyAfterReclaim`.
+
+**Required edge behavior.** Duplicate export keys, self-import, cycles, a selector naming a missing
+export, ABI major mismatch, an unknown required extension, malformed bencode, a frame that writes
+outside its locals, and initializer failure all leave the registry unchanged. A dependency's
+initializer runs first, once per root instance. No public consumer header mentions `CellRef`,
+`VortexVM`, or `ArenaManifold`, and `module_abi.hpp` includes neither `vortex_core.hpp` nor
+`logic_compile.hpp`. An unenumerated control target and an in-range data constant are both refused.
+Two exports of one kind both resolve their kind after install, and two exports over one definition
+both keep their entry. A module with three service records and six symbols over one template
+round-trips through the store. `retire` of a module that a live published module depends on returns
+`DependentsLive` and writes nothing. A minting call made while a scope or stream is open returns
+`OpenScope`. A call that fails leaves its scope's earlier calls, results, and choice point intact,
+and ending a scope with a stream above it closes the stream and succeeds. `MissingService` is
+decided from the services that `ContextBase::setup` returned. A call that writes a cell of a
+published generation fails with `PublishedWrite` at its `invoke`, `run`, or `pull` and rolls back,
+and the next call reads the original code.
+
+**Format and tests.** Manifest format 0 (nothing persists it); ops format 8. Add
 `module_descriptor_test.cpp`, `module_identity_test.cpp`, `module_lifecycle_test.cpp`,
-`module_value_test.cpp`, and `module_fault_budget_test.cpp` to `xuzz_test`. Add a source boundary
-test that checks the public header surface. No binary fixture regeneration.
+`module_value_test.cpp`, `module_scope_test.cpp`, `module_retention_test.cpp`, and
+`module_fault_budget_test.cpp` to `xuzz_test`, and a source test of the public header surface.
 
-### OAF-12 — Callable/closure ABI and VqlAdd extraction
+### OAF-12 — Callable ABI
 
-**Scope.** Implement `RoutineDescriptor`, `ClosureDescriptor`, `InlineTemplate` validation and
-instantiation, `createCallable`, frame/fragment adapters, and the `std:scalar` module. Add primitive
-rows 111–118 with the contracts in §12.1. Build `std:vql` with `add` and internal comparison
-templates, switch VQL `+` emission to `std:vql/add` plus one `BoxScalar`, and reserve 65 as a
-refusal after the new path passes. Keep 58 unchanged in this card.
+**Scope.** `RoutineDescriptor` derivation from the four storage forms, `createCallable`, frame,
+fragment, and generator adapters that call `Cell` and `Stream` ports, the yield point, the
+`GraphEntry` run, and the logic entry `query` (§7.6); no template machinery. **Edge behavior.** An
+exported VQL def returns `Yielded` with its results through its `Stream` ports; a presence flag is
+not a formal, an `Absent` actual to an `Optional` formal is no actual, and a `StreamHandle` actual
+refuses. `run` of a VQL `GraphEntry` returns the cells of `resultSlots` as items in order, and a
+stream-valued slot is flattened. A query with one `Unbound` argument yields one `Item` per solution
+and `End` when there are none; a missing predicate is `MissingSymbol`; `invoke` of a `WingRoutine`
+generator and `query` run nothing until the first `pull`; `renderTerm` renders `[1,2]` for a list
+answer. A failing call leaves its scope intact. Run the VQL frame, closure, export, and logic suites
+and the new descriptor and entry tests; no format change.
 
-**Required edge behavior.** Inlining refuses a template with a free reference, capture, suspension,
-nested call, guard/choice/resume, or external control target. Each call site gets private slots.
-Bool/mixed/overflow/inexact cases match the old tests. Fresh loop results are distinct cells. Work
-charging remains typed. Mesh sealing sees only primitive opcodes.
+### OAF-14 — Packaging, promotion, cross-store, and mesh admission
 
-**Format/tests.** Append-only opcode rows; no `CompactOpNode` or ops-version change. Stdlib genesis
-changes, so regenerate `tests/samples/vortex/group_opcode_transcript.txt` and recheck any fixture
-embedding stdlib. Run `vql_additive_vm_test.cpp`, arithmetic/export/mesh tests,
-`emitted_shape_conformance_test.cpp`, `opcode_tables_agree_test.cpp`, and the new inline-template
-validation tests. Record the benchmark baseline from §12.5.
+**Scope.** Deterministic packages, cell and `module.bencode` agreement by digest, the export-time id
+compare of §6.9, the host vouch rule (`V/vortex_host.cpp:698-715`), the promotion-bound setting in
+place of the literals, the shared home mapping, the origin row, `StoreModuleLocator`, read-only
+mounted modules, writable promoted copies, and module-backed `programRef` admission by each adapter.
+Convert `exportProgram` and `exportModuleToStore`; both exporters seed `Store::sliceGenesis` when
+the destination has no home and carry the arena's dimension rank (§6.9). VAgent lineage seeding
+converts in OAF-16 (§11.3). **Edge behavior.** The first step runs `verify` over every module that
+the existing export suites produce and lists each refusal for a `WritesPublishedCode` frame (§6.4).
+A reference into another module's cells, or to an unnamed outside cell, is refused as `Unresolved`
+before any destination write; a rejected target in the relocation branch is
+`ReferenceTargetOutsideWalk`, tested with a predicate that rejects one target; a reference to `home`
+maps in a base arena and is refused unvouched in a base-less one. Promoting one module copies no
+sibling and no store metadata, and a module whose cells were written after its id was computed fails
+`IdentityMismatch` and writes nothing. A stdlib export into a store with no genesis is seeded by the
+exporter, and its import returns every module cell; an import of a store with no `d.dims` rank is
+`Malformed{MalformedPackage}`. The rest is the §16.1 "Serialization" and "Mesh and store" rows.
+Manifest format 1; ops and mesh versions unchanged. Add `module_package_test.cpp`,
+`module_promotion_test.cpp`, `module_cross_store_test.cpp`, and `module_mesh_admission_test.cpp`,
+and compare promoted meaning with `store-dump --section=ops`.
 
-### OAF-13 — Authority, sandbox, budgets, determinism, and observability
+### OAF-15 to OAF-17 — Frontend cards
 
-**Scope.** Implement host-minted `GrantHandle`s, structured scopes, effect staging/outcomes,
-`SandboxProfile` validation/quotas, per-instance memory/work/depth/host/effect accounts,
-`RuntimeFingerprint`, trace boundary records, `DebugSink`, source maps, and redaction. Bind
-`vortex.clock`, `vortex.random`, `vortex.store`, `vortex.trace`, `vortex.log`, and
-`vortex.effect-handler` services. Native modules remain disabled.
+**OAF-15 (VQL and VPL).** Replace `targetLibrary` with module build options and per-def and view
+exports (§11.1, §11.2); a def is exported with a closure descriptor over its frame, so the context
+and capture ports are hidden. Session export per §11.1, persisted through declared roots. VQL and
+VPL import syntax is funded separately (U-Q4); the resolver and descriptors are required regardless.
+A non-eligible def refuses export with its `refusalReasons` text (one test each), named definitions
+stay positional and closures keep named actuals, and missing imports and selectors fail at link
+time. Tests: the VQL definition, frame, closure, export, session, and mesh suites, the VPL export,
+mesh, and view suites, `vql_module_test.cpp`, and `vpl_module_test.cpp`.
 
-**Required edge behavior.** A manifest cannot grant itself authority. A grant for module A does not
-authorize B; over-scoped, forged, and expired grants fail before effect. Denying optional `clock`
-leaves pure exports usable. A sandbox install failure is atomic. Quota exhaustion reaps only the
-offending instance. Replay with a missing trace input returns `TraceGap`; replay never repeats an
-effect. Debug callbacks cannot invoke or mutate.
+**OAF-16 (VAgent).** Declarations, fragments, static entries, imports, initializer, and replay
+recipes map to module descriptors; the three-path gate gives way to general resolution under the
+source catalog's rules; lowering stops registering a directory; the runner registers the image's
+agent by find-or-replace, files `imageRecord`, `imageExtent`, and `ownModule` after the instantiate,
+and unlinks them before `unload`; the own-module scans read `ownModule`; both lineage promotes
+convert; and graft and learn rewrite the instance image's rank (PR-17, §11.3); `$owner` leaves the
+VM; the runner writes the root `ModuleId` into `programRef` (§6.10). Lineage shape 4 is refused by
+number, static captures contain no compile-arena cell, `std:goal` low-level entries are not
+source-callable, dynamic `run`, member calls, and resume match current results through direct heads,
+and event symbols resolve through the own-module and import table. Its first step tests which module
+graft binds today. Tests: the VAgent fragment, genesis, lineage, meta, decls, executor, mutation,
+adapter, and `p16` suites, a spawn and a resume over a fold that already holds a directory, and
+`vagent_module_test.cpp`.
 
-**Format/tests.** No ops-format change. Add `module_capability_test.cpp`, `module_sandbox_test.cpp`,
-`module_budget_test.cpp`, `module_determinism_test.cpp`, and `module_debug_test.cpp`; include
-hostile descriptors, huge manifests, invalid control targets, reentrant callbacks, and a simulated
-crash after effect admission.
+**OAF-17 (Vprolog, Vicon, VLACE, and the old module API).** Vprolog `(functor, arity)` packages,
+Vicon procedure exports with `std:goal` as a dependency, VLACE imports, prelude, and closure
+mapping. As the last migrator the card deletes `VortexCore::findModule`, `getOrCreateModule`, the
+unconditional `exportSymbol` append, the first-match `VortexStdLib::resolve`, and the empty-vector
+`VortexStdLib::call`; a `grep` for each name over `apps/` and `tests/` returns no match. `append/2`
+and `append/3` coexist in source order, and a Vicon resume token and a live VLACE thunk cannot be
+exported. Tests: `vprolog_module_test.cpp`, `vicon_module_test.cpp`, `vlace_module_test.cpp`, and
+the existing Vlog, Vicon, and VLACE suites.
 
-### OAF-14 — Packaging, promotion, cross-store, and mesh closure
+## 16. Conformance-test requirements
 
-**Scope.** Implement deterministic packages, manifest/projection agreement, declared-root promotion,
-the shared home mapping, imported-symbol remapping, external-reference refusal,
-`StoreModuleLocator`, read-only mounted modules, writable promoted copies, and exact mesh closure
-installation. Convert `exportProgram`, `exportModuleToStore`, and VAgent lineage seeding to the
-common primitive.
+The conformance suite is part of the ABI. It lives in `xuzz_test` (headless), with fixtures under
+`tests/samples/vortex/modules/`. No test opens a window or bypasses the XDG guard.
 
-**Required edge behavior.** An external reference that is not home/import/declared-data is refused
-by name before destination writes. Store metadata and editions do not leak. Two nodes with different
-home/dimension ordinals resolve the same `ModuleId`s. A sealed artifact refuses live
-frames/closures/resume/choice state, raw refs, unknown versions, and missing services. Duplicate or
-reordered actor requests are deduplicated by stable ids.
+### 16.1 ABI edge-case matrix
 
-**Format/tests.** Module manifest format 1 is finalized; ops and mesh versions are unchanged unless
-a separate wire change is approved. Add `module_package_test.cpp`, `module_promotion_test.cpp`,
-`module_cross_store_test.cpp`, and `module_mesh_closure_test.cpp`; compare promoted meaning with
-`store-dump --section=ops`, not bytes alone. Package tests use scratch stores and isolated XDG
-state.
+| Area                      | Required cases                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Handles                   | Wrong context, fabricated token, reused generation, stale witness, handle after unload, `bind` with an instance of another module, `std::optional` absence; handle table size flat across 10,000 publish, instantiate, unload cycles; a scope-bound `CellHandle` is `Stale` after its scope ends, whether the end committed or rolled back, and a stream `Item` reference is `Stale` after the next `pull` of a backtracking stream or after `close`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Values                    | `Absent` vs `false` vs zero vs empty text vs empty stream; a reference to a released cell reads `Absent`; typed bits vs text; signalling NaN refusal; moved `OwnedValue`; `copyFor` of a shadowed base cell into a second context refuses, and so does a copy into a context that shadowed it; round trip with `CellValue`; `read` returns text that outlives the scope; a `Reference` result is `Stale` after its scope.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Scopes and streams        | Interleaved pulls from two streams in one context return `NotInnermost`; out-of-order close; `compact()` and `reclaim()` refused while a stream is open and allowed after each close; a failed call followed by a successful call that reuses the released cell numbers (stale `cellReferences_` and `opcodeMap_` entries are scrubbed); two calls in one scope where the second fails with `NoSolution` leave the first call's `Reference` result readable and the scope ending with `Commit`; `end()` with a stream above it closes the stream and succeeds; an early return with a stream open, and a vector of nested scopes destroyed in forward order, leave the context usable; open, pull to `End`, close, and open another stream in one scope; `invoke`, `makeScalar(CallScope &, ...)`, `createCallable`, `readExport`, and `release` of a `StreamHandle` each return `NotInnermost` when an entry sits above their target, and `release` of a non-stream handle works; `beginScope` above the stream works (pull, nested scope, call, read the result, end it with `Rollback`, pull); `end(Commit)` of a nested scope above an open stream is `Refused{CommitAboveStream}` and leaves it open, and its destructor rolls it back; `close(Commit)` of a query after one `Item` keeps that solution's bindings, closes the stream, and produces no further solution, and `close(Commit)` of a Vicon generator keeps its first produce write; after `End`, `Failed`, and `Cancelled` a further `pull` repeats the outcome, and `close` succeeds once and is `InvalidHandle` the second time.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Scopes and streams (ends) | `end()` twice succeeds; a refused `end(Commit)` changes nothing; while a stream over one image-class export is open, `invoke` and `run` of any other image-class export of the same instance are `Refused{ActivationOpen}` and are accepted after `close`; a `Rollback` scope at first use followed by a successful call at the same depth leaves the pool cursor intact.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Minting under open        | `instantiate`, `publish`, `retire`, `verifyAndLink`, `ModuleBuilder::finish`, and context-level `makeScalar` return `OpenScope` while a scope or stream is open; `bind`, `adopt`, `release`, and `resolve` do not; a `makeScalar(CallScope &, ...)` handle is `Stale` after the scope fails.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Cut and choices           | A Vicon `until` called inside a scope that sits above an open stream leaves the scope's sentinel, the stream's choice points, and both marks intact; a `Cut` with a literal barrier is refused at verify when the cut floor is declined, and VQL's `depthOffset` and Prolog's `afterChoice` barriers verify; a `pull` sets the floor, so a barrier-0 `Cut` in a resumed generator leaves the scope's choice point alone.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Retention (§7.14)         | Read through `Context::retention()` (cell count, `pinned`, region count, `trigger`, collections, declines, last decline) on a context over a real `WorkerContext`, whose bootstrap runs before the pool. After `createContext`, `pinned` equals `cellCount()`. On a context that has published one module and instantiated it, 10,000 `invoke` calls each of an image `WingRoutine` that writes a `Reference` output, of a `Host` `GoalWhile` routine (which leaves named cursors), and of a returning frame callee leave `cellCount()` below `pinned + kept + vortex.abi.reclaim_cells` plus one call's cells, run at least one collection, decline none, and leave the `d.cursors` rank as long as the pool (`vortex.abi.max_scope_depth` cursors). On a fresh context over a real `WorkerContext`, 10,000 calls of an installer `fold` with a reference actual decline none and stay flat, and so do 10,000 cycles of a registered VAgent module that the runner unlinks before each `unload`. 10,000 `Rollback` scopes leave `cellCount()` and the size of `opcodeMap_` (read through `FrameTestAccess`) flat. A committed call that wrote a reference into an image register, then a collection, then the same call again: the second call reads its own value, and the published template still recomputes its `ModuleId`. A held-closure root survives a collection and applies with the same result; an `adopt`ed op cell and a built, unpublished `ModuleHandle` keep their op registrations through a collection (a write to one is still refused by the tree's P15 write guard, `V/vortex_vm.cpp:271-281`) and the module then publishes. State that is updated after a publication and after an `Unmovable` decline stays flat, and `declines` counts only the `Unmovable` one. A register that holds a call's cell as an Int64 is stale after a collection, and one that holds a `CellReference` is not. A held closure whose capture refuses (a captured cell with a link) declines `Unmovable` either way. `retire` of the top generation after its handles are released frees its cells at the next collection; `retire` of a generation below a live one frees nothing and later collections still run. |
+| Tables (§7.14)            | After 1,000 `Commit` invokes of a `Stream`-result frame, none of the eighteen tables holds a key that names a trampoline cell (read through `FrameTestAccess`); a key seeded above the floor into each of the eighteen is, after a collection, renamed (the nine persistent) or gone (the nine transient), and a `weak_ptr` owner is never rebuilt; two `streams_` entries that share one payload through `CopyCellRefs` are renamed once; `rekeyAfterReclaim` on a VM with a live frame throws, and on a VM whose `guardScopes_` holds a key with an empty stack it runs; a `SequenceIteratorState` whose `chunks` alias a `streams_` vector shares one rewritten payload after the rekey; a `streamCursor_` and a `resumeValues_` entry are reset or empty after it; a table added to the macro without a restore flag fails to compile; `invoke`, `ModuleBuilder::finish`, then `publish` (which collects) leaves the published module's ops readable and runnable; a call that leaves a stream cursor, a group owner, and an activation frame, then a collection, then another call, finds each table renamed or empty; a truncating end followed by a call that reuses the released cell numbers finds no stale `opcodeMap_`, `memoizedOps_`, or `cursorPC_` key; `rekeyAfterReclaim` renames `a` to `b` while a stale `b` is present and keeps the renamed entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Calls                     | Positional and named arity and presence checks before effects; defaults in callee scope; `ZeroOrOne` returns no value, not `Absent`; a `Groups`-port descriptor refuses an ABI call; an exported VQL def with `Stream` ports is a `Generator`, and `invoke` returns `Yielded` with one item and then `End`; a presence flag is not a formal and is set exactly when an actual was supplied; an `Absent` actual to an `Optional` formal is no actual, and to a `Required` one is `PresenceMismatch`; a `StreamHandle` actual refuses; a VQL lambda call returns `Yielded`; a `WingRoutine` generator yields at its yield point; `run` of a `GraphEntry` is `Yielded` over its outputs, a stream-valued output slot is flattened, and an empty one is `End`; `query` with `Unbound` arguments yields one `Item` per solution, with a wrong argument count `Refused{ArityMismatch}`; the answers of `append(X, Y, [1,2])` render as `[]`, `[1]`, and `[1,2]`, one per `pull`, `read` of a compound answer is `Refused{WrongValueClass}`, of an unbound variable `Refused{UnboundVariable}`, and of the atom `''` empty text, and `renderTerm` prints the variable; a cyclic answer is `Refused{CyclicTerm}` from `renderTerm`; `invoke` of a `WingRoutine` generator and `query` run nothing until the first `pull`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Outcomes                  | Empty logic stream is `End`; a failing scoped routine is `Failed{NoSolution}`, not a success with no results; a budget fault in a resumed generator is `Failed`, not `End`; cancellation is `Cancelled` and rolls back; `BudgetDetail` names the dimension where the site does; a `Generator` over a `WingRoutine` and a query return `Yielded` and never `Returned`; a generator body that finishes without producing is `End`, and a query that stops on an unexpected `Halt` is `Failed{Internal}`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Budgets                   | Fuel, cycles, cells, scratch, and depth each exhaust independently; a default `BudgetLimit` exhausts at the root settings and never runs unlimited; an initializer that loops forever fails `InitializationFailed` with the instance set unchanged; a child cannot exceed its parent; spent fuel is not refunded by rollback; usage is present on failure; a child cell ceiling is the cell count plus the request; 10,000 default calls on one context each succeed, and one call that spends more than the root fuel fails; a call over its cell budget is `Failed{Budget}` with `BudgetDetail{Cells}`; usage on a rolled-back call that hit its ceiling reports the cells and scratch it reached, not zero; 10,000 successful frame calls on one context never fail with a backing-cell message; 70,000 `createCallable` calls on one context, each in its own scope, all succeed; a closure creation that stops on `maxValuesCreated` and one that stops on fuel are each `Failed{Budget}`; an `instantiate` whose image import exceeds the call's cell allowance is `Failed{Budget}` with `BudgetDetail{Cells}` and leaves no instance; a `query` of a list recursion 10,000 deep returns its solution under the logic limits; each `pull` of a logic stream arms its own cycle allowance; `BudgetDetail` names fuel, cycles, cells, scratch bytes, and depth, is empty for a site that does not say, and the cell-ceiling message still contains `cannot allocate beyond`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Reentrancy                | An ABI entry made from a contract executor during a step returns `Reentrancy`; the VM's own nested run still works.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Serialization             | Equal bytes give equal id; a dependency or code change changes it; local `CellRef` and home ordinals excluded; two nodes with different ordinals agree; the same module installed after one sibling and after three has one `ModuleId`; an edge to `home` hashes as a boundary and an edge to another module's cell refuses as `Unresolved`; two packages of equal bytes with a different path, version label, and origin compute one `ModuleId`, and so does the same module built with its dimensions minted in a different order; unknown required extension refused; an image-class module (a `WingRoutine`, a `GraphEntry`, and a VAgent module with `var n := 1`) runs three calls that change its registers and `n` and then re-exports to the same `ModuleId`, because the calls touched only the instance image; `verify` refuses early, each as `Malformed{WritesPublishedCode}`, a frame with an op that writes a non-local, a bound `New` or `Clone` output or a `Link` target that is not a local, a `Linked`, a parameter pipeline, a condition clause that writes, and a `Call` callee that writes a non-local; the dynamic cases are in the Write scan row; `readExport` of a `Data` tree passed to a frame that assigns through its parameter leaves the published cells and the id unchanged; a module whose cells were written outside any call fails export and `instantiate` with `IdentityMismatch` and writes nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Finish and images         | `instantiate` of an image-class module built in the arena and of the same module published into a base store runs the same entry with the same result, and the image holds the `S_img` cells only; after `finish` and after an image import, `dimensions()` and `dimensionNamed` answer as before, and a stdlib export and import round trip returns every module cell and leaves `d.stdlib` unchanged until the caller links them; a one-agent VAgent module computes its `ModuleId` without `Unresolved`; `finish` then `publish` leaves `resolve` finding the symbols by path, `dimensionNamed("d.symbols")` equal to the cell the symbol rank uses, `d.stdlib` unchanged until `publish`, and the first `publish` not declining; a cell whose text the source's reader cannot read is `Malformed{MalformedPackage}` at `finish`; a module built in a compiler core whose dimensions are base cells (the `apps/vagent/main.cpp` shape) finishes, publishes, and runs, and the id recomputed in the context equals the compiler's; a link edge to `home` is `Unresolved` and a reference cell that names `home` hashes as `(role, home)`; an op cell that the module's own op enumeration does not name is `Unresolved`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Write scan                | A frame whose local holds a reference to a constant of its own module (read through `Link`) and writes it, and one that writes through a `Reference` an earlier call returned, each return `Failed{PublishedWrite}` from `invoke` or `run`, never `Yielded`, for a module built here, for a base-resident one, and for a base-resident one that no context instantiated (a dependency record included); the fault's `blame` names the export, `WriteDetail` the cell ordinal, link or value, and the actual that was passed back; the write is rolled back, the next call reads the original code, and the `ModuleId` still recomputes. After `publish` shadows the base's tail module cell, a call that writes that cell fails the same way; a call of module A that writes a cell of an uninstantiated base module B fails; two contexts over one base build the ranges once.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Write scan (streams)      | A `Generator` over a `WingRoutine` that writes published code on its second `pull` returns one `Item`, then `Failed{PublishedWrite}`; `close` succeeds once and `close(Abandon)` and `close(Commit)` report alike; the same program abandoned after one `Item` is unaffected, and a clean generator closed either way is unaffected. Retire a generation, keep a stream bound to its frame routine open, write the template through a computed reference: the next `pull` fails. An initializer that writes published code fails `instantiate` with `InitializationFailed` whose `cause` is `PublishedWrite`. A trail entry whose dense slot is a shadow is named by its base ref, and a dense number is never compared.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Images and import         | `instantiate` of a generation built here walks and compares the id on every instance, of a base-resident one walks only after a shadow lies in `S`, and of an installer module never; a host write to an arena-built template before the first instance is `IdentityMismatch` with nothing built. `readExport` of a `Data` export next to a frame routine and two other exports mints exactly the tree's cells and none of the routine's, and an image of an image-class export that shares a definition with a shared-code export holds no cell of that export's signature record. A stdlib export into a store with no genesis is seeded by the exporter, and the import round trip returns every module cell; an import of a store with no `d.dims` rank, or a link along a dimension outside the supplied list, is `Malformed{MalformedPackage}` before the first mint. `importCells` over an arena, a base, and a store returns the same dimension mapping for one module, and an operand-only dimension is re-found by name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Lifecycle                 | Init order and once-only; failure atomicity; duplicate export refusal; publish while a callable bound to the old generation is held; two instances of one root have two images of a stateful dependency, its initializer ran once per root, `dependencyInstance` answers for it and is `Stale` after `unload` of the root; drain; `unload` and `drain` of a `dependencyInstance` handle are `InvalidState`; unload is `OpenScope` while a stream or scope is open; host plus one worker context yields one export per `(module, symbol)`; `retire` under a live dependent returns `DependentsLive` and leaves the rank unchanged; after dependents are retired first, `retire` succeeds and an older snapshot still resolves; each replace cycle passes the previous snapshot as `base` (consumed) and holds no instance, symbol, callable, or `ModuleHandle`, so `cellCount()` is flat across 1,000 cycles of a dependency-free module published with `replaceExistingPath` and `oldGenerationCollected` is `true`; a second held snapshot or a live instance makes it `false`, the old generation stays resolvable, and the cells grow by one generation per cycle; a module published after the old one makes it `false`; an equal-id publish is a no-op; with a dependent held the old generation stays live and resolves; a service record whose id `ContextBase::setup` did not return is `MissingService`; one id has one cell, so `retire` and `lookup` by id are unambiguous.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Topology                  | Two exports of one kind both resolve their kind; six exports over one template each resolve their entry; a module with three services and six symbols round-trips; a dependent module and `std:*` both depend on one leaf without evicting each other; a failed build leaves no cell on any shared rank.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Mesh and store            | Exact closure by `programRef` for a module-backed actor; the job path still decodes as `ImmutableJob`; raw reference rejection; live frame, closure, resume refusal; source route installs the contract executor; home mapping; unmapped external reference refuses; promoting one module copies no sibling and no store metadata; a scrub to every microversion never shows a partial module; an imported module keeps its author's origin; equal bytes with a different path or origin are one module and the second import writes nothing; one package in two contexts over different bases; resume after publish; `MissingModule`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
-### OAF-15 — VQL/VPL source modules
+### 16.2 Frontend conformance
 
-**Scope.** Replace `targetLibrary` with module build options and per-def/view exports. Resolve VQL
-imported definitions and VPL data bindings through manifest inputs. Add VQL/VPL source import
-front-end syntax only if funded by the owner; the resolver and descriptors are required regardless.
-Replace session `userDefs_` with an explicit session generation. Move VQL/VPL persistence to
-declared module roots.
+- **VQL:** per-def signature; an exported def called through the ABI with `Stream` actuals;
+  non-eligible def refuses export by name; named calls cannot cause effects; positional named defs;
+  closure named actuals; explicit actuals in caller scope; defaults in callee scope; escaping
+  closures; recursive depth; `pure` without authority; session export independent of earlier
+  exports; missing contract executor refuses; `std:vql` suites.
+- **VPL:** transposed, reversed, bounded, enclosed, ragged views; empty-rank clearing; dependency
+  relocation; no flattening.
+- **VAgent:** direct-head calls; `$owner` in the prologue; lineage 4 refused; static capture
+  closure; source-catalog categories; event symbols by import table; graft on the instance image
+  leaves the published `ModuleId` unchanged, and `bind` of the old key then answers the pre-graft
+  head; the runner finds the image's agent through the directory it registered. After a spawn and
+  after a resume over a fold that already holds a directory, `agentCellOf(1)` is the image's agent,
+  `directoryMembers` lists each member once, and a moved peer appends after it; a context over the
+  fold finds the image's module through `ownModule`, and graft binds it; the runner unlinks its
+  registration and records before `unload`.
+- **Vicon:** zero, many, exhausted, failed, cancelled; a procedure that produces three values,
+  called through its export stub, yields three `Item`s and then `End`; a procedure whose body
+  `write`s yields its written and produced values in program order and then `End`; a body named as
+  an export entry is `Malformed`, with and without a `write` in it; consuming two results of an
+  unbounded procedure leaves bounded state and `close` releases it; recursion refused; live or
+  suspended resume export refused; `until` inside a scope leaves the scope's choice points intact.
+- **Vprolog:** same functor, different arity; clause order; missing predicate vs no solution; an
+  update view other than `Snapshot` refuses.
+- **VLACE:** qualified, aliased, selective imports; prelude as dependency; escaping closure
+  captures.
+- **Vlog:** shared predicate keys and unification across Vprolog, VAgent, and Vicon.
 
-**Required edge behavior.** A VQL library exports each selected `def` with its actual signature; a
-whole-program entry is not callable by guessing operand slots. VQL named definitions stay
-positional; closures keep named actuals/captures. VPL views retain axes/dependencies. Session
-redefinition and source import collisions are deterministic. Missing imports/selectors fail at
-compile/link time.
+### 16.3 Anti-overfitting fixtures
 
-**Format/tests.** No new format version. Run the VQL definition/frame/closure/export/session/mesh
-suites, VPL export/mesh/view suites, and new `vql_module_test.cpp`/`vpl_module_test.cpp`. Add a
-duplicate-export and missing-selector conformance fixture.
+The wildcard scenarios (§11.8) shape these fixtures. Each runs the core behavior it needs and, for a
+reserved part, the refusal that part must give until the extension is funded:
 
-### OAF-16 — VAgent module mapping
+1. A pure math module and a module requiring a service the runtime lacks, loaded together: the
+   second refuses `MissingService` (reserved: clock service).
+1. Two modules each defining a type spelled `T` in their payloads do not collide in core, and a
+   required validator that is absent refuses (reserved: validators).
+1. A `Native` export in a package is `Malformed` with `MalformedPackage`.
+1. A generated module rebuilt twice from pinned inputs has equal `ModuleId` and no compile-arena
+   reference; one closure runs in two contexts with different home and dimension ordinals.
+1. A VPL ragged and transposed view passes through two separately compiled modules, and `append/2`
+   and `append/3` are imported together while a generator is abandoned after two items.
+1. A v1 generator kept alive across publication of v2 finishes on v1, and a forced failure of the v2
+   initializer leaves v1 running.
+1. A plugin corpus of malformed references, unknown required extensions, invalid control targets,
+   oversized descriptors, and cycles refuses each by name and leaves the registry unchanged, and a
+   trace with deadlines and effect failure is refused as a reserved extension.
 
-**Scope.** Map declarations, fragments, static entries, imports, lineage initialization, and replay
-recipes to module descriptors. Replace the three-path runtime loading gate with general resolution
-while preserving the source catalog's callable/category rules. Remove `$owner` and member-symbol
-policy from the VM. Implement VAgent-specific migration validation for hot generation replacement.
+## 17. Reserved extension tier
 
-**Required edge behavior.** Old lineage shape 4 refuses by number. Static captures contain no
-compile-arena cells. `std:goal` low-level entries are not automatically source-callable. Graft/learn
-and actor spawn require their own grants. Dynamic `run`, member calls, and actor resume match
-current behavior through direct heads.
+The extension tier is what the wildcard scenarios ask for beyond the core. It is named so that the
+core does not preclude it, and each extension is refused by name when a module requires one the
+runtime lacks (`Unsupported` with an `ExtensionDetail` naming the extension id). **None is funded
+and none is on the critical path of any core card.** An extension is funded only when a named
+in-tree consumer exists, and its card then lists its own `PR` entries. A frontend may not use a
+reserved field, mode, or kind and expect it to work.
 
-**Format/tests.** `kLineageShapeVersion` 4→5 from OAF-5 is exercised; no second bump unless the
-post-OAF-9 VAgent shape changes. Run VAgent fragment/genesis/lineage/meta/executor/mutation/adapter
-and P16 suites plus `vagent_module_test.cpp`.
+| Extension id           | What it would add                                                                                                                                                                      | Core constraint that keeps the door open                                    | Existing files it would touch (future register entry) |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `ext.capabilities`     | Capability requests in manifests, per-module grants, delegation, revocation; scopes are structured records (store, publication, span, endpoint, service, target), never prefix strings | Manifest requests nothing; admission is `ActorGrant`                        | `V/mesh_actor.*`                                      |
+| `ext.effects`          | Effect staging and admission, `effectOutcome` on `Cancelled` and `Fault`                                                                                                               | Core admits no external effect; `Fault` is a versioned record               | `V/vortex_vm.cpp`, services                           |
+| `ext.sandbox`          | `SandboxProfile`: opcode and service allowlists derived from the opcode table, per-instance quotas                                                                                     | Verify precedes visibility; opcode ordinals checked at verify               | `V/opcode_table.hpp`                                  |
+| `ext.trace`            | `RuntimeFingerprint`, determinism declaration, trace boundary, injected clock and random (opcode 80 reads the system clock at `V/vortex_string.cpp:273`), replay                       | Publication is recoverable from the store at any microversion               | `V/vortex_string.cpp`, `V/vortex_vm.*`                |
+| `ext.debug`            | Stable events, source maps, structural redaction                                                                                                                                       | `Fault` carries `blame` and optional frontend `source`                      | none beyond services                                  |
+| `ext.native`           | Package `Native` kind, `NativeDescriptor`, leases, thread and reentrancy class; process sandbox                                                                                        | `HostRoutine` is a separate in-tree kind; `Native` in a package is refused  | `V/vortex_stdlib.*`                                   |
+| `ext.resources`        | `ResourceHandle` with owner state and idempotent release; the `Move` and `ScopedBorrow` capture modes, with an escape check at every escape point                                      | No native handle in an Int64 or cell payload                                | `V/vortex_core.hpp`                                   |
+| `ext.host-services`    | `HostService` table, `invokeIndependent`, posted turns                                                                                                                                 | Core has one executor seam; ABI entries refuse reentry                      | `V/vortex_vm.hpp`                                     |
+| `ext.budget-extra`     | Live and peak bytes, allocation count, host calls, effects, wall time; allocator (`std::pmr`)                                                                                          | Budgets are the existing counters, extensible by field                      | `Z/arena_manifold.hpp`                                |
+| `ext.tail-call`        | `CallMode::Tail` and a runtime feature flag                                                                                                                                            | `CallRequest` has no mode field                                             | `V/vortex_vm.cpp`                                     |
+| `ext.migration`        | A frontend state-migration entry, validators, generation-aware caches, subscriptions; the `DeepSnapshot` capture mode                                                                  | Immutable generations; old activations keep their generation                | none beyond frontends                                 |
+| `ext.validators`       | Type and contract payloads with validator services (`ContractRef`), value-class masks                                                                                                  | Payloads are namespaced cell graphs; required validator absent refuses      | none                                                  |
+| `ext.logic-update`     | `LogicalUpdate`, `Transactional`, mutable clause databases                                                                                                                             | `UpdateView` is `Snapshot` only; trail-surviving write channel not designed | `Z/arena_manifold.*`, `Z/vlog.*`                      |
+| `ext.compile-time`     | A `CompileTimeEntry` symbol kind and a closed compiler environment                                                                                                                     | Generated artifacts obey the same rules; no compile-arena cell leaks        | none beyond frontends                                 |
+| `ext.targets`          | Heterogeneous targets beyond the opcode set check                                                                                                                                      | Opcode ordinals checked at verify                                           | `V/opcode_table.hpp`                                  |
+| `ext.linked-calls`     | A reference cell in one module's code that names an export of a dependency, with a portable form (a binding position resolved at link time)                                            | A module's code holds no cell of another module (§6.4)                      | `Z/arena_manifold.*`, `V/vortex_vm.cpp`               |
+| `ext.inline-templates` | Compiler-instantiated templates: `CallConvention::InlineTemplate`, `ParamClass::Slot`, `expandTemplate`, and the legality predicate (`vortex-vql-scalar-extraction.md`)                | Ordinals are append-only, and the core enums carry neither value            | `V/opcode_table.hpp` (PR-16)                          |
 
-### OAF-17 — Vprolog, Vicon, and VLACE mapping
+## 18. Rejected alternatives
 
-**Scope.** Vprolog exports `(functor, arity)` predicate sets and uses the shared Vlog
-representation; Vicon exports procedures as routines/generators and imports `std:goal`; VLACE
-resolves imports, packages its prelude, and maps closures/thunks/IO to the ABI. Remove the
-corresponding private maps/no-op import paths.
-
-**Required edge behavior.** `append/2` and `append/3` coexist with source clause order. Vicon resume
-tokens and VLACE live thunks cannot be exported as portable values. VLACE `IO` requires a grant.
-Vicon recursion remains refused. VLACE `CallMode::Tail` is refused unless `kTailCall` exists.
-
-**Format/tests.** No format change. Add `vprolog_module_test.cpp`, `vicon_module_test.cpp`, and
-`vlace_module_test.cpp`; run existing Vlog/logic, Vicon resume/goal, VLACE
-closure/prelude/import/effect suites.
-
-### OAF-18 — VqlCompare extraction
-
-**Scope.** Establish `TargetValueEquals` (or the owner-approved VQL shape/path equality service),
-switch shape-target equality to `std:vql/compare.eq`, instantiate the six comparison routines from
-the internal selector template, and reserve 58 after the full comparison suite passes. Complete the
-`std:vql` dependency/descriptor/export metadata.
-
-**Required edge behavior.** All six operators, both operand orders, text inference, exact mixed
-numbers, NaN/infinity/signed zero, typed display bits, missing operands, clone masters, work
-budgets, and shape/path target equality match the semantic oracle. Missing/Absent behavior is
-explicitly defined, not inherited by accident.
-
-**Format/tests.** No ops-format bump; ordinal 58 becomes an explicit refusal only after old
-hand-built emitters and fixtures move. Run `vql_comparison_vm_test.cpp`,
-`vql_stream_comparison_vm_test.cpp`, shape/path/`equalByValue` suites, VQL export/host/source-mesh
-and sealed-mesh routes, `vagent_arity_test.cpp`, and the comparison benchmark.
-
-## 15. Conformance-test requirements
-
-The conformance suite is part of the ABI, not an optional test layer. It belongs in `xuzz_test`
-(engine/headless), with shared fixtures under `tests/samples/vortex/modules/`. No test may open a
-window or bypass the XDG guard.
-
-### 15.1 ABI edge-case matrix
-
-| Area                | Required cases                                                                                                                                                                                                                       |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Handles             | Wrong runtime, wrong context, fabricated token, reused generation, stale arena epoch, handle after unload, `std::optional` absence rather than sentinel.                                                                             |
-| Values              | Absent vs false vs zero vs empty text vs empty stream; direct cell vs `CellReference`; typed Int64/Double/Bool display bits; signaling NaN refusal; invalid UTF-8 routed to bytes; moved `OwnedValue`; cross-context copy.           |
-| Ownership           | Scope cleanup on success/failure/cancel; retained root; scratch reference refusal; closure/stream retaining borrowed cell refusal; arena growth while a native-style lease is active.                                                |
-| Calls               | Positional and named arity/presence checks before effects; defaults in callee scope; variadic groups; partial application only when declared; result arity; `Tail` refusal without `kTailCall`.                                      |
-| Streams             | Empty logic stream is `End`; generator yield vs completion; one-consumer enforcement; bounded pull; abandon vs commit; cancellation releases choice/trail; active stream export refusal.                                             |
-| Faults              | Stable code and blame module/symbol/source; no classification by message; `BudgetExhausted` dimension; contract violation kind; effect outcome after cancellation at each admission point.                                           |
-| Budgets             | Work, live/peak bytes, allocation count, depth, host calls, stream items, and effects each independently exhaust; child cannot exceed parent; spent work not refunded; usage present on failure.                                     |
-| Determinism         | Same pinned inputs produce the same semantic digest; worker count/scheduler recorded; injected clock/random; trace gap, fingerprint mismatch, and first divergence are distinct.                                                     |
-| Serialization       | Canonical manifest round trip; equal bytes equal id; dependency/code change changes id; local `CellRef`/home ordinals excluded; unknown required extension refused; old incorrect format refused by version.                         |
-| Lifecycle           | Init order/once/failure atomicity; duplicate symbol atomic refusal; publish generation while old activation runs; drain; unload blocked by stream/activation/grant; migration failure leaves old generation.                         |
-| Services/reentrancy | Missing service and version mismatch; same-context host callback refusal; independent-context callback succeeds with narrower grants; posted turn executes at boundary; debug callback cannot mutate.                                |
-| Security            | Self-granted manifest, forged/expired/over-scoped grant, module-hash substitution, path-prefix scope attack, sandbox descriptor bomb, invalid control target, foreign ref, huge closure, forbidden service, cross-tenant quota kill. |
-| Mesh/store          | Exact closure/service install; raw ref rejection; live frame/closure/resume refusal; source route installs contract executor; home mapping; unmapped external ref; store metadata does not leak; duplicate/reordered delivery dedup. |
-
-### 15.2 Frontend conformance
-
-- **VQL:** per-def signature and visibility; positional named definitions; closure named actuals;
-  explicit actuals in caller scope; defaults in callee scope; free captures and escaping closures;
-  recursive depth; `pure` without authority; `weave` frame ineligibility; session generation
-  dependency; contract executor missing refusal; `std:vql` Add/Compare oracle suites.
-- **VPL:** non-contiguous/reversed/bounded/enclosed/ragged views; empty-rank clearing; dependency
-  relocation; no flattening or padding; `sys:array` exact dependency.
-- **VAgent:** direct-head member/dynamic calls; `$owner` callee prologue; lineage 4 refusal; static
-  capture closure; source-catalog categories/aliases; graft/learn/spawn grants; P16 generic
-  checkpoint seam; replay recipe includes non-message inputs.
-- **Vicon:** zero/many/exhausted/failed/cancelled generator outcomes; cut/commit; bounded resume
-  state; recursive procedure refusal; live resume export refusal; `until` explicit barrier.
-- **Vprolog:** same functor/different arity; clause order; snapshot vs logical-update view;
-  no-solution vs missing predicate; cut; unauthorized cross-module retract.
-- **VLACE:** qualified/aliased/selective imports; prelude as dependency; missing validator; closure
-  captures; thunk generation cache; `IO` denial; tail-mode refusal; no compile-time type-system
-  leakage into core.
-- **Vlog:** `std:logic` shared predicate keys and unification behavior across Vprolog, VAgent, and
-  Vicon; no frontend-private duplicate solver/registry.
-
-### 15.3 Anti-overfitting fixtures
-
-The suite includes at least these cross-module programs:
-
-1. a pure math module and a clock-using module loaded together, with only clock denied;
-1. two modules defining different types both spelled `T`, connected by a gradual wrapper with
-   correct blame;
-1. one resource-like native fixture (trusted test only) moved through two modules, with failure and
-   cancellation racing and exactly-once release;
-1. a staged/compile-time fixture whose generated module is rebuilt twice from pinned inputs and
-   whose artifact contains no compile-arena reference;
-1. a VPL ragged/transposed view passed through two separately compiled modules;
-1. `append/2` and `append/3` imported together, while a generator is abandoned after two items;
-1. a module v1 generator and actor kept alive across publication of v2, with forced migration
-   failure;
-1. the same module closure executed on two workers with different home/dimension ordinals and
-   duplicate/reordered deliveries;
-1. a plugin corpus containing malformed references, unknown required extensions, invalid control
-   targets, oversized descriptors, cycles, and forbidden services; and
-1. a replay trace with deadlines, effect failure/retry, hard-failure recovery, and reclamation,
-   replayed with external bindings disabled.
-
-## 16. Required implementation versus reserved extension points
-
-The distinction is intentional: the ABI must not overfit the wildcard scenarios, and it must not
-pretend to implement them.
-
-| Area                 | Required for ABI 1.0 / funded migration                                                 | Reserved, not implemented by this proposal                                                  |
-| -------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Module identity      | Canonical manifest, exact `ModuleId`, exact dependency pins, lock-ready resolver        | Global decentralized name registry and transparent version-range solving at runtime         |
-| ABI boundary         | C++23 source ABI, opaque handles, canonical serialization                               | Stable C binary ABI and in-process untrusted native plugins                                 |
-| Values               | Scalars, text/bytes, direct cells, `CellReference`, `Absent`, streams, callables, views | `ResourceHandle` with linear ownership, portable continuations, arbitrary external pointers |
-| Calls                | Inline templates, frame routines, direct fragments, bounded streams, normal call        | `kTailCall`, portable generators, cross-context shared cursors                              |
-| Types/effects        | Namespaced payloads and required validator services; grant/service mechanism            | Universal proof format, effect rows, cross-language handlers, gradual protocol              |
-| Determinism          | Fingerprint, injected host boundary, trace events, first-divergence detection           | Whole-mesh deterministic scheduling and omniscient time travel                              |
-| Lifecycle            | Verify/link/publish/instantiate/init/drain/unload, generation retention                 | Transparent migration of arbitrary closures/generators/proofs/native state                  |
-| Distribution         | Exact mesh closure install, portable values, actor request ids, stable merge keys       | General remote spawn, actor state migration, multi-node transport completion                |
-| Security             | Default-deny grants, Vortex sandbox, per-instance quotas, trusted-native descriptor     | OS/process native sandbox, formal verification, cross-tenant transparent sharing            |
-| Observability        | Stable read-only events, source maps, redaction, semantic digest service                | A full debugger UI and cross-language omniscient replay                                     |
-| Incremental/reactive | Generation-aware roots/cache keys and atomic invalidation                               | `SubscriptionHandle`, cross-language dataflow scheduler, minimality proofs                  |
-| Staging/macros       | Compile-time usage distinction and no-arena-leak invariant                              | Cross-language macro execution and arbitrary runtime code generation                        |
-| VqlAdd/Compare       | `std:scalar`, `std:vql`, inline extraction with semantic/performance gates              | A general user-extensible optimizer or a universal scalar type theory                       |
-
-Reserved extension ids are strings in the manifest's required/optional extension list. A runtime
-that does not implement one refuses a module that requires it. A frontend may not use a reserved bit
-or call mode and expect it to work.
-
-## 17. Rejected alternatives
-
-1. **A bigger name-plus-entry table.** It cannot express VQL presence/captures, VAgent fragments,
-   VPL views, Vicon generators, or Prolog arity. Keeping it would force every frontend to keep its
-   private side channel.
-1. **A new universal module language or type system.** VQL's contract types, VAgent's nominal types,
-   VLACE's HM schemes, and VPL's arrays have different semantics. Core owns validation hooks, not a
-   fake union type theory.
+1. **A bigger name-plus-entry table.** It cannot express VQL presence and captures, VAgent
+   fragments, VPL views, Vicon generators, or Prolog arity. Every frontend would keep a private side
+   channel.
+1. **A universal module language or type system.** VQL contracts, VAgent nominal types, VLACE HM
+   schemes, and VPL arrays differ. Core owns validation hooks, not a union type theory.
 1. **A stable in-process C plugin ABI first.** It would make native crashes, unload races, and
-   untrusted code an ABI promise. The source ABI is enough for in-tree frontends; native/process
-   isolation can follow with real requirements.
-1. **A global VM/current-arena pointer and reentrant `VortexStdLib::call`.** This would make host
-   callbacks, contract executors, and native code mutate an active cursor/choice/guard state. An
-   explicit broker and independent contexts are required.
-1. **Export everything reachable in the arena.** It leaks store metadata, scratch cells, unrelated
-   home content, and accidental dependencies. Declared roots plus typed closure are the boundary.
-1. **Serialize raw `CellRef`s, frames, or live streams.** They are context/epoch-local and cannot be
-   made portable by adding a version field. Promotion and explicit portable values are the only
-   route.
-1. **One fuel scalar for all resources.** It hides memory, depth, host-call, stream, and effect
-   exhaustion and makes multitenancy non-deterministic. The budget vector is required.
-1. **Replace VqlAdd/VqlCompare with generic `Add`/`Eq`/`Lt`.** Their coercion, accepted forms,
-   memoization, VAgent policy, and exactness differ. This is a semantic regression disguised as
-   cleanup.
-1. **Keep VQL policy in core under a neutral name.** Renaming `VqlAdd` to `ExactAdd` or leaving
-   `equalByValue` as an undocumented VQL clone does not complete the extraction. VQL policy belongs
-   in `std:vql`; shared shape/path equality must be named and tested as its own contract.
-1. **Preserve every old accepted shape with a shim.** The owner rejected this. New descriptors,
-   emitters, and VM acceptance agree; old incorrect forms are refused, not translated.
-1. **Implement every wildcard language feature now.** Tail calls, linear resources, distributed
-   migration, whole-mesh replay, and cross-language macros have different costs and semantics. The
-   ABI reserves the mechanisms and requires typed refusals.
-1. **Runtime “latest version” resolution or dependency cycles.** They make initialization and replay
-   non-reproducible. A compiler/lock step resolves exact ids and v1 dependencies form a DAG.
-1. **Flatten VPL views, logic predicates, or streams into generic vectors/functions.** That loses
-   axes, dependencies, arity, clause order, suspension, and cut. Symbol kinds preserve them.
+   untrusted code an ABI promise. The source ABI serves the in-tree frontends.
+1. **A global current-VM pointer and reentrant `VortexStdLib::call`.** Host callbacks would mutate
+   an active cursor, choice stack, and guard state. ABI entries refuse reentry instead (§7.9).
+1. **Export everything reachable in the arena.** It leaks store metadata, scratch cells, and
+   accidental dependencies. Declared roots and a typed closure are the boundary.
+1. **Serialize raw `CellRef`s, frames, or live streams.** They are context- and epoch-local; a
+   version field does not make them portable.
+1. **A new budget ledger, grant record, and fault enum beside the existing ones.** The arena fuel,
+   VM cycles, `ActorGrant`, `EvaluationBudget`, and `FaultKind` already exist. A second set would
+   leave two of each, joined by a mapping nobody would keep consistent (§7.7, §7.8, §10).
+1. **A scope savepoint that restores only the arena.** `ArenaSavepoint` undoes cells and trailed
+   writes, not `cellReferences_` and the other VM tables, so a failed call would leave entries that
+   alias later cells (§7.5). The choice point already restores both.
+1. **Independently closable streams in one context.** The mark stack and the single choice stack
+   forbid it, and a false `End` results from pulling out of order. Per-cursor stacks are a core
+   rewrite not proposed here (U-Q2).
+1. **Frontend payloads as byte vectors.** A reference inside bytes cannot be relocated or hashed
+   structurally, and a structure stuffed into a cell's text breaks the cells-over-blobs rule.
+1. **`module.bencode` as an independent source of truth.** Two stores of the same manifest need a
+   consistency check and have no stated authority. The cells are the document; the bencode is a
+   rendering.
+1. **`ModuleId` that includes the path or the version.** The same bytes under two labels would be
+   two identities, and a rename would break every dependent.
+1. **A session generation per VQL query chained by dependency.** It grows the closure and the
+   retained code linearly in the number of queries and collides on redefinition. Overwrite is the
+   current behavior and is kept (§11.1).
+1. **Implement every wildcard language feature now.** Each has different cost and semantics. The
+   core tier keeps constraints; the extension tier keeps refusals (§17).
+1. **Runtime "latest version" resolution or dependency cycles.** They make initialization and replay
+   non-reproducible. A compiler or lock step pins exact ids.
+1. **Flatten VPL views, logic predicates, or streams into generic vectors or functions.** That loses
+   axes, dependencies, arity, clause order, suspension, and cut.
+1. **A `d.module.retired` rank, or two meanings of "retire".** A rank off `home` kept every retired
+   generation reachable and so never collectable, and the set at a time is already recoverable from
+   the `d.stdlib` rank history. Retirement is one plain unlink (§6.7).
+1. **`Runtime::publish`, `retire`, and `verifyAndLink` with no context.** A module is cells of one
+   arena over one base, and publication is a link on that arena's rank, so the operations that touch
+   cells live on `Context` (§7.2).
+1. **A scope owned by the stream it yields.** It left two owners of one stack entry and a scope
+   object that dangled when the stream closed. The call's entry transfers to the stream and the
+   scope keeps its own (§7.5).
+1. **Ending a scope with `Rollback` automatically when a descriptor declares no writes.** The core
+   tier has no write declaration, so the runtime cannot know (§7.5).
+1. **Four capture modes in the core tier.** Three had no frontend and no VM path (§9.3, §17).
+1. **Arming the root budget once at `createContext` (revision 3).** The allowance became a lifetime
+   cap. Each call arms its own, and the frame backing-cell cap is lifted per call (§7.8).
+1. **Inline-template machinery in the core tier (revision 3).** Its one consumer fails its gate, so
+   the machinery, its enumerators, and its rejected alternatives are in
+   `vortex-vql-scalar-extraction.md`, and the core enums carry no `InlineTemplate` or `Slot` (§12).
+1. **Raise `pinned` to the cell a refusal names, and retry once (revision 4).** A named cursor links
+   to its name cell, a pool links cursor to cursor, and the goal drivers leave named cursors on the
+   rank, so each retry names the next link. VQL does not retry (`X/vql/reclaim.cpp:249-256`): it
+   pins everything, and the call ends remove the ABI's own causes first (§7.14).
+1. **Erase the VM's table entries above the floor before every collection (revision 4).** An entry
+   there can belong to a live root, such as a built module's op registrations, and a collection that
+   then declines leaves it erased. The rekey runs after a successful one (§7.14, PR-20).
+1. **Reorder `WorkerContext` so the pool sits below the installers.** It needs a hook in every
+   `WorkerContext` and a sentinel pair the context mints itself; the base region covers the same
+   cells with one integer (§7.14).
+1. **A nested scope's `Commit` above an open stream that stands until the stream's next backtrack.**
+   Its writes vanish at the next `pull` or `close(Abandon)` with no fault. It is refused by name and
+   the scope rolls back (§7.5).
+1. **A cut-capability field on `LogicDescriptor`.** `Commit` cuts to the call's base for any stream,
+   as `goalBoundedFirst` does, so no descriptor property decides it (§7.7).
+1. **Empty the written cells after each call, with a journal of table writes (revision 5).** It had
+   to see every write: scalar writes, the `MapUndo` and copy-and-swap sites, the links that `New`,
+   `Clone`, and `Linked` make, and VAgent's rewrites outside any call, and each round found another.
+   A module never executed in place needs none of it (§6.4).
+1. **Run image code in a frame, so the backing cells are its registers.** A `Halt` under an active
+   frame is refused (`V/vortex_vm.cpp:5731`) and a generator parks on one (§6.4).
+1. **A write guard at the arena's mutators (revisions 5 and 8).** A range test inside `trail()` and
+   `shadow()`, which sit on every write, would stop at the writing op and name it. It needs a range
+   registry in the arena and a test on every write of every context, for a fault that the scan names
+   after the fact at one visit per entry (§6.4, PR-22). The core funnel `VortexCore::writeValue`
+   with `setWriteGuard` and a typed `WriteFault` (`V/vortex_core.cpp:293-324`, installed at
+   `V/vortex_vm.cpp:272-281`) is the existing immediate-veto precedent, but it covers value writes
+   only and cannot be the guarantee. The round-5 premise, that a guard needs a check in each
+   mutator, is refuted: every write goes through `setOneSide`, `setContent`, or `setValueBits`.
+1. **A predicate form of PR-21.** Marking starts only from `roots`, so a vouched older link would
+   dangle; `olderLinksOwned` marks its target (§7.14).
+1. **An instance image built by shadow-on-first-write.** A base-resident template that an instance
+   writes is shadowed for free (`Z/arena_manifold.cpp:2432`). Rejected: an arena writes its own
+   cells in place and shadows only base cells, so an arena-built module gets nothing; a shadow
+   belongs to the context, so two instances would share registers; and a shadowed template cell
+   looks like a write to published code, which the write scan refuses (§6.4).
+1. **An image of all of `S_copy`.** It copies the shared code that an image never runs, and a VQL
+   module exported as `main` is a `GraphEntry`, so every def would be copied per instance. The image
+   is `S_img`, the closure of the image-class exports (§6.9).
+1. **`refreshExport` after a graft.** It would write kind, arity, and signature rows and a registry
+   entry for a symbol that no `verify` saw, and nothing in the tree calls a grafted symbol through
+   the ABI. The ABI's view of an image stays its `instantiate` snapshot, and a graft that must be
+   callable publishes a generation (§6.7).
+1. **The write scan at `close(Commit)` (revision 7).** For a materialized stream the whole call has
+   run when `invoke` returns, so the host had read every item before the fault existed. `Abandon`
+   was silent, and `close` had no outcome to carry a `Failed`. The scan now runs where the outcome
+   is produced, and `close` runs none (§6.4).
+1. **Dense slot numbers as the scan's keyspace (revision 7).** A shadow slot minted before the
+   call's mark has a dense number that no shadow list and no base-ref range holds, so a write to the
+   tail module cell that `publish` shadowed was missed. Every name is a `CellRef`:
+   `TrailEntry::saved.birthOp` for the trail and the base ref for a shadow (§6.4).
+1. **Ranges from a base-resident module's first `instantiate`, dropped at `retire` (revision 7).** A
+   module never instantiated, a dependency record, and a retired generation that a stream still ran
+   had no range. Ranges come from publication and live as long as the cells (§6.4).
+1. **`Malformed{WritesPublishedCode}` for a write that the scan finds (revision 7).** It reads as
+   "this module is bad", although the id still recomputes and the cause may be an actual that was
+   passed back. The scan raises `PublishedWrite`, and `Malformed` keeps the static diagnostic
+   (§7.7).
+1. **A scratch store for `finish` (revisions 5 to 7).** `promote` maps a base dimension cell to
+   itself and would write it as a link along a number the scratch store lacks. `finish` imports the
+   compiler's arena directly (§6.9).
+1. **No id compare at `instantiate`.** An arena-built template can be written by host C++ outside
+   any call, which the trail never sees, and the compare is the only check between publication and
+   export. It stays for a generation built here, priced per instance (§7.10), and is skipped where
+   the base is read-only (§6.9).
+1. **Seeding the lineage in OAF-14 (revision 7).** The primitive refused a VAgent module until
+   OAF-16 moved its directory, and the lineage roots are not modules. OAF-16 owns the conversion
+   (§11.3).
 
-## 18. Open questions for the owner
+## 19. Open questions
 
-These are the decisions the proposal does not claim to settle. Each has a recommended default.
+Each question has a recommended default, so the work can proceed on the default if the owner is
+silent. IDs are stable across rounds. `U-Q17` was closed in revision 6 and its answer reversed in
+revision 8; `U-Q18` now covers PR-22, and `U-Q19` has a pass line that can fail.
 
-1. **Is the raw-scalar primitive roster worth its cost?** The design recommends 111–118 plus inline
-   extraction for VqlAdd, with a benchmark gate. If the measured slowdown or work-accounting change
-   is unacceptable, the recommended fallback is to keep 58/65 as documented VQL extension opcodes.
-1. **When are 58/65 retired?** The design retires each after its replacement passes and old stores
-   are regenerated under the pre-production ruling. If the owner wants historical correct programs
-   to remain executable longer, keep their existing bodies until a separate retirement card, not as
-   accepted aliases of the new routines.
-1. **Is `TargetValueEquals` an acceptable shared shape/path contract?** The recommended answer is
-   yes, with explicit tests of its differences from VQL comparison. The alternative is a
-   VQL-installed shape/path equality service, which costs more machinery and delays VqlCompare.
-1. **Are source-level VQL/VPL imports funded in this workstream?** The recommended first delivery is
-   compiler-resolved `std:vql` plus per-def/view exports. User-facing import syntax can follow
-   without changing the ABI. VAgent and VLACE already have syntax and should be the first source
-   resolver clients.
-1. **What is the default capability policy for REPLs and headless tools?** The recommended default
-   is local store read/write for the current store, no network/native/actor-spawn, and explicit
-   flags/settings for each additional grant. `make test` must never need a real home store.
-1. **May a module package bundle primedia/permascroll content?** The recommended default is no:
-   record publication bindings and refuse missing content. A separate explicit export bundle is a
-   publication feature requiring its own integrity/privacy rules.
-1. **What namespace governance applies to `std:` and `sys:`?** The recommendation is that core owns
-   those prefixes and a frontend cannot self-publish into them without the corresponding installer
-   authority. Other prefixes are host/organization policy.
-1. **How much replay retention is acceptable?** The recommendation is opt-in traces with explicit
-   redaction/retention, never automatic writes into visited documents. Whole-mesh replay remains out
-   of scope until actor scheduling and transport are settled.
-1. **Does VLACE require proper tail calls for its accepted language contract?** If yes, `kTailCall`
-   must be funded before VLACE claims it. Otherwise VLACE keeps its current recursion strategy and
-   reports its depth limits. The ABI must not silently pretend ordinary recursion is tail recursion.
-1. **How are links involving an Absent cell promoted?** This is the existing G9 owner query and it
-   remains a prerequisite for final value-promotion rules. The recommended interim behavior is the
-   approved “Absent result promotes to no cell and no link” rule; do not invent a new link encoding.
-1. **Which hot-upgrade migrations are allowed by default?** The recommendation is restart-only for
-   generators and actors until a frontend supplies a validator; routines with no mutable state may
-   switch generation immediately after atomic publication.
-1. **Who signs modules, and what is the trust root?** Content ids provide integrity, not trust. The
-   recommendation is to reuse existing publication/provenance identities and require host policy for
-   third-party modules; a public web-of-trust design is out of scope.
+| ID    | Question                                                                                                                                                                                                                   | Recommended default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Blocks         |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
+| U-Q1  | What are the accepted step multiple and benchmark regression for extracting `VqlAdd`, and which of its rows are acceptable in core (`vortex-vql-scalar-extraction.md` §10)? Accepting a template also funds OAF-12b.       | Step multiple 8 on the dearest accepted path; wall-time regression 25 percent; no fewer additions per sealed artifact than the largest existing mesh-eligible sample; worker start within 10 percent. **The template as designed fails this gate** (7.5 to 11.5 times the steps, 4 to 52 cells, 128 to 9 additions per artifact). This document does not redesign it or move the gate. **Default outcome: opcodes 58 and 65 stay VQL-owned until a cheaper design exists**, OAF-18 is not attempted, OAF-12 lands without any template, and OAF-12b does not land.                                                                                                                                     | OAF-12b, 18, 8 |
+| U-Q2  | Is any non-LIFO stream or a VM savepoint API wanted?                                                                                                                                                                       | No. LIFO only; independent streams use independent contexts; add `VortexVM::savepoint()` only if the OAF-11 benchmark shows the choice-point scope too slow, as its own register entry.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | OAF-11         |
+| U-Q3  | Are wire changes approved: a module-closure mesh artifact kind, a typed failure field on `ActorDown`?                                                                                                                      | No. Closure pinned by `programRef` for module-backed actors and by the flattened artifact for jobs; remote callers see "failed".                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | OAF-14         |
+| U-Q4  | Are source-level VQL and VPL imports funded in this workstream?                                                                                                                                                            | No. Compiler-resolved `std:vql` and per-def exports first; VAgent and VLACE already have syntax and are the first resolver clients.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | OAF-15         |
+| U-Q5  | Is host invocation of `Groups`-port frames needed? (`Cell` and `Stream` ports are supported, §7.6.)                                                                                                                        | No. `Groups` ports, which only VQL's runtime rest parameter produces, are refused with `Refused{UnsupportedPort}` until a host consumer exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | OAF-12         |
+| U-Q6  | How does an actor hot upgrade work?                                                                                                                                                                                        | Restart under a new `programRef` plus a state copy through a published value; no in-place migration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | OAF-16         |
+| U-Q7  | Should non-eligible VQL defs be distributable as source (`vql.def-source`)?                                                                                                                                                | No. They refuse export by name and stay module-local.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | OAF-15         |
+| U-Q8  | Who owns the `std:` and `sys:` prefixes?                                                                                                                                                                                   | Core owns them; only runtime installers publish into them. Other prefixes are host policy.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | OAF-11         |
+| U-Q9  | May a module package bundle primedia or permascroll content?                                                                                                                                                               | No. It lists `GlobalSpan` bindings and refuses missing content.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | OAF-14         |
+| U-Q10 | How are links whose endpoint is an Absent cell promoted? The owner has ruled an absent slot persists as a valueless cell plus a `d.absent` marker and an absent query result promotes to no cell and no link (2026-12-10). | Rely on those two rulings only; refuse any other link to an absent cell by name; invent no new link encoding.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | OAF-14         |
+| U-Q11 | Does VLACE require proper tail calls?                                                                                                                                                                                      | No claim. Reserved `ext.tail-call`; VLACE keeps its recursion strategy and reports depth limits.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | none           |
+| U-Q12 | Who signs modules, and what is the trust root?                                                                                                                                                                             | Content ids give integrity, not trust. Reuse publication identities; host policy decides third-party modules. Reserved.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | none           |
+| U-Q13 | May the standard library itself be materialized once into the shared base instead of per context?                                                                                                                          | Not in this workstream. Per-context installation stays; its cost is measured in OAF-8 against the §7.10 formula.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | OAF-8          |
+| U-Q14 | Is a one-call host convenience (`Context::call(set, module, symbol, args)`) part of ABI 1.0?                                                                                                                               | No. The `VortexStdLib::call` replacement is `Context::invoke` plus the path form of `resolve` and a helper in host code; revisit when a second host needs it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | none           |
+| U-Q15 | Is a `CompileTimeEntry` symbol kind part of the core tier?                                                                                                                                                                 | No. It is `ext.compile-time`; until funded, a frontend marks compile-time entries in its own payload and core never invokes them as runtime symbols.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | none           |
+| U-Q16 | How is a retired generation collected when a live generation sits above it in the arena?                                                                                                                                   | Only from the top. A collection frees nothing below the floor, and a generation is linked from its older rank neighbour, so a retired generation is freed only when it is the top durable region and nothing names it (§7.14): the session-replace loop with one held snapshot qualifies, and a generation below a library imported after it does not. `oldGenerationCollected` reports which. A host that churns dependent or interleaved generations promotes the live one into the base and recycles the context. Collecting from a floor lowered below the live regions, with their generations as roots, would lift the limit; it needs PR-21 and a different region scheme, and is not proposed. | OAF-11         |
+| U-Q17 | Does `ModuleBuilder::finish` import through a scratch store, or should `createContext` wrap an engine that already exists?                                                                                                 | **Closed, and reversed in revision 8.** No scratch store. `finish` imports the compiler's arena straight into the context with `importCells` (§6.9), and `exportModuleToStore` keeps the bounded promote as its own road. OAF-11's benchmark prices one import per `finish` and one per instance image (U-Q19).                                                                                                                                                                                                                                                                                                                                                                                        | none           |
+| U-Q18 | Does the owner approve PR-21 (`olderLinksOwned` in `ArenaManifold::reclaim`) and PR-22 (the trail accessor), which the design now requires?                                                                                | Approve both. PR-21 is required: an installer routine called with a reference actual and a VAgent registration both put state below the floor (§7.14). PR-22 is required for the guarantee of §1 item 8; without it only the static diagnostic remains. OAF-11 includes both, and the fallbacks are the rows of §14.                                                                                                                                                                                                                                                                                                                                                                                   | OAF-11         |
+| U-Q19 | What per-instance image cost is accepted?                                                                                                                                                                                  | Measured by OAF-11 on a 10,000-cell and a 200,000-cell module, with a one-export image and a whole-module image, in both regimes (§7.10). The baseline `B` is `importCells` over the same `S_img`, measured alone (median of 50, wall time). Pass: (1) cells minted equal \`                                                                                                                                                                                                                                                                                                                                                                                                                           | S_img          |
 
-## 19. Change history
+## 20. Change history
 
-- 2026-12-12: initial proposal at `0233172f251d79fabdefc3f63791d2ac123bb708`; documentation only.
+- 2026-12-12 (revision 1): initial proposal, commit `18b601d9`; documentation only.
+- Revisions 2 to 7 (after rounds 1 to 6; `r1-disposition.md` to `r6-disposition.md`): the Proposal
+  Register, the tiers, LIFO streams, the fan-in-free projection, and the closure digest (2); `PR-n`
+  naming, declared-root promotion, per-record scalars, and plain-unlink retirement (3); the pool at
+  `createContext`, a sentinel per call, and descriptor-based outcomes (4); one retention subsystem,
+  the budget dimension carrier, and `ContextBase::setup` (5); the code and state boundary, one table
+  list with a fresh rekey, `olderLinksOwned`, `retention()`, and Vicon export stubs (6); dynamic
+  write confinement, the instance image, root-owned dependency images, one X-macro of eighteen
+  tables, PR-21 required, and typed closure caps (7).
+- 2026-12-12 (revision 8, after round 7): the write scan runs where each outcome is produced, in one
+  `CellRef` keyspace, with ranges from publication that live as long as the generation's cells, a
+  `PublishedWrite` fault that carries an origin, and `close` marked `[[nodiscard]]` (§6.4, PR-22);
+  one rule for the id walk at `instantiate` (§6.9); `importCells` takes the caller's dimension list,
+  the exporters seed genesis, and `finish` imports from the compiler's arena with no scratch store
+  (§6.9, PR-7); a partial-walk boundary at an entry's `-d.values` edge (§6.4); the VAgent
+  registration is find-or-replace, with `ownModule`, `imageRecord`, and `imageExtent` records and
+  one owner for lineage seeding (§11.3, PR-17); PR-20 owns every table site and names the two that
+  stay hand lists; §12, §9.2, and the template cards moved to `vortex-vql-scalar-extraction.md`; the
+  declined-PR-21 text left the body (`r7-disposition.md`).
