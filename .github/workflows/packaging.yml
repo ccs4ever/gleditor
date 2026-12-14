@@ -553,7 +553,9 @@ jobs:
         cat a11y.log
         [ "$rc" -eq 0 ]
         grep -q 'accessibility: reporting to the platform' a11y.log
-        grep -q '^window "Xudu"' a11y.log
+        # xudu.exe is xuzz.exe under another name, and the window keeps
+        # xuzz's title whichever name started it.
+        grep -q '^window "Xuzz"' a11y.log
         grep -q 'multiline text input' a11y.log
         grep -q 'text run' a11y.log
 
