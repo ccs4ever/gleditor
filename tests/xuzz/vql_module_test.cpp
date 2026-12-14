@@ -450,14 +450,37 @@ TEST(VQLModuleTest, ARefusedExportLeavesNoCell) {
   EXPECT_EQ(arena.cellCount(), cells);
 }
 
-// -- the Stream-port limit (OAF-12) -----------------------------------------
+// -- Stream-port callees at depth (OAF-29, PR-24) ----------------------------
 
-// The VM lets one cursor own the stream tables, and ownership cannot start
-// under a choice point (requireStreamCursor, vortex_streams.cpp). A context
-// makes the cursor of a top-level call the owner, so an exported def, whose
-// ports are Streams, called one LIFO entry deeper fails as Internal. This
-// pins the limit until a VM change with its own register entry lifts it.
-TEST(VQLModuleTest, AStreamPortCalleeOneEntryDeeperFailsAsInternal) {
+// Every VQL port is a Stream, so each exported def needs the VM's stream
+// tables on its pooled cursor. The context makes that cursor the stream owner
+// while the call runs and settles the owner to the innermost open stream
+// after, so a call is legal one LIFO entry deeper (§7.5).
+
+/// Opens @p depth scopes, each holding an open stream over `id(k)`, then
+/// closes them innermost first. The Int64 each stream yields, in close order.
+void nestedIds(Modules &f, const abi::CallableHandle callee, const int depth,
+               std::vector<std::int64_t> &out) {
+  std::vector<abi::CallScope> scopes;
+  std::vector<abi::Invocation> calls;
+  for (int k = 1; k <= depth; ++k) {
+    auto scope = f.context->beginScope({});
+    ASSERT_TRUE(scope) << scope.error().message;
+    scopes.push_back(std::move(*scope));
+    calls.push_back(f.call(scopes.back(), callee, {std::int64_t{k}}));
+    ASSERT_NE(std::get_if<abi::Yielded>(&calls.back().outcome), nullptr)
+        << "depth " << k << ": "
+        << failure(calls.back()).value_or(abi::Fault{}).message;
+  }
+  while (!scopes.empty()) {
+    for (const auto item : f.items(calls.back())) out.push_back(item);
+    ASSERT_TRUE(scopes.back().end(abi::ScopeEnd::Rollback));
+    scopes.pop_back();
+    calls.pop_back();
+  }
+}
+
+TEST(VQLModuleTest, AStreamPortCalleeOneEntryDeeperYields) {
   Modules f;
   const auto m =
       f.publish("def pure id($n: Int): Int := $n; ##", exporting({"id"}));
@@ -465,14 +488,56 @@ TEST(VQLModuleTest, AStreamPortCalleeOneEntryDeeperFailsAsInternal) {
   ASSERT_TRUE(callee);
   auto outer = f.context->beginScope({});
   ASSERT_TRUE(outer);
-  const auto first    = f.call(*outer, *callee, {std::int64_t{1}});
-  const auto *yielded = std::get_if<abi::Yielded>(&first.outcome);
-  ASSERT_NE(yielded, nullptr);
+  const auto first = f.call(*outer, *callee, {std::int64_t{1}});
+  ASSERT_NE(std::get_if<abi::Yielded>(&first.outcome), nullptr);
+  {
+    auto inner = f.context->beginScope({});
+    ASSERT_TRUE(inner);
+    EXPECT_EQ(f.items(f.call(*inner, *callee, {std::int64_t{2}})),
+              std::vector<std::int64_t>{2});
+    ASSERT_TRUE(inner->end(abi::ScopeEnd::Rollback));
+  }
+  // The outer stream, opened before the nested call, still has its item.
+  EXPECT_EQ(f.items(first), std::vector<std::int64_t>{1});
+  EXPECT_FALSE(f.vm.streamOwner()) << "no stream entry is open";
+}
+
+TEST(VQLModuleTest, ACallInANestedScopeWithNoStreamOpenYields) {
+  Modules f;
+  const auto m =
+      f.publish("def pure id($n: Int): Int := $n; ##", exporting({"id"}));
+  const auto callee = f.bound(m, "lib:vql", "id");
+  ASSERT_TRUE(callee);
+  auto outer = f.context->beginScope({});
+  ASSERT_TRUE(outer);
+  EXPECT_EQ(f.items(f.call(*outer, *callee, {std::int64_t{1}})),
+            std::vector<std::int64_t>{1});
   auto inner = f.context->beginScope({});
   ASSERT_TRUE(inner);
-  const auto nested = failure(f.call(*inner, *callee, {std::int64_t{2}}));
-  ASSERT_TRUE(nested) << "the limit is lifted: update §11.1 and this test";
-  EXPECT_EQ(nested->kind, FaultKind::Internal) << nested->message;
+  EXPECT_EQ(f.items(f.call(*inner, *callee, {std::int64_t{2}})),
+            std::vector<std::int64_t>{2});
+  auto third = f.context->beginScope({});
+  ASSERT_TRUE(third);
+  EXPECT_EQ(f.items(f.call(*third, *callee, {std::int64_t{3}})),
+            std::vector<std::int64_t>{3});
+  ASSERT_TRUE(third->end(abi::ScopeEnd::Rollback));
+  ASSERT_TRUE(inner->end(abi::ScopeEnd::Rollback));
+  ASSERT_TRUE(outer->end(abi::ScopeEnd::Commit));
+}
+
+TEST(VQLModuleTest, NestedStreamPortCalleesAtDepthTwoAndThreeYield) {
+  Modules f;
+  const auto m =
+      f.publish("def pure id($n: Int): Int := $n; ##", exporting({"id"}));
+  const auto callee = f.bound(m, "lib:vql", "id");
+  ASSERT_TRUE(callee);
+  for (const int depth : {2, 3}) {
+    std::vector<std::int64_t> got;
+    nestedIds(f, *callee, depth, got);
+    std::vector<std::int64_t> want;
+    for (int k = depth; k >= 1; --k) want.push_back(k);
+    EXPECT_EQ(got, want) << "depth " << depth;
+  }
 }
 
 // -- session export ----------------------------------------------------------

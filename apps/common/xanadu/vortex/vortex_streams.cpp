@@ -56,6 +56,17 @@ void VortexVM::requireStreamCursor(const CellRef cursor) {
   streamCursor_ = cursor;
 }
 
+VortexVM *VortexVM::setStreamOwner(const std::optional<CellRef> owner) {
+  if (const auto current = streamCursor_; current && current != owner) {
+    const auto pc = getCursorOpcode(*current);
+    if (pc && getOpcodeKind(*pc) != OpcodeKind::Halt)
+      throw std::runtime_error(
+          "Vortex VM supports one active stream cursor at a time");
+  }
+  streamCursor_ = owner;
+  return this;
+}
+
 std::vector<CellRef> VortexVM::resultCells(const CellRef slot) const {
   std::vector<CellRef> result;
   if (!iteratorSlots_.contains(slot)) {

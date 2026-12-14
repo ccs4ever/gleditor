@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,6 +10,7 @@
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "contract_cells_test_support.hpp"
+#include "vortex_frame_test_access.hpp"
 
 namespace {
 
@@ -650,6 +652,77 @@ TEST(VortexStreamTest, FinishedOwnerCannotTransferWhileChoicePointsRemain) {
   h.vm.clearChoicePoints();
   ASSERT_TRUE(h.vm.run(secondCursor, 10).success);
   EXPECT_TRUE(h.vm.resultCells(firstStream).empty());
+}
+
+// setStreamOwner is the module ABI's LIFO handover (§7.5, PR-24): it keeps the
+// stream tables and works under choice points, and it refuses by the same rule
+// step() applies while the owner is mid-graph.
+TEST(VortexStreamTest, SetStreamOwnerRefusesWhileTheOwnerIsMidGraph) {
+  Harness h;
+  const CellRef streamOne  = h.arena.makeCell();
+  const CellRef first      = h.vm.mintOpcode(OpcodeKind::StreamClear);
+  const CellRef keepActive = h.vm.mintOpcode(OpcodeKind::Nop);
+  const CellRef haltFirst  = h.vm.mintOpcode(OpcodeKind::Halt);
+  const CellRef firstCode[]{first, keepActive, haltFirst};
+  bindSequence(h, firstCode);
+  h.core.bindOutput(first, streamOne);
+  const CellRef firstCursor  = h.vm.spawnCursor(first, "first-stream-cursor");
+  const CellRef secondCursor = h.vm.spawnCursor(haltFirst, "second-cursor");
+
+  EXPECT_FALSE(h.vm.run(firstCursor, 1).success);
+  ASSERT_EQ(h.vm.streamOwner(), firstCursor);
+  try {
+    h.vm.setStreamOwner(secondCursor);
+    FAIL() << "a mid-graph owner was replaced";
+  } catch (const std::runtime_error &error) {
+    EXPECT_NE(std::string{error.what()}.find("one active stream cursor"),
+              std::string::npos);
+  }
+  EXPECT_EQ(h.vm.streamOwner(), firstCursor);
+  // Naming the owner again is not a change.
+  EXPECT_NO_THROW(h.vm.setStreamOwner(firstCursor));
+}
+
+TEST(VortexStreamTest, SetStreamOwnerHandsOverUnderChoicePointsAndKeepsTables) {
+  Harness h;
+  const CellRef firstStream  = h.arena.makeCell();
+  const CellRef secondStream = h.arena.makeCell();
+  const CellRef first        = h.vm.mintOpcode(OpcodeKind::StreamClear);
+  const CellRef firstHalt    = h.vm.mintOpcode(OpcodeKind::Halt);
+  const CellRef second       = h.vm.mintOpcode(OpcodeKind::StreamClear);
+  const CellRef secondHalt   = h.vm.mintOpcode(OpcodeKind::Halt);
+  const CellRef firstCode[]{first, firstHalt};
+  const CellRef secondCode[]{second, secondHalt};
+  bindSequence(h, firstCode);
+  bindSequence(h, secondCode);
+  h.core.bindOutput(first, firstStream);
+  h.core.bindOutput(second, secondStream);
+  const CellRef firstCursor  = h.vm.spawnCursor(first, "outer-stream-owner");
+  const CellRef secondCursor = h.vm.spawnCursor(second, "inner-stream-owner");
+
+  ASSERT_TRUE(h.vm.run(firstCursor, 10).success);
+  h.vm.pushChoicePoint(firstCursor, firstHalt);
+  // requireStreamCursor refuses a handover while choice points remain
+  // (FinishedOwnerCannotTransferWhileChoicePointsRemain); the declared one
+  // adds the inner entry's rows to the outer entry's.
+  EXPECT_NO_THROW(h.vm.setStreamOwner(secondCursor));
+  EXPECT_EQ(h.vm.streamOwner(), secondCursor);
+  ASSERT_TRUE(h.vm.run(secondCursor, 10).success);
+  const auto streamSlots = [&] {
+    for (const auto &[section, body] : FrameTestAccess::sections(h.vm))
+      if (section == "streamSlots") return body;
+    return std::string{};
+  };
+  const auto slots = streamSlots();
+  EXPECT_NE(slots.find(std::to_string(firstStream) + ';'), std::string::npos)
+      << "the outer entry's stream register survives the inner entry's";
+  EXPECT_NE(slots.find(std::to_string(secondStream) + ';'), std::string::npos);
+  // The inner entry ended: the outer owner comes back, rows intact.
+  h.vm.setCursorOpcode(secondCursor, std::nullopt);
+  EXPECT_NO_THROW(h.vm.setStreamOwner(firstCursor));
+  EXPECT_EQ(streamSlots(), slots);
+  EXPECT_NO_THROW(h.vm.setStreamOwner(std::nullopt));
+  EXPECT_FALSE(h.vm.streamOwner());
 }
 
 TEST(VortexStreamTest, ScalarWriteReusesPreviouslyTypedStreamRegister) {

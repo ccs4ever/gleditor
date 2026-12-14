@@ -860,5 +860,218 @@ TEST(ModuleCallTest, AFrameCallOverItsCellBudgetIsABudgetFault) {
   EXPECT_GT(done.usage.cells, 0U) << "usage is present on failure";
 }
 
+// -- Stream-port callees at depth (OAF-29, PR-24) ----------------------------
+
+// A callee with Stream ports needs the VM's stream tables on its pooled
+// cursor. The context makes that cursor the stream owner while the call runs
+// and settles the owner to the innermost open stream after, so the call is
+// legal one LIFO entry deeper, under a stream's choice points, and on any
+// outcome leaves the tables as it found them (§7.5).
+
+/// The cell-keyed tables the frame tests read, without the counters that only
+/// grow.
+std::vector<std::pair<std::string, std::string>> tableRows(const VortexVM &vm) {
+  auto sections = FrameTestAccess::sections(vm);
+  std::erase_if(sections,
+                [](const auto &section) { return section.first == "scalars"; });
+  return sections;
+}
+
+/// list/1 as a PredicateSet and `echo` as a Generator, published and bound.
+struct ListAndEcho {
+  explicit ListAndEcho(Calls &f)
+      : lists(f.module("lib:list", [&, facts = listFacts(f)](ModuleBuilder &b) {
+          const auto def = b.addDefinition(facts);
+          EXPECT_TRUE(def);
+          EXPECT_TRUE(b.addExport({.key        = key,
+                                   .kind       = SymbolKind::PredicateSet,
+                                   .definition = *def,
+                                   .logic      = LogicDescriptor{}}));
+        })) {}
+
+  PredicateKey key{"list", 1};
+  Calls::Built lists;
+};
+
+TEST(ModuleCallTest,
+     AStreamCalleeUnderAQueryChoicePointLeavesTheQueryItsAnswers) {
+  Calls f;
+  const ListAndEcho facts(f);
+  const CellRef e = f.echo();
+  const auto echo =
+      f.module("lib:echo", f.one("echo", SymbolKind::Generator, e));
+  const auto callee = f.bound(echo, "lib:echo", ExportKey{"echo"});
+  ASSERT_TRUE(callee) << callee.error().message;
+  auto predicate = f.context->resolve(facts.lists.set, "lib:list", facts.key);
+  ASSERT_TRUE(predicate) << predicate.error().message;
+
+  auto scope = f.context->beginScope({});
+  ASSERT_TRUE(scope);
+  const std::array<QueryArgument, 1> args{Unbound{}};
+  const auto stream =
+      f.context->query(*scope, {.predicate    = *predicate,
+                                .instance     = facts.lists.instance,
+                                .arguments    = args,
+                                .budget       = {},
+                                .cancellation = {}});
+  ASSERT_TRUE(stream) << stream.error().message;
+  std::vector<std::string> answers;
+  std::vector<std::int64_t> echoed;
+  for (std::int64_t n = 1;; ++n) {
+    const auto pulled = f.context->pull(*stream, {});
+    const auto *item  = std::get_if<Item>(&pulled.outcome);
+    if (item == nullptr) {
+      EXPECT_TRUE(std::holds_alternative<End>(pulled.outcome));
+      break;
+    }
+    const auto text = f.context->renderTerm(
+        std::get<Reference>(item->values.at(0).view()).target);
+    ASSERT_TRUE(text) << text.error().message;
+    answers.push_back(*text);
+    // The query left alternatives above its base: the choice points this
+    // call runs under. The call's rollback must not disturb them.
+    auto inner = f.context->beginScope({});
+    ASSERT_TRUE(inner);
+    const auto done     = f.call(*inner, *callee, {n});
+    const auto *yielded = std::get_if<Yielded>(&done.outcome);
+    ASSERT_NE(yielded, nullptr) << f.failure(done).message;
+    for (const auto value : f.drain(yielded->stream)) echoed.push_back(value);
+    ASSERT_TRUE(f.context->close(yielded->stream, CloseMode::Commit));
+    ASSERT_TRUE(inner->end(ScopeEnd::Rollback));
+  }
+  EXPECT_EQ(answers, (std::vector<std::string>{"[]", "[1]", "[1, 2]"}));
+  EXPECT_EQ(echoed, (std::vector<std::int64_t>{1, 2, 3}));
+  ASSERT_TRUE(f.context->close(*stream, CloseMode::Abandon));
+  EXPECT_FALSE(f.vm.streamOwner());
+}
+
+TEST(ModuleCallTest, AFaultOrACancelAtDepthLeavesTheStreamTablesClean) {
+  Calls f;
+  const ListAndEcho facts(f);
+  const CellRef e = f.echo();
+  const CellRef a = f.arena.makeCell();
+  const CellRef r = f.arena.makeCell();
+  const CellRef bad =
+      f.frame({a, r}, {{a, FramePortKind::Stream}},
+              {{r, FramePortKind::Stream}}, [&](const CellRef self) {
+                const CellRef fail = f.op(OpcodeKind::Fail, {});
+                f.spin(fail, f.op(OpcodeKind::ReturnFrame, {self}));
+                return fail;
+              });
+  const auto echo  = f.module("lib:echo", [&](ModuleBuilder &b) {
+    f.one("echo", SymbolKind::Generator, e)(b);
+    f.one("never", SymbolKind::Generator, bad)(b);
+  });
+  const auto good  = f.bound(echo, "lib:echo", ExportKey{"echo"});
+  const auto never = f.bound(echo, "lib:echo", ExportKey{"never"});
+  ASSERT_TRUE(good && never);
+  auto predicate = f.context->resolve(facts.lists.set, "lib:list", facts.key);
+  ASSERT_TRUE(predicate) << predicate.error().message;
+
+  const auto atRest = tableRows(f.vm);
+  auto scope        = f.context->beginScope({});
+  ASSERT_TRUE(scope);
+  const std::array<QueryArgument, 1> args{Unbound{}};
+  const auto stream =
+      f.context->query(*scope, {.predicate    = *predicate,
+                                .instance     = facts.lists.instance,
+                                .arguments    = args,
+                                .budget       = {},
+                                .cancellation = {}});
+  ASSERT_TRUE(stream) << stream.error().message;
+  ASSERT_TRUE(
+      std::holds_alternative<Item>(f.context->pull(*stream, {}).outcome));
+
+  auto inner = f.context->beginScope({});
+  ASSERT_TRUE(inner);
+  const auto before      = tableRows(f.vm);
+  const auto owner       = f.vm.streamOwner();
+  const auto expectClean = [&](const char *what) {
+    EXPECT_EQ(tableRows(f.vm), before) << what;
+    EXPECT_EQ(f.vm.streamOwner(), owner) << what;
+  };
+
+  const auto noSolution = f.failure(f.call(*inner, *never, {std::int64_t{1}}));
+  EXPECT_EQ(noSolution.kind, FaultKind::NoSolution) << noSolution.message;
+  expectClean("a failed call");
+
+  std::stop_source stop;
+  stop.request_stop();
+  EXPECT_TRUE(std::holds_alternative<Cancelled>(
+      f.call(*inner, *good, {std::int64_t{1}}, {}, stop.get_token()).outcome));
+  expectClean("a cancelled call");
+
+  const std::array<Value, 1> one{std::int64_t{1}};
+  const auto spent =
+      f.failure(f.context->invoke(*inner, {.callee       = *good,
+                                           .positional   = one,
+                                           .named        = {},
+                                           .budget       = {.cells = 2},
+                                           .cancellation = {}}));
+  EXPECT_EQ(spent.kind, FaultKind::Budget) << spent.message;
+  expectClean("a call over its cell budget");
+
+  // The scope still takes a call after the three failures.
+  const auto again    = f.call(*inner, *good, {std::int64_t{7}});
+  const auto *yielded = std::get_if<Yielded>(&again.outcome);
+  ASSERT_NE(yielded, nullptr) << f.failure(again).message;
+  EXPECT_EQ(f.drain(yielded->stream), std::vector<std::int64_t>{7});
+  ASSERT_TRUE(f.context->close(yielded->stream, CloseMode::Abandon));
+  expectClean("a call after the failures");
+
+  ASSERT_TRUE(inner->end(ScopeEnd::Rollback));
+  // The query resumes across the nested scope, and everything unwinds.
+  EXPECT_TRUE(
+      std::holds_alternative<Item>(f.context->pull(*stream, {}).outcome));
+  ASSERT_TRUE(f.context->close(*stream, CloseMode::Abandon));
+  ASSERT_TRUE(scope->end(ScopeEnd::Rollback));
+  EXPECT_EQ(tableRows(f.vm), atRest);
+  EXPECT_FALSE(f.vm.streamOwner());
+}
+
+TEST(ModuleCallTest, TenThousandNestedStreamCallsLeaveTheTablesAndCellsFlat) {
+  Calls f;
+  const CellRef e = f.echo();
+  const auto m = f.module("lib:echo", f.one("echo", SymbolKind::Generator, e));
+  const auto callee = f.bound(m, "lib:echo", ExportKey{"echo"});
+  ASSERT_TRUE(callee);
+  // An outer stream stays open across an inner scope's call, so the inner
+  // call runs one entry deeper, under the outer stream's choice points.
+  const auto once = [&] {
+    auto outer = f.context->beginScope({});
+    ASSERT_TRUE(outer);
+    const auto first   = f.call(*outer, *callee, {std::int64_t{1}});
+    const auto *opened = std::get_if<Yielded>(&first.outcome);
+    ASSERT_NE(opened, nullptr) << f.failure(first).message;
+    {
+      auto inner = f.context->beginScope({});
+      ASSERT_TRUE(inner);
+      const auto second  = f.call(*inner, *callee, {std::int64_t{2}});
+      const auto *nested = std::get_if<Yielded>(&second.outcome);
+      ASSERT_NE(nested, nullptr) << f.failure(second).message;
+      ASSERT_EQ(f.drain(nested->stream), std::vector<std::int64_t>{2});
+      ASSERT_TRUE(f.context->close(nested->stream, CloseMode::Commit));
+      ASSERT_TRUE(inner->end(ScopeEnd::Rollback));
+    }
+    ASSERT_EQ(f.drain(opened->stream), std::vector<std::int64_t>{1});
+    ASSERT_TRUE(f.context->close(opened->stream, CloseMode::Commit));
+    // A commit would keep each call's trampoline cells, so rollback is what
+    // shows the nested calls leak none.
+    ASSERT_TRUE(outer->end(ScopeEnd::Rollback));
+  };
+  once();
+  const auto before = tableRows(f.vm);
+  const auto refs   = f.vm.snapshotBindings().cellReferences.size();
+  const auto cells  = f.arena.cellCount();
+  for (int i = 0; i < 10'000; ++i) {
+    once();
+    if (::testing::Test::HasFatalFailure()) return;
+  }
+  EXPECT_EQ(tableRows(f.vm), before);
+  EXPECT_EQ(f.vm.snapshotBindings().cellReferences.size(), refs);
+  EXPECT_EQ(f.arena.cellCount(), cells);
+  EXPECT_FALSE(f.vm.streamOwner());
+}
+
 } // namespace
 } // namespace zigzag::vortex::abi
