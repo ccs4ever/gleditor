@@ -14,8 +14,8 @@ description: >-
   include spelling, `apps/common/xanadu/store.cpp` is the file to edit. Subdirectories: `enfilade/`
   (Spanfilade, Chronofilade + `EdlTransform`, Holefilade, Arrayfilade — all ephemeral replay
   products that mint no operations), `identity/` (BEP 10 plugins, Hashcash PoW, network controller),
-  `vortex/` (core, VM, host, stdlib), `vql/`, `vpl/`, `vprolog/`, `vlace/`, `vicon/`, `vagent/`,
-  `zigzag/`.
+  `vortex/` (core, VM, stdlib, module ABI; `VortexHost` is in `apps/common/ui/`), `vql/`, `vpl/`,
+  `vprolog/`, `vlace/`, `vicon/`, `vagent/`, `zigzag/`.
 - **Engine purity**: `apps/common/xanadu/` must **never** include `apps/xuzz/`, `apps/common/ui/`,
   or a library header that needs a graphics device. Header-only, device-free library headers
   (`<gleditor/cpp26*.hpp>`, `<gleditor/spatial.hpp>`, `<gleditor/draw_budget.hpp>`) are allowed.

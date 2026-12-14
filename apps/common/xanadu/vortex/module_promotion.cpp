@@ -182,6 +182,15 @@ Result<ExportedModule> exportModule(const VortexCore &core,
                                  const CellRef to) {
     return inside.contains(to) || isDimension.contains(to);
   };
+  // The destination's d.vars rank before the promote: the promote copies
+  // the links among the module's variables and from the carried d.vars
+  // dimension, which repoints the rank's head onto them (step 3b).
+  std::optional<CellRef> priorVarsHead;
+  if (destination.homeCell()) {
+    const auto before = destination.rebuildManifold(version);
+    if (const auto storeVars = before.dimensionNamed("d.vars", destination))
+      priorVarsHead = before.linked(*storeVars, *storeVars, DimVector::POS);
+  }
   const auto bound =
       static_cast<std::uint32_t>(closure->copySet.size() + dimensions.size());
   auto promoted = promote(destination, version, arena, module,
@@ -204,9 +213,15 @@ Result<ExportedModule> exportModule(const VortexCore &core,
   auto fold      = destination.rebuildManifold(version);
   auto &registry = DimensionRegistry::instance();
   // 3b. The variables: d.vars is one rank over the whole arena, which the
-  //     walk does not follow, so the promote copied only the links between
-  //     the module's own variables. They are chained again at the end of the
-  //     destination's rank, which is all Vlog's variablehood asks of them.
+  //     walk does not follow, but the promote copied the links among the
+  //     module's variables and from the d.vars dimension, which made them
+  //     the head of the destination's rank and cut off the variables already
+  //     there. Those links are cleared, the rank's head restored, and the
+  //     variables chained at its end, which is all Vlog's variablehood asks
+  //     of them. A context over the store links each new variable at the
+  //     rank's tail, and a link onto a published cell is a write to it
+  //     (§6.4), so the tail is left on a cell of the store's own, never on
+  //     one of the module's variables, as importCells does (§6.9).
   {
     const auto varsDim = core.dims().vars;
     std::vector<CellRef> variables;
@@ -224,12 +239,28 @@ Result<ExportedModule> exportModule(const VortexCore &core,
       if (!storeVars)
         return std::unexpected(fault(FaultKind::Internal,
                                      "cannot file d.vars in the destination"));
+      const std::unordered_set<CellRef> isVariable(variables.begin(),
+                                                   variables.end());
+      for (const CellRef variable : variables)
+        if (fold.linked(variable, *storeVars, DimVector::POS))
+          version = destination.setLink(version, variable, *storeVars,
+                                        DimVector::POS, std::nullopt);
+      fold          = destination.rebuildManifold(version);
+      const auto at = fold.linked(*storeVars, *storeVars, DimVector::POS);
+      if (at && isVariable.contains(*at))
+        version = destination.setLink(version, *storeVars, *storeVars,
+                                      DimVector::POS, priorVarsHead);
+      fold         = destination.rebuildManifold(version);
       CellRef tail = rankTail(fold, *storeVars, *storeVars);
       for (const CellRef variable : variables) {
         version = destination.setLink(version, tail, *storeVars, DimVector::POS,
                                       variable);
         tail    = variable;
       }
+      version             = destination.makeCell(version, std::string_view{});
+      const CellRef fresh = *destination.cellRefOf(version);
+      version =
+          destination.setLink(version, tail, *storeVars, DimVector::POS, fresh);
       fold = destination.rebuildManifold(version);
     }
   }
