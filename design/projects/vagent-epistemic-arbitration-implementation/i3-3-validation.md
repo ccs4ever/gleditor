@@ -1227,3 +1227,46 @@ temporary directory so the repo corpus stays clean) with `ASAN_OPTIONS=alloc_dea
 (the pre-existing Clang ASan + libstdc++ `std::stable_sort` workaround noted under `I3-3a1`). All
 remaining `I3-3` follow-ups (`system://settings` record-group carrier, gossip-to-revocation wiring,
 and user-guide `I3-3` lines) belong to `W1`.
+
+## M2 Milestone Review & Acceptance
+
+Milestone **M2** (`I3-3a1` `7bd7f874`, `I3-3a2` `114cd386`, `I3-3b1` `de5887cd` / `5e5cfe42`,
+`I3-3b2` `77175afa`, `I3-3c1` `84c961d1`, `I3-3c2` `be175e91`, `I3-3d` `6bc5cf9a`, Q10
+`CLOCK_BOOTTIME` + live-adapter fuzzer `45a270ef`, and review fixes `d47485c8`) is **Accepted** on
+2026-12-14 under [decisions.md](decisions.md) section 0.1.
+
+### Confirmation verdicts
+
+| Persona / Gate | Verdict  | Summary                                                                                                            |
+| -------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
+| **SENS**       | **PASS** | `SENS-1` (BLOCKING), `SENS-2..5` (MAJOR), `SENS-6..8` (MINOR) — all closed in `d47485c8`                           |
+| **SEC**        | **PASS** | `SEC-1..3` (BLOCKING), `SEC-4..7` (MAJOR), `SEC-8..9` (MINOR) — all closed in `d47485c8`                           |
+| **ML Gate**    | **PASS** | `ML-1` (BLOCKING), `ML-2..3` (MAJOR), `ML-5..6` (MINOR) closed in `d47485c8`; `ML-4` accepted MINOR deferred to W1 |
+
+### Findings and dispositions
+
+| ID     | Severity | Finding                                                                                                            | Disposition                                                                                                                                      |
+| ------ | -------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SEC-1  | BLOCKING | Spoofed unbound high-incarnation messages could poison step-4 `seen`, `highestVerified`, and `SILENT` state        | Closed (`d47485c8`): guard `seen`/`highestVerified`/liveness by bound incarnation (`vagent_epistemic_report_test.cpp`)                           |
+| SEC-2  | BLOCKING | Stale-incarnation heartbeats/reports or invalid-code health reports could revive `SILENT` liveness                 | Closed (`d47485c8`): refresh liveness only on valid current-incarnation messages (`vagent_epistemic_report_test.cpp`)                            |
+| SEC-3  | BLOCKING | Unbounded in-flight device health reports and `NoChange` reports bypassing S-11 rate limit and step-4 settle       | Closed (`d47485c8`): cap 1 in-flight/source and 16/actor; settle and throttle `NoChange` (`vagent_epistemic_report_test.cpp`)                    |
+| SEC-4  | MAJOR    | `MerkleLedger::fromTsv` could fail open on malformed entries or mismatched Merkle root                             | Closed (`d47485c8`): throw on malformed records or root mismatch (`FromTsvThrowsOnMalformedOrMismatchedRoot`)                                    |
+| SEC-5  | MAJOR    | Delegated observation mapped acquisition before certificate `notBefore` (§3.5) was not refused                     | Closed (`d47485c8`): propagate `VerifiedMessage::notBefore`; refuse uncounted `DelegationInvalid` (`vagent_epistemic_adapter_test.cpp`)          |
+| SEC-6  | MAJOR    | `ClockMappingTable::invalidateSteady()` left pending pairing challenges live across steady-clock invalidation      | Closed (`d47485c8`): clear pending challenges on `invalidateSteady()` (`vagent_epistemic_pairing_test.cpp`)                                      |
+| SEC-7  | MAJOR    | Step-4 `SignedVerifier::seen` keyed by `issuer` alone allowed cross-actor replay-window interference               | Closed (`d47485c8`): key `seen` and `forget` by `(audience, issuer)` (`vagent_epistemic_adapter_test.cpp`)                                       |
+| SEC-8  | MINOR    | `StandardCryptoEngine::certificateFromDer` silently ignored >64-bit / unparseable X.509 serial numbers             | Closed (`d47485c8`): return `ValidationError::CorruptCertificate` (`standard_crypto_engine.cpp`)                                                 |
+| SEC-9  | MINOR    | `apps/vagent/main.cpp` `runLineageFile` used `steady_clock::now()` instead of `AgentClock::system().steady()`      | Closed (`d47485c8`): use `AgentClock::system().steady()` for `CLOCK_BOOTTIME` consistency                                                        |
+| SENS-1 | BLOCKING | Freeze-check IR across multiple continuous predicates / non-key Float slots could mis-evaluate movement            | Closed (`d47485c8`, with `ML-1`): fix slot indexing and per-predicate pass (`TwoContinuousPredicatesEvaluateMovementAndStuckWithoutFalseFreeze`) |
+| SENS-2 | MAJOR    | Unbound/spoofed incarnation messages could corrupt liveness and `highestVerified`                                  | Closed (`d47485c8`, with `SEC-1`/`ML-6`): isolate by bound `(pid, principal, incarnation)`                                                       |
+| SENS-3 | MAJOR    | `livenessBoundLocked` anchored resumed/rebound timers on `steadyNow()` instead of arena stamp, granting new grace  | Closed (`d47485c8`): anchor on arena stamp when present (`vagent_epistemic_liveness_test.cpp`)                                                   |
+| SENS-4 | MAJOR    | Synchronised steady uncertainty/drift could understate uncertainty or fail to recover after `invalidateSteady()`   | Closed (`d47485c8`): reset/recover synchronised steady mapping cleanly (`vagent_epistemic_pairing_test.cpp`)                                     |
+| SENS-5 | MAJOR    | Zero-steady-advance wall jump (`s == lastAs`) collapsed in place instead of recording a new clock segment          | Closed (`d47485c8`): strict `<` (`OpcodeKind::Lt`) in `emitRtClockNote` (`ZeroSteadyAdvanceWallJumpRecordsNewSegment`)                           |
+| SENS-6 | MINOR    | `declareExcitation` did not warn when `freeze_min_readings > epistemic_history`                                    | Closed (`d47485c8`): emit `GLEDITOR_LOG_WARN` in `declareExcitation` (`agent_executor_liveness.cpp`)                                             |
+| SENS-7 | MINOR    | Uncommitted liveness silent turn / unfreeze timer rollback could leave a frozen stream stranded                    | Closed (`d47485c8`): track `silentPrincipals` on `ClockTurn` and revert on non-commit                                                            |
+| SENS-8 | MINOR    | `freeze_min_readings` default and setting notes misaligned with default `epistemic_history`                        | Closed (`d47485c8`, with `ML-2`): align default (`4`) and `system_docs.cpp` notes                                                                |
+| ML-1   | BLOCKING | Multi-predicate / non-key Float slot movement evaluation in `emitRtFreezeCheck`                                    | Closed (`d47485c8`, with `SENS-1`): verified across keyed and keyless continuous predicates                                                      |
+| ML-2   | MAJOR    | Default `freeze_min_readings` (`8`) exceeded default `epistemic_history` (`4`), starving single-key streams        | Closed (`d47485c8`): lower default to `4` (`DefaultFreezeMinReadingsWorksOutOfTheBoxWithDefaultHistory`)                                         |
+| ML-3   | MAJOR    | Keyed streams evaluated movement across distinct keys instead of per key, masking stuck keys                       | Closed (`d47485c8`): per-key window evaluation (`KeyedStreamConstantPerKeyStillFlaggedAndSubThresholdKeysNotEvaluated`)                          |
+| ML-4   | MINOR    | Document single-step movement threshold (`emitFreezeClearOnMovement` vs window span) for operators                 | Accepted MINOR: deferred to **W1** user guide (`docs/vagent-user-guide.md`)                                                                      |
+| ML-5   | MINOR    | Floating-point rounding at exact `freeze_majority` boundary (e.g. `3/30 == 0.1`) could miss `unconfirmed`          | Closed (`d47485c8`): exact boundary check (`ExactThreeOfThirtyMajorityBoundaryTriggersUnconfirmed`)                                              |
+| ML-6   | MINOR    | Incarnation advance carried prior incarnation's `highestVerified` into new incarnation's `report_floor` on `Clear` | Closed (`d47485c8`, with `SEC-1`/`SENS-2`): key `highestVerified` by `(pid, principal, incarnation)`                                             |

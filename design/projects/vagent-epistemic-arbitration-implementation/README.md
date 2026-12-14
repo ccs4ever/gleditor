@@ -21,15 +21,15 @@ Reports stay in this project or the existing review record.
 
 ## Iterations and evidence
 
-| Iteration | Scope                                                                                                               | State             | Evidence                                                                               |
-| --------- | ------------------------------------------------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------- |
-| I1        | Generic Exp/Ln/Sqrt VM contract; trust/epistemic ABI dimensions and setting defaults                                | Accepted          | [I1 validation](i1-validation.md), [ML gate](ml-gate-i1.md)                            |
-| I2        | Typed scoped graph ABI, choice isolation, result transfer/refusal; full upgrade prerequisite and shared translation | I2A, I2U accepted | Nested scope exits, graph validation, rollback, upgrade/resume tests                   |
-| I3        | Checked ingress, per-source observation history, health/clock lifecycle and application verification journals       | I3-1 accepted     | [I3 validation](i3-validation.md): ingress, incarnations, resume, fuzzing, simulation  |
-| I4        | Actor AST/checker/lowering plus analytic scoring, ranked queries, clustering and scalar fusion as Vortex graphs     | Pending ML review | Pure queries, numeric vectors, ties/dependence/alignment/refusal, actual run journeys  |
-| I5        | Online SGD, active labels/corrections, deterministic replay and drift policy as Vortex graphs                       | Pending ML review | Independent model/replay vectors, stale labels, epochs, bounded replay and expert gate |
-| I6        | Opt-in async native model binding and keyed feature completion                                                      | Pending ML review | Cancellation, stale completion, schemas, latency/memory bounds and expert gate         |
-| Final     | Whole-system acceptance and documented user journeys                                                                | Pending           | Appropriate full headless suites, source/format checks, all ML gates closed            |
+| Iteration | Scope                                                                                                               | State                 | Evidence                                                                                                                                     |
+| --------- | ------------------------------------------------------------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| I1        | Generic Exp/Ln/Sqrt VM contract; trust/epistemic ABI dimensions and setting defaults                                | Accepted              | [I1 validation](i1-validation.md), [ML gate](ml-gate-i1.md)                                                                                  |
+| I2        | Typed scoped graph ABI, choice isolation, result transfer/refusal; full upgrade prerequisite and shared translation | I2A, I2U accepted     | Nested scope exits, graph validation, rollback, upgrade/resume tests                                                                         |
+| I3        | Checked ingress, per-source observation history, health/clock lifecycle and application verification journals       | I3-1, M1, M2 accepted | [I3 validation](i3-validation.md), [T1 validation](t1-validation.md), [I3-3 validation](i3-3-validation.md), [traceability](traceability.md) |
+| I4        | Actor AST/checker/lowering plus analytic scoring, ranked queries, clustering and scalar fusion as Vortex graphs     | Pending ML review     | Pure queries, numeric vectors, ties/dependence/alignment/refusal, actual run journeys                                                        |
+| I5        | Online SGD, active labels/corrections, deterministic replay and drift policy as Vortex graphs                       | Pending ML review     | Independent model/replay vectors, stale labels, epochs, bounded replay and expert gate                                                       |
+| I6        | Opt-in async native model binding and keyed feature completion                                                      | Pending ML review     | Cancellation, stale completion, schemas, latency/memory bounds and expert gate                                                               |
+| Final     | Whole-system acceptance and documented user journeys                                                                | Pending               | Appropriate full headless suites, source/format checks, all ML gates closed                                                                  |
 
 The source frontend under `vagent/` remains separate from the actor frontend under
 `vagent/runtime/`; P19 targets the latter. P17's generic host upgrade callback is not a complete
@@ -60,6 +60,13 @@ preserved. Only accepted iteration files are staged/committed, with material lim
   (policy syntax and checker), 1b with 1c (ingestion and incarnations) and 1d (checkpoint and
   resume), all accepted (see [validation](i3-validation.md)) after three implementation review
   rounds; the open questions for I3-2 and I4 are in [i3-open-questions.md](i3-open-questions.md).
+- Milestone M1 (I3-2c1..c3 health actions/grants and T1a..c epistemic state translation) is accepted
+  on 2026-11-06 ([I3 validation](i3-validation.md), [T1 validation](t1-validation.md),
+  [traceability](traceability.md)).
+- Milestone M2 (I3-3a1..d signed ingress adapter, clock pairing/lineage, liveness/freeze/pruning,
+  sensor health reports, Q10 `CLOCK_BOOTTIME` and live-adapter fuzzer; review fixes `d47485c8`) is
+  accepted on 2026-12-14 after SENS PASS, SEC PASS and ML Gate PASS (`ML-4` accepted MINOR deferred
+  to W1 user guide; see [I3-3 validation](i3-3-validation.md) and [traceability](traceability.md)).
 - The existing actor compiler has declarations for goal/plan lowering but does not implement the
   complete source-to-intention pipeline. Active-intention upgrade must explicitly refuse where
   compatibility/remapping cannot be proved. This prerequisite remains open; no full P17/P19
