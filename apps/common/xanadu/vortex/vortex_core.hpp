@@ -253,9 +253,9 @@ struct Refusal {
   std::optional<FaultCause> fault;
 };
 
-/// VortexStdLib::call (and, later, every module ABI entry) refused because the
-/// VM is executing a step: a service that calls back into the VM is stoppable
-/// only where the VM holds the depth (module ABI §7.9, PR-14).
+/// VortexStdLib::runHostRoutine (and every module ABI entry) refused because
+/// the VM is executing a step: a service that calls back into the VM is
+/// stoppable only where the VM holds the depth (module ABI §7.9, PR-14).
 class ReentrancyRefused : public std::runtime_error {
 public:
   using std::runtime_error::runtime_error;
@@ -599,19 +599,6 @@ public:
   /// The dimension called @p name on the d.dims rank, minting nothing.
   [[nodiscard]] std::optional<DimRef>
   findDimension(std::string_view name) const;
-
-  // -- Library modules
-  // ---------------------------------------------------------
-
-  /// The module cell named @p modulePath on home's +d.stdlib rank.
-  [[nodiscard]] std::optional<CellRef>
-  findModule(std::string_view modulePath) const;
-  /// findModule(), minting the module onto the rank's tail when absent.
-  CellRef getOrCreateModule(std::string_view modulePath);
-  /// Export @p entryOp as @p symbolName under @p moduleCell: a symbol cell on
-  /// the module's +d.symbols rank, with the op on the symbol's +d.values.
-  void exportSymbol(CellRef moduleCell, std::string_view symbolName,
-                    CellRef entryOp);
 
   [[nodiscard]] std::optional<CellValue>
   get(CellRef cell, std::int64_t offset = 0,

@@ -247,6 +247,17 @@ public:
    */
   bool dispatchCall(std::string_view routine, std::span<const std::string> args,
                     ViewAxisBinding &axes);
+  /**
+   * @brief Runs the native routine an action names over @p args, for the
+   *        `:call` command (`std:array/tally`, `std:zigzag/step`, ...).
+   *
+   * The action is matched against each module's path, as actionEntry does,
+   * and the export resolved by its whole key. A routine that is not a native
+   * one is refused by name: running a wing routine under budgets and faults
+   * is a module Context's work (vortex-module-abi.md §13.1).
+   */
+  [[nodiscard]] std::expected<std::vector<CellValue>, std::string>
+  callRoutine(std::string_view action, std::span<const CellValue> args);
   void setView(ViewAxisBinding &axes, std::string_view dimX,
                std::string_view dimY, std::string_view dimZ);
 

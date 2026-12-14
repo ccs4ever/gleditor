@@ -26,8 +26,7 @@ constexpr std::string_view loweringBudgetText =
 /// none: the code travels as a scalar cell, so it is checked as a number.
 std::optional<CompileError> codeFromInt(std::int64_t value) {
   constexpr auto first = static_cast<std::int64_t>(CompileError::LexicalError);
-  constexpr auto last =
-      static_cast<std::int64_t>(CompileError::InvalidArgument);
+  constexpr auto last  = static_cast<std::int64_t>(CompileError::NotExportable);
   if (value < first || value > last) return std::nullopt;
   return static_cast<CompileError>(value);
 }
@@ -96,13 +95,16 @@ void LowerContext::chargeCells(std::size_t count) {
 CellRef LowerContext::emitOp(OpcodeKind kind, std::string_view label) {
   chargeCells(1);
   const CellRef op = vm_.mintOpcode(kind, label);
+  state_.noteOp(op);
   placeLabel(op);
   return op;
 }
 
 CellRef LowerContext::mintLabel(std::string_view name) {
   chargeCells(1);
-  return vm_.mintOpcode(OpcodeKind::Nop, name);
+  const CellRef label = vm_.mintOpcode(OpcodeKind::Nop, name);
+  state_.noteOp(label);
+  return label;
 }
 
 void LowerContext::placeLabel(CellRef label) {

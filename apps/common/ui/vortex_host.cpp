@@ -201,8 +201,7 @@ WorkerContext &VortexHost::makeWorkerContext() {
 }
 
 void VortexHost::applyRuntimeLimits(VortexStdLib &stdlib) const {
-  stdlib.setCallCycleBudget(config_.runtimeLimits.callMaxCycles)
-      ->setGoalIterationBound(config_.runtimeLimits.goalMaxIterations)
+  stdlib.setGoalIterationBound(config_.runtimeLimits.goalMaxIterations)
       ->setModuleClosureBound(config_.runtimeLimits.moduleMaxClosureCells);
 }
 
@@ -591,6 +590,28 @@ bool VortexHost::dispatchCall(const std::string_view routine,
     return true;
   }
   return args.empty() && dispatchAction(routine);
+}
+
+std::expected<std::vector<CellValue>, std::string>
+VortexHost::callRoutine(const std::string_view action,
+                        const std::span<const CellValue> args) {
+  const auto entry = actionEntry(action);
+  if (!entry)
+    return std::unexpected("no module exports " + std::string{action});
+  // A routine refuses an operand it cannot take by throwing; a command line
+  // reports it instead.
+  std::expected<std::vector<CellValue>, HostRoutineRefusal> ran;
+  try {
+    ran = primary_.stdlib.runHostRoutine(*entry, args);
+  } catch (const std::exception &error) {
+    return std::unexpected(std::string{action} + ": " + error.what());
+  }
+  if (ran) return std::move(*ran);
+  if (ran.error() == HostRoutineRefusal::NoResult)
+    return std::unexpected(std::string{action} + " produced no result");
+  return std::unexpected(std::string{action} +
+                         " is not a native routine; run it through a module "
+                         "context");
 }
 
 void VortexHost::setView(ViewAxisBinding &axes, std::string_view dimX,

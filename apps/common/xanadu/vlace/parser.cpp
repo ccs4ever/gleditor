@@ -92,6 +92,8 @@ std::string_view compileErrorName(CompileError e) noexcept {
     return "ArithFault";
   case CompileError::InvalidArgument:
     return "InvalidArgument";
+  case CompileError::NotExportable:
+    return "NotExportable";
   }
   return "Unknown";
 }

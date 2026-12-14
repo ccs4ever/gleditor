@@ -40,8 +40,8 @@ struct RuntimeLimits {
   std::uint64_t callMaxScratchBytes{67'108'864};
   /// `vortex.call.max_depth`: activation frames one call may nest.
   std::uint32_t callMaxDepth{128};
-  /// `vortex.call.max_cycles`: VM steps one host call of a routine may take
-  /// (VortexStdLib::call runs under it).
+  /// `vortex.call.max_cycles`: VM steps one module ABI call may take when its
+  /// BudgetLimit leaves cycles unset (the root allowance, §7.8).
   std::uint64_t callMaxCycles{100'000};
   /// `vortex.goal.max_iterations`: condition re-entries of one std:goal
   /// `while` or `until` loop.

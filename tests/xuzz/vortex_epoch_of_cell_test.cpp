@@ -371,20 +371,6 @@ TEST(VortexEpochOfCellTest,
           static_cast<std::int64_t>(OpcodeKind::ShapeHolds))}));
 }
 
-TEST(VortexEpochOfCellTest, RawStdlibCallsRefuseItByName) {
-  Harness h;
-  VortexStdLib stdlib{h.core, h.vm};
-  const auto opcode = h.vm.mintOpcode(OpcodeKind::EpochOfCell);
-  try {
-    static_cast<void>(stdlib.call(opcode, {}));
-    FAIL() << "the raw call was accepted";
-  } catch (const std::invalid_argument &error) {
-    EXPECT_NE(std::string{error.what()}.find("cell-number conversions"),
-              std::string::npos)
-        << error.what();
-  }
-}
-
 TEST(VortexEpochOfCellTest, TheNameTablesKnowIt) {
   EXPECT_EQ(zigzag::vortex::opcodeMnemonic(OpcodeKind::EpochOfCell),
             "EPOCH_OF_CELL");

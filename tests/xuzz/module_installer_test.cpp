@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/ui/vortex_host.hpp"
 #include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/store.hpp"
@@ -61,13 +62,12 @@ TEST(ModuleInstallerTest, XuzzIdsAreTheDigestsOfTheirCells) {
 }
 
 TEST(ModuleInstallerTest, ARoutineRunInPlaceRefusesTheRecomputation) {
-  WorkerContext worker;
-  const auto module = abi::findModuleByPath(worker.core, "std:math");
+  test_support::AbiFixture f;
+  const auto module = abi::findModuleByPath(f.core, "std:math");
   ASSERT_TRUE(module);
-  const auto add = worker.stdlib.resolve("std:math/add");
-  ASSERT_TRUE(add);
-  (void)worker.stdlib.call(*add, {std::int64_t{2}, std::int64_t{3}});
-  const auto id = abi::recomputeInstallerModuleId(worker.stdlib, *module);
+  ASSERT_FALSE(
+      f.call("std:math", "add", {std::int64_t{2}, std::int64_t{3}}).empty());
+  const auto id = abi::recomputeInstallerModuleId(f.stdlib, *module);
   ASSERT_FALSE(id);
   EXPECT_EQ(id.error().kind, abi::FaultKind::Unsupported);
 }
@@ -103,7 +103,7 @@ TEST(ModuleInstallerTest, OneExportPerSymbolAfterAHostAndAWorker) {
        rankAfter(host.arena(), host.core().home(), host.core().dims().stdlib))
     EXPECT_TRUE(paths.insert(host.arena().textOf(module)).second);
   EXPECT_TRUE(paths.contains("std:ui"));
-  EXPECT_FALSE(worker.stdlib.has("std:ui"));
+  EXPECT_FALSE(abi::findModuleByPath(worker.core, "std:ui"));
 }
 
 // The core stdlib no longer carries the host's and the application's modules
@@ -112,7 +112,7 @@ TEST(ModuleInstallerTest, TheCoreCatalogHoldsNoUiModule) {
   WorkerContext worker;
   for (const auto path :
        {"std:ui", "std:bridge", "std:xuzz", "std:xudu", "std:nav-actions"})
-    EXPECT_FALSE(worker.stdlib.has(path)) << path;
+    EXPECT_FALSE(abi::findModuleByPath(worker.core, path)) << path;
   EXPECT_EQ(worker.stdlib.symbolsInModule("std:nav"),
             (std::vector<std::string>{"hop_head", "hop_tail", "jump_home"}));
 }

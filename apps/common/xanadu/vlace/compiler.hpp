@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/xanadu/vlace/ast.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
@@ -98,6 +99,26 @@ public:
   /// Force a value to weak head normal form on the VM.
   std::expected<ValuePtr, EvalError> forceValue(ValuePtr value);
 
+  // -- Modules (vortex-module-abi.md §11.6)
+  // ------------------------------------
+
+  /// @p prog's declarations as a module, lowered afresh over this core and
+  /// VM: each top-level function a Data export of its forced global thunk,
+  /// each data constructor a Data export carrying a `vlace.constructor`
+  /// payload. A lazy value is NotExportable (a live thunk), and so, for now,
+  /// is a program that imports a module. Unbuilt.
+  [[nodiscard]] std::expected<zigzag::vortex::abi::ModuleBuilder, EvalError>
+  moduleOf(const Program &prog, std::string path, std::string versionLabel);
+  /// moduleOf, built and published on this core's d.stdlib rank, where an
+  /// `import` of its path finds it: the module cell.
+  [[nodiscard]] std::expected<zigzag::CellRef, EvalError>
+  publishModule(const Program &prog, std::string path,
+                std::string versionLabel);
+  /// The prelude (prelude.hpp) as the module `std:fun` on this core, built
+  /// the first time and found by path after: what `import "std:fun"` names,
+  /// in place of a prelude prepended to a program's source.
+  [[nodiscard]] std::expected<zigzag::CellRef, EvalError> installPrelude();
+
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }
 
@@ -122,6 +143,9 @@ public:
   sessionFor(zigzag::CellRef cell) const noexcept;
 
 private:
+  [[nodiscard]] std::expected<zigzag::vortex::abi::ModuleBuilder, EvalError>
+  lowerModule(const Program &prog, std::string path, std::string versionLabel);
+
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
   std::unique_ptr<lower::LowerState> state_;

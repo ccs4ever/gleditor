@@ -20,8 +20,8 @@
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 
-// The places a new opcode must be known to besides the VM: sealing, raw
-// stdlib calls, program export, name tables, the vagent ceiling, and the
+// The places a new opcode must be known to besides the VM: sealing,
+// program export, name tables, the vagent ceiling, and the
 // contexts where probes and masks are refused.
 namespace zigzag::vortex {
 namespace {
@@ -50,20 +50,6 @@ TEST(VortexMaskProbeWiringTest, ThePortableArtifactRefusesTheProbeByName) {
   ASSERT_FALSE(sealed);
   EXPECT_NE(sealed.error().find("MaskProbe"), std::string::npos)
       << sealed.error();
-}
-
-TEST(VortexMaskProbeWiringTest, RawStdlibCallsRefuseTheProbe) {
-  Bare h;
-  VortexStdLib stdlib{h.core, h.vm};
-  const auto probe = h.vm.mintOpcode(OpcodeKind::MaskProbe);
-  try {
-    static_cast<void>(stdlib.call(probe, {}));
-    FAIL() << "the raw call was accepted";
-  } catch (const std::invalid_argument &error) {
-    EXPECT_NE(std::string{error.what()}.find("shape link probes"),
-              std::string::npos)
-        << error.what();
-  }
 }
 
 TEST(VortexMaskProbeWiringTest, TheNameTablesKnowTheProbe) {

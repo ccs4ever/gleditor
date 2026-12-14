@@ -146,10 +146,11 @@ TEST(ViconCellReferenceTest, AnIntegerEqualToACellNumberNamesNoCell) {
   EXPECT_TRUE(
       h.abi.call("std:goal", "bang", {static_cast<std::int64_t>(a)}).empty());
   const auto gen = h.yieldsCells(a, b);
-  EXPECT_TRUE(h.stdlib
-                  .call("std:goal/every", {static_cast<std::int64_t>(gen.entry),
-                                           h.reference(gen.out)})
-                  .empty());
+  EXPECT_TRUE(
+      h.abi
+          .call("std:goal", "every",
+                {static_cast<std::int64_t>(gen.entry), h.reference(gen.out)})
+          .empty());
   const auto every = h.abi.call("std:goal", "every",
                                 {h.reference(gen.entry), h.reference(gen.out)});
   ASSERT_EQ(every.size(), 1U);

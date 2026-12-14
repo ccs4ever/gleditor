@@ -960,6 +960,37 @@ lookupTopLevel(LowerContext &ctx, std::string_view name, SourceLocation loc) {
   return toWhnf(ctx, **operand, loc);
 }
 
+Lowered<CellRef> exportTopLevel(LowerContext &ctx, const std::string_view name,
+                                const SourceLocation loc) {
+  auto &top        = kernel(ctx).top;
+  const auto found = top.find(std::string(name));
+  if (found == top.end())
+    return fail(CompileError::UnboundIdentifier,
+                "no top-level declaration '" + std::string(name) + "'", loc);
+  // A value's thunk is written by its first force, so a module that held it
+  // would change under its readers; a function's is forced when it is built.
+  const bool value = found->second.decl ? found->second.decl->params.empty()
+                                        : !found->second.function;
+  if (value)
+    return fail(CompileError::NotExportable,
+                "'" + std::string(name) +
+                    "' is a lazy value, a live thunk, which a module cannot "
+                    "export; export a function",
+                loc);
+  if (auto built = topLevelOperand(ctx, name); built && !*built)
+    return std::unexpected(built->error());
+  return top.at(std::string(name)).cell;
+}
+
+void bindTopLevel(LowerContext &ctx, std::string name, const CellRef thunk) {
+  kernel(ctx).top.insert_or_assign(std::move(name),
+                                   TopLevel{.cell     = thunk,
+                                            .phase    = Phase::Ready,
+                                            .decl     = nullptr,
+                                            .failure  = std::nullopt,
+                                            .function = std::nullopt});
+}
+
 Lowered<Operand> captureOperand(LowerContext &ctx, const ScopeHit &hit,
                                 SourceLocation loc) {
   auto &frames = kernel(ctx).frames;

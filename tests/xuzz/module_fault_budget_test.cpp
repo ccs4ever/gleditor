@@ -211,12 +211,10 @@ TEST(ModuleFaultBudgetTest, RuntimeCreateRefusesAZeroLimit) {
   EXPECT_THAT(made.error().message, HasSubstr("vortex.call.max_cells"));
 }
 
-TEST(ModuleFaultBudgetTest, TheContextsStdlibRunsUnderTheCallSettings) {
+TEST(ModuleFaultBudgetTest, TheContextsStdlibRunsUnderTheGoalSetting) {
   RuntimeLimits limits;
-  limits.callMaxCycles     = 1234;
   limits.goalMaxIterations = 77;
   AbiFixture f{limits};
-  EXPECT_EQ(f.stdlib.callCycleBudget(), 1234U);
   EXPECT_EQ(f.stdlib.goalIterationBound(), 77U);
 }
 

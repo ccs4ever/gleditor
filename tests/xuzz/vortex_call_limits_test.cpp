@@ -1,29 +1,36 @@
 /**
  * @file vortex_call_limits_test.cpp
  * @brief PR-14 and PR-15 of the module ABI (design/vortex-module-abi.md §7.8,
- *        §7.9): the VM knows when a step is executing, VortexStdLib::call
+ *        §7.9): the VM knows when a step is executing, a module ABI call
  *        refuses to re-enter it as a Reentrancy fault, and the call and goal
  *        caps are documented settings instead of literals.
  */
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/mesh_evaluator.hpp"
 #include "common/xanadu/vortex/mesh_value.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
 
 namespace zigzag::vortex {
 namespace {
+
+namespace abi = zigzag::vortex::abi;
 
 /// A RelationNext over @p relation with no arguments, then Halt.
 CellRef relationProgram(WorkerContext &w, const std::string_view relation) {
@@ -54,73 +61,111 @@ TEST(VortexReentrancyTest, TheVmKnowsWhenAStepIsExecuting) {
   EXPECT_EQ(w.vm.executingDepth(), 0U);
 }
 
-TEST(VortexReentrancyTest, AStdlibCallFromInsideAStepIsAReentrancyFault) {
-  WorkerContext w;
-  w.stdlib.bootstrap();
-  std::optional<FaultCause> refusal;
-  w.vm.setRelationProvider(
+TEST(VortexReentrancyTest, ACallFromInsideAStepIsAReentrancyFault) {
+  test_support::AbiFixture f;
+  std::optional<abi::Fault> refusal;
+  f.vm.setRelationProvider(
       "reenter", [&](const RelationQuery &) -> RelationResult {
-        try {
-          (void)w.stdlib.call("std:math/abs", {std::int64_t{-1}});
-        } catch (const ReentrancyRefused &error) {
-          refusal = faultOf(error);
-        }
+        const auto inside = f.invoke("std:math", "abs", {std::int64_t{-1}});
+        if (!inside) refusal = inside.error();
         return std::optional<RelationAnswer>{};
       });
   ASSERT_TRUE(
-      w.vm.run(w.vm.spawnCursor(relationProgram(w, "reenter")), 10).success);
+      f.vm.run(f.vm.spawnCursor(relationProgram(f.worker, "reenter")), 10)
+          .success);
   ASSERT_TRUE(refusal.has_value());
   EXPECT_EQ(refusal->kind, FaultKind::Reentrancy);
 
   // Between steps the same call runs.
-  const auto answer = w.stdlib.call("std:math/abs", {std::int64_t{-1}});
+  const auto answer = f.call("std:math", "abs", {std::int64_t{-1}});
   ASSERT_EQ(answer.size(), 1U);
   EXPECT_EQ(answer.front(), CellValue{std::int64_t{1}});
 }
 
 /// An Add whose output is the call's answer, then @p nops Nops and a Halt:
-/// a routine that needs nops + 1 steps.
-CellRef longRoutine(WorkerContext &w, const std::size_t nops) {
-  const auto add = w.vm.mintOpcode(OpcodeKind::Add);
-  w.core.bindInput(add, w.arena.makeScalarCell(std::int64_t{0}));
-  w.core.bindInput(add, w.arena.makeScalarCell(std::int64_t{0}));
-  w.core.bindOutput(add, w.arena.makeCell("sum"));
+/// a routine that needs nops + 1 steps, exported as `lib:long/sum`, bound to
+/// its instance.
+abi::CallableHandle longRoutine(test_support::AbiFixture &f,
+                                const std::size_t nops) {
+  std::vector<CellRef> ops;
+  const auto add = f.vm.mintOpcode(OpcodeKind::Add);
+  ops.push_back(add);
+  f.core.bindInput(add, f.arena.makeScalarCell(std::int64_t{0}));
+  f.core.bindInput(add, f.arena.makeScalarCell(std::int64_t{0}));
+  f.core.bindOutput(add, f.arena.makeCell("sum"));
   auto tail = add;
   for (std::size_t i = 0; i < nops; ++i) {
-    const auto nop = w.vm.mintOpcode(OpcodeKind::Nop);
-    EXPECT_TRUE(w.arena.link(tail, w.core.dims().spin, DimVector::POS, nop));
+    const auto nop = f.vm.mintOpcode(OpcodeKind::Nop);
+    ops.push_back(nop);
+    EXPECT_TRUE(f.arena.link(tail, f.core.dims().spin, DimVector::POS, nop));
     tail = nop;
   }
-  const auto halt = w.vm.mintOpcode(OpcodeKind::Halt);
-  EXPECT_TRUE(w.arena.link(tail, w.core.dims().spin, DimVector::POS, halt));
-  return add;
+  const auto halt = f.vm.mintOpcode(OpcodeKind::Halt);
+  ops.push_back(halt);
+  EXPECT_TRUE(f.arena.link(tail, f.core.dims().spin, DimVector::POS, halt));
+  auto builder = abi::ModuleBuilder::create(f.core, "lib:long", "1");
+  if (!builder) throw std::runtime_error(builder.error().message);
+  const auto def = builder->addDefinition(add);
+  EXPECT_TRUE(def);
+  for (const CellRef op : ops) EXPECT_TRUE(builder->addOp(op));
+  EXPECT_TRUE(builder->addExport(
+      {.key = "sum", .kind = abi::SymbolKind::Routine, .definition = *def}));
+  auto made = builder->finish(*f.context, {});
+  if (!made) throw std::runtime_error(made.error().message);
+  const auto info = f.context->inspect(*made);
+  auto done       = f.context->publish(std::nullopt, std::array{*made}, {});
+  if (!done) throw std::runtime_error(done.error().message);
+  auto instance = f.context->instantiate(done->set, *info->id, {});
+  if (!instance) throw std::runtime_error(instance.error().message);
+  auto symbol =
+      f.context->resolve(done->set, "lib:long", abi::ExportKey{"sum"});
+  if (!symbol) throw std::runtime_error(symbol.error().message);
+  auto bound = f.context->bind(*symbol, *instance);
+  if (!bound) throw std::runtime_error(bound.error().message);
+  return *bound;
+}
+
+/// One call of @p callee with 2 and 3 in a scope of its own.
+abi::Invocation sum(test_support::AbiFixture &f,
+                    const abi::CallableHandle callee) {
+  auto scope = f.context->beginScope({});
+  EXPECT_TRUE(scope);
+  const std::vector<abi::Value> args{std::int64_t{2}, std::int64_t{3}};
+  auto done = f.context->invoke(*scope, {.callee       = callee,
+                                         .positional   = args,
+                                         .named        = {},
+                                         .budget       = {},
+                                         .cancellation = {}});
+  EXPECT_TRUE(scope->end(abi::ScopeEnd::Rollback));
+  return done;
 }
 
 TEST(VortexCallLimitsTest, ARoutineOfMoreThanAHundredStepsRunsUnderTheDefault) {
-  WorkerContext w;
-  EXPECT_EQ(w.stdlib.callCycleBudget(), RuntimeLimits{}.callMaxCycles);
-  const auto routine = longRoutine(w, 150);
-  const auto answer =
-      w.stdlib.call(routine, {std::int64_t{2}, std::int64_t{3}});
-  ASSERT_EQ(answer.size(), 1U);
-  EXPECT_EQ(answer.front(), CellValue{std::int64_t{5}});
+  test_support::AbiFixture f;
+  const auto done = sum(f, longRoutine(f, 150));
+  ASSERT_TRUE(std::holds_alternative<abi::Returned>(done.outcome))
+      << std::get<abi::Failed>(done.outcome).fault.message;
 
-  w.stdlib.setCallCycleBudget(100);
-  EXPECT_TRUE(
-      w.stdlib.call(longRoutine(w, 150), {std::int64_t{2}, std::int64_t{3}})
-          .empty());
+  RuntimeLimits limits;
+  limits.callMaxCycles = 100;
+  test_support::AbiFixture capped{limits};
+  const auto stopped = sum(capped, longRoutine(capped, 150));
+  const auto *failed = std::get_if<abi::Failed>(&stopped.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_EQ(failed->fault.kind, FaultKind::Budget);
 }
 
 TEST(VortexCallLimitsTest, AGoalLoopStopsAtItsIterationBound) {
-  WorkerContext w;
-  w.stdlib.bootstrap();
-  EXPECT_EQ(w.stdlib.goalIterationBound(), RuntimeLimits{}.goalMaxIterations);
-  w.stdlib.setGoalIterationBound(7);
+  RuntimeLimits limits;
+  limits.goalMaxIterations = 7;
+  test_support::AbiFixture f{limits};
+  EXPECT_EQ(RuntimeLimits{}.goalMaxIterations,
+            test_support::AbiFixture{}.stdlib.goalIterationBound());
   // A condition and body that halt at once: the condition always holds.
-  const auto halt = w.vm.mintOpcode(OpcodeKind::Halt);
+  const auto halt = f.vm.mintOpcode(OpcodeKind::Halt);
   const CellValue ref{CellReference{.cell = halt}};
-  const auto answer = w.stdlib.call(
-      "std:goal/while", {ref, std::int64_t{0}, ref, std::int64_t{0}, ref});
+  const auto answer = f.call("std:goal", "while",
+                             {ref, std::int64_t{0}, ref, std::int64_t{0}, ref});
   ASSERT_EQ(answer.size(), 1U);
   EXPECT_EQ(answer.front(), CellValue{std::int64_t{7}});
 }
@@ -203,7 +248,6 @@ TEST(VortexCallLimitsTest, AHostReadsTheLimitsFromItsStoreAndAppliesThem) {
 
   VortexHost host;
   host.loadConfigFromStore(store);
-  EXPECT_EQ(host.stdlib().callCycleBudget(), 7U);
   EXPECT_EQ(host.stdlib().goalIterationBound(), 3U);
 }
 

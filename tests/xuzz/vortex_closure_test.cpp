@@ -1555,10 +1555,8 @@ TEST(VortexClosureTest, MappedFanoutRefusesBeforeAllocatingFrameBacking) {
   EXPECT_EQ(h.vm.resultCells(cursor, secondOutput), priorSecond);
 }
 
-TEST(VortexClosureTest,
-     ConditionsPipelinesAndStdlibCallsRefuseClosureBeforeEffects) {
+TEST(VortexClosureTest, ConditionsAndPipelinesRefuseClosureBeforeEffects) {
   Harness h;
-  zigzag::vortex::VortexStdLib stdlib{h.core, h.vm};
   const auto descriptor          = h.streamFrame();
   const auto capture             = h.arena.makeCell("unchanged capture input");
   const auto handle              = h.arena.makeCell("unchanged output handle");
@@ -1595,11 +1593,6 @@ TEST(VortexClosureTest,
   EXPECT_EQ(h.arena.cellCount(), beforePipeline);
   EXPECT_FALSE(h.vm.cellReferenceOf(pipelineHandle));
   EXPECT_FALSE(h.arena.linked(owner, h.core.dims().step, DimVector::POS));
-
-  const auto beforeStdlib = h.arena.cellCount();
-  EXPECT_THROW(stdlib.call(createWithPipeline, {}), std::invalid_argument);
-  EXPECT_EQ(h.arena.cellCount(), beforeStdlib);
-  EXPECT_FALSE(h.vm.cellReferenceOf(pipelineHandle));
 }
 
 TEST(VortexClosureProfileTest,

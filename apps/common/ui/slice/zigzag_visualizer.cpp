@@ -3838,9 +3838,14 @@ bool ZigzagVisualizer::executeCommandBar() {
       return true;
     }
     if (vortex_host_ && accursed_cell_focus_) {
-      auto res = vortex_host_->stdlib().call(fnPath, args);
-      commandBarFeedback_ =
-          "Called " + fnPath + " -> " + std::to_string(res.size()) + " results";
+      const auto res = vortex_host_->callRoutine(fnPath, args);
+      if (!res) {
+        commandBarFeedback_        = "Call failed: " + res.error();
+        commandBarFeedbackIsError_ = true;
+        return false;
+      }
+      commandBarFeedback_ = "Called " + fnPath + " -> " +
+                            std::to_string(res->size()) + " results";
       commandBarFeedbackIsError_ = false;
       return true;
     }

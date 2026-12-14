@@ -194,6 +194,16 @@ public:
   };
   [[nodiscard]] const KernelDims &kernelDims(zigzag::vortex::VortexCore &core);
 
+  /// Every instruction this compiler's lowering minted, in order: the op
+  /// enumeration of a module it builds (module ABI §6.2).
+  [[nodiscard]] const std::vector<zigzag::CellRef> &ops() const noexcept {
+    return ops_;
+  }
+  LowerState *noteOp(const zigzag::CellRef op) {
+    ops_.push_back(op);
+    return this;
+  }
+
   /// True once the built-in constructors (L3) have been installed.
   [[nodiscard]] bool builtinsInstalled() const noexcept {
     return builtinsInstalled_;
@@ -211,6 +221,7 @@ private:
   };
   std::array<CardSlot, static_cast<std::size_t>(Card::Count)> cardStates_;
   std::optional<KernelDims> kernelDims_;
+  std::vector<zigzag::CellRef> ops_;
   bool builtinsInstalled_{false};
 };
 

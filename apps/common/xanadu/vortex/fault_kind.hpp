@@ -30,7 +30,7 @@ enum class ContractViolationKind : std::uint8_t {
 
 /// What kind of refusal stopped a run, for consumers that must react to the
 /// kind rather than to the words in errorMessage. The VM's own sites raise
-/// only Budget and Contract (and Reentrancy from VortexStdLib::call); the rest
+/// only Budget and Contract (and Reentrancy from runHostRoutine); the rest
 /// are raised by the module layer (module ABI §7.7, which says what raises
 /// each). Cancellation is not a kind: ExecutionResult::stopped says it.
 enum class FaultKind : std::uint8_t {
