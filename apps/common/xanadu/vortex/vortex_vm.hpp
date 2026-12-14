@@ -729,6 +729,18 @@ public:
   /// marks (module ABI §7.5); the context lowers it around its own unwinds.
   VortexVM *setCutFloor(std::size_t floor) noexcept;
   [[nodiscard]] std::size_t cutFloor() const noexcept { return cutFloor_; }
+  /// Names @p owner the stream owner, or none, without touching the stream
+  /// tables. The module ABI's LIFO entries (§7.5) each own the streams of
+  /// their pooled cursor while they are innermost, so an inner entry's table
+  /// rows are added to the outer entry's and never swap or wipe them, and the
+  /// owner may change under choice points. Refused (std::runtime_error) while
+  /// another cursor owns the streams and sits mid-graph, the rule step()
+  /// applies to every cursor. requireStreamCursor keeps the stricter rule for
+  /// a caller that does not declare its entries.
+  VortexVM *setStreamOwner(std::optional<CellRef> owner);
+  [[nodiscard]] std::optional<CellRef> streamOwner() const noexcept {
+    return streamCursor_;
+  }
   /// Restore and discard choice points owned by a failed, nonresumable request.
   /// The caller must immediately close the cursor before executing again.
   VortexVM *abortScopedChoices(CellRef cursor) noexcept;

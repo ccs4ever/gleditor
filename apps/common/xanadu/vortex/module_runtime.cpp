@@ -409,30 +409,20 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   [[nodiscard]] VortexVM &vm() noexcept { return worker->vm; }
   [[nodiscard]] VortexStdLib &stdlib() noexcept { return worker->stdlib; }
 
-  /// The op a context runs to make the first call depth's pooled cursor the
-  /// VM's stream owner (primeStreamCursor).
-  std::optional<CellRef> streamPrimer;
-
-  /// The VM lets one cursor own the stream tables, and that ownership cannot
-  /// start under a choice point (`requireStreamCursor`), which every ABI call
-  /// sits above. A call of a top-level scope runs on pool[1], so the context
-  /// makes that cursor the owner while no choice point exists: at creation,
-  /// and after each collection, whose rekey resets the owner. A Stream port
-  /// deeper in the stack is refused by the VM (§7.6).
-  void primeStreamCursor() {
-    if (pool.size() < 2 || vm().choiceDepth() != 0) return;
-    if (!streamPrimer) {
-      const CellRef slot  = arena().makeCell();
-      const CellRef clear = vm().mintOpcode(OpcodeKind::StreamClear, "#ABI");
-      core().bindOutput(clear, slot);
-      const CellRef halt = vm().mintOpcode(OpcodeKind::Halt, "#ABI");
-      zigzag::expectWritten(
-          arena().link(clear, core().dims().spin, DimVector::POS, halt));
-      streamPrimer = clear;
-    }
-    vm().setCursorOpcode(pool[1], *streamPrimer);
-    std::ignore = vm().run(pool[1], 4);
-    vm().setCursorOpcode(pool[1], std::nullopt);
+  /// The VM's stream owner for the stack as it stands (§7.5): the cursor of
+  /// the innermost stream entry, or none. A call makes its own cursor the
+  /// owner while it runs (`vm().setStreamOwner(cursor)`), which adds its table
+  /// rows to the outer entries' and never wipes them, and every end of an
+  /// entry settles the owner back here, so a call is legal at any depth and
+  /// under any choice point the stack holds.
+  void settleStreamOwner() {
+    std::optional<CellRef> owner;
+    for (auto at = stack.rbegin(); at != stack.rend(); ++at)
+      if (at->stream) {
+        owner = at->cursor;
+        break;
+      }
+    vm().setStreamOwner(owner);
   }
 
   // -- entry checks ---------------------------------------------------------
@@ -866,6 +856,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     }
     expireHandles(entry);
     stack.pop_back();
+    try {
+      settleStreamOwner();
+    } catch (const std::exception &) {
+      poison();
+    }
   }
 
   [[nodiscard]] Result<void> endScope(const std::uint64_t serial,
@@ -1071,8 +1066,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           std::ranges::sort(module->cells);
       kept = static_cast<std::uint32_t>(arena().cellCount()) -
              done->reclaimed.floor;
-      // The rekey reset the stream owner; no choice point exists now.
-      primeStreamCursor();
+      // The rekey cleared the stream owner, and no stream entry is open.
       return true;
     } catch (const std::exception &) {
       poison();
@@ -1253,6 +1247,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       entered = true;
       // A barrier-0 Cut in the callee cannot pop below the call's sentinel.
       vm().setCutFloor(vm().choiceDepth());
+      vm().setStreamOwner(cursor);
       if (callee.convention == Convention::Host) {
         auto ran = stdlib().runHostRoutine(callee.entry, args);
         steps    = vm().totalCycles() - cyclesAtEntry;
@@ -1278,7 +1273,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           restore(armed, sample(armed, 0), &scope);
           // The cursor is positioned at the first pull: a pooled cursor
           // parked off a Halt would stop every other cursor's step while it
-          // owns the stream tables (primeStreamCursor).
+          // owns the stream tables (VortexVM::setStreamOwner).
           return openStream(scope, StreamRecord{.kind   = StreamKind::Generator,
                                                 .callee = callee,
                                                 .base   = base,
@@ -1344,6 +1339,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       }
       idleCursor(cursor);
       dropForeignCursors(tail);
+      settleStreamOwner();
       vm().setCutFloor(outerFloor);
     } catch (const std::exception &) {
       poison();
@@ -1686,6 +1682,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       entered = true;
       // A barrier-0 Cut in the callee cannot pop below the call's sentinel.
       vm().setCutFloor(vm().choiceDepth());
+      vm().setStreamOwner(cursor);
       t = build();
       vm().setCursorOpcode(cursor, t.entry);
       const auto run =
@@ -1760,6 +1757,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         vm().forgetCells(t.cells);
       else
         dropForeignCursors(tail);
+      // A materialized stream is not an entry yet, so the owner settles to
+      // the entries below it; openStream settles again once it is one.
+      settleStreamOwner();
       vm().setCutFloor(outerFloor);
     } catch (const std::exception &) {
       poison();
@@ -1831,6 +1831,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       unwindTo(base);
       vm().pruneAssemblyState();
       idleCursor(pool[stack.size()]);
+      settleStreamOwner();
       return Invocation{.outcome = Failed{std::move(bits.error())},
                         .usage   = {}};
     }
@@ -1842,6 +1843,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                           .handles   = {},
                           .stream    = slot});
     if (body) body->activationOpen = true;
+    settleStreamOwner();
     return Invocation{.outcome =
                           Yielded{Context::handleOf<StreamHandle>(*bits)},
                       .usage = {}};
@@ -1859,6 +1861,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     vm().pruneAssemblyState();
     idleCursor(entry.cursor);
     dropForeignCursors(stream.cursorTail);
+    // The unwind restored the owner the call's sentinel saw.
+    settleStreamOwner();
     stream.state = StreamState::Ended;
   }
 
@@ -1908,6 +1912,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           installedLogic = stream.logic;
         }
       }
+      vm().setStreamOwner(cursor);
       // A resume backtracks into the generator, truncating the previous
       // item's cells, so the scan starts no later than where it leaves.
       vm().setCursorOpcode(cursor,
@@ -2073,6 +2078,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     const auto slot = *entry.stream;
     stack.pop_back();
     retire(slot, SlotEnd::Released);
+    try {
+      settleStreamOwner();
+    } catch (const std::exception &) {
+      poison();
+    }
   }
 
   // -- instances and images (§6.7, §6.9)
@@ -4173,7 +4183,6 @@ Runtime::createContext(const ContextOptions &options) noexcept {
       w.vm.setCursorOpcode(cursor, std::nullopt);
       impl->pool.push_back(cursor);
     }
-    impl->primeStreamCursor();
     impl->regions.push_back(
         Region{.lo = 0, .hi = static_cast<std::uint32_t>(w.arena.cellCount())});
     return std::unique_ptr<Context>(new Context(std::move(impl)));
