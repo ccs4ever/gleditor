@@ -1940,10 +1940,21 @@ $(OBJDIR)/%.o: %.cpp
 # still need the Xanadu apps' headers (blake3.h, the ngtcp2 OpenSSL backend)
 # on a system that cannot have them, such as Ubuntu 24.04. A source that
 # really includes a missing header still fails, when it is compiled.
+# DEP_DROP_MISSING then takes the missing headers back out. Left in, each
+# names a file that never exists, with an empty -MP rule, so make counts it
+# as remade on every pass, regenerates the .dep and restarts without end.
+DEP_DROP_MISSING = awk 'function ex(f, l, r) { r = (getline l < f); close(f); return r >= 0 } \
+  { out = ""; for (i = 1; i <= NF; i++) { t = $$i; \
+      if (t == "\\") { out = out " \\"; continue } \
+      if (t ~ /:$$/) { if (NF == 1 && !ex(substr(t, 1, length(t) - 1))) { out = ""; break } \
+        out = out " " t; continue } \
+      if (ex(t)) out = out " " t } \
+    print substr(out, 2) }'
 $(OBJDIR)/%.dep: %.cpp Makefile
 	set -e; $(RM) -f $@; \
 	$(REAL_CXX) -MM -MP -MG $(CXXFLAGS) $< > $@.$$$$; \
-	$(SED) 's,^\($(*F)\)\.o[ :]*,$(OBJDIR)/$*.o $(OBJDIR)/$*.j $@ : ,' < $@.$$$$ > $@; \
+	$(DEP_DROP_MISSING) < $@.$$$$ | \
+	  $(SED) 's,^\($(*F)\)\.o[ :]*,$(OBJDIR)/$*.o $(OBJDIR)/$*.j $@ : ,' > $@; \
 	$(RM) -f $@.$$$$
 
 $(OBJDIR)/%.j: %.cpp
