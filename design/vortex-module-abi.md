@@ -324,10 +324,11 @@ packager therefore records the author's origin in the module: `M +d.module.origi
 walk already carries (`Z/arena_manifold.cpp:3551-3553`). A module minted locally and never imported
 has no origin row; in an arena it has no origin yet. Origin is attribution and plays no part in
 identity, and a context holds at most one cell per `ModuleId` (§6.7), so no ABI call names it.
-`inspect` reports `std::optional<GlobalOpRef>`. A verifier checks only that the row parses
-(`readForeignOpHandle`, `X/foreign_op_handle.hpp:33-35`); whether the author's op really minted the
-module cannot be checked without the author's history, so the row is an unverified assertion until
-U-Q12's trust root exists.
+`inspect` reports it as `std::optional<ModuleOrigin>`, the `GlobalOpRef`'s scroll key and
+microversion as text, because the consumer header names no xanadu type (OAF-14). A verifier checks
+only that the row parses (`readForeignOpHandle`, `X/foreign_op_handle.hpp:33-35`); whether the
+author's op really minted the module cannot be checked without the author's history, so the row is
+an unverified assertion until U-Q12's trust root exists.
 
 Source manifests may hold version ranges. The compiler or lock layer resolves them and writes an
 installed manifest of exact `ModuleId`s with no range field, and the runtime never chooses "latest".
@@ -969,8 +970,10 @@ source maps and redaction policy are reserved (§17).
 **Session import.** `xuzz session import` calls `importStorePackage` on any `.xuzzpkg`
 (`apps/xuzz/xuzz_app.cpp:517`) and would write a module package into the xanadocs directory as a
 document station. PR-23 makes the `SessionPackage` overload of `importStorePackage` refuse a
-manifest that carries `module_format`. This is the only change to existing code that module packages
-need. The container's members and keys do not change, so the four seeds under
+manifest that carries `module_format` (`xanadu::kModuleFormatKey`) as `WrongPackageKind` before it
+writes a file, unless `ImportStorePackageOptions::acceptModulePackage` is set, which only the module
+loader sets for its check 6 (OAF-14). These two are the only changes to existing code that module
+packages need. The container's members and keys do not change, so the four seeds under
 `tests/fuzz/corpus/session_package/` stay valid.
 
 ### 6.9 Promotion and cross-store loading
@@ -1348,7 +1351,11 @@ struct PublishOptions { bool replaceExistingPath{false}; };
 struct PublishResult { ModuleSetHandle set; bool oldGenerationCollected{false}; }; // §6.7, §7.14
 struct InstanceOptions { BudgetLimit budget; };                 // bounds the initializers (§6.7)
 struct LinkOptions { std::optional<ModuleSetHandle> against; }; // dependencies resolve here
-struct PackageView { std::filesystem::path directory; };        // §6.8
+struct PackageView {   // §6.8: the bytes, the host's directory for the store, the host's trust
+  std::span<const std::uint8_t> bytes; std::filesystem::path directory;
+  std::optional<std::string> expectedMasterFingerprint;
+  std::optional<std::array<std::uint8_t, 32>> masterPublicKey; std::string passphrase;
+};
 using ModulePath = std::string;                                 // §6.1
 enum class ScopeEnd : std::uint8_t { Commit, Rollback };        // §7.5
 
@@ -2411,8 +2418,9 @@ link per depth, 128 of each at the default) once per context.
 
 - **Image gate as measured (OAF-8, `ModuleImageBenchmarkTest`).** Built-here regime only: a
   base-resident generation reaches a base by promotion, which OAF-14 writes, so checks (2) and (4)
-  of U-Q19 and the collection-trigger cost wait for it. The large module is 199,900 chain cells, the
-  largest that fits `vortex.module.max_closure_cells` with its records. Medians, in milliseconds:
+  of U-Q19 and the collection-trigger cost are in the next item. The large module is 199,900 chain
+  cells, the largest that fits `vortex.module.max_closure_cells` with its records. Medians, in
+  milliseconds:
 
   | Module        | Image      | `S`     | `S_img` | Minted  | Walk | Partial walk | `B`   | `instantiate` | (3) ratio |
   | ------------- | ---------- | ------- | ------- | ------- | ---- | ------------ | ----- | ------------- | --------- |
@@ -2425,6 +2433,28 @@ link per depth, 128 of each at the default) once per context.
   about 3 microseconds a cell and dominates, and one run of the whole 10,000-cell image measured
   1.03. Check (5): the trail copy adds 8.8 percent to a run that writes 100 pre-existing cells (143
   microseconds bare, 156 under a mark; 162 as an ABI call).
+
+- **Image gate, base-resident regime (OAF-14, `ModuleImageBenchmarkTest.BaseResident*`).** The
+  module is promoted into a store by `exportModule` and a fresh context mounts that store as its
+  base. The context's own installer modules follow the base's module on the `d.stdlib` rank, so its
+  tail module cell is a shadow: the first `instantiate` builds the per-base ranges (check 4) and,
+  the shadow lying outside `S`, no `instantiate` walks (check 2). `B` is `importCells` over the same
+  `S_img` from the base into a fresh arena. Medians, in milliseconds:
+
+  | Module        | Image      | `S_img` | Minted  | Walk | `B`   | First `instantiate` | `instantiate` | Ranges | (2) ratio | (4) ratio |
+  | ------------- | ---------- | ------- | ------- | ---- | ----- | ------------------- | ------------- | ------ | --------- | --------- |
+  | 10,000 cells  | one export | 12      | 13      | 34   | 0.100 | 31                  | 0.123         | 31     | 0.61      | 0.61      |
+  | 10,000 cells  | whole      | 10,011  | 10,012  | 29   | 5.5   | 39                  | 9.4           | 30     | 0.85      | 0.69      |
+  | 199,900 cells | one export | 12      | 13      | 591  | 0.103 | 667                 | 0.126         | 667    | 0.61      | 0.75      |
+  | 199,900 cells | whole      | 199,911 | 199,912 | 572  | 117   | 843                 | 196           | 647    | 0.84      | 0.75      |
+
+  Ranges are the first `instantiate` less a later one. Checks (1), (2), and (4) pass in all four.
+  The two large cases are `DISABLED_` and run on request: promoting 199,900 cells into the base
+  takes about six minutes, against 0.33 seconds for 10,000, so `promote`'s cost grows faster than
+  its closure (reported; not changed by this card). The collection trigger's cost
+  (`CollectionTriggerCostWithLargeImagesLive`): `publish` collects first, and with one to four whole
+  10,000-cell images live (each kept, so the trigger rises by it) a publication with its collection
+  takes 0.23, 0.43, 0.55, and 0.69 milliseconds, with no decline.
 
 - **Per-call price as measured (OAF-8, `ModuleCallBenchmarkTest`, §7.5).** `std:math/add`: 4.8
   microseconds with a scope per call, 4.0 inside one open scope, 1.6 on the bare VM, and 20 through
@@ -4016,6 +4046,107 @@ store" rows. Manifest format 1; ops, mesh, and container versions unchanged. Add
 `module_mesh_admission_test.cpp`, and compare promoted meaning with `store-dump --section=ops`.
 `module_package_test.cpp` covers every refusal of the §16.1 "Packages" row, and one test beside
 `store_loader_test.cpp` covers PR-23.
+
+### OAF-14 — packaging, promotion, cross-store, and mesh admission (landed)
+
+OAF-14 landed in one merge. It landed these:
+
+- **Export (`V/module_promotion.{hpp,cpp}`).** `abi::exportModule(core, module, store, options)`
+  runs the closure walk first, compares its id with `M +d.module.id` (`IdentityMismatch`, naming the
+  module, with nothing written, not even a genesis), returns the destination's existing module when
+  its `d.stdlib` rank holds the id (`ExportedModule::existing`, nothing written), seeds
+  `Store::sliceGenesis` on a destination with no home, and promotes with the walk's vouch list, the
+  arena's ephemeral dimensions carried, `maxOps` the copy set plus the dimensions, and `followEdge`
+  "the target is in `S_copy` or is a dimension". A promote refusal is `Unresolved` with its reason.
+  Then, when `ModuleExportOptions::sealedAs` names the scroll the destination is published under and
+  the module carries no origin row, it records the destination's `MakeCell` of the module cell as
+  `M +d.module.origin` (a `ForeignOpHandle` cell); a module that already has one, an imported one,
+  keeps it through `promote` and `importCells`. The last write is the publication: one
+  `Store::setLink` from the destination rank's tail. `VortexStdLib::exportModuleToStore` (which now
+  finds the module by its whole path, `findModuleByPath`) and `exportStandardLibraryToStore` return
+  `Result<ExportedModule>` and `Result<std::vector<ExportedModule>>`; the latter exports module by
+  module, each with its own promote and link, so it no longer walks the whole rank and one module's
+  promote copies no sibling. `storeModuleRank`, `storeModuleId`, `storeModuleOrigin`, and
+  `storeDimensionList` read a store's modules.
+- **The bound.** `vortex.module.max_closure_cells` bounds the walk and so the promotion:
+  `VortexStdLib::setModuleClosureBound`, applied by the host and by `Runtime::createContext`, and
+  the host's program promote's `maxOps`. The literals 100000 and 200000 are gone.
+- **Format.** `kModuleManifestFormat` is 1. The format row is hashed, so the 18 installer ids of the
+  core, UI, and Xuzz catalogs were regenerated (`ModuleInstallerTest` prints the rows). Ops, mesh,
+  and container versions are unchanged.
+- **PR-23.** `SessionValidationError::WrongPackageKind`; the `SessionPackage` overload of
+  `importStorePackage` refuses a manifest with `module_format` before it writes a file, unless
+  `ImportStorePackageOptions::acceptModulePackage` (set only by the module loader).
+- **Packages (`V/module_package.{hpp,cpp}`).** `buildModulePackage` and `packModule` take a store
+  with exactly one module on its rank and a `PackageSigner` (device id, key, master fingerprint, and
+  the author's existing certificate), and write the §6.8 layout: `ops.nodes`, `store.tables`, an
+  empty `primedia.slice`, one fragment per merged interval of the listed spans, `timestamp` 0,
+  `base_version` 0, `head_version` the store's latest microversion, and the five `module_*` keys.
+  `loadModulePackage` runs checks 1 to 7 and returns the materialized store, its reader, the module,
+  the recompute's closure, and the origin. `Context::verifyAndLink` runs it, refuses a missing or
+  disagreeing id row as `IdentityMismatch`, returns the existing generation for an id the context
+  holds with no cell written, imports `S_copy` with `importCells`, recomputes the id in the context,
+  checks dependencies, services, extensions, and op ordinals, registers the ops, and runs OAF-12's
+  `verifyCode` (the `WritesPublishedCode` and descriptor checks `finish` runs).
+- **Host library commands.** `:export-lib` (`VortexHost::exportLibrary`) writes a `.xuzzpkg` signed
+  by `librarySigner()`: one set with `setLibrarySigner`, or the default user permascroll's device
+  key under a certificate the host makes once. `:import-lib` (`importLibrary`) reads a file through
+  the seven checks, materializing its store in a scratch directory it removes, imports the module,
+  and publishes it once; a directory is read as a library store, as before.
+- **Cross-store.** `StoreModuleLocator` (`module_abi.hpp`) and `locateModule` (a module on a mounted
+  store's rank by its id row, recomputed: `MissingModule` or `IdentityMismatch`). A read-only
+  mounted module is one in a `ContextBase` store, which a context resolves and instantiates with no
+  import; a writable destination receives `exportModule`'s promoted copy.
+- **Mesh admission.** `moduleProgramRef(id)` and `programRefModule(ref)` (`module_abi.hpp`) are the
+  adapter's spelling of a module-backed actor's `programRef`; admission instantiates that id in the
+  receiving context's set, so another id or a non-module is refused and `MissingModule` never means
+  "latest". No wire form changes; jobs keep the flattened artifact.
+
+Tests: `module_promotion_test.cpp`, `module_package_test.cpp` (every refusal of the §16.1 "Packages"
+row, the round trip, determinism, a renewed certificate, the manifest bound, and the host commands),
+`module_cross_store_test.cpp`, `module_mesh_admission_test.cpp`,
+`StoreLoaderTest.ASessionImportRefusesAModulePackage` (PR-23),
+`ZigzagVisualizerTest.CommandOmnibarViewAndLibraryCommands` (`:export-lib` then `:import-lib` of a
+package, and a truncated package refused), and the base-resident image gate and collection cost in
+`module_image_benchmark_test.cpp` (§7.10). The promoted meaning is compared in process, by
+recomputing the `ModuleId` over the store's copy, not with `store-dump --section=ops`. The code
+corrects this document in these places:
+
+- **`exportProgram` is two functions, and neither is a module export.** The "host vouch rule" and
+  `VortexHost::exportProgram` of §6.9 and PR-7 are `VortexHost::promoteAndAttachToStore`, which
+  promotes a program from its entry: it has no module cell, closure walk, or `ModuleId`, so its
+  vouch list stays the program's relocation map (it over-vouches harmlessly, because `promote`
+  copies only what the entry reaches) and it gains only the bound setting.
+  `zigzag::vortex::exportProgram` (`V/program_export.cpp`) is a whole-arena program writer with its
+  own runtime-binding records and is not a promote; it is unchanged.
+- **`dimensionRank` is more than the rank walk.** Over a base that already names some of the core's
+  dimensions (a slice store with `d.clone`), `VortexCore` genesis links each later dimension after
+  that base dimension (`mintNamedDimension`, `V/vortex_core.cpp:22-34`), off the rank that
+  `rankAfter(arena, d.dims, d.dims)` walks, so `d.values` and the rest were missing and the closure
+  walk refused every module (`:export-lib` in the visualizer). `dimensionRank` therefore also takes
+  the base's own rank and every arena cell on a `d.dims` chain. The genesis defect itself, which
+  also hides the base's later dimensions from the core's rank, is a core change outside this card
+  and is reported, not changed.
+- **A base-less arena cannot export a module that names `home`.** `std:goal` does, so
+  `exportStandardLibraryToStore` from a base-less arena is refused (`UnvouchedReference`), as §6.9
+  step 4 says; the library tests export from an arena over a store.
+- **Reading `store.tables` writes the store.** `Store::storeTables()` seals the store's current
+  edition as operations, so the packager reads the tables first and packages the store's latest
+  state, and the loader reads the same state.
+- **The loader reads text through `Store::resolve`.** `Store::read` does not serve the package-keyed
+  fragments, so the loaded package carries a reader over `resolve`, which `verifyAndLink` and the
+  host import through; check 7's reader is the same one, recording any answer that is not
+  `VerifiedBytes`.
+- `vortex.module.max_manifest_bytes` bounds `MANIFEST.tsv` after the container parses it (under its
+  own member cap) and before the module section is decoded.
+- `verifyAndLink` checks dependencies, services, and extensions from the imported records, so a
+  refusal there leaves the imported cells as unreachable garbage; the registry is unchanged.
+- `PackageView` is the package bytes, the host's directory, and the trust inputs (§7.2), and
+  `inspect` reports `ModuleOrigin` (§6.1).
+
+**Deferred.** VAgent's two lineage promotes and the runner's `programRef` are OAF-16's (§11.3). A
+module-closure mesh artifact is OAF-22 (U-Q3). `promote`'s cost growth on large closures needs its
+own card if the owner wants the large base-resident cases in the default gate.
 
 ### OAF-15 to OAF-17 — Frontend cards
 

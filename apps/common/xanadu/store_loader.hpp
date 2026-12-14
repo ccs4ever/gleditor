@@ -26,7 +26,15 @@ struct ImportStorePackageOptions {
   std::string passphrase{};
   bool adoptIncludedLinkPackages{true};
   ProminenceTier linkPackageTier{ProminenceTier::Public};
+  /// A package whose manifest carries `module_format` holds module cells,
+  /// not a document, and is refused as WrongPackageKind unless the caller is
+  /// the module loader, which checks it as a module package (module ABI
+  /// §6.8, PR-23).
+  bool acceptModulePackage{false};
 };
+
+/// The manifest key that marks a module package (module ABI §6.8).
+inline constexpr std::string_view kModuleFormatKey = "module_format";
 
 struct ImportedStoreResult {
   std::unique_ptr<Store> store;

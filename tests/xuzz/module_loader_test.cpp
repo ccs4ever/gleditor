@@ -325,7 +325,8 @@ TEST(ModuleLoaderTest, AnExportedLibraryCarriesItsDimensionRank) {
   VortexVM vm(core);
   VortexStdLib stdlib(core, vm);
   xanadu::Store store;
-  ASSERT_TRUE(stdlib.exportModuleToStore("std:math", store));
+  const auto exported = stdlib.exportModuleToStore("std:math", store);
+  ASSERT_TRUE(exported) << exported.error().message;
   ASSERT_TRUE(store.homeCell());
   const auto fold = store.rebuildManifold(store.primaryCurrentVersion());
   std::set<std::string> filed;

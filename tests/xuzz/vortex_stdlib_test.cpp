@@ -731,10 +731,18 @@ TEST(VortexStdLibTest, ZzDuplicate) {
 }
 
 TEST(VortexStdLibTest, SovereignStoreLibraryRoundtrip) {
-  TestHarness h;
+  // Over a store, so std:goal's reference to home maps onto the library's
+  // home (module ABI §6.9 step 4).
+  xanadu::Store sourceStore;
+  const auto sourceBase =
+      sourceStore.rebuildManifold(sourceStore.sliceGenesis({}));
+  ArenaManifold source(&sourceBase, sourceStore);
+  VortexCore sourceCore(source);
+  VortexVM sourceVm(sourceCore);
+  VortexStdLib sourceLib(sourceCore, sourceVm);
   xanadu::Store store;
-  bool expOk = h.stdlib.exportStandardLibraryToStore(store);
-  EXPECT_TRUE(expOk);
+  const auto exported = sourceLib.exportStandardLibraryToStore(store);
+  ASSERT_TRUE(exported) << exported.error().message;
   EXPECT_GT(store.opCount(), 0u);
 
   TestHarness h2;

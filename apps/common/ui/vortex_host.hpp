@@ -22,6 +22,7 @@
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/module_package.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -250,13 +251,24 @@ public:
                std::string_view dimY, std::string_view dimZ);
 
   // -- Sovereign Store Library Packaging (Zero YAML) --------------------------
-  /// Exporting an installer module builds its tables first (§7.10), so
-  /// both write to the primary arena.
+  /// Writes one module as a `.xuzzpkg` module package (module ABI §6.8):
+  /// promoted into a store of its own, its text bundled as fragments, signed
+  /// with librarySigner(). Exporting an installer module builds its tables
+  /// first (§7.10), so it writes to the primary arena.
   bool exportLibrary(std::string_view moduleName,
                      const std::string &destinationPath);
+  /// Writes every module, one promote and one publication link each, into a
+  /// library store directory.
   bool exportStandardLibrary(const std::string &destinationPath);
+  /// Imports a `.xuzzpkg` module package (a file), through the loader's
+  /// seven checks, or a library store directory, and publishes its modules.
   bool importLibrary(const std::string &sourcePath);
   bool importLibrary(const xanadu::Store &store);
+  /// Who signs library packages. Unset, the host signs with the default
+  /// user permascroll's device key under a certificate it makes once, so
+  /// two exports of one module give equal bytes.
+  VortexHost *setLibrarySigner(abi::PackageSigner signer);
+  [[nodiscard]] const abi::PackageSigner &librarySigner();
 
   [[nodiscard]] bool hasCustomAction(std::string_view actionName) const;
 
@@ -436,6 +448,7 @@ private:
   AppActionDelegate appActionDelegate_;
   xanadu::Store *boundStore_{nullptr};
   VortexHostConfig config_{};
+  std::optional<abi::PackageSigner> librarySigner_;
   std::optional<CellRef> gcCursor_;
   std::size_t frameCount_{0};
 

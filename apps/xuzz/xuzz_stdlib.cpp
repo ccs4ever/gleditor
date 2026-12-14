@@ -27,7 +27,7 @@ using zigzag::vortex::InstallerModuleRow;
 // The keymap already reads every std:xudu action as its std:xuzz one.
 constexpr std::array<InstallerModuleRow, 1> kXuzzModules{{
     {"std:xuzz",
-     "aa618812e2f96a0929f6c2395c83800830eda5a8bb82f982fbf723343bb314f5"},
+     "c1b77209b801a4681a2968e57e73e22929aed1bf80ccb558679325c6495291ab"},
 }};
 
 /// One application action: its export name and its cell's label. Each is a

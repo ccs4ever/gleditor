@@ -31,6 +31,7 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_package.hpp"
 #include "common/xanadu/vortex/module_verify.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/reclaim_roots.hpp"
@@ -3821,6 +3822,140 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
   });
 }
 
+Result<ModuleHandle>
+Context::verifyAndLink(const PackageView &package,
+                       const LinkOptions &options) noexcept {
+  return guarded([&]() -> Result<ModuleHandle> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    if (auto refusal = impl.openScopeRefusal("verifyAndLink"))
+      return std::unexpected(std::move(*refusal));
+    // The seven checks; the package's store lands in the host's directory,
+    // not in this context.
+    auto loaded = loadModulePackage(
+        package.bytes, package.directory,
+        {.expectedMasterFingerprint = package.expectedMasterFingerprint,
+         .masterPublicKey           = package.masterPublicKey,
+         .passphrase                = package.passphrase},
+        impl.limits);
+    if (!loaded) return std::unexpected(std::move(loaded.error()));
+    const ModuleClosure &closure = loaded->closure;
+    const std::string path =
+        loaded->manifold.textOf(loaded->module, *loaded->reader);
+    // The cells decide identity; a disagreeing id row is IdentityMismatch,
+    // and the recompute ran before any cell of this arena is written (§6.7).
+    if (!closure.recordedId || *closure.recordedId != closure.id)
+      return std::unexpected(
+          fault(FaultKind::IdentityMismatch,
+                path + " hashes to " + closure.id.hex() + ", not its id row"));
+    if (const auto existing =
+            findModuleById(impl.core(), *impl.dims, closure.id)) {
+      auto bits =
+          impl.issue(HandleKind::Module, ModuleRecord{.module    = *existing,
+                                                      .id        = closure.id,
+                                                      .cells     = {},
+                                                      .published = true});
+      if (!bits) return std::unexpected(std::move(bits.error()));
+      return ContextAccess::handle<ModuleHandle>(*bits);
+    }
+
+    auto armed    = impl.arm(BudgetLimit{}, nullptr);
+    auto imported = importCells(impl.core(), loaded->manifold, *loaded->reader,
+                                {.order           = closure.copySet,
+                                 .dimensions      = loaded->dimensions,
+                                 .sourceHome      = loaded->manifold.home(),
+                                 .skipSymbolLinks = false});
+    impl.restore(armed, impl.sample(armed, 0), nullptr);
+    if (!imported) return std::unexpected(std::move(imported.error().fault));
+    if (imported->modules.size() != 1)
+      return std::unexpected(malformed(
+          RefusalReason::MalformedPackage,
+          "a module package imports " +
+              std::to_string(imported->modules.size()) + " modules, not one"));
+    const CellRef module = imported->modules.front();
+    std::vector<CellRef> cells;
+    cells.reserve(closure.copySet.size());
+    for (const CellRef cell : closure.copySet)
+      cells.push_back(imported->cellMap.at(cell));
+
+    auto here =
+        walkModuleClosure(impl.arena(), nullptr,
+                          {.module     = module,
+                           .home       = impl.core().home(),
+                           .dimensions = dimensionRank(impl.core()),
+                           .maxCells   = impl.limits.moduleMaxClosureCells});
+    if (!here) return std::unexpected(std::move(here.error()));
+    if (here->id != closure.id)
+      return std::unexpected(fault(FaultKind::IdentityMismatch,
+                                   path + " hashes to " + here->id.hex() +
+                                       " in the context, not " +
+                                       closure.id.hex()));
+    // What finish checks of its builder, read from the records here.
+    auto info = readModuleInfo(impl.vm(), *impl.dims, module);
+    if (!info) return std::unexpected(std::move(info.error()));
+    if (info->dependencies.size() > impl.limits.moduleMaxDependencies)
+      return std::unexpected(malformed(
+          RefusalReason::MalformedDescriptor,
+          path +
+              " names more dependencies than vortex.module.max_dependencies"));
+    for (const auto &extension : info->extensions)
+      if (extension.required)
+        return std::unexpected(
+            Fault{.kind    = FaultKind::Unsupported,
+                  .detail  = ExtensionDetail{extension.id},
+                  .message = path + " requires extension " + extension.id});
+    for (const auto &service : info->services) {
+      if (!service.required) continue;
+      const auto have = std::ranges::find(impl.services, service.service,
+                                          &ProvidedService::service);
+      if (have == impl.services.end() || have->version < service.minVersion)
+        return std::unexpected(
+            fault(FaultKind::MissingService,
+                  path + " needs service " + service.service + " " +
+                      std::to_string(service.minVersion) +
+                      ", which the context's setup did not install"));
+    }
+    SetRef against;
+    if (options.against) {
+      auto set = impl.setOf(ContextAccess::bits(*options.against));
+      if (!set) return std::unexpected(std::move(set.error()));
+      against = *set;
+    } else {
+      against = impl.snapshot();
+    }
+    for (const auto &dependency : info->dependencies)
+      if (!against->byId.contains(dependency.id))
+        return std::unexpected(
+            fault(FaultKind::MissingModule, path + " depends on " +
+                                                dependency.id.hex() +
+                                                ", which is not in the set"));
+    const auto ops = opEnumeration(impl.core(), *impl.dims, module);
+    for (const CellRef op : ops) {
+      const auto value = impl.arena().asInt64(op);
+      if (!value || !opcodeKindAt(*value))
+        return std::unexpected(
+            malformed(RefusalReason::MalformedDescriptor,
+                      "op " + std::to_string(op) + " of " + path +
+                          " holds no opcode ordinal of the runtime's table"));
+    }
+    if (auto registered = impl.vm().registerProgramOps(ops); !registered)
+      return std::unexpected(
+          malformed(RefusalReason::MalformedDescriptor, registered.error()));
+    // OAF-12's static checks, the ones finish runs (§6.4, §9.1).
+    if (auto refusal = verifyCode(impl, module, *here))
+      return std::unexpected(std::move(*refusal));
+    std::ranges::sort(cells);
+    auto bits =
+        impl.issue(HandleKind::Module, ModuleRecord{.module = module,
+                                                    .id     = closure.id,
+                                                    .cells  = std::move(cells),
+                                                    .published = false});
+    if (!bits) return std::unexpected(std::move(bits.error()));
+    return ContextAccess::handle<ModuleHandle>(*bits);
+  });
+}
+
 Result<CellRef> imageModule(Context &context,
                             const InstanceHandle instance) noexcept {
   return guarded([&]() -> Result<CellRef> {
@@ -3990,7 +4125,8 @@ Runtime::createContext(const ContextOptions &options) noexcept {
                                                 shared_.get());
     WorkerContext &w = *impl->worker;
     w.stdlib.setCallCycleBudget(limits_.callMaxCycles)
-        ->setGoalIterationBound(limits_.goalMaxIterations);
+        ->setGoalIterationBound(limits_.goalMaxIterations)
+        ->setModuleClosureBound(limits_.moduleMaxClosureCells);
     if (options.base != nullptr && options.base->setup)
       impl->services = options.base->setup(w.vm);
     auto dims = ensureModuleDimensions(w.core);

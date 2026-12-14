@@ -38,7 +38,8 @@ struct Chain {
   CellRef halt;
 };
 
-inline Chain makeChain(Engine &engine, const std::int64_t constant = 7) {
+template <class E = Engine>
+Chain makeChain(E &engine, const std::int64_t constant = 7) {
   const CellRef value = engine.arena.makeScalarCell(constant);
   const CellRef out   = engine.arena.makeCell();
   const CellRef add   = engine.vm.mintOpcode(OpcodeKind::Add, "#ADD");
@@ -56,9 +57,10 @@ inline RoutineDescriptor wingRoutine() {
 }
 
 /// A module over one chain with one Routine export named @p name.
-inline ModuleBuilder oneRoutine(Engine &engine, const std::string &path,
-                                const std::string &name     = "f",
-                                const std::int64_t constant = 7) {
+template <class E = Engine>
+ModuleBuilder oneRoutine(E &engine, const std::string &path,
+                         const std::string &name     = "f",
+                         const std::int64_t constant = 7) {
   const Chain chain = makeChain(engine, constant);
   auto builder      = ModuleBuilder::create(engine.core, path, "1.0");
   EXPECT_TRUE(builder) << builder.error().message;

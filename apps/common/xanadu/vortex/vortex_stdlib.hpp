@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/runtime_limits.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -462,6 +463,15 @@ public:
   [[nodiscard]] std::uint64_t goalIterationBound() const noexcept {
     return goalMaxIterations_;
   }
+  /// Cells one module's closure walk, and so its promotion, may copy when a
+  /// module is exported (`vortex.module.max_closure_cells`).
+  VortexStdLib *setModuleClosureBound(std::uint32_t maxCells) noexcept {
+    moduleMaxClosureCells_ = maxCells;
+    return this;
+  }
+  [[nodiscard]] std::uint32_t moduleClosureBound() const noexcept {
+    return moduleMaxClosureCells_;
+  }
   /// The native routine a cell is, if it was minted as one. Only
   /// registration makes a cell a routine: a cell whose label merely spells a
   /// routine's name is not.
@@ -684,11 +694,17 @@ public:
   bool scanSetPos(std::int64_t pos);
 
   // -- Sovereign Store Library Packaging (Zero YAML) --------------------------
-  /// Exports one module, building an installer module's definition table
-  /// and op enumeration first (module ABI §7.10).
-  bool exportModuleToStore(std::string_view modulePath,
-                           xanadu::Store &destStore);
-  bool exportStandardLibraryToStore(xanadu::Store &destStore);
+  /// Exports one module with abi::exportModule, bounded by
+  /// moduleClosureBound(), building an installer module's definition table
+  /// and op enumeration first (module ABI §6.9, §7.10). @p sealedAs names the
+  /// scroll the store is published under, for the origin row.
+  [[nodiscard]] abi::Result<abi::ExportedModule>
+  exportModuleToStore(std::string_view modulePath, xanadu::Store &destStore,
+                      const xanadu::Scroll *sealedAs = nullptr);
+  /// Exports every module on the d.stdlib rank, one bounded promote and one
+  /// publication link each, in rank order.
+  [[nodiscard]] abi::Result<std::vector<abi::ExportedModule>>
+  exportStandardLibraryToStore(xanadu::Store &destStore);
   /// Imports the modules of @p srcStore and what they reach through
   /// importCells, and answers the module cells in the store's rank order.
   /// Publishes nothing: the caller links each module onto the d.stdlib rank
@@ -744,6 +760,7 @@ private:
   std::size_t logicMaxCycles_{kDefaultLogicCycleBudget};
   std::uint64_t callMaxCycles_{RuntimeLimits{}.callMaxCycles};
   std::uint64_t goalMaxIterations_{RuntimeLimits{}.goalMaxIterations};
+  std::uint32_t moduleMaxClosureCells_{RuntimeLimits{}.moduleMaxClosureCells};
 
   // Stage 2 data-parallel hook: borrowed, not owned. Null => serial.
   VortexWorkerPool *workerPool_{nullptr};
