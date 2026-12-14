@@ -24,6 +24,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <time.h>
+#endif
+
 #include <gleditor/logging.hpp>
 
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
@@ -1031,6 +1035,39 @@ TEST(VagentEpistemicLineageSettings, TheTwoSettingsShipWithTheirDefaults) {
   EXPECT_EQ(AgentSettings::fromModel(xanadu::SystemStoreModel::fromStore(store))
                 .epistemic,
             EpistemicLimits{});
+}
+
+TEST(VagentEpistemicLineageSettings, SystemSteadyClockUsesBoottimeOnLinux) {
+  const auto clock = AgentClock::system();
+  const auto t0    = clock.steady();
+  const auto t1    = clock.steady();
+  EXPECT_GE(t1, t0);
+
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+  const auto boottime = [] {
+    timespec ts{};
+    EXPECT_EQ(clock_gettime(CLOCK_BOOTTIME, &ts), 0);
+    const auto ns =
+        std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec);
+    return zigzag::vortex::mesh::ActorTime{
+        std::chrono::duration_cast<zigzag::vortex::mesh::ActorTime::duration>(
+            ns)};
+  };
+  const auto before = boottime();
+  const auto sample = clock.steady();
+  const auto after  = boottime();
+  EXPECT_GE(sample, before);
+  EXPECT_LE(sample, after);
+
+  auto program = CompiledProgram::fromSource(kProgram);
+  ASSERT_TRUE(program) << program.error();
+  LocalHost host(std::move(*program));
+  const auto hostBefore = boottime();
+  const auto hostNow    = host.executor().hostTime().steady;
+  const auto hostAfter  = boottime();
+  EXPECT_GE(hostNow, hostBefore);
+  EXPECT_LE(hostNow, hostAfter);
+#endif
 }
 
 } // namespace

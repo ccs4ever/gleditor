@@ -38,6 +38,7 @@
 
 #if defined(__linux__)
 #include <sys/eventfd.h>
+#include <time.h>
 #endif
 #include <unistd.h>
 
@@ -524,7 +525,23 @@ std::string_view toString(CheckpointRefusal refusal) noexcept {
 
 AgentClock AgentClock::system() {
   return AgentClock{.wall   = [] { return std::chrono::system_clock::now(); },
-                    .steady = [] { return std::chrono::steady_clock::now(); }};
+                    .steady = []() -> zigzag::vortex::mesh::ActorTime {
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+                      // I3-3D Q10: CLOCK_BOOTTIME includes suspended time, so
+                      // grant lifetimes, deadlines, and steady-basis mappings
+                      // do not freeze across suspend. Segments still cover wall
+                      // steps and non-Linux hosts.
+                      timespec ts{};
+                      if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+                        const auto ns = std::chrono::seconds(ts.tv_sec) +
+                                        std::chrono::nanoseconds(ts.tv_nsec);
+                        return zigzag::vortex::mesh::ActorTime{
+                            std::chrono::duration_cast<
+                                zigzag::vortex::mesh::ActorTime::duration>(ns)};
+                      }
+#endif
+                      return std::chrono::steady_clock::now();
+                    }};
 }
 
 AgentExecutor::AgentExecutor(zigzag::vortex::mesh::MeshActorRuntime &runtime,

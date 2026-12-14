@@ -38,6 +38,12 @@
  * encoding of what was decoded and whose re-encoded envelope decodes to the
  * same message: two byte strings never mean one message.
  *
+ * A live-adapter step (P19 I3-3a2..I3-3d) drives `EpistemicAdapter::ingest`
+ * against the input's live actor with signed observations, heartbeats,
+ * health reports, clock-pair replies, raw bytes, and exact-byte replays
+ * (which trigger `settle()` and step-4 floors/rings), checking that verifier,
+ * peer budget, clock mapping, and executor invariants hold throughout.
+ *
  * Set FUZZ_EPISTEMIC_REPORT to print each outcome code, for checking that a
  * corpus reaches every refusal.
  */
@@ -50,6 +56,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -60,7 +68,12 @@
 #include "../xuzz/epistemic_invariants.hpp"
 #include "../xuzz/epistemic_time.hpp"
 #include "common/xanadu/identity/standard_crypto_engine.hpp"
+#include "common/xanadu/merkle_ledger.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_adapter.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_adapter_verify.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_adapter_wire.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_health.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_policy.hpp"
 #include "common/xanadu/vagent/runtime/program.hpp"
 
 namespace {
@@ -467,6 +480,442 @@ HealthAction pickHealthAction(FuzzedDataProvider &in) {
   }
 }
 
+/// Process-wide Ed25519 keys and revocation registry shared across inputs so
+/// the live-adapter step avoids per-input key generation.
+struct SignedFixtures {
+  std::array<xanadu::identity::StandardCryptoEngine, 2> devices;
+  xanadu::identity::StandardCryptoEngine unbound;
+  std::array<std::string, 2> issuers;
+  std::string unboundIssuer;
+  std::string relayPeer{std::string(64, 'e')};
+  xanadu::MerkleLedger ledger;
+  DurableRevocationRegistry revocations;
+  LedgerMasterKeys masters;
+
+  SignedFixtures(xanadu::identity::StandardCryptoEngine d0,
+                 xanadu::identity::StandardCryptoEngine d1,
+                 xanadu::identity::StandardCryptoEngine unb)
+      : devices{std::move(d0), std::move(d1)}, unbound(std::move(unb)),
+        issuers{issuerOf(devices[0].publicKey()),
+                issuerOf(devices[1].publicKey())},
+        unboundIssuer(issuerOf(unbound.publicKey())), revocations(ledger),
+        masters(ledger) {
+    revocations.load();
+  }
+};
+
+SignedFixtures &signedFixtures() {
+  static SignedFixtures fixtures = [] {
+    auto d0  = xanadu::identity::StandardCryptoEngine::generate();
+    auto d1  = xanadu::identity::StandardCryptoEngine::generate();
+    auto unb = xanadu::identity::StandardCryptoEngine::generate();
+    require(d0 && d1 && unb, "adapter device keys are generated");
+    return SignedFixtures(std::move(*d0), std::move(*d1), std::move(*unb));
+  }();
+  return fixtures;
+}
+
+bool sameWeights(const std::map<std::string, EpistemicView::Weights> &a,
+                 const std::map<std::string, EpistemicView::Weights> &b) {
+  const auto get = [](const auto &m, const std::string &k) {
+    const auto it = m.find(k);
+    return it == m.end() ? EpistemicView::Weights{} : it->second;
+  };
+  for (const auto &[k, w] : a) {
+    const auto o = get(b, k);
+    if (w.r != o.r || w.n != o.n) return false;
+  }
+  for (const auto &[k, w] : b) {
+    const auto o = get(a, k);
+    if (w.r != o.r || w.n != o.n) return false;
+  }
+  return true;
+}
+
+/// Per-input live `EpistemicAdapter` bound lazily to the input's existing
+/// actor, so inputs that never take an adapter step pay nothing and inputs
+/// that do share one actor and keep full per-input isolation.
+struct LiveAdapter {
+  LocalHost &host;
+  xanadu::identity::ActorPid pid;
+  std::unique_ptr<EpistemicAdapter> adapter;
+  std::string audience;
+  std::map<std::string, std::string> policyHashes;
+  std::array<SourceState, 2> states{};
+  std::optional<ClockChallenge> lastChallenge;
+  std::uint64_t auditCount{};
+  struct LastEnvelope {
+    std::string bytes;
+    TransportPeer peer;
+    SignedKind kind{SignedKind::Observation};
+    std::string issuer;
+    std::uint64_t incarnation{1};
+    std::uint64_t sequence{};
+    std::string eventId;
+  };
+  std::optional<LastEnvelope> lastEnvelope;
+
+  LiveAdapter(LocalHost &h, const xanadu::identity::ActorPid &actor)
+      : host(h), pid(actor) {
+    auto &fx   = signedFixtures();
+    auto &exec = host.executor();
+    AdapterLimits lim;
+    // Small peer budget, replay ring, and incarnation step so backpressure,
+    // step-4 eviction, and incarnation-step refusals are reachable in one run.
+    lim.verify.verifyPerPeer = kMinVerifyPerPeer;
+    lim.verify.replayRing    = 4;
+    lim.incarnationStep      = 2;
+    lim.clockPairIntervalMs  = kMinClockPairIntervalMs;
+    lim.clockPairTimeoutMs   = 2000;
+    lim.maxPathLatenessMs    = 5000;
+    require(lim.validate().has_value(), "adapter harness limits validate");
+
+    adapter = std::make_unique<EpistemicAdapter>(exec, lim, fx.revocations,
+                                                 fx.masters);
+    adapter->setChallengeSink(
+        [this](const ClockChallenge &c) { lastChallenge = c; });
+    adapter->setAuditSink([this](const IngressAudit &) { ++auditCount; });
+
+    ReportVocabulary vocab{{
+        {"temp_high", ReportReasonKind::Degraded, false, false},
+        {"cal_drift", ReportReasonKind::Suspect, false, false},
+        {"stuck_adc", ReportReasonKind::Degraded, true, false},
+        {"hw_fault", ReportReasonKind::Suspect, false, true},
+    }};
+    require(exec.setReportVocabulary(pid, std::move(vocab)).has_value(),
+            "adapter report vocabulary installs");
+
+    SourceBinding b0;
+    b0.alias             = "signed0";
+    b0.principal         = fx.issuers[0];
+    b0.incarnationPolicy = IncarnationPolicy::Signed;
+    b0.incarnation       = 1;
+    b0.lifetime          = std::chrono::hours(1);
+    b0.predicates        = {"at", "door"};
+    b0.heartbeat         = std::chrono::seconds(10);
+    b0.data["at"]        = std::chrono::seconds(10);
+    require(adapter->bind(pid, std::move(b0)).has_value(),
+            "signed device 0 binds");
+
+    SourceBinding b1;
+    b1.alias             = "signed1";
+    b1.principal         = fx.issuers[1];
+    b1.incarnationPolicy = IncarnationPolicy::Fixed;
+    b1.incarnation       = 1;
+    b1.lifetime          = std::chrono::hours(1);
+    b1.predicates        = {"at", "level"};
+    b1.heartbeat         = std::chrono::seconds(10);
+    require(adapter->bind(pid, std::move(b1)).has_value(),
+            "signed device 1 binds");
+
+    host.pump();
+    const auto committedAudience = exec.audience(pid);
+    require(committedAudience.has_value(), "agent audience is committed");
+    audience = *committedAudience;
+    for (const auto *pred : {"at", "door"}) {
+      if (const auto bp = exec.boundPredicate(pid, fx.issuers[0], pred))
+        policyHashes[pred] = policyHash(bp->policy);
+    }
+    if (const auto bp = exec.boundPredicate(pid, fx.issuers[1], "level"))
+      policyHashes["level"] = policyHash(bp->policy);
+  }
+
+  void step(FuzzedDataProvider &in, std::size_t cellCeiling, bool report) {
+    auto &fx          = signedFixtures();
+    auto &exec        = host.executor();
+    const auto ht     = exec.hostTime();
+    const auto wallNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            ht.wall.time_since_epoch())
+                            .count();
+    const auto steadyNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              ht.steady.time_since_epoch())
+                              .count();
+
+    if (in.ConsumeIntegralInRange(0, 15) == 0) adapter->clearAudiences();
+
+    const auto mode = in.ConsumeIntegralInRange(0, 5);
+    std::string bytes;
+    TransportPeer peer;
+    SignedKind kind           = SignedKind::Observation;
+    std::string issuer        = fx.issuers[0];
+    std::uint64_t incarnation = 1;
+    std::uint64_t sequence    = 0;
+    std::string eventId;
+    bool isRaw = false;
+
+    const auto pickPeer = [&](const std::string &signerIssuer) {
+      switch (in.ConsumeIntegralInRange(0, 3)) {
+      case 0:
+      case 1:
+        return TransportPeer{signerIssuer};
+      case 2:
+        return TransportPeer{fx.relayPeer};
+      default:
+        return TransportPeer{in.ConsumeBool() ? fx.issuers[1] : "bad-peer"};
+      }
+    };
+
+    if (mode == 0) {
+      isRaw = true;
+      bytes = in.ConsumeRandomLengthString(512);
+      peer  = pickPeer(fx.issuers[0]);
+    } else if (mode == 1 && lastEnvelope) {
+      // Exact-byte replay triggers `settle()` and exercises step-4 floors/ring.
+      bytes       = lastEnvelope->bytes;
+      peer        = lastEnvelope->peer;
+      kind        = lastEnvelope->kind;
+      issuer      = lastEnvelope->issuer;
+      incarnation = lastEnvelope->incarnation;
+      sequence    = lastEnvelope->sequence;
+      eventId     = lastEnvelope->eventId;
+    } else {
+      const auto devChoice  = in.ConsumeIntegralInRange(0, 7);
+      const bool useUnbound = devChoice == 7;
+      const std::size_t idx = devChoice < 4 ? 0 : 1;
+      const auto &signer    = useUnbound ? fx.unbound : fx.devices[idx];
+      issuer                = useUnbound ? fx.unboundIssuer : fx.issuers[idx];
+      auto &st              = states[idx];
+
+      SignedHeader h;
+      h.issuer   = issuer;
+      h.audience = in.ConsumeIntegralInRange(0, 9) == 0 ? std::string(64, 'a')
+                                                        : audience;
+      const bool freeBasis = in.ConsumeIntegralInRange(0, 3) == 0;
+      h.basis =
+          freeBasis ? SignedClockBasis::Free : SignedClockBasis::Synchronised;
+      h.epoch = in.ConsumeIntegralInRange<std::int64_t>(0, 1);
+      // Small bias for free-running device clock so pairing computes a real
+      // offset.
+      constexpr std::int64_t kFreeBiasNs = 3'000'000'000LL;
+      const std::int64_t baseNs = freeBasis ? (steadyNs + kFreeBiasNs) : wallNs;
+      constexpr std::array<std::int64_t, 7> sentOffsetsMs{
+          0, -10, -50, -200, -1000, -6000, 3000};
+      const auto offsetNs =
+          sentOffsetsMs[in.ConsumeIntegralInRange<std::size_t>(
+              0, sentOffsetsMs.size() - 1)] *
+          1'000'000LL;
+      h.sent = in.ConsumeIntegralInRange(0, 15) == 0
+                   ? in.ConsumeIntegralInRange<std::int64_t>(-1000, 1000)
+                   : baseNs + offsetNs;
+      h.clockUncertainty =
+          freeBasis
+              ? 0
+              : in.ConsumeIntegralInRange<std::int64_t>(0, 50) * 1'000'000LL;
+
+      switch (in.ConsumeIntegralInRange(0, 7)) {
+      case 0:
+        h.incarnation = static_cast<std::int64_t>(st.incarnation) + 1;
+        break;
+      case 1:
+        h.incarnation = static_cast<std::int64_t>(st.incarnation) + 5;
+        break;
+      case 2:
+        h.incarnation = in.ConsumeIntegralInRange<std::int64_t>(1, 3);
+        break;
+      default:
+        h.incarnation = static_cast<std::int64_t>(st.incarnation);
+        break;
+      }
+      if (in.ConsumeIntegralInRange(0, 5) == 0 && st.sequence > 0)
+        h.sequence = static_cast<std::int64_t>(
+            in.ConsumeIntegralInRange<std::uint64_t>(0, st.sequence));
+      else
+        h.sequence = static_cast<std::int64_t>(++st.sequence);
+
+      incarnation = static_cast<std::uint64_t>(h.incarnation);
+      sequence    = static_cast<std::uint64_t>(h.sequence);
+      peer        = pickPeer(issuer);
+
+      SignedPayload payload;
+      const auto msgKind = mode == 2   ? 0
+                           : mode == 3 ? 1
+                           : mode == 4 ? 2
+                           : mode == 5 ? 3
+                                       : 0;
+      if (msgKind == 0) {
+        kind   = SignedKind::Observation;
+        h.kind = SignedKind::Observation;
+        if (in.ConsumeIntegralInRange(0, 3) == 0) {
+          const auto ttlMs =
+              in.ConsumeIntegralInRange(0, 4) == 0 ? -500LL : 5000LL;
+          h.expires = h.sent + ttlMs * 1'000'000LL;
+        }
+        ObservationPayload o;
+        o.eventId           = "sa" + std::to_string(++st.events);
+        eventId             = o.eventId;
+        const auto predPick = in.ConsumeIntegralInRange(0, 4);
+        o.predicate         = predPick < 2    ? "at"
+                              : predPick == 2 ? (idx == 0 ? "door" : "level")
+                              : predPick == 3 ? "door"
+                                              : "elsewhere";
+        const auto ph       = policyHashes.find(o.predicate);
+        o.policy =
+            (ph != policyHashes.end() && in.ConsumeIntegralInRange(0, 9) != 0)
+                ? ph->second
+                : std::string(64, 'f');
+        if (o.predicate == "at") {
+          const std::string key = in.ConsumeBool() ? "self" : "other";
+          const double v =
+              in.ConsumeIntegralInRange(0, 7) == 0 ? pickDouble(in) : 1.5;
+          o.tuple = {key, encodeSignedFloat(v)};
+          o.frame = in.ConsumeIntegralInRange(0, 9) == 0 ? "ecef" : "enu";
+          o.units = in.ConsumeIntegralInRange(0, 9) == 0 ? "ft" : "m";
+          o.variance =
+              in.ConsumeIntegralInRange(0, 9) == 0 ? pickDouble(in) : 0.25;
+        } else if (o.predicate == "door") {
+          const std::string key = in.ConsumeBool() ? "self" : "other";
+          o.tuple = {key, in.ConsumeIntegralInRange<std::int64_t>(0, 2)};
+        } else {
+          const double v =
+              in.ConsumeIntegralInRange(0, 7) == 0 ? pickDouble(in) : 2.5;
+          o.tuple    = {encodeSignedFloat(v)};
+          o.frame    = "enu";
+          o.units    = "m";
+          o.variance = 0.25;
+        }
+        const auto holdMs = in.ConsumeIntegralInRange<std::int64_t>(0, 500);
+        o.acquired        = in.ConsumeIntegralInRange(0, 9) == 0
+                                ? h.sent + 100'000'000LL
+                                : h.sent - holdMs * 1'000'000LL;
+        o.acquiredUncertainty =
+            in.ConsumeIntegralInRange<std::int64_t>(0, 20) * 1'000'000LL;
+        payload = std::move(o);
+      } else if (msgKind == 1) {
+        kind   = SignedKind::Heartbeat;
+        h.kind = SignedKind::Heartbeat;
+        const auto ttlMs =
+            in.ConsumeIntegralInRange(0, 4) == 0 ? -500LL : 5000LL;
+        h.expires = h.sent + ttlMs * 1'000'000LL;
+        payload   = HeartbeatPayload{};
+      } else if (msgKind == 2) {
+        kind   = SignedKind::HealthReport;
+        h.kind = SignedKind::HealthReport;
+        const auto ttlMs =
+            in.ConsumeIntegralInRange(0, 4) == 0 ? -500LL : 5000LL;
+        h.expires = h.sent + ttlMs * 1'000'000LL;
+        constexpr std::array<const char *, 5> codes{
+            "temp_high", "cal_drift", "stuck_adc", "hw_fault", "unknown_code"};
+        HealthReportPayload r;
+        r.action = static_cast<ReportAction>(in.ConsumeIntegralInRange(0, 2));
+        r.code =
+            codes[in.ConsumeIntegralInRange<std::size_t>(0, codes.size() - 1)];
+        payload = std::move(r);
+      } else {
+        kind   = SignedKind::ClockPair;
+        h.kind = SignedKind::ClockPair;
+        ClockPairPayload cp;
+        if (lastChallenge && in.ConsumeIntegralInRange(0, 4) != 0) {
+          // Reply as the challenged issuer so pairing actually completes.
+          const std::size_t cIdx =
+              lastChallenge->issuer == fx.issuers[1] ? 1 : 0;
+          h.issuer      = fx.issuers[cIdx];
+          h.audience    = audience;
+          issuer        = h.issuer;
+          h.incarnation = static_cast<std::int64_t>(lastChallenge->incarnation);
+          incarnation   = lastChallenge->incarnation;
+          h.basis       = SignedClockBasis::Free;
+          h.clockUncertainty = 0;
+          h.sent             = steadyNs + kFreeBiasNs;
+          cp.nonce           = lastChallenge->nonce;
+          peer               = TransportPeer{issuer};
+          auto body          = encodeSignedBody(h, SignedPayload{cp});
+          auto env           = signEnvelope(fx.devices[cIdx], std::move(body));
+          require(env.has_value(), "clock_pair reply signs");
+          bytes = encodeSignedEnvelope(*env);
+        } else {
+          for (auto &b : cp.nonce) b = in.ConsumeIntegral<std::uint8_t>();
+          payload = cp;
+        }
+      }
+
+      if (bytes.empty()) {
+        auto body = encodeSignedBody(h, payload);
+        auto env  = signEnvelope(signer, std::move(body));
+        require(env.has_value(), "adapter message signs");
+        if (in.ConsumeIntegralInRange(0, 7) == 0)
+          env->signature.bytes[0] ^= 0x01U;
+        bytes = encodeSignedEnvelope(*env);
+      }
+    }
+
+    const EpistemicView before(exec, pid, kPredicates, kKeyless);
+    const auto beforeSnap    = before.snapshot();
+    const auto beforeWeights = before.weights();
+    const auto auditsBefore  = auditCount;
+
+    const auto receipt = adapter->ingest(bytes, peer);
+    host.pump();
+
+    if (report) {
+      if (receipt)
+        std::fprintf(stderr, "adapter %s queued\n", toString(kind).data());
+      else
+        std::fprintf(stderr, "adapter %s refused %s\n",
+                     isRaw ? "raw" : toString(kind).data(),
+                     epistemicRefusalName(receipt.error()).data());
+    }
+
+    const EpistemicView after(exec, pid, kPredicates, kKeyless);
+    const auto broken = after.violation();
+    if (broken) std::fprintf(stderr, "%s\n", broken->c_str());
+    require(!broken, "epistemic invariants after adapter ingest");
+    require(*exec.epistemicCells(pid) <= cellCeiling,
+            "cell ceiling after adapter ingest");
+
+    const auto afterSnap    = after.snapshot();
+    const auto afterWeights = after.weights();
+    const bool advanced     = auditCount != auditsBefore;
+
+    if (advanced) {
+      // Keep local incarnation tracker aligned after a signed advance.
+      for (std::size_t i = 0; i < fx.issuers.size(); ++i)
+        if (issuer == fx.issuers[i] && incarnation > states[i].incarnation)
+          states[i].incarnation = incarnation;
+    }
+
+    if (isRaw || !receipt) {
+      if (!advanced)
+        require(afterSnap.beliefs == beforeSnap.beliefs,
+                "a refused adapter ingest changes no belief");
+      if (isRaw || kind != SignedKind::Observation)
+        require(sameWeights(beforeWeights, afterWeights),
+                "non-observation adapter refusal moves no R or N");
+      return;
+    }
+
+    if (kind == SignedKind::Heartbeat || kind == SignedKind::ClockPair) {
+      require(afterSnap.beliefs == beforeSnap.beliefs,
+              "heartbeat or clock_pair changes no belief");
+      require(sameWeights(beforeWeights, afterWeights),
+              "heartbeat or clock_pair moves no R or N");
+    } else if (kind == SignedKind::HealthReport) {
+      require(sameWeights(beforeWeights, afterWeights),
+              "health_report moves no R or N");
+      const auto outcome =
+          exec.reportOutcome(pid, issuer, incarnation, sequence);
+      require(outcome.has_value(), "queued health_report has an outcome");
+      require(outcome->kind != IngestOutcome::Kind::Pending,
+              "health_report is not left pending after a pump");
+      if (outcome->kind != IngestOutcome::Kind::Committed)
+        require(afterSnap.beliefs == beforeSnap.beliefs,
+                "non-committed health_report changes no belief");
+    } else if (kind == SignedKind::Observation && !eventId.empty()) {
+      const auto outcome =
+          exec.ingestOutcome(pid, issuer, incarnation, eventId);
+      require(outcome.has_value(), "queued signed observation has an outcome");
+      require(outcome->kind != IngestOutcome::Kind::Pending,
+              "signed observation is not left pending after a pump");
+      if (outcome->kind != IngestOutcome::Kind::Committed && !advanced)
+        require(afterSnap.beliefs == beforeSnap.beliefs,
+                "non-committed signed observation changes no belief");
+    }
+
+    lastEnvelope = LastEnvelope{
+        std::move(bytes),  peer, kind, issuer, incarnation, sequence,
+        std::move(eventId)};
+  }
+};
+
 } // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
@@ -492,6 +941,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
     std::uint64_t generation;
   };
   std::optional<Committed> last;
+  std::optional<LiveAdapter> liveAdapter;
   std::array<SourceState, 4> sources{};
   const auto tokens = makeHealthTokens(executor, *pid);
   // Executor-wide, so it must not carry over from the previous input.
@@ -592,7 +1042,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t *data,
       if (broken) std::fprintf(stderr, "%s\n", broken->c_str());
       require(!broken, "0 <= R <= N <= cap after every step");
     };
-    switch (in.ConsumeIntegralInRange(0, 17)) {
+    switch (in.ConsumeIntegralInRange(0, 19)) {
+    case 18:
+    case 19:
+      if (!liveAdapter) liveAdapter.emplace(host, *pid);
+      // Bounded small burst per adapter step so settle(), step-4 replay,
+      // clock_pair challenge-reply, report rate-limiting, and peer budget
+      // backpressure are reached within one actor without extra launches.
+      for (int burst = in.ConsumeIntegralInRange(1, 4);
+           burst > 0 && in.remaining_bytes() > 0; --burst)
+        liveAdapter->step(in, limits.cells, report);
+      break;
     case 17:
       signedDecodeStep(in);
       break;

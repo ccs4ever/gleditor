@@ -148,7 +148,10 @@ public:
 };
 
 /// The two clocks the adapter reads. Injected so tests control delivery
-/// upkeep and the turn time (`$turn.time`).
+/// upkeep and the turn time (`$turn.time`). `system()` uses `CLOCK_BOOTTIME`
+/// on Linux (I3-3D Q10) so grant lifetimes, deadlines, and steady-basis
+/// mappings include suspended time, falling back to `std::chrono::steady_clock`
+/// where `CLOCK_BOOTTIME` is unavailable.
 struct AgentClock {
   std::function<std::chrono::system_clock::time_point()> wall;
   std::function<zigzag::vortex::mesh::ActorTime()> steady;

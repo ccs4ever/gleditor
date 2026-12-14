@@ -1173,3 +1173,57 @@ headless with XDG under `build/xdg`.
 | `make test/translator-coverage`                                                            | exit 0                                        |
 | `python3 tools/check-counted-sites.py`                                                     | exit 0                                        |
 | `clang-format-19 --style=file --dry-run --Werror`                                          | exit 0 across all 33 modified/added C++ files |
+
+## I3-3 M2 closeout: Q10 (`CLOCK_BOOTTIME`) and live-adapter fuzzer step
+
+Source baseline: `6bc5cf9a`. Closes the two remaining M2 items carried across `I3-3a2..I3-3d` before
+the M2 Milestone Review (SENS, SEC, ML).
+
+### What changed
+
+- **Q10 (`CLOCK_BOOTTIME` on Linux)** (`agent_executor.{hpp,cpp}`,
+  `apps/common/xanadu/vagent/cluster/cluster_node.cpp`,
+  `tests/xuzz/vagent_epistemic_lineage_test.cpp`).
+  - Owner ruling ([decisions.md](decisions.md) section 0.2, 2026-11-06): the executor's steady clock
+    is `CLOCK_BOOTTIME` on Linux; segments stay for wall steps and platforms without it.
+  - `AgentClock::system().steady` now calls `clock_gettime(CLOCK_BOOTTIME, &ts)` on Linux
+    (`#if defined(__linux__) && defined(CLOCK_BOOTTIME)`), falling back to
+    `std::chrono::steady_clock` on non-Linux platforms or error.
+  - `ClusterNode` delivers inbound messages to `MeshActorRuntime::receive` using
+    `owner_.host_->executor().hostTime()` so monitor heartbeats share the `CLOCK_BOOTTIME` epoch
+    with `AgentExecutor`.
+  - Added `VagentEpistemicLineageSettings.SystemSteadyClockUsesBoottimeOnLinux` bracketing both
+    `AgentClock::system().steady()` and `LocalHost::executor().hostTime().steady` against
+    `clock_gettime(CLOCK_BOOTTIME, ...)`.
+- **Live-adapter `ingest` step in `tests/fuzz/fuzz_epistemic_ingress.cpp`** (owed since `I3-3a2`).
+  - Process-wide static `SignedFixtures` (two bound Ed25519 devices, one unbound key,
+    `MerkleLedger`, loaded `DurableRevocationRegistry`, and `LedgerMasterKeys`) eliminate per-input
+    keygen cost.
+  - Lazy per-input `LiveAdapter` attaches `EpistemicAdapter` to the input's existing actor without
+    launching extra actors, installs a `ReportVocabulary`, wires challenge and audit sinks, and sets
+    tight bounds (`verifyPerPeer = kMinVerifyPerPeer`, `replayRing = 4`, `incarnationStep = 2`).
+  - Cases 18 and 19 run a bounded burst (1 to 4 messages) exercising signed `observation`
+    (synchronised and free clock, `Signed` and `Fixed` incarnation policies, direct and relayed
+    peers), `heartbeat`, `health_report` (`raise`/`clear`/`fail`), `clock_pair` replies against
+    captured challenges, raw/corrupted bytes, and exact-byte replays (triggering `settle()` and
+    step-4 floors/rings).
+  - Asserts `EpistemicView::violation()` clean, cell ceiling, non-pending outcomes after `pump()`,
+    belief immutability on refusals (outside signed incarnation advance), and `(R, N)` weight
+    immutability on heartbeats, clock pairs, and health reports.
+
+### Suite and fuzzer results
+
+| Suite / Check                                           | Result                                                                                                           |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `make -j$(nproc) test/vagent-actor`                     | 1,646 passed (includes `SystemSteadyClockUsesBoottimeOnLinux`)                                                   |
+| `make -j$(nproc) fuzz_epistemic_ingress`                | clean build (ASan + UBSan + libFuzzer, zero warnings)                                                            |
+| `build/fuzz_epistemic_ingress` (seed 1, 60 s, headless) | 51 runs in 61 s, 0 crashes, `cov: 31740 ft: 71804` (+4,628 edges / +22,046 features over baseline `27112/49758`) |
+| `make test/translator-coverage`                         | exit 0                                                                                                           |
+| `python3 tools/check-counted-sites.py`                  | exit 0                                                                                                           |
+| `clang-format-19 --style=file --dry-run --Werror`       | exit 0 across all 5 modified C++ files                                                                           |
+
+Fuzzer smoke ran headless over `tests/fuzz/corpus/epistemic_ingress/` (writing mutated corpus to a
+temporary directory so the repo corpus stays clean) with `ASAN_OPTIONS=alloc_dealloc_mismatch=0`
+(the pre-existing Clang ASan + libstdc++ `std::stable_sort` workaround noted under `I3-3a1`). All
+remaining `I3-3` follow-ups (`system://settings` record-group carrier, gossip-to-revocation wiring,
+and user-guide `I3-3` lines) belong to `W1`.
