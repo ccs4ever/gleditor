@@ -338,6 +338,15 @@ WINDOWS := 1
 override CXXFLAGS += -D_POSIX_THREAD_SAFE_FUNCTIONS=200112L
 endif
 
+# timegm, which the X.509 validity check turns broken-down UTC times into
+# seconds with. MinGW's C library has none; the code then falls back to the
+# same arithmetic done with <chrono>'s calendar.
+HAVE_TIMEGM := $(shell printf '\043include <ctime>\nauto f = timegm;\n' | \
+    $(REAL_CXX) $(CXXFLAGS) -fsyntax-only -x c++ - >/dev/null 2>&1 && echo 1)
+ifeq ($(HAVE_TIMEGM),1)
+override CXXFLAGS += -DGLEDITOR_HAVE_TIMEGM=1
+endif
+
 # -- accessibility -------------------------------------------------------------
 #
 # AccessKit is what reports the user interface to the platform's assistive

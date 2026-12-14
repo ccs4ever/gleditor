@@ -23,8 +23,13 @@ namespace xanadu::identity {
 
 namespace {
 
-// timegm, done with <chrono>'s calendar: MinGW's C library has no timegm.
+// Broken-down UTC to seconds since the epoch. timegm where the C library has
+// it; MinGW's has none, so there the same sum is done with <chrono>'s calendar.
 time_t utcSeconds(const tm &value) {
+#ifdef GLEDITOR_HAVE_TIMEGM
+  tm copy = value;
+  return timegm(&copy);
+#else
   using namespace std::chrono;
   const sys_days date{year{value.tm_year + 1900} /
                       month{static_cast<unsigned>(value.tm_mon + 1)} /
@@ -32,6 +37,7 @@ time_t utcSeconds(const tm &value) {
   const auto instant = date + hours{value.tm_hour} + minutes{value.tm_min} +
                        seconds{value.tm_sec};
   return static_cast<time_t>(instant.time_since_epoch().count());
+#endif
 }
 
 } // namespace
