@@ -203,6 +203,36 @@ Result<ExportedModule> exportModule(const VortexCore &core,
 
   auto fold      = destination.rebuildManifold(version);
   auto &registry = DimensionRegistry::instance();
+  // 3b. The variables: d.vars is one rank over the whole arena, which the
+  //     walk does not follow, so the promote copied only the links between
+  //     the module's own variables. They are chained again at the end of the
+  //     destination's rank, which is all Vlog's variablehood asks of them.
+  {
+    const auto varsDim = core.dims().vars;
+    std::vector<CellRef> variables;
+    for (const CellRef cell : closure->copySet)
+      if (arena.linked(cell, varsDim, DimVector::NEG) ||
+          arena.linked(cell, varsDim, DimVector::POS)) {
+        const auto twin = std::ranges::find(promoted->arena, cell);
+        if (twin != promoted->arena.end())
+          variables.push_back(promoted->cells[static_cast<std::size_t>(
+              twin - promoted->arena.begin())]);
+      }
+    if (!variables.empty()) {
+      const auto storeVars =
+          registry.getOrCreate(destination, version, fold, "d.vars");
+      if (!storeVars)
+        return std::unexpected(fault(FaultKind::Internal,
+                                     "cannot file d.vars in the destination"));
+      CellRef tail = rankTail(fold, *storeVars, *storeVars);
+      for (const CellRef variable : variables) {
+        version = destination.setLink(version, tail, *storeVars, DimVector::POS,
+                                      variable);
+        tail    = variable;
+      }
+      fold = destination.rebuildManifold(version);
+    }
+  }
   // 4. The origin: an imported module carries its author's row, which the
   //    promote copied; a module minted here is attributed to this
   //    destination's MakeCell when the caller names the scroll its

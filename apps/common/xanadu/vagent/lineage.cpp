@@ -15,6 +15,7 @@
 #include "common/xanadu/publication.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
+#include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dimension_registry.hpp"
 
@@ -117,9 +118,12 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // An operand slot, a scope arm and an image-record op are reference cells
   // that no marker vouches for: promote is told, so it follows each to what it
   // names instead of refusing the program, and the promoted twin names the
-  // promoted op without a restatement pass.
-  const auto slots = zigzag::vortex::referenceHandles(arena);
-  auto promoted    = zigzag::promote(
+  // promoted op without a restatement pass. The list is the closure walk's
+  // rule over the promote's own walk from the same roots (module ABI §11.3),
+  // not every handle the arena holds.
+  const auto slots =
+      zigzag::vortex::abi::collectVouchList(arena, programRoot, extra);
+  auto promoted = zigzag::promote(
       lineage, lineage.latest(), arena, programRoot,
       zigzag::PromotionBudget{.relocatedHandles = slots}, extra);
   if (!promoted) {
@@ -244,8 +248,13 @@ regenesisCycle(Store &lineage, ArenaManifold &arena, const CellRef agentRoot,
   const auto commitPolicy = zigzag::commitStateSide(imageExtent);
   zigzag::PromotionBudget budget{};
   budget.commitShadowed = commitPolicy;
-  // The same vouching for every operand slot of the agent's programs.
-  const auto slotHandles  = zigzag::vortex::referenceHandles(arena);
+  // The same vouching for every operand slot the agent's walk meets: the
+  // collector from the agent and its durable shadows. This promote is the
+  // exception to "instances are never promoted" (module ABI §6.7): the
+  // agent is a cell of the instance image, and its lineage store, not a
+  // module package, is where VAgent state lives.
+  const auto slotHandles =
+      zigzag::vortex::abi::collectVouchList(arena, agentRoot, durable);
   budget.relocatedHandles = slotHandles;
   auto promoted = zigzag::promote(lineage, lineage.latest(), arena, agentRoot,
                                   budget, durable);

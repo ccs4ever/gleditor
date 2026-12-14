@@ -63,6 +63,18 @@ inline constexpr std::array kFragmentRecordDimensionNames{
     imageFloorDimensionName,    imageOpsDimensionName,
 };
 
+/// VAgent's declaration table: the agent's events, goals, predicates, skills
+/// and methods hang on one table cell's rank along this dimension, the payload
+/// root of the module's `vagent.declarations` block (vortex-module-abi.md
+/// §11.3). Not d.symbols: that rank is the module's export table, which the
+/// instance image's partial walk does not follow and importCells does not
+/// copy, so declarations on it would not reach the image.
+inline constexpr std::string_view declarationDimensionName = "d.decl";
+
+[[nodiscard]] inline DimRef declarationDim(VortexCore &core) {
+  return core.findOrMintDimension(declarationDimensionName);
+}
+
 /// The dimensions of kFragmentRecordDimensionNames, resolved on one core.
 struct FragmentRecordDims {
   DimRef pure;       ///< descriptor → purity record
@@ -140,7 +152,7 @@ optionalRefCell(zigzag::ArenaManifold &arena, CellRef ref) {
 }
 
 /// Mint the reference cell for @p ref: a record field, a member ref or a term
-/// ref. Promote follows it when the caller vouches `referenceHandles(arena)`,
+/// ref. Promote follows it when the caller vouches it (`collectVouchList`),
 /// so it needs no marker or inventory record. For a referent
 /// that must exist; a missing one is a bug in the caller and refused by name
 /// rather than written as a number a reader would take for a cell.

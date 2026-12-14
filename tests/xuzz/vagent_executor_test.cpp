@@ -12,6 +12,7 @@
 #include "../../apps/common/xanadu/vagent/records.hpp"
 #include "../../apps/common/xanadu/vagent/step_marks.hpp"
 #include "../../apps/common/xanadu/vagent/term_args.hpp"
+#include "../support/vagent_image.hpp"
 
 namespace {
 
@@ -37,7 +38,8 @@ struct ExecutorHarness {
         fprintf(stderr, "frontend: %s\n", d.detail.c_str());
       return std::unexpected(artifacts.error());
     }
-    auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+    auto image =
+        test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                               &artifacts->expansion, &artifacts->fragmentInfo);
     if (!image)
       for (const auto &d : image.error())
@@ -206,13 +208,9 @@ TEST(VagentExecutorTest, HostVerbStatementRunsThroughTheSegmentSpine) {
   // The clause carries a +d.step spine: one host-step member.
   const auto step   = h.ctx.core.dims().step;
   const auto clause = [&]() -> CellRef {
-    for (const CellRef module :
-         zigzag::rankAfter(arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
-      for (const CellRef sym :
-           zigzag::rankAfter(arena, module, h.ctx.core.dims().symbols))
-        if (arena.textOf(sym) == "Tick")
-          return *zigzag::rankAfter(arena, sym, h.ctx.core.dims().clause)
-                      .begin();
+    if (const auto sym =
+            declarationNamed(arena, h.ctx.core, image->declarations, "Tick"))
+      return *zigzag::rankAfter(arena, *sym, h.ctx.core.dims().clause).begin();
     return zigzag::noCell;
   }();
   ASSERT_NE(clause, zigzag::noCell);
@@ -252,12 +250,11 @@ struct SelectorFixture {
   std::unique_ptr<MetaRuntime> meta;
 
   CellRef symbol(std::string_view name) {
-    for (const CellRef module : zigzag::rankAfter(
-             h.ctx.arena, h.ctx.core.home(), h.ctx.core.dims().stdlib))
-      for (const CellRef sym :
-           zigzag::rankAfter(h.ctx.arena, module, h.ctx.core.dims().symbols))
-        if (h.ctx.arena.textOf(sym) == name) return sym;
-    return zigzag::noCell;
+    const auto table =
+        ownDeclarations(h.ctx.arena, h.ctx.core, h.ctx.core.home());
+    if (!table) return zigzag::noCell;
+    return declarationNamed(h.ctx.arena, h.ctx.core, *table, name)
+        .value_or(zigzag::noCell);
   }
 
   void setup(std::string_view source) {

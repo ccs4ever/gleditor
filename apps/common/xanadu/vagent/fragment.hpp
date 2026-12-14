@@ -12,6 +12,7 @@
 #include <expected>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -253,6 +254,13 @@ compileFragment(const Expr &literal, const FragmentContext &context,
 // Returns absent when nothing was emitted.
 [[nodiscard]] std::optional<zigzag::CellRef>
 finalizeProgramImage(const Compiler &compiler);
+
+// The same record over any op list: @p ops named in order, @p floor the
+// image's first dense cell. The registration of an instance image writes
+// one over the image's own ops (module.hpp).
+[[nodiscard]] zigzag::CellRef
+writeProgramImage(zigzag::vortex::VortexCore &core,
+                  std::span<const zigzag::CellRef> ops, std::size_t floor);
 
 } // namespace xanadu::vagent
 

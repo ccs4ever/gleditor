@@ -206,6 +206,15 @@ public:
   /// not hold.
   Result<void> addExport(std::string name, CellRef entry);
 
+  /// Takes @p existing, a generation of this path and id already on the rank
+  /// (a base that a VAgent image promote reached), as this library's: each
+  /// export's routine is registered on the existing generation's entry, so
+  /// a call through the base's cells runs this library's routines. One id is
+  /// one module (§6.7); the cells this installer built stay unpublished.
+  /// Refused as Malformed{MalformedDescriptor} when an export's cells and the
+  /// existing generation's differ in shape, which their equal ids exclude.
+  Result<void> adopt(CellRef existing);
+
   /// Writes the module's cells and publishes it with the one d.stdlib link,
   /// then records it with the stdlib as an installer module. OpenScope while
   /// a mark is outstanding. An installer installs once.

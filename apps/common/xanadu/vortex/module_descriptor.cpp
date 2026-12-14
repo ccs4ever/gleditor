@@ -1084,6 +1084,24 @@ std::optional<CellRef> ModuleInstaller::installed() const {
   return std::nullopt;
 }
 
+Result<void> ModuleInstaller::adopt(const CellRef existing) {
+  const auto &core = stdlib_->core();
+  for (const auto &[name, entry] : exports_) {
+    const auto symbol = resolveExport(core, dims_, existing, ExportKey{name});
+    if (!symbol) return std::unexpected(symbol.error());
+    const auto target = exportEntry(core, *symbol);
+    if (!target)
+      return std::unexpected(descriptorFault("export " + name + " of " + path_ +
+                                             " names no entry"));
+    if (*target == entry) continue;
+    if (!stdlib_->mirrorRoutine(entry, *target))
+      return std::unexpected(descriptorFault(
+          "export " + name + " of " + path_ +
+          " has another shape on the rank than this library built"));
+  }
+  return {};
+}
+
 Result<void> ModuleInstaller::addExport(std::string name, const CellRef entry) {
   if (name.empty())
     return std::unexpected(descriptorFault("an export name is non-empty"));

@@ -17,9 +17,11 @@
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/lineage.hpp"
+#include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vagent/percept_codec.hpp"
 #include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
+#include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
@@ -124,8 +126,11 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
   }
 
   // mint/file → fold → pin/inject → first-resolution: the program lowers
-  // into a context over the filed vocabulary so dimension names resolve to
-  // filed cells, then the whole image promotes into the lineage.
+  // into a scratch context over the filed vocabulary so dimension names
+  // resolve to filed cells. The module it builds is finished, published and
+  // instantiated in an ABI context over the same fold (module ABI §11.3);
+  // the image's agent is registered there and the context's image promotes
+  // into the lineage.
   xanadu::Store lineage;
   zigzag::ArenaManifold stage;
   auto filed = xanadu::vagent::fileDimensionVocabulary(lineage, stage, {});
@@ -144,8 +149,18 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
     }
     return false;
   }
-  auto seeded = xanadu::vagent::seedProgramImage(lineage, compile.arena,
-                                                 image->programRoot);
+  auto loaded = xanadu::vagent::loadAgentImage(
+      &filed->fold, &lineage, compile.core, *image,
+      xanadu::vql::installContractExecutor);
+  if (!loaded) {
+    std::cerr << path << ": " << loaded.error() << '\n';
+    return false;
+  }
+  auto &host     = *loaded;
+  auto &arena    = host.vm->core().arena();
+  auto &hostCore = host.vm->core();
+  auto seeded =
+      xanadu::vagent::seedProgramImage(lineage, arena, hostCore.home());
   if (!seeded) {
     std::cerr << path << ": " << seeded.error() << '\n';
     return false;
@@ -247,10 +262,12 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
 
   const auto wallNow = std::chrono::system_clock::now();
   ActorMessage spawnRequest;
-  spawnRequest.type          = MessageType::ActorSpawn;
-  spawnRequest.requestId     = "spawn-1";
-  spawnRequest.source        = client;
-  spawnRequest.programRef    = "vagent:" + std::string{path};
+  spawnRequest.type      = MessageType::ActorSpawn;
+  spawnRequest.requestId = "spawn-1";
+  spawnRequest.source    = client;
+  // The root ModuleId pins the closure (module ABI §6.10); the runtime only
+  // compares it.
+  spawnRequest.programRef    = zigzag::vortex::abi::moduleProgramRef(host.id);
   spawnRequest.hashcashStamp = "local";
   spawnRequest.capability    = "local";
   auto pid                   = runtime.spawn(identity, spawnRequest, wallNow,
@@ -365,6 +382,10 @@ bool runFile(std::string_view path, const std::vector<SendSpec> &sends) {
       }
     }
   std::cout << path << ": ran " << turns << " turns\n";
+  if (auto unloaded = xanadu::vagent::unloadAgentImage(host); !unloaded) {
+    std::cerr << path << ": " << unloaded.error() << '\n';
+    return false;
+  }
   return true;
 }
 

@@ -4,6 +4,7 @@
 #include "../vortex/vortex_vm.hpp"
 #include "../zigzag/arena_manifold.hpp"
 #include "meta.hpp"
+#include "module.hpp"
 #include "records.hpp"
 #include "step_marks.hpp"
 #include "term_args.hpp"
@@ -58,18 +59,15 @@ agentCellOf(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
   return std::nullopt;
 }
 
-/// The event symbol carrying @p name as its cell content — the
-/// exportSymbol shape (name as content, never a +d.name edge) — across
-/// every module's +d.symbols rank.
+/// The event symbol carrying @p name as its cell content, in the agent's
+/// own declaration table: the module the `ownModule` record names. Never a
+/// first match across every module on the rank.
 [[nodiscard]] std::optional<CellRef>
 eventSymbolNamed(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                  CellRef programRoot, std::string_view name) {
-  for (const CellRef module :
-       zigzag::rankAfter(arena, programRoot, core.dims().stdlib))
-    for (const CellRef sym :
-         zigzag::rankAfter(arena, module, core.dims().symbols))
-      if (arena.textOf(sym) == name) return sym;
-  return std::nullopt;
+  const auto table = ownDeclarations(arena, core, programRoot);
+  if (!table) return std::nullopt;
+  return declarationNamed(arena, core, *table, name);
 }
 
 /// The member's durable `pid` record, read back as the mesh identity the
@@ -225,13 +223,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       agent) {
     if (auto minted = mintMetaBindSet(arena, core, programRoot, *agent)) {
       binds = std::move(*minted);
-      // The agent's own module: the first +d.stdlib member — the same
-      // default graft/learn resolve bare names against.
-      for (const CellRef module :
-           zigzag::rankAfter(arena, programRoot, core.dims().stdlib)) {
-        binds.ownModule = module;
-        break;
-      }
+      // The agent's own declaration table, through the ownModule record
+      // the runner filed: the table graft/learn resolve bare names in.
+      if (const auto table = ownDeclarations(arena, core, programRoot))
+        binds.ownModule = *table;
     }
   }
 

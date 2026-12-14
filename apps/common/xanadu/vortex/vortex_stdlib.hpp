@@ -214,6 +214,11 @@ public:
                                .outputParams = std::move(outputs)};
     return this;
   }
+  /// Registers the routine this library minted at @p own on @p mirror, a
+  /// cell of the same shape (an installer generation a base already
+  /// carries): its native kind, and its wing parameters mapped through a
+  /// lockstep walk of the two routines. False when the shapes differ.
+  bool mirrorRoutine(CellRef own, CellRef mirror);
   /// Records @p module as one the installer wrote on this core.
   VortexStdLib *noteInstallerModule(const CellRef module) {
     installerModules_.insert(module);
@@ -779,6 +784,9 @@ private:
   std::unordered_map<CellRef, RoutineBinding> routineBindings_;
   /// Native routines by cell, filled by mintRoutine/mintAcknowledgement.
   std::unordered_map<CellRef, RoutineKind> routineKinds_;
+  /// The lockstep pairing of this library's cells with a base generation's,
+  /// held across one bootstrap's mirrorRoutine calls (mirrorRoutine).
+  std::unordered_map<CellRef, CellRef> mirrored_;
 
   /// Mints the opcode cell of a native routine, labelled from the table, and
   /// registers it.

@@ -47,6 +47,15 @@ struct Edge {
   CellRef neighbour;
 };
 
+// The vouch rule both walks apply: a reference cell is vouched unless it
+// names home, which promote maps to the destination's own home unvouched.
+template <class Source>
+[[nodiscard]] bool vouches(const Source &source, const CellRef cell,
+                           const std::optional<CellRef> home) {
+  const auto target = source.handleTarget(cell);
+  return target && (!home || *target != *home);
+}
+
 template <class Source> class ClosureWalker {
 public:
   ClosureWalker(const Source &source, const xanadu::SpanReader *reader,
@@ -108,10 +117,8 @@ public:
       if (copied.insert(cell).second) out.copySet.push_back(cell);
     for (const CellRef cell : visit_)
       if (copied.insert(cell).second) out.copySet.push_back(cell);
-    for (const CellRef cell : out.copySet) {
-      const auto target = source_.handleTarget(cell);
-      if (target && !isHome(*target)) out.vouched.push_back(cell);
-    }
+    for (const CellRef cell : out.copySet)
+      if (vouches(source_, cell, request_.home)) out.vouched.push_back(cell);
     if (idCell_)
       out.recordedId = ModuleId::fromHex(textOf(source_, reader_, *idCell_));
     return out;
@@ -139,6 +146,8 @@ private:
         spin_ = dim;
       else if (name == "d.grab")
         grab_ = dim;
+      else if (name == "d.vars")
+        vars_ = dim;
       else {
         const auto at = std::ranges::find(kModuleDimensionNames, name);
         if (at != kModuleDimensionNames.end())
@@ -342,8 +351,11 @@ private:
   }
 
   // A cell's link edges in record order: ascending dimension text, POS before
-  // NEG. d.stdlib and d.dims are not content, so they are neither recorded nor
-  // followed.
+  // NEG. d.stdlib, d.dims and d.vars are not content, so they are neither
+  // recorded nor followed: each is one rank over the whole arena (every
+  // module, every dimension, every Vlog variable), so its neighbours are
+  // whatever else the arena holds. A variable records its membership instead
+  // (recordOf).
   Result<std::vector<Edge>> edgesOf(const CellRef cell) const {
     std::vector<Edge> edges;
     for (const auto &link : source_.dimensionsOf(cell)) {
@@ -356,7 +368,9 @@ private:
                           std::to_string(link.dim) + " (\"" +
                           textOf(source_, reader_, link.dim) +
                           "\"), which is not on the dimension rank"));
-      if (named->second == "d.stdlib" || named->second == "d.dims") continue;
+      if (named->second == "d.stdlib" || named->second == "d.dims" ||
+          named->second == "d.vars")
+        continue;
       if (link.pos != noCell)
         edges.push_back({named->second, DimVector::POS, link.pos});
       if (link.neg != noCell)
@@ -518,15 +532,24 @@ private:
           Wire::list({Wire::string(edge.dimension),
                       Wire::integer(edge.direction == DimVector::POS ? 1 : -1),
                       neighbourOf(edge.neighbour)}));
-    return Wire::list({Wire::integer(index_.at(cell)), std::move(*value),
-                       Wire::list(std::move(links))});
+    WireList record{Wire::integer(index_.at(cell)), std::move(*value),
+                    Wire::list(std::move(links))};
+    // Variablehood is membership of the d.vars rank (Vlog), and the rank is
+    // not followed, so a variable is marked in its own record.
+    if (isVariable(cell)) record.push_back(Wire::string("var"));
+    return Wire::list(std::move(record));
+  }
+
+  [[nodiscard]] bool isVariable(const CellRef cell) const {
+    return vars_ && (source_.linked(cell, *vars_, DimVector::NEG) ||
+                     source_.linked(cell, *vars_, DimVector::POS));
   }
 
   const Source &source_;
   const xanadu::SpanReader *reader_;
   const ClosureWalkRequest &request_;
   std::unordered_map<CellRef, std::string> dimensionNames_;
-  std::optional<CellRef> step_, values_, symbols_, spin_, grab_;
+  std::optional<CellRef> step_, values_, symbols_, spin_, grab_, vars_;
   std::array<std::optional<CellRef>, kModuleDimensionNames.size()>
       moduleDims_{};
   std::optional<CellRef> opsRecord_;
@@ -541,6 +564,42 @@ private:
 };
 
 } // namespace
+
+std::vector<CellRef>
+collectVouchList(const ArenaManifold &source, const CellRef root,
+                 const std::span<const CellRef> extraRoots) {
+  const auto home = source.homeCell();
+  std::vector<CellRef> vouched;
+  std::vector<CellRef> frontier{root};
+  std::unordered_set<CellRef> queued{root};
+  for (const CellRef extra : extraRoots)
+    if (source.contains(extra) && !source.isProvenanceCell(extra) &&
+        source.holdsOwn(extra) && queued.insert(extra).second)
+      frontier.push_back(extra);
+  const auto discover = [&](const CellRef next) {
+    if (next != noCell && source.contains(next) &&
+        !source.isProvenanceCell(next) && queued.insert(next).second)
+      frontier.push_back(next);
+  };
+  for (std::size_t i = 0; i < frontier.size(); ++i) {
+    const CellRef current = frontier[i];
+    if ((current != root && !isEphemeral(current) &&
+         !source.holdsOwn(current)) ||
+        source.isProxy(current))
+      continue;
+    if (source.valueKindOf(current) == xanadu::ValueKind::OpHandle &&
+        vouches(source, current, home)) {
+      vouched.push_back(current);
+      discover(*source.handleTarget(current));
+    }
+    for (const auto &edge : source.dimensionsOf(current)) {
+      if (source.textOf(edge.dim) == "d.dims") continue;
+      discover(edge.pos);
+      discover(edge.neg);
+    }
+  }
+  return vouched;
+}
 
 Result<ModuleClosure> walkModuleClosure(const Manifold &source,
                                         const xanadu::SpanReader &reader,

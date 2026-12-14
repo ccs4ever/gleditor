@@ -75,6 +75,17 @@ walkModuleClosure(const Manifold &source, const xanadu::SpanReader &reader,
 walkModuleClosure(const ArenaManifold &source, const xanadu::SpanReader *reader,
                   const ClosureWalkRequest &request);
 
+/// The vouch list of a promote whose root is not a module (VAgent's two
+/// lineage promotes, §11.3): the closure walk's rule, every reference cell
+/// except one naming home, over a plain edge walk from @p root and
+/// @p extraRoots with no boundary. The walk is the promote's own (every link
+/// but d.dims, a held cell expanded, an unheld base cell or a proxy an
+/// endpoint, a reference followed to what it names), so the list names
+/// exactly the references that promote meets, and nothing else in the arena.
+[[nodiscard]] std::vector<CellRef>
+collectVouchList(const ArenaManifold &source, CellRef root,
+                 std::span<const CellRef> extraRoots = {});
+
 /// The partial walk of §6.4, for an image (S_img, from the image-class
 /// export symbols) and for readExport (from one export's entry): the edges of
 /// the full walk with two more boundaries, a d.symbols edge and an entry's

@@ -332,7 +332,7 @@ void buildDurableProgram(DurableProgram &f) {
   // keeps "prog-test" reachable to code_named once the clause that
   // also names it leaves the rank.
   f.hostSym = a.cell("boot", f.at);
-  a.link(f.sysModule, dimAt(f, "d.symbols"), f.hostSym, f.at);
+  a.link(f.sysModule, dimAt(f, "d.decl"), f.hostSym, f.at);
   a.link(f.hostSym, dimAt(f, "d.values"), f.progTestHead, f.at);
   f.declaredClause = a.cell("", f.at);
   a.link(f.declaredClause, dimAt(f, "d.name"), a.cell("main", f.at), f.at);
@@ -342,7 +342,7 @@ void buildDurableProgram(DurableProgram &f) {
 
   // "Owner.op" on lib — the call-record's program-side target.
   f.methodSym = a.cell("Owner.op", f.at);
-  a.link(f.libModule, dimAt(f, "d.symbols"), f.methodSym, f.at);
+  a.link(f.libModule, dimAt(f, "d.decl"), f.methodSym, f.at);
   a.link(f.methodSym, dimAt(f, "d.values"), f.progMethodHead, f.at);
 
   // A declared "Agent.skill" already on lib's rank — graft_method's
@@ -352,7 +352,7 @@ void buildDurableProgram(DurableProgram &f) {
   // them headless.
   f.declaredMethod     = a.cell("Agent.skill", f.at);
   f.declaredMethodHead = progHead("decl-method", f.progBodyOp);
-  a.link(f.methodSym, dimAt(f, "d.symbols"), f.declaredMethod, f.at);
+  a.link(f.methodSym, dimAt(f, "d.decl"), f.declaredMethod, f.at);
   a.link(f.declaredMethod, dimAt(f, "d.values"), f.declaredMethodHead, f.at);
 
   // ---- agent cell, registered heads, refs records --------------------
@@ -671,7 +671,8 @@ TEST(VagentGenesisTest, FullCeremonyReplaysMutations) {
 
   // ---- (d): learn_method — graft_method's unlink-first --------------
   std::vector<CellRef> libSyms;
-  for (const auto s : zigzag::rankAfter(ar, f.libModule, dims.symbols))
+  for (const auto s :
+       zigzag::rankAfter(ar, f.libModule, declarationDim(gc.context->core)))
     libSyms.push_back(s);
   ASSERT_EQ(libSyms.size(), 2U)
       << "the declared Agent.skill plus the learned one would be three";
@@ -893,7 +894,7 @@ void buildProgramImage(ProgramImage &f) {
   a.link(f.programRoot, dimAt(f, "d.stdlib"), f.sysModule, f.at);
   a.link(f.sysModule, dimAt(f, "d.stdlib"), f.libModule, f.at);
   f.hostSym = a.cell("boot", f.at);
-  a.link(f.sysModule, dimAt(f, "d.symbols"), f.hostSym, f.at);
+  a.link(f.sysModule, dimAt(f, "d.decl"), f.hostSym, f.at);
 
   f.opA = a.scalar(static_cast<std::int64_t>(OpcodeKind::Nop), f.at);
   f.opB = a.scalar(static_cast<std::int64_t>(OpcodeKind::Return), f.at);

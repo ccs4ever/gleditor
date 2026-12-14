@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/vagent_image.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/executor.hpp"
@@ -100,12 +101,12 @@ struct PlasticityHarness {
         arena.link(programRoot, core.dims().stdlib, Posward, module));
     return module;
   }
-  /// A symbol cell (content = name) on a module's +d.symbols tail.
+  /// A symbol cell (content = name) on a module's declaration tail.
   CellRef mintSymbol(CellRef module, std::string_view name) {
     const auto symbol = arena.makeCell(name);
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, module, core.dims().symbols),
-                   core.dims().symbols, Posward, symbol));
+    const auto decl   = declarationDim(core);
+    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, module, decl),
+                                     decl, Posward, symbol));
     return symbol;
   }
 };
@@ -993,9 +994,9 @@ void buildImage(Image &f) {
   a.link(f.sysModule, dimAt(f, "d.stdlib"), f.libModule, f.at);
   a.link(f.libModule, dimAt(f, "d.stdlib"), f.demoModule, f.at);
   f.hostSym = a.cell("boot", f.at);
-  a.link(f.sysModule, dimAt(f, "d.symbols"), f.hostSym, f.at);
+  a.link(f.sysModule, dimAt(f, "d.decl"), f.hostSym, f.at);
   f.goalSym = a.cell("Feed", f.at);
-  a.link(f.demoModule, dimAt(f, "d.symbols"), f.goalSym, f.at);
+  a.link(f.demoModule, dimAt(f, "d.decl"), f.goalSym, f.at);
 
   f.opA = a.scalar(static_cast<std::int64_t>(OpcodeKind::Nop), f.at);
   f.opB = a.scalar(static_cast<std::int64_t>(OpcodeKind::Return), f.at);
@@ -1257,7 +1258,8 @@ TEST(VagentPlasticityTest, ActorExecutorRunsTheWorkedExamples) {
     }
   )");
   ASSERT_TRUE(artifacts) << artifacts.error().front().detail;
-  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+  auto image =
+      test::lowerRegistered(artifacts->program, ctx.core, ctx.vm, {},
                             &artifacts->expansion, &artifacts->fragmentInfo);
   ASSERT_TRUE(image) << image.error().front().detail;
 

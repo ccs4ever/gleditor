@@ -14,6 +14,7 @@
 #include <ranges>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 
 #include <gleditor/logging.hpp>
@@ -74,6 +75,87 @@ std::vector<std::string> VortexStdLib::namesAfter(const CellRef from,
          std::ranges::to<std::vector>();
 }
 
+bool VortexStdLib::mirrorRoutine(const CellRef own, const CellRef mirror) {
+  const auto &arena = core_.arena();
+  const auto kind =
+      core_.findDimension(abi::kModuleDimensionNames[static_cast<std::size_t>(
+          abi::ModuleDim::Kind)]);
+  // The edges a cell carries, but for the module's own records: they reach
+  // an entry by reference, except the exporting symbol's +d.values link,
+  // which only a published copy has.
+  const auto edgesOf = [&](const CellRef cell) {
+    std::vector<std::tuple<DimRef, bool, CellRef>> out;
+    for (const auto &edge : arena.dimensionsOf(cell)) {
+      const auto name = arena.textOf(edge.dim);
+      if (name == "d.dims" || name == "d.stdlib" || name == "d.symbols")
+        continue;
+      if (edge.pos != noCell) out.emplace_back(edge.dim, true, edge.pos);
+      if (edge.neg != noCell &&
+          !(edge.dim == core_.dims().values && kind &&
+            arena.linked(edge.neg, *kind, DimVector::POS)))
+        out.emplace_back(edge.dim, false, edge.neg);
+    }
+    std::ranges::sort(out, [](const auto &a, const auto &b) {
+      return std::tie(std::get<0>(a), std::get<1>(a)) <
+             std::tie(std::get<0>(b), std::get<1>(b));
+    });
+    return out;
+  };
+  // One lockstep walk over both copies, shared by every routine of the
+  // bootstrap, so each cell is paired once. It follows an edge only where
+  // both copies have it: a rank the library shares with later writers
+  // (d.vars) runs on past its last library cell in the base alone.
+  std::vector<std::pair<CellRef, CellRef>> stack{{own, mirror}};
+  while (!stack.empty()) {
+    const auto [a, b] = stack.back();
+    stack.pop_back();
+    if (const auto seen = mirrored_.find(a); seen != mirrored_.end()) {
+      if (seen->second != b) return false;
+      continue;
+    }
+    mirrored_.emplace(a, b);
+    // A cell both copies share (a dimension, a base cell) ends the walk.
+    if (a == b) continue;
+    if (mirrored_.size() > moduleMaxClosureCells_) return false;
+    const auto ea = edgesOf(a);
+    const auto eb = edgesOf(b);
+    for (std::size_t i = 0, k = 0; i < ea.size() && k < eb.size();) {
+      const auto ka = std::tie(std::get<0>(ea[i]), std::get<1>(ea[i]));
+      const auto kb = std::tie(std::get<0>(eb[k]), std::get<1>(eb[k]));
+      if (ka < kb) {
+        ++i;
+      } else if (kb < ka) {
+        ++k;
+      } else {
+        stack.emplace_back(std::get<2>(ea[i++]), std::get<2>(eb[k++]));
+      }
+    }
+    const auto ta = arena.handleTarget(a);
+    const auto tb = arena.handleTarget(b);
+    if (ta.has_value() != tb.has_value()) return false;
+    if (ta) stack.emplace_back(*ta, *tb);
+  }
+  if (const auto native = routineKinds_.find(own);
+      native != routineKinds_.end())
+    routineKinds_.emplace(mirror, native->second);
+  if (const auto wing = routineBindings_.find(own);
+      wing != routineBindings_.end()) {
+    RoutineBinding mapped;
+    for (const CellRef in : wing->second.inputParams) {
+      const auto to = mirrored_.find(in);
+      if (to == mirrored_.end()) return false;
+      mapped.inputParams.push_back(to->second);
+    }
+    for (const CellRef out : wing->second.outputParams) {
+      const auto to = mirrored_.find(out);
+      if (to == mirrored_.end()) return false;
+      mapped.outputParams.push_back(to->second);
+    }
+    routineBindings_.emplace(mirror, std::move(mapped));
+  }
+  return true;
+}
+
 void VortexStdLib::exportTo(abi::ModuleInstaller &mod,
                             const std::string_view name, const CellRef entry) {
   if (auto added = mod.addExport(std::string{name}, entry); !added)
@@ -103,7 +185,7 @@ constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
     {"std:string",
      "07d9c61ebb80485938ec10beaab5e380118d91e0a77eed69e3c11dd45f94d542"},
     {"std:logic",
-     "8659a69c078f58ae2260e94dd59670ebe4875aa49e13ac75fcae754796f459eb"},
+     "dedfcdd06b4a64f2ab418ab916ad64fea35887ebef16d872151c3b3482fb8221"},
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
     {"std:goal",
@@ -177,12 +259,19 @@ void VortexStdLib::bootstrap() {
   for (auto &installer : installers) {
     if (const auto existing = installer.installed()) {
       noteInstallerModule(*existing);
+      // Its routines are the base's cells, which this library did not
+      // mint: register them as this library's, or a call through the base
+      // module finds no routine at its entry.
+      if (auto adopted = installer.adopt(*existing); !adopted)
+        throw std::logic_error("installing " + installer.path() + ": " +
+                               adopted.error().message);
       continue;
     }
     if (auto done = installer.install(); !done)
       throw std::logic_error("installing " + installer.path() + ": " +
                              done.error().message);
   }
+  mirrored_.clear();
 }
 
 void VortexStdLib::buildMathModule(abi::ModuleInstaller &mod) {

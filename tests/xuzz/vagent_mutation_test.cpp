@@ -92,12 +92,12 @@ struct MutationHarness {
         arena.link(programRoot, core.dims().stdlib, Posward, module));
     return module;
   }
-  /// A symbol cell (content = name) on a module's +d.symbols tail.
+  /// A symbol cell (content = name) on a module's declaration tail.
   CellRef mintSymbol(CellRef module, std::string_view name) {
     const auto symbol = arena.makeCell(name);
-    zigzag::expectWritten(
-        arena.link(zigzag::rankTail(arena, module, core.dims().symbols),
-                   core.dims().symbols, Posward, symbol));
+    const auto decl   = declarationDim(core);
+    zigzag::expectWritten(arena.link(zigzag::rankTail(arena, module, decl),
+                                     decl, Posward, symbol));
     return symbol;
   }
   /// A clause labelled `label` appended on `host`'s +d.clause rank.
@@ -372,8 +372,10 @@ TEST(VagentMutationTest, GraftPlanInstallsNamedClause) {
   EXPECT_EQ(h.rt().labelOf(*clause), "near_water");
   EXPECT_EQ(h.arena.linked(*clause, h.core.dims().grab, Posward), test.head);
   EXPECT_EQ(h.arena.linked(*clause, h.core.dims().spin, Posward), body.head);
-  // plan_named reports the new kind post-mutation.
-  EXPECT_EQ(h.rt().planNamed("near_water"), clause);
+  // plan_named reports the new kind post-mutation, in the module that
+  // holds it; a bare label is the agent's own table's, which holds none.
+  EXPECT_EQ(h.rt().planNamed("near_water", demo), clause);
+  EXPECT_FALSE(h.rt().planNamed("near_water").has_value());
 }
 
 TEST(VagentMutationTest, GraftRefusesMissingHostAndKeepsApparatusSpellings) {
@@ -388,7 +390,7 @@ TEST(VagentMutationTest, GraftRefusesMissingHostAndKeepsApparatusSpellings) {
       h.rt().graftPlan({"demo", "Feed"}, "patch:9", test.head, body.head);
   ASSERT_TRUE(spelled.has_value()) << spelled.error();
   EXPECT_FALSE(h.rt().apparatusLabelled(*spelled));
-  EXPECT_EQ(h.rt().planNamed("patch:9"), *spelled);
+  EXPECT_EQ(h.rt().planNamed("patch:9", demo), *spelled);
   EXPECT_FALSE(h.rt()
                    .graftPlan({"absent", "Feed"}, "n", test.head, body.head)
                    .has_value());
@@ -487,7 +489,7 @@ TEST(VagentMutationTest, GraftMethodUnlinksThenInstalls) {
   ASSERT_TRUE(symbol2.has_value());
   std::vector<CellRef> named;
   for (const auto cell :
-       zigzag::rankAfter(h.arena, demo, h.core.dims().symbols))
+       zigzag::rankAfter(h.arena, demo, declarationDim(h.core)))
     if (h.arena.textOf(cell) == "Forager.f") named.push_back(cell);
   ASSERT_EQ(named.size(), 1U);
   EXPECT_EQ(named.front(), *symbol2);
@@ -639,7 +641,7 @@ TEST(VagentMutationTest, LearnPlanInstallsClausePatchAndRegistrations) {
   // The clause's label is the machine's own, marked so no user spelling can
   // collide with it; name lookup skips it and reflect finds the clause by cell.
   EXPECT_TRUE(h.rt().apparatusLabelled(*clause));
-  EXPECT_FALSE(h.rt().planNamed(*label).has_value());
+  EXPECT_FALSE(h.rt().planNamed(*label, demo).has_value());
   EXPECT_EQ(h.rt().clausesOf(goal).back(), *clause);
   EXPECT_TRUE(h.rt().testOf(*clause).has_value());
   EXPECT_TRUE(h.rt().bodyOf(*clause).has_value());
@@ -662,7 +664,7 @@ TEST(VagentMutationTest, UserLabelSpelledLikeAMachineLabelDoesNotCollide) {
 
   const auto user = h.mintClause(goal, machineLabel);
   EXPECT_FALSE(h.rt().apparatusLabelled(user));
-  EXPECT_EQ(h.rt().planNamed(machineLabel), user);
+  EXPECT_EQ(h.rt().planNamed(machineLabel, demo), user);
 
   // Learning with that spelling as the alias replaces the user's clause and
   // leaves the machine's own clause alone.
@@ -838,9 +840,9 @@ TEST(VagentMutationTest, LearnMethodRoundTrip) {
   ASSERT_EQ(patches(h).size(), 1U);
 
   ASSERT_TRUE(h.rt().unlearn(*symbol).has_value());
-  // The symbol leaves the module's d.symbols and the registration follows.
+  // The symbol leaves the module's d.decl and the registration follows.
   for (const auto cell :
-       zigzag::rankAfter(h.arena, demo, h.core.dims().symbols))
+       zigzag::rankAfter(h.arena, demo, declarationDim(h.core)))
     EXPECT_NE(h.arena.textOf(cell), "Forager.f");
   EXPECT_TRUE(patches(h).empty());
   EXPECT_TRUE(registered(h).empty());
