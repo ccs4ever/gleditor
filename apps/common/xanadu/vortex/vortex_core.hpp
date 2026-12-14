@@ -200,12 +200,14 @@ struct SystemDimensions {
   DimRef open;           ///< Rank of open terms: they match a subset of fields
   DimRef varName;        ///< A logic variable's display name (Vlog), apart
                          ///< from d.name which labels a term's fields
-  // VM fragment records: the descriptor and image fields vagent's
-  // fragment.cpp writes and the VM reads. Each role is a dimension, not a
-  // text key on d.vars, so a fragment record is not a variable and a field
-  // is found by cell identity rather than by reading a key back.
-  DimRef fragmentResult;   ///< descriptor → result record
-  DimRef fragmentProduced; ///< descriptor → produced record
+  // Fragment records: the descriptor and image fields a front end writes on
+  // a fragment head. RunResume reads fragmentResult and fragmentProduced as
+  // the dynamic-fragment result protocol; the rest are vagent's fragment.cpp
+  // records. Each role is a dimension, not a text key on d.vars, so a
+  // fragment record is not a variable and a field is found by cell identity
+  // rather than by reading a key back.
+  DimRef fragmentResult;   ///< descriptor → result record (RunResume)
+  DimRef fragmentProduced; ///< descriptor → produced record (RunResume)
   DimRef fragmentPure;     ///< descriptor → purity record
   DimRef fragmentClosed;   ///< descriptor → closed record
   DimRef fragmentArity;    ///< descriptor → arity record

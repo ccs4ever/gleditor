@@ -121,18 +121,14 @@ void collectClosureReferences(const VortexCore &core, const VortexVM &vm,
       "export found an unknown claimed runtime-object tag");
 }
 
-/// The instruction a run enters through @p head: the head itself when it
-/// carries @p entry, else the head a module symbol's +d.values lands on, then
-/// the +d.entry chain to the first instruction. Bounded like the VM's walk.
+/// The instruction a run enters through @p head: the +d.entry chain from the
+/// head to the first instruction. RunCall takes the head itself, so a cell
+/// that is not one (a front end's symbol, say) has no entry here, as it has
+/// none in the VM. Bounded like the VM's walk.
 std::optional<CellRef> calleeEntry(const VortexCore &core, const VortexVM &vm,
-                                   CellRef head, const DimRef entry) {
+                                   const CellRef head, const DimRef entry) {
   const auto &arena = core.arena();
   if (!arena.contains(head)) return std::nullopt;
-  if (!arena.linked(head, entry, DimVector::POS)) {
-    const auto via = arena.linked(head, core.dims().values, DimVector::POS);
-    if (!via) return std::nullopt;
-    head = *via;
-  }
   constexpr std::size_t maxEntryHops = 16;
   auto current                       = head;
   for (std::size_t hops = 0; hops < maxEntryHops; ++hops) {

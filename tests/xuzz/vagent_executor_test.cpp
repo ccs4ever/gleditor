@@ -3379,6 +3379,62 @@ TEST(VagentExecutorTest, SkillMethodReadsAndWritesFrameFields) {
   EXPECT_EQ(speed().value_or(-1), 21);
 }
 
+TEST(VagentExecutorTest, MemberHeadsKeepOwnerOffTheCallerBindableChain) {
+  // A skill member head declares a trailing `$owner`. Its descriptor's
+  // d.fragment-param records (VAgent's full signature, which the executor
+  // binds) carry it; the +d.grab chain RunCall binds does not, because a
+  // RunCall callee resolves `$owner` from its caller's vars.
+  ExecutorHarness h;
+  const auto image = h.lower("module demo\nevent Tick\n"
+                             "capacity Navigation { def goto(x: Int): Int }\n"
+                             "skill Walker implements Navigation {\n"
+                             "  var speed: Int := 0\n"
+                             "  def goto(x: Int): Int { speed := x; speed }\n"
+                             "}\n"
+                             "agent Host {\n"
+                             "  uses Navigation\n"
+                             "  install Walker\n"
+                             "  on Tick { let r := Navigation.goto(3) }\n"
+                             "}");
+  ASSERT_TRUE(image);
+  auto &arena      = h.ctx.arena;
+  const auto &dims = h.ctx.core.dims();
+  const auto names = [&](std::vector<CellRef> chain) {
+    std::vector<std::string> out;
+    for (const auto cell : chain)
+      if (const auto name = arena.linked(cell, dims.name, DimVector::POS))
+        out.emplace_back(arena.textOf(*name));
+    return out;
+  };
+  std::size_t owned = 0;
+  for (const auto head : image->heads) {
+    const auto descriptor = arena.linked(head, dims.values, DimVector::POS);
+    if (!descriptor) continue;
+    auto full = names(fragmentParameters(arena, dims, *descriptor));
+    std::vector<CellRef> grab;
+    for (auto cell = arena.linked(*descriptor, dims.grab, DimVector::POS); cell;
+         cell      = arena.linked(*cell, dims.step, DimVector::POS))
+      grab.push_back(*cell);
+    const auto bindable = names(grab);
+    EXPECT_THAT(bindable, ::testing::Not(::testing::Contains("$owner")));
+    if (!full.empty() && full.back() == "$owner") {
+      ++owned;
+      full.pop_back();
+    }
+    EXPECT_EQ(bindable, full);
+  }
+  EXPECT_GT(owned, 0U) << "the skill's member heads declare $owner";
+
+  // The executor still binds the owner through the full signature.
+  VagentExecutor exec;
+  ASSERT_TRUE(exec(h.execution("Tick"), h.ctx));
+  const auto rec = varsRecord(arena, h.ctx.core, image->agentCell, "r", false);
+  ASSERT_TRUE(rec);
+  const auto value = arena.linked(*rec, dims.values, DimVector::POS);
+  ASSERT_TRUE(value);
+  EXPECT_EQ(arena.asInt64(*value).value_or(-1), 3);
+}
+
 TEST(VagentExecutorTest, EffectDoneResumesTheParkedIntentionWithTheResult) {
   ExecutorHarness h;
   VagentExecutor exec;

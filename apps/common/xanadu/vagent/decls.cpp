@@ -86,9 +86,9 @@ struct Lowerer {
   // Name-keyed indexes gathered during the walk: module symbols (so a
   // plan/on host lookup is a find, not a rank scan) and the declared
   // parameter lists plans/handlers inherit their head signatures from.
-  // `methods` is the member-`def` callsite table — symbols mint in the
-  // member pre-pass so a caller lowered before its callee resolves
-  // through `sym +d.values → head` at run.
+  // `methods` is the member-`def` callsite table — heads mint in the
+  // member pre-pass so a caller lowered before its callee binds the
+  // callee's head directly.
   std::map<std::string, CellRef, std::less<>> symbols;
   std::map<std::string, std::vector<Parameter>, std::less<>> signatures;
   std::map<std::string, MethodTarget, std::less<>> methods;
@@ -131,7 +131,7 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitHead(const Decl &decl, const Expr &body,
            const std::vector<Parameter> &params, std::string_view label,
-           Type result) {
+           Type result, std::optional<CellRef> presetHead = std::nullopt) {
     Expr literal;
     literal.kind  = ExprKind::Unit;
     literal.loc   = decl.loc;
@@ -155,7 +155,8 @@ struct Lowerer {
                                     .closed      = true,
                                     .arity       = effective.size(),
                                     .ownerFields = memberFields_});
-    const auto object = compileFragment(literal, context, compiler);
+    const auto object = compileFragment(literal, context, compiler, nullptr,
+                                        nullptr, presetHead);
     if (!object) return std::unexpected(object.error());
     image.heads.push_back(object->head);
     return object->head;
@@ -167,8 +168,10 @@ struct Lowerer {
   std::expected<CellRef, Diagnostic>
   emitDeclHead(const Decl &decl, const Expr &body,
                const std::vector<Parameter> &params, std::string_view label,
-               Type result, bool stubIsBoolean) {
-    if (auto head = emitHead(decl, body, params, label, Type{result}))
+               Type result, bool stubIsBoolean,
+               std::optional<CellRef> presetHead = std::nullopt) {
+    if (auto head =
+            emitHead(decl, body, params, label, Type{result}, presetHead))
       return head;
     // A pure body that refused emission is a gap, not the designed
     // spine-shadow — host-verb bodies stub by design (+d.step carries
@@ -178,7 +181,7 @@ struct Lowerer {
     stub.kind = stubIsBoolean ? ExprKind::Boolean : ExprKind::Unit;
     stub.text = stubIsBoolean ? "true" : "";
     stub.loc  = decl.loc;
-    return emitHead(decl, stub, params, label, std::move(result));
+    return emitHead(decl, stub, params, label, std::move(result), presetHead);
   }
 
   // The clause record graftPlan/graftHandler mint: +d.name → label,
@@ -1218,22 +1221,23 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
             arena.link(*rec, dims().values, DimVector::POS,
                        arena.makeScalarCell(std::int64_t{0})));
     }
-    // `def` symbols mint before any body emits — a member fragment's
-    // `probe()` callsite names the module symbol, and the symbol's
-    // `+d.values → head` edge lands only when the method's own walk
-    // finishes, so the callsite's emit time needs just the symbol's
-    // position, whatever order the declarations list them in. The
-    // table is scoped to the agent's own member walk — a `probe()`
-    // anywhere else resolves to nothing.
+    // `def` symbols and heads mint before any body emits — a member
+    // fragment's `probe()` callsite binds the method's head itself as
+    // RunCall's operand, so the head cell must exist whatever order the
+    // declarations list them in; the method's own walk later hangs its
+    // entry and descriptor on that same cell. The table is scoped to the
+    // agent's own member walk — a `probe()` anywhere else resolves to
+    // nothing.
     const auto *const prevMethods = context.methods;
     context.methods               = &methods;
     for (const auto &member : decl.members)
-      if (member.kind == DeclKind::Method)
-        methods.emplace(member.name,
-                        MethodTarget{symbols.contains(member.name)
-                                         ? symbols[member.name]
-                                         : mintSymbol(member.name),
-                                     member.result.value_or(Type{"()"})});
+      if (member.kind == DeclKind::Method) {
+        if (!symbols.contains(member.name)) mintSymbol(member.name);
+        methods.emplace(
+            member.name,
+            MethodTarget{.head   = arena.makeCell(),
+                         .result = member.result.value_or(Type{"()"})});
+      }
     // Var records mint before any body emits — a member fragment
     // binds `var` names through the bindings table at compile time,
     // whatever order the declarations list them in.
@@ -1521,9 +1525,15 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
       refuse(decl, std::format("duplicate symbol '{}'", symName));
       return;
     }
+    // An agent `def`'s head was minted by the member pre-pass, which
+    // callsites already bind; its walk fills that cell in.
+    std::optional<CellRef> presetHead;
+    if (decl.kind == DeclKind::Method && context.methods == &methods)
+      if (const auto target = methods.find(name); target != methods.end())
+        presetHead = target->second.head;
     const auto head =
         emitDeclHead(decl, *decl.body, decl.parameters, label(symName),
-                     decl.result.value_or(Type{"()"}), false);
+                     decl.result.value_or(Type{"()"}), false, presetHead);
     if (!head) {
       errors.push_back(head.error());
       return;
@@ -2014,7 +2024,7 @@ lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
   lowerer.image.ownModule = core.getOrCreateModule(program.module.value_or(""));
   for (const auto &decl : program.declarations) lowerer.lowerDecl(decl, false);
   // §5.5's deferred evals run once the walk ends: every member `def`
-  // head's `sym +d.values` edge exists by then, so `static` calls and
+  // head carries its body by then, so `static` calls and
   // `var` seeds evaluate order-independently against the full image.
   if (lowerer.errors.empty())
     if (auto drained = lowerer.compiler.drainStatics(lowerer.context); !drained)

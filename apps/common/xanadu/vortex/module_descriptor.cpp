@@ -180,16 +180,15 @@ Result<RoutineDescriptor> deriveFragment(const VortexCore &core,
         descriptorFault("fragment head " + std::to_string(head) +
                         " has no descriptor with a d.fragment-result record"));
   RoutineDescriptor routine{.convention = CallConvention::Fragment};
-  // RunCall's ordered signature: the descriptor's +d.grab chain on +d.step,
-  // each +d.name-labelled. A `$owner` parameter is the callee's prologue's,
-  // not an argument (§11.3).
+  // RunCall's caller-bindable signature: the descriptor's +d.grab chain on
+  // +d.step, each +d.name-labelled. Every parameter on it is an argument; a
+  // parameter the callee binds itself is not on the chain (§11.3).
   for (auto cell = arena.linked(*descriptor, dims.grab, DimVector::POS);
        cell && arena.contains(*cell);
        cell = arena.linked(*cell, dims.step, DimVector::POS)) {
     const auto label = arena.linked(*cell, dims.name, DimVector::POS);
     std::optional<std::string> name;
     if (label) name = arena.textOf(*label);
-    if (name == "$owner") continue;
     routine.parameters.push_back({.name         = std::move(name),
                                   .cls          = ParamClass::Cell,
                                   .presence     = Presence::Required,

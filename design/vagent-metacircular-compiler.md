@@ -110,10 +110,12 @@ op shapes:
   engine-side reads still see it: the two readers diverge on a shadowed descriptor, and
   canonical-first ordering cannot satisfy both — the durable fix is reserving descriptor keys as
   param names (or making `RunResume` first-match).
-- **The descriptor's param chain** — params hang off the descriptor's `+d.grab`→`+d.step` rank in
-  declaration order, each a `+d.name` + `+d.values`→typeName record (`fragment.cpp:303-317`): the
-  shape `RunCall`'s name-keyed binding (`vortex_vm.cpp:1009-1026`, including the `$owner` skip) and
-  `parameterCells` (`meta.cpp:665-674`) read arity and names from.
+- **The descriptor's param chains** — the caller-bindable params hang off the descriptor's
+  `+d.grab`→`+d.step` rank in declaration order, each a `+d.name` + `+d.values`→typeName record
+  (`fragment.cpp`): the shape `RunCall`'s name-keyed binding reads, binding every member. A member
+  head's trailing `$owner` is not on that rank (lineage shape 5, OAF-5); the full signature,
+  `$owner` included, is the `d.fragment-param` record chain, which `parameterCells` and the executor
+  read through `fragmentParameters` (`records.hpp`).
 - **Recipe tuples are name-keyed on the dim** — a link tuple on an unfiled dimension refuses at
   emission (`fragment.cpp:353-361`); the `+d.entry` tuple is required for self-contained copies
   (`:382-387`).
@@ -134,9 +136,9 @@ op shapes:
   `+d.name`+`+d.grab` role (`fragment.cpp:86-111`).
 - **The `run`-role convention** — a head-valued cell on the **`Call`** op's `+d.values` edge
   carrying the `"run"`-role name record for genesis re-resolution (`emitRun`,
-  `compiler.cpp:1973-1978`); `RunCall` ops carry none — `emitMemberCall` binds its member symbol by
-  bare `reference()` position (`compiler.cpp:2056`), so only statically-known callsites carry the
-  name channel.
+  `compiler.cpp:1973-1978`); `RunCall` ops carry none — `emitMemberCall` binds the method's head,
+  minted by the member pre-pass before any body lowers, by bare position, so only statically-known
+  callsites carry the name channel.
 
 Four defects this design inherits and should fix, not route around, plus one correction to an
 earlier draft's claim:

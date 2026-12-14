@@ -187,7 +187,7 @@ public:
   // it in the compile arena under staticFuel with no mark outstanding,
   // and answer the type-matched result. `bindings` is the caller's
   // table plus the closed-`let` overlay; `methods` the callsite table
-  // the eval's RunCall hops resolve through. The eval residue — dead
+  // whose heads the eval's RunCalls bind. The eval residue — dead
   // graph, cursor cell, temporaries — stays in the compile arena,
   // which is discarded; recordOps=false keeps it out of the program
   // image's op sequence. Public for Compiler::drainStatics, which hosts
@@ -845,9 +845,9 @@ private:
     case ExprKind::Call: {
       // §6.2's `run` special form and member `def` calls — the latter
       // resolve through the methods table the member pre-pass minted:
-      // the callsite names the module symbol and RunCall hops
-      // `sym +d.values → head` at run, so the emit needs only the
-      // declared signature here. Every other callee stays unsupported.
+      // the callsite binds the method's pre-minted head, so the emit
+      // needs only the declared signature here. Every other callee
+      // stays unsupported.
       const auto &callee = *expression.children.front();
       if (callee.kind == ExprKind::Identifier && callee.text != "run") {
         const MethodTarget *target = nullptr;
@@ -1602,8 +1602,8 @@ private:
 
   // The `static` emit seam: with a deferred-eval sink (the program
   // walker's context) the operand's eval runs after the member walk —
-  // every `def` head's `sym +d.values` edge exists by then, so member
-  // calls resolve order-independently — and this emits a placeholder
+  // every `def` head carries its body by then, so member calls run
+  // order-independently — and this emits a placeholder
   // cell the drain restates. Without a sink (statement compiles), the
   // eval is positional: it runs against the compile arena as it stands.
   CellRef emitStaticCell(const Expr &expression) {
@@ -2015,24 +2015,24 @@ private:
   }
 
   // A member `def` callsite — the emit side of §6.2's RunCall/
-  // RunResume machinery with a *compile-time* operand: the module
-  // symbol the member pre-pass minted, bound as the operand itself.
-  // RunCall resolves `sym +d.values → head` at run, so a caller lowered
-  // before its callee still binds; positional args stage left-to-right
-  // on the same +d.grab/+d.step rank the dynamic arm uses.
+  // RunResume machinery with a *compile-time* operand: the method's
+  // head, which the member pre-pass minted before any body lowered, so
+  // a caller lowered before its callee binds it all the same. RunCall
+  // takes the head itself and follows no symbol; positional args stage
+  // left-to-right on the same +d.grab/+d.step rank the dynamic arm uses.
   CellRef emitMemberCall(const Expr &expression, CellRef output,
                          CellRef continuation) {
     const auto &callee = *expression.children.front();
     const auto &target = fragments_->methods->at(callee.text);
 
     const auto runResume = mint(OpcodeKind::RunResume);
-    bindIn(runResume, target.sym);
+    bindIn(runResume, target.head);
     bindIn(runResume, cells_->fail);
     bindOut(runResume, output);
     spin(runResume, jump(continuation));
 
     const auto runCall = mint(OpcodeKind::RunCall);
-    bindIn(runCall, target.sym);
+    bindIn(runCall, target.head);
     bindIn(runCall,
            dimOperand(core_.findOrMintDimension("d.entry"), "d.entry"));
     bindIn(runCall, cells_->fail);

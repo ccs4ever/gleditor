@@ -1261,9 +1261,8 @@ TEST(VagentLineageTest, MemberDefCallFromPlanAndHandler) {
   auto &ctx = *h.context;
 
   // `bump` is declared *after* both callsites: the member pre-pass
-  // mints every def's module symbol up front so a caller's emit needs
-  // only the symbol's position — RunCall hops `sym +d.values → head`
-  // at run once the callee's own walk has landed it. Tick: v = 7 →
+  // mints every def's head up front so a caller's emit binds it, and
+  // the callee's own walk later fills that head in. Tick: v = 7 →
   // bump → v = 8; plan: the let r is frame-local, so v := r carries
   // the second call's result state-side — 8 + 1 = 9.
   auto artifacts =
@@ -1309,14 +1308,72 @@ TEST(VagentLineageTest, MemberDefCallFromPlanAndHandler) {
   EXPECT_EQ(*pos, 9) << "handler and plan must each run bump()";
 }
 
+TEST(VagentLineageTest, MemberDefCallBindsTheCalleeHeadItself) {
+  LineageHarness h;
+  auto &ctx = *h.context;
+
+  // The callsite precedes `bump`. Its RunCall and RunResume still name
+  // bump's head itself, the cell the module symbol's +d.values names
+  // and the one carrying +d.entry: VAgent resolved the member, so the
+  // VM is handed a direct head and follows no symbol.
+  auto artifacts = compileArtifacts("module demo\nevent Tick\n"
+                                    "agent A {\n"
+                                    "  var v: Int := 7\n"
+                                    "  on Tick { v := bump() }\n"
+                                    "  def bump(): Int { v + 1 }\n"
+                                    "}");
+  ASSERT_TRUE(artifacts.has_value());
+  auto image = lowerProgram(artifacts->program, ctx.core, ctx.vm, {},
+                            &artifacts->expansion, &artifacts->fragmentInfo);
+  ASSERT_TRUE(image.has_value());
+  EXPECT_THAT(image->stubbed, ::testing::IsEmpty());
+
+  auto &a0         = ctx.arena;
+  const auto &dims = ctx.core.dims();
+  std::optional<CellRef> head;
+  for (const auto symbol : image->symbols)
+    if (a0.textOf(symbol) == "bump")
+      head = a0.linked(symbol, dims.values, Posward);
+  ASSERT_TRUE(head.has_value());
+  EXPECT_TRUE(
+      a0.linked(*head, ctx.core.findOrMintDimension("d.entry"), Posward));
+
+  const auto opsRecord = a0.linked(image->imageRecord, dims.imageOps, Posward);
+  ASSERT_TRUE(opsRecord.has_value());
+  const auto opsHead = a0.linked(*opsRecord, dims.values, Posward);
+  ASSERT_TRUE(opsHead.has_value());
+  std::size_t namingOps = 0;
+  for (const auto cell : zigzag::rankAfter(a0, *opsHead, dims.step)) {
+    const auto op = a0.handleTarget(cell);
+    ASSERT_TRUE(op.has_value());
+    const auto kind = ctx.vm.getOpcodeKind(*op);
+    if (kind != zigzag::vortex::OpcodeKind::RunCall &&
+        kind != zigzag::vortex::OpcodeKind::RunResume)
+      continue;
+    ++namingOps;
+    const auto inputs = ctx.core.inputsOf(*op);
+    ASSERT_FALSE(inputs.empty());
+    EXPECT_EQ(inputs.front(), *head);
+  }
+  EXPECT_EQ(namingOps, 2U) << "one RunCall and one RunResume";
+
+  VagentExecutor exec;
+  ASSERT_TRUE(exec(tickOn(ctx), ctx));
+  const auto rec = varsRecord(a0, ctx.core, image->agentCell, "v", false);
+  ASSERT_TRUE(rec.has_value());
+  const auto value = a0.linked(*rec, dims.values, Posward);
+  ASSERT_TRUE(value.has_value());
+  EXPECT_EQ(referentOf(a0, *value), std::optional<CellRef>{8});
+}
+
 TEST(VagentLineageTest, StaticVarSeedEvalsAfterMemberWalk) {
   LineageHarness h;
   auto &ctx = *h.context;
 
   // §5.5's deferred eval: `later` is declared *after* the var whose
   // initializer calls it — the drain runs once the member walk has
-  // linked `later`'s `sym +d.values → head`, so the seed folds its
-  // real result, not a placeholder.
+  // filled `later`'s head in, so the seed folds its real result, not a
+  // placeholder.
   auto artifacts = compileArtifacts("module demo\nevent Tick\nevent Done\n"
                                     "goal Work() perform\n"
                                     "agent A {\n"

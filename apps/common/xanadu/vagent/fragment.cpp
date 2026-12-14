@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -123,7 +124,8 @@ FragmentDims mintFragmentDims(VortexCore &core) {
 std::expected<FragmentObject, Diagnostic>
 compileFragment(const Expr &literal, const FragmentContext &context,
                 Compiler &compiler, const CompilerBindings *frameLocals,
-                const OwnerFields *memberFields) {
+                const OwnerFields *memberFields,
+                const std::optional<CellRef> presetHead) {
   try {
     auto &arena    = compiler.core().arena();
     const auto key = fragmentKeyOf(literal);
@@ -216,6 +218,10 @@ compileFragment(const Expr &literal, const FragmentContext &context,
       for (const auto &[alias, captured] : record->second.env)
         if (fields->contains(captured)) capFieldNames[alias] = captured;
     }
+    // A member head's trailing `$owner` (emitHead in decls.cpp or the
+    // literal's own, above) is the §5.8 owner slot.
+    const bool ownerSlot =
+        !effectiveParams.empty() && effectiveParams.back().name == "$owner";
 
     // Emit the body through the scalar Emitter — parameters seeded as
     // name-keyed frame-bound locals, the Return tail and published
@@ -236,7 +242,7 @@ compileFragment(const Expr &literal, const FragmentContext &context,
     const auto &dims = compiler.core().dims();
 
     // ---- Head ------------------------------------------------------------
-    const auto head = arena.makeCell();
+    const auto head = presetHead ? *presetHead : arena.makeCell();
     const auto label =
         fragmentLabelOf(key, record->second.body.label, context.module);
     zigzag::expectWritten(
@@ -308,11 +314,16 @@ compileFragment(const Expr &literal, const FragmentContext &context,
       aLink(rec, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
     }
 
-    // Ordered parameter signature on the descriptor's +d.grab →
-    // +d.step chain, each +d.name→name and +d.values→type — the shape
-    // the sibling's parameterCells and §7.2 signature comparison read.
+    // The caller-bindable signature on the descriptor's +d.grab →
+    // +d.step chain, each +d.name→name and +d.values→type, which RunCall
+    // binds in full. §5.8's trailing `$owner` is not the caller's: the
+    // callee's #RESOLVE prologue finds the caller's own binding on the
+    // shared vars rank, so it stays off this chain and only the
+    // d.fragment-param records above (VAgent's full signature) carry it.
+    const auto callerBindable = std::span{effectiveParams}.first(
+        effectiveParams.size() - (ownerSlot ? 1 : 0));
     CellRef paramTail = zigzag::noCell;
-    for (const auto &parameter : effectiveParams) {
+    for (const auto &parameter : callerBindable) {
       const auto cell = aCell(arena.makeCell());
       aLink(cell, dims.name, aCell(arena.makeCell(parameter.name)), "d.name");
       aLink(cell, dims.values, aCell(arena.makeCell(typeName(parameter.type))),
