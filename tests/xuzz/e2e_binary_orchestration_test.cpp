@@ -805,8 +805,11 @@ TEST(E2EBinaryOrchestrationTest, textSurvivesAtWholePageDistance) {
   const auto res = executeProcess(cmd);
   ASSERT_EQ(res.exitCode, 0) << res.output;
   ASSERT_TRUE(fs::exists(ppmPath));
-  // Measured at about 250-290 on a correct frame, and 0 on a blank one.
-  EXPECT_GE(countInkOnPaper(ppmPath), 100U)
+  // A blank page scores 0. A correct frame scored about 250-290 where this
+  // was written, and 74 on the CI runner's software rasteriser with Noto,
+  // whose small glyphs leave fewer pixels dark enough to count. The bar sits
+  // well clear of 0 and under every correct frame measured so far.
+  EXPECT_GE(countInkOnPaper(ppmPath), 40U)
       << "the pages were drawn without their text on " << activeBackend();
   exportToPng(ppmPath, pngPath);
 }
