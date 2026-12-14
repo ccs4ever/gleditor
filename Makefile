@@ -1930,8 +1930,11 @@ $(OBJDIR)/%.j: %.cpp
 # none of the C++-specific half of CXXFLAGS applies to this vendored C code,
 # and the parts that do (debug/optimisation level) are pulled in via
 # $(DEBUG_OPTS) directly instead.
+# -fPIC as for the C++: these objects go into libgleditor.so, and a compiler
+# that does not default to PIE (Fedora's under rpmbuild) would otherwise leave
+# relocations a shared object cannot hold.
 $(OBJDIR)/%.o: %.c
-	$(CC) $(DEBUG_OPTS) $(ZSTD_SEEKABLE_CFLAGS) -c -o $@ $<
+	$(CC) $(DEBUG_OPTS) -fPIC $(ZSTD_SEEKABLE_CFLAGS) -c -o $@ $<
 
 $(OBJDIR)/%.dep: %.c Makefile
 	set -e; $(RM) -f $@; \
