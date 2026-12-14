@@ -36,10 +36,6 @@ class ArenaManifold;
 
 namespace zigzag::vortex::abi {
 
-/// The bound on one walk until the `vortex.module.max_closure_cells` setting
-/// (§7.8) is read by the runtime in OAF-11c: U-Q19's 200,000-cell module.
-inline constexpr std::size_t kDefaultMaxClosureCells = 200'000;
-
 struct ClosureWalkRequest {
   CellRef module{noCell};
   /// The source's home, which a reference may name and a link may not.
@@ -47,7 +43,8 @@ struct ClosureWalkRequest {
   /// Every dimension of the source, d.dims included: links are recorded by
   /// these cells' names, and a link along any other cell is malformed.
   std::span<const CellRef> dimensions;
-  std::size_t maxCells{kDefaultMaxClosureCells};
+  /// `vortex.module.max_closure_cells` (§7.8); a context passes its runtime's.
+  std::size_t maxCells{RuntimeLimits{}.moduleMaxClosureCells};
 };
 
 struct ModuleClosure {
@@ -77,5 +74,19 @@ walkModuleClosure(const Manifold &source, const xanadu::SpanReader &reader,
 [[nodiscard]] Result<ModuleClosure>
 walkModuleClosure(const ArenaManifold &source, const xanadu::SpanReader *reader,
                   const ClosureWalkRequest &request);
+
+/// The partial walk of §6.4, for an image (S_img, from the image-class
+/// export symbols) and for readExport (from one export's entry): the edges of
+/// the full walk with two more boundaries, a d.symbols edge and an entry's
+/// -d.values edge to the symbol that exports it, so it copies no sibling
+/// export. The cells in visit order; @p request's module is the anchor the
+/// walk stops at, and its digest fields are unused.
+[[nodiscard]] Result<std::vector<CellRef>>
+walkPartialClosure(const Manifold &source, const xanadu::SpanReader &reader,
+                   const ClosureWalkRequest &request,
+                   std::span<const CellRef> roots);
+[[nodiscard]] Result<std::vector<CellRef>> walkPartialClosure(
+    const ArenaManifold &source, const xanadu::SpanReader *reader,
+    const ClosureWalkRequest &request, std::span<const CellRef> roots);
 
 } // namespace zigzag::vortex::abi

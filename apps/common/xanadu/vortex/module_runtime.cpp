@@ -14,10 +14,12 @@
 #include "common/xanadu/vortex/module_runtime.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <mutex>
 #include <new>
 #include <ranges>
 #include <unordered_set>
@@ -29,6 +31,7 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/reclaim_roots.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -89,6 +92,43 @@ struct SymbolRecord {
   CellRef symbol{noCell};
   CellRef entry{noCell};
   ExportKey key;
+  /// The kind row; an installer module's symbols have none.
+  std::optional<SymbolKind> kind;
+};
+
+/// Where a generator over a wing routine parks (§7.6): its Halt and the cell
+/// it writes each item to (absent: the item is `true`).
+struct YieldCells {
+  CellRef halt{noCell};
+  std::optional<CellRef> out;
+};
+
+/// The image-class export of an instance, entered in the instance image.
+struct ImageExport {
+  SymbolKind kind{SymbolKind::Routine};
+  CellRef entry{noCell};
+  std::optional<YieldCells> yield;
+};
+
+/// One instance of a module and the instances of its dependency closure
+/// that the root owns (§6.7). The root handle and every dependencyInstance
+/// handle share it.
+struct InstanceBody {
+  ModuleId id;
+  CellRef module{noCell};
+  bool installer{false};
+  /// The image's module cell, for a module with image-class exports.
+  std::optional<CellRef> image;
+  /// Published symbol cell to its export in the image.
+  std::unordered_map<CellRef, ImageExport> exports;
+  /// Every cell the image import minted: what a collection keeps.
+  std::vector<CellRef> imageCells;
+  /// The dependency closure, in topological order, the root itself last.
+  std::vector<std::shared_ptr<InstanceBody>> closure;
+  bool draining{false};
+  bool unloaded{false};
+  /// A stream over one of the image's exports is open (§6.7).
+  bool activationOpen{false};
 };
 
 enum class InstanceState : std::uint8_t { Ready, Draining };
@@ -96,6 +136,9 @@ struct InstanceRecord {
   SetRef set;
   std::size_t module{};
   InstanceState state{InstanceState::Ready};
+  std::shared_ptr<InstanceBody> body;
+  /// Set for a non-owning dependencyInstance handle: its root's handle bits.
+  std::optional<std::uint64_t> root;
 };
 
 enum class Convention : std::uint8_t { Host, Wing };
@@ -107,6 +150,10 @@ struct CallableRecord {
   std::vector<CellRef> inputs;
   std::vector<CellRef> outputs;
   SymbolRef blame;
+  /// A Generator over a wing routine: invoke positions it and runs nothing.
+  std::optional<YieldCells> yield;
+  /// The image it runs in, so a collection can follow its cells.
+  std::shared_ptr<InstanceBody> body;
 };
 
 struct CellRecord {
@@ -117,8 +164,42 @@ struct CellRecord {
   std::optional<std::uint64_t> scope;
 };
 
-using Payload = std::variant<std::monostate, SetRef, SymbolRecord,
-                             InstanceRecord, CallableRecord, CellRecord>;
+/// A built module: its cells in this arena, roots of every collection until
+/// it is published.
+struct ModuleRecord {
+  CellRef module{noCell};
+  ModuleId id;
+  std::vector<CellRef> cells;
+  bool published{false};
+};
+
+/// The arena the trail and shadow list held when a call's sentinel was
+/// pushed: the start of its write scan (§6.4, PR-22).
+struct ScanPosition {
+  std::uint32_t trail{};
+  std::uint32_t shadows{};
+};
+
+enum class StreamState : std::uint8_t { Open, Ended };
+struct StreamRecord {
+  std::uint64_t entry{}; ///< the LIFO entry's serial
+  CallableRecord callee;
+  std::size_t base{}; ///< the choice depth under the call's sentinel
+  ScanPosition scan;
+  StreamState state{StreamState::Open};
+  /// The terminal outcome a further pull repeats (§7.5 rule 4).
+  enum class Terminal : std::uint8_t { None, End, Failed, Cancelled };
+  Terminal terminal{Terminal::None};
+  Fault terminalFault;
+  bool started{false};
+  std::vector<std::uint32_t> itemHandles;
+  CellRef cursorTail{noCell};
+  std::vector<CellRef> actuals;
+};
+
+using Payload =
+    std::variant<std::monostate, SetRef, SymbolRecord, InstanceRecord,
+                 CallableRecord, CellRecord, ModuleRecord, StreamRecord>;
 
 /// How a slot's previous generation ended, so a second release reads as a
 /// double release and an ended scope's handle as stale.
@@ -140,11 +221,24 @@ struct Entry {
   CellRef cursor{noCell};
   BudgetLimit remainder;
   std::vector<std::uint32_t> handles;
+  /// A stream's entry: the slot of its StreamRecord.
+  std::optional<std::uint32_t> stream;
 };
 
+/// A durable region [lo, hi) and the generations published into it (§7.14).
 struct Region {
   std::uint32_t lo{};
   std::uint32_t hi{};
+  std::vector<CellRef> modules;
+};
+
+/// A generation this context published, with its write range: the cells of
+/// S_copy, sorted (§6.4).
+struct Generation {
+  CellRef module{noCell};
+  ModuleId id;
+  std::vector<CellRef> cells;
+  bool retired{false};
 };
 
 template <class T>
@@ -179,7 +273,38 @@ template <class T>
   return out;
 }
 
+/// The write ranges of the generations a ContextBase holds (§6.4): every
+/// module on the base's d.stdlib rank that has an id row, instantiated or
+/// not, read from the base itself and never from a context's arena.
+struct BaseModuleRange {
+  CellRef module{noCell};
+  ModuleId id;
+  std::vector<CellRef> cells;
+};
+struct BaseRanges {
+  std::vector<BaseModuleRange> modules;
+};
+
 } // namespace
+
+/// What the contexts of one Runtime share: the per-base ranges, each built
+/// once by whichever context needs it first, and the payload schemas.
+struct Runtime::Shared {
+  struct BaseEntry {
+    std::once_flag once;
+    BaseRanges ranges;
+  };
+  std::mutex mutex;
+  std::unordered_map<const ContextBase *, std::unique_ptr<BaseEntry>> bases;
+  std::unordered_map<std::string, std::uint32_t> schemas;
+
+  [[nodiscard]] BaseEntry &entryFor(const ContextBase *base) {
+    const std::scoped_lock lock{mutex};
+    auto &entry = bases[base];
+    if (!entry) entry = std::make_unique<BaseEntry>();
+    return *entry;
+  }
+};
 
 ModuleId installerModuleId(const std::string_view path) {
   const auto id = ModuleId::fromHex(xanadu::sha256Hex(
@@ -209,8 +334,8 @@ const Value &OwnedValue::view() const noexcept {
 
 struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   Impl(const RuntimeLimits &limitsIn, const std::uint16_t tagIn,
-       const ContextBase *baseIn)
-      : limits(limitsIn), tag(tagIn), base(baseIn),
+       const ContextBase *baseIn, Runtime::Shared *sharedIn)
+      : limits(limitsIn), tag(tagIn), base(baseIn), shared(sharedIn),
         worker(std::make_unique<WorkerContext>(
             baseIn != nullptr ? baseIn->manifold : nullptr,
             baseIn != nullptr ? baseIn->reader : nullptr)) {}
@@ -218,7 +343,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   RuntimeLimits limits;
   std::uint16_t tag;
   const ContextBase *base;
+  Runtime::Shared *shared;
   std::unique_ptr<WorkerContext> worker;
+  /// The generations this context published, with their write ranges.
+  std::vector<Generation> generations;
   std::optional<ModuleDimensions> dims;
   std::vector<ProvidedService> services;
   std::vector<CellRef> pool;
@@ -628,8 +756,13 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   }
 
   /// Ends the top entry with @p how. Commit cuts to its base; Rollback
-  /// backtracks to it, truncating every cell it minted.
+  /// backtracks to it, truncating every cell it minted. A stream entry is
+  /// closed with Abandon.
   void endTop(const ScopeEnd how) {
+    if (stack.back().stream) {
+      closeTop(CloseMode::Abandon);
+      return;
+    }
     Entry &entry = stack.back();
     try {
       if (how == ScopeEnd::Commit) {
@@ -655,8 +788,16 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     if (poisoned)
       return std::unexpected(
           fault(FaultKind::InvalidState, "the context is poisoned"));
-    // A nested scope above the target is rolled back whatever this end's mode,
-    // because its owner never committed it.
+    // A Commit above an open stream would be undone by the stream's next
+    // backtrack, so it is refused before any entry is touched (§7.5 rule 3).
+    if (how == ScopeEnd::Commit)
+      for (std::size_t below = 0; below < at; ++below)
+        if (stack[below].stream)
+          return std::unexpected(
+              refused(RefusalReason::CommitAboveStream,
+                      "a scope above an open stream ends only with Rollback"));
+    // An entry above the target ends first: a stream with Abandon, a nested
+    // scope with Rollback, because its owner never committed it.
     while (stack.size() > at + 1) endTop(ScopeEnd::Rollback);
     endTop(how);
     if (stack.empty()) maybeCollect(false);
@@ -675,12 +816,118 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     return floor + kept + limits.abiReclaimCells;
   }
 
+  /// Whether any live handle names the generation whose module is @p module:
+  /// a snapshot that holds it, a symbol, an instance, a callable, a stream,
+  /// or a ModuleHandle (§7.14).
+  [[nodiscard]] bool
+  named(const CellRef module,
+        const std::optional<std::uint32_t> except = {}) const {
+    for (std::uint32_t index = 0; index < slots.size(); ++index) {
+      const Slot &slot = slots[index];
+      if (!slot.live || (except && *except == index)) continue;
+      const bool names = std::visit(
+          [&](const auto &record) {
+            using T = std::decay_t<decltype(record)>;
+            if constexpr (std::is_same_v<T, SetRef>)
+              return std::ranges::any_of(record->modules,
+                                         [&](const SetEntry &entry) {
+                                           return entry.module == module;
+                                         });
+            else if constexpr (std::is_same_v<T, SymbolRecord>)
+              return record.set->modules[record.module].module == module;
+            else if constexpr (std::is_same_v<T, InstanceRecord>)
+              return std::ranges::any_of(
+                  record.body->closure,
+                  [&](const auto &body) { return body->module == module; });
+            else if constexpr (std::is_same_v<T, CallableRecord>)
+              return record.module == module;
+            else if constexpr (std::is_same_v<T, StreamRecord>)
+              return record.callee.module == module;
+            else if constexpr (std::is_same_v<T, ModuleRecord>)
+              return record.module == module;
+            else
+              return false;
+          },
+          slot.payload);
+      if (names) return true;
+    }
+    return false;
+  }
+
+  /// Pops publication regions from the top while every generation of the
+  /// top one is retired and nothing names it; the next collection then frees
+  /// their cells, and their write ranges go with them. True when one popped.
+  bool popRegions() {
+    bool popped = false;
+    while (regions.size() > 1) {
+      const Region &top = regions.back();
+      const bool free   = std::ranges::all_of(top.modules, [&](CellRef module) {
+        const auto generation =
+            std::ranges::find(generations, module, &Generation::module);
+        return generation != generations.end() && generation->retired &&
+               !named(module);
+      });
+      if (!free) break;
+      for (const CellRef module : top.modules)
+        std::erase_if(generations, [&](const Generation &generation) {
+          return generation.module == module;
+        });
+      regions.pop_back();
+      popped = true;
+    }
+    return popped;
+  }
+
+  /// Every cell a CellRef field of the registry holds above the floor, so a
+  /// collection keeps it and the registry can follow its move.
+  void forEachRegistryCell(const std::function<void(CellRef &)> &visit) {
+    std::unordered_set<const InstanceBody *> bodies;
+    const auto body = [&](const std::shared_ptr<InstanceBody> &held) {
+      if (!held) return;
+      for (const auto &member : held->closure) {
+        if (!bodies.insert(member.get()).second) continue;
+        if (member->image) visit(*member->image);
+        for (auto &[symbol, exported] : member->exports) {
+          visit(exported.entry);
+          if (exported.yield) {
+            visit(exported.yield->halt);
+            if (exported.yield->out) visit(*exported.yield->out);
+          }
+        }
+        for (auto &cell : member->imageCells) visit(cell);
+      }
+    };
+    const auto callable = [&](CallableRecord &record) {
+      if (!record.body || !record.body->image) return;
+      visit(record.entry);
+      for (auto &cell : record.inputs) visit(cell);
+      for (auto &cell : record.outputs) visit(cell);
+      if (record.yield) {
+        visit(record.yield->halt);
+        if (record.yield->out) visit(*record.yield->out);
+      }
+    };
+    for (auto &slot : slots) {
+      if (!slot.live) continue;
+      if (auto *instance = std::get_if<InstanceRecord>(&slot.payload))
+        body(instance->body);
+      else if (auto *record = std::get_if<CallableRecord>(&slot.payload))
+        callable(*record);
+      else if (auto *module = std::get_if<ModuleRecord>(&slot.payload)) {
+        if (module->published) continue;
+        visit(module->module);
+        for (auto &cell : module->cells) visit(cell);
+      }
+    }
+  }
+
   /// Collects when no entry is open and the arena has grown past the
   /// trigger, or always when @p force. A declined collection is counted and
-  /// never an error to the caller.
-  void maybeCollect(const bool force) {
-    if (!stack.empty() || poisoned) return;
-    if (!force && arena().cellCount() < trigger()) return;
+  /// never an error to the caller. True when it collected.
+  bool maybeCollect(const bool force) {
+    if (!stack.empty() || poisoned) return false;
+    popRegions();
+    if (!force && arena().cellCount() < trigger()) return false;
     std::vector<CellRef> roots;
     std::vector<std::uint32_t> rooted;
     for (std::uint32_t index = 0; index < slots.size(); ++index) {
@@ -693,6 +940,9 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         rooted.push_back(index);
       }
     }
+    forEachRegistryCell([&](CellRef &cell) {
+      if (arena().contains(cell)) roots.push_back(cell);
+    });
     const auto noNames = [](CellRef,
                             gleditor::cpp26::function_ref<void(CellRef)>) {};
     try {
@@ -703,7 +953,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                                 .heldClosureNodes = defaultHeldClosureNodes,
                                 .options          = {.olderLinksOwned = true}});
       if (!done) {
-        if (done.error().reason == ReclaimRefusal::MarksOutstanding) return;
+        if (done.error().reason == ReclaimRefusal::MarksOutstanding)
+          return false;
         ++declines;
         lastDecline = done.error().reason == ReclaimRefusal::Unmovable
                           ? CollectionDecline::Unmovable
@@ -713,7 +964,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         kept             = static_cast<std::uint32_t>(arena().cellCount()) -
                std::min<std::uint32_t>(
                    floor, static_cast<std::uint32_t>(arena().cellCount()));
-        return;
+        return false;
       }
       ++collections;
       for (const auto index : rooted) {
@@ -722,10 +973,17 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         cell.cell  = done->to(cell.cell);
         cell.epoch = arena().epochOfCell(cell.cell).value_or(cell.epoch);
       }
+      forEachRegistryCell([&](CellRef &cell) { cell = done->to(cell); });
+      for (auto &slot : slots)
+        if (auto *module = std::get_if<ModuleRecord>(&slot.payload);
+            module != nullptr && slot.live && !module->published)
+          std::ranges::sort(module->cells);
       kept = static_cast<std::uint32_t>(arena().cellCount()) -
              done->reclaimed.floor;
+      return true;
     } catch (const std::exception &) {
       poison();
+      return false;
     }
   }
 
@@ -762,11 +1020,134 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   // -- calls (§7.6)
   // -------------------------------------------------------------
 
+  // -- the write scan (§6.4) -------------------------------------------------
+
+  [[nodiscard]] ScanPosition scanPosition() const {
+    return {.trail   = static_cast<std::uint32_t>(worker->arena.trailSize()),
+            .shadows = static_cast<std::uint32_t>(worker->arena.shadowCount())};
+  }
+
+  /// The generation whose write range holds @p cell, if any: a generation
+  /// this context published, then a base-resident one of its ContextBase.
+  [[nodiscard]] std::optional<std::pair<CellRef, ModuleId>>
+  publishedOwner(const CellRef cell) {
+    for (const auto &generation : generations)
+      if (std::ranges::binary_search(generation.cells, cell))
+        return std::pair{generation.module, generation.id};
+    if (!isEphemeral(cell) && base != nullptr && base->manifold != nullptr)
+      if (const auto *ranges = baseRanges())
+        for (const auto &[module, id, cells] : ranges->modules)
+          if (std::ranges::binary_search(cells, cell))
+            return std::pair{module, id};
+    return std::nullopt;
+  }
+
+  /// The per-base ranges, built on first use under the Runtime's once flag.
+  [[nodiscard]] const BaseRanges *baseRanges();
+
+  /// The first write since @p from to a cell of a published generation, as
+  /// the PublishedWrite fault, built on the failure path only, before the
+  /// rollback erases the evidence. A trail entry is named by its birthOp,
+  /// which is the base ref for a shadow slot; a dense number is never
+  /// compared.
+  [[nodiscard]] std::optional<Fault>
+  scanWrites(const ScanPosition from, std::span<const CellRef> actuals) {
+    std::optional<CellRef> hit;
+    std::optional<std::pair<CellRef, ModuleId>> owner;
+    std::optional<WriteVia> via;
+    for (const auto &entry : arena().trailSince(from.trail)) {
+      const CellRef name = entry.saved.birthOp;
+      if (auto found = publishedOwner(name)) {
+        hit   = name;
+        owner = std::move(found);
+        if (const auto now = arena().slot(name)) {
+          if (now->valueKind != entry.saved.valueKind ||
+              now->valueBits != entry.saved.valueBits)
+            via = WriteVia::Value;
+          else if (now->linkCount != entry.saved.linkCount)
+            via = WriteVia::Link;
+          else if (now->spanCount != entry.saved.spanCount)
+            via = WriteVia::Content;
+        }
+        break;
+      }
+    }
+    if (!hit) {
+      const auto shadows = arena().shadowOrder();
+      for (std::size_t at = from.shadows; at < shadows.size(); ++at)
+        if (auto found = publishedOwner(shadows[at])) {
+          hit   = shadows[at];
+          owner = std::move(found);
+          break;
+        }
+    }
+    if (!hit) return std::nullopt;
+    WriteDetail detail{.ordinal = {}, .via = via, .actual = {}};
+    for (std::size_t at = 0; at < actuals.size(); ++at)
+      if (publishedOwner(actuals[at])) {
+        detail.actual = static_cast<std::uint32_t>(at);
+        break;
+      }
+    std::optional<SymbolRef> blame;
+    blameFor(owner->first, owner->second, *hit, detail, blame);
+    Fault out{.kind    = FaultKind::PublishedWrite,
+              .detail  = detail,
+              .blame   = std::move(blame),
+              .source  = {},
+              .message = "the call wrote cell " + std::to_string(*hit) +
+                         " of published module " + owner->second.hex(),
+              .cause = {}};
+    return out;
+  }
+
+  /// The ordinal of @p cell in its generation's visit order and the export
+  /// whose entry closure first reaches it.
+  void blameFor(const CellRef module, const ModuleId &id, const CellRef cell,
+                WriteDetail &detail, std::optional<SymbolRef> &blame) {
+    const auto dims = dimensionRank(core());
+    const ClosureWalkRequest request{.module     = module,
+                                     .home       = core().home(),
+                                     .dimensions = dims,
+                                     .maxCells = limits.moduleMaxClosureCells};
+    if (const auto closure = walkModuleClosure(arena(), nullptr, request)) {
+      const auto at = std::ranges::find(closure->digestSet, cell);
+      if (at != closure->digestSet.end())
+        detail.ordinal = static_cast<std::uint32_t>(
+            std::distance(closure->digestSet.begin(), at));
+    }
+    for (const CellRef symbol :
+         rankAfter(arena(), module, core().dims().symbols)) {
+      const std::array<CellRef, 1> roots{symbol};
+      const auto reached = walkPartialClosure(arena(), nullptr, request, roots);
+      if (reached && std::ranges::find(*reached, cell) != reached->end()) {
+        blame = SymbolRef{.module = id, .key = arena().textOf(symbol)};
+        return;
+      }
+    }
+    blame = SymbolRef{.module = id, .key = std::string{}};
+  }
+
+  // -- calls (§7.6)
+  // -------------------------------------------------------------
+
+  /// The cells a call's Reference actuals name, for WriteDetail::actual.
+  [[nodiscard]] static std::vector<CellRef>
+  actualCells(const std::vector<CellValue> &args) {
+    std::vector<CellRef> out;
+    for (const auto &arg : args)
+      if (const auto *ref = std::get_if<CellReference>(&arg))
+        out.push_back(ref->cell);
+      else
+        out.push_back(noCell);
+    return out;
+  }
+
   [[nodiscard]] Invocation invoke(Entry &scope, const CallableRecord &callee,
                                   const std::vector<CellValue> &args,
                                   const CallRequest &request) {
     const CellRef cursor     = pool[stack.size()];
     Armed armed              = arm(request.budget, &scope);
+    const ScanPosition from  = scanPosition();
     const std::size_t base   = vm().choiceDepth();
     const CellRef tail       = cursorTail();
     const auto outerFloor    = vm().cutFloor();
@@ -793,6 +1174,13 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         for (std::size_t i = 0; i < args.size(); ++i)
           core().writeValue(callee.inputs[i], 0, std::nullopt, args[i]);
         vm().setCursorOpcode(cursor, callee.entry);
+        if (callee.yield) {
+          // A generator runs nothing until its first pull: the call's entry
+          // becomes the stream's (§7.5 rule 2).
+          vm().setCutFloor(outerFloor);
+          restore(armed, sample(armed, 0), &scope);
+          return openStream(scope, callee, base, from, tail, args);
+        }
         const auto run =
             vm().run(cursor, static_cast<std::size_t>(armed.cycles),
                      request.cancellation);
@@ -811,6 +1199,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           kept = true;
         }
       }
+      if (kept)
+        if (auto written = scanWrites(from, actualCells(args))) {
+          outcome = Failed{std::move(*written)};
+          kept    = false;
+        }
     } catch (const std::exception &error) {
       outcome = Failed{internalFault(error)};
       kept    = false;
@@ -848,9 +1241,209 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       poison();
     }
     restore(armed, usage, &scope);
-    // Handles that a failed or rolled-back call issued name truncated cells.
     return Invocation{.outcome = std::move(outcome), .usage = usage};
   }
+
+  // -- streams (§7.5, §7.7)
+  // -----------------------------------------------------
+
+  [[nodiscard]] Invocation
+  openStream(Entry &scope, const CallableRecord &callee, const std::size_t base,
+             const ScanPosition from, const CellRef tail,
+             const std::vector<CellValue> &args) {
+    const auto serial = nextSerial++;
+    auto bits         = issue(HandleKind::Stream,
+                              StreamRecord{.entry         = serial,
+                                           .callee        = callee,
+                                           .base          = base,
+                                           .scan          = from,
+                                           .state         = StreamState::Open,
+                                           .terminal      = {},
+                                           .terminalFault = {},
+                                           .started       = false,
+                                           .itemHandles   = {},
+                                           .cursorTail    = tail,
+                                           .actuals       = actualCells(args)},
+                              scope.serial);
+    if (!bits) {
+      unwindTo(base);
+      idleCursor(pool[stack.size()]);
+      return Invocation{.outcome = Failed{std::move(bits.error())},
+                        .usage   = {}};
+    }
+    const auto slot = unpackHandle(*bits).slot;
+    stack.push_back(Entry{.serial    = serial,
+                          .base      = base,
+                          .cursor    = pool[stack.size()],
+                          .remainder = scope.remainder,
+                          .handles   = {},
+                          .stream    = slot});
+    if (callee.body) callee.body->activationOpen = true;
+    return Invocation{.outcome =
+                          Yielded{Context::handleOf<StreamHandle>(*bits)},
+                      .usage = {}};
+  }
+
+  void dropItemHandles(StreamRecord &stream) {
+    for (const auto index : stream.itemHandles) retire(index, SlotEnd::Expired);
+    stream.itemHandles.clear();
+  }
+
+  /// Finishes a stream: its generator's writes undone back to the call's
+  /// base, its entry left on the stack for close (§7.5 rule 4).
+  void finishStream(StreamRecord &stream, const Entry &entry) {
+    unwindTo(stream.base);
+    vm().pruneAssemblyState();
+    idleCursor(entry.cursor);
+    dropForeignCursors(stream.cursorTail);
+    stream.state = StreamState::Ended;
+  }
+
+  [[nodiscard]] StreamPull pull(StreamRecord &stream, Entry &entry,
+                                const PullOptions &options) {
+    using Terminal    = StreamRecord::Terminal;
+    const auto repeat = [&stream]() -> StreamOutcome {
+      switch (stream.terminal) {
+      case Terminal::Failed:
+        return Failed{stream.terminalFault};
+      case Terminal::Cancelled:
+        return Cancelled{};
+      default:
+        return End{};
+      }
+    };
+    if (stream.state == StreamState::Ended)
+      return StreamPull{.outcome = repeat(), .usage = {}};
+    dropItemHandles(stream);
+    const CellRef cursor  = entry.cursor;
+    const auto outerFloor = vm().cutFloor();
+    Armed armed           = arm(options.budget, &entry);
+    std::uint64_t steps   = 0;
+    StreamOutcome outcome{End{}};
+    bool finished = false;
+    try {
+      // A resume backtracks into the generator, truncating the previous
+      // item's cells, so the scan starts no later than where it leaves.
+      if (stream.started) vm().setCursorOpcode(cursor, stdlib().goalFailOp());
+      stream.started = true;
+      vm().setCutFloor(stream.base + 1);
+      const auto run = vm().run(cursor, static_cast<std::size_t>(armed.cycles),
+                                options.cancellation);
+      steps          = run.steps;
+      const auto pc  = vm().getCursorOpcode(cursor);
+      if (run.stopped) {
+        outcome  = Cancelled{};
+        finished = true;
+      } else if (!run.success) {
+        outcome  = Failed{faultOfResult(run)};
+        finished = true;
+      } else if (pc && *pc == stream.callee.yield->halt) {
+        const auto now = scanPosition();
+        const ScanPosition from{.trail = std::min(stream.scan.trail, now.trail),
+                                .shadows =
+                                    std::min(stream.scan.shadows, now.shadows)};
+        if (auto written = scanWrites(from, stream.actuals)) {
+          outcome  = Failed{std::move(*written)};
+          finished = true;
+        } else {
+          stream.scan = now;
+          Item item;
+          const CellValue value =
+              stream.callee.yield->out
+                  ? core()
+                        .render(*stream.callee.yield->out)
+                        .value_or(CellValue{zigzag::vortex::Absent{}})
+                  : CellValue{true};
+          auto owned = fromCellValue(value, entry.serial);
+          if (!owned) {
+            outcome  = Failed{std::move(owned.error())};
+            finished = true;
+          } else {
+            // The item's handles end at the next pull or close.
+            for (auto &record : entry.handles)
+              stream.itemHandles.push_back(record);
+            entry.handles.clear();
+            item.values.push_back(std::move(*owned));
+            outcome = std::move(item);
+          }
+        }
+      } else {
+        // On the sentinel, on another Halt, or off the graph: the body
+        // finished without producing (§7.6).
+        if (auto written = scanWrites(stream.scan, stream.actuals))
+          outcome = Failed{std::move(*written)};
+        else
+          outcome = End{};
+        finished = true;
+      }
+    } catch (const std::exception &error) {
+      outcome  = Failed{internalFault(error)};
+      finished = true;
+    }
+    const Usage usage = sample(armed, steps);
+    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr)
+      if (!failed->fault.blame) failed->fault.blame = stream.callee.blame;
+    try {
+      vm().setCutFloor(outerFloor);
+      if (finished) {
+        finishStream(stream, entry);
+        if (std::holds_alternative<Cancelled>(outcome))
+          stream.terminal = Terminal::Cancelled;
+        else if (const auto *failed = std::get_if<Failed>(&outcome)) {
+          stream.terminal      = Terminal::Failed;
+          stream.terminalFault = failed->fault;
+        } else {
+          stream.terminal = Terminal::End;
+        }
+      }
+    } catch (const std::exception &) {
+      poison();
+    }
+    restore(armed, usage, &entry);
+    return StreamPull{.outcome = std::move(outcome), .usage = usage};
+  }
+
+  /// Pops the top entry, a stream: Commit keeps its writes and the current
+  /// item's bindings and drops the remaining alternatives; Abandon undoes
+  /// the generator's writes.
+  void closeTop(const CloseMode mode) {
+    Entry &entry = stack.back();
+    auto &stream = std::get<StreamRecord>(slots[*entry.stream].payload);
+    try {
+      if (stream.state == StreamState::Open) {
+        if (mode == CloseMode::Commit) {
+          commitTo(stream.base);
+        } else {
+          unwindTo(stream.base);
+          vm().pruneAssemblyState();
+        }
+        idleCursor(entry.cursor);
+        dropForeignCursors(stream.cursorTail);
+      }
+    } catch (const std::exception &) {
+      poison();
+    }
+    dropItemHandles(stream);
+    if (stream.callee.body) stream.callee.body->activationOpen = false;
+    expireHandles(entry);
+    const auto slot = *entry.stream;
+    stack.pop_back();
+    retire(slot, SlotEnd::Released);
+  }
+
+  // -- instances and images (§6.7, §6.9)
+  // ----------------------------------------
+
+  [[nodiscard]] Result<std::shared_ptr<InstanceBody>> instantiateBody(
+      const SetRef &set, std::size_t index,
+      std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> &made,
+      std::vector<ModuleId> &visiting);
+
+  /// Runs every initializer of @p body's closure, dependencies first, each
+  /// once, as a call of its own (§6.7).
+  [[nodiscard]] std::optional<Fault>
+  runInitializers(const std::shared_ptr<InstanceBody> &body,
+                  const BudgetLimit &budget);
 };
 
 // -- Context ------------------------------------------------------------------
@@ -914,11 +1507,21 @@ resolveIn(Context::Impl &impl, const SetRef &set, const std::size_t module,
     return std::unexpected(
         fault(FaultKind::MissingSymbol, "export " + keyName(key) + " of " +
                                             entry.path + " names no entry"));
+  std::optional<SymbolKind> kind;
+  if (const auto row = impl.arena().linked(
+          *symbol, (*impl.dims)[ModuleDim::Kind], DimVector::POS))
+    if (const auto ordinal = impl.arena().asInt64(*row)) {
+      auto decoded = enumFromOrdinal<SymbolKind>(*ordinal, kSymbolKindCount,
+                                                 "d.module.kind");
+      if (!decoded) return std::unexpected(std::move(decoded.error()));
+      kind = *decoded;
+    }
   auto bits = impl.issue(HandleKind::Symbol, SymbolRecord{.set    = set,
                                                           .module = module,
                                                           .symbol = *symbol,
                                                           .entry  = *target,
-                                                          .key    = key});
+                                                          .key    = key,
+                                                          .kind   = kind});
   if (!bits) return std::unexpected(std::move(bits.error()));
   return wrap(*bits);
 }
@@ -970,32 +1573,83 @@ RetentionInfo Context::retention() const noexcept {
       .lastDecline = impl.lastDecline};
 }
 
-Result<InstanceHandle> Context::instantiate(const ModuleSetHandle set,
-                                            const ModuleId &module,
-                                            const InstanceOptions &) noexcept {
+Result<InstanceHandle>
+Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
+                     const InstanceOptions &options) noexcept {
   return guarded([&]() -> Result<InstanceHandle> {
-    if (auto refusal = impl_->entryRefusal())
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
       return std::unexpected(std::move(*refusal));
-    if (auto refusal = impl_->openScopeRefusal("instantiate"))
+    if (auto refusal = impl.openScopeRefusal("instantiate"))
       return std::unexpected(std::move(*refusal));
-    auto snapshot = impl_->setOf(bitsOf(set));
+    auto snapshot = impl.setOf(bitsOf(set));
     if (!snapshot) return std::unexpected(std::move(snapshot.error()));
     const auto found = (*snapshot)->byId.find(module);
     if (found == (*snapshot)->byId.end())
       return std::unexpected(
           fault(FaultKind::MissingModule,
                 "no module " + module.hex() + " in the set"));
-    if (!(*snapshot)->modules[found->second].installer)
-      return std::unexpected(fault(
-          FaultKind::Unsupported,
-          "instantiating a published generation needs the instance image of "
-          "OAF-11c's lifecycle half; only installer modules instantiate here"));
-    // An installer module is built per context and runs in place, so its
-    // instance is a registry record with no image (§6.4, §7.10).
-    auto bits = impl_->issue(HandleKind::Instance,
-                             InstanceRecord{.set    = *snapshot,
-                                            .module = found->second,
-                                            .state  = InstanceState::Ready});
+    // Every image import and initializer of the closure shares one call
+    // allowance (§6.7, §7.8).
+    auto armed     = impl.arm(options.budget, nullptr);
+    const auto pin = impl.arena().cellCount();
+    std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> made;
+    std::vector<ModuleId> visiting;
+    auto body = impl.instantiateBody(*snapshot, found->second, made, visiting);
+    const auto used = impl.sample(armed, 0);
+    impl.restore(armed, used, nullptr);
+    if (!body) return std::unexpected(std::move(body.error()));
+    if (auto failed = impl.runInitializers(*body, options.budget)) {
+      // The images the import made are garbage now; nothing names them.
+      (void)pin;
+      Fault out = fault(FaultKind::InitializationFailed,
+                        "an initializer of " + module.hex() +
+                            " failed: " + failed->message);
+      out.cause = std::make_shared<const Fault>(std::move(*failed));
+      return std::unexpected(std::move(out));
+    }
+    auto bits = impl.issue(HandleKind::Instance,
+                           InstanceRecord{.set    = *snapshot,
+                                          .module = found->second,
+                                          .state  = InstanceState::Ready,
+                                          .body   = std::move(*body),
+                                          .root   = {}});
+    if (!bits) return std::unexpected(std::move(bits.error()));
+    return handleOf<InstanceHandle>(*bits);
+  });
+}
+
+Result<InstanceHandle>
+Context::dependencyInstance(const InstanceHandle root,
+                            const ModuleId &module) noexcept {
+  return guarded([&]() -> Result<InstanceHandle> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    auto record =
+        impl.record<InstanceRecord>(bitsOf(root), HandleKind::Instance);
+    if (!record) return std::unexpected(std::move(record.error()));
+    if ((*record)->root)
+      return std::unexpected(fault(FaultKind::InvalidHandle,
+                                   "a dependency instance is not a root"));
+    const auto &closure = (*record)->body->closure;
+    const auto member   = std::ranges::find_if(
+        closure, [&](const auto &body) { return body->id == module; });
+    if (member == closure.end())
+      return std::unexpected(
+          fault(FaultKind::MissingModule,
+                module.hex() + " is not in the instance's closure"));
+    const auto index = (*record)->set->byId.find(module);
+    if (index == (*record)->set->byId.end())
+      return std::unexpected(
+          fault(FaultKind::MissingModule, module.hex() + " is not in the set"));
+    // Owned by nobody: it ends with the root's unload, which retires it.
+    auto bits = impl.issue(HandleKind::Instance,
+                           InstanceRecord{.set    = (*record)->set,
+                                          .module = index->second,
+                                          .state  = InstanceState::Ready,
+                                          .body   = *member,
+                                          .root   = bitsOf(root)});
     if (!bits) return std::unexpected(std::move(bits.error()));
     return handleOf<InstanceHandle>(*bits);
   });
@@ -1008,6 +1662,11 @@ Result<void> Context::drain(const InstanceHandle instance) noexcept {
     auto record =
         impl_->record<InstanceRecord>(bitsOf(instance), HandleKind::Instance);
     if (!record) return std::unexpected(std::move(record.error()));
+    if ((*record)->root)
+      return std::unexpected(fault(FaultKind::InvalidState,
+                                   "a dependency instance drains with its "
+                                   "root"));
+    for (const auto &member : (*record)->body->closure) member->draining = true;
     (*record)->state = InstanceState::Draining;
     return {};
   });
@@ -1015,15 +1674,31 @@ Result<void> Context::drain(const InstanceHandle instance) noexcept {
 
 Result<void> Context::unload(const InstanceHandle instance) noexcept {
   return guarded([&]() -> Result<void> {
-    if (auto refusal = impl_->entryRefusal())
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
       return std::unexpected(std::move(*refusal));
-    if (!impl_->stack.empty())
+    if (!impl.stack.empty())
       return std::unexpected(fault(FaultKind::OpenScope,
                                    "unload waits until no scope or stream is "
                                    "open"));
-    auto slot = impl_->find(bitsOf(instance), HandleKind::Instance);
-    if (!slot) return std::unexpected(std::move(slot.error()));
-    impl_->retire(unpackHandle(bitsOf(instance)).slot, SlotEnd::Expired);
+    auto record =
+        impl.record<InstanceRecord>(bitsOf(instance), HandleKind::Instance);
+    if (!record) return std::unexpected(std::move(record.error()));
+    if ((*record)->root)
+      return std::unexpected(fault(FaultKind::InvalidState,
+                                   "a dependency instance unloads with its "
+                                   "root"));
+    const auto body = (*record)->body;
+    for (const auto &member : body->closure) member->unloaded = true;
+    // The root's dependency handles end with it, and the images are garbage.
+    const auto rootBits = bitsOf(instance);
+    for (std::uint32_t index = 0; index < impl.slots.size(); ++index)
+      if (const auto *other =
+              std::get_if<InstanceRecord>(&impl.slots[index].payload);
+          other != nullptr && impl.slots[index].live && other->root &&
+          *other->root == rootBits)
+        impl.retire(index, SlotEnd::Expired);
+    impl.retire(unpackHandle(rootBits).slot, SlotEnd::Expired);
     return {};
   });
 }
@@ -1089,8 +1764,26 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
         .convention = Convention::Wing,
         .inputs     = {},
         .outputs    = {},
-        .blame      = SymbolRef{.module = symModule.id, .key = (*sym)->key}};
-    if (impl.stdlib().routineOf((*sym)->entry)) {
+        .blame      = SymbolRef{.module = symModule.id, .key = (*sym)->key},
+        .yield      = {},
+        .body       = {}};
+    if (!symModule.installer) {
+      // A published generation's image-class export runs in the instance's
+      // image; the published cells are its template and never execute.
+      const auto &body    = (*inst)->body;
+      const auto exported = body->exports.find((*sym)->symbol);
+      if (exported == body->exports.end())
+        return std::unexpected(
+            fault(FaultKind::Unsupported,
+                  "export " + keyName((*sym)->key) + " of " + symModule.path +
+                      " is not a wing-bound routine, generator or initializer; "
+                      "its calling convention is OAF-12's"));
+      callable.entry   = exported->second.entry;
+      callable.inputs  = impl.core().inputsOf(callable.entry);
+      callable.outputs = impl.core().outputsOf(callable.entry);
+      callable.yield   = exported->second.yield;
+      callable.body    = body;
+    } else if (impl.stdlib().routineOf((*sym)->entry)) {
       callable.convention = Convention::Host;
     } else if (const auto params =
                    impl.stdlib().wingParameters((*sym)->entry)) {
@@ -1134,9 +1827,14 @@ Invocation Context::invoke(CallScope &scope,
     auto instance =
         impl.record<InstanceRecord>((*callee)->instance, HandleKind::Instance);
     if (!instance) return failed(std::move(instance.error()));
-    if ((*instance)->state == InstanceState::Draining)
+    if ((*instance)->state == InstanceState::Draining ||
+        ((*instance)->body && (*instance)->body->draining))
       return failed(fault(FaultKind::InvalidState,
                           "the instance is draining and takes no new call"));
+    if ((*callee)->body && (*callee)->body->activationOpen)
+      return failed(refused(RefusalReason::ActivationOpen,
+                            "a stream over an export of this instance's "
+                            "image is open"));
     if (!request.named.empty())
       return failed(refused(RefusalReason::NamedActualRefused,
                             "the routine accepts positional actuals only"));
@@ -1283,6 +1981,722 @@ Result<void> Context::releaseBits(const std::uint64_t bits,
   });
 }
 
+// -- lifecycle (§6.7, §6.9)
+// ------------------------------------------------------
+
+struct ContextAccess {
+  [[nodiscard]] static Context::Impl &impl(const Context &context) noexcept {
+    return *context.impl_;
+  }
+  template <class H>
+  [[nodiscard]] static std::uint64_t bits(const H handle) noexcept {
+    return handle.bits_;
+  }
+  template <class H>
+  [[nodiscard]] static H handle(const std::uint64_t bits) noexcept {
+    return H{bits};
+  }
+};
+
+const BaseRanges *Context::Impl::baseRanges() {
+  if (base == nullptr || base->manifold == nullptr || base->reader == nullptr)
+    return nullptr;
+  auto &entry            = shared->entryFor(base);
+  const Manifold &source = *base->manifold;
+  const auto stdlibDim   = core().dims().stdlib;
+  const auto idDim       = (*dims)[ModuleDim::Id];
+  const auto home        = core().home();
+  // Built by whichever context of this base needs it first, while any other
+  // waits, and read without a lock afterwards (§6.4).
+  std::call_once(entry.once, [&] {
+    if (isEphemeral(stdlibDim) || isEphemeral(idDim) || isEphemeral(home))
+      return;
+    std::vector<CellRef> dimensions(source.dimensions().begin(),
+                                    source.dimensions().end());
+    if (const auto dimsDim = source.dimsDimension())
+      dimensions.push_back(*dimsDim);
+    for (const CellRef module : rankAfter(source, home, stdlibDim)) {
+      if (!source.linked(module, idDim, DimVector::POS)) continue;
+      auto closure =
+          walkModuleClosure(source, *base->reader,
+                            {.module     = module,
+                             .home       = home,
+                             .dimensions = dimensions,
+                             .maxCells   = limits.moduleMaxClosureCells});
+      if (!closure || !closure->recordedId) continue;
+      auto cells = closure->copySet;
+      std::ranges::sort(cells);
+      entry.ranges.modules.push_back({.module = module,
+                                      .id     = *closure->recordedId,
+                                      .cells  = std::move(cells)});
+    }
+  });
+  return &entry.ranges;
+}
+
+namespace {
+
+/// Whether an export of @p kind with @p routine runs from the instance image
+/// (§6.4's table): a wing-bound routine, generator or initializer, a graph
+/// entry, or a fragment.
+[[nodiscard]] bool imageClass(const SymbolKind kind,
+                              const std::optional<RoutineDescriptor> &routine) {
+  switch (kind) {
+  case SymbolKind::GraphEntry:
+  case SymbolKind::Fragment:
+  case SymbolKind::Initializer:
+    return true;
+  case SymbolKind::Routine:
+  case SymbolKind::Generator:
+    return !routine || routine->convention == CallConvention::WingRoutine;
+  default:
+    return false;
+  }
+}
+
+/// The cells of a reference-cell chain `owner +dim`, `+d.step`, as their
+/// targets.
+[[nodiscard]] std::vector<CellRef> referenceTargets(const VortexCore &core,
+                                                    const CellRef owner,
+                                                    const DimRef dim) {
+  std::vector<CellRef> out;
+  for (const CellRef record :
+       recordChain(core.arena(), owner, dim, core.dims().step))
+    if (const auto target = core.arena().handleTarget(record))
+      out.push_back(*target);
+  return out;
+}
+
+/// The instruction cells of a module's op enumeration (§6.2).
+[[nodiscard]] std::vector<CellRef> opEnumeration(const VortexCore &core,
+                                                 const ModuleDimensions &dims,
+                                                 const CellRef module) {
+  std::vector<CellRef> out;
+  const auto record =
+      core.arena().linked(module, dims[ModuleDim::Ops], DimVector::POS);
+  if (!record) return out;
+  const auto head =
+      core.arena().linked(*record, core.dims().values, DimVector::POS);
+  if (!head) return out;
+  for (const CellRef member :
+       zigzag::rank(core.arena(), *head, core.dims().step))
+    if (const auto target = core.arena().handleTarget(member))
+      out.push_back(*target);
+  return out;
+}
+
+} // namespace
+
+Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
+    const SetRef &set, const std::size_t index,
+    std::unordered_map<ModuleId, std::shared_ptr<InstanceBody>> &made,
+    std::vector<ModuleId> &visiting) {
+  const SetEntry &entry = set->modules[index];
+  if (const auto found = made.find(entry.id); found != made.end())
+    return found->second;
+  if (std::ranges::find(visiting, entry.id) != visiting.end())
+    return std::unexpected(
+        fault(FaultKind::DependencyCycle, entry.path + " depends on itself"));
+  auto body       = std::make_shared<InstanceBody>();
+  body->id        = entry.id;
+  body->module    = entry.module;
+  body->installer = entry.installer;
+  if (entry.installer) {
+    // Built per context and run in place: an installer module's instance is
+    // a registry record with no image (§6.4, §7.10).
+    body->closure.push_back(body);
+    made.emplace(entry.id, body);
+    return body;
+  }
+
+  // The id at instantiate, one rule (§6.9): a generation built here is
+  // walked on every instance; a base-resident one only when a shadow lies in
+  // its range.
+  bool walk = isEphemeral(entry.module);
+  if (!walk && arena().shadowCount() != 0)
+    if (const auto *ranges = baseRanges())
+      for (const auto &range : ranges->modules)
+        if (range.module == entry.module)
+          for (const CellRef shadow : arena().shadowOrder())
+            if (shadow != entry.module &&
+                std::ranges::binary_search(range.cells, shadow))
+              walk = true;
+  const auto dimensions = dimensionRank(core());
+  const ClosureWalkRequest request{.module     = entry.module,
+                                   .home       = core().home(),
+                                   .dimensions = dimensions,
+                                   .maxCells   = limits.moduleMaxClosureCells};
+  if (walk) {
+    auto closure = walkModuleClosure(arena(), nullptr, request);
+    if (!closure) return std::unexpected(std::move(closure.error()));
+    if (closure->recordedId != closure->id)
+      return std::unexpected(
+          fault(FaultKind::IdentityMismatch,
+                entry.path + "'s cells hash to " + closure->id.hex() +
+                    ", not its recorded id: they were written after it was "
+                    "computed"));
+  }
+  auto info = readModuleInfo(core(), *dims, entry.module);
+  if (!info) return std::unexpected(std::move(info.error()));
+  for (const auto &service : info->services) {
+    if (!service.required) continue;
+    const auto have =
+        std::ranges::find(services, service.service, &ProvidedService::service);
+    if (have == services.end() || have->version < service.minVersion)
+      return std::unexpected(fault(FaultKind::MissingService,
+                                   entry.path + " needs service " +
+                                       service.service + " " +
+                                       std::to_string(service.minVersion)));
+  }
+
+  visiting.push_back(entry.id);
+  for (const auto &dependency : info->dependencies) {
+    const auto found = set->byId.find(dependency.id);
+    if (found == set->byId.end())
+      return std::unexpected(
+          fault(FaultKind::MissingModule, entry.path + " depends on " +
+                                              dependency.id.hex() +
+                                              ", which is not in the set"));
+    auto dep = instantiateBody(set, found->second, made, visiting);
+    if (!dep) return std::unexpected(std::move(dep.error()));
+    for (const auto &member : (*dep)->closure)
+      if (std::ranges::find(body->closure, member) == body->closure.end())
+        body->closure.push_back(member);
+  }
+  visiting.pop_back();
+
+  // The instance image: the closure of the image-class exports, the partial
+  // walk from their symbols plus the module cell, imported privately (§6.9).
+  std::vector<CellRef> symbols;
+  std::vector<const ExportInfo *> infos;
+  std::size_t at = 0;
+  for (const CellRef symbol :
+       rankAfter(arena(), entry.module, core().dims().symbols)) {
+    if (at >= info->exports.size()) break;
+    const ExportInfo &exported = info->exports[at++];
+    if (!imageClass(exported.kind, exported.routine)) continue;
+    symbols.push_back(symbol);
+    infos.push_back(&exported);
+  }
+  if (!symbols.empty()) {
+    auto image = walkPartialClosure(arena(), nullptr, request, symbols);
+    if (!image) return std::unexpected(std::move(image.error()));
+    std::vector<CellRef> order{entry.module};
+    order.insert(order.end(), image->begin(), image->end());
+    auto imported = importCells(core(), arena(), nullptr,
+                                {.order           = order,
+                                 .dimensions      = dimensions,
+                                 .sourceHome      = core().home(),
+                                 .skipSymbolLinks = true});
+    if (!imported) return std::unexpected(std::move(imported.error().fault));
+    const auto &map = imported->cellMap;
+    body->image     = map.at(entry.module);
+    for (const auto &[from, to] : map) body->imageCells.push_back(to);
+    // The image's symbol rank holds exactly its image-class symbols, in rank
+    // order, so graft and learn find them (§11.3).
+    CellRef previous = *body->image;
+    for (const CellRef symbol : symbols) {
+      const CellRef copy = map.at(symbol);
+      zigzag::expectWritten(
+          arena().link(previous, core().dims().symbols, DimVector::POS, copy));
+      previous = copy;
+    }
+    std::vector<CellRef> ops;
+    for (const CellRef op : opEnumeration(core(), *dims, entry.module))
+      if (const auto copy = map.find(op); copy != map.end())
+        ops.push_back(copy->second);
+    if (auto registered = vm().registerProgramOps(ops); !registered)
+      return std::unexpected(
+          malformed(RefusalReason::MalformedDescriptor, registered.error()));
+    const auto definitions =
+        referenceTargets(core(), entry.module, (*dims)[ModuleDim::Definition]);
+    for (std::size_t i = 0; i < symbols.size(); ++i) {
+      const auto source = exportEntry(core(), symbols[i]);
+      if (!source || !map.contains(*source)) continue;
+      ImageExport exported{
+          .kind = infos[i]->kind, .entry = map.at(*source), .yield = {}};
+      if (infos[i]->routine && infos[i]->routine->yield) {
+        const auto &yield = *infos[i]->routine->yield;
+        const auto image  = [&](const DefinitionRef ref) {
+          return ref.index < definitions.size() &&
+                         map.contains(definitions[ref.index])
+                      ? std::optional<CellRef>{map.at(definitions[ref.index])}
+                      : std::nullopt;
+        };
+        const auto halt = image(yield.haltOp);
+        if (!halt)
+          return std::unexpected(
+              malformed(RefusalReason::MalformedDescriptor,
+                        "the yield point of " + keyName(infos[i]->key) +
+                            " names no instruction of its image"));
+        exported.yield = YieldCells{.halt = *halt,
+                                    .out = yield.outCell ? image(*yield.outCell)
+                                                         : std::nullopt};
+      }
+      body->exports.emplace(symbols[i], exported);
+    }
+  }
+  body->closure.push_back(body);
+  made.emplace(entry.id, body);
+  return body;
+}
+
+std::optional<Fault>
+Context::Impl::runInitializers(const std::shared_ptr<InstanceBody> &root,
+                               const BudgetLimit &budget) {
+  for (const auto &member : root->closure)
+    for (const auto &[symbol, exported] : member->exports) {
+      if (exported.kind != SymbolKind::Initializer) continue;
+      // Each initializer runs as a call under §7.5, with its own sentinel
+      // and mark, and its Returned end is scanned (§6.4).
+      const CellRef cursor   = pool[0];
+      const std::size_t base = vm().choiceDepth();
+      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp());
+      const auto serial = nextSerial++;
+      stack.push_back(Entry{.serial    = serial,
+                            .base      = base,
+                            .cursor    = cursor,
+                            .remainder = budget,
+                            .handles   = {},
+                            .stream    = {}});
+      CallableRecord callee{
+          .instance   = 0,
+          .module     = member->module,
+          .entry      = exported.entry,
+          .convention = Convention::Wing,
+          .inputs     = {},
+          .outputs    = core().outputsOf(exported.entry),
+          .blame      = SymbolRef{.module = member->id, .key = std::string{}},
+          .yield      = {},
+          .body       = member};
+      const auto done =
+          invoke(stack.back(), callee, {},
+                 CallRequest{.callee     = Context::handleOf<CallableHandle>(0),
+                             .positional = {},
+                             .named      = {},
+                             .budget     = budget,
+                             .cancellation = {}});
+      const auto *failed = std::get_if<Failed>(&done.outcome);
+      endTop(failed != nullptr ? ScopeEnd::Rollback : ScopeEnd::Commit);
+      if (failed != nullptr) return failed->fault;
+      if (!std::holds_alternative<Returned>(done.outcome))
+        return fault(FaultKind::Internal, "an initializer did not return");
+    }
+  return std::nullopt;
+}
+
+Result<PublishResult>
+Context::publish(const std::optional<ModuleSetHandle> base,
+                 const std::span<const ModuleHandle> modules,
+                 const PublishOptions &options) noexcept {
+  return guarded([&]() -> Result<PublishResult> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    if (auto refusal = impl.openScopeRefusal("publish"))
+      return std::unexpected(std::move(*refusal));
+    std::vector<std::uint32_t> records;
+    for (const auto module : modules) {
+      auto slot = impl.find(bitsOf(module), HandleKind::Module);
+      if (!slot) return std::unexpected(std::move(slot.error()));
+      records.push_back(unpackHandle(bitsOf(module)).slot);
+    }
+    if (base) {
+      auto set = impl.setOf(bitsOf(*base));
+      if (!set) return std::unexpected(std::move(set.error()));
+      // With replaceExistingPath the base is consumed once the arguments
+      // are valid, even if a later step is declined (§7.14).
+      if (options.replaceExistingPath)
+        impl.retire(unpackHandle(bitsOf(*base)).slot, SlotEnd::Released);
+    }
+    bool retiredOld = false;
+    if (options.replaceExistingPath)
+      for (const auto index : records) {
+        const auto &record = std::get<ModuleRecord>(impl.slots[index].payload);
+        const auto path    = impl.arena().textOf(record.module);
+        const auto old     = findModuleByPath(impl.core(), path);
+        if (!old || *old == record.module) continue;
+        const auto oldId = recordedModuleId(impl.core(), *impl.dims, *old);
+        if (!oldId || *oldId == record.id) continue;
+        // A live dependent, or any handle that names the old generation,
+        // keeps it live beside the new one.
+        if (impl.named(*old)) continue;
+        if (!retireModule(impl.core(), *oldId)) continue;
+        if (const auto generation =
+                std::ranges::find(impl.generations, *old, &Generation::module);
+            generation != impl.generations.end())
+          generation->retired = true;
+        retiredOld = true;
+      }
+    const bool popped = retiredOld && impl.popRegions();
+    // Collects first, so the region holds the generation and no garbage.
+    const bool collected = impl.maybeCollect(true);
+    const auto before    = impl.pinned();
+    Region region{.lo = before, .hi = before, .modules = {}};
+    for (const auto index : records) {
+      auto &record   = std::get<ModuleRecord>(impl.slots[index].payload);
+      auto published = publishModule(impl.core(), record.module);
+      if (!published) return std::unexpected(std::move(published.error()));
+      if (record.published || *published != record.module) continue;
+      record.published = true;
+      auto cells       = record.cells;
+      std::ranges::sort(cells);
+      impl.generations.push_back(Generation{.module  = record.module,
+                                            .id      = record.id,
+                                            .cells   = std::move(cells),
+                                            .retired = false});
+      region.modules.push_back(record.module);
+    }
+    if (!region.modules.empty()) {
+      region.hi = static_cast<std::uint32_t>(impl.arena().cellCount());
+      impl.regions.push_back(std::move(region));
+      impl.kept = 0;
+    }
+    auto set = impl.issue(HandleKind::ModuleSet, impl.snapshot());
+    if (!set) return std::unexpected(std::move(set.error()));
+    return PublishResult{.set = handleOf<ModuleSetHandle>(*set),
+                         .oldGenerationCollected = popped && collected};
+  });
+}
+
+Result<ModuleSetHandle> Context::retire(const ModuleSetHandle base,
+                                        const ModuleId &module) noexcept {
+  return guarded([&]() -> Result<ModuleSetHandle> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    if (auto refusal = impl.openScopeRefusal("retire"))
+      return std::unexpected(std::move(*refusal));
+    auto set = impl.setOf(bitsOf(base));
+    if (!set) return std::unexpected(std::move(set.error()));
+    const auto cell = findModuleById(impl.core(), *impl.dims, module);
+    if (auto done = retireModule(impl.core(), module); !done)
+      return std::unexpected(std::move(done.error()));
+    if (cell)
+      if (const auto generation =
+              std::ranges::find(impl.generations, *cell, &Generation::module);
+          generation != impl.generations.end())
+        generation->retired = true;
+    auto next = impl.issue(HandleKind::ModuleSet, impl.snapshot());
+    if (!next) return std::unexpected(std::move(next.error()));
+    return handleOf<ModuleSetHandle>(*next);
+  });
+}
+
+Result<ExportInfo> Context::describe(const ModuleSetHandle set,
+                                     const SymbolRef &symbol) noexcept {
+  return guarded([&]() -> Result<ExportInfo> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    auto snapshot = impl.setOf(bitsOf(set));
+    if (!snapshot) return std::unexpected(std::move(snapshot.error()));
+    const auto found = (*snapshot)->byId.find(symbol.module);
+    if (found == (*snapshot)->byId.end())
+      return std::unexpected(
+          fault(FaultKind::MissingModule,
+                "no module " + symbol.module.hex() + " in the set"));
+    const SetEntry &entry = (*snapshot)->modules[found->second];
+    if (entry.installer) {
+      // An installer module has no records to read until OAF-8 gives it
+      // its descriptors: its routines are host or in-place wing routines.
+      const auto cell =
+          resolveExport(impl.core(), *impl.dims, entry.module, symbol.key);
+      if (!cell) return std::unexpected(std::move(cell.error()));
+      const auto target = exportEntry(impl.core(), *cell);
+      const bool host   = target && impl.stdlib().routineOf(*target);
+      return ExportInfo{
+          .key      = symbol.key,
+          .kind     = host ? SymbolKind::HostRoutine : SymbolKind::Routine,
+          .routine  = RoutineDescriptor{.convention =
+                                           host ? CallConvention::Host
+                                                 : CallConvention::WingRoutine},
+          .logic    = {},
+          .payloads = {}};
+    }
+    auto info = readModuleInfo(impl.core(), *impl.dims, entry.module);
+    if (!info) return std::unexpected(std::move(info.error()));
+    for (auto &exported : info->exports)
+      if (exported.key == symbol.key) return std::move(exported);
+    return std::unexpected(
+        fault(FaultKind::MissingSymbol,
+              entry.path + " exports no " + keyName(symbol.key)));
+  });
+}
+
+Result<ModuleInfo> Context::inspect(const ModuleHandle module) noexcept {
+  return guarded([&]() -> Result<ModuleInfo> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    auto record = impl.record<ModuleRecord>(bitsOf(module), HandleKind::Module);
+    if (!record) return std::unexpected(std::move(record.error()));
+    return readModuleInfo(impl.core(), *impl.dims, (*record)->module);
+  });
+}
+
+Result<OwnedValue> Context::readExport(CallScope &scope,
+                                       const SymbolHandle symbol,
+                                       const InstanceHandle instance) noexcept {
+  return guarded([&]() -> Result<OwnedValue> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    if (scope.context_ != this || impl.entryOf(scope.serial_) == nullptr)
+      return std::unexpected(fault(FaultKind::InvalidState,
+                                   "the scope is not open in this context"));
+    if (impl.stack.back().serial != scope.serial_)
+      return std::unexpected(
+          fault(FaultKind::NotInnermost, "an entry sits above the scope"));
+    auto sym = impl.record<SymbolRecord>(bitsOf(symbol), HandleKind::Symbol);
+    if (!sym) return std::unexpected(std::move(sym.error()));
+    auto inst =
+        impl.record<InstanceRecord>(bitsOf(instance), HandleKind::Instance);
+    if (!inst) return std::unexpected(std::move(inst.error()));
+    const SetEntry &module = (*sym)->set->modules[(*sym)->module];
+    if (module.module != (*inst)->body->module)
+      return std::unexpected(
+          fault(FaultKind::InvalidHandle,
+                "the instance was not instantiated from the symbol's module"));
+    if ((*sym)->kind != SymbolKind::Data)
+      return std::unexpected(fault(
+          FaultKind::Unsupported,
+          (*sym)->kind == SymbolKind::View
+              ? "a View export needs its frontend's validator"
+              : "readExport reads a Data export; this one is another kind"));
+    const CellRef entry = (*sym)->entry;
+    // A leaf is read by value; a tree is copied into the scope's cells, the
+    // partial walk from the entry, so no handle aliases the module (§7.3).
+    const auto dimensions = dimensionRank(impl.core());
+    const ClosureWalkRequest request{.module     = module.module,
+                                     .home       = impl.core().home(),
+                                     .dimensions = dimensions,
+                                     .maxCells =
+                                         impl.limits.moduleMaxClosureCells};
+    const std::array<CellRef, 1> roots{entry};
+    auto tree = walkPartialClosure(impl.arena(), nullptr, request, roots);
+    if (!tree) return std::unexpected(std::move(tree.error()));
+    if (tree->size() == 1 && !impl.arena().handleTarget(entry)) {
+      const auto value = impl.core().render(entry);
+      if (!value) return impl.own(Absent{});
+      return impl.fromCellValue(*value, scope.serial_);
+    }
+    auto armed    = impl.arm(BudgetLimit{}, &impl.stack.back());
+    auto imported = importCells(impl.core(), impl.arena(), nullptr,
+                                {.order           = *tree,
+                                 .dimensions      = dimensions,
+                                 .sourceHome      = impl.core().home(),
+                                 .skipSymbolLinks = true});
+    impl.restore(armed, impl.sample(armed, 0), &impl.stack.back());
+    if (!imported) return std::unexpected(std::move(imported.error().fault));
+    auto handle = impl.issueCell(imported->cellMap.at(entry), scope.serial_);
+    if (!handle) return std::unexpected(std::move(handle.error()));
+    return impl.own(Reference{*handle});
+  });
+}
+
+StreamPull Context::pull(const StreamHandle stream,
+                         const PullOptions &options) noexcept {
+  const auto failed = [](Fault error) {
+    return StreamPull{.outcome = Failed{std::move(error)}, .usage = {}};
+  };
+  try {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal()) return failed(std::move(*refusal));
+    auto record = impl.record<StreamRecord>(bitsOf(stream), HandleKind::Stream);
+    if (!record) return failed(std::move(record.error()));
+    const auto slot = unpackHandle(bitsOf(stream)).slot;
+    if (impl.stack.empty() || impl.stack.back().stream != slot)
+      return failed(
+          fault(FaultKind::NotInnermost, "an entry sits above the stream"));
+    return impl.pull(**record, impl.stack.back(), options);
+  } catch (const std::exception &error) {
+    return failed(internalFault(error));
+  }
+}
+
+Result<void> Context::close(const StreamHandle stream,
+                            const CloseMode mode) noexcept {
+  return guarded([&]() -> Result<void> {
+    auto &impl = *impl_;
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    auto record = impl.record<StreamRecord>(bitsOf(stream), HandleKind::Stream);
+    if (!record) return std::unexpected(std::move(record.error()));
+    const auto slot = unpackHandle(bitsOf(stream)).slot;
+    if (impl.stack.empty() || impl.stack.back().stream != slot)
+      return std::unexpected(
+          fault(FaultKind::NotInnermost, "an entry sits above the stream"));
+    impl.closeTop(mode);
+    return {};
+  });
+}
+
+Result<ModuleHandle> ModuleBuilder::finish(Context &context,
+                                           const LinkOptions &options) {
+  return guarded([&]() -> Result<ModuleHandle> {
+    auto &impl = ContextAccess::impl(context);
+    if (auto refusal = impl.entryRefusal())
+      return std::unexpected(std::move(*refusal));
+    if (auto refusal = impl.openScopeRefusal("finish"))
+      return std::unexpected(std::move(*refusal));
+    if (dependencies_.size() > impl.limits.moduleMaxDependencies)
+      return std::unexpected(malformed(
+          RefusalReason::MalformedDescriptor,
+          path_ +
+              " names more dependencies than vortex.module.max_dependencies"));
+    if (exports_.size() > impl.limits.moduleMaxDescriptorRecords)
+      return std::unexpected(
+          malformed(RefusalReason::MalformedDescriptor,
+                    path_ + " has more export records than "
+                            "vortex.module.max_descriptor_records"));
+    // Verify what the module needs before any cell is written (§6.7).
+    for (const auto &extension : extensions_)
+      if (extension.required)
+        return std::unexpected(Fault{.kind    = FaultKind::Unsupported,
+                                     .detail  = ExtensionDetail{extension.id},
+                                     .message = path_ + " requires extension " +
+                                                extension.id}); // core has none
+    for (const auto &service : services_) {
+      if (!service.required) continue;
+      const auto have = std::ranges::find(impl.services, service.service,
+                                          &ProvidedService::service);
+      if (have == impl.services.end() || have->version < service.minVersion)
+        return std::unexpected(
+            fault(FaultKind::MissingService,
+                  path_ + " needs service " + service.service + " " +
+                      std::to_string(service.minVersion) +
+                      ", which the context's setup did not install"));
+    }
+    {
+      const std::scoped_lock lock{impl.shared->mutex};
+      for (const auto &record : exports_)
+        for (const auto &payload : record.payloads) {
+          if (!payload.required) continue;
+          const auto schema = impl.shared->schemas.find(payload.namespaceId);
+          if (schema == impl.shared->schemas.end() ||
+              schema->second < payload.version)
+            return std::unexpected(
+                Fault{.kind    = FaultKind::Unsupported,
+                      .detail  = ExtensionDetail{payload.namespaceId},
+                      .message = "no schema for required payload " +
+                                 payload.namespaceId + " " +
+                                 std::to_string(payload.version)});
+        }
+    }
+    for (const CellRef op : ops_) {
+      const auto value = source_->arena().asInt64(op);
+      if (!value || !opcodeKindAt(*value))
+        return std::unexpected(
+            malformed(RefusalReason::MalformedDescriptor,
+                      "op " + std::to_string(op) + " of " + path_ +
+                          " holds no opcode ordinal of the runtime's table"));
+    }
+    SetRef against;
+    if (options.against) {
+      auto set = impl.setOf(ContextAccess::bits(*options.against));
+      if (!set) return std::unexpected(std::move(set.error()));
+      against = *set;
+    } else {
+      against = impl.snapshot();
+    }
+    for (const auto &dependency : dependencies_)
+      if (!against->byId.contains(dependency.id))
+        return std::unexpected(
+            fault(FaultKind::MissingModule, path_ + " depends on " +
+                                                dependency.id.hex() +
+                                                ", which is not in the set"));
+
+    auto built = build();
+    if (!built) return std::unexpected(std::move(built.error()));
+    auto &source          = *source_;
+    const auto sourceDims = dimensionRank(source);
+    auto closure =
+        walkModuleClosure(source.arena(), nullptr,
+                          {.module     = built->module,
+                           .home       = source.home(),
+                           .dimensions = sourceDims,
+                           .maxCells   = impl.limits.moduleMaxClosureCells});
+    if (!closure) return std::unexpected(std::move(closure.error()));
+
+    CellRef module = built->module;
+    std::vector<CellRef> cells;
+    auto armed = impl.arm(BudgetLimit{}, nullptr);
+    if (&source.arena() == &impl.arena()) {
+      cells = closure->copySet;
+    } else {
+      // The compiler's own core is the source: its dimensions map to the
+      // context's by name and its text is copied as text (§6.9).
+      auto imported = importCells(impl.core(), source.arena(), nullptr,
+                                  {.order           = closure->copySet,
+                                   .dimensions      = sourceDims,
+                                   .sourceHome      = source.home(),
+                                   .skipSymbolLinks = false});
+      if (!imported) {
+        impl.restore(armed, impl.sample(armed, 0), nullptr);
+        return std::unexpected(std::move(imported.error().fault));
+      }
+      module = imported->cellMap.at(built->module);
+      for (const CellRef cell : closure->copySet)
+        cells.push_back(imported->cellMap.at(cell));
+    }
+    impl.restore(armed, impl.sample(armed, 0), nullptr);
+
+    // One generation per id: the module the context already has wins, and
+    // the cells built here are left as garbage (§6.7).
+    if (const auto existing =
+            findModuleById(impl.core(), *impl.dims, built->id)) {
+      auto bits =
+          impl.issue(HandleKind::Module, ModuleRecord{.module    = *existing,
+                                                      .id        = built->id,
+                                                      .cells     = {},
+                                                      .published = true});
+      if (!bits) return std::unexpected(std::move(bits.error()));
+      return ContextAccess::handle<ModuleHandle>(*bits);
+    }
+    // The id recomputed in the context equals the compiler's.
+    auto here =
+        walkModuleClosure(impl.arena(), nullptr,
+                          {.module     = module,
+                           .home       = impl.core().home(),
+                           .dimensions = dimensionRank(impl.core()),
+                           .maxCells   = impl.limits.moduleMaxClosureCells});
+    if (!here) return std::unexpected(std::move(here.error()));
+    if (here->id != built->id)
+      return std::unexpected(fault(FaultKind::IdentityMismatch,
+                                   path_ + " hashes to " + here->id.hex() +
+                                       " in the context, not " +
+                                       built->id.hex()));
+    if (auto registered = impl.vm().registerProgramOps(
+            opEnumeration(impl.core(), *impl.dims, module));
+        !registered)
+      return std::unexpected(
+          malformed(RefusalReason::MalformedDescriptor, registered.error()));
+    std::ranges::sort(cells);
+    auto bits =
+        impl.issue(HandleKind::Module, ModuleRecord{.module = module,
+                                                    .id     = built->id,
+                                                    .cells  = std::move(cells),
+                                                    .published = false});
+    if (!bits) return std::unexpected(std::move(bits.error()));
+    return ContextAccess::handle<ModuleHandle>(*bits);
+  });
+}
+
+Result<CellRef> imageModule(Context &context,
+                            const InstanceHandle instance) noexcept {
+  return guarded([&]() -> Result<CellRef> {
+    auto &impl  = ContextAccess::impl(context);
+    auto record = impl.record<InstanceRecord>(ContextAccess::bits(instance),
+                                              HandleKind::Instance);
+    if (!record) return std::unexpected(std::move(record.error()));
+    if (!(*record)->body->image)
+      return std::unexpected(
+          fault(FaultKind::InvalidState, "the instance has no image"));
+    return *(*record)->body->image;
+  });
+}
+
 // -- OwnedValue (needs the Impl) ----------------------------------------------
 
 OwnedValue::~OwnedValue() {
@@ -1381,7 +2795,17 @@ Result<void> CallScope::end(const ScopeEnd how) noexcept {
 // -- Runtime
 // --------------------------------------------------------------------
 
+Runtime::Runtime(const RuntimeLimits &limits)
+    : limits_(limits), shared_(std::make_unique<Shared>()) {}
+
 Runtime::~Runtime() = default;
+
+Runtime *Runtime::registerPayloadSchema(std::string namespaceId,
+                                        const std::uint32_t version) {
+  const std::scoped_lock lock{shared_->mutex};
+  shared_->schemas.insert_or_assign(std::move(namespaceId), version);
+  return this;
+}
 
 Result<std::unique_ptr<Runtime>>
 Runtime::create(const RuntimeOptions &options) noexcept {
@@ -1424,7 +2848,8 @@ Runtime::createContext(const ContextOptions &options) noexcept {
     const auto tag = static_cast<std::uint16_t>(
         (nextContextTag.fetch_add(1, std::memory_order_relaxed) + 1) &
         kContextMask);
-    auto impl = std::make_shared<Context::Impl>(limits_, tag, options.base);
+    auto impl = std::make_shared<Context::Impl>(limits_, tag, options.base,
+                                                shared_.get());
     WorkerContext &w = *impl->worker;
     w.stdlib.setCallCycleBudget(limits_.callMaxCycles)
         ->setGoalIterationBound(limits_.goalMaxIterations);
@@ -1449,16 +2874,6 @@ Runtime::createContext(const ContextOptions &options) noexcept {
 
 // -- engine-side access
 // ---------------------------------------------------------
-
-struct ContextAccess {
-  [[nodiscard]] static Context::Impl &impl(const Context &context) noexcept {
-    return *context.impl_;
-  }
-  template <class H>
-  [[nodiscard]] static std::uint64_t bits(const H handle) noexcept {
-    return handle.bits_;
-  }
-};
 
 WorkerContext &workerOf(Context &context) noexcept {
   return *ContextAccess::impl(context).worker;

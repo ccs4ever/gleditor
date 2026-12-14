@@ -10,10 +10,9 @@
  * or the descriptor validity table of §9.1 forbid, and writes the module's
  * cells unreachable from `d.stdlib`: building never publishes.
  *
- * OAF-11b supplies the data layer: `build()` writes the cells in the source
- * core and records the ModuleId. `finish(Context &, const LinkOptions &)`,
- * which imports that closure into a context's arena, arrives with the
- * Context in OAF-11c.
+ * `build()` writes the cells in the source core and records the ModuleId;
+ * `finish(Context &, const LinkOptions &)` verifies the module, imports that
+ * closure into a context's arena and registers it there.
  */
 #pragma once
 
@@ -65,6 +64,13 @@ struct ContextBase {
 /// the cell; a collection renumbers it. InvalidHandle for a cell the arena
 /// does not hold.
 [[nodiscard]] Result<CellHandle> adopt(Context &context, CellRef cell) noexcept;
+
+/// Registry-only: the module cell of an instance's image (§6.9), valid until
+/// the next collection. A frontend that registers its own state against an
+/// image starts here (VAgent, §11.3). InvalidState for an instance with no
+/// image.
+[[nodiscard]] Result<CellRef> imageModule(Context &context,
+                                          InstanceHandle instance) noexcept;
 
 /// A frontend payload block (§6.2): a cell subtree plus an optional
 /// scalar-only part.
@@ -118,6 +124,13 @@ public:
   /// Initializer, and a routine descriptor that §9.1's validity table
   /// forbids (Malformed{MalformedDescriptor}).
   Result<void> addExport(const Export &record);
+
+  /// build(), then imports the module's closure into @p context's arena with
+  /// importCells (§6.9), verifies it there, and registers its ops: a built,
+  /// unpublished ModuleHandle. A module whose id the context already has
+  /// returns that generation's handle. OpenScope while a scope is open.
+  [[nodiscard]] Result<ModuleHandle> finish(Context &context,
+                                            const LinkOptions &options);
 
   /// Writes the module's cells in the source core, unpublished, computes the
   /// ModuleId over them (module_identity.hpp), and writes the id row last.
