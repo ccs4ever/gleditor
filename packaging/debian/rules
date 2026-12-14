@@ -10,6 +10,10 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 # the package would not be built with the compiler it claims. The Makefile
 # picks the -std flag the compiler accepts, which is what makes gcc work here.
 export CXX = g++
+# And the C compiler to match, for the two vendored zstd .c files: the
+# Makefile otherwise picks clang when it is installed, and dh_dwz cannot read
+# the .debug_addr section clang's DWARF 5 output carries.
+export CC = gcc
 
 # SDL2 rather than SDL3: SDL3 is not in the Debian archive, and "whichever is
 # installed" is not something a package can depend on. The Makefile would pick

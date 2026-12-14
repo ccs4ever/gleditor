@@ -1163,6 +1163,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.pos = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.pos}};
           linkedCount++;
         }
@@ -1171,6 +1172,7 @@ ArenaManifold::snapshotLinks(
             return std::unexpected{EffectiveLinkRefusal::LimitExceeded};
           }
           row.neg = EffectiveLinkNeighbor{
+              std::in_place_type<ForeignRef>,
               ForeignRef{.space = foreignOwner->space, .index = edge.neg}};
           linkedCount++;
         }
