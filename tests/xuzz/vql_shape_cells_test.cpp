@@ -12,10 +12,10 @@
 #include <string>
 #include <vector>
 
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"

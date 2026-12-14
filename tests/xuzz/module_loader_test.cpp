@@ -14,8 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"

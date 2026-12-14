@@ -18,10 +18,10 @@
 #include <vector>
 
 #include "../support/scratch_dir.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/microversion.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 

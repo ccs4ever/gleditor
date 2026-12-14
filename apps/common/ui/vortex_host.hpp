@@ -3,8 +3,8 @@
  * @brief Standardized public interface bridging the Vortex runtime, standard
  * library, and VQL into Zigzag and Xuzz applications.
  */
-#ifndef COMMON_XANADU_VORTEX_HOST_HPP
-#define COMMON_XANADU_VORTEX_HOST_HPP
+#ifndef COMMON_UI_VORTEX_HOST_HPP
+#define COMMON_UI_VORTEX_HOST_HPP
 
 #include <cstdint>
 #include <deque>
@@ -451,4 +451,4 @@ private:
 
 } // namespace zigzag::vortex
 
-#endif // COMMON_XANADU_VORTEX_HOST_HPP
+#endif // COMMON_UI_VORTEX_HOST_HPP

@@ -39,6 +39,7 @@
 
 #include "../support/contract_executor.hpp"
 #include "../support/scratch_dir.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -47,7 +48,6 @@
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/parser.hpp"

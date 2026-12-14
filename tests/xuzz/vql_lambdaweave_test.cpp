@@ -24,6 +24,7 @@
 
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/store.hpp"
@@ -33,7 +34,6 @@
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/vql/execution.hpp"

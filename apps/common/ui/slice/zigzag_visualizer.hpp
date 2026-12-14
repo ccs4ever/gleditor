@@ -6,11 +6,11 @@
 #define ZIGZAG_VISUALIZER_HPP
 
 #include "common/ui/slice/unified_transclusion_engine.hpp"
+#include "common/ui/vortex_host.hpp"
 #include "common/xanadu/link_layout.hpp"
 #include "common/xanadu/quoted_structure.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
-#include "common/xanadu/vortex/vortex_host.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
 #include "common/xanadu/zigzag/presentation_surface.hpp"
 #include "common/xanadu/zigzag/xanadu_projector.hpp"
