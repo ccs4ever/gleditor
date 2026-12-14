@@ -775,13 +775,16 @@ std::vector<Recipe> recipes() {
          const auto depth = a.step(OpcodeKind::ChoiceDepth, {});
          a.halt({depth});
        }});
+  // The barrier is the depth read before the choice, so the cut removes it
+  // and the Fail finds none; Cut writes nothing.
   add({OpcodeKind::Cut,
        [](Asm &a) {
+         const auto depth   = a.step(OpcodeKind::ChoiceDepth, {});
          const auto landing = a.op(OpcodeKind::Nop);
          const auto choice  = a.op(OpcodeKind::Choice);
          a.in(choice, landing);
          a.place(choice);
-         a.step(OpcodeKind::Cut, {a.num(0)});
+         a.step(OpcodeKind::Cut, {depth}, false);
          a.place(a.op(OpcodeKind::Fail));
        },
        "Logic failure"});
