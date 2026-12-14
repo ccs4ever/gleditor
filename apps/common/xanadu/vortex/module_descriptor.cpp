@@ -14,6 +14,7 @@
 
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace zigzag::vortex::abi {
@@ -89,10 +90,145 @@ std::vector<CellRef> recordChain(const ArenaManifold &arena,
 
 namespace {
 
+[[nodiscard]] ParamClass classOfPort(const FramePortKind kind) {
+  switch (kind) {
+  case FramePortKind::Cell:
+    return ParamClass::Cell;
+  case FramePortKind::Stream:
+    return ParamClass::Stream;
+  case FramePortKind::Groups:
+    return ParamClass::Groups;
+  }
+  return ParamClass::Cell;
+}
+
+[[nodiscard]] std::vector<ResultPort> resultsOf(const FrameDescriptor &frame) {
+  std::vector<ResultPort> out;
+  for (const auto &port : frame.resultPorts)
+    out.push_back(
+        {.cls = classOfPort(port.kind), .arity = ResultArity::ExactlyOne});
+  return out;
+}
+
+} // namespace
+
+Result<RoutineDescriptor> deriveFrameRoutine(const VortexVM &vm,
+                                             const CellRef descriptor) {
+  RoutineDescriptor routine{.convention = CallConvention::FrameRoutine};
+  if (const auto frame = vm.frameDescriptor(descriptor)) {
+    for (const auto &port : frame->argumentPorts)
+      routine.parameters.push_back({.name         = {},
+                                    .cls          = classOfPort(port.kind),
+                                    .presence     = Presence::Required,
+                                    .defaultEntry = {}});
+    routine.results = resultsOf(*frame);
+    return routine;
+  }
+  const auto closure = vm.closureDescriptor(descriptor);
+  if (!closure || !closure->frameDescriptor)
+    return std::unexpected(
+        descriptorFault("signature cell " + std::to_string(descriptor) +
+                        " names neither a frame nor a closure descriptor"));
+  const auto frame = vm.frameDescriptor(*closure->frameDescriptor);
+  if (!frame) return std::unexpected(descriptorFault(frame.error().message));
+  // Each formal takes the class of the frame port its Applied input feeds;
+  // Context, Capture and presence-flag inputs are the runtime's (§9.1).
+  routine.parameters.resize(closure->maxFormalCount);
+  for (std::size_t port = 0; port < closure->frameInputs.size(); ++port) {
+    const auto &input = closure->frameInputs[port];
+    if (port >= frame->argumentPorts.size()) break;
+    const auto kind = frame->argumentPorts[port].kind;
+    using Source    = ClosureInputSource;
+    if (input.source == Source::Applied &&
+        input.index < closure->maxFormalCount)
+      routine.parameters[input.index].cls = classOfPort(kind);
+    else if ((input.source == Source::AppliedRest ||
+              input.source == Source::AppliedRestGroups) &&
+             closure->variadicFormalIndex &&
+             *closure->variadicFormalIndex < closure->maxFormalCount)
+      routine.parameters[*closure->variadicFormalIndex].cls =
+          input.source == Source::AppliedRestGroups ? ParamClass::Groups
+                                                    : classOfPort(kind);
+  }
+  for (std::size_t k = 0; k < routine.parameters.size(); ++k) {
+    auto &formal = routine.parameters[k];
+    if (closure->formalNames && k < closure->formalNames->size())
+      formal.name = (*closure->formalNames)[k];
+    if (closure->variadicFormalIndex == k)
+      formal.presence = Presence::Variadic;
+    else if (k >= closure->minFormalCount)
+      formal.presence = Presence::Optional;
+  }
+  for (std::size_t i = 0; i < closure->captureStreamCount; ++i)
+    routine.captures.push_back({.name = {}});
+  routine.namedActuals =
+      closure->formalNames ? NamedActuals::Accept : NamedActuals::Refuse;
+  routine.results = resultsOf(*frame);
+  return routine;
+}
+
+Result<RoutineDescriptor> deriveFragment(const VortexCore &core,
+                                         const CellRef head) {
+  const auto &arena     = core.arena();
+  const auto &dims      = core.dims();
+  const auto descriptor = arena.contains(head)
+                              ? arena.linked(head, dims.values, DimVector::POS)
+                              : std::nullopt;
+  if (!descriptor ||
+      !arena.linked(*descriptor, dims.fragmentResult, DimVector::POS))
+    return std::unexpected(
+        descriptorFault("fragment head " + std::to_string(head) +
+                        " has no descriptor with a d.fragment-result record"));
+  RoutineDescriptor routine{.convention = CallConvention::Fragment};
+  // RunCall's ordered signature: the descriptor's +d.grab chain on +d.step,
+  // each +d.name-labelled. A `$owner` parameter is the callee's prologue's,
+  // not an argument (§11.3).
+  for (auto cell = arena.linked(*descriptor, dims.grab, DimVector::POS);
+       cell && arena.contains(*cell);
+       cell = arena.linked(*cell, dims.step, DimVector::POS)) {
+    const auto label = arena.linked(*cell, dims.name, DimVector::POS);
+    std::optional<std::string> name;
+    if (label) name = arena.textOf(*label);
+    if (name == "$owner") continue;
+    routine.parameters.push_back({.name         = std::move(name),
+                                  .cls          = ParamClass::Cell,
+                                  .presence     = Presence::Required,
+                                  .defaultEntry = {}});
+  }
+  routine.results.push_back(
+      {.cls = ParamClass::Cell, .arity = ResultArity::ExactlyOne});
+  return routine;
+}
+
+std::optional<CellRef> signatureDescriptor(const VortexCore &core,
+                                           const ModuleDimensions &dims,
+                                           const CellRef symbol) {
+  const auto &arena = core.arena();
+  const auto signature =
+      arena.linked(symbol, dims[ModuleDim::Signature], DimVector::POS);
+  if (!signature ||
+      arena.valueKindOf(*signature) != xanadu::ValueKind::OpHandle)
+    return std::nullopt;
+  return arena.handleTarget(*signature);
+}
+
+std::vector<CellRef> graphOutputs(const VortexCore &core,
+                                  const ModuleDimensions &dims,
+                                  const CellRef symbol) {
+  std::vector<CellRef> out;
+  for (const CellRef record : recordChain(
+           core.arena(), symbol, dims[ModuleDim::Output], core.dims().step))
+    if (const auto target = core.arena().handleTarget(record))
+      out.push_back(*target);
+  return out;
+}
+
+namespace {
+
 class ModuleReader {
 public:
-  ModuleReader(const VortexCore &core, const ModuleDimensions &dims)
-      : core_(core), arena_(core.arena()), dims_(dims) {}
+  ModuleReader(const VortexVM &vm, const ModuleDimensions &dims)
+      : vm_(vm), core_(vm.core()), arena_(core_.arena()), dims_(dims) {}
 
   Result<ModuleInfo> read(const CellRef module) {
     ModuleInfo info;
@@ -279,16 +415,46 @@ private:
           (predicate ? " has a predicate key but is not a PredicateSet"
                      : " is a PredicateSet without a predicate key")));
     ExportInfo info{.key = std::move(*key), .kind = *kind};
-    if (const auto signature = field(symbol, ModuleDim::Signature);
-        signature &&
-        arena_.valueKindOf(*signature) != xanadu::ValueKind::OpHandle) {
-      auto routine = readSignature(*signature);
+    const auto entry = exportEntry(core_, symbol);
+    if (const auto signature = field(symbol, ModuleDim::Signature)) {
+      if (arena_.valueKindOf(*signature) == xanadu::ValueKind::OpHandle) {
+        // Form A: the executable descriptor is the truth, so it is derived,
+        // never stored a second time (§9.1).
+        const auto target = arena_.handleTarget(*signature);
+        if (!target || !arena_.contains(*target))
+          return std::unexpected(descriptorFault(
+              "the signature of " + keyName(info.key) + " names no cell"));
+        auto routine = deriveFrameRoutine(vm_, *target);
+        if (!routine) return std::unexpected(routine.error());
+        info.routine = std::move(*routine);
+      } else {
+        auto routine = readSignature(*signature);
+        if (!routine) return std::unexpected(routine.error());
+        info.routine = std::move(*routine);
+      }
+    } else if (info.kind == SymbolKind::Fragment) {
+      if (!entry)
+        return std::unexpected(descriptorFault("fragment " + keyName(info.key) +
+                                               " names no head"));
+      auto routine = deriveFragment(core_, *entry);
       if (!routine) return std::unexpected(routine.error());
       info.routine = std::move(*routine);
+    } else if (entry && (info.kind == SymbolKind::Routine ||
+                         info.kind == SymbolKind::Generator ||
+                         info.kind == SymbolKind::Initializer)) {
+      // Form B: the entry opcode's input and output wings are the
+      // parameter cells, as routineBindings_ held them.
+      RoutineDescriptor routine{.convention = CallConvention::WingRoutine};
+      for (const auto &slot : core_.wingSlots(*entry, DimVector::POS)) {
+        (void)slot;
+        routine.parameters.push_back({});
+      }
+      for (const auto &slot : core_.wingSlots(*entry, DimVector::NEG)) {
+        (void)slot;
+        routine.results.push_back({});
+      }
+      info.routine = std::move(routine);
     }
-    // Forms A to C (a descriptor reference, the entry's wings, the fragment
-    // fields) are derived from the executable descriptors in OAF-12; only
-    // the stored form D is read here.
     if (const auto yield = field(symbol, ModuleDim::Yield)) {
       auto halt = definitionNamed(*yield);
       if (!halt) return std::unexpected(halt.error());
@@ -325,6 +491,7 @@ private:
     return info;
   }
 
+  const VortexVM &vm_;
   const VortexCore &core_;
   const ArenaManifold &arena_;
   const ModuleDimensions &dims_;
@@ -333,14 +500,14 @@ private:
 
 } // namespace
 
-Result<ModuleInfo> readModuleInfo(const VortexCore &core,
+Result<ModuleInfo> readModuleInfo(const VortexVM &vm,
                                   const ModuleDimensions &dims,
                                   const CellRef module) {
-  if (!core.arena().contains(module))
+  if (!vm.core().arena().contains(module))
     return std::unexpected(
         fault(FaultKind::MissingModule, "cell " + std::to_string(module) +
                                             " is not a cell of the arena"));
-  return ModuleReader(core, dims).read(module);
+  return ModuleReader(vm, dims).read(module);
 }
 
 // -- writer: ModuleBuilder ---------------------------------------------------
@@ -491,6 +658,25 @@ Result<void> ModuleBuilder::addExport(const Export &record) {
     return std::unexpected(
         descriptorFault("module " + path_ + " has a second Initializer"));
 
+  if (record.frameSignature &&
+      (record.routine || (record.kind != SymbolKind::Routine &&
+                          record.kind != SymbolKind::Generator &&
+                          record.kind != SymbolKind::ClosureTemplate)))
+    return std::unexpected(descriptorFault(
+        "export " + name +
+        ": a descriptor signature (form A) is for a Routine, Generator or "
+        "ClosureTemplate with no stored signature"));
+  if (record.kind == SymbolKind::ClosureTemplate && !record.frameSignature &&
+      !record.routine)
+    return std::unexpected(descriptorFault("closure template " + name +
+                                           " names no closure descriptor"));
+  if (!record.outputs.empty() && record.kind != SymbolKind::GraphEntry)
+    return std::unexpected(descriptorFault(
+        "export " + name + ": only a GraphEntry has output slots"));
+  for (const auto output : record.outputs)
+    if (output.index >= definitions_.size())
+      return std::unexpected(descriptorFault(
+          "export " + name + " names an output outside the table"));
   if (record.routine && !hasRoutineDescriptor(record.kind))
     return std::unexpected(descriptorFault(
         "export " + name + " is of a kind that has no routine descriptor"));
@@ -777,7 +963,14 @@ Result<BuiltModule> ModuleBuilder::build() {
                                      direct ? entry : write.reference(entry)));
     write.link(symbol, ModuleDim::Kind,
                write.integer(static_cast<std::int64_t>(record.kind)));
-    if (record.routine) write.signature(symbol, *record.routine, definitions_);
+    if (record.routine)
+      write.signature(symbol, *record.routine, definitions_);
+    else if (record.frameSignature)
+      write.link(symbol, ModuleDim::Signature, write.reference(entry));
+    std::vector<CellRef> outputs;
+    for (const auto output : record.outputs)
+      outputs.push_back(write.reference(definitions_[output.index]));
+    write.chain(symbol, ModuleDim::Output, outputs);
     write.payloads(symbol, record.payloads);
     zigzag::expectWritten(arena.link(previous.value_or(module),
                                      source_->dims().symbols, DimVector::POS,

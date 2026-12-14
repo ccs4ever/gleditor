@@ -31,6 +31,7 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_verify.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/reclaim_roots.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
@@ -108,6 +109,8 @@ struct ImageExport {
   SymbolKind kind{SymbolKind::Routine};
   CellRef entry{noCell};
   std::optional<YieldCells> yield;
+  /// A GraphEntry's output slots in the image, in program order (§7.6).
+  std::vector<CellRef> outputs;
 };
 
 /// One instance of a module and the instances of its dependency closure
@@ -129,6 +132,9 @@ struct InstanceBody {
   bool unloaded{false};
   /// A stream over one of the image's exports is open (§6.7).
   bool activationOpen{false};
+  /// The predicate cells of the PredicateSet exports of this module and its
+  /// dependencies, collected once here: a query's custom predicates (§7.6).
+  std::vector<CellRef> predicates;
 };
 
 enum class InstanceState : std::uint8_t { Ready, Draining };
@@ -141,10 +147,15 @@ struct InstanceRecord {
   std::optional<std::uint64_t> root;
 };
 
-enum class Convention : std::uint8_t { Host, Wing };
+/// How a callable is entered (§7.6): a Host routine through the stdlib, a
+/// wing routine in place, and a frame, closure or fragment through a
+/// trampoline the call builds in its own cell range.
+enum class Convention : std::uint8_t { Host, Wing, Frame, Closure, Fragment };
 struct CallableRecord {
   std::uint64_t instance{}; ///< the instance handle's bits
   CellRef module{noCell};
+  /// A wing routine's entry op; a frame or closure callee's descriptor; a
+  /// fragment's head.
   CellRef entry{noCell};
   Convention convention{Convention::Wing};
   std::vector<CellRef> inputs;
@@ -154,6 +165,20 @@ struct CallableRecord {
   std::optional<YieldCells> yield;
   /// The image it runs in, so a collection can follow its cells.
   std::shared_ptr<InstanceBody> body;
+  /// A frame, closure or fragment callee's formals and results (§9.1).
+  std::optional<RoutineDescriptor> routine;
+  /// createCallable: the closure value CreateClosure minted in the scope,
+  /// with its witness.
+  std::optional<CellRef> closure;
+  ArenaManifold::ReleaseEpoch closureEpoch{};
+  /// A fragment's entry dimension, the one RunCall follows from its head.
+  std::optional<CellRef> entryDimension;
+};
+
+/// A ViewHandle: the copy of a View export's tree in a scope (§9.5).
+struct ViewRecord {
+  CellRef cell{noCell};
+  ArenaManifold::ReleaseEpoch epoch{};
 };
 
 struct CellRecord {
@@ -181,8 +206,13 @@ struct ScanPosition {
 };
 
 enum class StreamState : std::uint8_t { Open, Ended };
+/// A backtracking generator, a logic query, or a materialized result: the
+/// stream register a frame left in its result slot, or a GraphEntry's
+/// outputs, with no activation behind it (§7.6).
+enum class StreamKind : std::uint8_t { Generator, Query, Materialized };
 struct StreamRecord {
   std::uint64_t entry{}; ///< the LIFO entry's serial
+  StreamKind kind{StreamKind::Generator};
   CallableRecord callee;
   std::size_t base{}; ///< the choice depth under the call's sentinel
   ScanPosition scan;
@@ -195,11 +225,21 @@ struct StreamRecord {
   std::vector<std::uint32_t> itemHandles;
   CellRef cursorTail{noCell};
   std::vector<CellRef> actuals;
+  /// A Materialized stream's cells and the next to hand out.
+  std::vector<CellRef> items;
+  std::size_t next{};
+  /// A query: the variable of each Unbound argument, in argument order, and
+  /// the compile context its run reads relations through.
+  std::vector<CellRef> variables;
+  CellRef resume{noCell};
+  std::shared_ptr<logic::CompileContext> logic;
+  /// Where the first pull starts a backtracking stream.
+  CellRef start{noCell};
 };
 
-using Payload =
-    std::variant<std::monostate, SetRef, SymbolRecord, InstanceRecord,
-                 CallableRecord, CellRecord, ModuleRecord, StreamRecord>;
+using Payload = std::variant<std::monostate, SetRef, SymbolRecord,
+                             InstanceRecord, CallableRecord, CellRecord,
+                             ModuleRecord, StreamRecord, ViewRecord>;
 
 /// How a slot's previous generation ended, so a second release reads as a
 /// double release and an ended scope's handle as stale.
@@ -359,6 +399,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   std::uint64_t nextSerial{1};
   bool poisoned{false};
 
+  /// The compile context the VM's relation providers point into: the last
+  /// query's, until another query's pull installs its own.
+  std::shared_ptr<logic::CompileContext> installedLogic;
+
   std::vector<Region> regions;
   std::uint32_t kept{0};
   std::uint64_t collections{0};
@@ -369,6 +413,32 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
   [[nodiscard]] VortexCore &core() noexcept { return worker->core; }
   [[nodiscard]] VortexVM &vm() noexcept { return worker->vm; }
   [[nodiscard]] VortexStdLib &stdlib() noexcept { return worker->stdlib; }
+
+  /// The op a context runs to make the first call depth's pooled cursor the
+  /// VM's stream owner (primeStreamCursor).
+  std::optional<CellRef> streamPrimer;
+
+  /// The VM lets one cursor own the stream tables, and that ownership cannot
+  /// start under a choice point (`requireStreamCursor`), which every ABI call
+  /// sits above. A call of a top-level scope runs on pool[1], so the context
+  /// makes that cursor the owner while no choice point exists: at creation,
+  /// and after each collection, whose rekey resets the owner. A Stream port
+  /// deeper in the stack is refused by the VM (§7.6).
+  void primeStreamCursor() {
+    if (pool.size() < 2 || vm().choiceDepth() != 0) return;
+    if (!streamPrimer) {
+      const CellRef slot  = arena().makeCell();
+      const CellRef clear = vm().mintOpcode(OpcodeKind::StreamClear, "#ABI");
+      core().bindOutput(clear, slot);
+      const CellRef halt = vm().mintOpcode(OpcodeKind::Halt, "#ABI");
+      zigzag::expectWritten(
+          arena().link(clear, core().dims().spin, DimVector::POS, halt));
+      streamPrimer = clear;
+    }
+    vm().setCursorOpcode(pool[1], *streamPrimer);
+    std::ignore = vm().run(pool[1], 4);
+    vm().setCursorOpcode(pool[1], std::nullopt);
+  }
 
   // -- entry checks ---------------------------------------------------------
 
@@ -596,7 +666,11 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     std::size_t scratchAtEntry{};
   };
 
-  [[nodiscard]] Armed arm(const BudgetLimit &request, const Entry *scope) {
+  /// Arms one call's allowance. @p rootCycles replaces vortex.call.max_cycles
+  /// as the root cycle allowance: a query pull's is the logic run's (§7.8).
+  [[nodiscard]] Armed
+  arm(const BudgetLimit &request, const Entry *scope,
+      const std::optional<std::uint64_t> rootCycles = std::nullopt) {
     Armed armed{.ceiling        = arena().allocationLimit(),
                 .scratchLimit   = arena().scratchLimit(),
                 .fuel           = arena().workRemaining(),
@@ -645,7 +719,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     vm().beginProgram();
 
     armed.cycles = *smaller(smaller(request.cycles, inherited.cycles),
-                            std::optional<std::uint64_t>{limits.callMaxCycles});
+                            std::optional<std::uint64_t>{
+                                rootCycles.value_or(limits.callMaxCycles)});
     return armed;
   }
 
@@ -893,8 +968,10 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
             visit(exported.yield->halt);
             if (exported.yield->out) visit(*exported.yield->out);
           }
+          for (auto &output : exported.outputs) visit(output);
         }
         for (auto &cell : member->imageCells) visit(cell);
+        for (auto &cell : member->predicates) visit(cell);
       }
     };
     const auto callable = [&](CallableRecord &record) {
@@ -980,6 +1057,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           std::ranges::sort(module->cells);
       kept = static_cast<std::uint32_t>(arena().cellCount()) -
              done->reclaimed.floor;
+      // The rekey reset the stream owner; no choice point exists now.
+      primeStreamCursor();
       return true;
     } catch (const std::exception &) {
       poison();
@@ -1173,14 +1252,24 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
       } else {
         for (std::size_t i = 0; i < args.size(); ++i)
           core().writeValue(callee.inputs[i], 0, std::nullopt, args[i]);
-        vm().setCursorOpcode(cursor, callee.entry);
         if (callee.yield) {
           // A generator runs nothing until its first pull: the call's entry
           // becomes the stream's (§7.5 rule 2).
           vm().setCutFloor(outerFloor);
           restore(armed, sample(armed, 0), &scope);
-          return openStream(scope, callee, base, from, tail, args);
+          // The cursor is positioned at the first pull: a pooled cursor
+          // parked off a Halt would stop every other cursor's step while it
+          // owns the stream tables (primeStreamCursor).
+          return openStream(scope, StreamRecord{.kind   = StreamKind::Generator,
+                                                .callee = callee,
+                                                .base   = base,
+                                                .scan   = from,
+                                                .cursorTail = tail,
+                                                .actuals    = actualCells(args),
+                                                .resume = stdlib().goalFailOp(),
+                                                .start  = callee.entry});
         }
+        vm().setCursorOpcode(cursor, callee.entry);
         const auto run =
             vm().run(cursor, static_cast<std::size_t>(armed.cycles),
                      request.cancellation);
@@ -1244,29 +1333,484 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     return Invocation{.outcome = std::move(outcome), .usage = usage};
   }
 
+  /// A frame or closure export's entry and descriptor (§9.1 forms A and D):
+  /// what bind and createCallable call through.
+  struct SharedEntry {
+    Convention convention{Convention::Frame};
+    CellRef entry{noCell};
+    RoutineDescriptor routine;
+    SymbolKind kind{SymbolKind::Routine};
+  };
+  [[nodiscard]] Result<SharedEntry> sharedCallable(const SetRef &set,
+                                                   const std::size_t module,
+                                                   const CellRef symbol,
+                                                   const ExportKey &key,
+                                                   const CellRef entry) {
+    const SetEntry &owner = set->modules[module];
+    auto info             = readModuleInfo(vm(), *dims, owner.module);
+    if (!info) return std::unexpected(std::move(info.error()));
+    const auto exported =
+        std::ranges::find(info->exports, key, &ExportInfo::key);
+    if (exported == info->exports.end())
+      return std::unexpected(fault(FaultKind::MissingSymbol,
+                                   owner.path + " exports no " + keyName(key)));
+    if (!exported->routine ||
+        exported->routine->convention != CallConvention::FrameRoutine)
+      return std::unexpected(
+          fault(FaultKind::Unsupported,
+                "export " + keyName(key) + " of " + owner.path +
+                    " has no routine entry; GraphEntry, PredicateSet, View "
+                    "and Data are entered with run, query and readExport"));
+    const CellRef descriptor =
+        signatureDescriptor(core(), *dims, symbol).value_or(entry);
+    SharedEntry out{.convention = vm().frameDescriptor(descriptor)
+                                      ? Convention::Frame
+                                      : Convention::Closure,
+                    .entry      = descriptor,
+                    .routine    = *exported->routine,
+                    .kind       = exported->kind};
+    return out;
+  }
+
+  // -- trampolines (§7.6)
+  // ------------------------------------------------------
+
+  /// What a call built in its own cell range: the op it starts at, the Halt
+  /// it ends on (none for a GraphEntry, which ends on any Halt of its own or
+  /// off the graph), the result slots it reads, and every cell, which the
+  /// call end forgets as table keys (§7.14).
+  struct Trampoline {
+    CellRef entry{noCell};
+    std::optional<CellRef> halt;
+    std::vector<CellRef> results;
+    std::vector<CellRef> cells;
+    std::optional<CellRef> tail;
+  };
+
+  CellRef keep(Trampoline &t, const CellRef cell) {
+    t.cells.push_back(cell);
+    return cell;
+  }
+
+  /// Appends one op to @p t's chain on +d.spin.
+  CellRef append(Trampoline &t, const OpcodeKind kind,
+                 const std::vector<CellRef> &inputs,
+                 const std::vector<CellRef> &outputs) {
+    const CellRef op = keep(t, vm().mintOpcode(kind, "#ABI"));
+    for (const CellRef input : inputs) core().bindInput(op, input);
+    for (const CellRef output : outputs) core().bindOutput(op, output);
+    if (t.tail)
+      zigzag::expectWritten(
+          arena().link(*t.tail, core().dims().spin, DimVector::POS, op));
+    else
+      t.entry = op;
+    t.tail = op;
+    return op;
+  }
+
+  /// A cell holding @p value (§7.3's conversion, cell side).
+  [[nodiscard]] CellRef mintCellValue(const CellValue &value) {
+    return std::visit(
+        [&](const auto &alternative) -> CellRef {
+          using T = std::decay_t<decltype(alternative)>;
+          if constexpr (std::is_same_v<T, std::string>)
+            return arena().makeCell(std::string_view{alternative});
+          else if constexpr (std::is_same_v<T, CellReference>)
+            return makeReferenceCell(arena(), alternative);
+          else if constexpr (std::is_same_v<T, zigzag::vortex::Absent>) {
+            const CellRef cell = arena().makeCell();
+            core().writeValue(cell, 0, std::nullopt, CellValue{alternative});
+            return cell;
+          } else
+            return arena().makeScalarCell(alternative);
+        },
+        value);
+  }
+
+  /// An operand that resolves to @p value as a cell: a fresh cell holding a
+  /// scalar or text, or for a reference the register CellOfReference points
+  /// at the referenced cell, so the callee receives that cell itself.
+  CellRef itemOperand(Trampoline &t, const CellValue &value) {
+    if (const auto *reference = std::get_if<CellReference>(&value)) {
+      const auto holder = core().makeReference(reference->cell);
+      if (!holder)
+        throw std::runtime_error("the actual names a cell the arena lacks");
+      keep(t, *holder);
+      const CellRef slot = keep(t, arena().makeCell());
+      append(t, OpcodeKind::CellOfReference, {*holder}, {slot});
+      return slot;
+    }
+    return keep(t, mintCellValue(value));
+  }
+
+  /// The operand for one port (§7.6): one value as itself, which a Stream
+  /// port takes as a one-item stream; none as an empty stream, which a Cell
+  /// port reads as no cell; several (a Variadic formal) as a stream of them.
+  CellRef portOperand(Trampoline &t, const std::vector<CellValue> &values) {
+    if (values.size() == 1) return itemOperand(t, values.front());
+    std::vector<CellRef> items;
+    for (const auto &value : values) items.push_back(itemOperand(t, value));
+    const CellRef slot = keep(t, arena().makeCell());
+    append(t, OpcodeKind::StreamClear, {}, {slot});
+    if (!items.empty()) append(t, OpcodeKind::StreamAppend, items, {slot});
+    return slot;
+  }
+
+  /// The values each formal of @p routine receives, after the positional
+  /// and named actuals are matched and checked, before any cell is written
+  /// (§7.6). An Absent actual to an Optional or Variadic formal is no actual.
+  struct Actuals {
+    std::vector<std::vector<CellValue>> perFormal;
+    std::vector<bool> supplied;
+  };
+  [[nodiscard]] Result<Actuals> matchActuals(const RoutineDescriptor &routine,
+                                             const CallRequest &request) {
+    const auto &formals = routine.parameters;
+    for (const auto &formal : formals)
+      if (formal.cls == ParamClass::Groups)
+        return std::unexpected(
+            refused(RefusalReason::UnsupportedPort,
+                    "a Groups port is not callable from a host (U-Q5)"));
+    if (!request.named.empty() && routine.namedActuals == NamedActuals::Refuse)
+      return std::unexpected(
+          refused(RefusalReason::NamedActualRefused,
+                  "the routine accepts positional actuals only"));
+    Actuals out{.perFormal =
+                    std::vector<std::vector<CellValue>>(formals.size()),
+                .supplied = std::vector<bool>(formals.size(), false)};
+    const auto give = [&](const std::size_t at,
+                          const Value &value) -> std::optional<Fault> {
+      if (classOf(value) == ValueClass::Absent) {
+        if (formals[at].presence == Presence::Required)
+          return refused(RefusalReason::PresenceMismatch,
+                         "Absent is no actual for a Required formal");
+        return std::nullopt;
+      }
+      auto converted = toCellValue(value);
+      if (!converted) return std::move(converted.error());
+      out.perFormal[at].push_back(std::move(*converted));
+      out.supplied[at] = true;
+      return std::nullopt;
+    };
+    std::size_t at = 0;
+    for (const auto &value : request.positional) {
+      while (at < formals.size() &&
+             formals[at].presence != Presence::Variadic && out.supplied[at])
+        ++at;
+      if (at >= formals.size())
+        return std::unexpected(refused(
+            RefusalReason::ArityMismatch,
+            "the routine takes at most " + std::to_string(formals.size()) +
+                " actuals, not " + std::to_string(request.positional.size())));
+      if (auto refusal = give(at, value)) return std::unexpected(*refusal);
+      if (formals[at].presence != Presence::Variadic) ++at;
+    }
+    for (const auto &named : request.named) {
+      const auto found = std::ranges::find_if(formals, [&](const auto &formal) {
+        return formal.name && *formal.name == named.formal;
+      });
+      if (found == formals.end())
+        return std::unexpected(
+            refused(RefusalReason::ArityMismatch,
+                    "the routine has no formal " + std::string{named.formal}));
+      const auto index =
+          static_cast<std::size_t>(std::distance(formals.begin(), found));
+      if (out.supplied[index])
+        return std::unexpected(
+            refused(RefusalReason::ArityMismatch,
+                    "formal " + std::string{named.formal} + " has an actual"));
+      if (auto refusal = give(index, named.value))
+        return std::unexpected(*refusal);
+    }
+    for (std::size_t i = 0; i < formals.size(); ++i)
+      if (formals[i].presence == Presence::Required && !out.supplied[i])
+        return std::unexpected(
+            refused(RefusalReason::ArityMismatch,
+                    "Required formal " + std::to_string(i) + " has no actual"));
+    return out;
+  }
+
+  /// One InvokeFrame naming the descriptor and one operand per argument
+  /// port, its result slots fresh, then a Halt of its own.
+  [[nodiscard]] Trampoline frameTrampoline(const CallableRecord &callee,
+                                           const Actuals &actuals) {
+    Trampoline t;
+    const auto frame = vm().frameDescriptor(callee.entry);
+    if (!frame) throw std::runtime_error(frame.error().message);
+    std::vector<CellRef> inputs{callee.entry};
+    for (std::size_t i = 0; i < frame->argumentPorts.size(); ++i)
+      inputs.push_back(portOperand(t, actuals.perFormal[i]));
+    for (std::size_t i = 0; i < frame->resultPorts.size(); ++i)
+      t.results.push_back(keep(t, arena().makeCell()));
+    append(t, OpcodeKind::InvokeFrame, inputs, t.results);
+    t.halt = append(t, OpcodeKind::Halt, {}, {});
+    return t;
+  }
+
+  /// An ApplyClosure over the callable's closure value, or over one a
+  /// CreateClosure without captures makes first for a closure-described
+  /// export: the closure's own mapping binds its context, capture and
+  /// presence ports (§9.1). An actual after a formal with none goes by name.
+  [[nodiscard]] Trampoline closureTrampoline(const CallableRecord &callee,
+                                             const Actuals &actuals) {
+    Trampoline t;
+    const auto parsed = vm().closureDescriptor(callee.entry);
+    if (!parsed || !parsed->frameDescriptor)
+      throw std::runtime_error("the callee names no closure descriptor");
+    const auto frame = vm().frameDescriptor(*parsed->frameDescriptor);
+    if (!frame) throw std::runtime_error(frame.error().message);
+    const CellRef handle = keep(t, arena().makeCell());
+    if (callee.closure) {
+      const auto holder = core().makeReference(*callee.closure);
+      if (!holder) throw std::runtime_error("the closure value is gone");
+      keep(t, *holder);
+      append(t, OpcodeKind::CellOfReference, {*holder}, {handle});
+    } else {
+      append(t, OpcodeKind::CreateClosure, {callee.entry}, {handle});
+    }
+    const CellRef mode =
+        keep(t, arena().makeScalarCell(
+                    static_cast<std::int64_t>(ClosureCallMode::Explicit)));
+    const CellRef context = keep(t, arena().makeCell());
+    append(t, OpcodeKind::StreamClear, {}, {context});
+    std::vector<CellRef> pairs;
+    bool gap            = false;
+    const auto &formals = callee.routine->parameters;
+    for (std::size_t k = 0; k < actuals.perFormal.size(); ++k) {
+      if (!actuals.supplied[k]) {
+        gap = true;
+        continue;
+      }
+      const bool variadic = formals[k].presence == Presence::Variadic;
+      const std::string name =
+          gap && formals[k].name ? *formals[k].name : std::string{};
+      if (gap && (name.empty() || variadic))
+        throw std::runtime_error("an actual after an omitted formal needs "
+                                 "the formal's name");
+      // A variadic formal takes each value as one positional actual.
+      if (variadic) {
+        for (const auto &value : actuals.perFormal[k]) {
+          pairs.push_back(keep(t, arena().makeCell(std::string_view{})));
+          pairs.push_back(portOperand(t, {value}));
+        }
+        continue;
+      }
+      pairs.push_back(keep(t, arena().makeCell(std::string_view{name})));
+      pairs.push_back(portOperand(t, actuals.perFormal[k]));
+    }
+    const CellRef count = keep(
+        t, arena().makeScalarCell(static_cast<std::int64_t>(pairs.size() / 2)));
+    std::vector<CellRef> inputs{handle, mode, context, count};
+    inputs.insert(inputs.end(), pairs.begin(), pairs.end());
+    for (std::size_t i = 0; i < frame->resultPorts.size(); ++i)
+      t.results.push_back(keep(t, arena().makeCell()));
+    append(t, OpcodeKind::ApplyClosure, inputs, t.results);
+    t.halt = append(t, OpcodeKind::Halt, {}, {});
+    return t;
+  }
+
+  /// RunCall on the fragment head with the actuals on an args rank, then
+  /// RunResume into a fresh result slot, then a Halt (§7.6). Both fail
+  /// targets are a Fail, which backtracks onto the call's sentinel.
+  [[nodiscard]] Trampoline fragmentTrampoline(const CallableRecord &callee,
+                                              const Actuals &actuals) {
+    Trampoline t;
+    const auto &dims   = core().dims();
+    const CellRef args = keep(t, arena().makeCell());
+    std::optional<CellRef> previous;
+    for (const auto &values : actuals.perFormal) {
+      const CellRef value = keep(
+          t, mintCellValue(values.empty() ? CellValue{zigzag::vortex::Absent{}}
+                                          : values.front()));
+      zigzag::expectWritten(arena().link(previous.value_or(args),
+                                         previous ? dims.step : dims.grab,
+                                         DimVector::POS, value));
+      previous = value;
+    }
+    const CellRef fail = keep(t, vm().mintOpcode(OpcodeKind::Fail, "#ABI"));
+    append(t, OpcodeKind::RunCall,
+           {callee.entry, *callee.entryDimension, fail, args}, {});
+    t.results.push_back(keep(t, arena().makeCell()));
+    append(t, OpcodeKind::RunResume, {callee.entry, fail}, t.results);
+    t.halt = append(t, OpcodeKind::Halt, {}, {});
+    return t;
+  }
+
+  /// What a successful trampoline run hands back: values for Returned, the
+  /// cells of a materialized stream, or a closure value.
+  enum class Harvest : std::uint8_t { Returned, Materialized, Closure };
+
+  /// Runs @p build's trampoline as one call above @p scope (§7.5, §7.6):
+  /// its own sentinel, the arming and restoring of §7.8, the write scan, and
+  /// the commit or unwind. A materialized result keeps the call's entry as
+  /// a stream's instead of committing it.
+  [[nodiscard]] Invocation
+  runTrampoline(Entry &scope, const CallableRecord &callee,
+                const BudgetLimit &budget, const std::stop_token &cancel,
+                const std::vector<CellRef> &actuals,
+                const std::function<Trampoline()> &build, const Harvest harvest,
+                std::optional<CellRef> *closureOut = nullptr) {
+    const CellRef cursor    = pool[stack.size()];
+    Armed armed             = arm(budget, &scope);
+    const ScanPosition from = scanPosition();
+    const std::size_t base  = vm().choiceDepth();
+    const CellRef tail      = cursorTail();
+    const auto outerFloor   = vm().cutFloor();
+    std::uint64_t steps     = 0;
+    bool kept               = false;
+    bool entered            = false;
+    CallOutcome outcome{Cancelled{}};
+    Trampoline t;
+    std::vector<CellRef> cells;
+    try {
+      vm().pushChoicePoint(cursor, stdlib().goalSentinelOp());
+      entered = true;
+      // A barrier-0 Cut in the callee cannot pop below the call's sentinel.
+      vm().setCutFloor(vm().choiceDepth());
+      t = build();
+      vm().setCursorOpcode(cursor, t.entry);
+      const auto run =
+          vm().run(cursor, static_cast<std::size_t>(armed.cycles), cancel);
+      steps         = run.steps;
+      const auto pc = vm().getCursorOpcode(cursor);
+      if (run.stopped) {
+        outcome = Cancelled{};
+      } else if (!run.success) {
+        outcome = Failed{faultOfResult(run)};
+      } else if (pc && *pc == stdlib().goalSentinelOp()) {
+        outcome = Failed{
+            fault(FaultKind::NoSolution, "the call ended on its sentinel")};
+      } else if (t.halt && pc != t.halt) {
+        outcome = Failed{
+            fault(FaultKind::Internal, "the call stopped at an unexpected op")};
+      } else {
+        for (const CellRef slot : t.results) {
+          const auto found = vm().resultCells(slot);
+          cells.insert(cells.end(), found.begin(), found.end());
+        }
+        kept = true;
+      }
+      if (kept)
+        if (auto written = scanWrites(from, actuals)) {
+          outcome = Failed{std::move(*written)};
+          kept    = false;
+        }
+    } catch (const std::exception &error) {
+      outcome = Failed{internalFault(error)};
+      kept    = false;
+    }
+    const Usage usage = sample(armed, steps);
+    bool stream       = false;
+    if (kept) {
+      if (harvest == Harvest::Materialized) {
+        stream = true;
+      } else if (harvest == Harvest::Closure) {
+        if (cells.size() != 1) {
+          outcome = Failed{fault(FaultKind::Internal,
+                                 "CreateClosure left no closure value")};
+          kept    = false;
+        } else if (closureOut != nullptr) {
+          *closureOut = cells.front();
+          outcome     = Returned{};
+        }
+      } else {
+        auto returned = returnedValues(callee, t, scope.serial);
+        if (!returned) {
+          outcome = Failed{std::move(returned.error())};
+          kept    = false;
+        } else {
+          outcome = std::move(*returned);
+        }
+      }
+    }
+    if (auto *failed = std::get_if<Failed>(&outcome); failed != nullptr)
+      if (!failed->fault.blame) failed->fault.blame = callee.blame;
+    try {
+      vm().setCutFloor(0);
+      if (entered && !stream) {
+        if (kept) {
+          commitTo(base);
+          vm().forgetCells(t.cells);
+        } else {
+          unwindTo(base);
+          vm().pruneAssemblyState();
+        }
+      }
+      idleCursor(cursor);
+      if (stream)
+        vm().forgetCells(t.cells);
+      else
+        dropForeignCursors(tail);
+      vm().setCutFloor(outerFloor);
+    } catch (const std::exception &) {
+      poison();
+    }
+    restore(armed, usage, &scope);
+    if (!stream)
+      return Invocation{.outcome = std::move(outcome), .usage = usage};
+    auto opened =
+        openStream(scope, StreamRecord{.kind       = StreamKind::Materialized,
+                                       .callee     = callee,
+                                       .base       = base,
+                                       .scan       = from,
+                                       .cursorTail = tail,
+                                       .actuals    = actuals,
+                                       .items      = std::move(cells)});
+    opened.usage = usage;
+    return opened;
+  }
+
+  /// The values of a returning frame or fragment, by its result ports: a
+  /// frame result cell as a Reference to it (the callee's cell, whose
+  /// identity a frontend may rely on), a fragment's as the value RunResume
+  /// wrote. An empty ExactlyOne result is Absent; an empty ZeroOrOne is no
+  /// value (§7.6).
+  [[nodiscard]] Result<Returned> returnedValues(const CallableRecord &callee,
+                                                const Trampoline &t,
+                                                const std::uint64_t scope) {
+    Returned out;
+    for (std::size_t i = 0; i < t.results.size(); ++i) {
+      const auto arity = callee.routine && i < callee.routine->results.size()
+                             ? callee.routine->results[i].arity
+                             : ResultArity::ExactlyOne;
+      if (callee.convention == Convention::Fragment) {
+        auto value =
+            fromCellValue(core()
+                              .render(t.results[i])
+                              .value_or(CellValue{zigzag::vortex::Absent{}}),
+                          scope);
+        if (!value) return std::unexpected(std::move(value.error()));
+        out.values.push_back(std::move(*value));
+        continue;
+      }
+      const auto cell = vm().resultCell(t.results[i]);
+      if (!cell || !arena().contains(*cell)) {
+        if (arity == ResultArity::ExactlyOne)
+          out.values.push_back(own(Absent{}));
+        continue;
+      }
+      auto handle = issueCell(*cell, scope);
+      if (!handle) return std::unexpected(std::move(handle.error()));
+      out.values.push_back(own(Reference{*handle}));
+    }
+    return out;
+  }
+
   // -- streams (§7.5, §7.7)
   // -----------------------------------------------------
 
-  [[nodiscard]] Invocation
-  openStream(Entry &scope, const CallableRecord &callee, const std::size_t base,
-             const ScanPosition from, const CellRef tail,
-             const std::vector<CellValue> &args) {
+  /// Makes @p record the stream of a new LIFO entry on the next pooled
+  /// cursor, above @p scope: the call's sentinel at its base stays until the
+  /// stream closes (§7.5 rule 2).
+  [[nodiscard]] Invocation openStream(Entry &scope, StreamRecord record) {
     const auto serial = nextSerial++;
-    auto bits         = issue(HandleKind::Stream,
-                              StreamRecord{.entry         = serial,
-                                           .callee        = callee,
-                                           .base          = base,
-                                           .scan          = from,
-                                           .state         = StreamState::Open,
-                                           .terminal      = {},
-                                           .terminalFault = {},
-                                           .started       = false,
-                                           .itemHandles   = {},
-                                           .cursorTail    = tail,
-                                           .actuals       = actualCells(args)},
-                              scope.serial);
+    const auto base   = record.base;
+    const auto body   = record.callee.body;
+    record.entry      = serial;
+    auto bits = issue(HandleKind::Stream, std::move(record), scope.serial);
     if (!bits) {
       unwindTo(base);
+      vm().pruneAssemblyState();
       idleCursor(pool[stack.size()]);
       return Invocation{.outcome = Failed{std::move(bits.error())},
                         .usage   = {}};
@@ -1278,7 +1822,7 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
                           .remainder = scope.remainder,
                           .handles   = {},
                           .stream    = slot});
-    if (callee.body) callee.body->activationOpen = true;
+    if (body) body->activationOpen = true;
     return Invocation{.outcome =
                           Yielded{Context::handleOf<StreamHandle>(*bits)},
                       .usage = {}};
@@ -1312,19 +1856,43 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         return End{};
       }
     };
-    if (stream.state == StreamState::Ended)
+    if (stream.state == StreamState::Ended || stream.terminal != Terminal::None)
       return StreamPull{.outcome = repeat(), .usage = {}};
+    // A materialized stream truncates nothing, so its items' references
+    // last until close (§7.3); a backtracking one's end at this pull.
+    if (stream.kind == StreamKind::Materialized) return pullItem(stream, entry);
     dropItemHandles(stream);
     const CellRef cursor  = entry.cursor;
     const auto outerFloor = vm().cutFloor();
-    Armed armed           = arm(options.budget, &entry);
-    std::uint64_t steps   = 0;
+    const bool query      = stream.kind == StreamKind::Query;
+    // A query's root cycle allowance is the logic run's (§7.8).
+    Armed armed =
+        arm(options.budget, &entry,
+            query ? std::optional<std::uint64_t>{stdlib().logicCycleBudget()}
+                  : std::nullopt);
+    std::uint64_t steps = 0;
     StreamOutcome outcome{End{}};
     bool finished = false;
     try {
+      // A query keeps the logic run's raised frame limits, lowered again by
+      // an explicit activation depth (§7.8).
+      std::optional<logic::FrameLimitScope> raised;
+      if (query) {
+        raised.emplace(vm());
+        if (options.budget.activationDepth) {
+          FrameLimits frames = vm().frameLimits();
+          frames.maxDepth    = *options.budget.activationDepth;
+          vm().setFrameLimits(frames);
+        }
+        if (stream.logic && installedLogic != stream.logic) {
+          logic::installRelationProvider(*stream.logic);
+          installedLogic = stream.logic;
+        }
+      }
       // A resume backtracks into the generator, truncating the previous
       // item's cells, so the scan starts no later than where it leaves.
-      if (stream.started) vm().setCursorOpcode(cursor, stdlib().goalFailOp());
+      vm().setCursorOpcode(cursor,
+                           stream.started ? stream.resume : stream.start);
       stream.started = true;
       vm().setCutFloor(stream.base + 1);
       const auto run = vm().run(cursor, static_cast<std::size_t>(armed.cycles),
@@ -1347,26 +1915,20 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
           finished = true;
         } else {
           stream.scan = now;
-          Item item;
-          const CellValue value =
-              stream.callee.yield->out
-                  ? core()
-                        .render(*stream.callee.yield->out)
-                        .value_or(CellValue{zigzag::vortex::Absent{}})
-                  : CellValue{true};
-          auto owned = fromCellValue(value, entry.serial);
-          if (!owned) {
-            outcome  = Failed{std::move(owned.error())};
+          auto item =
+              query ? solution(stream, entry) : generatorItem(stream, entry);
+          if (!item) {
+            outcome  = Failed{std::move(item.error())};
             finished = true;
           } else {
-            // The item's handles end at the next pull or close.
-            for (auto &record : entry.handles)
-              stream.itemHandles.push_back(record);
-            entry.handles.clear();
-            item.values.push_back(std::move(*owned));
-            outcome = std::move(item);
+            outcome = std::move(*item);
           }
         }
+      } else if (query && !(pc && *pc == stdlib().goalSentinelOp())) {
+        // SolutionDriver's "stopped at an unexpected op" (§7.6).
+        outcome  = Failed{fault(FaultKind::Internal,
+                                "the query stopped at an unexpected op")};
+        finished = true;
       } else {
         // On the sentinel, on another Halt, or off the graph: the body
         // finished without producing (§7.6).
@@ -1401,6 +1963,69 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     }
     restore(armed, usage, &entry);
     return StreamPull{.outcome = std::move(outcome), .usage = usage};
+  }
+
+  /// Moves the handles the item minted in @p entry to the stream's item
+  /// list, which the next pull or close ends.
+  void claimItemHandles(StreamRecord &stream, Entry &entry) {
+    for (const auto record : entry.handles)
+      stream.itemHandles.push_back(record);
+    entry.handles.clear();
+  }
+
+  /// A wing-bound generator's item: what it wrote to its out cell, or `true`
+  /// for a generator with none (§7.6).
+  [[nodiscard]] Result<Item> generatorItem(StreamRecord &stream, Entry &entry) {
+    const CellValue value =
+        stream.callee.yield->out
+            ? core()
+                  .render(*stream.callee.yield->out)
+                  .value_or(CellValue{zigzag::vortex::Absent{}})
+            : CellValue{true};
+    auto owned = fromCellValue(value, entry.serial);
+    if (!owned) return std::unexpected(std::move(owned.error()));
+    claimItemHandles(stream, entry);
+    Item item;
+    item.values.push_back(std::move(*owned));
+    return item;
+  }
+
+  /// A query's solution: one Reference per Unbound argument, to the term its
+  /// variable dereferences to, in argument order (§7.6).
+  [[nodiscard]] Result<Item> solution(StreamRecord &stream, Entry &entry) {
+    Item item;
+    for (const CellRef variable : stream.variables) {
+      const CellRef bound = stdlib().deref(variable).value_or(variable);
+      auto handle         = issueCell(bound, entry.serial);
+      if (!handle) return std::unexpected(std::move(handle.error()));
+      item.values.push_back(own(Reference{*handle}));
+    }
+    claimItemHandles(stream, entry);
+    return item;
+  }
+
+  /// The next cell of a materialized stream, as a Reference that ends at the
+  /// next pull or close; End after the last. No VM code runs (§7.6).
+  [[nodiscard]] StreamPull pullItem(StreamRecord &stream, Entry &entry) {
+    if (stream.next >= stream.items.size()) {
+      // The results stay until close, which commits or abandons them.
+      stream.terminal = StreamRecord::Terminal::End;
+      return StreamPull{.outcome = End{}, .usage = {}};
+    }
+    const CellRef cell = stream.items[stream.next++];
+    if (!arena().contains(cell)) {
+      stream.terminal      = StreamRecord::Terminal::Failed;
+      stream.terminalFault = fault(FaultKind::Stale, "the item cell is gone");
+      return StreamPull{.outcome = Failed{stream.terminalFault}, .usage = {}};
+    }
+    auto handle = issueCell(cell, entry.serial);
+    if (!handle)
+      return StreamPull{.outcome = Failed{std::move(handle.error())},
+                        .usage   = {}};
+    claimItemHandles(stream, entry);
+    Item item;
+    item.values.push_back(own(Reference{*handle}));
+    return StreamPull{.outcome = std::move(item), .usage = {}};
   }
 
   /// Pops the top entry, a stream: Commit keeps its writes and the current
@@ -1772,17 +2397,49 @@ Result<CallableHandle> Context::bind(const SymbolHandle symbol,
       // image; the published cells are its template and never execute.
       const auto &body    = (*inst)->body;
       const auto exported = body->exports.find((*sym)->symbol);
-      if (exported == body->exports.end())
+      if (exported != body->exports.end() &&
+          exported->second.kind == SymbolKind::GraphEntry)
         return std::unexpected(
-            fault(FaultKind::Unsupported,
-                  "export " + keyName((*sym)->key) + " of " + symModule.path +
-                      " is not a wing-bound routine, generator or initializer; "
-                      "its calling convention is OAF-12's"));
-      callable.entry   = exported->second.entry;
-      callable.inputs  = impl.core().inputsOf(callable.entry);
-      callable.outputs = impl.core().outputsOf(callable.entry);
-      callable.yield   = exported->second.yield;
-      callable.body    = body;
+            fault(FaultKind::Unsupported, "a GraphEntry is entered with run"));
+      if (exported != body->exports.end() &&
+          exported->second.kind == SymbolKind::Fragment) {
+        auto routine = deriveFragment(impl.core(), exported->second.entry);
+        if (!routine) return std::unexpected(std::move(routine.error()));
+        const auto entryDim = impl.core().findDimension("d.entry");
+        if (!entryDim)
+          return std::unexpected(malformed(
+              RefusalReason::MalformedDescriptor,
+              "fragment " + keyName((*sym)->key) +
+                  " is entered along d.entry, which the core does not name"));
+        callable.convention     = Convention::Fragment;
+        callable.entry          = exported->second.entry;
+        callable.routine        = std::move(*routine);
+        callable.entryDimension = *entryDim;
+        callable.body           = body;
+      } else if (exported != body->exports.end()) {
+        callable.entry   = exported->second.entry;
+        callable.inputs  = impl.core().inputsOf(callable.entry);
+        callable.outputs = impl.core().outputsOf(callable.entry);
+        callable.yield   = exported->second.yield;
+        callable.body    = body;
+      } else {
+        // Shared code: a frame or closure runs from the published cells, its
+        // locals per activation, so it needs no image (§6.4).
+        auto shared =
+            impl.sharedCallable((*sym)->set, (*sym)->module, (*sym)->symbol,
+                                (*sym)->key, (*sym)->entry);
+        if (!shared) return std::unexpected(std::move(shared.error()));
+        if (shared->kind == SymbolKind::ClosureTemplate ||
+            !shared->routine.captures.empty())
+          return std::unexpected(
+              fault(FaultKind::Unsupported,
+                    "export " + keyName((*sym)->key) +
+                        " captures cells; it is called through "
+                        "createCallable"));
+        callable.convention = shared->convention;
+        callable.entry      = shared->entry;
+        callable.routine    = std::move(shared->routine);
+      }
     } else if (impl.stdlib().routineOf((*sym)->entry)) {
       callable.convention = Convention::Host;
     } else if (const auto params =
@@ -1835,6 +2492,61 @@ Invocation Context::invoke(CallScope &scope,
       return failed(refused(RefusalReason::ActivationOpen,
                             "a stream over an export of this instance's "
                             "image is open"));
+    if ((*callee)->routine) {
+      const CallableRecord callable = **callee;
+      if (callable.closure &&
+          !impl.arena().witnessHolds(*callable.closure, callable.closureEpoch))
+        return failed(fault(FaultKind::Stale, "the closure value is gone"));
+      // Every actual is matched and checked before any cell is written.
+      auto actuals = impl.matchActuals(*callable.routine, request);
+      if (!actuals) return failed(std::move(actuals.error()));
+      // ApplyClosure takes actuals in order, so one after an omitted formal
+      // must name its formal.
+      if (callable.convention == Convention::Closure) {
+        bool gap = false;
+        for (std::size_t k = 0; k < actuals->supplied.size(); ++k) {
+          const auto &formal = callable.routine->parameters[k];
+          if (!actuals->supplied[k]) {
+            gap = true;
+          } else if (gap &&
+                     (!formal.name || formal.presence == Presence::Variadic)) {
+            return failed(refused(RefusalReason::PresenceMismatch,
+                                  "an actual after an omitted formal needs "
+                                  "the formal's name"));
+          }
+        }
+      }
+      std::vector<CellRef> named;
+      const auto cellOfValue = [&](const Value &value) {
+        if (const auto *ref = std::get_if<Reference>(&value))
+          if (auto cell = impl.cellRecord(bitsOf(ref->target)))
+            return (*cell)->cell;
+        return CellRef{noCell};
+      };
+      for (const auto &value : request.positional)
+        named.push_back(cellOfValue(value));
+      for (const auto &arg : request.named)
+        named.push_back(cellOfValue(arg.value));
+      const bool materialized = std::ranges::any_of(
+          callable.routine->results, [](const ResultPort &port) {
+            return port.cls == ParamClass::Stream;
+          });
+      const auto build = [&]() -> Context::Impl::Trampoline {
+        switch (callable.convention) {
+        case Convention::Closure:
+          return impl.closureTrampoline(callable, *actuals);
+        case Convention::Fragment:
+          return impl.fragmentTrampoline(callable, *actuals);
+        default:
+          return impl.frameTrampoline(callable, *actuals);
+        }
+      };
+      return impl.runTrampoline(impl.stack.back(), callable, request.budget,
+                                request.cancellation, named, build,
+                                materialized
+                                    ? Context::Impl::Harvest::Materialized
+                                    : Context::Impl::Harvest::Returned);
+    }
     if (!request.named.empty())
       return failed(refused(RefusalReason::NamedActualRefused,
                             "the routine accepts positional actuals only"));
@@ -2136,7 +2848,7 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                     ", not its recorded id: they were written after it was "
                     "computed"));
   }
-  auto info = readModuleInfo(core(), *dims, entry.module);
+  auto info = readModuleInfo(vm(), *dims, entry.module);
   if (!info) return std::unexpected(std::move(info.error()));
   for (const auto &service : info->services) {
     if (!service.required) continue;
@@ -2147,6 +2859,19 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
                                    entry.path + " needs service " +
                                        service.service + " " +
                                        std::to_string(service.minVersion)));
+  }
+
+  // A query's custom predicates: the clause-carrying cells of the
+  // PredicateSet exports, collected once here (§7.6).
+  {
+    std::size_t k = 0;
+    for (const CellRef symbol :
+         rankAfter(arena(), entry.module, core().dims().symbols)) {
+      if (k >= info->exports.size()) break;
+      if (info->exports[k++].kind != SymbolKind::PredicateSet) continue;
+      if (const auto predicate = exportEntry(core(), symbol))
+        body->predicates.push_back(*predicate);
+    }
   }
 
   visiting.push_back(entry.id);
@@ -2213,8 +2938,19 @@ Result<std::shared_ptr<InstanceBody>> Context::Impl::instantiateBody(
     for (std::size_t i = 0; i < symbols.size(); ++i) {
       const auto source = exportEntry(core(), symbols[i]);
       if (!source || !map.contains(*source)) continue;
-      ImageExport exported{
-          .kind = infos[i]->kind, .entry = map.at(*source), .yield = {}};
+      ImageExport exported{.kind    = infos[i]->kind,
+                           .entry   = map.at(*source),
+                           .yield   = {},
+                           .outputs = {}};
+      for (const CellRef output : graphOutputs(core(), *dims, symbols[i])) {
+        const auto copy = map.find(output);
+        if (copy == map.end())
+          return std::unexpected(malformed(RefusalReason::MalformedDescriptor,
+                                           "an output slot of " +
+                                               keyName(infos[i]->key) +
+                                               " is not a cell of its image"));
+        exported.outputs.push_back(copy->second);
+      }
       if (infos[i]->routine && infos[i]->routine->yield) {
         const auto &yield = *infos[i]->routine->yield;
         const auto image  = [&](const DefinitionRef ref) {
@@ -2414,7 +3150,7 @@ Result<ExportInfo> Context::describe(const ModuleSetHandle set,
           .logic    = {},
           .payloads = {}};
     }
-    auto info = readModuleInfo(impl.core(), *impl.dims, entry.module);
+    auto info = readModuleInfo(impl.vm(), *impl.dims, entry.module);
     if (!info) return std::unexpected(std::move(info.error()));
     for (auto &exported : info->exports)
       if (exported.key == symbol.key) return std::move(exported);
@@ -2431,7 +3167,7 @@ Result<ModuleInfo> Context::inspect(const ModuleHandle module) noexcept {
       return std::unexpected(std::move(*refusal));
     auto record = impl.record<ModuleRecord>(bitsOf(module), HandleKind::Module);
     if (!record) return std::unexpected(std::move(record.error()));
-    return readModuleInfo(impl.core(), *impl.dims, (*record)->module);
+    return readModuleInfo(impl.vm(), *impl.dims, (*record)->module);
   });
 }
 
@@ -2458,12 +3194,35 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
       return std::unexpected(
           fault(FaultKind::InvalidHandle,
                 "the instance was not instantiated from the symbol's module"));
-    if ((*sym)->kind != SymbolKind::Data)
-      return std::unexpected(fault(
-          FaultKind::Unsupported,
-          (*sym)->kind == SymbolKind::View
-              ? "a View export needs its frontend's validator"
-              : "readExport reads a Data export; this one is another kind"));
+    const bool view = (*sym)->kind == SymbolKind::View;
+    if (!view && (*sym)->kind != SymbolKind::Data)
+      return std::unexpected(
+          fault(FaultKind::Unsupported,
+                "readExport reads a Data or View export; this one is another "
+                "kind"));
+    if (view) {
+      // A view's descriptor is its frontend's payload, which only a runtime
+      // that registered the frontend's schema can read (§9.5).
+      auto info = readModuleInfo(impl.vm(), *impl.dims, module.module);
+      if (!info) return std::unexpected(std::move(info.error()));
+      const auto exported =
+          std::ranges::find(info->exports, (*sym)->key, &ExportInfo::key);
+      if (exported == info->exports.end() || exported->payloads.empty())
+        return std::unexpected(malformed(RefusalReason::MalformedDescriptor,
+                                         "a View export carries its "
+                                         "frontend's payload block"));
+      const std::scoped_lock lock{impl.shared->mutex};
+      for (const auto &payload : exported->payloads) {
+        const auto schema = impl.shared->schemas.find(payload.namespaceId);
+        if (schema == impl.shared->schemas.end() ||
+            schema->second < payload.version)
+          return std::unexpected(
+              Fault{.kind    = FaultKind::Unsupported,
+                    .detail  = ExtensionDetail{payload.namespaceId},
+                    .message = "no validator for view payload " +
+                               payload.namespaceId});
+      }
+    }
     const CellRef entry = (*sym)->entry;
     // A leaf is read by value; a tree is copied into the scope's cells, the
     // partial walk from the entry, so no handle aliases the module (§7.3).
@@ -2476,7 +3235,7 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
     const std::array<CellRef, 1> roots{entry};
     auto tree = walkPartialClosure(impl.arena(), nullptr, request, roots);
     if (!tree) return std::unexpected(std::move(tree.error()));
-    if (tree->size() == 1 && !impl.arena().handleTarget(entry)) {
+    if (!view && tree->size() == 1 && !impl.arena().handleTarget(entry)) {
       const auto value = impl.core().render(entry);
       if (!value) return impl.own(Absent{});
       return impl.fromCellValue(*value, scope.serial_);
@@ -2489,9 +3248,316 @@ Result<OwnedValue> Context::readExport(CallScope &scope,
                                  .skipSymbolLinks = true});
     impl.restore(armed, impl.sample(armed, 0), &impl.stack.back());
     if (!imported) return std::unexpected(std::move(imported.error().fault));
-    auto handle = impl.issueCell(imported->cellMap.at(entry), scope.serial_);
+    const CellRef copy = imported->cellMap.at(entry);
+    if (view) {
+      // A ViewHandle over the copy, ending with the scope (§7.4).
+      const auto epoch = impl.arena().epochOfCell(copy);
+      if (!epoch)
+        return std::unexpected(
+            fault(FaultKind::Internal, "the view copy has no epoch"));
+      auto bits =
+          impl.issue(HandleKind::View,
+                     ViewRecord{.cell = copy, .epoch = *epoch}, scope.serial_);
+      if (!bits) return std::unexpected(std::move(bits.error()));
+      return impl.own(handleOf<ViewHandle>(*bits));
+    }
+    auto handle = impl.issueCell(copy, scope.serial_);
     if (!handle) return std::unexpected(std::move(handle.error()));
     return impl.own(Reference{*handle});
+  });
+}
+
+namespace {
+
+/// The innermost-scope checks every call-shaped entry makes first (§7.5).
+[[nodiscard]] std::optional<Fault>
+scopeRefusal(Context::Impl &impl, const bool ours, const std::uint64_t serial) {
+  if (auto refusal = impl.entryRefusal()) return refusal;
+  if (!ours || impl.entryOf(serial) == nullptr)
+    return fault(FaultKind::InvalidState,
+                 "the scope is not open in this context");
+  if (impl.stack.back().serial != serial)
+    return fault(FaultKind::NotInnermost, "an entry sits above the scope");
+  if (impl.stack.size() >= impl.pool.size())
+    return Fault{.kind    = FaultKind::Budget,
+                 .detail  = BudgetDetail{BudgetDimension::Depth},
+                 .message = "no pooled cursor is left for the call"};
+  return std::nullopt;
+}
+
+} // namespace
+
+Invocation Context::run(CallScope &scope, const RunRequest &request) noexcept {
+  const auto failed = [](Fault error) {
+    return Invocation{.outcome = Failed{std::move(error)}, .usage = {}};
+  };
+  try {
+    auto &impl = *impl_;
+    if (auto refusal =
+            scopeRefusal(impl, scope.context_ == this, scope.serial_))
+      return failed(std::move(*refusal));
+    auto sym =
+        impl.record<SymbolRecord>(bitsOf(request.entry), HandleKind::Symbol);
+    if (!sym) return failed(std::move(sym.error()));
+    auto inst = impl.record<InstanceRecord>(bitsOf(request.instance),
+                                            HandleKind::Instance);
+    if (!inst) return failed(std::move(inst.error()));
+    const SetEntry &module = (*sym)->set->modules[(*sym)->module];
+    const auto body        = (*inst)->body;
+    if (module.module != body->module)
+      return failed(fault(FaultKind::InvalidHandle,
+                          "the instance was not instantiated from the "
+                          "symbol's module"));
+    if ((*inst)->state == InstanceState::Draining || body->draining)
+      return failed(fault(FaultKind::InvalidState,
+                          "the instance is draining and takes no new call"));
+    const auto exported = body->exports.find((*sym)->symbol);
+    if (exported == body->exports.end() ||
+        exported->second.kind != SymbolKind::GraphEntry)
+      return failed(fault(FaultKind::Unsupported,
+                          "run enters a GraphEntry; this export is another "
+                          "kind"));
+    if (body->activationOpen)
+      return failed(refused(RefusalReason::ActivationOpen,
+                            "a stream over an export of this instance's "
+                            "image is open"));
+    const CallableRecord callee{
+        .instance   = bitsOf(request.instance),
+        .module     = module.module,
+        .entry      = exported->second.entry,
+        .convention = Convention::Wing,
+        .inputs     = {},
+        .outputs    = {},
+        .blame      = SymbolRef{.module = module.id, .key = (*sym)->key},
+        .yield      = {},
+        .body       = body};
+    const auto outputs = exported->second.outputs;
+    const auto build   = [&]() {
+      // The entry runs in place in the image; it has no trampoline, and it
+      // ends on a Halt of its own or off the graph (§7.6).
+      Context::Impl::Trampoline t;
+      t.entry   = callee.entry;
+      t.results = outputs;
+      return t;
+    };
+    return impl.runTrampoline(impl.stack.back(), callee, request.budget,
+                              request.cancellation, {}, build,
+                              Context::Impl::Harvest::Materialized);
+  } catch (const std::exception &error) {
+    return failed(internalFault(error));
+  }
+}
+
+Result<StreamHandle> Context::query(CallScope &scope,
+                                    const QueryRequest &request) noexcept {
+  return guarded([&]() -> Result<StreamHandle> {
+    auto &impl = *impl_;
+    if (auto refusal =
+            scopeRefusal(impl, scope.context_ == this, scope.serial_))
+      return std::unexpected(std::move(*refusal));
+    auto sym = impl.record<SymbolRecord>(bitsOf(request.predicate),
+                                         HandleKind::Symbol);
+    if (!sym) return std::unexpected(std::move(sym.error()));
+    auto inst = impl.record<InstanceRecord>(bitsOf(request.instance),
+                                            HandleKind::Instance);
+    if (!inst) return std::unexpected(std::move(inst.error()));
+    const SetEntry &module = (*sym)->set->modules[(*sym)->module];
+    const auto body        = (*inst)->body;
+    if (module.module != body->module)
+      return std::unexpected(
+          fault(FaultKind::InvalidHandle,
+                "the instance was not instantiated from the symbol's module"));
+    const auto *key = std::get_if<PredicateKey>(&(*sym)->key);
+    if (key == nullptr || (*sym)->kind != SymbolKind::PredicateSet)
+      return std::unexpected(fault(FaultKind::Unsupported,
+                                   "query enters a PredicateSet; this export "
+                                   "is another kind"));
+    if (request.arguments.size() != key->arity)
+      return std::unexpected(refused(
+          RefusalReason::ArityMismatch,
+          key->display() + " takes " + std::to_string(key->arity) +
+              " arguments, not " + std::to_string(request.arguments.size())));
+    // Every argument is converted before any cell is written.
+    std::vector<std::optional<CellValue>> arguments;
+    for (const auto &argument : request.arguments) {
+      if (std::holds_alternative<Unbound>(argument)) {
+        arguments.emplace_back();
+        continue;
+      }
+      auto converted = impl.toCellValue(std::get<Value>(argument));
+      if (!converted) return std::unexpected(std::move(converted.error()));
+      arguments.emplace_back(std::move(*converted));
+    }
+    std::vector<CellRef> predicates;
+    for (const auto &member : body->closure)
+      predicates.insert(predicates.end(), member->predicates.begin(),
+                        member->predicates.end());
+
+    Entry &owner         = impl.stack.back();
+    const CellRef cursor = impl.pool[impl.stack.size()];
+    auto armed =
+        impl.arm(request.budget, &owner, impl.stdlib().logicCycleBudget());
+    const ScanPosition from = impl.scanPosition();
+    const std::size_t base  = impl.vm().choiceDepth();
+    const CellRef tail      = impl.cursorTail();
+    std::vector<CellRef> variables;
+    std::shared_ptr<logic::CompileContext> logicContext;
+    logic::LoweredQuery lowered;
+    std::optional<Fault> refusal;
+    try {
+      impl.vm().pushChoicePoint(cursor, impl.stdlib().goalSentinelOp());
+      // The goal term (§7.6): a Value is a constant, a Reference the term
+      // cell it names, an Unbound a fresh variable.
+      auto vlog = impl.core().vlog();
+      std::vector<CellRef> terms;
+      for (const auto &argument : arguments) {
+        if (!argument) {
+          const CellRef variable = vlog.makeVar();
+          variables.push_back(variable);
+          terms.push_back(variable);
+        } else if (const auto *ref = std::get_if<CellReference>(&*argument)) {
+          terms.push_back(ref->cell);
+        } else {
+          terms.push_back(impl.mintCellValue(*argument));
+        }
+      }
+      const CellRef goal = vlog.makeTerm(key->name, terms);
+      logicContext =
+          std::make_shared<logic::CompileContext>(logic::makeCompileContext(
+              impl.core(), impl.vm(), impl.stdlib(), predicates,
+              impl.stdlib().logicCycleBudget()));
+      {
+        const logic::FrameLimitScope raised(impl.vm());
+        const std::array<CellRef, 1> goals{goal};
+        lowered = logic::lowerQuery(*logicContext, goals);
+      }
+      if (logicContext->relations.size() != 0) {
+        logic::installRelationProvider(*logicContext);
+        impl.installedLogic = logicContext;
+      }
+    } catch (const logic::LogicRefusal &error) {
+      refusal = fault(FaultKind::Unsupported, error.what());
+    } catch (const std::exception &error) {
+      refusal = internalFault(error);
+    }
+    impl.restore(armed, impl.sample(armed, 0), &owner);
+    if (refusal) {
+      impl.unwindTo(base);
+      impl.vm().pruneAssemblyState();
+      impl.idleCursor(cursor);
+      refusal->blame = SymbolRef{.module = module.id, .key = (*sym)->key};
+      return std::unexpected(std::move(*refusal));
+    }
+    CallableRecord callee{
+        .instance   = bitsOf(request.instance),
+        .module     = module.module,
+        .entry      = lowered.entry,
+        .convention = Convention::Wing,
+        .inputs     = {},
+        .outputs    = {},
+        .blame      = SymbolRef{.module = module.id, .key = (*sym)->key},
+        .yield      = YieldCells{.halt = lowered.haltOp, .out = std::nullopt},
+        .body       = {}};
+    auto opened =
+        impl.openStream(owner, StreamRecord{.kind       = StreamKind::Query,
+                                            .callee     = std::move(callee),
+                                            .base       = base,
+                                            .scan       = from,
+                                            .cursorTail = tail,
+                                            .variables  = std::move(variables),
+                                            .resume     = lowered.failOp,
+                                            .logic = std::move(logicContext),
+                                            .start = lowered.entry});
+    if (auto *failure = std::get_if<Failed>(&opened.outcome))
+      return std::unexpected(std::move(failure->fault));
+    return std::get<Yielded>(opened.outcome).stream;
+  });
+}
+
+Result<CallableHandle>
+Context::createCallable(CallScope &scope, const SymbolHandle closureTemplate,
+                        const InstanceHandle instance,
+                        const std::span<const Value> captures) noexcept {
+  return guarded([&]() -> Result<CallableHandle> {
+    auto &impl = *impl_;
+    if (auto refusal =
+            scopeRefusal(impl, scope.context_ == this, scope.serial_))
+      return std::unexpected(std::move(*refusal));
+    auto sym =
+        impl.record<SymbolRecord>(bitsOf(closureTemplate), HandleKind::Symbol);
+    if (!sym) return std::unexpected(std::move(sym.error()));
+    auto inst =
+        impl.record<InstanceRecord>(bitsOf(instance), HandleKind::Instance);
+    if (!inst) return std::unexpected(std::move(inst.error()));
+    const SetEntry &module = (*sym)->set->modules[(*sym)->module];
+    if (module.module != (*inst)->body->module)
+      return std::unexpected(
+          fault(FaultKind::InvalidHandle,
+                "the instance was not instantiated from the symbol's module"));
+    if ((*sym)->kind != SymbolKind::ClosureTemplate)
+      return std::unexpected(fault(FaultKind::Unsupported,
+                                   "createCallable takes a ClosureTemplate"));
+    auto shared =
+        impl.sharedCallable((*sym)->set, (*sym)->module, (*sym)->symbol,
+                            (*sym)->key, (*sym)->entry);
+    if (!shared) return std::unexpected(std::move(shared.error()));
+    if (shared->convention != Convention::Closure)
+      return std::unexpected(malformed(RefusalReason::MalformedDescriptor,
+                                       "the closure template names no "
+                                       "closure descriptor"));
+    if (captures.size() != shared->routine.captures.size())
+      return std::unexpected(
+          refused(RefusalReason::ArityMismatch,
+                  "the template captures " +
+                      std::to_string(shared->routine.captures.size()) +
+                      " values, not " + std::to_string(captures.size())));
+    // The snapshot of membership (§9.3): each capture is one stream; a
+    // Reference shares the cell live, a scalar or text is a fresh cell.
+    std::vector<std::vector<CellValue>> streams;
+    for (const auto &capture : captures) {
+      auto &stream = streams.emplace_back();
+      if (classOf(capture) == ValueClass::Absent) continue;
+      auto converted = impl.toCellValue(capture);
+      if (!converted) return std::unexpected(std::move(converted.error()));
+      stream.push_back(std::move(*converted));
+    }
+    CallableRecord callee{
+        .instance   = bitsOf(instance),
+        .module     = module.module,
+        .entry      = shared->entry,
+        .convention = Convention::Closure,
+        .inputs     = {},
+        .outputs    = {},
+        .blame      = SymbolRef{.module = module.id, .key = (*sym)->key},
+        .yield      = {},
+        .body       = {},
+        .routine    = shared->routine};
+    const auto build = [&]() {
+      Context::Impl::Trampoline t;
+      std::vector<CellRef> inputs{shared->entry};
+      for (const auto &stream : streams)
+        inputs.push_back(impl.portOperand(t, stream));
+      t.results.push_back(impl.keep(t, impl.arena().makeCell()));
+      impl.append(t, OpcodeKind::CreateClosure, inputs, t.results);
+      t.halt = impl.append(t, OpcodeKind::Halt, {}, {});
+      return t;
+    };
+    std::optional<CellRef> value;
+    const auto done =
+        impl.runTrampoline(impl.stack.back(), callee, {}, {}, {}, build,
+                           Context::Impl::Harvest::Closure, &value);
+    if (const auto *failure = std::get_if<Failed>(&done.outcome))
+      return std::unexpected(failure->fault);
+    if (!value)
+      return std::unexpected(
+          fault(FaultKind::Internal, "CreateClosure made no closure value"));
+    callee.closure      = *value;
+    callee.closureEpoch = impl.arena().epochOfCell(*value).value_or(
+        ArenaManifold::ReleaseEpoch{});
+    auto bits =
+        impl.issue(HandleKind::Callable, std::move(callee), scope.serial_);
+    if (!bits) return std::unexpected(std::move(bits.error()));
+    return handleOf<CallableHandle>(*bits);
   });
 }
 
@@ -2531,6 +3597,99 @@ Result<void> Context::close(const StreamHandle stream,
     return {};
   });
 }
+
+namespace {
+
+/// `verify`'s checks over a finished module's code in the context (§6.4,
+/// §9.1): the derived descriptors parse and fit the validity table, a
+/// wing-bound Generator's yield point is reachable with no Return, and no
+/// frame provably writes outside its locals.
+[[nodiscard]] std::optional<Fault> verifyCode(Context::Impl &impl,
+                                              const CellRef module,
+                                              const ModuleClosure &closure) {
+  auto info = readModuleInfo(impl.vm(), *impl.dims, module);
+  if (!info) return std::move(info.error());
+  const auto &core   = impl.core();
+  const auto symbols = rankAfter(impl.arena(), module, core.dims().symbols) |
+                       std::ranges::to<std::vector>();
+  const auto defs =
+      referenceTargets(core, module, (*impl.dims)[ModuleDim::Definition]);
+  std::size_t at = 0;
+  for (const CellRef symbol : symbols) {
+    if (at >= info->exports.size()) break;
+    const ExportInfo &exported = info->exports[at++];
+    const std::string name     = keyName(exported.key);
+    if (!exported.routine) continue;
+    const auto &routine = *exported.routine;
+    const bool stream =
+        std::ranges::any_of(routine.results, [](const ResultPort &port) {
+          return port.cls == ParamClass::Stream;
+        });
+    if (stream && routine.results.size() != 1)
+      return malformed(RefusalReason::MalformedDescriptor,
+                       "export " + name +
+                           ": a Stream result port is the routine's only "
+                           "result");
+    if (exported.kind == SymbolKind::Routine && stream)
+      return malformed(RefusalReason::MalformedDescriptor,
+                       "export " + name +
+                           ": a Stream result port makes the routine a "
+                           "Generator");
+    if (exported.kind == SymbolKind::Generator &&
+        routine.convention == CallConvention::FrameRoutine && !stream)
+      return malformed(RefusalReason::MalformedDescriptor,
+                       "generator " + name +
+                           " over a frame has no Stream result port");
+    if (exported.kind == SymbolKind::ClosureTemplate) {
+      const auto descriptor = signatureDescriptor(core, *impl.dims, symbol);
+      if (!descriptor || !impl.vm().closureDescriptor(*descriptor))
+        return malformed(RefusalReason::MalformedDescriptor,
+                         "closure template " + name +
+                             " names no closure descriptor");
+    }
+    if (routine.yield) {
+      const auto entry = exportEntry(core, symbol);
+      if (!entry || routine.yield->haltOp.index >= defs.size())
+        return malformed(RefusalReason::MalformedDescriptor,
+                         "generator " + name + " names no yield Halt");
+      if (auto refusal = verifyYieldPoint(
+              impl.vm(), *entry, defs[routine.yield->haltOp.index], name))
+        return refusal;
+    }
+  }
+  const auto dimensions = dimensionRank(core);
+  const ClosureWalkRequest request{.module     = module,
+                                   .home       = core.home(),
+                                   .dimensions = dimensions,
+                                   .maxCells =
+                                       impl.limits.moduleMaxClosureCells};
+  const FrameVerifyNames names{
+      .exportOf =
+          [&](const CellRef frame) {
+            for (const CellRef symbol : symbols) {
+              const std::array<CellRef, 1> roots{symbol};
+              const auto reached =
+                  walkPartialClosure(impl.arena(), nullptr, request, roots);
+              if (reached &&
+                  std::ranges::find(*reached, frame) != reached->end())
+                return impl.arena().textOf(symbol);
+            }
+            return std::string{};
+          },
+      .ordinalOf = [&](const CellRef op) -> std::optional<std::uint32_t> {
+        const auto found = std::ranges::find(closure.digestSet, op);
+        if (found == closure.digestSet.end()) return std::nullopt;
+        return static_cast<std::uint32_t>(
+            std::distance(closure.digestSet.begin(), found));
+      }};
+  if (auto refusal = verifyFrameWrites(impl.vm(), closure.digestSet, names)) {
+    refusal->blame.reset();
+    return refusal;
+  }
+  return std::nullopt;
+}
+
+} // namespace
 
 Result<ModuleHandle> ModuleBuilder::finish(Context &context,
                                            const LinkOptions &options) {
@@ -2672,6 +3831,8 @@ Result<ModuleHandle> ModuleBuilder::finish(Context &context,
         !registered)
       return std::unexpected(
           malformed(RefusalReason::MalformedDescriptor, registered.error()));
+    if (auto refusal = verifyCode(impl, module, *here))
+      return std::unexpected(std::move(*refusal));
     std::ranges::sort(cells);
     auto bits =
         impl.issue(HandleKind::Module, ModuleRecord{.module = module,
@@ -2866,6 +4027,7 @@ Runtime::createContext(const ContextOptions &options) noexcept {
       w.vm.setCursorOpcode(cursor, std::nullopt);
       impl->pool.push_back(cursor);
     }
+    impl->primeStreamCursor();
     impl->regions.push_back(
         Region{.lo = 0, .hi = static_cast<std::uint32_t>(w.arena.cellCount())});
     return std::unique_ptr<Context>(new Context(std::move(impl)));
@@ -2899,6 +4061,19 @@ Result<CellRef> symbolEntry(const Context &context,
         ContextAccess::bits(symbol), HandleKind::Symbol);
     if (!record) return std::unexpected(std::move(record.error()));
     return (*record)->entry;
+  });
+}
+
+Result<CellRef> viewOf(const Context &context, const ViewHandle view) noexcept {
+  return guarded([&]() -> Result<CellRef> {
+    auto &impl = ContextAccess::impl(context);
+    auto record =
+        impl.record<ViewRecord>(ContextAccess::bits(view), HandleKind::View);
+    if (!record) return std::unexpected(std::move(record.error()));
+    if (!impl.arena().witnessHolds((*record)->cell, (*record)->epoch))
+      return std::unexpected(
+          fault(FaultKind::Stale, "the view's copy was released"));
+    return (*record)->cell;
   });
 }
 

@@ -554,10 +554,32 @@ struct NamedArg {
   std::string_view formal;
   Value value;
 };
+/// A query argument left free: a fresh variable whose binding each solution
+/// reports (§7.6).
+struct Unbound {};
+using QueryArgument = std::variant<Value, Unbound>;
+
 struct CallRequest {
-  CallableHandle callee; ///< from `bind`
+  CallableHandle callee; ///< from `bind` or `createCallable`
   std::span<const Value> positional;
   std::span<const NamedArg> named;
+  BudgetLimit budget;
+  std::stop_token cancellation;
+};
+/// A GraphEntry export of @p instance: run to its Halt, its output slots'
+/// cells the items of the stream it returns (§7.6).
+struct RunRequest {
+  SymbolHandle entry;
+  InstanceHandle instance;
+  BudgetLimit budget;
+  std::stop_token cancellation;
+};
+/// A PredicateSet export of @p instance, one argument per position of its
+/// key's arity. Each pull arms its own budget (§7.8).
+struct QueryRequest {
+  SymbolHandle predicate;
+  InstanceHandle instance;
+  std::span<const QueryArgument> arguments;
   BudgetLimit budget;
   std::stop_token cancellation;
 };
@@ -587,8 +609,9 @@ struct PullOptions {
   BudgetLimit budget;
   std::stop_token cancellation;
 };
-/// One value for a generator. A Reference in it lives until the next pull or
-/// close of the stream (§7.3).
+/// One value for a generator or a frame result; for a query, one value per
+/// Unbound argument, in argument order. A Reference in it lives until the
+/// next pull or close of the stream (§7.3).
 struct Item {
   std::vector<OwnedValue> values;
 };
@@ -678,13 +701,31 @@ public:
   [[nodiscard]] Result<CallScope>
   beginScope(const ScopeOptions &options) noexcept;
   /// Registry-only. InvalidHandle if the instance was not instantiated from
-  /// the symbol's module.
+  /// the symbol's module. Routine, HostRoutine, Fragment and Generator; a
+  /// ClosureTemplate is called through createCallable.
   [[nodiscard]] Result<CallableHandle> bind(SymbolHandle symbol,
                                             InstanceHandle instance) noexcept;
   [[nodiscard]] Invocation invoke(CallScope &scope,
                                   const CallRequest &request) noexcept;
+  /// A GraphEntry: always Yielded over its output slots' cells, in order
+  /// (§7.6), or Failed{NoSolution} when it ends on its sentinel.
+  [[nodiscard]] Invocation run(CallScope &scope,
+                               const RunRequest &request) noexcept;
+  /// A PredicateSet: opens a logic stream and runs nothing until the first
+  /// pull. One Item per solution, one Reference per Unbound argument.
+  [[nodiscard]] Result<StreamHandle>
+  query(CallScope &scope, const QueryRequest &request) noexcept;
+  /// A ClosureTemplate with @p captures, one per CaptureSlot, by the
+  /// snapshot of membership (§9.3): a Reference is shared live, a scalar or
+  /// text is copied into a fresh cell of the scope. Ends with the scope.
+  [[nodiscard]] Result<CallableHandle>
+  createCallable(CallScope &scope, SymbolHandle closureTemplate,
+                 InstanceHandle instance,
+                 std::span<const Value> captures) noexcept;
   /// A Data export: a scalar or text by value, or a copy of its cell tree in
-  /// the scope's cells (§7.3), never an alias into the module.
+  /// the scope's cells (§7.3), never an alias into the module. A View export
+  /// is a ViewHandle over such a copy, when its payload's schema is
+  /// registered (§9.5).
   [[nodiscard]] Result<OwnedValue> readExport(CallScope &scope,
                                               SymbolHandle symbol,
                                               InstanceHandle instance) noexcept;
