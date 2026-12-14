@@ -1011,3 +1011,165 @@ headless with XDG under `build/xdg`.
 | `make test/translator-coverage`                                          | exit 0                                        |
 | `python3 tools/check-counted-sites.py`                                   | exit 0                                        |
 | `clang-format-19 --style=file --dry-run --Werror`                        | exit 0 across all 25 modified/added C++ files |
+
+## I3-3d: sensor health reports
+
+Source baseline: `be175e91`. Authority: I3-3D revision 2.1, sections 6, 6.1, 6.2, 8 (the
+`profile.report_floor` and `profile.reasons` rows and host-state table), 9.1 (the d rows), 10 (the d
+rows), 11, 12 and 13.7. Paths are relative to `apps/common/xanadu/vagent/runtime/` unless they start
+with `tests/`, `tools/`, `apps/` or `design/`.
+
+### What changed
+
+- **Vocabulary, rate limiting, and host dispatch** (new `agent_executor_reports.cpp`, 365 lines;
+  `epistemic_health.hpp`, `epistemic_adapter.cpp`, `agent_executor.{hpp,cpp}`).
+  - `AgentExecutor::setReportVocabulary` installs the actor-wide `ReportVocabulary` (A19), refusing
+    invalid or duplicate codes with `InvalidHealthCode` and unknown actors with `UnknownActor`. Kept
+    across upgrade; lost on stop or resume.
+  - `EpistemicAdapter::State::healthReport` runs step 6 (`classifyMappedSent`, same path-lateness
+    and `expires` checks as heartbeats), logs step-6 refusals via `logReportRefusal` without
+    charging or counting, refreshes liveness on pass (`noteFresh`), queues the report via
+    `submitDeviceReport`, and notes the header in step 4's `reportFloor` only after commit (so
+    retryable `ReportRateLimited` resends pass step 4 unchanged).
+  - `submitDeviceReport` validates the principal, incarnation, binding, vocabulary code, and
+    `vagent.epistemic_report_interval_ms` rate limit (S-11, re-checked at `deliverDeviceReport` for
+    burst-queued items). Refusals (`InvalidHealthCode`, `ReportRateLimited` as `Retryable`) are
+    logged in the outcome log and never charged or counted.
+  - Committed reports invoke `healthAuditSink_` with `deviceKind` (`device_raise`, `device_clear`,
+    `device_isolate`), `issuer == principal`, and empty `grantId`. An isolating `fail` settles
+    `-pred`, updates the host latch cache, and cancels liveness timers.
+- **Arena `deviceReportEntry` and IR compaction** (new `epistemic_emit_reports.cpp`, 389 lines;
+  `epistemic_emit_health.cpp`, `compiler_gen.hpp`, `compiler.cpp`, `program.cpp`,
+  `runtime_abi.hpp`).
+  - `deviceReportEntry` reads `$turn.report` alone (never `$turn.health`, no grant), enforces
+    incarnation and `profile.report_floor` (refusing `StaleSequence` at or below the floor; absent
+    floor allows 0), and advances `report_floor` only on commit.
+  - `raise` adds `{kind, code, origin: device}` (plus `freeze: true` when the vocabulary marks
+    `freeze`), unique by `(kind, code, origin)` (`NoChange` if held), bounded by `Rd` without
+    eviction (`HealthReasonsFull`). `clear` removes `device`-origin reasons with that code only
+    (`NoChange` if absent). `fail` with `isolates = true` latches `FAULTED` via the shared
+    `rtIsolateBody_` routine (5.1-16); `fail` with `isolates = false` raises a `suspect` reason
+    without latching.
+  - Committed reports emit `device_raise`, `device_clear`, or `device_isolate` audit entries with
+    `issuer == principal` and no `grant` field, F28-merge `device_raise`/`device_clear` in place
+    (never `device_isolate`), and evict only device entries at bound `A` (dropping the new device
+    audit entry while keeping the state change when `A` is full of operator entries).
+  - Shared internal IR helpers (`rtIsolateBody_`, `rtListRemove_`, `rtProfileFind_`,
+    `rtEnsureList_`, `rtFieldIs_`, `rtListCount_`, `rtAuditMerge_`, `rtHealthCells_`,
+    `rtExpm1Series_`) extracted in `epistemic_emit_health.cpp` and stripped per-opcode debug labels
+    reduced launch arena slots from 48,096 to 40,712 despite adding `deviceReportEntry`.
+- **Three per-origin reason bounds and operator `Clear` by origin** (`epistemic_abi_health.hpp`,
+  `epistemic_emit_health.cpp`, `agent_executor_health.{hpp,cpp}`, `health_grants.{hpp,cpp}`).
+  - Reasons are bounded independently per origin (A21, ML M2): operator at `R - 1`, device at `Rd`,
+    and evidence at `Re`, with `healthBound(R, Rd, Re, A) = 14 + 16(R - 1 + Rd + Re) + 20A` (`158`
+    at defaults `3, 1, 1, 4`).
+  - `Clear` gains `ClearOrigin::Operator` (default) and `ClearOrigin::Device` (A20). `Clear {}` and
+    `Clear {code}` target operator reasons only (`Clear {code}` on a device or evidence reason
+    refuses `NotOperatorReason`). `Clear {code, origin: device}` clears matching device reasons of
+    any kind (`degraded` or `suspect`) and raises `profile.report_floor` to `highestVerified` (S-2);
+    `Clear {std::nullopt, origin: device}` refuses `InvalidHealthRequest`.
+  - Incarnation advance clears `profile.report_floor` (`compiler.cpp:3947`) so a new incarnation
+    starts fresh.
+- **Resume, upgrade, and settings** (`epistemic_translate.{hpp,cpp}`,
+  `epistemic_translate_registry.cpp`, `epistemic_limits.hpp`, `apps/common/xanadu/system_docs.*`).
+  - `profile.report_floor` is registered Carried/Carried at shape version 1 with
+    `populateReportFloor`. `checkProfileValues` enforces the three per-origin bounds (`R - 1`, `Rd`,
+    `Re`), accepts `origin: "evidence"`, and validates `health_cells` against `healthCellsOf`.
+  - `defaultSettingSpecs()` gains `vagent.epistemic_health_device_reasons` (default `1`, range
+    `1..8`), `vagent.epistemic_health_evidence_reasons` (default `1`, range `1..8`, provisional per
+    Q8), and `vagent.epistemic_report_interval_ms` (default `1000`, range `0..3600000`), validated
+    in `EpistemicLimits::validate()`.
+- **C++ vs. Vortex split (design 11).** Host C++ holds only the signature/timeliness ingress
+  boundary, vocabulary lookup, `report_interval_ms` rate limiter, `highestVerified` snapshot,
+  post-commit latch cache/liveness updates, and audit sink notification. All durable state
+  transitions—`report_floor` guard and monotonic raise, per-origin `Rd` and `R - 1` bounds, `device`
+  reason raise/clear, shared `rtIsolateBody_` latching, F28 merge, device-only audit eviction, and
+  `health_cells` recomputation—run as atomic Vortex IR in `epistemic_emit_reports.cpp` and
+  `epistemic_emit_health.cpp`. No `std:` routine is added.
+- **Tests.**
+  - New `tests/xuzz/vagent_epistemic_report_test.cpp` (10 end-to-end cases covering the full §13.7,
+    §6, §8, and §12 matrix).
+  - `Translate.ReportFieldsAreCarriedByBothDispositions` in
+    `tests/xuzz/vagent_epistemic_translate_test.cpp`.
+  - `SystemDocsTest.EpistemicReportLimitsValidateBoundaries` and default checks in
+    `tests/xuzz/system_docs_test.cpp`.
+  - ABI pins for `healthBound(3, 1, 1, 4) == 158`, `kProfileReportFloor`, `kReasonOriginEvidence`,
+    `kReasonFreeze`, `kHealthKindDevice*`, and `ReportRateLimited` (`Retryable`) in
+    `tests/xuzz/vagent_epistemic_abi_test.cpp`.
+
+### Design tests (13.7, 6, 8 and 12)
+
+| Test                                                                                | Covered                                                                                                          |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| vocabulary validation; `raise`, `clear`, non-isolating and isolating `fail`         | yes (`VocabularyValidationAndActionsRaiseClearFail`: unknown code, idempotent `NoChange`, `-at` settle, timers)  |
+| withheld `fail` after `expires` or `max_path_lateness_ms` does not isolate (S-2)    | yes (`WithheldFailAfterExpiresOrPathBoundDoesNotIsolate`: `MessageExpired` and `LateDelivery`, supports intact)  |
+| withheld `raise` does not renew a cleared warning by replay (S-2)                   | yes (`WithheldRaiseDoesNotRenewClearedWarningReplay`: step-4 `StaleSequence` with zero extra signature checks)   |
+| withheld `raise` across operator `Clear {code, origin: device}` refused (S-2)       | yes (`WithheldRaiseAcrossOperatorClearRefusedByArenaFloorAndSurvivesTransfer`: arena `report_floor` + transfers) |
+| three per-origin bounds (`R - 1`, `Rd`, `Re`) and coexisting evidence (ML M2, A21)  | yes (`ThreePerOriginBoundsSeparateAndEvidenceCoexists`: `HealthReasonsFull`, planted evidence, resume + upgrade) |
+| `report_interval_ms` rate limit, retryable resend, burst queue, `0` disables (S-11) | yes (`ReportRateLimitRetryableBurstAndZeroDisables`: exact-byte resend commits after interval)                   |
+| audit rules, F28 merge, and device-only eviction (§6.1)                             | yes (`AuditRulesRepeatMergeAndDeviceOnlyEviction`: no `grant`, never merges `device_isolate`, operator spared)   |
+| latched source, relayed report, cross-principal, and estimator isolation (§6.2)     | yes (`LatchedSourceRelayAndSecurityBoundaries`: latched `raise`/`clear`, relay revives silence, `R`/`N` intact)  |
+| telemetry `freeze` cleared only by device clear, operator clear, or reset (§5.5)    | yes (`TelemetryFreezeClearedOnlyByDeviceClearOpClearOrReset`: moving readings do not clear)                      |
+| operator `Clear` by origin (A20)                                                    | yes (`OperatorClearByOriginRules`: `NotOperatorReason`, `InvalidHealthRequest`, `degraded` + `suspect` device)   |
+| populated resume & upgrade parity at shape version 1 (§8)                           | yes (`Translate.ReportFieldsAreCarriedByBothDispositions`: `report_floor`, `freeze`, `evidence`, `device_*`)     |
+| settings defaults, `EpistemicLimits::validate()`, and ABI pins                      | yes (`system_docs_test.cpp`, `vagent_epistemic_abi_test.cpp`)                                                    |
+| translator coverage and counted-sites scripts list nothing uncovered                | yes (`make test/translator-coverage`, `tools/check-counted-sites.py`)                                            |
+
+### Measurements
+
+- **Health structure census (section 12).**
+  - `HealthCellsFollowThePopulationWithinTheBound`: **129 of 158** cells at
+    `R = 3, Rd = 1, Re = 1, A = 4` (`healthBound(3, 1, 1, 4) = 158`).
+  - `ThreePerOriginBoundsSeparateAndEvidenceCoexists` (full 3-origin reason population: 2 operator +
+    1 device + 1 evidence, plus `report_floor` and actions): **122 of 158** cells.
+- **IR compaction and launch slots.** Extracting shared internal health/list/audit/series routines
+  and removing repeated debug labels reduced an arbitrating agent's arena slots at launch from
+  **48,096 to 40,712** (`-7,384` slots, `-15.4%`) while adding `deviceReportEntry`, recovering
+  substantial upgrade-scratch headroom.
+- **Full-budget checkpoint and resume.** Both
+  `VagentEpistemicResume.AFullEpistemicBudgetStillCheckpoints` and
+  `Translate.AFullBudgetResumesWithinThePeakAndNotInPlace` (`cells=22033`, `resume_charges=327105`,
+  `14.85/cell`, reflecting `16 × 158 = 2,528` reserved health cells under the 24,576 ceiling) pass.
+- **File growth and line counts.**
+  - `compiler.cpp`: `+5 / -0` (**+5 net**, within the 100-line ceiling).
+  - `agent_executor.cpp`: `+105 / -36` (**+69 net**, within the 400-line ceiling).
+  - Total source additions across `apps/`: **1,544 net lines** (`agent_executor_reports.cpp` 365
+    lines, `epistemic_emit_reports.cpp` 389 lines, plus ABI, adapter, health, limits, translation,
+    and system docs) against the design's 1,100-line estimate, including the IR compaction refactor
+    in `epistemic_emit_health.cpp`.
+
+### Deviations and readings
+
+1. **R3-2 health-bound capacity warning scoped to arbitrating agents.** Raising `healthBound` from
+   142 to 158 (A21, `Re = 1`) pushed `128 × (158 + 48) = 26,368` above `vagent.epistemic_cells`
+   (24,576) at the default settings. Emitting the R3-2 `GLEDITOR_LOG_WARN` unconditionally in
+   `AgentExecutor`'s constructor broke `VagentCli` runs on non-arbitrating programs that assert
+   clean CLI output. Moving that warning to `AgentExecutor::prepare()` (fired at most once per
+   executor when `state.agent.healthEntry` is present) keeps non-arbitrating actors quiet while
+   preserving the R3-2 warning for every arbitrating actor.
+1. **New `agent_executor_reports.cpp` and `epistemic_emit_reports.cpp`.** Isolating host report
+   dispatch and `deviceReportEntry` IR in dedicated translation units keeps `agent_executor.cpp`
+   (+69 net) and `compiler.cpp` (+5 net) well within their growth ceilings.
+
+### Limits carried forward
+
+- **I3-3 closes.** All seven slices (`a1`, `a2`, `b1`, `b2`, `c1`, `c2`, `d`) have landed; `d`
+  closes 4-19, 5.1-10, 5.1-16, and 7-4 (design 13.7), recorded at M2 acceptance.
+- **W1 wiring** (`system://settings` record-group carrier for `SourceTable` and `ReportVocabulary`,
+  gossip-to-`DurableRevocationRegistry::admit`, and user-guide I3-3 lines), **the adapter step in
+  the fuzzer**, and **Q10 (`CLOCK_BOOTTIME`)** remain scheduled for W1 / M2.
+
+### Suite results
+
+`make -j$(nproc) vagent vagent_actor_test xuzz_test` exited 0 with no warning in project code; all
+33 modified/added C++ files pass `clang-format-19 --style=file --dry-run --Werror`;
+`make test/translator-coverage` and `python3 tools/check-counted-sites.py` exit 0. Every suite ran
+headless with XDG under `build/xdg`.
+
+| Suite                                                                                      | Result                                        |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| `make -j$(nproc) test/vagent-actor`                                                        | 1,645 passed                                  |
+| `xuzz_test` (`*Epistemic*:*Liveness*:*Translate*:*Health*:*Freeze*:*Report*:*SystemDocs*`) | 512 passed                                    |
+| `make test/translator-coverage`                                                            | exit 0                                        |
+| `python3 tools/check-counted-sites.py`                                                     | exit 0                                        |
+| `clang-format-19 --style=file --dry-run --Werror`                                          | exit 0 across all 33 modified/added C++ files |

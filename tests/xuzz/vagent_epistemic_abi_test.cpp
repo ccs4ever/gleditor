@@ -137,7 +137,8 @@ TEST(VagentEpistemicAbi, HealthNamesAndOrdersArePinned) {
   EXPECT_EQ(kHealthFixedCells, 14);
   EXPECT_EQ(kReasonCells, 16);
   EXPECT_EQ(kActionCells, 20);
-  EXPECT_EQ(healthBound(3, 4), 142);
+  EXPECT_EQ(healthCellsOf(3, 4), 142);
+  EXPECT_EQ(healthBound(3, 1, 1, 4), 158);
   EXPECT_EQ(kHeadroomDivisor, 16U);
   EXPECT_EQ(kProfileActionSeq, "action_seq");
   EXPECT_EQ(kProfileFaultSeq, "fault_seq");
@@ -157,6 +158,18 @@ TEST(VagentEpistemicAbi, HealthNamesAndOrdersArePinned) {
   EXPECT_EQ(kReasonKindSuspect, "suspect");
   EXPECT_EQ(kReasonOriginOperator, "operator");
   EXPECT_EQ(kReasonOriginDevice, "device");
+  EXPECT_EQ(kReasonOriginEvidence, "evidence");
+  EXPECT_EQ(kReasonFreeze, "freeze");
+  EXPECT_EQ(kProfileReportFloor, "report_floor");
+  EXPECT_EQ(kHealthKindDeviceRaise, "device_raise");
+  EXPECT_EQ(kHealthKindDeviceClear, "device_clear");
+  EXPECT_EQ(kHealthKindDeviceIsolate, "device_isolate");
+  EXPECT_EQ(kHealthTurnClearOrigin, "clear_origin");
+  EXPECT_EQ(kHealthTurnReportFloor, "report_floor");
+  EXPECT_EQ(kTurnReport, "report");
+  EXPECT_EQ(kReportActionRaise, "raise");
+  EXPECT_EQ(kReportActionClear, "clear");
+  EXPECT_EQ(kReportActionFail, "fail");
   EXPECT_EQ(kObsRetiredBy, "retired_by");
   EXPECT_EQ(kRetiredByAdvance, "advance");
   EXPECT_EQ(kRetiredByRetire, "retire");
@@ -177,10 +190,13 @@ TEST(VagentEpistemicAbi, HealthNamesAndOrdersArePinned) {
             "InvalidValue");
   EXPECT_EQ(epistemicRefusalName(EpistemicRefusal::InvalidAcquisition),
             "InvalidAcquisition");
+  EXPECT_EQ(epistemicRefusalName(EpistemicRefusal::ReportRateLimited),
+            "ReportRateLimited");
   EXPECT_EQ(outcomeClassOf("InvalidValue"), OutcomeClass::Terminal);
   EXPECT_EQ(outcomeClassOf("InvalidAcquisition"), OutcomeClass::Terminal);
   EXPECT_EQ(outcomeClassOf("ClockEpochRegression"), OutcomeClass::Terminal);
   EXPECT_EQ(outcomeClassOf("ClockMappingRegression"), OutcomeClass::Terminal);
+  EXPECT_EQ(outcomeClassOf("ReportRateLimited"), OutcomeClass::Retryable);
 }
 
 TEST(VagentEpistemicAbi, ScopeNestingSettingsRejectInvalidSignedValues) {

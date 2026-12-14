@@ -146,6 +146,7 @@ struct AgentExecutor::HostEvent {
   std::optional<IngressCharge> charge;
   std::optional<SourceChange> sourceChange;
   std::optional<QueuedHealth> health;
+  std::optional<QueuedDeviceReport> deviceReport;
   std::optional<ClockTurn> clockTurn;
   std::optional<zigzag::CellRef> entry;
   WireRecord turnFields;
@@ -154,13 +155,14 @@ struct AgentExecutor::HostEvent {
 [[nodiscard]] inline bool
 isControl(const AgentExecutor::HostEvent &event) noexcept {
   return event.sourceChange.has_value() || event.health.has_value() ||
-         event.clockTurn.has_value();
+         event.deviceReport.has_value() || event.clockTurn.has_value();
 }
 
 [[nodiscard]] inline bool
 owesAccounting(const AgentExecutor::HostEvent &event) noexcept {
   return event.ingest.has_value() || event.refusalsOf.has_value() ||
-         event.sourceChange.has_value() || event.health.has_value();
+         event.sourceChange.has_value() || event.health.has_value() ||
+         event.deviceReport.has_value();
 }
 
 struct AgentExecutor::State {
@@ -226,6 +228,7 @@ struct AgentExecutor::PostBox {
     std::optional<SourceChange> sourceChange;
     std::optional<QueuedHealth> health;
     std::optional<QueuedHealthBatch> healthBatch;
+    std::optional<QueuedDeviceReport> deviceReport;
     std::optional<ClockTurn> clockTurn;
     /// The host's clocks when an observation was queued: its turn's second
     /// detector of a jump (design 4.4).
@@ -304,14 +307,22 @@ struct AgentExecutor::PostBox {
 [[nodiscard]] inline bool
 isControl(const AgentExecutor::PostBox::Item &item) noexcept {
   return item.sourceChange.has_value() || item.health.has_value() ||
-         item.healthBatch.has_value() || item.clockTurn.has_value();
+         item.healthBatch.has_value() || item.deviceReport.has_value() ||
+         item.clockTurn.has_value();
 }
 
 [[nodiscard]] inline bool
 owesAccounting(const AgentExecutor::PostBox::Item &item) noexcept {
   return item.ingest.has_value() || item.refusalsOf.has_value() ||
          item.sourceChange.has_value() || item.health.has_value() ||
-         item.healthBatch.has_value();
+         item.healthBatch.has_value() || item.deviceReport.has_value();
+}
+
+/// Outcome-log key for a device health report at @p sequence. The embedded
+/// space keeps it disjoint from every signed observation `event_id`
+/// (printable ASCII 0x21..0x7E).
+[[nodiscard]] inline std::string reportOutcomeKey(std::uint64_t sequence) {
+  return "report " + std::to_string(sequence);
 }
 
 inline void AgentExecutor::PostBox::pushControl(Item item) {
@@ -392,6 +403,15 @@ struct AgentExecutor::Ingress {
   std::map<SourceKey, IngestOutcome> changes;
   /// Health grants by pid (P19 I3-2c1), host memory lost with the host.
   std::map<std::string, std::vector<StoredHealthGrant>> healthGrants;
+  /// Sensor health report vocabulary by pid (P19 I3-3d, A19), kept on upgrade.
+  std::map<std::string, ReportVocabulary> reportVocabularies;
+  /// Steady time of the last committed sensor health report per source
+  /// (S-11 rate limit), kept on upgrade.
+  std::map<SourceKey, zigzag::vortex::mesh::ActorTime> lastReportCommit;
+  /// Monotonic highest verified sequence per (pid, principal) for its newest
+  /// incarnation: `(incarnation, sequence)`, snapshotted by operator
+  /// `Clear {code, origin: device}` (A20, S-2) to raise `report_floor`.
+  std::map<SourceKey, std::pair<std::uint64_t, std::uint64_t>> highestVerified;
   /// The reset floor per source: the in-flight snapshot a reset decides on.
   std::map<SourceKey, ResetMark> resetMarks;
   /// Readings in flight per (pid, principal) and predicate, a bounded
@@ -695,6 +715,9 @@ struct AgentExecutor::Ingress {
     std::erase_if(changes, mine);
     std::erase_if(charges, mine);
     healthGrants.erase(pid);
+    reportVocabularies.erase(pid);
+    std::erase_if(lastReportCommit, mine);
+    std::erase_if(highestVerified, mine);
     std::erase_if(resetMarks, mine);
     std::erase_if(refusedWhileFaulted, mine);
     std::erase_if(latched,
@@ -771,7 +794,8 @@ struct AgentExecutor::Ingress {
            code != kTurnResultUnboundIncarnation &&
            code != kTurnResultUndelivered && code != kSettleFailedLabel &&
            code != "SourceFaulted" && code != "SupersededByReset" &&
-           code != "HealthUnavailable" && code != "UnauthorizedHealthAction";
+           code != "HealthUnavailable" && code != "UnauthorizedHealthAction" &&
+           code != "ReportRateLimited";
   }
 };
 

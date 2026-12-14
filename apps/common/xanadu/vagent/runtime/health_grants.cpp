@@ -4,6 +4,7 @@
  *        (P19 I3-2c1).
  */
 #include "common/xanadu/vagent/runtime/health_grants.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_health.hpp"
 
 #include <algorithm>
 #include <openssl/crypto.h>
@@ -110,6 +111,15 @@ bool isValidHealthGrantId(std::string_view id) noexcept {
            (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':' ||
            c == '-';
   });
+}
+
+bool ReportVocabulary::valid() const noexcept {
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    if (!isValidHealthCode(entries[i].code)) return false;
+    for (std::size_t j = 0; j < i; ++j)
+      if (entries[i].code == entries[j].code) return false;
+  }
+  return true;
 }
 
 } // namespace xanadu::vagent::runtime

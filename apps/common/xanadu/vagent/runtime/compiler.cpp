@@ -3942,6 +3942,9 @@ void Gen::emitSourceChange(CellRef entryLabel) {
     alloc(seen);
     mov(D(seen), S(cStr(std::string(kListContent))));
     callSetField(prof, std::string(kProfileDedup), seen, vc);
+    // Report sequences belong to one (issuer, incarnation); a higher
+    // incarnation starts a fresh report floor.
+    callClearField(prof, std::string(kProfileReportFloor));
   };
   const auto setField = [&](CellRef record, std::string_view name, Opd v) {
     putScalar(record, name, v);
@@ -6609,6 +6612,8 @@ CompiledAgent Gen::run() {
     emitSettleEntry(*out.settleEntry);
     out.healthEntry = newLabel();
     emitHealthEntry(*out.healthEntry);
+    out.deviceReportEntry = newLabel();
+    emitDeviceReportEntry(*out.deviceReportEntry);
     out.clockEntry = newLabel();
     emitClockEntry(*out.clockEntry);
   }

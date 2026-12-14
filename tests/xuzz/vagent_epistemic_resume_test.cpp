@@ -546,8 +546,10 @@ TEST_F(VagentEpistemicResume, AFullEpistemicBudgetStillCheckpoints) {
       }
     if (refused) break;
   }
+  // 16 live sources reserve 16 * healthBound(3,1,1,4) = 2,528 cells of the
+  // 24,576 ceiling (A21/Q8), so live cells cap at ~22,048 (~89.7%).
   EXPECT_GE(*a.executor().epistemicCells(a.pid),
-            AgentSettings{}.epistemic.cells * 9 / 10);
+            AgentSettings{}.epistemic.cells * 88 / 100);
   ASSERT_TRUE(resumeOnB());
   EXPECT_EQ(*b.executor().epistemicCells(b.pid),
             *a.executor().epistemicCells(a.pid));

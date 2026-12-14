@@ -1910,9 +1910,10 @@ TEST_F(VagentEpistemicHealthActions,
     for (const auto dim : walk)
       if (const auto next = arena().linked(cell, dim)) stack.push_back(*next);
   }
-  std::fprintf(stderr, "MEASURE health structure at R=3 A=4: %zu of %lld\n",
-               used, static_cast<long long>(healthBound(3, 4)));
-  EXPECT_LE(static_cast<std::int64_t>(used), healthBound(3, 4));
+  std::fprintf(stderr,
+               "MEASURE health structure at R=3 Rd=1 Re=1 A=4: %zu of %lld\n",
+               used, static_cast<long long>(healthBound(3, 1, 1, 4)));
+  EXPECT_LE(static_cast<std::int64_t>(used), healthBound(3, 1, 1, 4));
 }
 
 TEST_F(VagentEpistemicHealthActions, OrdinaryAdmissionReservesTheHealthBound) {
@@ -1920,8 +1921,8 @@ TEST_F(VagentEpistemicHealthActions, OrdinaryAdmissionReservesTheHealthBound) {
   start();
   EXPECT_EQ(send(reading("a")), "Committed");
   const auto census = *ex().epistemicCells(pid);
-  const auto bound  = static_cast<std::size_t>(healthBound(3, 4));
-  EXPECT_EQ(bound, 142U);
+  const auto bound  = static_cast<std::size_t>(healthBound(3, 1, 1, 4));
+  EXPECT_EQ(bound, 158U);
 
   LocalHost::Options tight;
   tight.settings.epistemic.cells = census + bound - 1;
@@ -1949,7 +1950,7 @@ TEST_F(VagentEpistemicHealthActions,
   const auto census = *ex().epistemicCells(pid);
   LocalHost::Options exact;
   exact.settings.epistemic.cells =
-      census + static_cast<std::size_t>(healthBound(3, 4));
+      census + static_cast<std::size_t>(healthBound(3, 1, 1, 4));
   start(kActionProgram, exact);
   EXPECT_EQ(send(reading("a")), "Committed");
   EXPECT_EQ(send(reading("b")), "EpistemicBudget");
@@ -1980,7 +1981,7 @@ TEST_F(VagentEpistemicHealthActions, ADegradeOnATombstoneGetsNoHeadroom) {
 
   // One cell short of the tombstone, a live source's reading and its reserve,
   // and the degrade: inside the headroom, outside the ordinary ceiling.
-  const auto bound = static_cast<std::size_t>(healthBound(3, 4));
+  const auto bound = static_cast<std::size_t>(healthBound(3, 1, 1, 4));
   LocalHost::Options tight;
   tight.settings.epistemic.cells = tombstone + reading1 + bound + degrade - 1;
   start(kActionProgram, tight);

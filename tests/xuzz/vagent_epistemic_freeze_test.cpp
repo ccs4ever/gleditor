@@ -1228,6 +1228,8 @@ TEST_F(VagentEpistemicFreeze,
   tightSettings.epistemic.maxSources = 2;
   const auto reserveTwo              = static_cast<std::size_t>(
       2 * healthBound(tightSettings.epistemic.healthReasons,
+                                   tightSettings.epistemic.healthDeviceReasons,
+                                   tightSettings.epistemic.healthEvidenceReasons,
                                    tightSettings.epistemic.healthActions));
   tightSettings.epistemic.cells = usedTwo + reserveTwo;
   tight.launch(tightSettings);

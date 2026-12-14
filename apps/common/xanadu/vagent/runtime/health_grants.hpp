@@ -112,8 +112,12 @@ struct Degrade {
   std::string code;
   bool operator==(const Degrade &) const = default;
 };
+/// Which origin's reasons an operator `Clear` targets (A20).
+enum class ClearOrigin : std::uint8_t { Operator, Device };
+
 struct Clear {
   std::optional<std::string> code;
+  ClearOrigin origin{ClearOrigin::Operator};
   bool operator==(const Clear &) const = default;
 };
 struct Reset {
@@ -184,6 +188,9 @@ struct HealthAudit {
   std::optional<std::chrono::system_clock::time_point> wallTime{};
   IngestOutcome outcome;
   std::optional<std::string> removedText;
+  /// Present for committed device health reports (`device_raise`,
+  /// `device_clear`, `device_isolate`); absent for operator health actions.
+  std::optional<std::string> deviceKind;
 };
 
 using HealthAuditSink = std::function<void(const HealthAudit &)>;

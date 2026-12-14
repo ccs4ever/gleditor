@@ -896,6 +896,9 @@ struct CompiledAgent {
   /// Runs one operator health action per `$turn.health` (P19 I3-2c1);
   /// present exactly when `observeEntry` is.
   std::optional<zigzag::CellRef> healthEntry{};
+  /// Runs one authenticated sensor health report per `$turn.report` (P19
+  /// I3-3d); present exactly when `observeEntry` is.
+  std::optional<zigzag::CellRef> deviceReportEntry{};
   /// Notes the segment rule of the clock lineage per `$turn.clock` and, for a
   /// test, answers `$turn.clock_rebase` (P19 I3-3b2); present exactly when
   /// `observeEntry` is.

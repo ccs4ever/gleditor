@@ -1095,16 +1095,44 @@ std::vector<SettingSpec> defaultSettingSpecs(const SystemDocKind kind) {
                       .defaultValues =
                           {vagent::runtime::kDefaultEpistemicControlPerWake}}}},
         {.name    = std::string(settings::kVagentEpistemicHealthReasons),
-         .notes   = "vagent: live health reasons kept per source, 2 to 16; one "
-                    "slot is kept for evidence-driven reasons",
+         .notes   = "vagent: operator health reason bound parameter R, 2 to "
+                    "16; operators hold at most R - 1 reasons, separate from "
+                    "device (vagent.epistemic_health_device_reasons) and "
+                    "evidence (vagent.epistemic_health_evidence_reasons) "
+                    "reasons (A21)",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues =
                           {vagent::runtime::kDefaultEpistemicHealthReasons}}}},
+        {.name = std::string(settings::kVagentEpistemicHealthDeviceReasons),
+         .notes =
+             "vagent: live device-origin health reasons kept per source, 1 to "
+             "8, separate from operator and evidence reasons (A21)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthDeviceReasons}}}},
+        {.name = std::string(settings::kVagentEpistemicHealthEvidenceReasons),
+         .notes =
+             "vagent: live evidence-origin health reasons kept per source, 1 "
+             "to 8, separate from operator and device reasons (provisional "
+             "per Q8; I4-D2 sets the final default)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicHealthEvidenceReasons}}}},
         {.name    = std::string(settings::kVagentEpistemicHealthActions),
          .notes   = "vagent: health audit entries kept per source, 2 to 64",
          .schemas = {{.expectedTypes = {"integer"},
                       .defaultValues =
                           {vagent::runtime::kDefaultEpistemicHealthActions}}}},
+        {.name = std::string(settings::kVagentEpistemicReportIntervalMs),
+         .notes =
+             "vagent: milliseconds, 0 to 3600000, between committed sensor "
+             "health reports per source; 0 disables rate limiting (S-11)",
+         .schemas =
+             {{.expectedTypes = {"integer"},
+               .defaultValues =
+                   {vagent::runtime::kDefaultEpistemicReportIntervalMs}}}},
         {.name    = std::string(settings::kVagentEpistemicSignedMessageBytes),
          .notes   = "vagent: largest signed ingress message, in bytes, 1024 to "
                     "65536; an "

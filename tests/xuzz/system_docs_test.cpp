@@ -193,7 +193,10 @@ TEST(SystemDocsTest, VagentSettingsSeedWithDesignDefaults) {
       {"vagent.epistemic_health_pending_per_grant", std::int64_t{2}},
       {"vagent.epistemic_control_per_wake", std::int64_t{32}},
       {"vagent.epistemic_health_reasons", std::int64_t{3}},
+      {"vagent.epistemic_health_device_reasons", std::int64_t{1}},
+      {"vagent.epistemic_health_evidence_reasons", std::int64_t{1}},
       {"vagent.epistemic_health_actions", std::int64_t{4}},
+      {"vagent.epistemic_report_interval_ms", std::int64_t{1000}},
       {"vagent.epistemic_freeze_min_readings", std::int64_t{8}},
       {"vagent.epistemic_freeze_majority", 0.5},
       {"vagent.admission_pause_ms", std::int64_t{30000}},
@@ -246,6 +249,60 @@ TEST(SystemDocsTest, EpistemicFreezeLimitsValidateBoundaries) {
   }
   EXPECT_EQ(epistemicLimitErrorName(EpistemicLimitError::InvalidFreezeMajority),
             "InvalidFreezeMajority");
+}
+
+TEST(SystemDocsTest, EpistemicReportLimitsValidateBoundaries) {
+  using namespace xanadu::vagent::runtime;
+  const EpistemicLimits defaults;
+  EXPECT_EQ(defaults.healthDeviceReasons, 1);
+  EXPECT_EQ(defaults.healthEvidenceReasons, 1);
+  EXPECT_EQ(defaults.reportIntervalMs, 1000);
+  EXPECT_TRUE(defaults.validate());
+
+  auto checkDev = [](std::int64_t v) {
+    EpistemicLimits limits;
+    limits.healthDeviceReasons = v;
+    return limits.validate();
+  };
+  EXPECT_TRUE(checkDev(kMinEpistemicHealthDeviceReasons));
+  EXPECT_TRUE(checkDev(kMaxEpistemicHealthDeviceReasons));
+  EXPECT_EQ(checkDev(kMinEpistemicHealthDeviceReasons - 1).error(),
+            EpistemicLimitError::InvalidHealthDeviceReasons);
+  EXPECT_EQ(checkDev(kMaxEpistemicHealthDeviceReasons + 1).error(),
+            EpistemicLimitError::InvalidHealthDeviceReasons);
+  EXPECT_EQ(
+      epistemicLimitErrorName(EpistemicLimitError::InvalidHealthDeviceReasons),
+      "InvalidHealthDeviceReasons");
+
+  auto checkEv = [](std::int64_t v) {
+    EpistemicLimits limits;
+    limits.healthEvidenceReasons = v;
+    return limits.validate();
+  };
+  EXPECT_TRUE(checkEv(kMinEpistemicHealthEvidenceReasons));
+  EXPECT_TRUE(checkEv(kMaxEpistemicHealthEvidenceReasons));
+  EXPECT_EQ(checkEv(kMinEpistemicHealthEvidenceReasons - 1).error(),
+            EpistemicLimitError::InvalidHealthEvidenceReasons);
+  EXPECT_EQ(checkEv(kMaxEpistemicHealthEvidenceReasons + 1).error(),
+            EpistemicLimitError::InvalidHealthEvidenceReasons);
+  EXPECT_EQ(epistemicLimitErrorName(
+                EpistemicLimitError::InvalidHealthEvidenceReasons),
+            "InvalidHealthEvidenceReasons");
+
+  auto checkInterval = [](std::int64_t v) {
+    EpistemicLimits limits;
+    limits.reportIntervalMs = v;
+    return limits.validate();
+  };
+  EXPECT_TRUE(checkInterval(0));
+  EXPECT_TRUE(checkInterval(kMinEpistemicReportIntervalMs));
+  EXPECT_TRUE(checkInterval(kMaxEpistemicReportIntervalMs));
+  EXPECT_EQ(checkInterval(kMinEpistemicReportIntervalMs - 1).error(),
+            EpistemicLimitError::InvalidReportInterval);
+  EXPECT_EQ(checkInterval(kMaxEpistemicReportIntervalMs + 1).error(),
+            EpistemicLimitError::InvalidReportInterval);
+  EXPECT_EQ(epistemicLimitErrorName(EpistemicLimitError::InvalidReportInterval),
+            "InvalidReportInterval");
 }
 
 TEST(SystemDocsTest, KeymapScopesFollowTheActionFamily) {

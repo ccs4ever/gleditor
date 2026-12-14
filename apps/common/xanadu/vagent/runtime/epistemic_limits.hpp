@@ -72,13 +72,26 @@ inline constexpr std::int64_t kMaxEpistemicHealthPending             = 4096;
 inline constexpr std::int64_t kDefaultEpistemicHealthPendingPerGrant = 2;
 inline constexpr std::int64_t kDefaultEpistemicControlPerWake        = 32;
 inline constexpr std::int64_t kMaxEpistemicControlPerWake = 1'000'000;
-// Reasons and audit entries a profile keeps (2c2). One reason slot is always
-// left for evidence-driven reasons, so the floor is 2: an operator then holds
-// at least one.
-inline constexpr std::int64_t kDefaultEpistemicHealthReasons = 3;
-inline constexpr std::int64_t kMinEpistemicHealthReasons     = 2;
-inline constexpr std::int64_t kMaxEpistemicHealthReasons     = 16;
-inline constexpr std::int64_t kDefaultEpistemicHealthActions = 4;
+// Reasons and audit entries a profile keeps (2c2, I3-3d A21). Operator reasons
+// are bounded by `R - 1`, separate from device (`Rd`) and evidence (`Re`)
+// reasons so no origin can consume another's slots; the floor of `R` is 2 so
+// an operator always holds at least one.
+inline constexpr std::int64_t kDefaultEpistemicHealthReasons       = 3;
+inline constexpr std::int64_t kMinEpistemicHealthReasons           = 2;
+inline constexpr std::int64_t kMaxEpistemicHealthReasons           = 16;
+inline constexpr std::int64_t kDefaultEpistemicHealthDeviceReasons = 1;
+inline constexpr std::int64_t kMinEpistemicHealthDeviceReasons     = 1;
+inline constexpr std::int64_t kMaxEpistemicHealthDeviceReasons     = 8;
+// Provisional per Q8: the slot I3-2 reserved; I4-D2 sets the final default.
+inline constexpr std::int64_t kDefaultEpistemicHealthEvidenceReasons = 1;
+inline constexpr std::int64_t kMinEpistemicHealthEvidenceReasons     = 1;
+inline constexpr std::int64_t kMaxEpistemicHealthEvidenceReasons     = 8;
+inline constexpr std::int64_t kDefaultEpistemicHealthActions         = 4;
+// Sensor health report commit interval (I3-3d, design 6.1 S-11): 0 disables
+// rate limiting.
+inline constexpr std::int64_t kDefaultEpistemicReportIntervalMs = 1000;
+inline constexpr std::int64_t kMinEpistemicReportIntervalMs     = 0;
+inline constexpr std::int64_t kMaxEpistemicReportIntervalMs     = 3'600'000;
 
 /// The default pause (P19 T1b2) outlasts an ordinary drain, and a pause that
 /// is forgotten lapses by itself: 1 s to 10 min bounds both mistakes.
@@ -288,7 +301,10 @@ enum class EpistemicLimitError : std::uint8_t {
   InvalidHealthPendingPerGrant,
   InvalidControlPerWake,
   InvalidHealthReasons,
+  InvalidHealthDeviceReasons,
+  InvalidHealthEvidenceReasons,
   InvalidHealthActions,
+  InvalidReportInterval,
   InvalidTimeClassHalfLife,
   InvalidTimeSuspectFraction,
   InvalidCommonCauseSources,
@@ -332,8 +348,14 @@ epistemicLimitErrorName(EpistemicLimitError error) noexcept {
     return "InvalidControlPerWake";
   case EpistemicLimitError::InvalidHealthReasons:
     return "InvalidHealthReasons";
+  case EpistemicLimitError::InvalidHealthDeviceReasons:
+    return "InvalidHealthDeviceReasons";
+  case EpistemicLimitError::InvalidHealthEvidenceReasons:
+    return "InvalidHealthEvidenceReasons";
   case EpistemicLimitError::InvalidHealthActions:
     return "InvalidHealthActions";
+  case EpistemicLimitError::InvalidReportInterval:
+    return "InvalidReportInterval";
   case EpistemicLimitError::InvalidTimeClassHalfLife:
     return "InvalidTimeClassHalfLife";
   case EpistemicLimitError::InvalidTimeSuspectFraction:
@@ -530,6 +552,13 @@ struct EpistemicLimits {
   /// leaves the declaration unconfirmed instead of flagging them.
   std::int64_t freezeMinReadings{kDefaultFreezeMinReadings};
   double freezeMajority{kDefaultFreezeMajority};
+  /// `vagent.epistemic_health_device_reasons` and `_evidence_reasons` (A21):
+  /// per-origin reason caps separate from the operator cap (`healthReasons -
+  /// 1`). `vagent.epistemic_report_interval_ms` (S-11): minimum interval
+  /// between committed sensor health reports per source (0 disables).
+  std::int64_t healthDeviceReasons{kDefaultEpistemicHealthDeviceReasons};
+  std::int64_t healthEvidenceReasons{kDefaultEpistemicHealthEvidenceReasons};
+  std::int64_t reportIntervalMs{kDefaultEpistemicReportIntervalMs};
 
   /// Slots past `arenaSlots` that only settle turns may use, so a batch of
   /// belief events still settles when the allowance is spent. Zero for a tiny
@@ -624,6 +653,15 @@ struct EpistemicLimits {
     if (!std::isfinite(freezeMajority) || freezeMajority < kMinFreezeMajority ||
         freezeMajority > kMaxFreezeMajority)
       return std::unexpected(EpistemicLimitError::InvalidFreezeMajority);
+    if (healthDeviceReasons < kMinEpistemicHealthDeviceReasons ||
+        healthDeviceReasons > kMaxEpistemicHealthDeviceReasons)
+      return std::unexpected(EpistemicLimitError::InvalidHealthDeviceReasons);
+    if (healthEvidenceReasons < kMinEpistemicHealthEvidenceReasons ||
+        healthEvidenceReasons > kMaxEpistemicHealthEvidenceReasons)
+      return std::unexpected(EpistemicLimitError::InvalidHealthEvidenceReasons);
+    if (reportIntervalMs < kMinEpistemicReportIntervalMs ||
+        reportIntervalMs > kMaxEpistemicReportIntervalMs)
+      return std::unexpected(EpistemicLimitError::InvalidReportInterval);
     return {};
   }
 

@@ -71,11 +71,40 @@ inline constexpr std::string_view kHealthTurnFloors         = "floors";
 inline constexpr std::string_view kHealthTurnRemoved        = "removed";
 inline constexpr std::string_view kHealthTurnDroppedContent = "dropped_content";
 inline constexpr std::string_view kHealthTurnDroppedOther   = "dropped_other";
+/// Operator `Clear {code, origin: device}` (A20): optional origin ("operator"
+/// or "device", defaulting to "operator") and report floor to raise to.
+inline constexpr std::string_view kHealthTurnClearOrigin = "clear_origin";
+inline constexpr std::string_view kHealthTurnReportFloor = "report_floor";
 
 inline constexpr std::string_view kHealthKindIsolate = "isolate";
 inline constexpr std::string_view kHealthKindDegrade = "degrade";
 inline constexpr std::string_view kHealthKindClear   = "clear";
 inline constexpr std::string_view kHealthKindReset   = "reset";
+/// Device report audit entry kinds (I3-3d, design 6.1): `kHealthKind*` prefix
+/// so they are action-kind values, not field constants.
+inline constexpr std::string_view kHealthKindDeviceRaise   = "device_raise";
+inline constexpr std::string_view kHealthKindDeviceClear   = "device_clear";
+inline constexpr std::string_view kHealthKindDeviceIsolate = "device_isolate";
+
+// `$turn.report` (P19 I3-3d, design 6.1): sensor health reports run their own
+// entry (`deviceReportEntry`), never `$turn.health`, and carry no grant.
+inline constexpr std::string_view kTurnReport          = "report";
+inline constexpr std::string_view kReportSource        = "source";
+inline constexpr std::string_view kReportIncarnation   = "incarnation";
+inline constexpr std::string_view kReportSequence      = "sequence";
+inline constexpr std::string_view kReportAction        = "action";
+inline constexpr std::string_view kReportCode          = "code";
+inline constexpr std::string_view kReportReasonKind    = "reason_kind";
+inline constexpr std::string_view kReportFreeze        = "freeze";
+inline constexpr std::string_view kReportIsolates      = "isolates";
+inline constexpr std::string_view kReportMaxSources    = "max_sources";
+inline constexpr std::string_view kReportRetained      = "retained";
+inline constexpr std::string_view kReportDeviceReasons = "device_reasons";
+inline constexpr std::string_view kReportActions       = "actions";
+inline constexpr std::string_view kReportWall          = "wall";
+inline constexpr std::string_view kReportActionRaise   = "raise";
+inline constexpr std::string_view kReportActionClear   = "clear";
+inline constexpr std::string_view kReportActionFail    = "fail";
 
 inline constexpr std::string_view kTurnResultHealthUnavailable =
     "HealthUnavailable";
@@ -98,6 +127,9 @@ inline constexpr std::string_view kProfileReasons  = "reasons";
 /// `healthBound - health_cells` never undercounts what an entry can grow to.
 inline constexpr std::string_view kProfileHealthCells = "health_cells";
 inline constexpr std::string_view kProfileActions     = "actions";
+/// The sequence of the newest committed sensor health report (or operator
+/// device-reason clear floor, A20); absent until first written (allows 0).
+inline constexpr std::string_view kProfileReportFloor = "report_floor";
 
 // Cells of the health structure (design 6.1): scalars and list headers, and a
 // worst-case reason and action entry. Pinned by a test that counts a full
@@ -106,10 +138,21 @@ inline constexpr std::int64_t kHealthFixedCells = 14;
 inline constexpr std::int64_t kReasonCells      = 16;
 inline constexpr std::int64_t kActionCells      = 20;
 
-/// The most cells a profile's health structure may reach under the limits.
+/// Worst-case cells occupied by a profile's health structure at @p reasons
+/// live reasons and @p actions audit entries.
 [[nodiscard]] constexpr std::int64_t
-healthBound(std::int64_t reasons, std::int64_t actions) noexcept {
+healthCellsOf(std::int64_t reasons, std::int64_t actions) noexcept {
   return kHealthFixedCells + kReasonCells * reasons + kActionCells * actions;
+}
+
+/// The most cells a profile's health structure may reach under the three
+/// per-origin reason bounds (A21, design 6.1): `(R - 1) + Rd + Re` reasons
+/// plus `A` audit actions (`158` at defaults `3, 1, 1, 4`).
+[[nodiscard]] constexpr std::int64_t
+healthBound(std::int64_t operatorPlusOne, std::int64_t deviceReasons,
+            std::int64_t evidenceReasons, std::int64_t actions) noexcept {
+  return healthCellsOf((operatorPlusOne - 1) + deviceReasons + evidenceReasons,
+                       actions);
 }
 
 // Fields of one `reasons` entry and one `actions` entry. `wall` is present
@@ -132,6 +175,7 @@ inline constexpr std::string_view kReasonKindDegraded   = "degraded";
 inline constexpr std::string_view kReasonKindSuspect    = "suspect";
 inline constexpr std::string_view kReasonOriginOperator = "operator";
 inline constexpr std::string_view kReasonOriginDevice   = "device";
+inline constexpr std::string_view kReasonOriginEvidence = "evidence";
 
 /// Named field appended to a record after the positional ones, by whatever
 /// retired it. Absent means superseded by a newer reading.

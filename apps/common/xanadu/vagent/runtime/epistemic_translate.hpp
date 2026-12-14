@@ -120,10 +120,13 @@ struct PlanRequest {
   /// grant: the generic copier runs first on the schema road, so the
   /// translator's texts must fit in what it left (S-3).
   std::uint64_t fixedBytes{0};
-  /// The destination's `vagent.epistemic_health_reasons` and `_actions`. A
-  /// profile's lists must fit them and its `health_cells` must be what they
-  /// hold, or the admission reserve is computed from a forged number (S-2).
+  /// The destination's per-origin health reason bounds (A21) and audit action
+  /// bound. A profile's lists must fit them and its `health_cells` must match
+  /// `healthCellsOf(reasons, actions)`, or the admission reserve is computed
+  /// from a forged number (S-2).
   std::int64_t healthReasons{kDefaultEpistemicHealthReasons};
+  std::int64_t healthDeviceReasons{kDefaultEpistemicHealthDeviceReasons};
+  std::int64_t healthEvidenceReasons{kDefaultEpistemicHealthEvidenceReasons};
   std::int64_t healthActions{kDefaultEpistemicHealthActions};
 };
 

@@ -531,7 +531,8 @@ TEST_F(VagentEpistemicAdapter, ASettledReadingIsRefusedBeforeItsSignature) {
   EXPECT_EQ(adapter->stats().signatureChecks, checks);
 }
 
-// A heartbeat dispatches since c1; a report is still I3-3d's.
+// A heartbeat dispatches since c1, and a health report since I3-3d: without a
+// configured vocabulary, the code is refused as InvalidHealthCode.
 TEST_F(VagentEpistemicAdapter, AHealthReportIsVerifiedButNotYetDispatched) {
   bind(a, binding());
   auto h    = header(audienceOf(a), 1);
@@ -540,7 +541,7 @@ TEST_F(VagentEpistemicAdapter, AHealthReportIsVerifiedButNotYetDispatched) {
   const auto refused =
       ingest(a, seal(h, HealthReportPayload{ReportAction::Raise, "low"}));
   ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error(), EpistemicRefusal::UnsupportedKind);
+  EXPECT_EQ(refused.error(), EpistemicRefusal::InvalidHealthCode);
 }
 
 TEST_F(VagentEpistemicAdapter, TheFirstRevokedKeyIsAuditedOnce) {

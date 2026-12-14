@@ -673,6 +673,40 @@ public:
   /// refusals (R3-10). Chaining.
   AgentExecutor *setHealthAuditSink(HealthAuditSink sink);
 
+  // -- Sensor health reports (P19 I3-3d, design 6.1,
+  // agent_executor_reports.cpp)
+  /// Configure the actor-wide vocabulary of codes a sensor's `health_report`
+  /// may name (A19). Kept across upgrade; lost on stop or resume.
+  [[nodiscard]] std::expected<AgentExecutor *, EpistemicRefusal>
+  setReportVocabulary(const identity::ActorPid &target,
+                      ReportVocabulary vocabulary);
+
+  /// Record a verified sequence number for @p principal on @p target at
+  /// @p incarnation (monotonically per incarnation). Operator
+  /// `Clear {code, origin: device}` snapshots this to raise `report_floor`
+  /// (A20, S-2). Callable from any thread.
+  AgentExecutor *noteVerifiedSequence(const identity::ActorPid &target,
+                                      std::string_view principal,
+                                      std::uint64_t incarnation,
+                                      std::uint64_t sequence);
+
+  /// Log a step-6 refusal of a verified sensor health report into the outcome
+  /// log without charging or counting it. Callable from any thread.
+  void logReportRefusal(const identity::ActorPid &target,
+                        std::string_view principal, std::uint64_t incarnation,
+                        std::uint64_t sequence, EpistemicRefusal refusal);
+
+  /// Queue one verified, timely sensor health report as a control item.
+  /// Never charges or moves `R`/`N`. Callable from any thread.
+  [[nodiscard]] std::expected<TransportReceipt, EpistemicRefusal>
+  submitDeviceReport(const identity::ActorPid &target,
+                     const DeviceHealthReport &report);
+
+  /// The newest outcome the bounded log holds for one sensor health report.
+  [[nodiscard]] std::optional<IngestOutcome>
+  reportOutcome(const identity::ActorPid &target, std::string_view principal,
+                std::uint64_t incarnation, std::uint64_t sequence) const;
+
   /// Post an event of type @p type to @p target as a percept (§7.5): a host
   /// delivery with no source, run in a wake turn of its own, in arrival order
   /// with the other host deliveries. It takes no mailbox slot. Callable from
@@ -1202,6 +1236,13 @@ private:
 
   void finishHealthItem(const identity::ActorPid &target,
                         const QueuedHealth &qh, std::string_view code);
+  TurnOutcome deliverDeviceReport(State &state, zigzag::CellRef cursor,
+                                  const zigzag::vortex::mesh::ActorGrant &grant,
+                                  zigzag::vortex::WorkerContext &context,
+                                  const QueuedDeviceReport &report);
+  void finishDeviceReport(const identity::ActorPid &target,
+                          const QueuedDeviceReport &report,
+                          std::string_view code);
   [[nodiscard]] bool wouldChangeHealth(const HealthAction &action,
                                        const SourceHealth &snapshot,
                                        const identity::ActorPid &target,
@@ -1223,6 +1264,7 @@ private:
   mutable std::mutex auditSinkMutex_;
   HealthAuditSink healthAuditSink_;
   AudienceMint audienceMint_;
+  bool warnedHealthBound_{false};
 };
 
 } // namespace xanadu::vagent::runtime

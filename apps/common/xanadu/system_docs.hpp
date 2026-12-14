@@ -339,8 +339,14 @@ inline constexpr std::string_view kVagentEpistemicControlPerWake =
     "vagent.epistemic_control_per_wake";
 inline constexpr std::string_view kVagentEpistemicHealthReasons =
     "vagent.epistemic_health_reasons";
+inline constexpr std::string_view kVagentEpistemicHealthDeviceReasons =
+    "vagent.epistemic_health_device_reasons";
+inline constexpr std::string_view kVagentEpistemicHealthEvidenceReasons =
+    "vagent.epistemic_health_evidence_reasons";
 inline constexpr std::string_view kVagentEpistemicHealthActions =
     "vagent.epistemic_health_actions";
+inline constexpr std::string_view kVagentEpistemicReportIntervalMs =
+    "vagent.epistemic_report_interval_ms";
 inline constexpr std::string_view kVagentEpistemicSignedMessageBytes =
     "vagent.epistemic_signed_message_bytes";
 inline constexpr std::string_view kVagentEpistemicDelegationCache =

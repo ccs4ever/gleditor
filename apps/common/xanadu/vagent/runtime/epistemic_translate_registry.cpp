@@ -175,9 +175,13 @@ void populateHealthScalars(const PopulateContext &c) {
   put(c, kProfileFaultSeq, WireValue::integer(1));
   // What the estimator writes for the one reason and one action the samples
   // below add; the plan refuses any other figure.
-  put(c, kProfileHealthCells, WireValue::integer(healthBound(1, 1)));
+  put(c, kProfileHealthCells, WireValue::integer(healthCellsOf(1, 1)));
   put(c, kProfileHealthRefusedWeight, WireValue::real(0.75));
   put(c, kProfileHealthWeight, WireValue::real(1.5));
+}
+
+void populateReportFloor(const PopulateContext &c) {
+  put(c, kProfileReportFloor, WireValue::integer(42));
 }
 
 void populateReasons(const PopulateContext &c) {
@@ -300,6 +304,7 @@ constexpr std::array kDedupFields{kProfileDedup};
 constexpr std::array kHealthScalarFields{
     kProfileResetEpoch,  kProfileActionSeq,           kProfileFaultSeq,
     kProfileHealthCells, kProfileHealthRefusedWeight, kProfileHealthWeight};
+constexpr std::array kReportFloorFields{kProfileReportFloor};
 constexpr std::array kReasonFields{
     kProfileReasons,    kReasonKind,  kReasonCode,
     kReasonOrigin,      kReasonGrant, kReasonIssuer,
@@ -352,7 +357,7 @@ constexpr std::array kLineageFields{
     kLineageRecordName, kLineageSegments, kLineageSegmentName, kSegInstance,
     kSegStartSteady,    kSegAnchorSteady, kSegAnchorWall,      kSegAnchorSync};
 
-constexpr std::array<OwnedStructure, 21> kOwned{{
+constexpr std::array<OwnedStructure, 22> kOwned{{
     {"agent.shape_header",
      "d.epistemic",
      "agent header",
@@ -488,6 +493,15 @@ constexpr std::array<OwnedStructure, 21> kOwned{{
      {},
      1,
      populateHealthScalars},
+    {"profile.report_floor",
+     "d.vars",
+     "profile field",
+     kReportFloorFields,
+     Fate::Carried,
+     Fate::Carried,
+     {},
+     1,
+     populateReportFloor},
     {"profile.reasons",
      "d.vars",
      "profile list",
@@ -592,6 +606,10 @@ constexpr std::array kHost{
                  "lost; one replay can count again"},
     HostStateRow{"healthGrants", "kept; they name the pid and principal",
                  "lost; operators re-grant"},
+    HostStateRow{"report vocabulary (executor)", "kept",
+                 "lost; the host reloads its configuration"},
+    HostStateRow{"lastReportCommit, highestVerified (executor)", "kept",
+                 "lost; the arena's report_floor carries"},
     HostStateRow{"resetMarks", "kept; they order readings across the swap",
                  "lost; the arena's reset_epoch is authoritative"},
     HostStateRow{"pendingHealth_", "zero for the pid at quiescence",

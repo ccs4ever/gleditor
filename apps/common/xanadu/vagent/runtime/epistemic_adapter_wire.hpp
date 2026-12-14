@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "common/xanadu/identity/identity_layout.hpp"
+#include "common/xanadu/vagent/runtime/epistemic_health.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_ingress.hpp"
 #include "common/xanadu/vagent/runtime/epistemic_limits.hpp"
 
@@ -64,8 +65,6 @@ enum class SignedClockBasis : std::uint8_t {
   /// A local monotonic clock, mapped by pairing.
   Free,
 };
-
-enum class ReportAction : std::uint8_t { Raise, Clear, Fail };
 
 [[nodiscard]] std::string_view toString(SignedKind kind) noexcept;
 [[nodiscard]] std::string_view toString(SignedClockBasis basis) noexcept;

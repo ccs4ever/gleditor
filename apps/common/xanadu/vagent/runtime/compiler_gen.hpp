@@ -439,6 +439,14 @@ private:
   /// Source health (I3-2), minted only for a program with an arbitrated
   /// predicate, because only its ingestion and bookkeeping routines call them.
   std::optional<CellRef> rtHealthUpdate_, rtHealth_;
+  /// Shared health/report helpers (I3-3d): emitted lazily once per arbitrating
+  /// agent so `healthEntry` and `deviceReportEntry` share the isolate body,
+  /// list removal, profile lookup, list creation and `health_cells` recount.
+  std::optional<CellRef> rtIsolateBody_, rtHealthCells_, rtListRemove_,
+      rtProfileFind_, rtEnsureList_, rtFieldIs_, rtListCount_, rtAuditMerge_,
+      rtTypedTextEq_, rtExpm1Series_;
+  CellRef teqA_{}, teqB_{}, teqR_{}, teqValA_{}, teqValB_{}, teqValAH_{},
+      teqValBH_{};
   CellRef routineLabel(std::optional<CellRef> &label, Emitter emit) {
     if (!label) {
       label = newLabel();
@@ -943,10 +951,48 @@ private:
   /// has no text, and a slice of it would read as empty.
   void textEq(Opd a, Opd b, CellRef out) {
     const CellRef done = newLabel();
-    emit(OpcodeKind::Eq, "teq", {a, b}, {out});
+    emit(OpcodeKind::Eq, "", {a, b}, {out});
     branch(S(out), done);
-    typedTextEq(a, b, out);
+    callTypedTextEq(a, b, out);
     place(done);
+  }
+
+  void ensureTeqRegs() {
+    if (teqA_ != 0) return;
+    teqA_     = arena_.makeCell();
+    teqB_     = arena_.makeCell();
+    teqR_     = arena_.makeCell();
+    teqValA_  = arena_.makeCell();
+    teqValB_  = arena_.makeCell();
+    teqValAH_ = mintHandle(teqValA_);
+    teqValBH_ = mintHandle(teqValB_);
+  }
+
+  /// Outlined cold path of `textEq`: preserves pointer operands' cell refs so
+  /// checkpointed typed cells keep their span text, without clobbering
+  /// `a0_..a4_` or `r0_`/`r1_`.
+  void callTypedTextEq(Opd a, Opd b, CellRef out) {
+    ensureTeqRegs();
+    if (a.pointer) {
+      mov(S(teqA_), S(a.cell));
+    } else {
+      mov(S(teqValA_), a);
+      emitRawRef(OpcodeKind::Deref, "", {Hd(teqValAH_)}, teqA_);
+    }
+    if (b.pointer) {
+      mov(S(teqB_), S(b.cell));
+    } else {
+      mov(S(teqValB_), b);
+      emitRawRef(OpcodeKind::Deref, "", {Hd(teqValBH_)}, teqB_);
+    }
+    callLabel(routineLabel(rtTypedTextEq_, &Gen::emitRtTypedTextEq));
+    mov(S(out), S(teqR_));
+  }
+
+  void emitRtTypedTextEq() {
+    beginInternal(*rtTypedTextEq_);
+    typedTextEq(D(teqA_), D(teqB_), teqR_);
+    ret();
   }
 
   /// `out := one of a and b is a string and the other a typed cell holding the
@@ -1318,6 +1364,31 @@ private:
   /// `healthEntry` (P19 I3-2c2), defined in epistemic_emit_health.cpp: one
   /// operator action (isolate, degrade, clear or reset) on one source.
   void emitHealthEntry(CellRef entryLabel);
+  /// `deviceReportEntry` (P19 I3-3d), defined in epistemic_emit_reports.cpp:
+  /// one authenticated sensor health report (`raise`, `clear` or `fail`).
+  void emitDeviceReportEntry(CellRef entryLabel);
+  /// Shared isolate body (design 6.1 / 5.1-16), defined in
+  /// epistemic_emit_health.cpp: latches @p prof with fault_seq @p seq and
+  /// retires all records via `rtSourceDrop_`. Used by both `healthEntry` and
+  /// `deviceReportEntry`.
+  void emitIsolateBody(CellRef prof, CellRef seq, CellRef vcRetained);
+  void emitRtIsolateBody();
+  void emitHealthCellsRecompute(CellRef prof, CellRef reasons, CellRef actions);
+  void emitRtHealthCells();
+  void emitListRemove(CellRef list, CellRef entry);
+  void emitRtListRemove();
+  void callProfileFind(CellRef who, CellRef out);
+  void emitRtProfileFind();
+  void callEnsureList(CellRef prof, std::string_view name, CellRef out);
+  void emitRtEnsureList();
+  void callFieldIs(CellRef rec, std::string_view name, Opd expected,
+                   CellRef out);
+  void emitRtFieldIs();
+  void callListCount(CellRef list, CellRef out);
+  void emitRtListCount();
+  void callAuditMerge(CellRef actions, Opd kind, Opd code, Opd issuer,
+                      CellRef merged);
+  void emitRtAuditMerge();
   /// `rtHealthUpdate_(profile, refusals, credits, half_life)`: apply one
   /// note's counted events to the profile's `R` and `N`
   /// (epistemic_emit_health).
@@ -1328,6 +1399,7 @@ private:
   void emitRtHealth();
   /// @p out = `expm1(@p y)` for `|y| <= 1/2` by the Horner series of I4-D1
   /// 3.3 (35 opcodes, no `Exp`), the sequence `expm1Series` mirrors.
+  void emitRtExpm1Series();
   void emitExpm1Series(CellRef y, CellRef out);
   /// @p x = `-ln2 / H`, @p b = `2^(-1/H)` and @p omb = `1 - b` from the
   /// half-life register @p halfLife, by the series (T0), `H = 1` exactly 1/2.

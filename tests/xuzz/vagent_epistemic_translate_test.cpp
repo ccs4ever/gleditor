@@ -467,6 +467,153 @@ TEST_F(Translate, FreezeFieldsAreCarriedByBothDispositions) {
   carried(a);
 }
 
+// I3-3d carries `profile.report_floor`, `device` / `evidence` reasons (with
+// `kReasonFreeze`) and `device_*` audits bit-equally across both resume and
+// schema upgrade, keeping shape version 1 (design 8).
+TEST_F(Translate, ReportFieldsAreCarriedByBothDispositions) {
+  populateEveryStructure();
+  constexpr std::int64_t kExpectedFloor = 42;
+  constexpr double kDeviceWall          = 1700000123.375;
+  const auto expectedWallBits = std::bit_cast<std::uint64_t>(kDeviceWall);
+
+  // Append a `device` reason with `freeze = true`, an `evidence` reason, and
+  // the three `device_*` audit entries (alongside the sample operator reason
+  // and action -> 3 reasons across the 3 origins and 4 actions, within the
+  // defaults `(3, 1, 1, 4)`).
+  {
+    auto &arena        = a.arena();
+    const auto vd      = a.vd();
+    const auto prof    = *a.profile(kP1);
+    const auto reasons = a.field(prof, kProfileReasons);
+    const auto actions = a.field(prof, kProfileActions);
+    ASSERT_TRUE(reasons);
+    ASSERT_TRUE(actions);
+
+    auto append = [&](CellRef list, WireRecord rec) {
+      const auto cell =
+          writeValue(arena, vd, WireValue::record(std::move(rec)));
+      if (const auto head = arena.linked(list, vd.grab)) {
+        auto tail = *head;
+        while (const auto next = arena.linked(tail, vd.step)) tail = *next;
+        zigzag::expectWritten(
+            arena.link(tail, vd.step, zigzag::DimVector::POS, cell));
+      } else {
+        zigzag::expectWritten(
+            arena.link(list, vd.grab, zigzag::DimVector::POS, cell));
+      }
+    };
+
+    WireRecord devReason;
+    devReason.set(std::string(kReasonKind),
+                  WireValue::text(std::string(kReasonKindSuspect)));
+    devReason.set(std::string(kReasonCode), WireValue::text("stuck_adc"));
+    devReason.set(std::string(kReasonOrigin),
+                  WireValue::text(std::string(kReasonOriginDevice)));
+    devReason.set(std::string(kReasonIssuer), WireValue::text(kP1));
+    devReason.set(std::string(kReasonIncarnation), WireValue::integer(1));
+    devReason.set(std::string(kReasonWall), WireValue::real(kDeviceWall));
+    devReason.set(std::string(kReasonFreeze), WireValue::boolean(true));
+    append(*reasons, std::move(devReason));
+
+    WireRecord evReason;
+    evReason.set(std::string(kReasonKind),
+                 WireValue::text(std::string(kReasonKindDegraded)));
+    evReason.set(std::string(kReasonCode), WireValue::text("gate_fraction"));
+    evReason.set(std::string(kReasonOrigin),
+                 WireValue::text(std::string(kReasonOriginEvidence)));
+    append(*reasons, std::move(evReason));
+
+    std::int64_t nextSeq = 2;
+    for (const auto &[kindName, code] :
+         {std::pair{kHealthKindDeviceRaise, "stuck_adc"},
+          std::pair{kHealthKindDeviceClear, "old_warn"},
+          std::pair{kHealthKindDeviceIsolate, "hw_fault"}}) {
+      WireRecord act;
+      act.set(std::string(kActionSeq), WireValue::integer(nextSeq++));
+      act.set(std::string(kReasonKind), WireValue::text(std::string(kindName)));
+      act.set(std::string(kReasonCode), WireValue::text(code));
+      act.set(std::string(kReasonIssuer), WireValue::text(kP1));
+      act.set(std::string(kReasonIncarnation), WireValue::integer(1));
+      act.set(std::string(kActionCount), WireValue::integer(1));
+      act.set(std::string(kReasonWall), WireValue::real(kDeviceWall));
+      append(*actions, std::move(act));
+    }
+
+    setField(arena, vd, prof, kProfileHealthCells,
+             writeValue(arena, vd, WireValue::integer(healthCellsOf(3, 4))));
+  }
+
+  const auto carried = [&](Side &s) {
+    const auto header = s.arena().linked(s.agent(), s.dims().epistemic);
+    ASSERT_TRUE(header);
+    const auto version = s.field(*header, kShapeVersionField);
+    ASSERT_TRUE(version);
+    EXPECT_EQ(s.arena().asInt64(*version), kEpistemicShapeVersion);
+
+    const auto prof  = *s.profile(kP1);
+    const auto floor = s.field(prof, kProfileReportFloor);
+    ASSERT_TRUE(floor);
+    EXPECT_EQ(s.arena().asInt64(*floor), kExpectedFloor);
+
+    const auto health = s.executor().sourceHealth(s.pid, kP1);
+    ASSERT_TRUE(health);
+    EXPECT_EQ(health->reportFloor, static_cast<std::uint64_t>(kExpectedFloor));
+    EXPECT_TRUE(health->frozen);
+    ASSERT_EQ(health->reasons.size(), 3U);
+    EXPECT_EQ(health->reasons[0].origin, kReasonOriginOperator);
+    EXPECT_EQ(health->reasons[1].origin, kReasonOriginDevice);
+    EXPECT_EQ(health->reasons[1].code, "stuck_adc");
+    EXPECT_TRUE(health->reasons[1].freeze);
+    EXPECT_EQ(health->reasons[2].origin, kReasonOriginEvidence);
+    EXPECT_EQ(health->reasons[2].code, "gate_fraction");
+
+    const auto reasons = s.field(prof, kProfileReasons);
+    ASSERT_TRUE(reasons);
+    auto r = s.arena().linked(*reasons, s.vd().grab);
+    ASSERT_TRUE(r);
+    r = s.arena().linked(*r, s.vd().step); // device reason
+    ASSERT_TRUE(r);
+    const auto rWall = s.field(*r, kReasonWall);
+    ASSERT_TRUE(rWall);
+    EXPECT_EQ(s.arena().slot(*rWall)->valueBits, expectedWallBits);
+    const auto rFrz = s.field(*r, kReasonFreeze);
+    ASSERT_TRUE(rFrz);
+    EXPECT_TRUE(s.arena().asBool(*rFrz).value_or(false));
+
+    const auto actions = s.field(prof, kProfileActions);
+    ASSERT_TRUE(actions);
+    std::vector<std::string> kinds;
+    for (auto act = s.arena().linked(*actions, s.vd().grab); act;
+         act      = s.arena().linked(*act, s.vd().step)) {
+      const auto k = s.field(*act, kReasonKind);
+      ASSERT_TRUE(k);
+      const auto kindText = s.arena().textOf(*k);
+      kinds.push_back(kindText);
+      if (kindText.starts_with("device_")) {
+        const auto issuer = s.field(*act, kReasonIssuer);
+        ASSERT_TRUE(issuer);
+        EXPECT_EQ(s.arena().textOf(*issuer), kP1);
+        EXPECT_FALSE(s.field(*act, kReasonGrant));
+        const auto w = s.field(*act, kReasonWall);
+        ASSERT_TRUE(w);
+        EXPECT_EQ(s.arena().slot(*w)->valueBits, expectedWallBits);
+      }
+    }
+    EXPECT_EQ(kinds, (std::vector<std::string>{
+                         std::string(kHealthKindClear),
+                         std::string(kHealthKindDeviceRaise),
+                         std::string(kHealthKindDeviceClear),
+                         std::string(kHealthKindDeviceIsolate)}));
+  };
+
+  carried(a);
+  ASSERT_TRUE(resumeOnB());
+  carried(b);
+  ASSERT_TRUE(upgradeA());
+  a.settle();
+  carried(a);
+}
+
 TEST_F(Translate, DoublesCrossByBitPattern) {
   populateEveryStructure();
   // The routine moves the stored bits as they are. A checkpoint is encoded
@@ -1061,7 +1208,9 @@ TEST_F(Translate, AFullBudgetResumesWithinThePeakAndNotInPlace) {
   }
   const auto source = a.digest();
   const auto cells  = *a.executor().epistemicCells(a.pid);
-  ASSERT_GE(cells, AgentSettings{}.epistemic.cells * 9 / 10);
+  // 16 live sources reserve 16 * healthBound(3,1,1,4) = 2,528 cells of the
+  // 24,576 ceiling (A21/Q8), so live cells cap at ~22,048 (~89.7%).
+  ASSERT_GE(cells, AgentSettings{}.epistemic.cells * 88 / 100);
 
   std::optional<TranslationReport> report;
   const auto measure = [&report](Side &s) {

@@ -223,6 +223,15 @@ struct EpistemicAdapter::State {
     std::string eventId;
     SignedHeader header;
   };
+  /// A sensor health report queued with its header; step 4's `reportFloor`
+  /// advances only once its turn commits.
+  struct PendingReport {
+    identity::ActorPid pid;
+    std::string principal;
+    std::uint64_t incarnation{};
+    std::uint64_t sequence{};
+    SignedHeader header;
+  };
   /// A run of `UncertainClockMapping` refusals for one source, from its
   /// first until an observation of it is accepted.
   struct Streak {
@@ -241,6 +250,7 @@ struct EpistemicAdapter::State {
   std::map<std::string, std::string, std::less<>> audiences;
   std::set<std::string> mirrored;
   std::deque<Pending> pending;
+  std::deque<PendingReport> pendingReports;
   IngressAuditSink audit;
   ChallengeSink challengeSink;
   NonceSource nonces;
@@ -303,7 +313,10 @@ struct EpistemicAdapter::State {
     if (audit) auditOutbox.push_back(event);
   }
 
-  void noteVerified(const SignedHeader &h) {
+  void noteVerified(const Row &row, const SignedHeader &h) {
+    executor.noteVerifiedSequence(row.pid, h.issuer,
+                                  static_cast<std::uint64_t>(h.incarnation),
+                                  static_cast<std::uint64_t>(h.sequence));
     auto [it, fresh] =
         highest.try_emplace(h.issuer, std::pair{h.incarnation, h.sequence});
     if (fresh) return;
@@ -500,6 +513,58 @@ struct EpistemicAdapter::State {
     return TransportReceipt{};
   }
 
+  /// Step 6 and dispatch for a sensor health report (I3-3d, design 6.1):
+  /// runs the same timeliness checks as a heartbeat; on refusal logs via the
+  /// executor outcome log without charging/counting and refreshes nothing.
+  /// On pass refreshes liveness, queues `deviceReport`, and advances step 4's
+  /// `reportFloor` only once the turn commits.
+  std::expected<TransportReceipt, EpistemicRefusal>
+  healthReport(const Row &row, const SignedMessage &message,
+               const HostInstant &at) {
+    const auto &h = message.header;
+    const auto &r = std::get<HealthReportPayload>(message.payload);
+    if (h.sent < 0 || h.clockUncertainty < 0)
+      return std::unexpected(EpistemicRefusal::MalformedMessage);
+    const auto *set = mappingsFor(h, at);
+    std::optional<ClockMapping> mapping;
+    if (set) {
+      mapping = set->steady;
+      maybeRepair(row, h, *set);
+    }
+    if (!mapping) startPairing(row, h);
+    const DeviceTimes device{.acquired         = h.sent,
+                             .sent             = h.sent,
+                             .clockUncertainty = h.clockUncertainty,
+                             .expires          = h.expires};
+    const auto incarnation = static_cast<std::uint64_t>(h.incarnation);
+    const auto sequence    = static_cast<std::uint64_t>(h.sequence);
+    if (const auto refused = classifyMappedSent(
+            device, mapping, secondsOn(ObservationClock::ActorMapped, at),
+            milliseconds(smallestSkewMs(row)),
+            milliseconds(limits.maxPathLatenessMs))) {
+      executor.logReportRefusal(row.pid, row.binding.principal, incarnation,
+                                sequence, *refused);
+      return std::unexpected(*refused);
+    }
+    executor.noteFresh(
+        row.pid, row.binding.principal,
+        SteadyTime(std::chrono::duration_cast<SteadyTime::duration>(
+            std::chrono::nanoseconds(at.steady))));
+    const DeviceHealthReport report{.principal   = row.binding.principal,
+                                    .incarnation = incarnation,
+                                    .sequence    = sequence,
+                                    .action      = r.action,
+                                    .code        = r.code};
+    auto receipt = executor.submitDeviceReport(row.pid, report);
+    if (receipt) {
+      pendingReports.push_back(
+          {row.pid, report.principal, incarnation, sequence, h});
+      if (pendingReports.size() > kMaxPendingSettles)
+        pendingReports.pop_front();
+    }
+    return receipt;
+  }
+
   /// Log once per streak that a source's mapping is too uncertain for its
   /// predicate: the operator's remedy is a tighter clock or a looser bound.
   void trackUncertainty(
@@ -560,6 +625,15 @@ struct EpistemicAdapter::State {
       if (!outcome) return true;
       if (outcome->kind == IngestOutcome::Kind::Pending) return false;
       if (outcome->outcomeClass != OutcomeClass::Retryable)
+        verifier.noteSettled(p.header);
+      return true;
+    });
+    std::erase_if(pendingReports, [&](const PendingReport &p) {
+      const auto outcome =
+          executor.reportOutcome(p.pid, p.principal, p.incarnation, p.sequence);
+      if (!outcome) return true;
+      if (outcome->kind == IngestOutcome::Kind::Pending) return false;
+      if (outcome->kind == IngestOutcome::Kind::Committed)
         verifier.noteSettled(p.header);
       return true;
     });
@@ -840,17 +914,17 @@ EpistemicAdapter::ingestLocked(std::string_view bytes,
       return std::unexpected(*audienceRefusal);
     return std::unexpected(message.error());
   }
-  s.noteVerified(message->header);
-  // Step 6 and dispatch by kind. A `clock_pair` reply skips step 6; a
-  // fresh heartbeat or report is still refused until I3-3c1 and d dispatch it.
+  s.noteVerified(*row, message->header);
+  // Step 6 and dispatch by kind. A `clock_pair` reply skips step 6.
   switch (message->header.kind) {
   case SignedKind::Observation:
     return s.observation(*row, *message, peer, at);
   case SignedKind::ClockPair:
     return s.pairReply(*row, *message, at);
   case SignedKind::Heartbeat:
-  case SignedKind::HealthReport:
     return s.liveness(*row, *message, at);
+  case SignedKind::HealthReport:
+    return s.healthReport(*row, *message, at);
   case SignedKind::Verification:
     break;
   }

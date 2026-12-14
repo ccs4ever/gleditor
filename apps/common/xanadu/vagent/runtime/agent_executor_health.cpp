@@ -206,6 +206,8 @@ AgentExecutor::healthAction(const identity::ActorPid &target,
       return std::unexpected(EpistemicRefusal::InvalidHealthCode);
   } else if (actionKind == HealthActionKind::Clear) {
     const auto &clr = std::get<Clear>(request.action);
+    if (clr.origin == ClearOrigin::Device && !clr.code)
+      return std::unexpected(EpistemicRefusal::InvalidHealthRequest);
     if (clr.code && !isValidHealthCode(*clr.code))
       return std::unexpected(EpistemicRefusal::InvalidHealthCode);
   }
@@ -278,6 +280,15 @@ AgentExecutor::healthAction(const identity::ActorPid &target,
   qh.grantId     = grantId + "@" + ingress_->clockInstance.substr(0, 8);
   qh.issuer      = issuer;
   qh.record      = record;
+
+  if (const auto *clr = std::get_if<Clear>(&request.action);
+      clr && clr->origin == ClearOrigin::Device) {
+    if (const auto hv =
+            ingress_->highestVerified.find({pid, request.principal});
+        hv != ingress_->highestVerified.end()) {
+      qh.reportFloor = hv->second.second;
+    }
+  }
 
   if (actionKind == HealthActionKind::Reset && snapshot &&
       wouldChangeHealth(request.action, *snapshot, target, request.principal)) {
@@ -478,13 +489,22 @@ bool AgentExecutor::wouldChangeHealth(const HealthAction &action,
         } else if constexpr (std::is_same_v<T, Degrade>) {
           return !operatorDegraded(act.code);
         } else if constexpr (std::is_same_v<T, Clear>) {
+          if (act.origin == ClearOrigin::Device) {
+            return act.code &&
+                   std::ranges::any_of(
+                       snapshot.reasons, [&](const HealthReason &reason) {
+                         return reason.origin == kReasonOriginDevice &&
+                                reason.code == *act.code;
+                       });
+          }
           // A reason of another origin under the code is a refusal the arena
-          // names, so it is not a no-op.
+          // names (`NotOperatorReason`), so it is not a no-op.
           if (!act.code) return operatorDegraded(std::nullopt);
           return std::ranges::any_of(
               snapshot.reasons, [&](const HealthReason &reason) {
-                return reason.kind == kReasonKindDegraded &&
-                       reason.code == *act.code;
+                return reason.code == *act.code &&
+                       (reason.origin != kReasonOriginOperator ||
+                        reason.kind == kReasonKindDegraded);
               });
         } else if constexpr (std::is_same_v<T, Reset>) {
           if (act.expectResetEpoch != snapshot.resetEpoch) return true;

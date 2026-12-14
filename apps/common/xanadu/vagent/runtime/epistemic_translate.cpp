@@ -310,8 +310,9 @@ checkProfileValues(const zigzag::ArenaManifold &arena, const ValueDims &vd,
   const auto value = [&](std::string_view field) {
     return fieldValue(arena, vd, profile, field);
   };
-  for (const auto field : {kProfileIncarnation, kProfileResetEpoch,
-                           kProfileActionSeq, kProfileFaultSeq}) {
+  for (const auto field :
+       {kProfileIncarnation, kProfileResetEpoch, kProfileActionSeq,
+        kProfileFaultSeq, kProfileReportFloor}) {
     const auto cell = value(field);
     if (!cell) continue;
     const auto n = arena.asInt64(*cell);
@@ -326,33 +327,24 @@ checkProfileValues(const zigzag::ArenaManifold &arena, const ValueDims &vd,
   }
   const auto reasons = listEntries(arena, vd, dims, profile, kProfileReasons);
   const auto actions = listEntries(arena, vd, dims, profile, kProfileActions);
-  if (std::cmp_greater(reasons.size(), q.healthReasons))
-    return bad(kProfileReasons, reasons.size(),
-               static_cast<std::uint64_t>(q.healthReasons));
   if (std::cmp_greater(actions.size(), q.healthActions))
     return bad(kProfileActions, actions.size(),
                static_cast<std::uint64_t>(q.healthActions));
-  if (const auto cell = value(kProfileHealthCells)) {
-    // The estimator writes exactly this after every committed action, and
-    // the reserve is `healthBound - health_cells`: anything else either
-    // hides the bound or overflows the subtraction.
-    const auto expected =
-        healthBound(static_cast<std::int64_t>(reasons.size()),
-                    static_cast<std::int64_t>(actions.size()));
-    const auto held = arena.asInt64(*cell);
-    if (!held || *held != expected)
-      return bad(kProfileHealthCells, std::nullopt,
-                 static_cast<std::uint64_t>(expected));
-  }
   const auto text = [&](CellRef entry, std::string_view field) {
     const auto cell = fieldValue(arena, vd, entry, field);
     return cell ? std::optional{arena.textOf(*cell)} : std::nullopt;
   };
+  std::int64_t opCount  = 0;
+  std::int64_t devCount = 0;
+  std::int64_t evCount  = 0;
   for (const auto entry : reasons) {
     const auto origin = text(entry, kReasonOrigin);
     const auto kind   = text(entry, kReasonKind);
     if (!kind || (*kind != kReasonKindDegraded && *kind != kReasonKindSuspect))
       return bad(kReasonKind);
+    if (const auto frz = fieldValue(arena, vd, entry, kReasonFreeze)) {
+      if (!arena.asBool(*frz)) return bad(kReasonFreeze);
+    }
     if (origin == kReasonOriginOperator) {
       // Only a degrade mints an operator reason, and it records the grant
       // and the issuer's token that authorised it.
@@ -361,9 +353,36 @@ checkProfileValues(const zigzag::ArenaManifold &arena, const ValueDims &vd,
       if (*kind != kReasonKindDegraded || !issuer || !isToken(*issuer) ||
           !grant || grant->empty())
         return bad(kReasonOrigin);
-    } else if (origin != kReasonOriginDevice) {
+      ++opCount;
+    } else if (origin == kReasonOriginDevice) {
+      ++devCount;
+    } else if (origin == kReasonOriginEvidence) {
+      ++evCount;
+    } else {
       return bad(kReasonOrigin);
     }
+  }
+  const auto opLimit = std::max<std::int64_t>(0, q.healthReasons - 1);
+  if (opCount > opLimit)
+    return bad(kProfileReasons, static_cast<std::uint64_t>(opCount),
+               static_cast<std::uint64_t>(opLimit));
+  if (devCount > q.healthDeviceReasons)
+    return bad(kProfileReasons, static_cast<std::uint64_t>(devCount),
+               static_cast<std::uint64_t>(q.healthDeviceReasons));
+  if (evCount > q.healthEvidenceReasons)
+    return bad(kProfileReasons, static_cast<std::uint64_t>(evCount),
+               static_cast<std::uint64_t>(q.healthEvidenceReasons));
+  if (const auto cell = value(kProfileHealthCells)) {
+    // The estimator writes exactly this after every committed action, and
+    // the reserve is `healthBound - health_cells`: anything else either
+    // hides the bound or overflows the subtraction.
+    const auto expected =
+        healthCellsOf(static_cast<std::int64_t>(reasons.size()),
+                      static_cast<std::int64_t>(actions.size()));
+    const auto held = arena.asInt64(*cell);
+    if (!held || *held != expected)
+      return bad(kProfileHealthCells, std::nullopt,
+                 static_cast<std::uint64_t>(expected));
   }
   return std::nullopt;
 }

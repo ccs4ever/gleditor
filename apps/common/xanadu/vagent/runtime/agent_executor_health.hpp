@@ -77,7 +77,24 @@ struct QueuedHealth {
   /// outcome reopens it, so a failed reset loses no refusal.
   std::optional<IngressCharge> closed;
   std::map<std::string, std::int64_t> inFlightSnapshot;
+  /// For operator `Clear {code, origin: device}` (A20): snapshot of the
+  /// issuer's highest verified sequence at the call, passed to `healthEntry`
+  /// so `report_floor` is raised to at least it.
+  std::optional<std::uint64_t> reportFloor;
   std::shared_ptr<PendingHealthRecord> record;
+};
+
+/// One verified, timely sensor health report queued as a control item
+/// (P19 I3-3d, design 6.1).
+struct QueuedDeviceReport {
+  std::string principal;
+  std::uint64_t incarnation{};
+  std::uint64_t sequence{};
+  ReportAction action{ReportAction::Raise};
+  std::string code;
+  ReportReasonKind reasonKind{ReportReasonKind::Degraded};
+  bool freeze{false};
+  bool isolates{false};
 };
 
 struct QueuedHealthBatch {

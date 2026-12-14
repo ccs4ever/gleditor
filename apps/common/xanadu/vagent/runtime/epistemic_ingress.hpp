@@ -235,6 +235,9 @@ enum class EpistemicRefusal : std::uint8_t {
   /// A `clock_pair` reply with no live challenge for its issuer, a nonce or
   /// audience that is not the challenge's, or one that came too late.
   ClockPairUnsolicited,
+  // Sensor health reports (P19 I3-3d, design 6.1 S-11). Logged, not counted,
+  // not chargeable; Retryable so the device may resend after the interval.
+  ReportRateLimited,
 };
 
 /// What the host may do with a refused event.

@@ -204,11 +204,17 @@ std::string composeRemoved(const HealthAction &action,
     return item;
   };
   if (const auto *clear = std::get_if<Clear>(&action)) {
-    for (const auto &reason : snapshot.reasons)
-      if (reason.kind == kReasonKindDegraded &&
-          reason.origin == kReasonOriginOperator &&
-          (!clear->code || reason.code == *clear->code))
+    for (const auto &reason : snapshot.reasons) {
+      if (clear->origin == ClearOrigin::Device) {
+        if (reason.origin == kReasonOriginDevice && clear->code &&
+            reason.code == *clear->code)
+          items.push_back(capped(reason.kind + ":" + reason.code));
+      } else if (reason.kind == kReasonKindDegraded &&
+                 reason.origin == kReasonOriginOperator &&
+                 (!clear->code || reason.code == *clear->code)) {
         items.push_back(capped(reason.code));
+      }
+    }
   } else if (std::holds_alternative<Reset>(action)) {
     if (snapshot.faulted)
       items.push_back(capped("fault=" + snapshot.faultCode + "/" +
@@ -548,22 +554,6 @@ AgentExecutor::AgentExecutor(zigzag::vortex::mesh::MeshActorRuntime &runtime,
                       settings_.epistemic.arenaSlots / kSlotReserveDivisor,
                       static_cast<std::size_t>(zigzag::ephemeralBit));
   }
-  // Not a `validate()` rule, because small legitimate settings break it: a
-  // full complement of sources at their health bound would not fit.
-  if (const auto &ep = settings_.epistemic;
-      ep.maxSources * (static_cast<std::size_t>(
-                           healthBound(ep.healthReasons, ep.healthActions)) +
-                       kProfileBaseCells) >
-      ep.cells)
-    GLEDITOR_LOG_WARN(
-        kLog,
-        "epistemic cells {} cannot hold {} sources at their health bound "
-        "({} cells each with the profile): ingestion refuses EpistemicBudget "
-        "once the reserve does not fit",
-        ep.cells, ep.maxSources,
-        static_cast<std::size_t>(
-            healthBound(ep.healthReasons, ep.healthActions)) +
-            kProfileBaseCells);
   // A note applies its counts in queue order, which can displace a refusal
   // decided in the arena by up to the per-source queue share; the error is
   // 2^(share / half-life). Legitimate to configure, so a warning (R3-2).
@@ -884,6 +874,7 @@ bool AgentExecutor::prepare(State &state, WorkerContext &context,
         (compiled->failStepEntry && !sound(*compiled->failStepEntry)) ||
         (compiled->settleEntry && !sound(*compiled->settleEntry)) ||
         (compiled->healthEntry && !sound(*compiled->healthEntry)) ||
+        (compiled->deviceReportEntry && !sound(*compiled->deviceReportEntry)) ||
         (compiled->clockEntry && !sound(*compiled->clockEntry))) {
       GLEDITOR_LOG_DEBUG(kLog, "instantiate returned a cell the arena lacks");
       return false;
@@ -891,6 +882,28 @@ bool AgentExecutor::prepare(State &state, WorkerContext &context,
     state.agent = *compiled;
     state.dims  = registerDimensions(arena);
     state.vd    = valueDims(context.core);
+    // Warn once per executor when an arbitrating agent runs under a cell
+    // ceiling smaller than `maxSources * (healthBound + kProfileBaseCells)`;
+    // plain non-arbitrating agents have no profiles and stay quiet (R3-2).
+    if (state.agent.healthEntry && !warnedHealthBound_) {
+      warnedHealthBound_ = true;
+      if (const auto &ep = settings_.epistemic;
+          ep.maxSources * (static_cast<std::size_t>(healthBound(
+                               ep.healthReasons, ep.healthDeviceReasons,
+                               ep.healthEvidenceReasons, ep.healthActions)) +
+                           kProfileBaseCells) >
+          ep.cells)
+        GLEDITOR_LOG_WARN(
+            kLog,
+            "epistemic cells {} cannot hold {} sources at their health bound "
+            "({} cells each with the profile): ingestion refuses "
+            "EpistemicBudget once the reserve does not fit",
+            ep.cells, ep.maxSources,
+            static_cast<std::size_t>(
+                healthBound(ep.healthReasons, ep.healthDeviceReasons,
+                            ep.healthEvidenceReasons, ep.healthActions)) +
+                kProfileBaseCells);
+    }
     // Neither the oracle nor a cut callback is ever set for an agent, so the
     // Dewey path would only be copied into every choice point (P12).
     context.vm.setDeweyTracking(false);
@@ -1636,6 +1649,15 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
               if (a.code)
                 healthRec.set(std::string(kHealthTurnCode),
                               WireValue::text(*a.code));
+              if (a.origin == ClearOrigin::Device) {
+                healthRec.set(
+                    std::string(kHealthTurnClearOrigin),
+                    WireValue::text(std::string(kReasonOriginDevice)));
+                if (event.health->reportFloor)
+                  healthRec.set(std::string(kHealthTurnReportFloor),
+                                WireValue::integer(static_cast<std::int64_t>(
+                                    *event.health->reportFloor)));
+              }
             } else if constexpr (std::is_same_v<T, Reset>) {
               healthRec.set(std::string(kHealthTurnExpectResetEpoch),
                             WireValue::integer(
@@ -1730,6 +1752,10 @@ AgentExecutor::TurnOutcome AgentExecutor::deliverHost(State &state,
       }
       finishHealthItem(state.pid, *event.health, code);
       return outcome;
+    }
+    if (event.deviceReport) {
+      return deliverDeviceReport(state, cursor, grant, context,
+                                 *event.deviceReport);
     }
     if (event.clockTurn && event.clockTurn->rebase)
       armRebase(spec, *event.clockTurn->rebase);
@@ -2022,6 +2048,10 @@ void AgentExecutor::dropHostEvents(State &state) {
     }
     if (event.health) {
       finishHealthItem(state.pid, *event.health, kTurnResultUndelivered);
+    }
+    if (event.deviceReport) {
+      finishDeviceReport(state.pid, *event.deviceReport,
+                         kTurnResultUndelivered);
     }
   }
 }
@@ -3408,6 +3438,8 @@ OwnedGraphDims AgentExecutor::ownedDimsOf(const State &state) {
 std::size_t AgentExecutor::epistemicReserve(const State &state) const {
   const auto &arena   = state.context->arena;
   const auto bound    = healthBound(settings_.epistemic.healthReasons,
+                                    settings_.epistemic.healthDeviceReasons,
+                                    settings_.epistemic.healthEvidenceReasons,
                                     settings_.epistemic.healthActions);
   std::size_t reserve = 0;
   for (const auto profile :
@@ -3499,6 +3531,9 @@ SourceHealth AgentExecutor::readSourceHealth(const State &state,
   out.refusalFraction = weight > 0.0 ? refused / weight : 0.0;
   out.resetEpoch      = static_cast<std::uint64_t>(integer(kProfileResetEpoch));
   out.faultSeq        = static_cast<std::uint64_t>(integer(kProfileFaultSeq));
+  if (const auto floor = intFieldOf(arena, vd, profile, kProfileReportFloor);
+      floor && *floor >= 0)
+    out.reportFloor = static_cast<std::uint64_t>(*floor);
   out.livenessPresent =
       fieldValue(arena, vd, profile, kProfileLastReceive).has_value() ||
       fieldValue(arena, vd, profile, kProfileLastContact).has_value();
@@ -3640,7 +3675,7 @@ OutcomeClass outcomeClassOf(std::string_view code) noexcept {
       code == "AdmissionClosed" || code == "RevocationUnavailable" ||
       code == "AudienceUnavailable" || code == "UnknownClockMapping" ||
       code == "UncertainClockMapping" || code == "ClockMappingMismatch" ||
-      code == kTurnResultUndelivered)
+      code == "ReportRateLimited" || code == kTurnResultUndelivered)
     return OutcomeClass::Retryable;
   // A budget, an allowance or a binding the host must change first. An
   // exhausted turn is here, not retryable: the same bytes on the same state
@@ -4305,6 +4340,8 @@ std::string_view epistemicRefusalName(EpistemicRefusal refusal) noexcept {
     return "MessageExpired";
   case EpistemicRefusal::ClockPairUnsolicited:
     return "ClockPairUnsolicited";
+  case EpistemicRefusal::ReportRateLimited:
+    return "ReportRateLimited";
   }
   return "Unknown";
 }
@@ -4432,10 +4469,13 @@ void AgentExecutor::drainPosted() {
         finishHealthItem(item.pid, qh, kTurnResultUndelivered);
       }
     }
+    if (item.deviceReport) {
+      finishDeviceReport(item.pid, *item.deviceReport, kTurnResultUndelivered);
+    }
   };
   const auto epistemic = [](const PostBox::Item &item) {
     return item.ingest || item.refusalsOf || item.sourceChange || item.health ||
-           item.healthBatch || item.clockTurn;
+           item.healthBatch || item.deviceReport || item.clockTurn;
   };
   for (auto &item : items) {
     // A pid the runtime has never heard of gets nothing; one posted between a
@@ -4544,6 +4584,18 @@ void AgentExecutor::drainPosted() {
             [](const HostEvent &event) { return isControl(event); });
         state.hostEvents.insert(after, std::move(turn));
       }
+    } else if (item.deviceReport) {
+      if (!state.agent.deviceReportEntry) {
+        abandon(item);
+        continue;
+      }
+      HostEvent turn;
+      turn.entry        = state.agent.deviceReportEntry;
+      turn.deviceReport = std::move(item.deviceReport);
+      const auto after  = std::ranges::find_if_not(
+          state.hostEvents,
+          [](const HostEvent &event) { return isControl(event); });
+      state.hostEvents.insert(after, std::move(turn));
     } else if (item.refusalsOf) {
       Ingress::Charge charge;
       if (item.charge) {
@@ -5337,8 +5389,10 @@ void AgentExecutor::translateEpistemic(
                                        settings_.epistemic.cells),
                                      .grant = ResumeLimits{grant.maxInstructions,
                                                          grant.maxCells}},
-      .healthReasons = settings_.epistemic.healthReasons,
-      .healthActions = settings_.epistemic.healthActions};
+      .healthReasons         = settings_.epistemic.healthReasons,
+      .healthDeviceReasons   = settings_.epistemic.healthDeviceReasons,
+      .healthEvidenceReasons = settings_.epistemic.healthEvidenceReasons,
+      .healthActions         = settings_.epistemic.healthActions};
   const auto plan = planTranslation(request);
   if (!plan) throw TransferRefusalError(plan.error());
   if (!ownedStateTranslator_) return;
@@ -5708,17 +5762,19 @@ std::optional<TransferRefusal> AgentExecutor::resumeRefusal(
   }
   const auto registry =
       TranslatorRegistry::of(ownedStateTranslator_ != nullptr);
-  const auto plan =
-      planTranslation({.disposition   = Disposition::Resume,
-                       .route         = TransferRoute::Resume,
-                       .from          = view,
-                       .fromAgent     = received.root,
-                       .fromDims      = OwnedGraphDims::byName(dims),
-                       .intoSchema    = program->upgradeSchema(),
-                       .registry      = registry,
-                       .allowance     = allowance,
-                       .healthReasons = settings_.epistemic.healthReasons,
-                       .healthActions = settings_.epistemic.healthActions});
+  const auto plan = planTranslation(
+      {.disposition           = Disposition::Resume,
+       .route                 = TransferRoute::Resume,
+       .from                  = view,
+       .fromAgent             = received.root,
+       .fromDims              = OwnedGraphDims::byName(dims),
+       .intoSchema            = program->upgradeSchema(),
+       .registry              = registry,
+       .allowance             = allowance,
+       .healthReasons         = settings_.epistemic.healthReasons,
+       .healthDeviceReasons   = settings_.epistemic.healthDeviceReasons,
+       .healthEvidenceReasons = settings_.epistemic.healthEvidenceReasons,
+       .healthActions         = settings_.epistemic.healthActions});
   if (!plan) return plan.error();
   return std::nullopt;
 }
@@ -6025,7 +6081,9 @@ std::optional<TransferRefusal> AgentExecutor::preflightUpgrade(
          .allowance     = allowance,
          .fixedWork     = upgradeSchemaCost(before) + upgradeSchemaCost(after),
          .healthReasons = settings_.epistemic.healthReasons,
-         .healthActions = settings_.epistemic.healthActions});
+         .healthDeviceReasons   = settings_.epistemic.healthDeviceReasons,
+         .healthEvidenceReasons = settings_.epistemic.healthEvidenceReasons,
+         .healthActions         = settings_.epistemic.healthActions});
     if (!plan) return plan.error();
   }
   return std::nullopt;
@@ -6368,6 +6426,10 @@ AgentExecutor::upgrade(const identity::ActorPid &pid,
                     .registry      = TranslatorRegistry::of(true),
                     .allowance     = std::nullopt,
                     .healthReasons = settings_.epistemic.healthReasons,
+                    .healthDeviceReasons =
+                        settings_.epistemic.healthDeviceReasons,
+                    .healthEvidenceReasons =
+                        settings_.epistemic.healthEvidenceReasons,
                     .healthActions = settings_.epistemic.healthActions};
                 // Under the swap the generic copier has already interned its
                 // texts, so the translator's must fit in what the arena's
@@ -6794,7 +6856,14 @@ AgentSettings AgentSettings::fromModel(const xanadu::SystemStoreModel &model) {
   loadSigned(xanadu::settings::kVagentEpistemicControlPerWake,
              ep.controlPerWake);
   loadSigned(xanadu::settings::kVagentEpistemicHealthReasons, ep.healthReasons);
+  loadSigned(xanadu::settings::kVagentEpistemicHealthDeviceReasons,
+             ep.healthDeviceReasons);
+  loadSigned(xanadu::settings::kVagentEpistemicHealthEvidenceReasons,
+             ep.healthEvidenceReasons);
   loadSigned(xanadu::settings::kVagentEpistemicHealthActions, ep.healthActions);
+  // Zero disables report rate limiting, so read directly without clamping.
+  ep.reportIntervalMs = model.getInt64(
+      xanadu::settings::kVagentEpistemicReportIntervalMs, ep.reportIntervalMs);
   loadSigned(xanadu::settings::kVagentEpistemicTimeClassHalfLife,
              ep.timeClassHalfLife);
   ep.timeSuspectFraction =
