@@ -411,9 +411,12 @@ endif
 # distribution packages accesskit-c at all, so whoever has it has whichever
 # release they happened to unpack. The header itself carries no version, and a
 # renamed function cannot be detected from the preprocessor, so the name is
-# looked for in the header the compiler is about to read.
+# looked for in the header the compiler is about to read. The path is quoted
+# and the test is for a positive answer: on Windows ACCESSKIT_DIR holds
+# backslashes the shell would eat, grep then finds no file and prints nothing,
+# and "nothing" is not "0", which once switched the newer name on for 0.22.
 ifneq ($(A11Y_HEADER),)
-ifneq ($(shell grep -c accesskit_tree_info_new $(A11Y_HEADER) 2>/dev/null),0)
+ifeq ($(shell grep -qs accesskit_tree_info_new '$(A11Y_HEADER)' && echo 1),1)
 A11Y_CFLAGS += -DGLEDITOR_ACCESSKIT_TREE_INFO=1
 endif
 endif

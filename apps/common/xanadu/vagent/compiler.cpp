@@ -2236,12 +2236,10 @@ Compiler::drainStatics(FragmentContext &context) {
         },
         value);
   };
-  // GCC 15 rejects the keyword `this` inside a lambda with an explicit
-  // object parameter ("invalid use of 'this' in non-member function"), even
-  // though [&] captures it; a named pointer says the same thing to both.
-  Compiler *const owner = this;
-
-  const auto drain = [&](this auto &&self, std::size_t i) -> void {
+  // Recursion through a self parameter rather than C++23's `this auto`:
+  // GCC 15 rejects `this` inside an explicit-object lambda, and crashes
+  // (internal compiler error) when it is routed around that.
+  const auto drain = [&](const auto &self, std::size_t i) -> void {
     if (folded[i] || draining[i]) return;
     draining[i]        = true; // before resolving — guards init cycles
     const auto &record = pending[i];
@@ -2255,7 +2253,7 @@ Compiler::drainStatics(FragmentContext &context) {
       } else {
         const auto *init = std::get<const Expr *>(entry.manifest);
         if (const auto dep = indexOf.find(init); dep != indexOf.end()) {
-          self(dep->second);
+          self(self, dep->second);
           cell = folded[dep->second];
         }
         // The init has no pending record when its eval refused — the
@@ -2266,7 +2264,7 @@ Compiler::drainStatics(FragmentContext &context) {
         bindings[entry.name] = CompilerBinding{manifest(*cell), entry.type,
                                                /*stateSide=*/false};
     }
-    Emitter host(core_, vm_, bindings, limits_, &context, owner, false);
+    Emitter host(core_, vm_, bindings, limits_, &context, this, false);
     // `type` is the checked literal scalar; a non-scalar (an
     // unannotated `var`'s `<any>` seed) carries no contract, so the
     // eval accepts whichever literal-expressible arm it produces.
@@ -2287,7 +2285,7 @@ Compiler::drainStatics(FragmentContext &context) {
     }
     folded[i] = *value;
   };
-  for (std::size_t i = 0; i < pending.size(); ++i) drain(i);
+  for (std::size_t i = 0; i < pending.size(); ++i) drain(drain, i);
   if (!errors.empty()) return std::unexpected(std::move(errors));
   return {};
 }
