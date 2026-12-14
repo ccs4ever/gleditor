@@ -189,6 +189,7 @@ MeshActorRuntime::spawn(const xanadu::identity::Fingerprint &identity,
   // first-resolution ran inside VortexCore's construction.
   actor->context = std::make_unique<WorkerContext>(
       lineage ? lineage->base : nullptr, lineage ? lineage->reader : nullptr);
+  if (options_.vmSetup) (void)options_.vmSetup(actor->context->vm);
   // The opaque handle is derived from immutable spawn identity, never from
   // an arena address. Restart epoch and monotonic sequence prevent ABA reuse.
   actor->pid         = ActorPid{node_, content, epoch_, nextSpawn_++};
@@ -322,6 +323,7 @@ std::expected<ActorPid, ActorError> MeshActorRuntime::resume(
     // the two-argument ctor rather than a post-construction bind.
     actor->context = std::make_unique<WorkerContext>(
         actor->checkpoint->manifold.get(), actor->checkpoint->store.get());
+    if (options_.vmSetup) (void)options_.vmSetup(actor->context->vm);
     auto &context      = *actor->context;
     const auto initial = context.arena.cellCount();
     if (grant->maxCells >= ephemeralBit - initial) {

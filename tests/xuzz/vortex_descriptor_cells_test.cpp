@@ -14,6 +14,7 @@
 #include <system_error>
 #include <vector>
 
+#include "../support/contract_executor.hpp"
 #include "../support/scratch_dir.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -45,6 +46,8 @@ struct TempDir {
 };
 
 struct Harness {
+  Harness() { test_support::withContractExecutor(vm); }
+
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   zigzag::vortex::VortexVM vm{core};
@@ -223,6 +226,7 @@ TEST(VortexDescriptorCellsTest, ContractsRunFromTheirTreesAfterReload) {
   zigzag::ArenaManifold arena(&manifold, loaded);
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
+  test_support::withContractExecutor(vm);
   std::vector<CellRef> graph;
   auto next = arena.linked(core.home(), core.dims().spin, DimVector::POS);
   while (next) {

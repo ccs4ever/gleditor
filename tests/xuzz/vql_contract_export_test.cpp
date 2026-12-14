@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/contract_executor.hpp"
 #include "../support/scratch_dir.hpp"
 #include "../support/vortex_result_probe.hpp"
 #include "common/xanadu/multi_store.hpp"
@@ -103,6 +104,7 @@ void compileExportReloadAndRun(const Case &testCase, const fs::path &root) {
   zigzag::vortex::VortexCore reopenedCore(reopenedArena);
   xanadu::MultiStoreCoordinator reopenedCoordinator(reopenedCore);
   zigzag::vortex::VortexVM reopenedVm(reopenedCore);
+  test_support::withContractExecutor(reopenedVm);
   reopenedVm.setContractCoordinator(reopenedCoordinator);
 
   const auto entry = reopenedArena.linked(

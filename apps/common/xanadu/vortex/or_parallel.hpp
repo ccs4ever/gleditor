@@ -20,6 +20,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -119,14 +120,15 @@ public:
                       std::string_view value);
 
   /// Hydrate and execute @p spark on an isolated worker ArenaManifold over
-  /// @p base.
+  /// @p base. @p setup runs on the worker VM before @p bindProgramOpcodes;
+  /// its services are ignored.
   static ExecutionResult executeSparkOnWorker(
       const OrParallelSpark &spark, const Manifold *base,
       const std::function<void(VortexCore &, VortexVM &)> &bindProgramOpcodes,
       const std::function<std::optional<std::string>(VortexCore &, VortexVM &)>
           &extractSolution,
       OrParallelCoordinator &coordinator, std::stop_token stopToken = {},
-      std::size_t maxCycles = 100000);
+      std::size_t maxCycles = 100000, const abi::VmSetup &setup = {});
 
   [[nodiscard]] std::vector<OrParallelSolution> orderedSolutions() const;
   [[nodiscard]] std::vector<CellRef> submissionRankCells() const;

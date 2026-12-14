@@ -366,7 +366,7 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
     const std::function<std::optional<std::string>(VortexCore &, VortexVM &)>
         &extractSolution,
     OrParallelCoordinator &coordinator, std::stop_token stopToken,
-    const std::size_t maxCycles) {
+    const std::size_t maxCycles, const abi::VmSetup &setup) {
   if (stopToken.stop_requested() || coordinator.isPruned(spark.deweyKey)) {
     return ExecutionResult{.success           = false,
                            .contractViolation = ContractViolationKind::None,
@@ -410,6 +410,7 @@ ExecutionResult OrParallelCoordinator::executeSparkOnWorker(
     }
   }
   VortexVM workerVm{workerCore};
+  if (setup) (void)setup(workerVm);
   if (bindProgramOpcodes) {
     // Fresh-context binds happen here by contract: a worker VM's empty
     // opcode map is what the caller's callback re-fills — vagent program

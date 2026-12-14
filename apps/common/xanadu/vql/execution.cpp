@@ -4,6 +4,7 @@
  */
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/contract_cells.hpp"
+#include "common/xanadu/vql/contract_executor.hpp"
 #include "common/xanadu/vql/prose_hits.hpp"
 
 #include <algorithm>
@@ -338,6 +339,8 @@ QueryExecutor::QueryExecutor(MultiStoreCoordinator &coordinator,
   // kept whole (see VQLEngine's constructors, which do the same).
   ensureContractDimensions(coordinator_.core());
   zigzag::vortex::ensureFrameDimensions(coordinator_.core());
+  // A cached or promoted program can reach vm without a compiler run.
+  installContractExecutor(vm_);
 }
 
 QueryExecutor::QueryExecutor(VQLEngine &session, zigzag::vortex::VortexVM &vm,
