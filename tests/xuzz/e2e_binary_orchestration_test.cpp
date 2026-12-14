@@ -273,6 +273,39 @@ std::optional<std::array<int, 4>> selectionBounds(const fs::path &path) {
 }
 
 /**
+ * @brief The rightmost dark pixel of the text that continues the line band
+ *        [top, bottom] rightwards from column @p fromX, or @p fromX when none.
+ *
+ * Walks right while ink keeps turning up within @p gap columns, so it stops at
+ * the end of the line's last word, on paper, before reaching the page edge.
+ */
+int lineInkEnd(const fs::path &path, const int fromX, const int top,
+               const int bottom, const int gap) {
+  std::ifstream in(path, std::ios::binary);
+  std::string magic;
+  int width{}, height{}, maximum{};
+  in >> magic >> width >> height >> maximum;
+  in.get();
+  if (magic != "P6" || width <= 0 || height <= 0) return fromX;
+  std::vector<unsigned char> rgb(static_cast<std::size_t>(width) * height * 3);
+  in.read(reinterpret_cast<char *>(rgb.data()),
+          static_cast<std::streamsize>(rgb.size()));
+  if (!in) return fromX;
+  const auto inkAt = [&](const int x) {
+    for (int y = std::max(top, 0); y <= std::min(bottom, height - 1); ++y) {
+      const auto i = (static_cast<std::size_t>(y) * width + x) * 3;
+      if ((rgb[i] * 299 + rgb[i + 1] * 587 + rgb[i + 2] * 114) / 1000 < 160)
+        return true;
+    }
+    return false;
+  };
+  int last = fromX;
+  for (int x = fromX + 1; x < width && x - last <= gap; ++x)
+    if (inkAt(x)) last = x;
+  return last;
+}
+
+/**
  * @brief The typical distance, in screen rows, between the tops of lines of
  *        text on paper: the median gap between rows where ink starts after a
  *        row with none. Zero when fewer than two lines were found.
@@ -1349,9 +1382,13 @@ TEST(E2EBinaryOrchestrationTest, aDraggedSelectionLandsWhereItIsDropped) {
   const auto [left, top, right, bottom] = *selected;
   const auto y                          = (top + bottom) / 2;
   start = std::to_string((left + right) / 2) + "," + std::to_string(y);
-  // Onto the same line, past the final word, using the drawn selection's size.
-  const auto onPage = dragTo(std::to_string(right + right - left + 2) + "," +
-                             std::to_string(y));
+  // Onto the same line, just past the final word as drawn. "gamma" is not
+  // always narrower than "beta ": under Noto it is several pixels wider, so a
+  // drop one selection-width further on landed inside it.
+  constexpr int wordGapPx = 10;
+  const auto lineEnd      = lineInkEnd(capture, right, top, bottom, wordGapPx);
+  const auto onPage =
+      dragTo(std::to_string(lineEnd + wordGapPx / 2) + "," + std::to_string(y));
   ASSERT_EQ(onPage.exitCode, 0) << onPage.output;
   EXPECT_THAT(onPage.output,
               ::testing::HasSubstr("drag " + start + ": doc 1 [6,11)"));
