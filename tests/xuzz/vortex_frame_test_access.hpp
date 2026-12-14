@@ -99,6 +99,14 @@ struct FrameTestAccess {
     return result;
   }
 
+  /// The cells opcodeMap_ and memoizedOps_ hold as keys.
+  static std::vector<CellRef> opcodeKeys(const VortexVM &vm) {
+    std::vector<CellRef> keys;
+    for (const auto &[key, kind] : vm.opcodeMap_) keys.push_back(key);
+    for (const auto &[key, memo] : vm.memoizedOps_) keys.push_back(key);
+    return keys;
+  }
+
   static std::string digest(const VortexVM &vm) {
     std::string text;
     for (const auto &[name, body] : sections(vm))

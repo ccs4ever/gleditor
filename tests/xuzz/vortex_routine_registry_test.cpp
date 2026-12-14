@@ -11,6 +11,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -24,33 +25,36 @@ using zigzag::CellRef;
 using namespace zigzag::vortex;
 
 struct Harness {
-  ArenaManifold arena;
-  VortexCore core{arena};
-  VortexVM vm{core};
-  VortexStdLib stdlib{core, vm};
+  test_support::AbiFixture abi;
+  ArenaManifold &arena = abi.arena;
+  VortexCore &core     = abi.core;
+  VortexVM &vm         = abi.vm;
+  VortexStdLib &stdlib = abi.stdlib;
 };
 
 TEST(RoutineRegistryTest, ExportedRoutinesAreFoundByTheirCell) {
   Harness h;
   const struct {
-    std::string_view path;
+    std::string_view module;
+    std::string_view symbol;
     RoutineKind kind;
   } expected[] = {
-      {"sys:array/iota", RoutineKind::ArrayIota},
-      {"sys:array/tally", RoutineKind::ArrayTally},
-      {"std:zigzag/step", RoutineKind::ZzStep},
-      {"std:zigzag/duplicate", RoutineKind::ZzDuplicate},
-      {"std:nav/hop_head", RoutineKind::NavHopHead},
-      {"std:nav/jump_home", RoutineKind::NavJumpHome},
-      {"std:gc/sweep", RoutineKind::GcSweep},
-      {"std:goal/while", RoutineKind::GoalWhile},
-      {"std:ui/view", RoutineKind::Acknowledge},
-      {"std:bridge/doc_text", RoutineKind::Acknowledge},
+      {"sys:array", "iota", RoutineKind::ArrayIota},
+      {"sys:array", "tally", RoutineKind::ArrayTally},
+      {"std:zigzag", "step", RoutineKind::ZzStep},
+      {"std:zigzag", "duplicate", RoutineKind::ZzDuplicate},
+      {"std:nav", "hop_head", RoutineKind::NavHopHead},
+      {"std:nav", "jump_home", RoutineKind::NavJumpHome},
+      {"std:gc", "sweep", RoutineKind::GcSweep},
+      {"std:goal", "while", RoutineKind::GoalWhile},
+      {"std:ui", "view", RoutineKind::Acknowledge},
+      {"std:bridge", "doc_text", RoutineKind::Acknowledge},
   };
   for (const auto &row : expected) {
-    const auto cell = h.stdlib.resolve(row.path);
-    ASSERT_TRUE(cell) << row.path;
-    EXPECT_EQ(h.stdlib.routineOf(*cell), row.kind) << row.path;
+    const auto cell = h.abi.entry(row.module, row.symbol);
+    ASSERT_TRUE(cell) << row.module << ' ' << row.symbol;
+    EXPECT_EQ(h.stdlib.routineOf(*cell), row.kind)
+        << row.module << ' ' << row.symbol;
   }
 }
 
@@ -83,12 +87,13 @@ TEST(RoutineRegistryTest, ACellWhoseTextSpellsARoutineIsNotOne) {
 
 TEST(RoutineRegistryTest, RegisteredRoutineStillRuns) {
   Harness h;
-  const auto answer = h.stdlib.call(
-      "sys:array/iota", {CellValue{static_cast<std::int64_t>(3)},
-                         CellValue{CellReference{.cell = h.core.dims().step}}});
+  const auto answer =
+      h.abi.call("sys:array", "iota",
+                 {CellValue{static_cast<std::int64_t>(3)},
+                  CellValue{CellReference{.cell = h.core.dims().step}}});
   ASSERT_EQ(answer.size(), 1u);
   EXPECT_TRUE(std::holds_alternative<CellReference>(answer.front()));
-  const auto swept = h.stdlib.call("std:gc/sweep", {});
+  const auto swept = h.abi.call("std:gc", "sweep", {});
   ASSERT_EQ(swept.size(), 1u);
   EXPECT_TRUE(std::holds_alternative<std::int64_t>(swept.front()));
 }

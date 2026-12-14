@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
@@ -35,6 +36,15 @@ struct LogicHarness {
   VortexCore core{arena};
   VortexVM vm{core};
   VortexStdLib stdlib{core, vm};
+};
+
+/// The harness of the tests that call routines, through the module ABI.
+struct AbiLogicHarness {
+  test_support::AbiFixture abi;
+  ArenaManifold &arena = abi.arena;
+  VortexCore &core     = abi.core;
+  VortexVM &vm         = abi.vm;
+  VortexStdLib &stdlib = abi.stdlib;
 };
 
 TEST(VortexLogicTest, GenesisMintsDClauseDimension) {
@@ -441,7 +451,7 @@ TEST(VortexLogicTest, CutFloorClampsEveryBarrierAndRestores) {
 }
 
 TEST(VortexLogicTest, CutWritesNothingAndRefusesAMissingBarrier) {
-  LogicHarness h;
+  AbiLogicHarness h;
   const auto cut      = h.vm.mintOpcode(OpcodeKind::Cut);
   const auto cursor   = h.vm.spawnCursor(cut);
   const auto executed = h.vm.step(cursor);
@@ -450,11 +460,11 @@ TEST(VortexLogicTest, CutWritesNothingAndRefusesAMissingBarrier) {
             std::string::npos)
       << executed.errorMessage;
 
-  const auto routine = h.stdlib.resolve("std:logic/cut");
+  const auto routine = h.abi.entry("std:logic", "cut");
   ASSERT_TRUE(routine.has_value());
   EXPECT_EQ(h.core.inputsOf(*routine).size(), 1U);
   EXPECT_TRUE(h.core.outputsOf(*routine).empty());
-  EXPECT_TRUE(h.stdlib.call("std:logic/cut", {std::int64_t{0}}).empty());
+  EXPECT_TRUE(h.abi.call("std:logic", "cut", {std::int64_t{0}}).empty());
 }
 
 // The verify fallback of PR-3: the barrier is a depth the program read.
@@ -537,21 +547,21 @@ TEST(VortexLogicTest, CutBarrierMustBeAReadDepthOrAConstantOffsetOfOne) {
 }
 
 TEST(VortexLogicTest, StdLogicModuleRegistrationAndDiscovery) {
-  LogicHarness h;
+  AbiLogicHarness h;
 
-  EXPECT_TRUE(h.stdlib.has("std:logic"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/unify"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/var"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/is_var"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/term"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/deref"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/choice"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/fail"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/cut"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/equal"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/member"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/append"));
-  EXPECT_TRUE(h.stdlib.has("std:logic/length"));
+  EXPECT_TRUE(h.abi.has("std:logic"));
+  EXPECT_TRUE(h.abi.has("std:logic", "unify"));
+  EXPECT_TRUE(h.abi.has("std:logic", "var"));
+  EXPECT_TRUE(h.abi.has("std:logic", "is_var"));
+  EXPECT_TRUE(h.abi.has("std:logic", "term"));
+  EXPECT_TRUE(h.abi.has("std:logic", "deref"));
+  EXPECT_TRUE(h.abi.has("std:logic", "choice"));
+  EXPECT_TRUE(h.abi.has("std:logic", "fail"));
+  EXPECT_TRUE(h.abi.has("std:logic", "cut"));
+  EXPECT_TRUE(h.abi.has("std:logic", "equal"));
+  EXPECT_TRUE(h.abi.has("std:logic", "member"));
+  EXPECT_TRUE(h.abi.has("std:logic", "append"));
+  EXPECT_TRUE(h.abi.has("std:logic", "length"));
 }
 
 TEST(VortexLogicTest, PredicateEqualResolution) {

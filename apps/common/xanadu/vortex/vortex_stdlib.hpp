@@ -415,6 +415,21 @@ public:
     if (found == routineKinds_.end()) return std::nullopt;
     return found->second;
   }
+  /// The input and output parameter cells of the wing routine @p entry, as
+  /// registration recorded them: the execution cache a WingRoutine call
+  /// writes its actuals to and reads its results from (§13.1). Absent for a
+  /// cell that was not registered with parameters.
+  struct WingParameters {
+    std::span<const CellRef> inputs;
+    std::span<const CellRef> outputs;
+  };
+  [[nodiscard]] std::optional<WingParameters>
+  wingParameters(const CellRef entry) const {
+    const auto found = routineBindings_.find(entry);
+    if (found == routineBindings_.end()) return std::nullopt;
+    return WingParameters{.inputs  = found->second.inputParams,
+                          .outputs = found->second.outputParams};
+  }
   /// Arena cells that existed when construction finished: the dimensions, the
   /// std modules and the seeded clauses. The relations over cells never
   /// enumerate below this, since those are the engine's own machinery.

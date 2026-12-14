@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vpl/vpl_engine.hpp"
 
 namespace {
@@ -327,9 +328,8 @@ TEST(VPLEngineTest, HypertimeAndTransclusion) {
 TEST(VPLEngineTest, SysArrayStdLibIntegration) {
   VPLEngine engine;
 
-  EXPECT_TRUE(engine.stdlib().has("sys:array"));
-  EXPECT_TRUE(engine.stdlib().has("sys:array/iota"));
-  EXPECT_TRUE(engine.stdlib().has("sys:array/tally"));
+  EXPECT_TRUE(test_support::exportedEntry(engine.core(), "sys:array", "iota"));
+  EXPECT_TRUE(test_support::exportedEntry(engine.core(), "sys:array", "tally"));
 
   DimRef d1    = engine.resolveDimension("d.1");
   CellRef head = engine.stdlib().arrayIota(7, d1).value();

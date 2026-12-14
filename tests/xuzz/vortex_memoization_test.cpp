@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -24,10 +25,11 @@ namespace zigzag::vortex {
 namespace {
 
 struct Harness {
-  ArenaManifold arena;
-  VortexCore core{arena};
-  VortexVM vm{core};
-  VortexStdLib stdlib{core, vm};
+  test_support::AbiFixture abi;
+  ArenaManifold &arena = abi.arena;
+  VortexCore &core     = abi.core;
+  VortexVM &vm         = abi.vm;
+  VortexStdLib &stdlib = abi.stdlib;
 };
 
 std::string refusalFor(const OpcodeInfo &row) {
@@ -116,9 +118,10 @@ TEST(VortexMemoizationTest, ExportedStdMemoizeWrapperCannotBypassEligibility) {
   // VortexStdLib::memoize: calling it must not opt an ineligible opcode in.
   // If the wrapper is wired to the C++ method later, that method now refuses
   // by table eligibility before it creates the pin.
-  const auto answer = h.stdlib.call(
-      "std:memoize/memoize", {CellValue{CellReference{.cell = jump}},
-                              std::string{"oa-m:wrapper"}, std::int64_t{100}});
+  const auto answer =
+      h.abi.call("std:memoize", "memoize",
+                 {CellValue{CellReference{.cell = jump}},
+                  std::string{"oa-m:wrapper"}, std::int64_t{100}});
 
   EXPECT_TRUE(answer.empty());
   EXPECT_FALSE(h.vm.isMemoized(jump));

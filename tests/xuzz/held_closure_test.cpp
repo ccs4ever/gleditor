@@ -25,6 +25,7 @@
 #include "common/xanadu/vql/execution.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "vortex_frame_test_access.hpp"
 
 namespace zigzag::vortex {
 namespace {
@@ -621,6 +622,48 @@ TEST(HeldClosureVqlTest, ABoundClosureSurvivesReclaimRenumberedAndRewritten) {
   EXPECT_EQ(afterRun.cycles, beforeRun.cycles);
   // The old numbers are gone: nothing the session holds names them.
   EXPECT_FALSE(s.retained);
+}
+
+// The shared collection (V/reclaim_roots) rekeys the engine's VM before it
+// assembles the held closures again, so after a collection that moved a
+// closure the VM a session keeps across queries still runs it: its opcode
+// registrations name the cells that are there now, and none names a number
+// the move gave to another cell. The executor attaches its VM only while a
+// query runs, so the collection here runs attached, as endQuery's does.
+TEST(HeldClosureVqlTest, ACollectionLeavesTheEnginesVmKeyedToLiveCells) {
+  Session s;
+  settleTheDimension(s);
+  zigzag::vortex::VortexVM vm{s.core};
+  const auto run = [&](const std::string_view query) {
+    QueryExecutor executor(s.engine, vm);
+    return executor.execute(query);
+  };
+  for (int i = 0; i < 30; ++i) ASSERT_TRUE(run("let $k := 1; return $k"));
+  const auto made = run(R"(let $k := 10; let $f := \($x) $x + $k; return $f)");
+  ASSERT_TRUE(made) << made.error().message;
+  const auto root = made->front();
+  s.engine.setVariable("g", root);
+  const auto before = run("return $g(5)");
+  ASSERT_TRUE(before) << before.error().message;
+  EXPECT_EQ(intAt(s, before->front()), 15);
+  for (int i = 0; i < 30; ++i) ASSERT_TRUE(run("let $k := 1; return $k"));
+
+  std::vector<CellRef> results;
+  s.engine.attachVm(&vm);
+  const auto done = s.engine.reclaim(results);
+  s.engine.attachVm(nullptr);
+  ASSERT_TRUE(done) << VQLEngine::toString(done.error().reason);
+  EXPECT_NE(s.engine.variables().at("g").front(), root)
+      << "the closure moved, so it was assembled again";
+  for (const auto key : zigzag::vortex::FrameTestAccess::opcodeKeys(vm)) {
+    zigzag::vortex::VortexVM decoder{s.core};
+    EXPECT_EQ(vm.getOpcodeKind(key), decoder.getOpcodeKind(key))
+        << "the registration of cell " << key
+        << " is not the opcode the cell now holds";
+  }
+  const auto after = run("return $g(5)");
+  ASSERT_TRUE(after) << after.error().message;
+  EXPECT_EQ(intAt(s, after->front()), 15);
 }
 
 // Section 24: a closure whose body applies a shape carries its own copy, and

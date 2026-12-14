@@ -10,15 +10,14 @@
  */
 #include <algorithm>
 #include <format>
-#include <unordered_map>
 #include <unordered_set>
 
-#include "common/xanadu/vortex/held_closure.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
+#include "common/xanadu/vortex/reclaim_roots.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
+#include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/vql_engine.hpp"
-#include "common/xanadu/zigzag/arena_copy_out.hpp"
 #include <gleditor/logging.hpp>
 
 namespace xanadu::vql {
@@ -158,50 +157,6 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   for (const auto &[name, mount] : sessionMounts_)
     roots.insert(roots.end(), mount.roots.begin(), mount.roots.end());
 
-  // A held closure names its cells by number, so its cells cannot be moved one
-  // by one; but its image is by value, so it moves as a whole: read here, left
-  // out of the roots so its old cells are garbage, and assembled again once
-  // the collection is done. A closure whose image cannot be read stays a root
-  // and the collection declines on it by name (Unmovable), as it did before.
-  // One image for every held root (joint capture, N2): a closure two roots
-  // share moves as one, so it is still one closure afterwards.
-  std::vector<zigzag::CellRef> heldMoves;
-  zigzag::vortex::HeldClosureImage heldImage;
-  std::optional<zigzag::vortex::VortexVM> ownVm;
-  const auto vm = [&]() -> zigzag::vortex::VortexVM & {
-    if (vm_) return *vm_;
-    if (!ownVm) ownVm.emplace(core());
-    return *ownVm;
-  };
-  if (const auto heldDim = zigzag::vortex::heldClosureDimension(core())) {
-    // Below the arena's own floor a cell keeps its number, so a copy of it
-    // would only be a second closure.
-    const auto movableFrom = std::max(reclaimFloor_, arena().identityFloor());
-    std::unordered_set<zigzag::CellRef> offered;
-    std::vector<zigzag::CellRef> offeredRoots;
-    for (const auto root : roots) {
-      const auto dense = arena().denseOf(root);
-      if (!dense || *dense < movableFrom || !offered.insert(root).second ||
-          !zigzag::vortex::heldClosureEpoch(arena(), *heldDim, root))
-        continue;
-      offeredRoots.push_back(root);
-    }
-    // A held closure below movableFrom keeps its number and epoch through the
-    // collection, so a closure that captured it (N3) keeps naming it; one at
-    // or above it moves, and is copied into the image beside its capturers.
-    if (!offeredRoots.empty()) {
-      auto joint = zigzag::vortex::captureClosures(
-          vm(), offeredRoots, shapeLimits_.heldClosureNodes,
-          zigzag::vortex::WorkCharge::Uncharged, movableFrom);
-      for (std::size_t at = 0; at < offeredRoots.size(); ++at)
-        if (joint.perRoot[at]) heldMoves.push_back(offeredRoots[at]);
-      heldImage = std::move(joint.image);
-    }
-    std::erase_if(roots, [&](const zigzag::CellRef root) {
-      return std::ranges::find(heldMoves, root) != heldMoves.end();
-    });
-  }
-
   const auto viewDims  = findViewDimensions(core());
   const auto shapeDims = findShapeDimensions(core());
   const auto pathDims  = findPathDimensions(core());
@@ -237,12 +192,22 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
             !stalePathReason(arena(), *pathDims, cell))
           paths.push_back(cell);
       };
-  const auto mayMove = [&](const zigzag::CellRef cell) {
-    return !zigzag::carriesRuntimeObjectClaim(arena(), cell,
-                                              core().dims().runtimeObjectClaim);
-  };
-
-  auto done = arena().reclaim(reclaimFloor_, roots, namedBy, mayMove);
+  // The engine has no VM until attachVm, and a throwaway VM has no tables to
+  // rekey. An attached VM's tables are rekeyed when it is quiescent; a VM
+  // with live control state (a host that keeps a cursor mid-program) keeps
+  // its tables as they were, as before the shared collection.
+  std::optional<zigzag::vortex::VortexVM> ownVm;
+  if (!vm_) ownVm.emplace(core());
+  zigzag::vortex::VortexVM &captureVm = vm_ ? *vm_ : *ownVm;
+  zigzag::vortex::VortexVM *const tableVm =
+      vm_ != nullptr && vm_->isQuiescent() ? vm_ : nullptr;
+  auto done = zigzag::vortex::reclaimRoots(
+      captureVm, tableVm,
+      {.pinned           = reclaimFloor_,
+       .roots            = roots,
+       .namedBy          = namedBy,
+       .heldClosureNodes = shapeLimits_.heldClosureNodes,
+       .options          = {}});
   if (!done) {
     const auto &refused = done.error();
     using Why           = zigzag::ReclaimRefusal;
@@ -256,36 +221,16 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
         refused.cell}};
   }
 
-  const auto &moved = done->moved;
-  // Assembled after the swap: the old cells were garbage, and the new ones
-  // are the newest cells, whose box records the epoch the swap just began.
-  std::unordered_map<zigzag::CellRef, zigzag::CellRef> heldMoved;
-  if (!heldMoves.empty()) {
-    vm().pruneAssemblyState();
-    const auto made = zigzag::vortex::assembleClosures(
-        vm(), heldImage, zigzag::vortex::WorkCharge::Uncharged);
-    if (!made)
-      throw std::runtime_error(
-          std::format("a held closure could not be assembled again after "
-                      "the collection: {}",
-                      made.error().message));
-    for (std::size_t at = 0; at < heldMoves.size(); ++at)
-      heldMoved.emplace(heldMoves[at], (*made)[at]);
-  }
-  const auto to = [&moved, &heldMoved](const zigzag::CellRef cell) {
-    if (const auto held = heldMoved.find(cell); held != heldMoved.end())
-      return held->second;
-    const auto found = moved.find(cell);
-    return found == moved.end() ? cell : found->second;
+  const auto &moved = done->reclaimed.moved;
+  const auto to     = [&done](const zigzag::CellRef cell) {
+    return done->to(cell);
   };
   const auto rekey = [&](std::vector<zigzag::CellRef> &cells) {
     for (auto &cell : cells) cell = to(cell);
   };
   rekey(results);
   for (auto &[id, root] : hostRoots_) {
-    if (root.died ||
-        (!moved.contains(root.cell) && !heldMoved.contains(root.cell)))
-      continue;
+    if (root.died || !done->renamed(root.cell)) continue;
     root.cell  = to(root.cell);
     root.epoch = arena().epochOfCell(root.cell).value_or(root.epoch);
   }
@@ -336,8 +281,8 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
   // Counted after the held closures were assembled again: they are survivors,
   // and the pin floor and the collection trigger measure what is kept.
   const auto cellsAfter = static_cast<std::uint32_t>(arena().cellCount());
-  reclaimKept_          = cellsAfter - done->floor;
-  return ReclaimReport{.cellsBefore = done->cellsBefore,
+  reclaimKept_          = cellsAfter - done->reclaimed.floor;
+  return ReclaimReport{.cellsBefore = done->reclaimed.cellsBefore,
                        .cellsAfter  = cellsAfter};
 }
 

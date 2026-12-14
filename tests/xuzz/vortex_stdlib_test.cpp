@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -29,10 +30,11 @@ using zigzag::noCell;
 using namespace zigzag::vortex;
 
 struct TestHarness {
-  ArenaManifold arena;
-  VortexCore core{arena};
-  VortexVM vm{core};
-  VortexStdLib stdlib{core, vm};
+  test_support::AbiFixture abi;
+  ArenaManifold &arena = abi.arena;
+  VortexCore &core     = abi.core;
+  VortexVM &vm         = abi.vm;
+  VortexStdLib &stdlib = abi.stdlib;
 };
 
 TEST(VortexStdLibTest, BootstrapAndModuleDiscovery) {
@@ -40,15 +42,15 @@ TEST(VortexStdLibTest, BootstrapAndModuleDiscovery) {
   std::vector<std::string> mods = h.stdlib.modules();
   EXPECT_GE(mods.size(), 7u);
 
-  EXPECT_TRUE(h.stdlib.has("std:memoize"));
-  EXPECT_TRUE(h.stdlib.has("std:contract"));
-  EXPECT_TRUE(h.stdlib.has("std:pipeline"));
-  EXPECT_TRUE(h.stdlib.has("std:functional"));
-  EXPECT_TRUE(h.stdlib.has("std:collections"));
-  EXPECT_TRUE(h.stdlib.has("std:math"));
-  EXPECT_TRUE(h.stdlib.has("std:string"));
+  EXPECT_TRUE(h.abi.has("std:memoize"));
+  EXPECT_TRUE(h.abi.has("std:contract"));
+  EXPECT_TRUE(h.abi.has("std:pipeline"));
+  EXPECT_TRUE(h.abi.has("std:functional"));
+  EXPECT_TRUE(h.abi.has("std:collections"));
+  EXPECT_TRUE(h.abi.has("std:math"));
+  EXPECT_TRUE(h.abi.has("std:string"));
 
-  EXPECT_FALSE(h.stdlib.has("std:nonexistent"));
+  EXPECT_FALSE(h.abi.has("std:nonexistent"));
 }
 
 TEST(VortexStdLibTest, GoalOutputAbsenceIsUnitAndValuesStayPresent) {
@@ -165,96 +167,103 @@ TEST(VortexStdLibTest, GoalHelpersReleasePrivateResumeStateOnClose) {
 
 TEST(VortexStdLibTest, SpatialSymbolResolutionAndInvocation) {
   TestHarness h;
-  EXPECT_TRUE(h.stdlib.has("std:math/abs"));
-  EXPECT_TRUE(h.stdlib.has("std:math/min"));
-  EXPECT_TRUE(h.stdlib.has("std:math/max"));
-  EXPECT_TRUE(h.stdlib.has("std:math/clamp"));
-  EXPECT_TRUE(h.stdlib.has("std:math/add"));
-  EXPECT_TRUE(h.stdlib.has("std:math/mul"));
+  EXPECT_TRUE(h.abi.has("std:math", "abs"));
+  EXPECT_TRUE(h.abi.has("std:math", "min"));
+  EXPECT_TRUE(h.abi.has("std:math", "max"));
+  EXPECT_TRUE(h.abi.has("std:math", "clamp"));
+  EXPECT_TRUE(h.abi.has("std:math", "add"));
+  EXPECT_TRUE(h.abi.has("std:math", "mul"));
 
   // Call std:math/abs
-  auto absRes = h.stdlib.call("std:math/abs", {static_cast<std::int64_t>(-99)});
+  auto absRes = h.abi.call("std:math", "abs", {static_cast<std::int64_t>(-99)});
   ASSERT_EQ(absRes.size(), 1u);
   EXPECT_EQ(absRes[0], CellValue(static_cast<std::int64_t>(99)));
 
   // Call std:math/min
-  auto minRes = h.stdlib.call("std:math/min", {static_cast<std::int64_t>(15),
-                                               static_cast<std::int64_t>(42)});
+  auto minRes = h.abi.call(
+      "std:math", "min",
+      {static_cast<std::int64_t>(15), static_cast<std::int64_t>(42)});
   ASSERT_EQ(minRes.size(), 1u);
   EXPECT_EQ(minRes[0], CellValue(static_cast<std::int64_t>(15)));
 
   // Call std:math/max
-  auto maxRes = h.stdlib.call("std:math/max", {static_cast<std::int64_t>(15),
-                                               static_cast<std::int64_t>(42)});
+  auto maxRes = h.abi.call(
+      "std:math", "max",
+      {static_cast<std::int64_t>(15), static_cast<std::int64_t>(42)});
   ASSERT_EQ(maxRes.size(), 1u);
   EXPECT_EQ(maxRes[0], CellValue(static_cast<std::int64_t>(42)));
 
   // Call std:math/clamp
   auto clampRes =
-      h.stdlib.call("std:math/clamp", {static_cast<std::int64_t>(150),
-                                       static_cast<std::int64_t>(0),
-                                       static_cast<std::int64_t>(100)});
+      h.abi.call("std:math", "clamp",
+                 {static_cast<std::int64_t>(150), static_cast<std::int64_t>(0),
+                  static_cast<std::int64_t>(100)});
   ASSERT_EQ(clampRes.size(), 1u);
   EXPECT_EQ(clampRes[0], CellValue(static_cast<std::int64_t>(100)));
 
   // Call std:math/add
-  auto addRes = h.stdlib.call("std:math/add", {static_cast<std::int64_t>(25),
-                                               static_cast<std::int64_t>(17)});
+  auto addRes = h.abi.call(
+      "std:math", "add",
+      {static_cast<std::int64_t>(25), static_cast<std::int64_t>(17)});
   ASSERT_EQ(addRes.size(), 1u);
   EXPECT_EQ(addRes[0], CellValue(static_cast<std::int64_t>(42)));
 
   // Call std:math/sub
-  auto subRes = h.stdlib.call("std:math/sub", {static_cast<std::int64_t>(50),
-                                               static_cast<std::int64_t>(8)});
+  auto subRes =
+      h.abi.call("std:math", "sub",
+                 {static_cast<std::int64_t>(50), static_cast<std::int64_t>(8)});
   ASSERT_EQ(subRes.size(), 1u);
   EXPECT_EQ(subRes[0], CellValue(static_cast<std::int64_t>(42)));
 
   // Call std:math/div
-  auto divRes = h.stdlib.call("std:math/div", {static_cast<std::int64_t>(84),
-                                               static_cast<std::int64_t>(2)});
+  auto divRes =
+      h.abi.call("std:math", "div",
+                 {static_cast<std::int64_t>(84), static_cast<std::int64_t>(2)});
   ASSERT_EQ(divRes.size(), 1u);
   EXPECT_EQ(divRes[0], CellValue(static_cast<std::int64_t>(42)));
 
   // Call std:math/div by zero fails precondition contract -> empty result
-  auto divZero = h.stdlib.call("std:math/div", {static_cast<std::int64_t>(42),
-                                                static_cast<std::int64_t>(0)});
+  auto divZero =
+      h.abi.call("std:math", "div",
+                 {static_cast<std::int64_t>(42), static_cast<std::int64_t>(0)});
   EXPECT_TRUE(divZero.empty());
 
   // Call std:math/mod
-  auto modRes = h.stdlib.call("std:math/mod", {static_cast<std::int64_t>(47),
-                                               static_cast<std::int64_t>(5)});
+  auto modRes =
+      h.abi.call("std:math", "mod",
+                 {static_cast<std::int64_t>(47), static_cast<std::int64_t>(5)});
   ASSERT_EQ(modRes.size(), 1u);
   EXPECT_EQ(modRes[0], CellValue(static_cast<std::int64_t>(2)));
 
   // Call std:math/neg
-  auto negRes = h.stdlib.call("std:math/neg", {static_cast<std::int64_t>(42)});
+  auto negRes = h.abi.call("std:math", "neg", {static_cast<std::int64_t>(42)});
   ASSERT_EQ(negRes.size(), 1u);
   EXPECT_EQ(negRes[0], CellValue(static_cast<std::int64_t>(-42)));
 }
 
 TEST(VortexStdLibTest, StringModuleOperations) {
   TestHarness h;
-  EXPECT_TRUE(h.stdlib.has("std:string/to_lower"));
-  EXPECT_TRUE(h.stdlib.has("std:string/to_upper"));
-  EXPECT_TRUE(h.stdlib.has("std:string/trim"));
+  EXPECT_TRUE(h.abi.has("std:string", "to_lower"));
+  EXPECT_TRUE(h.abi.has("std:string", "to_upper"));
+  EXPECT_TRUE(h.abi.has("std:string", "trim"));
 
   auto upperRes =
-      h.stdlib.call("std:string/to_upper", {std::string("hello vortex")});
+      h.abi.call("std:string", "to_upper", {std::string("hello vortex")});
   ASSERT_EQ(upperRes.size(), 1u);
   EXPECT_EQ(upperRes[0], CellValue(std::string("HELLO VORTEX")));
 
   auto lowerRes =
-      h.stdlib.call("std:string/to_lower", {std::string("XANADU ZZSTRUCTURE")});
+      h.abi.call("std:string", "to_lower", {std::string("XANADU ZZSTRUCTURE")});
   ASSERT_EQ(lowerRes.size(), 1u);
   EXPECT_EQ(lowerRes[0], CellValue(std::string("xanadu zzstructure")));
 
   auto trimRes =
-      h.stdlib.call("std:string/trim", {std::string("   padded text   ")});
+      h.abi.call("std:string", "trim", {std::string("   padded text   ")});
   ASSERT_EQ(trimRes.size(), 1u);
   EXPECT_EQ(trimRes[0], CellValue(std::string("padded text")));
 
   auto cleanRes =
-      h.stdlib.call("std:string/clean", {std::string("   HeLLo WoRLd   ")});
+      h.abi.call("std:string", "clean", {std::string("   HeLLo WoRLd   ")});
   ASSERT_EQ(cleanRes.size(), 1u);
   EXPECT_EQ(cleanRes[0], CellValue(std::string("hello world")));
 
@@ -567,13 +576,13 @@ TEST(VortexStdLibTest, FunctionalModuleMapFilterFoldZip) {
 
 TEST(VortexStdLibTest, ArrayModuleOperations) {
   TestHarness h;
-  EXPECT_TRUE(h.stdlib.has("sys:array"));
-  EXPECT_TRUE(h.stdlib.has("sys:array/iota"));
-  EXPECT_TRUE(h.stdlib.has("sys:array/shape"));
-  EXPECT_TRUE(h.stdlib.has("sys:array/take"));
-  EXPECT_TRUE(h.stdlib.has("sys:array/drop"));
-  EXPECT_TRUE(h.stdlib.has("sys:array/reverse"));
-  EXPECT_TRUE(h.stdlib.has("sys:array/tally"));
+  EXPECT_TRUE(h.abi.has("sys:array"));
+  EXPECT_TRUE(h.abi.has("sys:array", "iota"));
+  EXPECT_TRUE(h.abi.has("sys:array", "shape"));
+  EXPECT_TRUE(h.abi.has("sys:array", "take"));
+  EXPECT_TRUE(h.abi.has("sys:array", "drop"));
+  EXPECT_TRUE(h.abi.has("sys:array", "reverse"));
+  EXPECT_TRUE(h.abi.has("sys:array", "tally"));
 
   DimRef d1 = h.arena.makeCell("d.1");
 
@@ -600,17 +609,17 @@ TEST(VortexStdLibTest, ArrayModuleOperations) {
   EXPECT_EQ(h.stdlib.arrayTally(rev5, d1), 5u);
 
   // Check invocation via call()
-  auto callIotaRes =
-      h.stdlib.call("sys:array/iota", {static_cast<std::int64_t>(4),
-                                       CellValue{CellReference{.cell = d1}}});
+  auto callIotaRes = h.abi.call(
+      "sys:array", "iota",
+      {static_cast<std::int64_t>(4), CellValue{CellReference{.cell = d1}}});
   ASSERT_EQ(callIotaRes.size(), 1u);
   ASSERT_TRUE(std::holds_alternative<CellReference>(callIotaRes[0]));
   CellRef callHead = std::get<CellReference>(callIotaRes[0]).cell;
   EXPECT_EQ(h.stdlib.arrayTally(callHead, d1), 4u);
 
-  auto callTallyRes = h.stdlib.call("sys:array/tally",
-                                    {CellValue{CellReference{.cell = callHead}},
-                                     CellValue{CellReference{.cell = d1}}});
+  auto callTallyRes = h.abi.call("sys:array", "tally",
+                                 {CellValue{CellReference{.cell = callHead}},
+                                  CellValue{CellReference{.cell = d1}}});
   ASSERT_EQ(callTallyRes.size(), 1u);
   EXPECT_EQ(callTallyRes[0], CellValue(static_cast<std::int64_t>(4)));
 }
@@ -623,16 +632,15 @@ TEST(VortexStdLibTest, ArrayShapeAndTallyDistinguishInvalidOrigins) {
             std::nullopt);
   EXPECT_EQ(h.stdlib.arrayTally(noCell, dim), std::nullopt);
   const auto noCellTally =
-      h.stdlib.call("sys:array/tally",
-                    {CellValue{false}, CellValue{CellReference{.cell = dim}}});
+      h.abi.call("sys:array", "tally",
+                 {CellValue{false}, CellValue{CellReference{.cell = dim}}});
   ASSERT_EQ(noCellTally.size(), 1U);
   EXPECT_EQ(noCellTally.front(), CellValue(std::int64_t{0}));
-  EXPECT_THROW(h.stdlib.call("sys:array/tally",
-                             {CellValue{CellReference{
-                                  .cell = static_cast<CellRef>(999999)}},
-                              CellValue{CellReference{.cell = dim}}}),
-               std::invalid_argument);
-  EXPECT_THROW(h.stdlib.call("sys:array/tally", {}), std::invalid_argument);
+  EXPECT_FALSE(h.abi.invoke(
+      "sys:array", "tally",
+      {CellValue{CellReference{.cell = static_cast<CellRef>(999999)}},
+       CellValue{CellReference{.cell = dim}}}));
+  EXPECT_FALSE(h.abi.invoke("sys:array", "tally", {}));
 
   const CellRef head = h.stdlib.arrayIota(1, dim).value();
   const auto shape =
@@ -645,12 +653,12 @@ TEST(VortexStdLibTest, ArrayShapeAndTallyDistinguishInvalidOrigins) {
 
 TEST(VortexStdLibTest, UiModuleActions) {
   TestHarness h;
-  EXPECT_TRUE(h.stdlib.has("std:ui"));
-  EXPECT_TRUE(h.stdlib.has("std:ui/view"));
-  EXPECT_TRUE(h.stdlib.has("std:ui/swap_axes"));
-  EXPECT_TRUE(h.stdlib.has("std:ui/cycle_dims_forward"));
-  EXPECT_TRUE(h.stdlib.has("std:ui/cycle_dims_backward"));
-  EXPECT_TRUE(h.stdlib.has("std:ui/bundle_execution"));
+  EXPECT_TRUE(h.abi.has("std:ui"));
+  EXPECT_TRUE(h.abi.has("std:ui", "view"));
+  EXPECT_TRUE(h.abi.has("std:ui", "swap_axes"));
+  EXPECT_TRUE(h.abi.has("std:ui", "cycle_dims_forward"));
+  EXPECT_TRUE(h.abi.has("std:ui", "cycle_dims_backward"));
+  EXPECT_TRUE(h.abi.has("std:ui", "bundle_execution"));
 
   zigzag::ViewAxisBinding axes{
       .x_dimension = "d.1", .y_dimension = "d.2", .z_dimension = "d.3"};
@@ -678,16 +686,16 @@ TEST(VortexStdLibTest, UiModuleActions) {
   EXPECT_EQ(axes.y_dimension, "d.step");
   EXPECT_EQ(axes.z_dimension, "d.branch");
 
-  auto viewRes = h.stdlib.call("std:ui/view", {"d.x", "d.y", "d.z"});
+  auto viewRes = h.abi.call("std:ui", "view", {"d.x", "d.y", "d.z"});
   EXPECT_FALSE(viewRes.empty());
 }
 
 TEST(VortexStdLibTest, NavModuleActions) {
   TestHarness h;
-  EXPECT_TRUE(h.stdlib.has("std:nav"));
-  EXPECT_TRUE(h.stdlib.has("std:nav/hop_head"));
-  EXPECT_TRUE(h.stdlib.has("std:nav/hop_tail"));
-  EXPECT_TRUE(h.stdlib.has("std:nav/jump_home"));
+  EXPECT_TRUE(h.abi.has("std:nav"));
+  EXPECT_TRUE(h.abi.has("std:nav", "hop_head"));
+  EXPECT_TRUE(h.abi.has("std:nav", "hop_tail"));
+  EXPECT_TRUE(h.abi.has("std:nav", "jump_home"));
 
   DimRef d1  = h.arena.makeCell("d.1");
   CellRef c1 = h.arena.makeCell("Node 1");
@@ -846,35 +854,35 @@ TEST(VortexStdLibTest, AReferenceOutsideTheModuleIsRefusedByName) {
 
 TEST(VortexStdLibTest, XuzzModuleRegistrationAndActions) {
   TestHarness h;
-  EXPECT_TRUE(h.stdlib.has("std:xuzz"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/quit"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/save"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/close"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/next_doc"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/prev_doc"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/open_doc"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/close_doc"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/transclude"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/xanalink"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/cancel_link"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/beams"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/sworph"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/publish"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/history"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/delete"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/page_break"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/hypertime_map"));
-  EXPECT_TRUE(h.stdlib.has("std:xuzz/radial_menu"));
-  EXPECT_TRUE(h.stdlib.has("std:zigzag/duplicate"));
-  EXPECT_TRUE(h.stdlib.has("std:ui/bundle_execution"));
+  EXPECT_TRUE(h.abi.has("std:xuzz"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "quit"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "save"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "close"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "next_doc"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "prev_doc"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "open_doc"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "close_doc"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "transclude"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "xanalink"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "cancel_link"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "beams"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "sworph"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "publish"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "history"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "delete"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "page_break"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "hypertime_map"));
+  EXPECT_TRUE(h.abi.has("std:xuzz", "radial_menu"));
+  EXPECT_TRUE(h.abi.has("std:zigzag", "duplicate"));
+  EXPECT_TRUE(h.abi.has("std:ui", "bundle_execution"));
 
   // Invoking std:xuzz/quit executes opcode successfully
-  auto quitRes = h.stdlib.call("std:xuzz/quit", {});
+  auto quitRes = h.abi.call("std:xuzz", "quit", {});
   ASSERT_EQ(quitRes.size(), 1u);
   EXPECT_FALSE(quitRes.empty());
 
   // Invoking std:xuzz/save executes opcode successfully
-  auto saveRes = h.stdlib.call("std:xuzz/save", {});
+  auto saveRes = h.abi.call("std:xuzz", "save", {});
   ASSERT_EQ(saveRes.size(), 1u);
   EXPECT_FALSE(saveRes.empty());
 }
@@ -987,23 +995,23 @@ TEST(VortexStdLibTest, NavRoutinesTakeAndAnswerReferences) {
   ASSERT_TRUE(h.arena.link(c1, d1, zigzag::DimVector::POS, c2));
   ASSERT_TRUE(h.arena.link(c2, d1, zigzag::DimVector::POS, c3));
 
-  const auto head = h.stdlib.call("std:nav/hop_head", {refTo(c3), refTo(d1)});
+  const auto head = h.abi.call("std:nav", "hop_head", {refTo(c3), refTo(d1)});
   ASSERT_NE(answerRef(head), nullptr);
   EXPECT_EQ(answerRef(head)->cell, c1);
-  const auto tail = h.stdlib.call("std:nav/hop_tail", {refTo(c1), refTo(d1)});
+  const auto tail = h.abi.call("std:nav", "hop_tail", {refTo(c1), refTo(d1)});
   ASSERT_NE(answerRef(tail), nullptr);
   EXPECT_EQ(answerRef(tail)->cell, c3);
-  const auto home = h.stdlib.call("std:nav/jump_home", {});
+  const auto home = h.abi.call("std:nav", "jump_home", {});
   ASSERT_NE(answerRef(home), nullptr);
   EXPECT_EQ(answerRef(home)->cell, h.core.home());
 
   // Integers equal to real cell numbers name no cell.
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:nav/hop_head", {numberOf(c3), refTo(d1)})));
+      h.abi.call("std:nav", "hop_head", {numberOf(c3), refTo(d1)})));
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:nav/hop_head", {refTo(c3), numberOf(d1)})));
+      h.abi.call("std:nav", "hop_head", {refTo(c3), numberOf(d1)})));
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:nav/hop_tail", {numberOf(c1), numberOf(d1)})));
+      h.abi.call("std:nav", "hop_tail", {numberOf(c1), numberOf(d1)})));
 }
 
 TEST(VortexStdLibTest, ZzRoutinesTakeAndAnswerReferences) {
@@ -1015,74 +1023,75 @@ TEST(VortexStdLibTest, ZzRoutinesTakeAndAnswerReferences) {
   const CellValue pos{static_cast<std::int64_t>(1)};
 
   const auto step =
-      h.stdlib.call("std:zigzag/step", {refTo(c1), refTo(d1), pos});
+      h.abi.call("std:zigzag", "step", {refTo(c1), refTo(d1), pos});
   ASSERT_NE(answerRef(step), nullptr);
   EXPECT_EQ(answerRef(step)->cell, c2);
   // The end of the rank: nothing to step to is the absent answer.
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:zigzag/step", {refTo(c2), refTo(d1), pos})));
+      h.abi.call("std:zigzag", "step", {refTo(c2), refTo(d1), pos})));
   // Integers equal to real cell numbers.
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:zigzag/step", {numberOf(c1), refTo(d1), pos})));
+      h.abi.call("std:zigzag", "step", {numberOf(c1), refTo(d1), pos})));
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:zigzag/step", {refTo(c1), numberOf(d1), pos})));
+      h.abi.call("std:zigzag", "step", {refTo(c1), numberOf(d1), pos})));
 
-  const auto inserted = h.stdlib.call(
-      "std:zigzag/insert", {refTo(c2), refTo(d1), pos, std::string("new")});
+  const auto inserted = h.abi.call(
+      "std:zigzag", "insert", {refTo(c2), refTo(d1), pos, std::string("new")});
   ASSERT_NE(answerRef(inserted), nullptr);
   EXPECT_EQ(h.arena.textOf(answerRef(inserted)->cell), "new");
-  EXPECT_TRUE(isAbsentAnswer(h.stdlib.call(
-      "std:zigzag/insert", {numberOf(c2), refTo(d1), pos, std::string("x")})));
+  EXPECT_TRUE(isAbsentAnswer(
+      h.abi.call("std:zigzag", "insert",
+                 {numberOf(c2), refTo(d1), pos, std::string("x")})));
 
-  const auto dup = h.stdlib.call("std:zigzag/duplicate", {refTo(c1)});
+  const auto dup = h.abi.call("std:zigzag", "duplicate", {refTo(c1)});
   ASSERT_NE(answerRef(dup), nullptr);
   EXPECT_NE(answerRef(dup)->cell, c1);
   EXPECT_TRUE(
-      isAbsentAnswer(h.stdlib.call("std:zigzag/duplicate", {numberOf(c1)})));
+      isAbsentAnswer(h.abi.call("std:zigzag", "duplicate", {numberOf(c1)})));
   EXPECT_TRUE(
-      isAbsentAnswer(h.stdlib.call("std:zigzag/delete", {numberOf(c1)})));
-  EXPECT_TRUE(isAbsentAnswer(h.stdlib.call(
-      "std:zigzag/link", {numberOf(c1), refTo(c2), refTo(d1), pos})));
+      isAbsentAnswer(h.abi.call("std:zigzag", "delete", {numberOf(c1)})));
+  EXPECT_TRUE(isAbsentAnswer(h.abi.call(
+      "std:zigzag", "link", {numberOf(c1), refTo(c2), refTo(d1), pos})));
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:zigzag/unlink", {numberOf(c1), refTo(d1), pos})));
+      h.abi.call("std:zigzag", "unlink", {numberOf(c1), refTo(d1), pos})));
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("std:zigzag/clone_to_chain", {numberOf(c1), refTo(c2)})));
+      h.abi.call("std:zigzag", "clone_to_chain", {numberOf(c1), refTo(c2)})));
 }
 
 TEST(VortexStdLibTest, ArrayRoutinesTakeAndAnswerReferences) {
   TestHarness h;
   const DimRef d1 = h.arena.makeCell("d.arr");
-  const auto iota = h.stdlib.call("sys:array/iota",
-                                  {static_cast<std::int64_t>(5), refTo(d1)});
+  const auto iota = h.abi.call("sys:array", "iota",
+                               {static_cast<std::int64_t>(5), refTo(d1)});
   ASSERT_NE(answerRef(iota), nullptr);
   const CellRef head = answerRef(iota)->cell;
 
-  const auto taken = h.stdlib.call(
-      "sys:array/take", {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
+  const auto taken =
+      h.abi.call("sys:array", "take",
+                 {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
   ASSERT_NE(answerRef(taken), nullptr);
   EXPECT_EQ(h.stdlib.arrayTally(answerRef(taken)->cell, d1), 2u);
-  const auto dropped = h.stdlib.call(
-      "sys:array/drop", {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
+  const auto dropped =
+      h.abi.call("sys:array", "drop",
+                 {refTo(head), refTo(d1), static_cast<std::int64_t>(2)});
   ASSERT_NE(answerRef(dropped), nullptr);
   EXPECT_EQ(h.stdlib.arrayTally(answerRef(dropped)->cell, d1), 3u);
   const auto reversed =
-      h.stdlib.call("sys:array/reverse", {refTo(head), refTo(d1)});
+      h.abi.call("sys:array", "reverse", {refTo(head), refTo(d1)});
   ASSERT_NE(answerRef(reversed), nullptr);
 
   // An integer equal to the origin's cell number is not the origin.
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("sys:array/take", {numberOf(head), refTo(d1),
-                                       static_cast<std::int64_t>(2)})));
+      h.abi.call("sys:array", "take",
+                 {numberOf(head), refTo(d1), static_cast<std::int64_t>(2)})));
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("sys:array/reverse", {numberOf(head), refTo(d1)})));
+      h.abi.call("sys:array", "reverse", {numberOf(head), refTo(d1)})));
   EXPECT_TRUE(isAbsentAnswer(
-      h.stdlib.call("sys:array/drop", {refTo(head), numberOf(d1),
-                                       static_cast<std::int64_t>(1)})));
+      h.abi.call("sys:array", "drop",
+                 {refTo(head), numberOf(d1), static_cast<std::int64_t>(1)})));
   // The empty array is the absent answer, and its tally is zero.
-  EXPECT_TRUE(isAbsentAnswer(h.stdlib.call(
-      "sys:array/iota", {static_cast<std::int64_t>(0), refTo(d1)})));
-  EXPECT_THROW(h.stdlib.call("sys:array/tally", {numberOf(head), refTo(d1)}),
-               std::invalid_argument);
-  EXPECT_THROW(h.stdlib.call("sys:array/tally", {refTo(head), numberOf(d1)}),
-               std::invalid_argument);
+  EXPECT_TRUE(isAbsentAnswer(h.abi.call(
+      "sys:array", "iota", {static_cast<std::int64_t>(0), refTo(d1)})));
+  EXPECT_FALSE(h.abi.invoke("sys:array", "tally", {numberOf(head), refTo(d1)}));
+  EXPECT_FALSE(h.abi.invoke("sys:array", "tally", {refTo(head), numberOf(d1)}));
 }
