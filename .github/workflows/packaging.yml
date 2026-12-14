@@ -331,19 +331,44 @@ jobs:
           pacman -Ssq "$search" >&2 || true
           return 1
         }
+        # Every name is resolved before anything fails, so one run reports
+        # all the missing ones rather than only the first.
         pkgs=""
-        pkgs="$pkgs $(resolve freetype freetype freetype2)"
-        pkgs="$pkgs $(resolve harfbuzz harfbuzz)"
-        pkgs="$pkgs $(resolve fribidi fribidi)"
-        pkgs="$pkgs $(resolve libunibreak libunibreak)"
-        pkgs="$pkgs $(resolve fontconfig fontconfig)"
-        pkgs="$pkgs $(resolve sdl3 sdl3 SDL3)"
-        pkgs="$pkgs $(resolve sdl3.image sdl3-image sdl3_image SDL3_image)"
-        pkgs="$pkgs $(resolve openssl openssl)"
-        pkgs="$pkgs $(resolve curl curl)"
-        pkgs="$pkgs $(resolve sqlite3 sqlite3) $(resolve gmime gmime3) $(resolve libetpan libetpan)"
-        pkgs="$pkgs $(resolve lmdb lmdb)"
-        pkgs="$pkgs $(resolve libtorrent-rasterbar libtorrent-rasterbar rb-libtorrent)"
+        missing=""
+        want() {
+          if found=$(resolve "$@"); then
+            pkgs="$pkgs $found"
+          else
+            missing="$missing $1"
+          fi
+        }
+        want freetype freetype freetype2
+        want harfbuzz harfbuzz
+        want fribidi fribidi
+        want libunibreak libunibreak
+        want fontconfig fontconfig
+        want sdl3 sdl3 SDL3
+        want sdl3.image sdl3-image sdl3_image SDL3_image
+        want openssl openssl
+        want curl curl
+        # libetpan is not packaged by MSYS2 at all; mail evidence is
+        # probed per library by the Makefile, so without it the IMAP half
+        # compiles to its refusing stub and the rest builds as usual.
+        want sqlite3 sqlite3 sqlite
+        want gmime gmime3 gmime
+        want lmdb lmdb
+        want libtorrent-rasterbar libtorrent-rasterbar rb-libtorrent
+        want poppler poppler
+        want libmagic file libmagic
+        want vlc vlc libvlc
+        want zstd zstd
+        want blake3 blake3 libblake3
+        want zeromq zeromq libzmq
+        want ngtcp2 ngtcp2
+        if [ -n "$missing" ]; then
+          echo "no MSYS2 package found for:$missing" >&2
+          exit 1
+        fi
         echo "installing:$pkgs"
         # shellcheck disable=SC2086
         pacman -S --noconfirm --needed $pkgs
@@ -598,7 +623,8 @@ jobs:
         brew install make freetype harfbuzz fribidi libunibreak fontconfig \
           sdl3 sdl3_image glm libtorrent-rasterbar lmdb boost openssl@3 \
           curl sqlite gmime libetpan pkgconf googletest \
-          vulkan-loader molten-vk glslang spdlog
+          vulkan-loader molten-vk glslang spdlog \
+          poppler libmagic zstd blake3 zeromq libngtcp2
 
     # AccessKit is what reports the user interface to screen readers --
     # NSAccessibility here. Its C bindings are published as one archive

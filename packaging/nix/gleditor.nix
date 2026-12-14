@@ -21,7 +21,6 @@
   vulkan-loader,
   libtorrent-rasterbar,
   lmdb,
-  rnp,
   # libtorrent-rasterbar's own public headers reach into boost/predef and
   # openssl/opensslv.h, but nixpkgs' derivation for it does not propagate
   # either as a build input of its own -- so a consumer that only links
@@ -36,6 +35,7 @@
   sqlite,
   gmime3,
   libetpan,
+  gtest,
   zstd,
   libblake3,
   zeromq,
@@ -90,13 +90,15 @@ stdenv.mkDerivation {
     vulkan-loader
     libtorrent-rasterbar
     lmdb
-    rnp
     boost
     openssl
     curl
     sqlite
     gmime3
     libetpan
+    # Headers only: the Makefile writes a .dep file for every source it
+    # knows, tests included, before building any target.
+    gtest
     zstd
     libblake3
     zeromq

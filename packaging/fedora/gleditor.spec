@@ -38,13 +38,16 @@ BuildRequires:  pkgconfig(libblake3)
 BuildRequires:  pkgconfig(libzmq)
 BuildRequires:  pkgconfig(libngtcp2)
 BuildRequires:  pkgconfig(libngtcp2_crypto_ossl)
-BuildRequires:  rnp-devel
 BuildRequires:  pkgconfig(libtorrent-rasterbar)
 # libtorrent-rasterbar's own headers use boost/predef at compile time, and its
 # -devel package's dependency on it is weak rather than hard -- so it is named
 # outright rather than left to be pulled in.
 BuildRequires:  boost-devel
 BuildRequires:  glslang
+# Headers only: the Makefile writes a .dep file for every source it knows,
+# tests included, before building any target.
+BuildRequires:  gtest-devel
+BuildRequires:  gmock-devel
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 

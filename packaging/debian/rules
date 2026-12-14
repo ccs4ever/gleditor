@@ -30,9 +30,10 @@ DEB_VERSION_UPSTREAM := $(shell dpkg-parsechangelog -SVersion | sed 's/-[^-]*$$/
 override_dh_auto_build:
 	dh_auto_build -- GLEDITOR_VERSION=$(DEB_VERSION_UPSTREAM) lib gleditor xuzz shaders
 
-# The test binary links gmock, which is a build dependency Debian would rather
-# not carry for a package that has no autopkgtest. The suite is run in CI on
-# every push instead.
+# The suite is run in CI on every push rather than here, since the package
+# has no autopkgtest. libgtest-dev and libgmock-dev are still build
+# dependencies: the Makefile generates a .dep file for every source it knows,
+# tests included, before building any target, and those need gtest's headers.
 override_dh_auto_test:
 
 # The library goes in the multiarch directory, which is where a Debian package

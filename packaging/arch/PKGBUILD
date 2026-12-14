@@ -12,7 +12,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/ccs4ever/gleditor"
 license=('GPL-3.0-or-later')
 depends=('freetype2' 'harfbuzz' 'fribidi' 'libunibreak' 'fontconfig' 'poppler' 'file' 'libvlc' 'sdl3' 'sdl3_image' 'libglvnd'
-  'openssl' 'curl' 'sqlite' 'gmime3' 'libetpan' 'lmdb' 'libtorrent-rasterbar' 'rnp' 'spdlog' 'zstd' 'libblake3'
+  'openssl' 'curl' 'sqlite' 'gmime3' 'libetpan' 'lmdb' 'libtorrent-rasterbar' 'spdlog' 'zstd' 'libblake3'
   'zeromq' 'libngtcp2' 'hicolor-icon-theme')
 # The Vulkan backend loads a loader at run time; the other two backends work
 # without one, so this is optional rather than a hard dependency.
@@ -22,7 +22,9 @@ optdepends=('vulkan-icd-loader: Vulkan backend'
 # boost/predef at compile time, and on Arch the headers live in the full
 # 'boost' package -- 'boost-libs', which libtorrent-rasterbar depends on,
 # ships only the shared objects.
-makedepends=('gcc' 'make' 'pkgconf' 'glm' 'glslang' 'vulkan-headers' 'boost')
+# gtest only for its headers: the Makefile writes a .dep file for every source
+# it knows, tests included, before building any target.
+makedepends=('gcc' 'make' 'pkgconf' 'glm' 'glslang' 'vulkan-headers' 'boost' 'gtest')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 

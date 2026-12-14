@@ -32,8 +32,9 @@ Build-Depends: debhelper-compat (= 13),
                libetpan-dev,
                libtorrent-rasterbar-dev,
                liblmdb-dev,
-               librnp-dev,
                glslang-tools,
+               libgtest-dev,
+               libgmock-dev,
                g++ (>= 13)
 Standards-Version: 4.7.0
 Homepage: https://github.com/ccs4ever/gleditor
