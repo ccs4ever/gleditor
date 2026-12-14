@@ -273,6 +273,34 @@ std::optional<std::array<int, 4>> selectionBounds(const fs::path &path) {
 }
 
 /**
+ * @brief Where the selection is in the frame that @p capture writes to
+ *        @p frame, capturing again, up to three times in all, when the frame
+ *        shows none. Also returns the last run's result, for its diagnostics.
+ *
+ * A capture can be written before the page's text is drawn. CI caught this on
+ * the first run after a fresh build: the paper in place and the selection
+ * reported to accessibility, but no glyphs and no highlight. These frames are
+ * only measured, to find where to press; the tests still check what the app
+ * does with that press.
+ */
+template <typename Capture>
+std::pair<std::optional<std::array<int, 4>>, ExecutionResult>
+calibratedSelection(const fs::path &frame, Capture &&capture) {
+  ExecutionResult last;
+  for (int attempt = 1; attempt <= 3; ++attempt) {
+    last = capture(attempt);
+    if (last.exitCode != 0) break;
+    if (auto bounds = selectionBounds(frame)) {
+      if (attempt > 1)
+        std::cerr << "note: " << frame << " showed the selection on capture "
+                  << attempt << "\n";
+      return {bounds, last};
+    }
+  }
+  return {std::nullopt, last};
+}
+
+/**
  * @brief The rightmost dark pixel of the text that continues the line band
  *        [top, bottom] rightwards from column @p fromX, or @p fromX when none.
  *
@@ -1372,9 +1400,9 @@ TEST(E2EBinaryOrchestrationTest, aDraggedSelectionLandsWhereItIsDropped) {
     return std::string{};
   };
 
-  const auto calibration = dragTo("");
+  const auto [selected, calibration] =
+      calibratedSelection(capture, [&](int) { return dragTo(""); });
   ASSERT_EQ(calibration.exitCode, 0) << calibration.output;
-  const auto selected = selectionBounds(capture);
   ASSERT_TRUE(selected) << "No selection pixels; retained capture at "
                         << capture
                         << "\nCalibration accessibility and diagnostics:\n"
@@ -2997,11 +3025,13 @@ TEST(E2EBinaryOrchestrationTest, ForeignRunDragCreatesAReaderOwnedStore) {
     std::ofstream(dir / "transcript.log") << result.output;
     return result;
   };
-  const auto calibration =
-      run("calibration", "--capture " + (root / "selection.ppm").string());
+  const auto [bounds, calibration] =
+      calibratedSelection(root / "selection.ppm", [&](const int attempt) {
+        return run("calibration-" + std::to_string(attempt),
+                   "--capture " + (root / "selection.ppm").string());
+      });
   ASSERT_EQ(calibration.exitCode, 0) << calibration.output;
-  const auto bounds = selectionBounds(root / "selection.ppm");
-  ASSERT_TRUE(bounds);
+  ASSERT_TRUE(bounds) << calibration.output;
   const auto &[left, top, right, bottom] = *bounds;
   const auto start = std::to_string((left + right) / 2) + "," +
                      std::to_string((top + bottom) / 2);
@@ -3073,12 +3103,14 @@ TEST(E2EBinaryOrchestrationTest, ForeignRunDragCreatesAReaderOwnedStore) {
                             (root / "tendril-down.ppm").string() +
                             " --chord Escape --mouse-up 700,460");
   ASSERT_EQ(directions.exitCode, 0) << directions.output;
-  const auto scaleCalibration =
-      run("scale-calibration",
-          "--capture " + (root / "scaled-selection.ppm").string(), 1.5, true);
+  const auto [scaledBounds, scaleCalibration] = calibratedSelection(
+      root / "scaled-selection.ppm", [&](const int attempt) {
+        return run("scale-calibration-" + std::to_string(attempt),
+                   "--capture " + (root / "scaled-selection.ppm").string(), 1.5,
+                   true);
+      });
   ASSERT_EQ(scaleCalibration.exitCode, 0) << scaleCalibration.output;
-  const auto scaledBounds = selectionBounds(root / "scaled-selection.ppm");
-  ASSERT_TRUE(scaledBounds);
+  ASSERT_TRUE(scaledBounds) << scaleCalibration.output;
   const auto &[sl, st, sr, sb] = *scaledBounds;
   const auto scaledStart =
       std::to_string((sl + sr) / 2) + "," + std::to_string((st + sb) / 2);
