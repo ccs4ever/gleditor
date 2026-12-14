@@ -300,12 +300,32 @@ Result<CellRef> publishModule(VortexCore &core, const CellRef module) {
   // A core that never minted the module fields holds no module with an id
   // or a dependency record, so there is nothing to check.
   const auto found = findModuleDimensions(core);
-  const auto id = found ? recordedModuleId(core, *found, module) : std::nullopt;
+  if (found) return publishModule(core, *found, module);
+  if (arena.linked(module, core.dims().stdlib, DimVector::NEG))
+    return std::unexpected(
+        fault(FaultKind::InvalidState,
+              arena.textOf(module) + " is already on the module rank"));
+  zigzag::expectWritten(
+      arena.link(zigzag::rankTail(arena, core.home(), core.dims().stdlib),
+                 core.dims().stdlib, DimVector::POS, module));
+  return module;
+}
+
+Result<CellRef> publishModule(VortexCore &core, const ModuleDimensions &dims,
+                              const CellRef module) {
+  auto &arena = core.arena();
+  if (arena.outstandingMarks() != 0)
+    return std::unexpected(
+        fault(FaultKind::OpenScope,
+              "a module cannot be published while a mark is outstanding"));
+  if (!arena.contains(module))
+    return std::unexpected(
+        fault(FaultKind::MissingModule, "cell " + std::to_string(module) +
+                                            " is not a cell of the arena"));
+  const auto id = recordedModuleId(core, dims, module);
   if (id)
-    if (const auto existing = findModuleById(core, *found, *id))
-      return *existing;
-  const auto dependencies =
-      found ? dependencyIds(core, *found, module) : std::vector<std::string>{};
+    if (const auto existing = findModuleById(core, dims, *id)) return *existing;
+  const auto dependencies = dependencyIds(core, dims, module);
   for (const std::string &dependency : dependencies) {
     const auto depId = ModuleId::fromHex(dependency);
     if (!depId)
@@ -316,7 +336,7 @@ Result<CellRef> publishModule(VortexCore &core, const CellRef module) {
     if (id && *depId == *id)
       return std::unexpected(fault(FaultKind::DependencyCycle,
                                    arena.textOf(module) + " imports itself"));
-    if (!findModuleById(core, *found, *depId))
+    if (!findModuleById(core, dims, *depId))
       return std::unexpected(
           fault(FaultKind::MissingModule, arena.textOf(module) +
                                               " depends on " + dependency +

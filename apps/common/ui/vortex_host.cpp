@@ -17,8 +17,10 @@
 
 #include <gleditor/logging.hpp>
 
+#include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/program_export.hpp"
 #include "common/xanadu/vql/contract_executor.hpp"
@@ -186,7 +188,6 @@ WorkerContext &VortexHost::makeWorkerContext() {
   extraContexts_.push_back(std::make_unique<WorkerContext>(baseManifold_));
   // A worker runs sealed VQL that no compiler on it ever saw.
   xanadu::vql::installContractExecutor(extraContexts_.back()->vm);
-  extraContexts_.back()->stdlib.bootstrap();
   applyRuntimeLimits(extraContexts_.back()->stdlib);
   return *extraContexts_.back();
 }
@@ -197,31 +198,36 @@ void VortexHost::applyRuntimeLimits(VortexStdLib &stdlib) const {
 }
 
 void VortexHost::initHostServices() {
-  primary_.stdlib.bootstrap();
+  // The stdlib's constructor installed the core modules (PR-11); the shared
+  // UI and bridge modules are the host's own (module ABI §13.4).
+  installUiModules(primary_.stdlib);
 
-  if (const auto sweepOp = primary_.stdlib.resolve("std:gc/sweep")) {
+  if (const auto sweepOp = exportedEntry("std:gc", "sweep")) {
     gcCursor_ = primary_.vm.spawnCursor(*sweepOp, "sys:gc");
   }
 
-  // Register native Vortex routines for keymap actions
-  auto regPair = [&](std::string_view legacy, std::string_view canonical) {
-    if (const auto op = primary_.stdlib.resolve(canonical)) {
+  // Register native Vortex routines for keymap actions: each under its
+  // legacy name and under the module/symbol spelling the keymap uses.
+  auto regPair = [&](std::string_view legacy, std::string_view module,
+                     std::string_view symbol) {
+    if (const auto op = exportedEntry(module, symbol)) {
       registerActionRoutine(legacy, *op);
-      registerActionRoutine(canonical, *op);
+      registerActionRoutine(std::string{module} + "/" + std::string{symbol},
+                            *op);
     }
   };
-  regPair("swap-xy", "std:ui/swap_axes");
-  regPair("cycle-dims-forward", "std:ui/cycle_dims_forward");
-  regPair("cycle-dims-backward", "std:ui/cycle_dims_backward");
-  regPair("bundle-execution", "std:ui/bundle_execution");
-  regPair("bundle-scope", "std:ui/bundle_scope");
-  regPair("bundle-contract", "std:ui/bundle_contract");
-  regPair("bundle-logic", "std:ui/bundle_logic");
-  regPair("bundle-stdlib", "std:ui/bundle_stdlib");
-  regPair("hop-head", "std:nav/hop_head");
-  regPair("hop-tail", "std:nav/hop_tail");
-  regPair("jump-home", "std:nav/jump_home");
-  regPair("duplicate-focus-cell", "std:zigzag/duplicate");
+  regPair("swap-xy", "std:ui", "swap_axes");
+  regPair("cycle-dims-forward", "std:ui", "cycle_dims_forward");
+  regPair("cycle-dims-backward", "std:ui", "cycle_dims_backward");
+  regPair("bundle-execution", "std:ui", "bundle_execution");
+  regPair("bundle-scope", "std:ui", "bundle_scope");
+  regPair("bundle-contract", "std:ui", "bundle_contract");
+  regPair("bundle-logic", "std:ui", "bundle_logic");
+  regPair("bundle-stdlib", "std:ui", "bundle_stdlib");
+  regPair("hop-head", "std:nav", "hop_head");
+  regPair("hop-tail", "std:nav", "hop_tail");
+  regPair("jump-home", "std:nav", "jump_home");
+  regPair("duplicate-focus-cell", "std:zigzag", "duplicate");
 
   // Stage 2: build the data-parallel worker pool from config (defaults until a
   // store is bound) and attach it to the primary stdlib.
@@ -238,6 +244,8 @@ void VortexHost::bindManifold(const Manifold *baseManifold) {
   baseManifold_  = baseManifold;
   primary_.arena = ArenaManifold(baseManifold);
   extraContexts_.clear();
+  // The replaced arena holds no module, so the core ones are installed again.
+  primary_.stdlib.bootstrap();
   initHostServices();
 }
 
@@ -550,9 +558,8 @@ bool VortexHost::dispatchAction(std::string_view actionName,
   }
 
   // Stdlib fallback: check if standard library has a registered routine cell
-  const auto stdlibOp = primary_.stdlib.resolve(canonical).or_else([&] {
-    return canonical != actionName ? primary_.stdlib.resolve(actionName)
-                                   : std::nullopt;
+  const auto stdlibOp = actionEntry(canonical).or_else([&] {
+    return canonical != actionName ? actionEntry(actionName) : std::nullopt;
   });
   if (stdlibOp) {
     CellRef cursor = primary_.vm.spawnCursor(*stdlibOp, canonical);
@@ -583,7 +590,7 @@ void VortexHost::setView(ViewAxisBinding &axes, std::string_view dimX,
 }
 
 bool VortexHost::exportLibrary(std::string_view moduleName,
-                               const std::string &destinationPath) const {
+                               const std::string &destinationPath) {
   xanadu::Store store;
   if (!primary_.stdlib.exportModuleToStore(moduleName, store)) {
     return false;
@@ -596,8 +603,7 @@ bool VortexHost::exportLibrary(std::string_view moduleName,
   }
 }
 
-bool VortexHost::exportStandardLibrary(
-    const std::string &destinationPath) const {
+bool VortexHost::exportStandardLibrary(const std::string &destinationPath) {
   xanadu::Store store;
   if (!primary_.stdlib.exportStandardLibraryToStore(store)) {
     return false;
@@ -653,6 +659,37 @@ void VortexHost::registerActionMacro(std::string_view actionName,
   macroRegistry_[std::string(actionName)] = std::string(vqlExpr);
 }
 
+std::optional<CellRef>
+VortexHost::exportedEntry(const std::string_view module,
+                          const std::string_view symbol) const {
+  const auto &core = primary_.core;
+  const auto dims  = abi::findModuleDimensions(core);
+  if (!dims) return std::nullopt;
+  const auto cell = abi::findModuleByPath(core, module);
+  if (!cell) return std::nullopt;
+  const auto found =
+      abi::resolveExport(core, *dims, *cell, std::string{symbol});
+  if (!found) return std::nullopt;
+  return abi::exportEntry(core, *found);
+}
+
+std::optional<CellRef>
+VortexHost::actionEntry(const std::string_view action) const {
+  // The keymap spells an action as a module path, "/", and an export name.
+  // A path may hold "/" itself, so the action is matched against each live
+  // module's path rather than split at a separator.
+  for (const CellRef module : rankAfter(primary_.arena, primary_.core.home(),
+                                        primary_.core.dims().stdlib)) {
+    const std::string path = primary_.arena.textOf(module);
+    if (action.size() <= path.size() || !action.starts_with(path) ||
+        action[path.size()] != '/')
+      continue;
+    if (const auto entry = exportedEntry(path, action.substr(path.size() + 1)))
+      return entry;
+  }
+  return std::nullopt;
+}
+
 std::vector<std::string> VortexHost::availableModules() const {
   return primary_.stdlib.modules();
 }
@@ -675,7 +712,7 @@ VortexHost::cloneSymbolToChain(std::string_view symbolPath,
     }
     return op;
   }
-  return primary_.stdlib.resolve(symbolPath).and_then([&](const CellRef sym) {
+  return actionEntry(symbolPath).and_then([&](const CellRef sym) {
     return primary_.stdlib.zzCloneToChain(sym, targetCell);
   });
 }

@@ -77,7 +77,7 @@ struct SetEntry {
   CellRef module{noCell};
   ModuleId id;
   ModulePath path;
-  /// A module the context's stdlib built in place, which has no id row.
+  /// A module the context's stdlib installed in place (§7.10).
   bool installer{false};
 };
 struct SetSnapshot {
@@ -93,7 +93,7 @@ struct SymbolRecord {
   CellRef symbol{noCell};
   CellRef entry{noCell};
   ExportKey key;
-  /// The kind row; an installer module's symbols have none.
+  /// The kind row.
   std::optional<SymbolKind> kind;
 };
 
@@ -345,12 +345,6 @@ struct Runtime::Shared {
     return *entry;
   }
 };
-
-ModuleId installerModuleId(const std::string_view path) {
-  const auto id = ModuleId::fromHex(xanadu::sha256Hex(
-      std::string{"vortex.installer/1:"} + std::string{path}));
-  return id.value_or(ModuleId{});
-}
 
 // -- OwnedValue ---------------------------------------------------------------
 
@@ -1072,16 +1066,14 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     auto set = std::make_shared<SetSnapshot>();
     for (const CellRef module :
          rankAfter(arena(), core().home(), core().dims().stdlib)) {
+      // A module with no id row is not a module of this ABI (a library
+      // store's, linked as it is); it has no id to be addressed by.
+      const auto id = recordedModuleId(core(), *dims, module);
+      if (!id) continue;
       SetEntry entry{.module    = module,
-                     .id        = {},
+                     .id        = *id,
                      .path      = arena().textOf(module),
-                     .installer = false};
-      if (const auto id = recordedModuleId(core(), *dims, module)) {
-        entry.id = *id;
-      } else {
-        entry.id        = installerModuleId(entry.path);
-        entry.installer = true;
-      }
+                     .installer = stdlib().isInstallerModule(module)};
       const auto index = set->modules.size();
       set->byId.try_emplace(entry.id, index);
       set->byPath.insert_or_assign(entry.path, index);
@@ -1250,6 +1242,8 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
         else
           kept = true;
       } else {
+        // A wing routine with no image is an installer's, run in place.
+        if (!callee.body) stdlib().noteRanInPlace();
         for (std::size_t i = 0; i < args.size(); ++i)
           core().writeValue(callee.inputs[i], 0, std::nullopt, args[i]);
         if (callee.yield) {
@@ -3133,24 +3127,7 @@ Result<ExportInfo> Context::describe(const ModuleSetHandle set,
           fault(FaultKind::MissingModule,
                 "no module " + symbol.module.hex() + " in the set"));
     const SetEntry &entry = (*snapshot)->modules[found->second];
-    if (entry.installer) {
-      // An installer module has no records to read until OAF-8 gives it
-      // its descriptors: its routines are host or in-place wing routines.
-      const auto cell =
-          resolveExport(impl.core(), *impl.dims, entry.module, symbol.key);
-      if (!cell) return std::unexpected(std::move(cell.error()));
-      const auto target = exportEntry(impl.core(), *cell);
-      const bool host   = target && impl.stdlib().routineOf(*target);
-      return ExportInfo{
-          .key      = symbol.key,
-          .kind     = host ? SymbolKind::HostRoutine : SymbolKind::Routine,
-          .routine  = RoutineDescriptor{.convention =
-                                           host ? CallConvention::Host
-                                                 : CallConvention::WingRoutine},
-          .logic    = {},
-          .payloads = {}};
-    }
-    auto info = readModuleInfo(impl.vm(), *impl.dims, entry.module);
+    auto info             = readModuleInfo(impl.vm(), *impl.dims, entry.module);
     if (!info) return std::unexpected(std::move(info.error()));
     for (auto &exported : info->exports)
       if (exported.key == symbol.key) return std::move(exported);

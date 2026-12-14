@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../support/vortex_abi_fixture.hpp"
+#include "common/ui/vortex_stdlib_ui.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
@@ -20,6 +21,7 @@
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/zzstructure.hpp"
+#include "xuzz/xuzz_stdlib.hpp"
 
 namespace {
 
@@ -653,6 +655,9 @@ TEST(VortexStdLibTest, ArrayShapeAndTallyDistinguishInvalidOrigins) {
 
 TEST(VortexStdLibTest, UiModuleActions) {
   TestHarness h;
+  // std:ui is the host's module (module ABI §13.4), installed as VortexHost
+  // installs it.
+  installUiModules(h.stdlib);
   EXPECT_TRUE(h.abi.has("std:ui"));
   EXPECT_TRUE(h.abi.has("std:ui", "view"));
   EXPECT_TRUE(h.abi.has("std:ui", "swap_axes"));
@@ -854,6 +859,10 @@ TEST(VortexStdLibTest, AReferenceOutsideTheModuleIsRefusedByName) {
 
 TEST(VortexStdLibTest, XuzzModuleRegistrationAndActions) {
   TestHarness h;
+  // std:xuzz is the application's module, installed as xuzz_app installs it
+  // on its host (module ABI §13.4).
+  installUiModules(h.stdlib);
+  xuzz::installXuzzModules(h.stdlib);
   EXPECT_TRUE(h.abi.has("std:xuzz"));
   EXPECT_TRUE(h.abi.has("std:xuzz", "quit"));
   EXPECT_TRUE(h.abi.has("std:xuzz", "save"));

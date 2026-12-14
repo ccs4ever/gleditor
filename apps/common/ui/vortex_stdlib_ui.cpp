@@ -1,0 +1,148 @@
+/**
+ * @file vortex_stdlib_ui.cpp
+ * @brief The std:ui, std:nav-actions and std:bridge catalogs.
+ */
+#include "common/ui/vortex_stdlib_ui.hpp"
+
+#include <array>
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "common/xanadu/vortex/module_builder.hpp"
+
+namespace zigzag::vortex {
+
+namespace {
+
+// Each module's id is the digest of the cells its builder below writes; the
+// installer test recomputes it and prints the value to put here when a
+// builder changes.
+constexpr std::array<InstallerModuleRow, 3> kUiModules{{
+    {"std:ui",
+     "4d633c1f4143232595a43013025d56731afb5b4c699fcc3dc5c82ea28e137e57"},
+    {"std:nav-actions",
+     "015dc10ce2515fec9fbd1259be627e34dea3b81f68f0e5a1c003784254db6ca3"},
+    {"std:bridge",
+     "97ea50597d83264c8e262dc74f933442a543d28e3a91b3f3f300536cdcfb5709"},
+}};
+
+/// One host routine: its export name, its cell's label, and how many input
+/// cells it takes (each writes one result cell).
+struct HostAction {
+  std::string_view name;
+  std::string_view label;
+  std::size_t inputs{0};
+};
+
+constexpr std::array<HostAction, 38> kUiActions{{
+    {"view", "#UI_VIEW", 3},
+    {"swap_axes", "#UI_SWAP_AXES"},
+    {"cycle_dims_forward", "#UI_CYCLE_DIMS_FORWARD"},
+    {"cycle_dims_backward", "#UI_CYCLE_DIMS_BACKWARD"},
+    {"bundle_execution", "#UI_BUNDLE_EXECUTION"},
+    {"bundle_scope", "#UI_BUNDLE_SCOPE"},
+    {"bundle_contract", "#UI_BUNDLE_CONTRACT"},
+    {"bundle_logic", "#UI_BUNDLE_LOGIC"},
+    {"bundle_stdlib", "#UI_BUNDLE_STDLIB"},
+    {"bundle_cycle", "#UI_BUNDLE_CYCLE"},
+    {"swap_xy", "#UI_SWAP_XY"},
+    {"toggle_palette", "#UI_TOGGLE_PALETTE"},
+    {"vql_translate_attach", "#UI_VQL_TRANSLATE_ATTACH"},
+    {"toggle_command_bar", "#UI_TOGGLE_COMMAND_BAR"},
+    {"open_command_bar_slash", "#UI_OPEN_COMMAND_BAR_SLASH"},
+    {"open_command_bar_colon", "#UI_OPEN_COMMAND_BAR_COLON"},
+    {"confirm_action", "#UI_CONFIRM_ACTION"},
+    {"dismiss_overlay", "#UI_DISMISS_OVERLAY"},
+    {"view_mode_content_1", "#UI_VIEW_MODE_CONTENT_1"},
+    {"view_mode_content_v", "#UI_VIEW_MODE_CONTENT_V"},
+    {"view_mode_topology", "#UI_VIEW_MODE_TOPOLOGY"},
+    {"view_mode_topology_t", "#UI_VIEW_MODE_TOPOLOGY_T"},
+    {"zigzag_toggle_palette", "#UI_ZZ_TOGGLE_PALETTE"},
+    {"zigzag_vql_translate_attach", "#UI_ZZ_VQL_TRANSLATE_ATTACH"},
+    {"zigzag_toggle_command_bar", "#UI_ZZ_TOGGLE_COMMAND_BAR"},
+    {"zigzag_open_command_bar_slash", "#UI_ZZ_OPEN_COMMAND_BAR_SLASH"},
+    {"zigzag_open_command_bar_colon", "#UI_ZZ_OPEN_COMMAND_BAR_COLON"},
+    {"zigzag_view_mode_content", "#UI_ZZ_VIEW_MODE_CONTENT"},
+    {"zigzag_view_mode_topology", "#UI_ZZ_VIEW_MODE_TOPOLOGY"},
+    {"zigzag_bundle_execution", "#UI_ZZ_BUNDLE_EXECUTION"},
+    {"zigzag_bundle_scope", "#UI_ZZ_BUNDLE_SCOPE"},
+    {"zigzag_bundle_contract", "#UI_ZZ_BUNDLE_CONTRACT"},
+    {"zigzag_bundle_logic", "#UI_ZZ_BUNDLE_LOGIC"},
+    {"zigzag_bundle_stdlib", "#UI_ZZ_BUNDLE_STDLIB"},
+    {"zigzag_bundle_cycle", "#UI_ZZ_BUNDLE_CYCLE"},
+    {"zigzag_swap_xy", "#UI_ZZ_SWAP_XY"},
+    {"zigzag_cycle_dims_forward", "#UI_ZZ_CYCLE_DIMS_FORWARD"},
+    {"zigzag_cycle_dims_backward", "#UI_ZZ_CYCLE_DIMS_BACKWARD"},
+}};
+
+// The keymap's step actions, which the host dispatches by name; std:nav keeps
+// its three native routines (hop_head, hop_tail, jump_home).
+constexpr std::array<HostAction, 15> kNavActions{{
+    {"step_x_pos", "#NAV_STEP_X_POS"},
+    {"step_x_neg", "#NAV_STEP_X_NEG"},
+    {"step_y_pos", "#NAV_STEP_Y_POS"},
+    {"step_y_neg", "#NAV_STEP_Y_NEG"},
+    {"step_z_pos", "#NAV_STEP_Z_POS"},
+    {"step_z_neg", "#NAV_STEP_Z_NEG"},
+    {"zigzag_jump_home", "#NAV_ZZ_JUMP_HOME"},
+    {"zigzag_hop_head", "#NAV_ZZ_HOP_HEAD"},
+    {"zigzag_hop_tail", "#NAV_ZZ_HOP_TAIL"},
+    {"zigzag_step_x_pos", "#NAV_ZZ_STEP_X_POS"},
+    {"zigzag_step_x_neg", "#NAV_ZZ_STEP_X_NEG"},
+    {"zigzag_step_y_pos", "#NAV_ZZ_STEP_Y_POS"},
+    {"zigzag_step_y_neg", "#NAV_ZZ_STEP_Y_NEG"},
+    {"zigzag_step_z_pos", "#NAV_ZZ_STEP_Z_POS"},
+    {"zigzag_step_z_neg", "#NAV_ZZ_STEP_Z_NEG"},
+}};
+
+constexpr std::array<HostAction, 6> kBridgeActions{{
+    {"doc_text", "#BRIDGE_DOC_TEXT"},
+    {"store_version", "#BRIDGE_STORE_VERSION"},
+    {"cell_to_doc", "#BRIDGE_CELL_TO_DOC", 2},
+    {"doc_to_cell", "#BRIDGE_DOC_TO_CELL", 2},
+    {"cell_royalty", "#BRIDGE_CELL_ROYALTY", 1},
+    {"cell_unlock", "#BRIDGE_CELL_UNLOCK", 1},
+}};
+
+/// Mints @p action's routine cell with its parameter cells, registers it with
+/// @p stdlib, and exports it from @p mod. An acknowledging action is a host
+/// routine; any other is a wing routine whose run does nothing.
+void addAction(VortexStdLib &stdlib, abi::ModuleInstaller &mod,
+               const HostAction &action, const bool acknowledge) {
+  auto &core = stdlib.core();
+  std::vector<CellRef> inputs;
+  for (std::size_t i = 0; i < action.inputs; ++i)
+    inputs.push_back(core.arena().makeCell());
+  const CellRef out = core.arena().makeCell();
+  const CellRef op =
+      acknowledge ? stdlib.mintAcknowledgement(action.label)
+                  : stdlib.vm().mintOpcode(OpcodeKind::Nop, action.label);
+  for (const CellRef in : inputs) core.bindInput(op, in);
+  core.bindOutput(op, out);
+  stdlib.registerWingRoutine(op, std::move(inputs), {out});
+  if (auto added = mod.addExport(std::string{action.name}, op); !added)
+    throw std::logic_error("installing " + mod.path() + ": " +
+                           added.error().message);
+}
+
+} // namespace
+
+std::span<const InstallerModuleRow> uiInstallerCatalog() { return kUiModules; }
+
+void installUiModules(VortexStdLib &stdlib) {
+  const auto actions = [&](const std::span<const HostAction> list,
+                           const bool acknowledge) {
+    return [&stdlib, list, acknowledge](abi::ModuleInstaller &mod) {
+      for (const auto &action : list)
+        addAction(stdlib, mod, action, acknowledge);
+    };
+  };
+  abi::installModule(stdlib, kUiModules[0], actions(kUiActions, true));
+  abi::installModule(stdlib, kUiModules[1], actions(kNavActions, false));
+  abi::installModule(stdlib, kUiModules[2], actions(kBridgeActions, true));
+}
+
+} // namespace zigzag::vortex

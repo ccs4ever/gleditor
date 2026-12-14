@@ -100,6 +100,9 @@ findModuleById(const VortexCore &core, const ModuleDimensions &dims,
 /// OpenScope while a mark is outstanding; MissingModule for an unpublished
 /// dependency; DependencyCycle for a module that imports itself.
 [[nodiscard]] Result<CellRef> publishModule(VortexCore &core, CellRef module);
+/// The same over module dimensions the caller already holds.
+[[nodiscard]] Result<CellRef>
+publishModule(VortexCore &core, const ModuleDimensions &dims, CellRef module);
 
 /// Takes the module whose id is @p id off the d.stdlib rank with one unlink
 /// and writes nothing else. DependentsLive, writing nothing, while a module

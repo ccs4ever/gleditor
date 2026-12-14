@@ -20,6 +20,8 @@
 
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/numeric_coercion.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
@@ -62,10 +64,6 @@ CellRef VortexStdLib::mintAcknowledgement(const std::string_view label) {
   return cell;
 }
 
-CellRef VortexStdLib::getOrCreateModule(std::string_view modulePath) {
-  return core_.getOrCreateModule(modulePath);
-}
-
 std::vector<std::string> VortexStdLib::namesAfter(const CellRef from,
                                                   const DimRef dim) const {
   return rankAfter(core_.arena(), from, dim) |
@@ -75,47 +73,85 @@ std::vector<std::string> VortexStdLib::namesAfter(const CellRef from,
          std::ranges::to<std::vector>();
 }
 
-void VortexStdLib::exportSymbol(CellRef moduleCell, std::string_view symbolName,
-                                CellRef entryOp) {
-  core_.exportSymbol(moduleCell, symbolName, entryOp);
+void VortexStdLib::exportTo(abi::ModuleInstaller &mod,
+                            const std::string_view name, const CellRef entry) {
+  if (auto added = mod.addExport(std::string{name}, entry); !added)
+    throw std::logic_error("installing " + mod.path() + ": " +
+                           added.error().message);
 }
 
 namespace {
 
-// The installer's modules, in rank order. One table: bootstrap builds them
-// and the idempotence check looks for them.
-constexpr std::array<std::string_view, 18> kInstallerModulePaths{
-    "std:memoize", "std:contract", "std:pipeline", "std:functional",
-    "std:collections", "std:math", "std:string", "std:logic",
+// The installer generation of the core modules, in rank order. One table:
+// bootstrap installs them and its idempotence check looks for them by path
+// and id. The UI, bridge and application catalogs are their hosts'
+// (common/ui/vortex_stdlib_ui, xuzz/xuzz_stdlib).
+constexpr std::array<InstallerModuleRow, 14> kInstallerModules{{
+    {"std:memoize",
+     "1af767dc5dcb557d818e276c5fa9527aad4bc0c277e934edda9dc3517d673e54"},
+    {"std:contract",
+     "70d057b038341aebaad265d6094959d05133d071ea7c38feabebaeb2067099f7"},
+    {"std:pipeline",
+     "a8a623ffc0ec99e59e587cd8e6e52f20daa1ea8f337a1aa8a0620521939807a5"},
+    {"std:functional",
+     "1ebce3907f004f181101b6f9ca71c5121f98378ea1a3be6e0d47d40c8fff2b29"},
+    {"std:collections",
+     "27847b188a9d073d1090fd1566634f10404c46fd16aa71353ef0fdfd1fa2ffbd"},
+    {"std:math",
+     "5015044aaa7b0f32f79d3080482413e99dcb01c771168e5d64d803f4716869af"},
+    {"std:string",
+     "cc4360bac073a314ea9ef3fc237b27b373e6b8cd2e0ed42db1a086e50d00e963"},
+    {"std:logic",
+     "6d00dd3561353bd860264965d8189af79be148560d51e6225223694d7d201d7d"},
     // std:goal weaves in after std:logic because its generators call
     // std:logic's #Choice/#Fail plumbing (vicon spec section 7.1).
-    "std:goal", "sys:array", "std:zigzag", "std:gc", "std:ui", "std:nav",
-    "std:bridge", "std:xuzz", "std:xudu", "std:shape"};
+    {"std:goal",
+     "2882d1cfb68cda3aac38d7a1c3695853c906fcdb5a9f6b9e832ff6003c2bb05a"},
+    {"sys:array",
+     "b34a3687dfb797c054c3819363c6f96d57b567e1700215ff3d02ec6460520777"},
+    {"std:zigzag",
+     "c39bff7723f43881b2d9833cefb7b9503f25b37432d44b21ef5c977708b342a3"},
+    {"std:gc",
+     "446a9dd826495198d3d39a96ff7bf24cd18b9c702c7dbd3561082ae0f3cf4662"},
+    {"std:nav",
+     "1597960166b04190e28c1aecf7537776009f43cdabc15d5cd253230d04a4a98a"},
+    {"std:shape",
+     "6127b818d20c83adb525af28a2ac762e8dcafe6057af5d3063215ffb423ba3fc"},
+}};
 
 } // namespace
 
+std::span<const InstallerModuleRow> VortexStdLib::installerCatalog() {
+  return kInstallerModules;
+}
+
 void VortexStdLib::bootstrap() {
-  // A second call is a no-op (module ABI PR-11): the installer checks that
-  // its modules are already on this core's rank before it builds, so a
-  // context that bootstraps twice exports each (module, symbol) once. The
-  // routine tables are this object's, so only modules it built itself count;
-  // the installer generation's ModuleId check replaces the path check when
-  // the installer seam lands (OAF-8).
+  const auto dims = abi::ensureModuleDimensions(core_);
+  if (!dims)
+    throw std::logic_error("installing the core modules: " +
+                           dims.error().message);
+  std::vector<abi::ModuleInstaller> installers;
+  installers.reserve(kInstallerModules.size());
+  for (const auto &row : kInstallerModules) {
+    const auto id = abi::ModuleId::fromHex(row.id);
+    if (!id)
+      throw std::logic_error("installer id of " + std::string{row.path} +
+                             " is not 64 hex characters");
+    installers.push_back(
+        abi::ModuleInstaller::create(*this, *dims, std::string{row.path},
+                                     std::string{kInstallerVersion}, *id));
+  }
+  // A second call is a no-op (module ABI PR-11): every module is already on
+  // this core's rank under its path and id. The routine tables are this
+  // object's, so only modules it built itself count.
   if (bootstrapped_ &&
-      std::ranges::all_of(kInstallerModulePaths, [&](const auto path) {
-        return core_.findModule(path).has_value();
+      std::ranges::all_of(installers, [](const abi::ModuleInstaller &mod) {
+        return mod.installed().has_value();
       }))
     return;
-  bootstrapped_ = true;
-  // Every module exists, in table order, before any is built, because a
-  // module's routines may name another's.
-  std::array<CellRef, kInstallerModulePaths.size()> modules{};
-  for (std::size_t i = 0; i < modules.size(); ++i)
-    modules[i] = getOrCreateModule(kInstallerModulePaths[i]);
-  const auto module = [&](const std::string_view path) {
-    return modules[static_cast<std::size_t>(
-        std::distance(kInstallerModulePaths.begin(),
-                      std::ranges::find(kInstallerModulePaths, path)))];
+  bootstrapped_     = true;
+  const auto module = [&](const std::string_view path) -> auto & {
+    return *std::ranges::find(installers, path, &abi::ModuleInstaller::path);
   };
 
   buildMathModule(module("std:math"));
@@ -130,15 +166,25 @@ void VortexStdLib::bootstrap() {
   buildArrayModule(module("sys:array"));
   buildZigzagModule(module("std:zigzag"));
   buildGCModule(module("std:gc"));
-  buildUiModule(module("std:ui"));
   buildNavModule(module("std:nav"));
-  buildBridgeModule(module("std:bridge"));
-  buildXuzzModule(module("std:xuzz"));
-  buildXuduModule(module("std:xudu"));
   buildShapeModule(module("std:shape"));
+  // Each module is written after its code and published in table order, so
+  // the rank order is the table's. A base that already holds a module's
+  // generation (a lineage whose image promote reached the rank) keeps it:
+  // one id is one module (§6.7), and this library's routines are still its
+  // own cells.
+  for (auto &installer : installers) {
+    if (const auto existing = installer.installed()) {
+      noteInstallerModule(*existing);
+      continue;
+    }
+    if (auto done = installer.install(); !done)
+      throw std::logic_error("installing " + installer.path() + ": " +
+                             done.error().message);
+  }
 }
 
-void VortexStdLib::buildMathModule(CellRef mod) {
+void VortexStdLib::buildMathModule(abi::ModuleInstaller &mod) {
   // abs: #MATH_ABS in out (postcondition: out >= 0)
   {
     CellRef in  = core_.arena().makeCell();
@@ -155,7 +201,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.attachPostcondition(op, reqNonNeg);
 
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "abs", op);
+    exportTo(mod, "abs", op);
   }
 
   // min: #MATH_MIN in0 in1 out
@@ -168,7 +214,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.bindInput(op, in1);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "min", op);
+    exportTo(mod, "min", op);
   }
 
   // max: #MATH_MAX in0 in1 out
@@ -181,7 +227,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.bindInput(op, in1);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "max", op);
+    exportTo(mod, "max", op);
   }
 
   // clamp: #CLAMP_MAX in lo -> temp; #CLAMP_MIN temp hi -> out (contract: lo <=
@@ -213,7 +259,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
 
     routineBindings_[opMax] = {.inputParams  = {in, lo, hi},
                                .outputParams = {out}};
-    exportSymbol(mod, "clamp", opMax);
+    exportTo(mod, "clamp", opMax);
   }
 
   // add: #MATH_ADD in0 in1 out
@@ -226,7 +272,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.bindInput(op, in1);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "add", op);
+    exportTo(mod, "add", op);
   }
 
   // sub: #MATH_SUB in0 in1 out
@@ -239,7 +285,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.bindInput(op, in1);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "sub", op);
+    exportTo(mod, "sub", op);
   }
 
   // mul: #MATH_MUL in0 in1 out
@@ -252,7 +298,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.bindInput(op, in1);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "mul", op);
+    exportTo(mod, "mul", op);
   }
 
   // div: #MATH_DIV in0 in1 out (precondition: in1 != 0)
@@ -272,7 +318,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.attachPrecondition(op, reqDiff);
 
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "div", op);
+    exportTo(mod, "div", op);
   }
 
   // mod: #MATH_MOD in0 in1 out (precondition: in1 != 0)
@@ -292,7 +338,7 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.attachPrecondition(op, reqDiff);
 
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "mod", op);
+    exportTo(mod, "mod", op);
   }
 
   // neg: #MATH_NEG in out
@@ -303,11 +349,11 @@ void VortexStdLib::buildMathModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "neg", op);
+    exportTo(mod, "neg", op);
   }
 }
 
-void VortexStdLib::buildStringModule(CellRef mod) {
+void VortexStdLib::buildStringModule(abi::ModuleInstaller &mod) {
   // to_lower: #STR_TO_LOWER in out
   {
     CellRef in  = core_.arena().makeCell();
@@ -316,7 +362,7 @@ void VortexStdLib::buildStringModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "to_lower", op);
+    exportTo(mod, "to_lower", op);
   }
 
   // to_upper: #STR_TO_UPPER in out
@@ -327,7 +373,7 @@ void VortexStdLib::buildStringModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "to_upper", op);
+    exportTo(mod, "to_upper", op);
   }
 
   // trim: #STR_TRIM in out
@@ -338,7 +384,7 @@ void VortexStdLib::buildStringModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "trim", op);
+    exportTo(mod, "trim", op);
   }
 
   // clean: #STR_TRIM in -> temp; #STR_TO_LOWER temp -> out
@@ -359,25 +405,25 @@ void VortexStdLib::buildStringModule(CellRef mod) {
         core_.arena().link(opTrim, core_.dims().spin, false, opLower));
 
     routineBindings_[opTrim] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "clean", opTrim);
+    exportTo(mod, "clean", opTrim);
   }
 }
 
-void VortexStdLib::buildContractModule(CellRef mod) {
+void VortexStdLib::buildContractModule(abi::ModuleInstaller &mod) {
   // Export templates as named symbols for lookup
   CellRef dummyIn = core_.arena().makeCell();
-  exportSymbol(mod, "require_positive", createRequirePositive(dummyIn));
-  exportSymbol(mod, "require_non_negative", createRequireNonNegative(dummyIn));
-  exportSymbol(mod, "require_non_empty", createRequireNonEmpty(dummyIn));
+  exportTo(mod, "require_positive", createRequirePositive(dummyIn));
+  exportTo(mod, "require_non_negative", createRequireNonNegative(dummyIn));
+  exportTo(mod, "require_non_empty", createRequireNonEmpty(dummyIn));
 }
 
-void VortexStdLib::buildPipelineModule(CellRef mod) {
-  exportSymbol(mod, "trim", createTrimPipeline());
-  exportSymbol(mod, "to_lower", createToLowerPipeline());
-  exportSymbol(mod, "to_upper", createToUpperPipeline());
+void VortexStdLib::buildPipelineModule(abi::ModuleInstaller &mod) {
+  exportTo(mod, "trim", createTrimPipeline());
+  exportTo(mod, "to_lower", createToLowerPipeline());
+  exportTo(mod, "to_upper", createToUpperPipeline());
 }
 
-void VortexStdLib::buildMemoizeModule(CellRef mod) {
+void VortexStdLib::buildMemoizeModule(abi::ModuleInstaller &mod) {
   // memoize: targetOp, cacheKey, capacity
   {
     CellRef targetOp = core_.arena().makeCell();
@@ -389,7 +435,7 @@ void VortexStdLib::buildMemoizeModule(CellRef mod) {
     core_.bindInput(op, capacity);
     routineBindings_[op] = {.inputParams  = {targetOp, cacheKey, capacity},
                             .outputParams = {}};
-    exportSymbol(mod, "memoize", op);
+    exportTo(mod, "memoize", op);
   }
 
   // flush: cacheKey -> status
@@ -401,7 +447,7 @@ void VortexStdLib::buildMemoizeModule(CellRef mod) {
     core_.bindOutput(op, status);
     routineBindings_[op] = {.inputParams  = {cacheKey},
                             .outputParams = {status}};
-    exportSymbol(mod, "flush", op);
+    exportTo(mod, "flush", op);
   }
 
   // retire: cacheKey -> status
@@ -413,11 +459,11 @@ void VortexStdLib::buildMemoizeModule(CellRef mod) {
     core_.bindOutput(op, status);
     routineBindings_[op] = {.inputParams  = {cacheKey},
                             .outputParams = {status}};
-    exportSymbol(mod, "retire", op);
+    exportTo(mod, "retire", op);
   }
 }
 
-void VortexStdLib::buildFunctionalModule(CellRef mod) {
+void VortexStdLib::buildFunctionalModule(abi::ModuleInstaller &mod) {
   // map: inHead, inDim, outDim, fnOp -> outHead
   {
     CellRef inHead = core_.arena().makeCell();
@@ -433,7 +479,7 @@ void VortexStdLib::buildFunctionalModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {inHead, inDim, outDim, fnOp},
                             .outputParams = {out}};
-    exportSymbol(mod, "map", op);
+    exportTo(mod, "map", op);
   }
 
   // filter: inHead, inDim, outDim, predOp -> outHead
@@ -451,7 +497,7 @@ void VortexStdLib::buildFunctionalModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {inHead, inDim, outDim, predOp},
                             .outputParams = {out}};
-    exportSymbol(mod, "filter", op);
+    exportTo(mod, "filter", op);
   }
 
   // fold: inHead, inDim, initial, fnOp -> acc
@@ -469,7 +515,7 @@ void VortexStdLib::buildFunctionalModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {inHead, inDim, initial, fnOp},
                             .outputParams = {out}};
-    exportSymbol(mod, "fold", op);
+    exportTo(mod, "fold", op);
   }
 
   // zip: headA, headB, dimA, dimB, outDim -> outHead
@@ -489,11 +535,11 @@ void VortexStdLib::buildFunctionalModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {headA, headB, dimA, dimB, outDim},
                             .outputParams = {out}};
-    exportSymbol(mod, "zip", op);
+    exportTo(mod, "zip", op);
   }
 }
 
-void VortexStdLib::buildCollectionsModule(CellRef mod) {
+void VortexStdLib::buildCollectionsModule(abi::ModuleInstaller &mod) {
   // list: items, dim -> head
   {
     CellRef inItems = core_.arena().makeCell();
@@ -505,7 +551,7 @@ void VortexStdLib::buildCollectionsModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inItems, inDim},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "list", op);
+    exportTo(mod, "list", op);
   }
 
   // map: entries -> head
@@ -517,7 +563,7 @@ void VortexStdLib::buildCollectionsModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inEntries},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "map", op);
+    exportTo(mod, "map", op);
   }
 
   // grid: rows, cols -> head
@@ -531,7 +577,7 @@ void VortexStdLib::buildCollectionsModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inRows, inCols},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "grid", op);
+    exportTo(mod, "grid", op);
   }
 
   // push_back: head, val, dim
@@ -545,7 +591,7 @@ void VortexStdLib::buildCollectionsModule(CellRef mod) {
     core_.bindInput(op, inDim);
     routineBindings_[op] = {.inputParams  = {inHead, inVal, inDim},
                             .outputParams = {}};
-    exportSymbol(mod, "push_back", op);
+    exportTo(mod, "push_back", op);
   }
 
   // push_front: head, val, dim -> outHead
@@ -561,7 +607,7 @@ void VortexStdLib::buildCollectionsModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inHead, inVal, inDim},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "push_front", op);
+    exportTo(mod, "push_front", op);
   }
 
   // pop_back: head, dim -> outVal
@@ -575,7 +621,7 @@ void VortexStdLib::buildCollectionsModule(CellRef mod) {
     core_.bindOutput(op, outVal);
     routineBindings_[op] = {.inputParams  = {inHead, inDim},
                             .outputParams = {outVal}};
-    exportSymbol(mod, "pop_back", op);
+    exportTo(mod, "pop_back", op);
   }
 }
 
@@ -595,7 +641,11 @@ std::optional<CellRef> VortexStdLib::resolve(std::string_view path) const {
                          return core_.arena().textOf(sym) == symName;
                        }));
       })
-      .and_then(hop(core_.arena(), core_.dims().values));
+      .and_then([this](const CellRef sym) {
+        // An entry several exports share is entered through a reference
+        // cell per export (module ABI §6.3).
+        return abi::exportEntry(core_, sym);
+      });
 }
 
 bool VortexStdLib::has(std::string_view path) const {
@@ -640,6 +690,8 @@ std::vector<CellValue> VortexStdLib::call(CellRef fnOp,
   if (fnOp == noCell) {
     return {};
   }
+  // A call runs in place and writes the wing cells the installer ids hash.
+  noteRanInPlace();
   // Every opcode a raw call may not run names its own refusal in the table.
   if (const auto kind = vm_.getOpcodeKind(fnOp);
       kind && opcodeInfo(*kind).rawCallRefusal)
@@ -1468,7 +1520,7 @@ std::string VortexStdLib::strTrim(std::string_view s) {
   return std::string(s.substr(start, end - start + 1));
 }
 
-void VortexStdLib::buildLogicModule(CellRef mod) {
+void VortexStdLib::buildLogicModule(abi::ModuleInstaller &mod) {
   // unify: #UNIFY in0 in1 out
   {
     CellRef in0 = core_.arena().makeCell();
@@ -1479,7 +1531,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     core_.bindInput(op, in1);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in0, in1}, .outputParams = {out}};
-    exportSymbol(mod, "unify", op);
+    exportTo(mod, "unify", op);
   }
 
   // var: #MAKE_VAR out
@@ -1488,7 +1540,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     CellRef op  = vm_.mintOpcode(OpcodeKind::MakeVar, "#LOGIC_MAKE_VAR");
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "var", op);
+    exportTo(mod, "var", op);
   }
 
   // is_var: #IS_VAR in out
@@ -1499,7 +1551,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "is_var", op);
+    exportTo(mod, "is_var", op);
   }
 
   // term: #MAKE_TERM in out
@@ -1510,7 +1562,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "term", op);
+    exportTo(mod, "term", op);
   }
 
   // deref: #DEREF in out
@@ -1521,7 +1573,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "deref", op);
+    exportTo(mod, "deref", op);
   }
 
   // choice: #CHOICE in out
@@ -1532,14 +1584,14 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     core_.bindInput(op, in);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {out}};
-    exportSymbol(mod, "choice", op);
+    exportTo(mod, "choice", op);
   }
 
   // fail: #FAIL
   {
     CellRef op           = vm_.mintOpcode(OpcodeKind::Fail, "#LOGIC_FAIL");
     routineBindings_[op] = {.inputParams = {}, .outputParams = {}};
-    exportSymbol(mod, "fail", op);
+    exportTo(mod, "fail", op);
   }
 
   // cut: #CUT barrier. Cut produces nothing, so the routine has no output.
@@ -1548,7 +1600,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     CellRef op = vm_.mintOpcode(OpcodeKind::Cut, "#LOGIC_CUT");
     core_.bindInput(op, in);
     routineBindings_[op] = {.inputParams = {in}, .outputParams = {}};
-    exportSymbol(mod, "cut", op);
+    exportTo(mod, "cut", op);
   }
 
   // Predicate: equal/2
@@ -1558,7 +1610,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     CellRef x    = makeVar();
     CellRef head = makeTerm("equal", {x, x});
     addClause(predEqual_, head);
-    exportSymbol(mod, "equal", predEqual_);
+    exportTo(mod, "equal", predEqual_);
   }
 
   // Predicate: =/2
@@ -1568,7 +1620,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     CellRef x    = makeVar();
     CellRef head = makeTerm("=", {x, x});
     addClause(predUnify_, head);
-    exportSymbol(mod, "=", predUnify_);
+    exportTo(mod, "=", predUnify_);
   }
 
   // Predicate: member/2
@@ -1588,7 +1640,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     CellRef body2 = makeTerm("member", {x2, t2});
     addClause(predMember_, head2, std::span<const CellRef>{&body2, 1});
 
-    exportSymbol(mod, "member", predMember_);
+    exportTo(mod, "member", predMember_);
   }
 
   // Predicate: append/3
@@ -1609,7 +1661,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
     CellRef body2 = makeTerm("append", {t, l2, r});
     addClause(predAppend_, head2, std::span<const CellRef>{&body2, 1});
 
-    exportSymbol(mod, "append", predAppend_);
+    exportTo(mod, "append", predAppend_);
   }
 
   // Predicate: length/2
@@ -1636,7 +1688,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
         makeTerm("is", {parent, makeTerm("+", {count, one})})};
     addClause(predLength_, head2, body2);
 
-    exportSymbol(mod, "length", predLength_);
+    exportTo(mod, "length", predLength_);
   }
 
   // Predicate: '$eval'/2, the run-time half of `is` and the comparisons.
@@ -1691,46 +1743,46 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
   // Predicate: vortex_function/2 and vortex_module/1 introspection
   {
     predVortexFunction_ = createPredicate("vortex_function");
-    exportSymbol(mod, "vortex_function", predVortexFunction_);
+    exportTo(mod, "vortex_function", predVortexFunction_);
 
     predVortexModule_ = createPredicate("vortex_module");
-    exportSymbol(mod, "vortex_module", predVortexModule_);
+    exportTo(mod, "vortex_module", predVortexModule_);
 
     predVortexInstruction_ = createPredicate("vortex_instruction");
-    exportSymbol(mod, "vortex_instruction", predVortexInstruction_);
+    exportTo(mod, "vortex_instruction", predVortexInstruction_);
 
     predVortexContract_ = createPredicate("vortex_contract");
-    exportSymbol(mod, "vortex_contract", predVortexContract_);
+    exportTo(mod, "vortex_contract", predVortexContract_);
 
     predVortexParam_ = createPredicate("vortex_param");
-    exportSymbol(mod, "vortex_param", predVortexParam_);
+    exportTo(mod, "vortex_param", predVortexParam_);
 
     predSetting_ = createPredicate("setting");
-    exportSymbol(mod, "setting", predSetting_);
+    exportTo(mod, "setting", predSetting_);
 
     predSettingShape_ = createPredicate("setting_shape");
-    exportSymbol(mod, "setting_shape", predSettingShape_);
+    exportTo(mod, "setting_shape", predSettingShape_);
 
     predSettingDefault_ = createPredicate("setting_default");
-    exportSymbol(mod, "setting_default", predSettingDefault_);
+    exportTo(mod, "setting_default", predSettingDefault_);
 
     predCellValue_ = createPredicate("cell_value");
-    exportSymbol(mod, "cell_value", predCellValue_);
+    exportTo(mod, "cell_value", predCellValue_);
 
     predCellLink_ = createPredicate("cell_link");
-    exportSymbol(mod, "cell_link", predCellLink_);
+    exportTo(mod, "cell_link", predCellLink_);
 
     predTransclude_ = createPredicate("transclude");
-    exportSymbol(mod, "transclude", predTransclude_);
+    exportTo(mod, "transclude", predTransclude_);
 
     predXanalink_ = createPredicate("xanalink");
-    exportSymbol(mod, "xanalink", predXanalink_);
+    exportTo(mod, "xanalink", predXanalink_);
 
     predCellSpan_ = createPredicate("cell_span");
-    exportSymbol(mod, "cell_span", predCellSpan_);
+    exportTo(mod, "cell_span", predCellSpan_);
 
     predBridgeEdge_ = createPredicate("bridge_edge");
-    exportSymbol(mod, "bridge_edge", predBridgeEdge_);
+    exportTo(mod, "bridge_edge", predBridgeEdge_);
   }
 }
 
@@ -1753,7 +1805,7 @@ void VortexStdLib::buildLogicModule(CellRef mod) {
 //
 // The vicon compiler emits the same graphs inline; these routines are the
 // canonical forms the symbols resolve to for import()/reflection.
-void VortexStdLib::buildGoalModule(CellRef mod) {
+void VortexStdLib::buildGoalModule(abi::ModuleInstaller &mod) {
   goalHalt_     = vm_.mintOpcode(OpcodeKind::Halt, "#GOAL_HALT");
   goalFail_     = vm_.mintOpcode(OpcodeKind::Fail, "#GOAL_FAIL");
   goalSentinel_ = vm_.mintOpcode(OpcodeKind::Halt, "#GOAL_SENTINEL");
@@ -1876,7 +1928,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {lo, hi, stepIn, out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "to", entry);
+    exportTo(mod, "to", entry);
   }
 
   // from: `i by k` forever -- the unbounded integer sequence; `seq` is the
@@ -1929,8 +1981,8 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {lo, stepIn, out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "from", entry);
-    exportSymbol(mod, "seq", entry);
+    exportTo(mod, "from", entry);
+    exportTo(mod, "seq", entry);
   }
 
   // repeat: produce `in` forever -- the frame re-pushes itself as its own
@@ -1971,7 +2023,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {in, out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "repeat", entry);
+    exportTo(mod, "repeat", entry);
   }
 
   // write: produce `in` once, then the sequence is dry -- Icon's write
@@ -2001,7 +2053,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {in, out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "write", entry);
+    exportTo(mod, "write", entry);
   }
 
   // writeSeq: `!s` for a string subject -- every one-character quoting cell
@@ -2071,7 +2123,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {subj, len, out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "writeSeq", entry);
+    exportTo(mod, "writeSeq", entry);
   }
 
   // limit: `e \ n` -- the kill-flag counter. A resume cannot be intercepted
@@ -2172,11 +2224,11 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {eEntry, n, out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "limit", entry);
-    exportSymbol(mod, "limit_gate", gate);
-    exportSymbol(mod, "limit_killflag", kill);
-    exportSymbol(mod, "limit_killop", killOp);
-    exportSymbol(mod, "limit_result", eRes);
+    exportTo(mod, "limit", entry);
+    exportTo(mod, "limit_gate", gate);
+    exportTo(mod, "limit_killflag", kill);
+    exportTo(mod, "limit_killop", killOp);
+    exportTo(mod, "limit_result", eRes);
   }
 
   // cmp: the goal-directed comparison -- produces `right` when `left op
@@ -2258,7 +2310,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {opSel, left, right, out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "cmp", entry);
+    exportTo(mod, "cmp", entry);
   }
 
   // alt: `e1 | e2` -- the two-arm choice. Fall-through runs e1; when e1's
@@ -2281,12 +2333,12 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {e1Entry, e2Entry},
                                .outputParams = {}};
-    exportSymbol(mod, "alt", entry);
+    exportTo(mod, "alt", entry);
   }
 
   // fail: #Fail alone -- the exhausted generator as a symbol.
   routineBindings_[goalFail_] = {.inputParams = {}, .outputParams = {}};
-  exportSymbol(mod, "fail", goalFail_);
+  exportTo(mod, "fail", goalFail_);
 
   // succeed: produce &null once -- the bare cell, an empty result.
   // in: out, cont.
@@ -2314,7 +2366,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "succeed", entry);
+    exportTo(mod, "succeed", entry);
   }
 
   // -- d.scan: the scanning environment ---------------------------------------
@@ -2374,7 +2426,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {subj, eEntry},
                                .outputParams = {}};
-    exportSymbol(mod, "scan", entry);
+    exportTo(mod, "scan", entry);
   }
 
   // subject: produce &subject once -- the subject content the open `scan`
@@ -2402,7 +2454,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "subject", entry);
+    exportTo(mod, "subject", entry);
   }
 
   // pos: produce &pos once -- the open scan cursor's content.
@@ -2429,7 +2481,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
 
     routineBindings_[entry] = {.inputParams  = {out, cont},
                                .outputParams = {out}};
-    exportSymbol(mod, "pos", entry);
+    exportTo(mod, "pos", entry);
   }
 
   // Host-driven routines: the synchronous forms of the control structures
@@ -2437,8 +2489,8 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
   // the same registry as the array and zigzag routines. Their operand cells
   // carry entry-op and result-cell refs as CellReference values.
   const auto hostRoutine =
-      [this, mod](std::string_view symbol, RoutineKind kind,
-                  std::initializer_list<CellRef> ins, CellRef outCell) {
+      [this, &mod](std::string_view symbol, RoutineKind kind,
+                   std::initializer_list<CellRef> ins, CellRef outCell) {
         CellRef op = mintRoutine(kind);
         for (const CellRef in : ins) {
           core_.bindInput(op, in);
@@ -2446,7 +2498,7 @@ void VortexStdLib::buildGoalModule(CellRef mod) {
         core_.bindOutput(op, outCell);
         routineBindings_[op] = {.inputParams  = std::vector<CellRef>(ins),
                                 .outputParams = {outCell}};
-        exportSymbol(mod, symbol, op);
+        exportTo(mod, symbol, op);
       };
 
   // every: genEntry, genOut, halt -> list of every produce.
@@ -2657,7 +2709,7 @@ bool VortexStdLib::scanSetPos(const std::int64_t pos) {
       .has_value();
 }
 
-void VortexStdLib::buildArrayModule(CellRef mod) {
+void VortexStdLib::buildArrayModule(abi::ModuleInstaller &mod) {
   // iota: n, dim -> head
   {
     CellRef inN     = core_.arena().makeCell();
@@ -2669,7 +2721,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inN, inDim},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "iota", op);
+    exportTo(mod, "iota", op);
   }
 
   // shape: origin, dim -> shape
@@ -2683,7 +2735,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     core_.bindOutput(op, outShape);
     routineBindings_[op] = {.inputParams  = {inOrigin, inDim},
                             .outputParams = {outShape}};
-    exportSymbol(mod, "shape", op);
+    exportTo(mod, "shape", op);
   }
 
   // take: origin, dim, count -> head
@@ -2699,7 +2751,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inOrigin, inDim, inCount},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "take", op);
+    exportTo(mod, "take", op);
   }
 
   // drop: origin, dim, count -> head
@@ -2715,7 +2767,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inOrigin, inDim, inCount},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "drop", op);
+    exportTo(mod, "drop", op);
   }
 
   // reverse: origin, dim -> head
@@ -2729,7 +2781,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     core_.bindOutput(op, outHead);
     routineBindings_[op] = {.inputParams  = {inOrigin, inDim},
                             .outputParams = {outHead}};
-    exportSymbol(mod, "reverse", op);
+    exportTo(mod, "reverse", op);
   }
 
   // tally: origin, dim -> count
@@ -2743,7 +2795,7 @@ void VortexStdLib::buildArrayModule(CellRef mod) {
     core_.bindOutput(op, outCount);
     routineBindings_[op] = {.inputParams  = {inOrigin, inDim},
                             .outputParams = {outCount}};
-    exportSymbol(mod, "tally", op);
+    exportTo(mod, "tally", op);
   }
 }
 
@@ -3048,7 +3100,7 @@ std::optional<std::size_t> VortexStdLib::arrayTally(CellRef origin,
       std::ranges::distance(rank(core_.arena(), origin, listDim(dim))));
 }
 
-void VortexStdLib::buildZigzagModule(CellRef mod) {
+void VortexStdLib::buildZigzagModule(abi::ModuleInstaller &mod) {
   // step: cursor, dim, dir -> next
   {
     CellRef cursor = core_.arena().makeCell();
@@ -3062,7 +3114,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {cursor, dim, dir},
                             .outputParams = {out}};
-    exportSymbol(mod, "step", op);
+    exportTo(mod, "step", op);
   }
 
   // insert: cursor, dim, dir, text -> fresh
@@ -3080,7 +3132,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {cursor, dim, dir, text},
                             .outputParams = {out}};
-    exportSymbol(mod, "insert", op);
+    exportTo(mod, "insert", op);
   }
 
   // unlink: cursor, dim, dir -> old
@@ -3096,7 +3148,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {cursor, dim, dir},
                             .outputParams = {out}};
-    exportSymbol(mod, "unlink", op);
+    exportTo(mod, "unlink", op);
   }
 
   // link: cellA, cellB, dim, dir -> cellB
@@ -3114,7 +3166,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {cellA, cellB, dim, dir},
                             .outputParams = {out}};
-    exportSymbol(mod, "link", op);
+    exportTo(mod, "link", op);
   }
 
   // delete: cell -> cell
@@ -3125,7 +3177,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     core_.bindInput(op, cell);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {cell}, .outputParams = {out}};
-    exportSymbol(mod, "delete", op);
+    exportTo(mod, "delete", op);
   }
 
   // clone_to_chain: symbolOp, targetCell -> clone
@@ -3138,7 +3190,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     core_.bindInput(op, tgt);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {sym, tgt}, .outputParams = {out}};
-    exportSymbol(mod, "clone_to_chain", op);
+    exportTo(mod, "clone_to_chain", op);
   }
 
   // duplicate: cell -> clone (#ZZ_DUPLICATE)
@@ -3149,7 +3201,7 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     core_.bindInput(op, cell);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {cell}, .outputParams = {out}};
-    exportSymbol(mod, "duplicate", op);
+    exportTo(mod, "duplicate", op);
   }
 
   constexpr std::pair<std::string_view, std::string_view> kExtraZzActions[] = {
@@ -3172,151 +3224,22 @@ void VortexStdLib::buildZigzagModule(CellRef mod) {
     CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, name, op);
+    exportTo(mod, name, op);
   }
 }
 
-void VortexStdLib::buildGCModule(CellRef mod) {
+void VortexStdLib::buildGCModule(abi::ModuleInstaller &mod) {
   // sweep: -> reclaimedCount
   {
     CellRef out = core_.arena().makeCell();
     CellRef op  = mintRoutine(RoutineKind::GcSweep);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "sweep", op);
+    exportTo(mod, "sweep", op);
   }
 }
 
-void VortexStdLib::buildUiModule(CellRef mod) {
-  // view: dimX, dimY, dimZ -> res (#UI_VIEW)
-  {
-    CellRef dimX = core_.arena().makeCell();
-    CellRef dimY = core_.arena().makeCell();
-    CellRef dimZ = core_.arena().makeCell();
-    CellRef out  = core_.arena().makeCell();
-    CellRef op   = mintAcknowledgement("#UI_VIEW");
-    core_.bindInput(op, dimX);
-    core_.bindInput(op, dimY);
-    core_.bindInput(op, dimZ);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams  = {dimX, dimY, dimZ},
-                            .outputParams = {out}};
-    exportSymbol(mod, "view", op);
-  }
-
-  // swap_axes: #UI_SWAP_AXES
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_SWAP_AXES");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "swap_axes", op);
-  }
-
-  // cycle_dims_forward: #UI_CYCLE_DIMS_FORWARD
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_CYCLE_DIMS_FORWARD");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "cycle_dims_forward", op);
-  }
-
-  // cycle_dims_backward: #UI_CYCLE_DIMS_BACKWARD
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_CYCLE_DIMS_BACKWARD");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "cycle_dims_backward", op);
-  }
-
-  // bundle_execution: #UI_BUNDLE_EXECUTION
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_BUNDLE_EXECUTION");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "bundle_execution", op);
-  }
-
-  // bundle_scope: #UI_BUNDLE_SCOPE
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_BUNDLE_SCOPE");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "bundle_scope", op);
-  }
-
-  // bundle_contract: #UI_BUNDLE_CONTRACT
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_BUNDLE_CONTRACT");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "bundle_contract", op);
-  }
-
-  // bundle_logic: #UI_BUNDLE_LOGIC
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_BUNDLE_LOGIC");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "bundle_logic", op);
-  }
-
-  // bundle_stdlib: #UI_BUNDLE_STDLIB
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#UI_BUNDLE_STDLIB");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "bundle_stdlib", op);
-  }
-
-  constexpr std::pair<std::string_view, std::string_view> kExtraUiActions[] = {
-      {"bundle_cycle", "#UI_BUNDLE_CYCLE"},
-      {"swap_xy", "#UI_SWAP_XY"},
-      {"toggle_palette", "#UI_TOGGLE_PALETTE"},
-      {"vql_translate_attach", "#UI_VQL_TRANSLATE_ATTACH"},
-      {"toggle_command_bar", "#UI_TOGGLE_COMMAND_BAR"},
-      {"open_command_bar_slash", "#UI_OPEN_COMMAND_BAR_SLASH"},
-      {"open_command_bar_colon", "#UI_OPEN_COMMAND_BAR_COLON"},
-      {"confirm_action", "#UI_CONFIRM_ACTION"},
-      {"dismiss_overlay", "#UI_DISMISS_OVERLAY"},
-      {"view_mode_content_1", "#UI_VIEW_MODE_CONTENT_1"},
-      {"view_mode_content_v", "#UI_VIEW_MODE_CONTENT_V"},
-      {"view_mode_topology", "#UI_VIEW_MODE_TOPOLOGY"},
-      {"view_mode_topology_t", "#UI_VIEW_MODE_TOPOLOGY_T"},
-      {"zigzag_toggle_palette", "#UI_ZZ_TOGGLE_PALETTE"},
-      {"zigzag_vql_translate_attach", "#UI_ZZ_VQL_TRANSLATE_ATTACH"},
-      {"zigzag_toggle_command_bar", "#UI_ZZ_TOGGLE_COMMAND_BAR"},
-      {"zigzag_open_command_bar_slash", "#UI_ZZ_OPEN_COMMAND_BAR_SLASH"},
-      {"zigzag_open_command_bar_colon", "#UI_ZZ_OPEN_COMMAND_BAR_COLON"},
-      {"zigzag_view_mode_content", "#UI_ZZ_VIEW_MODE_CONTENT"},
-      {"zigzag_view_mode_topology", "#UI_ZZ_VIEW_MODE_TOPOLOGY"},
-      {"zigzag_bundle_execution", "#UI_ZZ_BUNDLE_EXECUTION"},
-      {"zigzag_bundle_scope", "#UI_ZZ_BUNDLE_SCOPE"},
-      {"zigzag_bundle_contract", "#UI_ZZ_BUNDLE_CONTRACT"},
-      {"zigzag_bundle_logic", "#UI_ZZ_BUNDLE_LOGIC"},
-      {"zigzag_bundle_stdlib", "#UI_ZZ_BUNDLE_STDLIB"},
-      {"zigzag_bundle_cycle", "#UI_ZZ_BUNDLE_CYCLE"},
-      {"zigzag_swap_xy", "#UI_ZZ_SWAP_XY"},
-      {"zigzag_cycle_dims_forward", "#UI_ZZ_CYCLE_DIMS_FORWARD"},
-      {"zigzag_cycle_dims_backward", "#UI_ZZ_CYCLE_DIMS_BACKWARD"},
-  };
-  for (const auto &[name, opcode] : kExtraUiActions) {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement(opcode);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, name, op);
-  }
-}
-
-void VortexStdLib::buildNavModule(CellRef mod) {
+void VortexStdLib::buildNavModule(abi::ModuleInstaller &mod) {
   // hop_head: cursor, dim -> head (#NAV_HOP_HEAD)
   {
     CellRef cursor = core_.arena().makeCell();
@@ -3328,7 +3251,7 @@ void VortexStdLib::buildNavModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {cursor, dim},
                             .outputParams = {out}};
-    exportSymbol(mod, "hop_head", op);
+    exportTo(mod, "hop_head", op);
   }
 
   // hop_tail: cursor, dim -> tail (#NAV_HOP_TAIL)
@@ -3342,7 +3265,7 @@ void VortexStdLib::buildNavModule(CellRef mod) {
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams  = {cursor, dim},
                             .outputParams = {out}};
-    exportSymbol(mod, "hop_tail", op);
+    exportTo(mod, "hop_tail", op);
   }
 
   // jump_home: -> home (#NAV_JUMP_HOME)
@@ -3351,102 +3274,7 @@ void VortexStdLib::buildNavModule(CellRef mod) {
     CellRef op  = mintRoutine(RoutineKind::NavJumpHome);
     core_.bindOutput(op, out);
     routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "jump_home", op);
-  }
-
-  constexpr std::pair<std::string_view, std::string_view> kExtraNavActions[] = {
-      {"step_x_pos", "#NAV_STEP_X_POS"},
-      {"step_x_neg", "#NAV_STEP_X_NEG"},
-      {"step_y_pos", "#NAV_STEP_Y_POS"},
-      {"step_y_neg", "#NAV_STEP_Y_NEG"},
-      {"step_z_pos", "#NAV_STEP_Z_POS"},
-      {"step_z_neg", "#NAV_STEP_Z_NEG"},
-      {"zigzag_jump_home", "#NAV_ZZ_JUMP_HOME"},
-      {"zigzag_hop_head", "#NAV_ZZ_HOP_HEAD"},
-      {"zigzag_hop_tail", "#NAV_ZZ_HOP_TAIL"},
-      {"zigzag_step_x_pos", "#NAV_ZZ_STEP_X_POS"},
-      {"zigzag_step_x_neg", "#NAV_ZZ_STEP_X_NEG"},
-      {"zigzag_step_y_pos", "#NAV_ZZ_STEP_Y_POS"},
-      {"zigzag_step_y_neg", "#NAV_ZZ_STEP_Y_NEG"},
-      {"zigzag_step_z_pos", "#NAV_ZZ_STEP_Z_POS"},
-      {"zigzag_step_z_neg", "#NAV_ZZ_STEP_Z_NEG"},
-  };
-  for (const auto &[name, opcode] : kExtraNavActions) {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, name, op);
-  }
-}
-
-void VortexStdLib::buildBridgeModule(CellRef mod) {
-  // doc_text: -> text (#BRIDGE_DOC_TEXT)
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#BRIDGE_DOC_TEXT");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "doc_text", op);
-  }
-
-  // store_version: -> ver (#BRIDGE_STORE_VERSION)
-  {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = mintAcknowledgement("#BRIDGE_STORE_VERSION");
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, "store_version", op);
-  }
-
-  // cell_to_doc: cell, offset -> status (#BRIDGE_CELL_TO_DOC)
-  {
-    CellRef inCell = core_.arena().makeCell();
-    CellRef inOff  = core_.arena().makeCell();
-    CellRef out    = core_.arena().makeCell();
-    CellRef op     = mintAcknowledgement("#BRIDGE_CELL_TO_DOC");
-    core_.bindInput(op, inCell);
-    core_.bindInput(op, inOff);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams  = {inCell, inOff},
-                            .outputParams = {out}};
-    exportSymbol(mod, "cell_to_doc", op);
-  }
-
-  // doc_to_cell: offset, length -> cell (#BRIDGE_DOC_TO_CELL)
-  {
-    CellRef inOff = core_.arena().makeCell();
-    CellRef inLen = core_.arena().makeCell();
-    CellRef out   = core_.arena().makeCell();
-    CellRef op    = mintAcknowledgement("#BRIDGE_DOC_TO_CELL");
-    core_.bindInput(op, inOff);
-    core_.bindInput(op, inLen);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams  = {inOff, inLen},
-                            .outputParams = {out}};
-    exportSymbol(mod, "doc_to_cell", op);
-  }
-
-  // cell_royalty: cell -> price (#BRIDGE_CELL_ROYALTY)
-  {
-    CellRef inCell = core_.arena().makeCell();
-    CellRef out    = core_.arena().makeCell();
-    CellRef op     = mintAcknowledgement("#BRIDGE_CELL_ROYALTY");
-    core_.bindInput(op, inCell);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {inCell}, .outputParams = {out}};
-    exportSymbol(mod, "cell_royalty", op);
-  }
-
-  // cell_unlock: cell -> status (#BRIDGE_CELL_UNLOCK)
-  {
-    CellRef inCell = core_.arena().makeCell();
-    CellRef out    = core_.arena().makeCell();
-    CellRef op     = mintAcknowledgement("#BRIDGE_CELL_UNLOCK");
-    core_.bindInput(op, inCell);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {inCell}, .outputParams = {out}};
-    exportSymbol(mod, "cell_unlock", op);
+    exportTo(mod, "jump_home", op);
   }
 }
 
@@ -3619,12 +3447,19 @@ std::vector<CellRef> carriedDimensions(const VortexCore &core) {
 } // namespace
 
 bool VortexStdLib::exportModuleToStore(std::string_view modulePath,
-                                       xanadu::Store &destStore) const {
+                                       xanadu::Store &destStore) {
   const auto resolved = resolve(modulePath);
   if (!resolved) {
     return false;
   }
-  const CellRef mod  = *resolved;
+  const CellRef mod = *resolved;
+  // An installer module's tables are built at its first export (§7.10).
+  if (isInstallerModule(mod))
+    if (auto tables = abi::materializeInstallerTables(*this, mod); !tables) {
+      GLEDITOR_LOG_WARN("vortex.stdlib", "exportModuleToStore: {}",
+                        tables.error().message);
+      return false;
+    }
   const auto parent  = libraryParent(destStore);
   const auto carried = carriedDimensions(core_);
   // The module's opcodes name their operands through slot reference cells,
@@ -3652,8 +3487,15 @@ bool VortexStdLib::exportModuleToStore(std::string_view modulePath,
   return true;
 }
 
-bool VortexStdLib::exportStandardLibraryToStore(
-    xanadu::Store &destStore) const {
+bool VortexStdLib::exportStandardLibraryToStore(xanadu::Store &destStore) {
+  for (const CellRef mod :
+       rankAfter(core_.arena(), core_.home(), core_.dims().stdlib))
+    if (isInstallerModule(mod))
+      if (auto tables = abi::materializeInstallerTables(*this, mod); !tables) {
+        GLEDITOR_LOG_WARN("vortex.stdlib", "exportStandardLibraryToStore: {}",
+                          tables.error().message);
+        return false;
+      }
   const CellRef stdlibRoot =
       core_.arena()
           .linked(core_.home(), core_.dims().stdlib, DimVector::POS)
@@ -3830,118 +3672,6 @@ bool VortexStdLib::bridgeCellUnlock(xanadu::ZigzagPresentationSurface &surface,
   return surface.unlockCell(cell);
 }
 
-void VortexStdLib::buildXuzzModule(CellRef mod) {
-  constexpr std::pair<std::string_view, std::string_view> kXuzzActions[] = {
-      {"quit", "#XUZZ_QUIT"},
-      {"save", "#XUZZ_SAVE"},
-      {"close", "#XUZZ_CLOSE"},
-      {"next_doc", "#XUZZ_NEXT_DOC"},
-      {"prev_doc", "#XUZZ_PREV_DOC"},
-      {"doc_1", "#XUZZ_DOC_1"},
-      {"doc_2", "#XUZZ_DOC_2"},
-      {"doc_3", "#XUZZ_DOC_3"},
-      {"doc_4", "#XUZZ_DOC_4"},
-      {"doc_5", "#XUZZ_DOC_5"},
-      {"doc_6", "#XUZZ_DOC_6"},
-      {"doc_7", "#XUZZ_DOC_7"},
-      {"doc_8", "#XUZZ_DOC_8"},
-      {"doc_9", "#XUZZ_DOC_9"},
-      {"back", "#XUZZ_BACK"},
-      {"new_doc", "#XUZZ_NEW_DOC"},
-      {"forward", "#XUZZ_FORWARD"},
-      {"open_doc", "#XUZZ_OPEN_DOC"},
-      {"close_doc", "#XUZZ_CLOSE_DOC"},
-      {"onion_skin", "#XUZZ_ONION_SKIN"},
-      {"pouch_toggle", "#XUZZ_POUCH_TOGGLE"},
-      {"pouch_toggle_f2", "#XUZZ_POUCH_TOGGLE_F2"},
-      {"telescope_toggle", "#XUZZ_TELESCOPE_TOGGLE"},
-      {"telescope_toggle_f3", "#XUZZ_TELESCOPE_TOGGLE_F3"},
-      {"tension_physics_toggle", "#XUZZ_TENSION_PHYSICS_TOGGLE"},
-      {"unlock_transcopyright", "#XUZZ_UNLOCK_TRANSCOPYRIGHT"},
-      {"unlock_transcopyright_f5", "#XUZZ_UNLOCK_TRANSCOPYRIGHT_F5"},
-      {"unlock_transcopyright_ctrl_u", "#XUZZ_UNLOCK_TRANSCOPYRIGHT_CTRL_U"},
-      {"scrub_forward", "#XUZZ_SCRUB_FORWARD"},
-      {"scrub_backward", "#XUZZ_SCRUB_BACKWARD"},
-      {"transclude", "#XUZZ_TRANSCLUDE"},
-      {"xanalink", "#XUZZ_XANALINK"},
-      {"cancel_link", "#XUZZ_CANCEL_LINK"},
-      {"beams", "#XUZZ_BEAMS"},
-      {"sworph", "#XUZZ_SWORPH"},
-      {"publish", "#XUZZ_PUBLISH"},
-      {"history", "#XUZZ_HISTORY"},
-      {"delete", "#XUZZ_DELETE"},
-      {"page_break", "#XUZZ_PAGE_BREAK"},
-      {"hypertime_map", "#XUZZ_HYPERTIME_MAP"},
-      {"map", "#XUZZ_MAP"},
-      {"scrub_back", "#XUZZ_SCRUB_BACK"},
-      {"radial_menu", "#XUZZ_RADIAL_MENU"},
-  };
-
-  for (const auto &[name, opcode] : kXuzzActions) {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, name, op);
-  }
-}
-
-void VortexStdLib::buildXuduModule(CellRef mod) {
-  constexpr std::pair<std::string_view, std::string_view> kXuduActions[] = {
-      {"quit", "#XUDU_QUIT"},
-      {"save", "#XUDU_SAVE"},
-      {"close", "#XUDU_CLOSE"},
-      {"next_doc", "#XUDU_NEXT_DOC"},
-      {"prev_doc", "#XUDU_PREV_DOC"},
-      {"doc_1", "#XUDU_DOC_1"},
-      {"doc_2", "#XUDU_DOC_2"},
-      {"doc_3", "#XUDU_DOC_3"},
-      {"doc_4", "#XUDU_DOC_4"},
-      {"doc_5", "#XUDU_DOC_5"},
-      {"doc_6", "#XUDU_DOC_6"},
-      {"doc_7", "#XUDU_DOC_7"},
-      {"doc_8", "#XUDU_DOC_8"},
-      {"doc_9", "#XUDU_DOC_9"},
-      {"back", "#XUDU_BACK"},
-      {"new_doc", "#XUDU_NEW_DOC"},
-      {"forward", "#XUDU_FORWARD"},
-      {"open_doc", "#XUDU_OPEN_DOC"},
-      {"close_doc", "#XUDU_CLOSE_DOC"},
-      {"onion_skin", "#XUDU_ONION_SKIN"},
-      {"pouch_toggle", "#XUDU_POUCH_TOGGLE"},
-      {"pouch_toggle_f2", "#XUDU_POUCH_TOGGLE_F2"},
-      {"telescope_toggle", "#XUDU_TELESCOPE_TOGGLE"},
-      {"telescope_toggle_f3", "#XUDU_TELESCOPE_TOGGLE_F3"},
-      {"tension_physics_toggle", "#XUDU_TENSION_PHYSICS_TOGGLE"},
-      {"unlock_transcopyright", "#XUDU_UNLOCK_TRANSCOPYRIGHT"},
-      {"unlock_transcopyright_f5", "#XUDU_UNLOCK_TRANSCOPYRIGHT_F5"},
-      {"unlock_transcopyright_ctrl_u", "#XUDU_UNLOCK_TRANSCOPYRIGHT_CTRL_U"},
-      {"scrub_forward", "#XUDU_SCRUB_FORWARD"},
-      {"scrub_backward", "#XUDU_SCRUB_BACKWARD"},
-      {"transclude", "#XUDU_TRANSCLUDE"},
-      {"xanalink", "#XUDU_XANALINK"},
-      {"cancel_link", "#XUDU_CANCEL_LINK"},
-      {"beams", "#XUDU_BEAMS"},
-      {"sworph", "#XUDU_SWORPH"},
-      {"publish", "#XUDU_PUBLISH"},
-      {"history", "#XUDU_HISTORY"},
-      {"delete", "#XUDU_DELETE"},
-      {"page_break", "#XUDU_PAGE_BREAK"},
-      {"hypertime_map", "#XUDU_HYPERTIME_MAP"},
-      {"map", "#XUDU_MAP"},
-      {"scrub_back", "#XUDU_SCRUB_BACK"},
-      {"radial_menu", "#XUDU_RADIAL_MENU"},
-  };
-
-  for (const auto &[name, opcode] : kXuduActions) {
-    CellRef out = core_.arena().makeCell();
-    CellRef op  = vm_.mintOpcode(OpcodeKind::Nop, opcode);
-    core_.bindOutput(op, out);
-    routineBindings_[op] = {.inputParams = {}, .outputParams = {out}};
-    exportSymbol(mod, name, op);
-  }
-}
-
 // -- std:shape ----------------------------------------------------------------
 // Thin wrappers over ShapeHolds (VM opcode 101), the only run-time shape
 // predicate. A wrapper writes no rule logic: it only turns the two numbers a
@@ -3949,7 +3679,7 @@ void VortexStdLib::buildXuduModule(CellRef mod) {
 // ShapeHolds wants and hands every other operand through untouched, so the
 // handle is still checked there (marker, epoch witness, nesting boxes) and each
 // rule it reads still costs the run one cycle.
-void VortexStdLib::buildShapeModule(CellRef mod) {
+void VortexStdLib::buildShapeModule(abi::ModuleInstaller &mod) {
   // holds: candidate number, handle, maxRules, maxDepth, maxPathSteps -> bool
   {
     auto &arena       = core_.arena();
@@ -3989,7 +3719,7 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
     routineBindings_[enter] = {
         .inputParams  = {cand, handle, maxRules, maxDepth, maxSteps},
         .outputParams = {out}};
-    exportSymbol(mod, "holds", enter);
+    exportTo(mod, "holds", enter);
   }
 
   // first: anchor number, dimension, direction, handle, maxRules, maxDepth,
@@ -4057,7 +3787,7 @@ void VortexStdLib::buildShapeModule(CellRef mod) {
     routineBindings_[enter] = {
         .inputParams = {anchor, dim, dir, handle, maxRules, maxDepth, maxSteps},
         .outputParams = {found, item}};
-    exportSymbol(mod, "first", enter);
+    exportTo(mod, "first", enter);
   }
 }
 

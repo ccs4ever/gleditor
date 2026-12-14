@@ -9,8 +9,6 @@
  */
 #pragma once
 
-#include <string_view>
-
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
@@ -22,13 +20,6 @@ namespace zigzag::vortex::abi {
 /// the engine state an ABI call left; a host goes through the Context.
 [[nodiscard]] WorkerContext &workerOf(Context &context) noexcept;
 [[nodiscard]] const WorkerContext &workerOf(const Context &context) noexcept;
-
-/// The ModuleId an installer module (one of the standard library modules a
-/// context's VortexStdLib builds in place, which carries no id row) is
-/// addressed by: SHA-256 over "vortex.installer/1:" and its path. A constant
-/// of the installer generation, never a digest of its cells; OAF-8 replaces it
-/// with the recomputed id and the test that checks it (§7.10).
-[[nodiscard]] ModuleId installerModuleId(std::string_view path);
 
 /// The cell a CellHandle names, when the handle is live and its witness holds.
 [[nodiscard]] Result<CellRef> cellOf(const Context &context,

@@ -250,9 +250,11 @@ public:
                std::string_view dimY, std::string_view dimZ);
 
   // -- Sovereign Store Library Packaging (Zero YAML) --------------------------
+  /// Exporting an installer module builds its tables first (§7.10), so
+  /// both write to the primary arena.
   bool exportLibrary(std::string_view moduleName,
-                     const std::string &destinationPath) const;
-  bool exportStandardLibrary(const std::string &destinationPath) const;
+                     const std::string &destinationPath);
+  bool exportStandardLibrary(const std::string &destinationPath);
   bool importLibrary(const std::string &sourcePath);
   bool importLibrary(const xanadu::Store &store);
 
@@ -444,6 +446,13 @@ private:
   void applyParallelConfig();
   /// The stdlib-read limits of config_.runtimeLimits, onto @p stdlib.
   void applyRuntimeLimits(VortexStdLib &stdlib) const;
+  /// The entry of export @p symbol of the live module at path @p module,
+  /// resolved exactly by both names (module ABI §13.1).
+  [[nodiscard]] std::optional<CellRef>
+  exportedEntry(std::string_view module, std::string_view symbol) const;
+  /// The export a keymap action names in its module/symbol spelling.
+  [[nodiscard]] std::optional<CellRef>
+  actionEntry(std::string_view action) const;
 
   std::unordered_map<std::string, CellRef> customActionRoutines_;
   std::unordered_map<std::string, std::string> macroRegistry_;

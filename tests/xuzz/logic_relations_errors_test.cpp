@@ -14,9 +14,11 @@
 
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/ops.hpp"
+#include "common/xanadu/provenance.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
@@ -268,9 +270,23 @@ TEST(LogicRelationNamesTest, SlashAndCommaInNamesAreNotSeparators) {
       count("vortex_instruction('std:math', max, S, L).", "L");
   ASSERT_GT(clampParams, 0U);
   ASSERT_GT(maxParams, 0U);
-  h.core.exportSymbol(h.core.getOrCreateModule("a"), "b/c", *clamp);
-  h.core.exportSymbol(h.core.getOrCreateModule("a/b"), "c", *max);
-  h.core.exportSymbol(h.core.getOrCreateModule("m,1"), "f,[2,3]/g", *div);
+  // Each export is installed as its own module through the public
+  // installer, which gives it the records the relations read; the entry an
+  // export shares with std:math is reached through a reference cell (§6.3).
+  const auto install = [&](const std::string &path, const std::string &name,
+                           const CellRef entry) {
+    const auto id = zigzag::vortex::abi::ModuleId::fromHex(
+        xanadu::sha256Hex("test:" + path));
+    ASSERT_TRUE(id);
+    auto installer = zigzag::vortex::abi::ModuleInstaller::create(
+        h.compiler.stdlib(), path, "1", *id);
+    ASSERT_TRUE(installer);
+    ASSERT_TRUE(installer->addExport(name, entry));
+    ASSERT_TRUE(installer->install());
+  };
+  install("a", "b/c", *clamp);
+  install("a/b", "c", *max);
+  install("m,1", "f,[2,3]/g", *div);
 
   EXPECT_EQ(h.all("vortex_instruction(a, 'b/c', S, L).", "L"),
             (std::vector<std::string>{"#CLAMP_MAX", "#CLAMP_MIN"}));
